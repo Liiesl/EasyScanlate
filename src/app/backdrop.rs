@@ -412,56 +412,58 @@ fn box_blur_rgba_inplace(buf: &mut [u8], w: u32, h: u32, radius: u32, passes: u3
         // Horizontal: buf -> scratch.
         for y in 0..h {
             let row = y * w * 4;
-            let mut acc = [0u32; 4];
+            // Signed: sliding the window removes the outgoing sample and adds
+            // the incoming one, so the per-step delta is routinely negative.
+            let mut acc = [0i32; 4];
             for k in 0..win {
                 let xi = k.saturating_sub(r).min(w - 1);
                 let o = row + xi * 4;
-                acc[0] += buf[o] as u32;
-                acc[1] += buf[o + 1] as u32;
-                acc[2] += buf[o + 2] as u32;
-                acc[3] += buf[o + 3] as u32;
+                acc[0] += buf[o] as i32;
+                acc[1] += buf[o + 1] as i32;
+                acc[2] += buf[o + 2] as i32;
+                acc[3] += buf[o + 3] as i32;
             }
             for x in 0..w {
                 let d = row + x * 4;
-                scratch[d] = (acc[0] as f32 * inv).round() as u8;
-                scratch[d + 1] = (acc[1] as f32 * inv).round() as u8;
-                scratch[d + 2] = (acc[2] as f32 * inv).round() as u8;
-                scratch[d + 3] = (acc[3] as f32 * inv).round() as u8;
+                scratch[d] = (acc[0] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                scratch[d + 1] = (acc[1] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                scratch[d + 2] = (acc[2] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                scratch[d + 3] = (acc[3] as f32 * inv).round().clamp(0.0, 255.0) as u8;
                 let x_out = x.saturating_sub(r).min(w - 1);
                 let x_in = (x + r + 1).min(w - 1);
                 let o = row + x_out * 4;
                 let i = row + x_in * 4;
-                acc[0] += buf[i] as u32 - buf[o] as u32;
-                acc[1] += buf[i + 1] as u32 - buf[o + 1] as u32;
-                acc[2] += buf[i + 2] as u32 - buf[o + 2] as u32;
-                acc[3] += buf[i + 3] as u32 - buf[o + 3] as u32;
+                acc[0] += buf[i] as i32 - buf[o] as i32;
+                acc[1] += buf[i + 1] as i32 - buf[o + 1] as i32;
+                acc[2] += buf[i + 2] as i32 - buf[o + 2] as i32;
+                acc[3] += buf[i + 3] as i32 - buf[o + 3] as i32;
             }
         }
         // Vertical: scratch -> buf.
         for x in 0..w {
-            let mut acc = [0u32; 4];
+            let mut acc = [0i32; 4];
             for k in 0..win {
                 let yi = k.saturating_sub(r).min(h - 1);
                 let o = (yi * w + x) * 4;
-                acc[0] += scratch[o] as u32;
-                acc[1] += scratch[o + 1] as u32;
-                acc[2] += scratch[o + 2] as u32;
-                acc[3] += scratch[o + 3] as u32;
+                acc[0] += scratch[o] as i32;
+                acc[1] += scratch[o + 1] as i32;
+                acc[2] += scratch[o + 2] as i32;
+                acc[3] += scratch[o + 3] as i32;
             }
             for y in 0..h {
                 let d = (y * w + x) * 4;
-                buf[d] = (acc[0] as f32 * inv).round() as u8;
-                buf[d + 1] = (acc[1] as f32 * inv).round() as u8;
-                buf[d + 2] = (acc[2] as f32 * inv).round() as u8;
-                buf[d + 3] = (acc[3] as f32 * inv).round() as u8;
+                buf[d] = (acc[0] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                buf[d + 1] = (acc[1] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                buf[d + 2] = (acc[2] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                buf[d + 3] = (acc[3] as f32 * inv).round().clamp(0.0, 255.0) as u8;
                 let y_out = y.saturating_sub(r).min(h - 1);
                 let y_in = (y + r + 1).min(h - 1);
                 let o = (y_out * w + x) * 4;
                 let i = (y_in * w + x) * 4;
-                acc[0] += scratch[i] as u32 - scratch[o] as u32;
-                acc[1] += scratch[i + 1] as u32 - scratch[o + 1] as u32;
-                acc[2] += scratch[i + 2] as u32 - scratch[o + 2] as u32;
-                acc[3] += scratch[i + 3] as u32 - scratch[o + 3] as u32;
+                acc[0] += scratch[i] as i32 - scratch[o] as i32;
+                acc[1] += scratch[i + 1] as i32 - scratch[o + 1] as i32;
+                acc[2] += scratch[i + 2] as i32 - scratch[o + 2] as i32;
+                acc[3] += scratch[i + 3] as i32 - scratch[o + 3] as i32;
             }
         }
     }
@@ -574,4 +576,52 @@ pub fn crop_for(frame: &CapturedBackdrop, kind: BackdropKind) -> Option<ImageHan
         h as u32,
         bytes::Bytes::from(dst),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn descending_rgba(w: u32, h: u32) -> Vec<u8> {
+        let mut buf = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                // Strictly decreasing along x: every slide removes a brighter
+                // sample than the one it adds.
+                let v = 240u8.saturating_sub((x * 10 + y) as u8);
+                buf.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn blur_preserves_uniform_fill() {
+        let (w, h) = (16, 16);
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&[40, 80, 120, 255]);
+        }
+        box_blur_rgba_inplace(&mut buf, w, h, 3, BLUR_PASSES);
+        for px in buf.chunks_exact(4) {
+            assert_eq!(px, [40, 80, 120, 255].as_slice());
+        }
+    }
+
+    #[test]
+    fn blur_handles_descending_gradient_without_underflow() {
+        let (w, h) = (9, 7);
+        let original = descending_rgba(w, h);
+        let mut buf = original.clone();
+        box_blur_rgba_inplace(&mut buf, w, h, 2, BLUR_PASSES);
+        assert_ne!(buf, original, "blur should smooth the gradient");
+        assert!(buf.chunks_exact(4).all(|px| px[3] == 255));
+    }
+
+    #[test]
+    fn blur_clamps_window_larger_than_image() {
+        let mut buf = vec![10, 20, 30, 255, 200, 100, 50, 255];
+        box_blur_rgba_inplace(&mut buf, 1, 2, 32, BLUR_PASSES);
+        assert!(buf.chunks_exact(4).all(|px| px[3] == 255));
+    }
 }
