@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::{Provider, is_custom, is_local};
 
 /// Schema version of the cached files. A mismatch means ignore the file.
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 
 /// What is stored per provider file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,7 +144,7 @@ pub fn save_providers(providers: &HashMap<String, Provider>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CompatKind, Model};
+    use crate::{CompatKind, Model, ModelWire};
 
     fn sample(id: &str) -> Provider {
         Provider {
@@ -160,6 +160,7 @@ mod tests {
                 family: None,
                 release_date: None,
                 last_updated: None,
+                wire: ModelWire::Chat,
             }],
         }
     }
@@ -190,6 +191,7 @@ mod tests {
             family: None,
             release_date: None,
             last_updated: None,
+            wire: ModelWire::Chat,
         });
         assert!(!providers_equal(&a, &b));
     }

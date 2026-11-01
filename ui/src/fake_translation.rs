@@ -46,6 +46,8 @@ pub enum CompatKind {
     Moonshot,
     Zai,
     MiniMax,
+    OpenCode,
+    OpenCodeGo,
     Ollama,
 }
 
@@ -302,6 +304,8 @@ pub fn custom_id(kind: CompatKind) -> &'static str {
         | CompatKind::Moonshot
         | CompatKind::Zai
         | CompatKind::MiniMax
+        | CompatKind::OpenCode
+        | CompatKind::OpenCodeGo
         | CompatKind::Ollama => CUSTOM_OPENAI,
     }
 }

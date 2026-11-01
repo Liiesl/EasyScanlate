@@ -42,6 +42,8 @@ const MODELS_MIRROR: &str = "https://models.pileofthings.top";
 /// flattening). Providers without a rig-native client, plus the two free-form
 /// custom slots, stay `OpenAI`/`Anthropic`. `Gemini` is Google AI Studio's
 /// native API. `Ollama` is the local Ollama daemon (`api/chat`, no `/v1`).
+/// `OpenCode`/`OpenCodeGo` are OpenCode Zen/Go, whose models are reached
+/// through OpenAI Chat/Responses or Anthropic Messages per the models mirror.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CompatKind {
@@ -55,6 +57,9 @@ pub enum CompatKind {
     Moonshot,
     Zai,
     MiniMax,
+    OpenCode,
+    #[serde(rename = "opencode-go")]
+    OpenCodeGo,
     Ollama,
 }
 
@@ -105,6 +110,21 @@ pub const LANGUAGES: [&str; 13] = [
     "Vietnamese",
 ];
 
+/// The API shape a gateway serves one model on. OpenCode Zen/Go mix all three
+/// behind one provider id; the models mirror records which shape each model
+/// uses (`provider.npm` / `provider.api`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelWire {
+    /// OpenAI Chat Completions (`/chat/completions`).
+    #[default]
+    Chat,
+    /// OpenAI Responses (`/responses`).
+    Responses,
+    /// Anthropic Messages (`/v1/messages`).
+    Messages,
+}
+
 /// One selectable translation model: its wire id (sent to the API) and its
 /// display name (shown in the UI), plus whether it is free (input or output
 /// cost 0). `family` is the models.dev family (if any), used to seed the
@@ -112,7 +132,8 @@ pub const LANGUAGES: [&str; 13] = [
 /// in Manage Models). `release_date` / `last_updated` are kept for default
 /// hidden computation (latest per family) so resets can be recomputed from the
 /// fetched provider without the original listing. The request always uses `id`;
-/// the UI always shows `name`.
+/// the UI always shows `name`. `wire` is the API shape that serves it, used by
+/// gateways (OpenCode) that mix OpenAI and Anthropic endpoints per model.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Model {
     pub id: String,
@@ -121,6 +142,8 @@ pub struct Model {
     pub family: Option<String>,
     pub release_date: Option<String>,
     pub last_updated: Option<String>,
+    #[serde(default)]
+    pub wire: ModelWire,
 }
 
 impl Model {
@@ -209,8 +232,9 @@ fn entry(
 /// Gemini API (`generativelanguage.googleapis.com`, distinct from Vertex AI
 /// `aiplatform.googleapis.com`). Providers with a dedicated `rig` client
 /// (`xai`, `mistral`, `deepseek`, `openrouter`, `moonshotai`, `zai`,
-/// `minimax`, `ollama`) use that native client instead of the OpenAI-compat
-/// fallback; the rest (e.g. `nvidia`, `kilo`, `opencode`) stay OpenAI-compat.
+/// `minimax`, `opencode`, `opencode-go`, `ollama`) use that native client
+/// instead of the OpenAI-compat fallback; the rest (e.g. `nvidia`, `kilo`)
+/// stay OpenAI-compat.
 pub static SUPPORTED_PROVIDERS: LazyLock<Vec<Provider>> = LazyLock::new(|| {
     vec![
         entry(
@@ -304,16 +328,16 @@ pub static SUPPORTED_PROVIDERS: LazyLock<Vec<Provider>> = LazyLock::new(|| {
         entry(
             "opencode",
             "OpenCode",
-            "https://opencode.ai/zen/v1",
-            CompatKind::OpenAI,
+            "https://opencode.ai/inference",
+            CompatKind::OpenCode,
             "OPENCODE_API_KEY",
             &["deepseek-v4-flash", "mimo-v2.5-free"],
         ),
         entry(
             "opencode-go",
             "OpenCode Go",
-            "https://opencode.ai/zen/go/v1",
-            CompatKind::OpenAI,
+            "https://opencode.ai/inference/go",
+            CompatKind::OpenCodeGo,
             "OPENCODE_API_KEY",
             &["deepseek-v4-flash", "mimo-v2.5"],
         ),
@@ -411,6 +435,7 @@ fn fallback_models(ids: &[&str]) -> Vec<Model> {
             family: None,
             release_date: None,
             last_updated: None,
+            wire: ModelWire::Chat,
         })
         .collect()
 }
@@ -435,6 +460,8 @@ pub fn custom_id(kind: CompatKind) -> &'static str {
         | CompatKind::Moonshot
         | CompatKind::Zai
         | CompatKind::MiniMax
+        | CompatKind::OpenCode
+        | CompatKind::OpenCodeGo
         | CompatKind::Ollama => CUSTOM_OPENAI,
     }
 }
@@ -570,6 +597,20 @@ struct ModelInfo {
     cost: Option<ModelCost>,
     #[serde(default)]
     modalities: Option<ModelModalities>,
+    #[serde(default)]
+    provider: Option<ModelProvider>,
+}
+
+/// The upstream API models.dev records for one model. OpenCode Zen/Go serves
+/// different models on different APIs, so `npm`/`shape` pick the wire.
+#[derive(Debug, Deserialize, Default)]
+struct ModelProvider {
+    #[serde(default)]
+    npm: Option<String>,
+    #[serde(default)]
+    shape: Option<String>,
+    #[serde(default)]
+    api: Option<String>,
 }
 
 /// Model input/output modality arrays (models.dev schema). Translation only
@@ -624,7 +665,9 @@ fn normalize_base_url(base: &str) -> String {
 /// `models.pileofthings.top` mirror historically used `…/v1` suffixes for
 /// xAI/Mistral/Ollama and `…/anthropic/v1` for MiniMax, while the native rig
 /// clients expect the bare host (`https://api.x.ai`, `https://api.mistral.ai`,
-/// `http://localhost:11434`, `https://api.minimax.io/anthropic`). This
+/// `http://localhost:11434`, `https://api.minimax.io/anthropic`). OpenCode's
+/// mirror URL moved from `…/zen/v1` to `…/inference/openai/v1`, while the
+/// native dialects expect `…/inference` (Zen) and `…/inference/go` (Go). This
 /// normalizes on the fly so existing user configs keep working after the
 /// migration to native clients.
 fn canonical_base_url(kind: CompatKind, base: &str) -> String {
@@ -652,8 +695,43 @@ fn canonical_base_url(kind: CompatKind, base: &str) -> String {
             }
             base
         }
+        CompatKind::OpenCode => canonical_opencode_base(&base, false),
+        CompatKind::OpenCodeGo => canonical_opencode_base(&base, true),
         _ => base,
     }
+}
+
+/// Maps an OpenCode URL (the legacy `zen` form or the current
+/// `inference/openai/v1` form) to the root its native rig dialect expects.
+fn canonical_opencode_base(base: &str, go: bool) -> String {
+    let base = base.trim_end_matches('/');
+    let (suffixes, root_suffix): (&[&str], &str) = if go {
+        (
+            &[
+                "/inference/go/openai/v1",
+                "/inference/go/anthropic/v1",
+                "/inference/go/v1",
+                "/zen/go/v1",
+            ],
+            "/inference/go",
+        )
+    } else {
+        (
+            &[
+                "/inference/openai/v1",
+                "/inference/anthropic/v1",
+                "/inference/v1",
+                "/zen/v1",
+            ],
+            "/inference",
+        )
+    };
+    for suffix in suffixes {
+        if let Some(root) = base.strip_suffix(suffix) {
+            return format!("{root}{root_suffix}");
+        }
+    }
+    base.to_string()
 }
 
 /// Effective base URL for the request: canonicalizes the stored `provider.api`.
@@ -707,6 +785,7 @@ pub async fn fetch_local_models(base_url: &str, id: &str) -> Result<Vec<Model>, 
                             family: None,
                             release_date: None,
                             last_updated: None,
+                            wire: ModelWire::Chat,
                         })
                         .collect();
                     if !ids.is_empty() {
@@ -754,6 +833,7 @@ pub async fn fetch_local_models(base_url: &str, id: &str) -> Result<Vec<Model>, 
                                 family: None,
                                 release_date: None,
                                 last_updated: None,
+                                wire: ModelWire::Chat,
                             }
                         })
                         .filter(|m| !m.id.trim().is_empty())
@@ -911,6 +991,7 @@ fn custom_fallback_provider(id: &str) -> Provider {
                 family: None,
                 release_date: None,
                 last_updated: None,
+                wire: ModelWire::Chat,
             })
             .collect(),
     }
@@ -966,6 +1047,7 @@ pub fn provider_for_connection(id: &str, connection: &Connection) -> Provider {
                 family: None,
                 release_date: None,
                 last_updated: None,
+                wire: ModelWire::Chat,
             }];
         }
         return provider;
@@ -990,6 +1072,7 @@ pub fn provider_for_connection(id: &str, connection: &Connection) -> Provider {
             family: None,
             release_date: None,
             last_updated: None,
+            wire: ModelWire::Chat,
         }];
     }
     provider
@@ -1022,6 +1105,7 @@ pub fn usable_models(listing: &ProviderListing) -> Vec<Model> {
             family: info.family.clone(),
             release_date: info.release_date.clone(),
             last_updated: info.last_updated.clone(),
+            wire: model_wire(info.provider.as_ref()),
         });
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1125,6 +1209,29 @@ fn outputs_text_only(info: &ModelInfo) -> bool {
         }
         None => true,
     }
+}
+
+/// The API shape that serves a model, from the mirror's per-model
+/// `provider` row. OpenCode Zen/Go mixes OpenAI Chat/Responses and Anthropic
+/// Messages behind one provider id; models.dev names the upstream SDK/API.
+fn model_wire(provider: Option<&ModelProvider>) -> ModelWire {
+    let Some(provider) = provider else {
+        return ModelWire::Chat;
+    };
+    let messages = provider.npm.as_deref() == Some("@ai-sdk/anthropic")
+        || provider
+            .api
+            .as_deref()
+            .is_some_and(|api| api.contains("/anthropic"));
+    if messages {
+        return ModelWire::Messages;
+    }
+    if provider.shape.as_deref() == Some("responses")
+        || provider.npm.as_deref() == Some("@ai-sdk/openai")
+    {
+        return ModelWire::Responses;
+    }
+    ModelWire::Chat
 }
 
 /// Whether `info` is a newer release than `current`; release date first,
@@ -1619,6 +1726,63 @@ async fn complete(
                 .map_err(|e| e.to_string())?;
             choice_text(&response)
         }
+        CompatKind::OpenCode | CompatKind::OpenCodeGo => {
+            // OpenCode Zen/Go mixes OpenAI Chat/Responses and Anthropic
+            // Messages behind one provider id. The models mirror records the
+            // API per model; route to the matching native rig dialect.
+            let wire = provider
+                .models
+                .iter()
+                .find(|m| m.id == model)
+                .map(|m| m.wire)
+                .unwrap_or_default();
+            let go = provider.kind == CompatKind::OpenCodeGo;
+            match wire {
+                ModelWire::Messages => {
+                    // OpenCode's Messages root is the gateway root + /anthropic.
+                    let dialect = if go {
+                        &rig::providers::anthropic::wire::OPENCODE_GO
+                    } else {
+                        &rig::providers::anthropic::wire::OPENCODE
+                    };
+                    let client = rig::providers::anthropic::wire::AnthropicConfig::with_key(
+                        dialect, key,
+                    )
+                    .with_base_url(format!("{api}/anthropic"))
+                    .client();
+                    let m = client.completion(model);
+                    let response = m
+                        .call(
+                            CompletionRequest::new(prompt)
+                                .preamble(SYSTEM.to_string())
+                                .max_tokens(ANTHROPIC_MAX_TOKENS)
+                                .temperature(1.0),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    choice_text(&response)
+                }
+                ModelWire::Responses | ModelWire::Chat => {
+                    let dialect = if go {
+                        &rig::providers::openai::wire::OPENCODE_GO
+                    } else {
+                        &rig::providers::openai::wire::OPENCODE
+                    };
+                    let client = rig::providers::openai::OpenAIConfig::with_key(dialect, key)
+                        .with_base_url(api)
+                        .client();
+                    let request = CompletionRequest::new(prompt)
+                        .preamble(SYSTEM.to_string())
+                        .temperature(1.0);
+                    let result = match wire {
+                        ModelWire::Responses => client.responses(model).call(request).await,
+                        _ => client.chat(model).call(request).await,
+                    };
+                    let response = result.map_err(|e| e.to_string())?;
+                    choice_text(&response)
+                }
+            }
+        }
         CompatKind::Ollama => {
             // Local Ollama uses its own `api/chat` protocol, not OpenAI compat.
             // Auth is optional (bare `ollama` daemon needs no key); a dummy
@@ -2067,6 +2231,7 @@ mod tests {
                         release_date: Some("2025-01-01".into()),
                         last_updated: None,
                         modalities: None,
+                        provider: None,
                         cost: Some(ModelCost {
                             input: Some(2.0),
                             output: Some(4.0),
@@ -2083,6 +2248,7 @@ mod tests {
                         release_date: Some("2025-06-01".into()),
                         last_updated: None,
                         modalities: None,
+                        provider: None,
                         cost: Some(ModelCost {
                             input: Some(2.0),
                             output: Some(4.0),
@@ -2099,6 +2265,7 @@ mod tests {
                         release_date: Some("2024-01-01".into()),
                         last_updated: None,
                         modalities: None,
+                        provider: None,
                         cost: Some(ModelCost {
                             input: Some(0.0),
                             output: Some(1.0),
@@ -2115,6 +2282,7 @@ mod tests {
                         release_date: Some("2025-01-01".into()),
                         last_updated: None,
                         modalities: None,
+                        provider: None,
                         cost: Some(ModelCost {
                             input: Some(1.0),
                             output: Some(0.0),
@@ -2131,6 +2299,7 @@ mod tests {
                         release_date: Some("2025-01-01".into()),
                         last_updated: None,
                         modalities: None,
+                        provider: None,
                         cost: Some(ModelCost {
                             input: Some(2.0),
                             output: Some(4.0),
@@ -2147,6 +2316,7 @@ mod tests {
                         release_date: Some("2025-01-01".into()),
                         last_updated: None,
                         modalities: None,
+                        provider: None,
                         cost: Some(ModelCost {
                             input: Some(2.0),
                             output: Some(4.0),
@@ -2163,6 +2333,7 @@ mod tests {
                         release_date: Some("2025-07-01".into()),
                         last_updated: None,
                         modalities: None,
+                        provider: None,
                         cost: Some(ModelCost {
                             input: Some(2.0),
                             output: Some(4.0),
@@ -2221,6 +2392,7 @@ mod tests {
                         release_date: Some("2024-01-01".into()),
                         last_updated: None,
                         modalities: None,
+                        provider: None,
                         cost: Some(ModelCost {
                             input: Some(2.0),
                             output: Some(4.0),
@@ -2237,6 +2409,7 @@ mod tests {
                         release_date: Some("2024-07-01".into()),
                         last_updated: None,
                         modalities: None,
+                        provider: None,
                         cost: Some(ModelCost {
                             input: Some(2.0),
                             output: Some(4.0),
@@ -2253,6 +2426,7 @@ mod tests {
                         release_date: Some("2024-09-01".into()),
                         last_updated: None,
                         modalities: None,
+                        provider: None,
                         cost: Some(ModelCost {
                             input: Some(2.0),
                             output: Some(4.0),
@@ -2289,6 +2463,7 @@ mod tests {
                 modalities: Some(ModelModalities {
                     output: output.iter().map(|m| m.to_string()).collect(),
                 }),
+                provider: None,
                 cost: None,
             }
         }
@@ -2323,6 +2498,7 @@ mod tests {
                     release_date: None,
                     last_updated: None,
                     modalities: None,
+                    provider: None,
                     cost: None,
                 },
             )]),
@@ -2333,11 +2509,11 @@ mod tests {
     }
 
     #[test]
-    fn listing_parse_recovers_api_env_and_family_fields() {
+    fn listing_parse_recovers_api_env_family_and_wire_fields() {
         let json = r#"{
             "id": "opencode",
             "env": ["OPENCODE_API_KEY"],
-            "api": "https://opencode.ai/zen/v1",
+            "api": "https://opencode.ai/inference/openai/v1",
             "name": "OpenCode",
             "models": {
                 "deepseek-v4-flash-free": {
@@ -2346,27 +2522,56 @@ mod tests {
                     "family": "deepseek-flash",
                     "release_date": "2026-07-31",
                     "modalities": {"input": ["text"], "output": ["text"]},
-                    "cost": {"input": 0, "output": 0}
+                    "cost": {"input": 0, "output": 0},
+                    "provider": {"npm": "@ai-sdk/openai-compatible", "api": "https://opencode.ai/inference/openai/v1"}
+                },
+                "claude-haiku-4-5": {
+                    "id": "claude-haiku-4-5",
+                    "name": "Claude Haiku 4.5",
+                    "family": "claude-haiku",
+                    "release_date": "2025-10-15",
+                    "modalities": {"input": ["text"], "output": ["text"]},
+                    "provider": {"npm": "@ai-sdk/anthropic", "api": "https://opencode.ai/inference/anthropic/v1"}
                 }
             }
         }"#;
         let listing: ProviderListing = serde_json::from_str(json).unwrap();
-        assert_eq!(listing.api.as_deref(), Some("https://opencode.ai/zen/v1"));
+        assert_eq!(
+            listing.api.as_deref(),
+            Some("https://opencode.ai/inference/openai/v1")
+        );
         assert_eq!(listing.env, vec!["OPENCODE_API_KEY"]);
         let info = &listing.models["deepseek-v4-flash-free"];
         assert_eq!(info.family.as_deref(), Some("deepseek-flash"));
         assert!(is_free(info));
         assert!(outputs_text_only(info));
+        assert_eq!(model_wire(info.provider.as_ref()), ModelWire::Chat);
+        assert_eq!(
+            model_wire(listing.models["claude-haiku-4-5"].provider.as_ref()),
+            ModelWire::Messages
+        );
         assert_eq!(
             select_models(&listing),
-            vec![Model {
-                id: "deepseek-v4-flash-free".to_string(),
-                name: "DeepSeek V4 Flash Free".to_string(),
-                free: true,
-                family: Some("deepseek-flash".to_string()),
-                release_date: Some("2026-07-31".to_string()),
-                last_updated: None
-            }]
+            vec![
+                Model {
+                    id: "claude-haiku-4-5".to_string(),
+                    name: "Claude Haiku 4.5".to_string(),
+                    free: false,
+                    family: Some("claude-haiku".to_string()),
+                    release_date: Some("2025-10-15".to_string()),
+                    last_updated: None,
+                    wire: ModelWire::Messages,
+                },
+                Model {
+                    id: "deepseek-v4-flash-free".to_string(),
+                    name: "DeepSeek V4 Flash Free".to_string(),
+                    free: true,
+                    family: Some("deepseek-flash".to_string()),
+                    release_date: Some("2026-07-31".to_string()),
+                    last_updated: None,
+                    wire: ModelWire::Chat,
+                }
+            ]
         );
     }
 
@@ -2459,6 +2664,22 @@ mod tests {
             catalog_provider("moonshotai").unwrap().api_key_env,
             "MOONSHOT_API_KEY"
         );
+        assert_eq!(
+            catalog_provider("opencode").unwrap().kind,
+            CompatKind::OpenCode
+        );
+        assert_eq!(
+            catalog_provider("opencode-go").unwrap().kind,
+            CompatKind::OpenCodeGo
+        );
+        assert_eq!(
+            catalog_provider("opencode").unwrap().api,
+            "https://opencode.ai/inference"
+        );
+        assert_eq!(
+            catalog_provider("opencode-go").unwrap().api,
+            "https://opencode.ai/inference/go"
+        );
     }
 
     #[test]
@@ -2471,6 +2692,8 @@ mod tests {
         assert_eq!(custom_id(CompatKind::Mistral), CUSTOM_OPENAI);
         assert_eq!(custom_id(CompatKind::DeepSeek), CUSTOM_OPENAI);
         assert_eq!(custom_id(CompatKind::MiniMax), CUSTOM_OPENAI);
+        assert_eq!(custom_id(CompatKind::OpenCode), CUSTOM_OPENAI);
+        assert_eq!(custom_id(CompatKind::OpenCodeGo), CUSTOM_OPENAI);
         assert_eq!(custom_id(CompatKind::Ollama), CUSTOM_OPENAI);
         assert!(is_custom(CUSTOM_OPENAI));
         assert!(is_custom(CUSTOM_ANTHROPIC));
@@ -2533,6 +2756,28 @@ mod tests {
             canonical_base_url(CompatKind::MiniMax, "https://api.minimax.io/anthropic/v1"),
             "https://api.minimax.io/anthropic"
         );
+        assert_eq!(
+            canonical_base_url(
+                CompatKind::OpenCode,
+                "https://opencode.ai/inference/openai/v1"
+            ),
+            "https://opencode.ai/inference"
+        );
+        assert_eq!(
+            canonical_base_url(CompatKind::OpenCode, "https://opencode.ai/zen/v1"),
+            "https://opencode.ai/inference"
+        );
+        assert_eq!(
+            canonical_base_url(
+                CompatKind::OpenCodeGo,
+                "https://opencode.ai/inference/go/openai/v1"
+            ),
+            "https://opencode.ai/inference/go"
+        );
+        assert_eq!(
+            canonical_base_url(CompatKind::OpenCodeGo, "https://opencode.ai/zen/go/v1"),
+            "https://opencode.ai/inference/go"
+        );
         // Non-native kinds keep /v1
         assert_eq!(
             canonical_base_url(CompatKind::OpenAI, "https://api.openai.com/v1"),
@@ -2557,6 +2802,7 @@ mod tests {
                     family: None,
                     release_date: None,
                     last_updated: None,
+                    wire: ModelWire::Chat,
                 },
                 Model {
                     id: "paid-1".to_string(),
@@ -2565,6 +2811,7 @@ mod tests {
                     family: None,
                     release_date: None,
                     last_updated: None,
+                    wire: ModelWire::Chat,
                 },
             ],
         };

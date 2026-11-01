@@ -404,11 +404,21 @@ impl Session {
     }
 
     /// The requestable [`Provider`] for the selected connection (catalog or
-    /// custom, with the connection's api/kind/model baked in).
+    /// custom, with the connection's api/kind/model baked in). For built-ins
+    /// the mirror-backed listing is preferred when it has been fetched, so
+    /// per-model wire information (OpenCode's Chat/Responses/Messages) reaches
+    /// the request path.
     pub fn selected_provider(&self) -> Option<Provider> {
-        self.connections
-            .get(&self.selected_id)
-            .map(|connection| provider_for_connection(&self.selected_id, connection))
+        let connection = self.connections.get(&self.selected_id)?;
+        let mut provider = provider_for_connection(&self.selected_id, connection);
+        if !is_custom(&self.selected_id)
+            && !is_local(&self.selected_id)
+            && let Some(fetched) = self.fetched.get(&self.selected_id)
+        {
+            provider.api = fetched.api.clone();
+            provider.models = fetched.models.clone();
+        }
+        Some(provider)
     }
 
     /// The stored API key of the selected connection, if any.
@@ -554,6 +564,7 @@ mod tests {
                     family: None,
                     release_date: None,
                     last_updated: None,
+                    wire: super::super::ModelWire::Chat,
                 },
                 super::super::Model {
                     id: "paid-1".to_string(),
@@ -562,6 +573,7 @@ mod tests {
                     family: None,
                     release_date: None,
                     last_updated: None,
+                    wire: super::super::ModelWire::Chat,
                 },
             ],
         }
@@ -664,6 +676,22 @@ mod tests {
         let provider = session.selected_provider().expect("builtin selected");
         assert_eq!(provider.api, "https://api.deepseek.com");
         assert_eq!(session.selected_api_key().as_deref(), Some("sk-d"));
+    }
+
+    #[test]
+    fn selected_provider_prefers_the_fetched_listing_for_builtins() {
+        let mut session = Session::new(
+            BTreeMap::from([("deepseek".to_string(), connection("sk-d"))]),
+            Some("deepseek".to_string()),
+        );
+        session.on_fetched(HashMap::from([(
+            "deepseek".to_string(),
+            fetched_deepseek(),
+        )]));
+        let provider = session.selected_provider().expect("builtin selected");
+        assert_eq!(provider.models.len(), 2);
+        assert_eq!(provider.models[0].id, "free-1");
+        assert_eq!(provider.models[0].wire, super::super::ModelWire::Chat);
     }
 
     #[test]
