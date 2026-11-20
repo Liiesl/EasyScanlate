@@ -9,11 +9,11 @@ use std::sync::{Arc, Mutex};
 
 use image::RgbImage;
 use rapidocr_core::config::{
-    DetConfig, InferenceOptions, LimitType, PipelineConfig, RapidOcrConfig, RecConfig,
+    DetConfig, InferenceOptions, LimitType, RapidOcrConfig, RecConfig,
 };
 use rapidocr_core::pipeline::{DetRecPipeline, PipelineError};
 pub use rapidocr_core::types::OcrLine;
-use rapidocr_core::{RapidOcr, is_cancelled_error};
+use rapidocr_core::{is_cancelled_error, OcrRuntime, RapidOcr};
 
 pub use rapidocr_core::OcrCancellationToken;
 
@@ -51,7 +51,8 @@ impl Engine {
     pub fn build_with_config(cfg: RapidOcrConfig) -> Result<Self, String> {
         let env = easyscanlate_ort_env::environment()
             .map_err(|e| format!("Engine init failed: {e}"))?;
-        RapidOcr::new_with_env(cfg, env)
+        let runtime = OcrRuntime::from_environment(env.clone());
+        RapidOcr::new_with_runtime(cfg, &runtime)
             .map(|ocr| Self(Arc::new(Mutex::new(ocr))))
             .map_err(|e| format!("Engine init failed: {e}"))
     }
@@ -124,15 +125,18 @@ impl ParallelEngine {
 
     /// Builds the parallel pipeline with an explicit [`RapidOcrConfig`].
     pub fn build_with_config(cfg: RapidOcrConfig, workers: usize) -> Result<Self, String> {
-        let inference = InferenceOptions {
-            intra_threads: 1,
-            inter_threads: 1,
-            ..cfg.inference
-        };
+        let inference = InferenceOptions::new()
+            .with_intra_threads(1)
+            .with_inter_threads(1)
+            .with_parallel_execution(cfg.inference.parallel_execution)
+            .with_cpu_mem_arena(cfg.inference.enable_cpu_mem_arena)
+            .with_execution_provider(cfg.inference.execution_provider);
         let env = easyscanlate_ort_env::environment()
             .map_err(|e| format!("Parallel engine init failed: {e}"))?;
-        let pipeline = DetRecPipeline::new_with_env(&cfg, inference, inference, workers, env)
-            .map_err(|e| format!("Parallel engine init failed: {e}"))?;
+        let runtime = OcrRuntime::from_environment(env.clone());
+        let pipeline =
+            DetRecPipeline::new_with_runtime(&cfg, inference, inference, workers, &runtime)
+                .map_err(|e| format!("Parallel engine init failed: {e}"))?;
         Ok(Self(Arc::new(pipeline)))
     }
 
@@ -228,42 +232,33 @@ pub fn config_for_lang(
     let ep = rapidocr_core::config::ExecutionProvider::DirectMl;
     #[cfg(any(not(feature = "directml"), not(target_os = "windows")))]
     let ep = rapidocr_core::config::ExecutionProvider::Cpu;
-    let inference = InferenceOptions {
-        intra_threads: 4,
-        inter_threads: 1,
-        parallel_execution: false,
-        enable_cpu_mem_arena: false,
-        execution_provider: ep,
-    };
-    RapidOcrConfig {
-        pipeline: PipelineConfig::without_cls(),
-        inference,
-        text_score,
-        min_side_len: 30,
-        max_side_len: max_side,
-        min_height: 30,
-        width_height_ratio: 8.0,
-        det: Some(DetConfig {
-            model_path: det_path,
-            limit_side_len: 736,
-            limit_type: LimitType::Min,
-            mean: [0.5, 0.5, 0.5],
-            std: [0.5, 0.5, 0.5],
-            thresh: 0.3,
-            box_thresh: 0.5,
-            max_candidates: 1000,
-            unclip_ratio: 1.6,
-            min_size: 3,
-            input_limits: Default::default(),
-        }),
-        cls: None,
-        rec: Some(RecConfig {
-            model_path: rec_path,
-            dict_path,
-            image_shape: [3, 48, 320],
-            batch_size: 6,
-        }),
-    }
+    let inference = InferenceOptions::new()
+        .with_intra_threads(4)
+        .with_inter_threads(1)
+        .with_parallel_execution(false)
+        .with_cpu_mem_arena(false)
+        .with_execution_provider(ep);
+    let det = DetConfig::new(
+        det_path,
+        736,
+        LimitType::Min,
+        [0.5, 0.5, 0.5],
+        [0.5, 0.5, 0.5],
+        0.3,
+        0.5,
+        1000,
+        1.6,
+        3,
+    );
+    let rec = RecConfig::new(rec_path, dict_path, [3, 48, 320], 6);
+    let mut cfg = RapidOcrConfig::new(Some(det), None, Some(rec));
+    cfg.inference = inference;
+    cfg.text_score = text_score;
+    cfg.min_side_len = 30;
+    cfg.max_side_len = max_side;
+    cfg.min_height = 30;
+    cfg.width_height_ratio = 8.0;
+    cfg
 }
 
 /// Parses OCR tunables from raw settings strings (surviving half-typing) and
@@ -1028,8 +1023,8 @@ fn merge_lines(lines: Vec<OcrLine>, cfg: MergeConfig) -> Vec<OcrLine> {
                 .join(" ");
             let score = group.lines.iter().map(|line| line.score).sum::<f32>()
                 / group.lines.len().max(1) as f32;
-            OcrLine {
-                bbox: rapidocr_core::types::Quad::from_xyxy(
+            OcrLine::new(
+                rapidocr_core::types::Quad::from_xyxy(
                     group.min_x,
                     group.min_y,
                     group.max_x,
@@ -1037,7 +1032,7 @@ fn merge_lines(lines: Vec<OcrLine>, cfg: MergeConfig) -> Vec<OcrLine> {
                 ),
                 text,
                 score,
-            }
+            )
         })
         .collect()
 }
@@ -1138,11 +1133,11 @@ mod tests {
     use super::*;
 
     fn line(text: &str, x0: f32, y0: f32, x1: f32, y1: f32, score: f32) -> OcrLine {
-        OcrLine {
-            bbox: rapidocr_core::types::Quad::from_xyxy(x0, y0, x1, y1),
-            text: text.to_string(),
+        OcrLine::new(
+            rapidocr_core::types::Quad::from_xyxy(x0, y0, x1, y1),
+            text,
             score,
-        }
+        )
     }
 
     #[test]
@@ -1184,13 +1179,16 @@ mod tests {
         // A lone tilted detection must not collapse to its AABB: the stored
         // entry keeps the detector rotation (plus cover padding) for rotated
         // rendering / inpaint.
-        let tilted = OcrLine {
-            bbox: rapidocr_core::types::Quad {
-                points: [[10.0, 12.0], [90.0, 0.0], [90.0, 30.0], [10.0, 42.0]],
-            },
-            text: "tilted".to_string(),
-            score: 0.9,
-        };
+        let tilted = OcrLine::new(
+            rapidocr_core::types::Quad::new([
+                [10.0, 12.0],
+                [90.0, 0.0],
+                [90.0, 30.0],
+                [10.0, 42.0],
+            ]),
+            "tilted",
+            0.9,
+        );
         let entries = to_entries(vec![tilted]);
         assert_eq!(entries.len(), 1);
         let [x0, y0, x1, y1] = entries[0].quad.bounds();
@@ -1208,13 +1206,16 @@ mod tests {
     #[test]
     fn near_upright_jitter_snaps_to_the_aabb() {
         // ~1deg tilt is inside the 5deg snap tolerance: stored as upright.
-        let jittered = OcrLine {
-            bbox: rapidocr_core::types::Quad {
-                points: [[10.0, 20.7], [90.0, 19.3], [90.0, 79.3], [10.0, 80.7]],
-            },
-            text: "flat".to_string(),
-            score: 0.9,
-        };
+        let jittered = OcrLine::new(
+            rapidocr_core::types::Quad::new([
+                [10.0, 20.7],
+                [90.0, 19.3],
+                [90.0, 79.3],
+                [10.0, 80.7],
+            ]),
+            "flat",
+            0.9,
+        );
         let entries = to_entries(vec![jittered]);
         assert_eq!(entries.len(), 1);
         let [x0, y0, x1, y1] = entries[0].quad.bounds();

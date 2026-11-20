@@ -63,7 +63,7 @@ easyscanlate-engine-pool = { path = "engine-pool", default-features = false }
 easyscanlate-ui = { path = "ui", default-features = false }
 easyscanlate-mmtl = { path = "mmtl" }
 neverliie-iced-widgets = { path = "NeverLiieIcedWidgets" }
-rapidocr-core = { version = "0.2.2", default-features = false }
+rapidocr-core = { version = "0.3.1", default-features = false }
 
 [features]
 # Subsystem switches. Building without one (e.g. `--no-default-features

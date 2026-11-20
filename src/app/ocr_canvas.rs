@@ -573,11 +573,7 @@ mod tests {
     use super::*;
 
     fn line(text: &str, x0: f32, y0: f32, x1: f32, y1: f32, score: f32) -> OcrLine {
-        OcrLine {
-            bbox: DetectorQuad::from_xyxy(x0, y0, x1, y1),
-            text: text.to_string(),
-            score,
-        }
+        OcrLine::new(DetectorQuad::from_xyxy(x0, y0, x1, y1), text, score)
     }
 
     fn prev_quad(
