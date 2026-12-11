@@ -263,6 +263,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
 
     use super::{ActiveView, AppShell};
+    use crate::bootstrap::init_app;
     use crate::preflight::PreflightOutcome;
 
     fn startup() -> PreflightOutcome {
@@ -279,6 +280,9 @@ mod tests {
     /// and allows it.
     #[gpui_kit::test]
     fn active_view_switching_notifies_once_per_change(cx: &mut TestAppContext) {
+        // Production init sequence first (kit init + settings + theme sync
+        // before any view), so the render below can read theme tokens.
+        cx.update(init_app);
         let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
 
         assert_eq!(
