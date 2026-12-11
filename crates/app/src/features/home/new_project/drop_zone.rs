@@ -255,7 +255,7 @@ mod tests {
     ) -> (Entity<NewProjectDialog>, Entity<Recorder>, &'a mut VisualTestContext) {
         cx.update(crate::bootstrap::init_app);
         let (dialog, cx) = cx.add_window_view(|window, cx| {
-            NewProjectDialog::new(window, cx, Vec::new())
+            NewProjectDialog::new(window, cx, Vec::new(), Vec::new())
         });
         let recorder = {
             let dialog = dialog.clone();
