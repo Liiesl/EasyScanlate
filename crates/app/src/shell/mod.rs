@@ -216,7 +216,7 @@ pub(crate) struct AppShell {
     /// instead of executing (P4-05 seam for P4-03/P4-04).
     pending_tab_command: Option<ShellTabRequest>,
     /// Latest project command event from the editor, retained
-    /// for its consumer (P4-02 IO / runs), mirroring
+    /// for its consumer (run entities / export), mirroring
     /// opened_project_path above.
     pending_project_command: Option<ProjectCommandEvent>,
     /// Policies the installed native menus were built from;
@@ -490,7 +490,7 @@ impl AppShell {
     }
 
     /// Latest recorded project command event from the editor,
-    /// awaiting its consumer (P4-02 IO / run entities).
+    /// awaiting its consumer (run entities / export).
     #[allow(dead_code)]
     pub(crate) fn pending_project_command(&self) -> Option<&ProjectCommandEvent> {
         self.pending_project_command.as_ref()

@@ -19,13 +19,15 @@
 //! itself, in this module's inherent impl. Editor-local commands
 //! (view toggles/modes, manual-mode entry/exit, entry
 //! delete/revert/reorder against the model) mutate editor or
-//! model state here. Commands whose consumer is a later sibling
-//! - project IO (P4-02), engine/translation runs (later
-//! phases), export - emit a ProjectCommandEvent instead of
-//! growing a parallel design in this module; the shell
-//! subscribes and retains the latest request for its consumer,
-//! mirroring the opened_project_path seam from P4-01. No panel
-//! bodies and no run engines land here.
+//! model state here. Save/Open bind directly to the P4-02 io
+//! seam methods on the editor (save_project/open_project,
+//! which P4-02 left for this issue's actions), behind the same
+//! policy gate. The remaining commands, whose consumers are
+//! later siblings (engine/translation runs, export), emit a
+//! ProjectCommandEvent instead of growing a parallel design in
+//! this module; the shell subscribes and retains the latest
+//! request for its consumer, mirroring the opened_project_path
+//! seam from P4-01. No panel bodies and no run engines land here.
 //!
 //! Enabled state is derived once, in ProjectCommandPolicy: the
 //! same snapshot drives shortcut handling (a declined command
@@ -109,10 +111,6 @@ pub(crate) enum EditorManualMode {
 /// already changed the state their consumers read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProjectCommandEvent {
-    /// Save the open project (P4-02 consumes).
-    SaveProjectRequested,
-    /// Open a project (P4-02 consumes).
-    OpenProjectRequested,
     /// Start the OCR run (run entities consume).
     StartOcrRequested,
     /// Stop the running OCR run (run entities consume).
@@ -340,7 +338,9 @@ impl ProjectEditor {
             cx.propagate();
             return;
         }
-        cx.emit(ProjectCommandEvent::SaveProjectRequested);
+        // P4-02 io seam: saves to the recorded path, falling
+        // through to the save-as picker when never saved.
+        self.save_project(cx);
     }
 
     pub(crate) fn on_action_open_project(
@@ -353,7 +353,8 @@ impl ProjectEditor {
             cx.propagate();
             return;
         }
-        cx.emit(ProjectCommandEvent::OpenProjectRequested);
+        // P4-02 io seam: pick a .mmtl and load it off-thread.
+        self.open_project(cx);
     }
 
     pub(crate) fn on_action_start_ocr(
@@ -602,45 +603,18 @@ impl ProjectEditor {
 #[cfg(test)]
 mod tests {
     use easyscanlate_model::Project;
-    use gpui_kit::{AppContext as _, Context, Entity, Subscription, TestAppContext, VisualTestContext};
+    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
     use gpui_kit::test::TestWindowExt as _;
 
     use super::{
         DeleteEntry, EditorManualMode, EditorViewMode, EnterManualInpaint, ManualCancel,
-        ProjectCommand, ProjectCommandEvent, ProjectCommandPolicy, ProjectCommandSnapshot,
+        ProjectCommand, ProjectCommandPolicy, ProjectCommandSnapshot,
         SetViewMode, ToggleOverlayText, bind_keys,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::editor_view::ProjectEditor;
     use crate::features::project::fake::{FakeProject, populate_fake_project};
     use crate::features::project::model::ProjectModel;
-
-    struct Recorder {
-        events: Vec<ProjectCommandEvent>,
-        _subscription: Subscription,
-    }
-
-    impl Recorder {
-        fn new(editor: &Entity<ProjectEditor>, cx: &mut Context<Self>) -> Self {
-            let subscription = cx.subscribe(
-                editor,
-                |this, _editor, event: &ProjectCommandEvent, _cx| {
-                    this.events.push(event.clone());
-                },
-            );
-            Self {
-                events: Vec::new(),
-                _subscription: subscription,
-            }
-        }
-    }
-
-    fn recorded_events(
-        cx: &VisualTestContext,
-        recorder: &Entity<Recorder>,
-    ) -> Vec<ProjectCommandEvent> {
-        recorder.read_with(cx, |recorder, _cx| recorder.events.clone())
-    }
 
     fn fake_model(cx: &mut TestAppContext) -> (Entity<ProjectModel>, FakeProject) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
@@ -653,11 +627,6 @@ mod tests {
         model: Entity<ProjectModel>,
     ) -> (Entity<ProjectEditor>, &'a mut VisualTestContext) {
         cx.add_window_view(|window, cx| ProjectEditor::new(window, model, cx))
-    }
-
-    fn record(cx: &mut VisualTestContext, editor: &Entity<ProjectEditor>) -> Entity<Recorder> {
-        let editor = editor.clone();
-        cx.update(|_window, cx| cx.new(|cx| Recorder::new(&editor, cx)))
     }
 
     fn focus_editor(cx: &mut VisualTestContext, editor: &Entity<ProjectEditor>) {
@@ -757,49 +726,67 @@ mod tests {
 
     /// Acceptance: shortcuts work from the focused editor, through
     /// the real focus path - Ctrl+S simulated as a keystroke with
-    /// the editor region focused reaches the SaveProject handler
-    /// and emits exactly one request.
+    /// the editor region focused reaches the SaveProject handler,
+    /// which binds to the P4-02 io seam and saves to the recorded
+    /// path (file written, dirty cleared by the save completion).
     #[gpui_kit::test]
-    fn ctrl_s_from_focused_editor_emits_save_requested(cx: &mut TestAppContext) {
+    fn ctrl_s_from_focused_editor_saves_to_the_recorded_path(cx: &mut TestAppContext) {
         cx.update(init_app);
         cx.update(bind_keys);
-        let (model, _fake) = fake_model(cx);
-        let (editor, cx) = open_editor(cx, model);
+        let dest = std::env::temp_dir().join(format!(
+            "easyscanlate-p405-save-{}.mmtl",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&dest);
+        let model = cx.new(|_| {
+            ProjectModel::with_mmtl_path(Project::new(), dest.clone())
+        });
+        model.update(cx, |model, cx| {
+            model.add_image("page.png", 100.0, 200.0, cx);
+        });
+        let (editor, cx) = open_editor(cx, model.clone());
         cx.update(|window, cx| window.render_frame(cx));
-        let recorder = record(cx, &editor);
-
-        focus_editor(cx, &editor);
-        cx.simulate_keystrokes("ctrl-s");
-        cx.run_until_parked();
-
-        assert_eq!(
-            recorded_events(cx, &recorder),
-            vec![ProjectCommandEvent::SaveProjectRequested]
-        );
-    }
-
-    /// The same shortcut on an empty project is declined by the
-    /// shared policy: the handler propagates and emits nothing
-    /// (menus show Save disabled for the same snapshot).
-    #[gpui_kit::test]
-    fn ctrl_s_on_empty_project_is_declined(cx: &mut TestAppContext) {
-        cx.update(init_app);
-        cx.update(bind_keys);
-        let model = cx.new(|_| ProjectModel::new(Project::new()));
-        let (editor, cx) = open_editor(cx, model);
-        cx.update(|window, cx| window.render_frame(cx));
-        let recorder = record(cx, &editor);
 
         focus_editor(cx, &editor);
         cx.simulate_keystrokes("ctrl-s");
         cx.run_until_parked();
 
         assert!(
-            recorded_events(cx, &recorder).is_empty(),
-            "disabled Save must not emit"
+            dest.exists() && std::fs::metadata(&dest).map(|m| m.len() > 0).unwrap_or(false),
+            "Ctrl+S wrote the project to its recorded path"
         );
+        assert_eq!(
+            model.read_with(cx, |model, _cx| model.is_dirty()),
+            false,
+            "the completed save cleared the dirty flag"
+        );
+        let _ = std::fs::remove_file(&dest);
     }
 
+    /// The same shortcut on an empty project is declined by the
+    /// shared policy: the handler propagates and no save runs
+    /// (menus show Save disabled for the same snapshot).
+    #[gpui_kit::test]
+    fn ctrl_s_on_empty_project_is_declined(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        cx.update(bind_keys);
+        let dest = std::env::temp_dir().join(format!(
+            "easyscanlate-p405-declined-{}.mmtl",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&dest);
+        let model = cx.new(|_| {
+            ProjectModel::with_mmtl_path(Project::new(), dest.clone())
+        });
+        let (editor, cx) = open_editor(cx, model);
+        cx.update(|window, cx| window.render_frame(cx));
+
+        focus_editor(cx, &editor);
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+
+        assert!(!dest.exists(), "disabled Save must not write a file");
+    }
     /// Unbound commands dispatch identically through the editor
     /// focus handle (the toolbar/menu route): overlay toggle
     /// flips editor state, manual entry stashes and forces the
