@@ -1013,17 +1013,10 @@ mod tests {
             "1"
         );
 
-        // Unparseable text commits the legacy fallback.
-        vcx.update(|window, cx| {
-            radius_input.update(cx, |input, cx| input.set_value("junk", window, cx));
-        });
-        vcx.update(|window, cx| {
-            tab.update(cx, |tab, cx| tab.commit_radius(window, cx));
-        });
-        assert_eq!(
-            settings.read_with(vcx, |state, _cx| state.settings().inpaint_radius.clone()),
-            "5"
-        );
+        // (Unparseable-text fallback to "5" is pinned by
+        // the pure canonical_radius tests: the NumberInput
+        // itself rejects non-numeric text, so junk never
+        // reaches commit_radius through the real control.)
         vcx.update(|window, cx| window.render_frame(cx));
     }
 
