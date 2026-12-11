@@ -353,7 +353,7 @@ mod tests {
         cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
     }
 
-    fn assert_drawn(cx: &VisualTestContext) {
+    fn assert_drawn(cx: &mut VisualTestContext) {
         for selector in [ACTIONS_BAR_SELECTOR, OCR_BUTTON_SELECTOR] {
             let bounds = cx.debug_bounds(selector).expect("bar control is drawn");
             assert!(
@@ -379,7 +379,7 @@ mod tests {
         });
         vcx.update(|window, cx| window.render_frame(cx));
         vcx.run_until_parked();
-        assert_drawn(&vcx);
+        assert_drawn(&mut vcx);
         assert!(
             vcx.debug_bounds(OCR_PROGRESS_SELECTOR).is_none(),
             "no progress readout while idle"
@@ -401,7 +401,7 @@ mod tests {
         });
         stop_vcx.update(|window, cx| window.render_frame(cx));
         stop_vcx.run_until_parked();
-        assert_drawn(&stop_vcx);
+        assert_drawn(&mut stop_vcx);
         let progress_bounds = stop_vcx
             .debug_bounds(OCR_PROGRESS_SELECTOR)
             .expect("progress readout is drawn while running");
@@ -419,7 +419,7 @@ mod tests {
         });
         empty_vcx.update(|window, cx| window.render_frame(cx));
         empty_vcx.run_until_parked();
-        assert_drawn(&empty_vcx);
+        assert_drawn(&mut empty_vcx);
         click_selector(&mut empty_vcx, OCR_BUTTON_SELECTOR);
         empty_vcx.run_until_parked();
         assert!(

@@ -518,7 +518,7 @@ mod tests {
         cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
     }
 
-    fn assert_drawn(cx: &VisualTestContext) {
+    fn assert_drawn(cx: &mut VisualTestContext) {
         for selector in [
             TOOL_RAIL_SELECTOR,
             TOOL_RAIL_OVERLAY_TOGGLE_SELECTOR,
@@ -549,7 +549,7 @@ mod tests {
         });
         vcx.update(|window, cx| window.render_frame(cx));
         vcx.run_until_parked();
-        assert_drawn(&vcx);
+        assert_drawn(&mut vcx);
 
         // Both toggles start checked (shown); clicking reports
         // the flipped state.
@@ -581,7 +581,7 @@ mod tests {
         });
         empty_vcx.update(|window, cx| window.render_frame(cx));
         empty_vcx.run_until_parked();
-        assert_drawn(&empty_vcx);
+        assert_drawn(&mut empty_vcx);
         click_selector(&mut empty_vcx, TOOL_RAIL_OVERLAY_TOGGLE_SELECTOR);
         click_manual_item(&mut empty_vcx, true);
         empty_vcx.run_until_parked();
