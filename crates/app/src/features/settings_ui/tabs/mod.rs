@@ -191,9 +191,11 @@ mod tests {
         );
         assert_eq!(registered_id_for(SettingsTab::Advanced), Some("advanced"));
         assert_eq!(registered_id_for(SettingsTab::Updates), Some("advanced"));
-        // descriptors_for returns exactly the registered
-        // entry's slice for the serving module (same stored
-        // slice reference), still empty in the #110 stubs.
+        // descriptors_for returns the serving module's
+        // slice (still empty in the #110 stubs). Identity
+        // is asserted via the registration id above, not
+        // slice pointers: const promotion may give each
+        // REGISTERED_TABS expansion its own empty slice.
         for tab in [
             SettingsTab::General,
             SettingsTab::Appearance,
@@ -203,14 +205,6 @@ mod tests {
             SettingsTab::Advanced,
             SettingsTab::Updates,
         ] {
-            let entry = REGISTERED_TABS
-                .iter()
-                .find(|registered| registered.serves(tab))
-                .expect("served tab has a registration");
-            assert!(
-                std::ptr::eq(descriptors_for(tab), entry.descriptors),
-                "{tab:?} slice must be its module registration"
-            );
             assert!(descriptors_for(tab).is_empty(), "{tab:?} stub slice is empty");
             assert!(render_tab_stub(tab).is_some(), "{tab:?} must render a stub");
         }
