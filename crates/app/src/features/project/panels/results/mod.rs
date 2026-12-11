@@ -515,7 +515,7 @@ mod tests {
         Box::leak(entry_row_selector(id).into_boxed_str())
     }
 
-    fn row_drawn(vcx: &VisualTestContext, id: easyscanlate_model::EntryId) -> bool {
+    fn row_drawn(vcx: &mut VisualTestContext, id: easyscanlate_model::EntryId) -> bool {
         vcx.debug_bounds(row_selector_static(id)).is_some()
     }
 
@@ -540,7 +540,7 @@ mod tests {
         draw(&mut vcx);
 
         assert!(vcx.debug_bounds(RESULTS_PANEL_SELECTOR).is_some());
-        assert!(row_drawn(&vcx, ids[0]));
+        assert!(row_drawn(&mut vcx, ids[0]));
         assert_eq!(row_texts(cx, &panel), vec!["alpha", "beta", "gamma\nsecond line"]);
         // Variable heights: the two-line entry is taller.
         let third = panel.update(cx, |panel, _cx| panel.rows()[2].lines);
@@ -556,7 +556,7 @@ mod tests {
             row_texts(cx, &panel),
             vec!["updated alpha", "beta", "gamma\nsecond line"]
         );
-        assert!(row_drawn(&vcx, ids[0]));
+        assert!(row_drawn(&mut vcx, ids[0]));
     }
 
     /// Acceptance: selection is stable across reorder (it is
@@ -659,9 +659,9 @@ mod tests {
 
         let count = panel.update(cx, |panel, _cx| panel.row_count());
         assert_eq!(count, 1000);
-        assert!(row_drawn(&vcx, ids[0]), "first row drawn");
+        assert!(row_drawn(&mut vcx, ids[0]), "first row drawn");
         assert!(
-            !row_drawn(&vcx, ids[999]),
+            !row_drawn(&mut vcx, ids[999]),
             "last row not drawn before scrolling (virtualized)"
         );
 
@@ -670,7 +670,7 @@ mod tests {
             draw(&mut vcx);
         }
         assert!(
-            row_drawn(&vcx, ids[999]),
+            row_drawn(&mut vcx, ids[999]),
             "last row drawn after scroll_to_entry"
         );
     }
