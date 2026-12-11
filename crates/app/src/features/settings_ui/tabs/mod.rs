@@ -16,7 +16,14 @@
 //! - 'general' serves General *and* Appearance (#111 owns
 //!   both in general.rs: theme/font/aurora are Appearance
 //!   fields of the same module).
-//! - 'ocr', 'inpaint', 'translation' serve their namesakes.
+//! - 'ocr' serves its namesake; since #112 its body is a
+//!   retained 'ocr::OcrTab' entity owned and rendered by
+//!   SettingsView (field states are created once there),
+//!   so the stub dispatch below returns None for OCR.
+//! - 'inpaint' serves its namesake; since #113 its body
+//!   is a retained entity rendered by SettingsView (its
+//!   stub is retained for by-id dispatch), and
+//!   'translation' serves its namesake.
 //! - 'advanced' serves Advanced *and* Updates (#116 owns
 //!   both in advanced.rs).
 //! - 'styling' serves no navigation tab yet. The legacy
@@ -108,10 +115,13 @@ pub(crate) fn descriptors_for(tab: SettingsTab) -> &'static [super::registry::Fi
 /// own 'render' reads the theme at element-render time.
 /// Arms unify as 'AnyElement' because each stub is a
 /// distinct type (shell 'render_active_view' precedent).
+/// Exception: 'ocr' (#112) is a retained entity rendered
+/// by SettingsView, not a stub, so it returns None here.
 pub(crate) fn render_stub_by_id(id: &str) -> Option<AnyElement> {
     match id {
         "general" => Some(general::GeneralTabStub::new().into_any_element()),
-        "ocr" => Some(ocr::OcrTabStub::new().into_any_element()),
+        // #112: OCR is entity-rendered by SettingsView.
+        "ocr" => None,
         "inpaint" => Some(inpaint::InpaintTabStub::new().into_any_element()),
         "styling" => Some(styling::StylingTabStub::new().into_any_element()),
         "translation" => Some(translation::TranslationTabStub::new().into_any_element()),
@@ -123,8 +133,9 @@ pub(crate) fn render_stub_by_id(id: &str) -> Option<AnyElement> {
 /// Render the stub body serving navigation tab 'tab' (see the
 /// module mapping above), or None when no registered module
 /// serves it (Project, and styling which has no navigation
-/// tab yet). SettingsView falls back to its shell placeholder
-/// copy in the None case.
+/// tab yet). OCR also returns None here: SettingsView
+/// renders its retained OCR entity instead, and falls back
+/// to its shell placeholder copy only for tabs with neither.
 pub(crate) fn render_tab_stub(tab: SettingsTab) -> Option<AnyElement> {
     for registered in REGISTERED_TABS {
         if registered.serves(tab) {
@@ -158,8 +169,14 @@ mod tests {
     }
 
     #[test]
-    fn every_registered_tab_renders_a_stub_by_id() {
+    fn every_registered_tab_renders_a_stub_by_id_except_entity_rendered_ocr() {
         for tab in REGISTERED_TABS {
+            if tab.id == "ocr" {
+                // #112: OCR is a retained entity owned by
+                // SettingsView, not a stub.
+                assert!(render_stub_by_id(tab.id).is_none(), "OCR renders via its entity");
+                continue;
+            }
             assert!(
                 render_stub_by_id(tab.id).is_some(),
                 "registered tab {} must render its stub",
@@ -192,15 +209,14 @@ mod tests {
         assert_eq!(registered_id_for(SettingsTab::Advanced), Some("advanced"));
         assert_eq!(registered_id_for(SettingsTab::Updates), Some("advanced"));
         // descriptors_for returns the serving module's
-        // slice (still empty in the #110 stubs; Inpaint is
-        // filled by #113). Identity is asserted via the
-        // registration id above, not slice pointers: const
-        // promotion may give each REGISTERED_TABS expansion
-        // its own empty slice.
+        // slice (empty for the remaining #110 stubs; OCR
+        // is filled by #112 and Inpaint by #113). Identity
+        // is asserted via the registration id above, not
+        // slice pointers: const promotion may give each
+        // REGISTERED_TABS expansion its own empty slice.
         for tab in [
             SettingsTab::General,
             SettingsTab::Appearance,
-            SettingsTab::Ocr,
             SettingsTab::Inpaint,
             SettingsTab::Translation,
             SettingsTab::Advanced,
@@ -221,6 +237,9 @@ mod tests {
             }
             assert!(render_tab_stub(tab).is_some(), "{tab:?} must render a stub");
         }
+        // OCR (#112): filled slice, no stub (entity-rendered).
+        assert_eq!(descriptors_for(SettingsTab::Ocr).len(), 7);
+        assert!(render_tab_stub(SettingsTab::Ocr).is_none());
         // Project has no #110 module: empty slice, no stub.
         assert_eq!(registered_id_for(SettingsTab::Project), None);
         assert!(descriptors_for(SettingsTab::Project).is_empty());
@@ -240,10 +259,12 @@ mod tests {
         assert!(styling_tab.descriptors.is_empty(), "styling stub slice is empty");
         assert!(render_stub_by_id("styling").is_some());
         // Every registered slice is still the empty #110 stub
-        // except Inpaint, filled by #113; #111-#116 fill their
-        // own module's slice in place.
+        // except OCR (#112) and Inpaint (#113), filled in
+        // place; the remaining tab issues do the same.
         for tab in REGISTERED_TABS {
-            if tab.id == "inpaint" {
+            if tab.id == "ocr" {
+                assert_eq!(tab.descriptors.len(), 7, "OCR slice is filled by #112");
+            } else if tab.id == "inpaint" {
                 assert!(!tab.descriptors.is_empty(), "inpaint slice is filled by #113");
             } else {
                 assert!(tab.descriptors.is_empty(), "{} stub slice is empty", tab.id);

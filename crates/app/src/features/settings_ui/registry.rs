@@ -465,22 +465,31 @@ mod tests {
     }
 
     #[test]
-    fn production_registry_search_covers_the_filled_inpaint_slice() {
+    fn production_registry_search_covers_the_filled_tab_slices() {
         // #110 registers the mechanism; per-tab issues fill
-        // slices in place. Inpaint landed first (#113): its
-        // four descriptors are the whole production result
-        // until siblings fill theirs.
+        // slices in place. OCR (#112) and Inpaint (#113)
+        // have landed, so production search returns their
+        // descriptors in registration order (OCR slice
+        // first, then Inpaint) and nothing else yet.
         let all_ids: Vec<&str> = search_fields("").iter().map(|field| field.id).collect();
         assert_eq!(
             all_ids,
             [
+                "ocr_language",
+                "ocr_workers",
+                "ocr_text_score",
+                "ocr_min_text_height",
+                "ocr_max_text_height",
+                "ocr_merge_threshold",
+                "ocr_max_side_len",
                 "auto_inpaint",
                 "auto_inpaint_model",
                 "inpaint_backend",
                 "inpaint_radius"
             ]
         );
-        assert!(search_fields("font").is_empty());
+        assert_eq!(search_fields("ocr").len(), 7);
+        assert!(search_fields("font").is_empty(), "general slice not filled yet");
         assert_eq!(search_fields("radius").len(), 1);
         assert_eq!(search_fields("radius")[0].id, "inpaint_radius");
         // Tab metadata search covers all six registrations even
