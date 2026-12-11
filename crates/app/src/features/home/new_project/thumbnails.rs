@@ -25,7 +25,7 @@ use std::sync::Arc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, AppContext as _, Context, IntoElement, ObjectFit, ParentElement as _, RenderImage,
-    Styled as _, div, img, px,
+    Styled as _, StyledImage as _, div, img, px,
 };
 use easyscanlate_page_decode::DecodedPage;
 
