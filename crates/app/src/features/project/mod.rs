@@ -7,4 +7,7 @@
 
 pub(crate) mod model;
 
+// Re-exported as the feature boundary for the editor
+// consumer arriving in later Phase 2/3 issues.
+#[allow(unused_imports)]
 pub(crate) use model::ProjectModel;

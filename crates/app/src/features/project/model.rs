@@ -244,19 +244,22 @@ impl ProjectModel {
     /// position. Emits `EntryMoved` when an override existed;
     /// returns whether it fired.
     pub(crate) fn revert_transform(&mut self, entry_id: EntryId, cx: &mut Context<Self>) -> bool {
-        self.emit_opt(cx, self.project.revert_transform_with_event(entry_id))
+        let event = self.project.revert_transform_with_event(entry_id);
+        self.emit_opt(cx, event)
     }
 
     /// Soft-delete an entry. Emits `EntryDeleted` when an entry
     /// with that id exists; unknown ids are silent no-ops.
     pub(crate) fn delete_entry(&mut self, entry_id: EntryId, cx: &mut Context<Self>) -> bool {
-        self.emit_opt(cx, self.project.delete_entry_with_event(entry_id))
+        let event = self.project.delete_entry_with_event(entry_id);
+        self.emit_opt(cx, event)
     }
 
     /// Restore a soft-deleted entry. Emits `EntryRestored` when
     /// an entry was actually restored.
     pub(crate) fn restore_entry(&mut self, entry_id: EntryId, cx: &mut Context<Self>) -> bool {
-        self.emit_opt(cx, self.project.restore_entry_with_event(entry_id))
+        let event = self.project.restore_entry_with_event(entry_id);
+        self.emit_opt(cx, event)
     }
 
     /// Reorder one image's entries by position. Emits
@@ -284,13 +287,15 @@ impl ProjectModel {
     /// exists (including when already selected, matching the
     /// pure layer); unknown ids are silent no-ops.
     pub(crate) fn select_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) -> bool {
-        self.emit_opt(cx, self.project.select_profile_with_event(id))
+        let event = self.project.select_profile_with_event(id);
+        self.emit_opt(cx, event)
     }
 
     /// Remove a non-selected profile. Emits `ProfileRemoved`
     /// when a profile was actually removed.
     pub(crate) fn remove_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) -> bool {
-        self.emit_opt(cx, self.project.remove_profile_with_event(id))
+        let event = self.project.remove_profile_with_event(id);
+        self.emit_opt(cx, event)
     }
 
     /// Rename a profile. Emits `ProfileRenamed` when a profile
@@ -301,7 +306,8 @@ impl ProjectModel {
         new_name: impl Into<String>,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.emit_opt(cx, self.project.rename_profile_with_event(id, new_name))
+        let event = self.project.rename_profile_with_event(id, new_name);
+        self.emit_opt(cx, event)
     }
 
     /// Fork a fresh profile off the original when it is
@@ -360,7 +366,8 @@ impl ProjectModel {
     /// Remove an inpaint patch by stable id. Emits
     /// `InpaintRemoved` when a patch was actually removed.
     pub(crate) fn remove_inpaint_patch(&mut self, id: InpaintId, cx: &mut Context<Self>) -> bool {
-        self.emit_opt(cx, self.project.remove_inpaint_patch(id))
+        let event = self.project.remove_inpaint_patch(id);
+        self.emit_opt(cx, event)
     }
 
     /// Set an entry's note. Emits `NoteUpdated` once.
@@ -476,11 +483,19 @@ mod tests {
     }
 
     fn events(cx: &mut TestAppContext, recorder: &Entity<Recorder>) -> Vec<ModelEvent> {
-        recorder.read(cx).events.clone()
+        recorder.update(cx, |recorder, _cx| recorder.events.clone())
     }
 
     fn observed(cx: &mut TestAppContext, recorder: &Entity<Recorder>) -> usize {
-        recorder.read(cx).observed
+        recorder.update(cx, |recorder, _cx| recorder.observed)
+    }
+
+    fn dirty_when_observed(cx: &mut TestAppContext, recorder: &Entity<Recorder>) -> Vec<bool> {
+        recorder.update(cx, |recorder, _cx| recorder.dirty_when_observed.clone())
+    }
+
+    fn is_dirty(cx: &mut TestAppContext, model: &Entity<ProjectModel>) -> bool {
+        model.update(cx, |model, _cx| model.is_dirty())
     }
 
     #[test]
@@ -499,7 +514,7 @@ mod tests {
     #[gpui_kit::test]
     fn add_image_emits_once_notifies_once_and_marks_dirty(cx: &mut TestAppContext) {
         let (model, recorder) = setup(cx);
-        assert!(!model.read(cx).is_dirty());
+        assert!(!is_dirty(cx, &model));
         assert!(events(cx, &recorder).is_empty());
         assert_eq!(observed(cx, &recorder), 0);
 
@@ -514,9 +529,12 @@ mod tests {
         );
         assert_eq!(observed(cx, &recorder), 1);
         // The observer already sees the committed dirty flag.
-        assert_eq!(recorder.read(cx).dirty_when_observed, vec![true]);
-        assert!(model.read(cx).is_dirty());
-        assert_eq!(model.read(cx).project().image_count(), 1);
+        assert_eq!(dirty_when_observed(cx, &recorder), vec![true]);
+        assert!(is_dirty(cx, &model));
+        assert_eq!(
+            model.update(cx, |model, _cx| model.project().image_count()),
+            1
+        );
     }
 
     #[gpui_kit::test]
@@ -558,7 +576,7 @@ mod tests {
         );
         assert_eq!(observed(cx, &recorder), 1);
         assert_eq!(
-            model.read(cx).project().visible_count_for(image_id),
+            model.update(cx, |model, _cx| model.project().visible_count_for(image_id)),
             3
         );
     }
@@ -583,11 +601,10 @@ mod tests {
         );
         assert_eq!(observed(cx, &recorder), 1);
         assert_eq!(
-            model
-                .read(cx)
+            model.update(cx, |model, _cx| model
                 .project()
                 .display_text_for(entry_id)
-                .map(str::to_owned),
+                .map(str::to_owned)),
             Some("Hello".to_string())
         );
 
@@ -609,7 +626,10 @@ mod tests {
             ]
         );
         assert_eq!(observed(cx, &recorder), 2);
-        assert_eq!(model.read(cx).project().entry_style(entry_id), style);
+        assert_eq!(
+            model.update(cx, |model, _cx| model.project().entry_style(entry_id)),
+            style
+        );
     }
 
     #[gpui_kit::test]
@@ -668,12 +688,12 @@ mod tests {
         let deleted = model.update(cx, |model, cx| model.delete_entry(entry_id, cx));
         cx.run_until_parked();
         assert!(deleted);
-        assert!(model.read(cx).project().entry(entry_id).is_none());
+        assert!(model.update(cx, |model, _cx| model.project().entry(entry_id).is_none()));
 
         let restored = model.update(cx, |model, cx| model.restore_entry(entry_id, cx));
         cx.run_until_parked();
         assert!(restored);
-        assert!(model.read(cx).project().entry(entry_id).is_some());
+        assert!(model.update(cx, |model, _cx| model.project().entry(entry_id).is_some()));
 
         // Already visible: restore is a no-op in the pure layer.
         let restored_again = model.update(cx, |model, cx| model.restore_entry(entry_id, cx));
@@ -880,24 +900,27 @@ mod tests {
     fn save_state_changes_notify_observers_without_a_model_event(cx: &mut TestAppContext) {
         let (model, recorder, _image_id, entry_id) = setup_with_entry(cx);
         clear_recorder(cx, &recorder);
-        assert!(model.read(cx).is_dirty());
+        assert!(is_dirty(cx, &model));
 
         model.update(cx, |model, cx| {
             model.mark_saved(PathBuf::from("chapter.mmtl"), cx)
         });
         cx.run_until_parked();
-        assert!(!model.read(cx).is_dirty());
+        assert!(!is_dirty(cx, &model));
         assert_eq!(
-            model.read(cx).mmtl_path(),
-            Some(Path::new("chapter.mmtl"))
+            model.update(cx, |model, _cx| model.mmtl_path().map(Path::to_path_buf)),
+            Some(PathBuf::from("chapter.mmtl"))
         );
         assert_eq!(observed(cx, &recorder), 1);
-        assert_eq!(recorder.read(cx).dirty_when_observed, vec![false]);
+        assert_eq!(dirty_when_observed(cx, &recorder), vec![false]);
         assert!(events(cx, &recorder).is_empty());
 
         model.update(cx, |model, cx| model.set_status("Saved", cx));
         cx.run_until_parked();
-        assert_eq!(model.read(cx).status().as_str(), "Saved");
+        assert_eq!(
+            model.update(cx, |model, _cx| model.status().as_str().to_owned()),
+            "Saved"
+        );
         assert_eq!(observed(cx, &recorder), 2);
         assert!(events(cx, &recorder).is_empty());
 
@@ -909,7 +932,7 @@ mod tests {
         // The next domain mutation dirties again and emits.
         model.update(cx, |model, cx| model.set_note(entry_id, "after save".to_string(), cx));
         cx.run_until_parked();
-        assert!(model.read(cx).is_dirty());
+        assert!(is_dirty(cx, &model));
         assert_eq!(
             events(cx, &recorder),
             vec![ModelEvent::NoteUpdated { entry: entry_id }]
@@ -979,11 +1002,10 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(
-            model
-                .read(cx)
+            model.update(cx, |model, _cx| model
                 .project()
                 .display_text_for(entry_id)
-                .map(str::to_owned),
+                .map(str::to_owned)),
             Some("after drop".to_string())
         );
     }
