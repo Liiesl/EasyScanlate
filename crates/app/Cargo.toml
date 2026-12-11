@@ -22,6 +22,10 @@ updates = ["dep:velopack"]
 
 [dependencies]
 gpui-kit = { workspace = true }
+# Aurora backdrop raster (shell/aurora.rs): GPUI RenderImage frames
+# are built from image::Frame, so the already-workspace-pinned image
+# crate is a direct dependency (same 0.25 line GPUI itself uses).
+image = { workspace = true }
 rfd = { workspace = true }
 open = { workspace = true }
 serde_json = { workspace = true }
