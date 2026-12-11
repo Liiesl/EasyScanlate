@@ -17,6 +17,13 @@
 //! dispatch only, so the raw active view and its notify-once switch
 //! (P1-04) are unchanged for the placeholder tab bar scaffold.
 //!
+//! test-ui fake tab (#94): constructed with the test-ui
+//! constructor flag (the default `new` sets it from the empty
+//! `test-ui` cargo feature, which links no engine crates), the
+//! shell hosts `test_ui::TestUiView` - the fake white page and
+//! fake OCR entries built through the ProjectModel event path
+//! (`features::project::fake`) - instead of the gated views.
+//!
 //! Root host: the shell never creates a second Root and never renders
 //! dialog, sheet, or notification layers itself. `gpui_kit::open_window`
 //! mounts the one Root (in bootstrap) above this shell, and the Root
@@ -57,6 +64,7 @@ pub(crate) mod services;
 pub(crate) mod settings_observer;
 mod state;
 pub(crate) mod tab_bar;
+pub(crate) mod test_ui;
 pub(crate) mod theme;
 pub(crate) mod title_bar;
 
@@ -77,6 +85,7 @@ use self::tab_bar::{
     SelectFirstPlaceholderTab, SelectHomeTab, SelectSecondPlaceholderTab, ShellTabBar,
     ShellTabSelection,
 };
+use self::test_ui::TestUiView;
 use self::theme::AuroraSettings;
 use self::title_bar::ShellTitleBar;
 use state::{ActiveView, ShellState};
@@ -171,13 +180,36 @@ pub(crate) struct AppShell {
     /// placeholder tab the folder bar shows selected while the editor
     /// placeholder is hosted.
     placeholder_tab_ix: usize,
+    /// Fake project tab view (issue #94, test_ui.rs): retained
+    /// only when constructed with the test-ui flag. While set,
+    /// render dispatch hosts it instead of the gated views; the
+    /// raw active view stays Editor on the fake placeholder tab
+    /// so the chrome selection lines up when onboarding is
+    /// complete.
+    test_ui_view: Option<Entity<TestUiView>>,
 }
 
 impl AppShell {
+    /// Production construction: the test-ui flag follows the
+    /// `test-ui` cargo feature (empty feature, no engine crates
+    /// linked; see test_ui.rs and crates/app/Cargo.toml).
     pub(crate) fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
         startup: PreflightOutcome,
+    ) -> Self {
+        Self::new_with_test_ui(window, cx, startup, test_ui::test_ui_enabled_by_feature())
+    }
+
+    /// Construction with an explicit test-ui constructor flag
+    /// (issue #94, plan section 6.2): `true` retains the fake
+    /// project tab view and hosts it at boot, bypassing the
+    /// onboarding gate like the legacy `test-ui` boot.
+    pub(crate) fn new_with_test_ui(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        startup: PreflightOutcome,
+        test_ui_enabled: bool,
     ) -> Self {
         // Window close guard stub (plan section 3.3): registered while the
         // window is available in the open_window builder. The callback
@@ -207,6 +239,20 @@ impl AppShell {
             })
         };
         let home_view = cx.new(|cx| HomeView::new(cx));
+        // test-ui fake tab (#94): retained only under the flag.
+        // Its model is populated through the ProjectModel event
+        // path inside TestUiView::new (features/project/fake.rs).
+        let test_ui_view = if test_ui_enabled {
+            Some(cx.new(|cx| TestUiView::new(cx)))
+        } else {
+            None
+        };
+        let mut shell_state = ShellState::new();
+        if test_ui_enabled {
+            // Start on the editor placeholder whose tab-bar entry
+            // is the pre-existing fake project placeholder tab.
+            let _ = shell_state.set_active_view(ActiveView::Editor);
+        }
         // Tab-bar keyboard chrome (issue #90, plan section 4.3): Ctrl+1
         // is Home, Ctrl+2/Ctrl+3 are the placeholder document tabs. The
         // bindings are scoped to the shell key context tracked on the
@@ -238,7 +284,7 @@ impl AppShell {
         let shell_focus = cx.focus_handle();
         shell_focus.focus(window, cx);
         Self {
-            state: ShellState::new(),
+            state: shell_state,
             initial_mmtl_path: startup.initial_mmtl_path,
             _ipc_listener: startup.ipc_listener,
             settings_observer: SettingsObserver::new(),
@@ -249,7 +295,8 @@ impl AppShell {
             app_title: SharedString::from("EasyScanlate"),
             shell_focus,
             tab_bar_scroll: ScrollHandle::new(),
-            placeholder_tab_ix: 0,
+            placeholder_tab_ix: if test_ui_enabled { 1 } else { 0 },
+            test_ui_view,
         }
     }
 
@@ -263,6 +310,17 @@ impl AppShell {
 
     pub(crate) fn initial_mmtl_path(&self) -> Option<&Path> {
         self.initial_mmtl_path.as_deref()
+    }
+
+    /// Whether this shell was constructed with the test-ui
+    /// flag and therefore hosts the fake project tab (#94).
+    pub(crate) fn is_test_ui(&self) -> bool {
+        self.test_ui_view.is_some()
+    }
+
+    /// The retained fake project tab view, when test-ui is on.
+    pub(crate) fn test_ui_view(&self) -> Option<&Entity<TestUiView>> {
+        self.test_ui_view.as_ref()
     }
 
     pub(crate) fn active_view(&self) -> ActiveView {
@@ -406,6 +464,11 @@ impl AppShell {
     /// until its feature issue lands. Arms unify as AnyElement
     /// because each hosted view is a distinct type.
     fn render_active_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        // test-ui (#94): the fake tab bypasses the onboarding
+        // gate entirely, mirroring the legacy test-ui boot.
+        if let Some(view) = &self.test_ui_view {
+            return view.clone().into_any_element();
+        }
         match self.gated_active_view() {
             ActiveView::Onboarding => OnboardingPlaceholder::new().into_any_element(),
             ActiveView::Home => self.home_view.clone().into_any_element(),

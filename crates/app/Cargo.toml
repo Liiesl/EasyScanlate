@@ -19,6 +19,13 @@ path = "src/main.rs"
 default = ["file-assoc", "updates"]
 file-assoc = ["dep:winreg"]
 updates = ["dep:velopack"]
+# UI-dev fake project tab (issue #94): empty on purpose, mirroring the
+# legacy root package's `test-ui` feature name so the documented
+# `--features test-ui` command works on this package too. It enables
+# no optional dependency: the engine-pool handle above already pins
+# default-features = false, so a `test-ui` build links no
+# OCR/inpaint/styling/translation/engine crates.
+test-ui = []
 
 [dependencies]
 gpui-kit = { workspace = true }
