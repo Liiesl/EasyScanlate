@@ -14,6 +14,10 @@
 //! snapshot + apply step that persists through the next save.
 //! Real panels, the viewer, and runs follow in their own
 //! issues; they will depend on this module, never the reverse.
+//! P4-11 (#130) adds toolbar.rs (the vertical tool rail) and
+//! panels/actions.rs (the actions bar) as RenderOnce surfaces
+//! the editor mounts around the dock and feeds from snapshots;
+//! see those modules.
 
 pub(crate) mod editor_view;
 pub(crate) mod fake;
@@ -22,6 +26,7 @@ pub(crate) mod layout;
 pub(crate) mod model;
 pub(crate) mod panels;
 pub(crate) mod project_settings;
+pub(crate) mod toolbar;
 
 // Re-exported as the feature boundary for the editor
 // consumer arriving in later Phase 2/3 issues.

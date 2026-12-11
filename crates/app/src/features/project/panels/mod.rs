@@ -7,7 +7,10 @@
 //! results (the virtualized entry list). Layers, Viewer,
 //! and Styling remain placeholder entities in editor_view.rs
 //! until their own issues replace their bodies in place.
+//! P4-11 (#130) adds the RenderOnce actions bar (actions.rs)
+//! the editor mounts above the dock.
 
+pub(crate) mod actions;
 pub(crate) mod results;
 
 #[allow(unused_imports)]
