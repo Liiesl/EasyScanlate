@@ -4,7 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace]
-members = ["model", "translation", "ui", "settings", "mmtl", "engine-pool", "engine-pool/ocr", "engine-pool/segment", "engine-pool/styling", "engine-pool/inpaint", "engine-pool/model-store", "engine-pool/ort-env"]
+members = ["model", "translation", "ui", "settings", "mmtl", "engine-pool", "engine-pool/ocr", "engine-pool/segment", "engine-pool/styling", "engine-pool/inpaint", "engine-pool/model-store", "engine-pool/ort-env", "crates/app"]
+# The GPUI binary is the default build/run target while the Iced binary is
+# kept buildable with `cargo build -p easyscanlate` until the Phase 8 cutover.
+default-members = ["crates/app"]
 resolver = "3"
 exclude = ["iced", "rapidocr-core", "NeverLiieIcedWidgets"]
 
@@ -19,6 +22,9 @@ edition = "2024"
 # version in sync with `iced/` and `NeverLiieIcedWidgets/Cargo.toml:7`.
 # AGENT: search `iced/` for iced source (core/widget/winit/etc.), not crates.io.
 iced = { version = "0.14.0", features = ["image", "canvas", "advanced", "tokio"] }
+# GPUI Kit umbrella crate: pins matching gpui-pre crates. Do not list
+# gpui-pre separately or override one GPUI package (see P0-01 / ADR-0001).
+gpui-kit = "0.13"
 image = "0.25"
 bytes = "1.6"
 # TaskDialog path (custom button labels) for the crash reporter on Windows.
@@ -130,11 +136,37 @@ lucide-icons = { workspace = true }
 winreg = { version = "0.53", optional = true }
 velopack = { version = "1.2", optional = true }
 
+[build-dependencies]
+winres = "0.1"
+
 [profile.dev.package."*"]
 debug = "line-tables-only"
 
-[build-dependencies]
-winres = "0.1"
+# Keep GPUI, layout, and text shaping responsive in debug builds. These are
+# dependency-only overrides; application code stays at normal debug settings.
+[profile.dev.package.gpui-pre]
+opt-level = 3
+
+[profile.dev.package.gpui-component]
+opt-level = 3
+
+[profile.dev.package.gpui-kit]
+opt-level = 3
+
+[profile.dev.package.gpui-kit-assets]
+opt-level = 3
+
+[profile.dev.package.gpui-pre-platform]
+opt-level = 3
+
+[profile.dev.package.rustybuzz]
+opt-level = 3
+
+[profile.dev.package.taffy]
+opt-level = 3
+
+[profile.dev.package.ttf-parser]
+opt-level = 3
 
 [patch.crates-io]
 rapidocr-core = { path = "rapidocr-rs/crates/rapidocr-core" }

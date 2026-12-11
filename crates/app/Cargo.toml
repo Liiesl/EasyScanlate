@@ -1,0 +1,17 @@
+[package]
+name = "easyscanlate-gpui"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.100"
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "easyscanlate-gpui"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = { workspace = true }
+
+[build-dependencies]
+winres = "0.1"
