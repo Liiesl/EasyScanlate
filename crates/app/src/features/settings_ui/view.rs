@@ -40,13 +40,13 @@
 //! (ADR-0001 D7, #102): stored here for the tab issues and
 //! the #119 write helper, never reconstructed in this feature.
 //!
-//! Out of scope here, by issue boundary: settings fields and
-//! tab bodies (#110 registry/stubs, #111-#116 per-tab issues),
-//! Manage Models (#117), and the settings write helper (#119).
-//! The body shell below renders the active tab's placeholder
-//! heading only; #110 replaces it with descriptor-driven tab
-//! content keyed by SettingsTab and filtered by the retained
-//! search query (search.rs).
+//! Out of scope here, by issue boundary: real tab fields
+//! (#111-#116, one tab module each), Manage Models (#117),
+//! and the settings write helper (#119). The body below
+//! delegates to the #110 tab stubs (tabs/) and, while a
+//! search query is active, renders the registry descriptors
+//! it matches (registry.rs) -- built lazily at render time,
+//! never pre-built or stored.
 
 use std::cell::Cell;
 
@@ -66,7 +66,9 @@ use gpui_kit::{
 use crate::settings_state::SettingsState;
 
 use super::navigation::{SettingsNavigation, SettingsTab};
+use super::registry;
 use super::search::SettingsSearch;
+use super::tabs;
 
 /// Requested width of the settings dialog. The Dialog layer
 /// caps it at the viewport minus margins (dialog guide), so a
@@ -302,12 +304,19 @@ impl SettingsView {
             .child(button)
     }
 
-    /// The tab body shell: the active tab's heading inside its
-    /// retained per-tab scroll container, plus the search-mode
-    /// line while a query is active (legacy parity: a
-    /// non-blank query switches the body to the global
-    /// filtered view). Tab content itself is #110/#111+; this
-    /// shell renders no fields.
+    /// The tab body inside its retained per-tab scroll
+    /// container (#110 registry/stubs):
+    ///
+    /// - Search active (non-blank retained query; legacy
+    ///   parity): the global filtered view -- the registry
+    ///   descriptors matching the query, rendered lazily
+    ///   here from static data (label + home tab), or a
+    ///   no-match line when none do. No elements were
+    ///   pre-built to search.
+    /// - Otherwise: the active tab's registered stub
+    ///   (tabs/), which carries its own heading -- or, for
+    ///   a navigation tab with no #110 module (Project),
+    ///   the shell placeholder heading + copy below.
     fn render_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.active_tab();
         let scroll_handle = self.navigation.scroll_handle_for(active);
@@ -327,14 +336,7 @@ impl SettingsView {
             .p_4()
             .overflow_y_scroll()
             .track_scroll(&scroll_handle)
-            .debug_selector(|| SETTINGS_BODY_SELECTOR.to_string())
-            .child(div().text_xl().child(active.label()))
-            .child(
-                div().text_sm().text_color(muted).child(SharedString::from(format!(
-                    "The {} settings arrive in a later issue.",
-                    active.label()
-                ))),
-            );
+            .debug_selector(|| SETTINGS_BODY_SELECTOR.to_string());
         let query = self.search.trimmed_query(cx);
         if !query.is_empty() {
             body = body.child(
@@ -345,6 +347,41 @@ impl SettingsView {
                         "Search results for \u{201c}{query}\u{201d}"
                     ))),
             );
+            let matches = registry::search_fields(&query);
+            if matches.is_empty() {
+                body = body.child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child("No settings match this search."),
+                );
+            } else {
+                for field in matches {
+                    body = body.child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(field.label)
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child(field.tab.label()),
+                            ),
+                    );
+                }
+            }
+        } else if let Some(stub) = tabs::render_tab_stub(active) {
+            body = body.child(stub);
+        } else {
+            body = body
+                .child(div().text_xl().child(active.label()))
+                .child(
+                    div().text_sm().text_color(muted).child(SharedString::from(format!(
+                        "The {} settings arrive in a later issue.",
+                        active.label()
+                    ))),
+                );
         }
         body
     }

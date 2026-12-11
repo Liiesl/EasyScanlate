@@ -11,14 +11,16 @@
 //! so close restores focus (guide: coding-guides Root/dialog
 //! sections; NewProjectDialog precedent #106).
 //!
-//! Seams for the issues this one blocks, deliberately not
-//! built here:
+//! #110 lands the field-descriptor registry (registry.rs)
+//! and six tab stubs (tabs/), keyed by
+//! navigation::SettingsTab and filtered by the retained
+//! query in search.rs; view.rs renders matching descriptors
+//! lazily and delegates bodies to the stubs.
 //!
-//! - #110: the field-descriptor registry and tab stubs,
-//!   keyed by navigation::SettingsTab and filtered by the
-//!   retained query in search.rs; it replaces the body
-//!   placeholder in view.rs.
-//! - #111-#116: one module per tab body behind that registry.
+//! Seams for later issues, deliberately not built here:
+//!
+//! - #111-#116: real fields in each tab module behind that
+//!   registry (fill its DESCRIPTORS slice, replace its stub).
 //! - #117: Manage Models opens as a nested dialog above
 //!   Settings through the same Root layer; SettingsView's
 //!   stored DialogId keeps its own close targeted meanwhile.
@@ -27,7 +29,9 @@
 //!   SettingsView (ADR-0001 D7).
 
 pub(crate) mod navigation;
+pub(crate) mod registry;
 pub(crate) mod search;
+pub(crate) mod tabs;
 pub(crate) mod view;
 
 // Re-exported as the feature boundary for the shell, which owns
