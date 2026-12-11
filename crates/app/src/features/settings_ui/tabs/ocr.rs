@@ -886,7 +886,9 @@ mod tests {
             [
                 FieldValue::Choice("Korean".to_string()),
                 FieldValue::Number(2.0),
-                FieldValue::Number(0.7),
+                // f32 effective value: the legacy parser
+                // is f32, so 0.7 widens to its f32 value.
+                FieldValue::Number(f64::from(0.7f32)),
                 FieldValue::Number(10.0),
                 FieldValue::Number(100.0),
                 FieldValue::Number(0.5),
@@ -924,7 +926,10 @@ mod tests {
         assert_eq!(DESCRIPTORS[2].value(&settings), FieldValue::Number(0.5));
         assert_eq!(DESCRIPTORS[3].value(&settings), FieldValue::Number(10.0));
         assert_eq!(DESCRIPTORS[4].value(&settings), FieldValue::Number(100.0));
-        assert_eq!(DESCRIPTORS[5].value(&settings), FieldValue::Number(0.4));
+        assert_eq!(
+            DESCRIPTORS[5].value(&settings),
+            FieldValue::Number(f64::from(0.4f32))
+        );
         assert_eq!(DESCRIPTORS[6].value(&settings), FieldValue::Number(2000.0));
 
         // Parser clamps/floors on legacy-persisted text.
