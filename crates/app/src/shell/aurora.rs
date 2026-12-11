@@ -80,8 +80,8 @@ pub(crate) fn tiny_size(width: u32, height: u32) -> (u32, u32) {
 /// Convert a logical window size to whole pixels for cache keys.
 pub(crate) fn logical_size(size: Size<Pixels>) -> (u32, u32) {
     (
-        size.width.0.max(0.0).round() as u32,
-        size.height.0.max(0.0).round() as u32,
+        f32::from(size.width).max(0.0).round() as u32,
+        f32::from(size.height).max(0.0).round() as u32,
     )
 }
 
@@ -229,7 +229,7 @@ fn rasterize_image(key: &AuroraCacheKey) -> Arc<RenderImage> {
     );
     let buffer = image::RgbaImage::from_raw(key.tiny_width, key.tiny_height, pixels)
         .unwrap_or_else(|| image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 255])));
-    Arc::new(RenderImage::new(vec![image::Frame::new(buffer)].into()))
+    Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))
 }
 
 /// Cache key: config (base + blob token colors, dark/light), tiny
@@ -268,7 +268,7 @@ impl AuroraCacheKey {
             is_dark,
             tiny_width,
             tiny_height,
-            rem_size_bits: rem_size.0.to_bits(),
+            rem_size_bits: f32::from(rem_size).to_bits(),
         }
     }
 }
@@ -356,14 +356,6 @@ impl AuroraBackdrop {
             image: Some(cache.image_for(key)),
             fallback: theme.background,
         }
-    }
-}
-
-impl IntoElement for AuroraBackdrop {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
@@ -550,7 +542,7 @@ mod tests {
         let mut cache = AuroraCache::default();
         let first = cache.image_for(key(BASE, BLOBS, 2, true, 800, 600, 16.0));
         assert_eq!(cache.generation_count(), 1);
-        assert_eq!((first.size(0).width.0, first.size(0).height.0), (320.0, 240.0));
+        assert_eq!((first.size(0).width.0, first.size(0).height.0), (320, 240));
 
         // Same tiny buffer at double the window size: hit, same Arc.
         let again = cache.image_for(key(BASE, BLOBS, 2, true, 1600, 1200, 16.0));
@@ -604,10 +596,10 @@ mod tests {
         let viz = cx.add_empty_window();
 
         for (w, h, rem, tiny_w, tiny_h) in [
-            (800u32, 600u32, 16.0f32, 320.0f32, 240.0f32),
-            (1600, 1200, 16.0, 320.0, 240.0),
-            (1024, 768, 24.0, 320.0, 240.0),
-            (480, 800, 12.0, 192.0, 320.0),
+            (800u32, 600u32, 16.0f32, 320, 240),
+            (1600, 1200, 16.0, 320, 240),
+            (1024, 768, 24.0, 320, 240),
+            (480, 800, 12.0, 192, 320),
         ] {
             let image = cache.image_for(key(BASE, BLOBS, 3, true, w, h, rem));
             assert_eq!(
