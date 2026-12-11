@@ -506,8 +506,8 @@ mod tests {
     fn sync_preserves_tiers_by_id_across_reorder_and_delete() {
         let mut cache = PageCache::new();
         assert!(cache.sync(&[meta(1, "a.png"), meta(2, "b.png"), meta(3, "c.png")]));
-        let gen = cache.begin_generation();
-        assert!(cache.apply_thumb(gen, ImageId(1), Some(decoded(4, 6))));
+        let generation = cache.begin_generation();
+        assert!(cache.apply_thumb(generation, ImageId(1), Some(decoded(4, 6))));
         let thumb_ptr = Arc::as_ptr(cache.get(ImageId(1)).unwrap().thumb().unwrap());
 
         // Pure reorder: order follows the model, tiers follow
@@ -540,8 +540,8 @@ mod tests {
     fn sync_resets_tiers_when_the_source_path_changes() {
         let mut cache = PageCache::new();
         assert!(cache.sync(&[meta(1, "a.png")]));
-        let gen = cache.begin_generation();
-        assert!(cache.apply_thumb(gen, ImageId(1), Some(decoded(4, 6))));
+        let generation = cache.begin_generation();
+        assert!(cache.apply_thumb(generation, ImageId(1), Some(decoded(4, 6))));
         assert!(cache.get(ImageId(1)).unwrap().thumb().is_some());
 
         assert!(cache.sync(&[meta(1, "moved.png")]));
@@ -571,16 +571,16 @@ mod tests {
             "no full job is planned before its thumb exists"
         );
 
-        let gen = cache.begin_generation();
-        assert!(cache.apply_thumb(gen, ImageId(1), Some(decoded(4, 6))));
-        assert!(cache.apply_thumb(gen, ImageId(2), None));
+        let generation = cache.begin_generation();
+        assert!(cache.apply_thumb(generation, ImageId(1), Some(decoded(4, 6))));
+        assert!(cache.apply_thumb(generation, ImageId(2), None));
         assert_eq!(
             plan_ids(&cache),
             vec![(3, DecodeTier::Thumb), (1, DecodeTier::Full)],
             "thumb jobs first, then fulls for thumb-ready pages only; the failed page 2 drops out entirely"
         );
 
-        assert!(cache.apply_full(gen, ImageId(1), Some(decoded(40, 60))));
+        assert!(cache.apply_full(generation, ImageId(1), Some(decoded(40, 60))));
         assert_eq!(plan_ids(&cache), vec![(3, DecodeTier::Thumb)]);
     }
 
@@ -607,21 +607,21 @@ mod tests {
         );
         assert!(cache.get(ImageId(1)).unwrap().full().is_none());
 
-        let gen = cache.begin_generation();
-        assert!(!cache.apply_thumb(gen, ImageId(99), Some(decoded(4, 6))));
+        let generation = cache.begin_generation();
+        assert!(!cache.apply_thumb(generation, ImageId(99), Some(decoded(4, 6))));
     }
 
     #[test]
     fn failed_thumb_blocks_the_full_tier() {
         let mut cache = PageCache::new();
         assert!(cache.sync(&[meta(1, "a.png")]));
-        let gen = cache.begin_generation();
-        assert!(cache.apply_thumb(gen, ImageId(1), None));
+        let generation = cache.begin_generation();
+        assert!(cache.apply_thumb(generation, ImageId(1), None));
         let entry = cache.get(ImageId(1)).unwrap();
         assert!(entry.thumb_failed() && entry.image().is_none());
 
         assert!(
-            !cache.apply_full(gen, ImageId(1), Some(decoded(40, 60))),
+            !cache.apply_full(generation, ImageId(1), Some(decoded(40, 60))),
             "no full tier is ever applied over a failed thumb"
         );
         assert!(cache.decode_plan().is_empty());
@@ -631,10 +631,10 @@ mod tests {
     fn full_tier_prefers_over_thumb_for_drawing() {
         let mut cache = PageCache::new();
         assert!(cache.sync(&[meta(1, "a.png")]));
-        let gen = cache.begin_generation();
-        assert!(cache.apply_thumb(gen, ImageId(1), Some(decoded(4, 6))));
+        let generation = cache.begin_generation();
+        assert!(cache.apply_thumb(generation, ImageId(1), Some(decoded(4, 6))));
         let thumb_ptr = Arc::as_ptr(cache.get(ImageId(1)).unwrap().image().unwrap());
-        assert!(cache.apply_full(gen, ImageId(1), Some(decoded(40, 60))));
+        assert!(cache.apply_full(generation, ImageId(1), Some(decoded(40, 60))));
         assert_ne!(
             Arc::as_ptr(cache.get(ImageId(1)).unwrap().image().unwrap()),
             thumb_ptr,
@@ -654,12 +654,12 @@ mod tests {
             .collect();
         let mut cache = PageCache::with_max_full_bytes(8_000_000);
         assert!(cache.sync(&images));
-        let gen = cache.begin_generation();
+        let generation = cache.begin_generation();
         for id in 1..=100 {
-            assert!(cache.apply_thumb(gen, ImageId(id), Some(decoded(16, 16))));
+            assert!(cache.apply_thumb(generation, ImageId(id), Some(decoded(16, 16))));
         }
         for id in 1..=100 {
-            assert!(cache.apply_full(gen, ImageId(id), Some(decoded(200, 200))));
+            assert!(cache.apply_full(generation, ImageId(id), Some(decoded(200, 200))));
         }
 
         assert!(
@@ -691,15 +691,15 @@ mod tests {
     fn a_single_oversized_full_tier_is_kept_and_evicts_every_other() {
         let mut cache = PageCache::with_max_full_bytes(1_000);
         assert!(cache.sync(&[meta(1, "a.png"), meta(2, "b.png")]));
-        let gen = cache.begin_generation();
+        let generation = cache.begin_generation();
         for id in [1, 2] {
-            assert!(cache.apply_thumb(gen, ImageId(id), Some(decoded(4, 6))));
+            assert!(cache.apply_thumb(generation, ImageId(id), Some(decoded(4, 6))));
         }
-        assert!(cache.apply_full(gen, ImageId(1), Some(decoded(10, 10)))); // 400 B
+        assert!(cache.apply_full(generation, ImageId(1), Some(decoded(10, 10)))); // 400 B
         // Page 2's 160_000 B full alone exceeds the bound: it
         // is kept (a page must stay displayable) and page 1's
         // full tier is the one evicted.
-        assert!(cache.apply_full(gen, ImageId(2), Some(decoded(200, 200))));
+        assert!(cache.apply_full(generation, ImageId(2), Some(decoded(200, 200))));
         assert!(cache.get(ImageId(2)).unwrap().full().is_some());
         assert!(cache.get(ImageId(1)).unwrap().full().is_none());
         assert_eq!(cache.full_bytes(), 200 * 200 * 4);

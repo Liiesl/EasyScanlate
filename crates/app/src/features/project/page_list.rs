@@ -32,7 +32,8 @@ use std::sync::Arc;
 use easyscanlate_model::{ImageId, ImageMeta};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, IntoElement, ObjectFit, ParentElement as _, Render,
+    App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement as _, Render,
     Styled as _, StyledImage as _, Subscription, Task, Window, div, img,
 };
 
