@@ -1,0 +1,239 @@
+//! One entry row of the Results panel (issue #125, plan
+//! section 8.1): a RenderOnce value keyed by the stable
+//! EntryId.
+//!
+//! The retained panel entity owns the row snapshot, the
+//! selection, and the size table; each frame it hands the
+//! current row data to a fresh EntryRow and discards it
+//! (gpui-guide coding-guides: RenderOnce for value-like
+//! elements). The row itself owns no state beyond the press
+//! handler the panel supplies: clicks report back to the
+//! panel entity, which alone decides what a press means.
+//!
+//! Stable identity (issue #125 acceptance, guide: Stable
+//! identity): the element id is the ("entry-row", EntryId)
+//! pair - never the list index - so reordering or refreshing
+//! the model keeps a row's identity and the selection
+//! pointing at its EntryId. The debug selector mirrors the
+//! same stable key for tests.
+//!
+//! Row content is the Edit-mode slice of the legacy results
+//! row (ui/src/panel/results.rs): the selected profile's
+//! name over the entry's display text (selected-profile
+//! translation, OCR text as fallback - resolved by the panel
+//! snapshot through Project::display_text). The per-row
+//! delete/retranslate buttons and the panel editor are later
+//! issues (#130 actions bar; inline editing out of scope
+//! here); this row is read-only presentation plus selection
+//! and activation reporting. Profile/model pickers and the
+//! translation bar are #126 and do not live here.
+//!
+//! Heights are variable: the panel's VirtualList needs every
+//! row height up front (gpui-guide/base/virtual-list.md), so
+//! the snapshot estimates wrapped lines from the display text
+//! and the panel converts the estimate to pixels against the
+//! window rem size. The estimate is deliberately conservative
+//! (few characters per line) so wrapped text fits; the row
+//! clips any remainder inside its declared height.
+
+use std::rc::Rc;
+
+use easyscanlate_model::EntryId;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::*;
+
+/// Conservative characters-per-line estimate for wrapped row
+/// heights. Panel widths vary with the Dock layout, so the
+/// estimate assumes a narrow panel: real text wraps sooner in
+/// the estimate than on screen, never later.
+const CHARS_PER_LINE: usize = 26;
+
+/// Press report contract: the panel supplies one handler per
+/// row (capturing the row's EntryId and the panel entity)
+/// that forwards the mouse-down to the panel's selection and
+/// activation logic. The row decides nothing about what a
+/// press means.
+pub(crate) type EntryMouseDownHandler =
+    Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
+
+/// Stable debug selector for a row, derived from its
+/// EntryId exactly like the element id: two snapshots that
+/// move the same entry keep the same selector.
+pub(crate) fn entry_row_selector(id: EntryId) -> String {
+    format!("entry-row-{}", id.0)
+}
+
+/// Estimated wrapped line count of `text` at
+/// CHARS_PER_LINE characters per line. Explicit newlines
+/// always start a new line; empty text is one (empty) line.
+pub(crate) fn estimated_text_lines(text: &str) -> usize {
+    text.split('\n')
+        .map(|segment| {
+            let chars = segment.chars().count().max(1);
+            chars.div_ceil(CHARS_PER_LINE)
+        })
+        .sum()
+}
+
+/// Row height for `lines` estimated text lines at the given
+/// rem size: vertical padding (1 rem) + profile label line
+/// (1 rem) + gap (0.25 rem) + text lines (1.25 rem each,
+/// the text_sm leading). Keyed by `rem` so application zoom
+/// re-measures instead of clipping (coding-guides: cached
+/// layout must include window.rem_size() in its key).
+pub(crate) fn row_height(lines: usize, rem: Pixels) -> Pixels {
+    let rem = f32::from(rem);
+    let lines = lines.max(1) as f32;
+    px(rem * (1.0 + 1.0 + 0.25 + lines * 1.25))
+}
+
+/// One entry's snapshot row, retained by the panel across
+/// frames. All text is `SharedString` (coding-guides: Own
+/// persistent UI text with SharedString): cloning row data
+/// for a frame does not copy the text bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EntryRowData {
+    /// Stable entry identity; the row's element-id key.
+    pub(crate) id: EntryId,
+    /// Selected profile name shown above the text.
+    pub(crate) profile_name: SharedString,
+    /// Display text: selected-profile translation with OCR
+    /// fallback, resolved by the panel snapshot.
+    pub(crate) text: SharedString,
+    /// Estimated wrapped lines of `text` (see module docs).
+    pub(crate) lines: usize,
+}
+
+impl EntryRowData {
+    pub(crate) fn new(
+        id: EntryId,
+        profile_name: SharedString,
+        text: impl Into<SharedString>,
+    ) -> Self {
+        let text: SharedString = text.into();
+        let lines = estimated_text_lines(text.as_str());
+        Self {
+            id,
+            profile_name,
+            text,
+            lines,
+        }
+    }
+}
+
+/// A single results row. Value-like: constructed from the
+/// current snapshot row each render and discarded after the
+/// frame.
+#[derive(IntoElement)]
+pub(crate) struct EntryRow {
+    data: EntryRowData,
+    selected: bool,
+    height: Pixels,
+    on_mouse_down: EntryMouseDownHandler,
+}
+
+impl EntryRow {
+    pub(crate) fn new(
+        data: EntryRowData,
+        selected: bool,
+        height: Pixels,
+        on_mouse_down: EntryMouseDownHandler,
+    ) -> Self {
+        Self {
+            data,
+            selected,
+            height,
+            on_mouse_down,
+        }
+    }
+}
+
+impl RenderOnce for EntryRow {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let on_mouse_down = self.on_mouse_down.clone();
+        let id = self.data.id;
+        let selector = entry_row_selector(id);
+        let label_color = if self.selected {
+            theme.accent_foreground
+        } else {
+            theme.muted_foreground
+        };
+        let mut row = div()
+            .id(("entry-row", id.0))
+            .debug_selector(move || selector.clone())
+            .h(self.height)
+            .w_full()
+            .px_3()
+            .py_2()
+            .rounded(theme.radius)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                on_mouse_down(event, window, cx)
+            })
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(label_color)
+                    .child(self.data.profile_name.clone()),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(self.data.text.clone()),
+            );
+        if self.selected {
+            row = row.bg(theme.accent).text_color(theme.accent_foreground);
+        }
+        row
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use easyscanlate_model::EntryId;
+
+    use super::{estimated_text_lines, entry_row_selector, row_height};
+    use gpui_kit::{Pixels, px};
+
+    #[test]
+    fn line_estimate_counts_wrapping_and_newlines() {
+        assert_eq!(estimated_text_lines(""), 1);
+        assert_eq!(estimated_text_lines("short"), 1);
+        assert_eq!(estimated_text_lines("a\nb"), 2);
+        assert_eq!(estimated_text_lines("a\n\nb"), 3);
+        // 27 chars at 26 per line wraps to two lines.
+        assert_eq!(estimated_text_lines(&"x".repeat(27)), 2);
+        assert_eq!(estimated_text_lines(&"x".repeat(52)), 2);
+        assert_eq!(estimated_text_lines(&"x".repeat(53)), 3);
+    }
+
+    #[test]
+    fn row_height_grows_with_lines_and_rem() {
+        let rem = px(16.);
+        let one: Pixels = row_height(1, rem);
+        let two: Pixels = row_height(2, rem);
+        assert!(f32::from(two) > f32::from(one), "more lines, taller row");
+        // One extra text line is 1.25 rem.
+        assert!((f32::from(two) - f32::from(one) - 20.0).abs() < 0.01);
+        let zoomed: Pixels = row_height(1, px(20.));
+        assert!(
+            f32::from(zoomed) > f32::from(one),
+            "zoomed rem re-measures taller"
+        );
+    }
+
+    #[test]
+    fn row_identity_is_the_entry_id_not_the_position() {
+        // The same entry keeps its selector wherever it sits;
+        // distinct entries never share one - the acceptance
+        // "no index-based ElementIds" at the key level.
+        assert_eq!(entry_row_selector(EntryId(7)), "entry-row-7");
+        assert_eq!(entry_row_selector(EntryId(7)), entry_row_selector(EntryId(7)));
+        assert_ne!(entry_row_selector(EntryId(7)), entry_row_selector(EntryId(8)));
+    }
+}

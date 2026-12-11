@@ -10,10 +10,11 @@
 //! keeps the last serialized DockAreaState snapshot so the
 //! layout can be persisted and restored.
 //!
-//! Panels: Results, Layers, Viewer and Styling are real
-//! placeholder panel entities today, each implementing
-//! BasePanel (stable persisted panel_name) plus the component
-//! Panel (tab title). Later Phase 4/5 issues replace a
+//! Panels: Results is the real P4-06 panel entity;
+//! Layers, Viewer and Styling are placeholder panel
+//! entities today. Every panel implements BasePanel
+//! (stable persisted panel_name) plus the component Panel
+//! (tab title). Later Phase 4/5 issues replace a
 //! placeholder body in place - same entity type, same
 //! panel_name - so a layout saved by this skeleton restores
 //! into the real panels. Panel-local state stays on the
@@ -54,6 +55,11 @@ use gpui_kit::*;
 
 use super::layout::{self, DefaultLayoutSizes};
 use super::model::ProjectModel;
+use super::panels::results::ResultsPanel;
+// The Results panel owns its stable persisted name and
+// selector (P4-06); re-exported here so the factory seam
+// and this module's tests keep citing them unchanged.
+pub(crate) use super::panels::results::{RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR};
 
 /// DockArea id recorded in serialized layouts (the host's own
 /// persistence key; never rename without a schema bump).
@@ -65,9 +71,6 @@ pub(crate) const DOCK_AREA_ID: &str = "project-editor-dock";
 /// installs the default arrangement instead.
 pub(crate) const DOCK_SCHEMA_VERSION: usize = 1;
 
-/// Stable persisted name of the Results placeholder panel.
-/// Once chosen, never change it: saved layouts key on it.
-pub(crate) const RESULTS_PANEL_NAME: &str = "ResultsPanel";
 /// Stable persisted name of the Layers placeholder panel.
 pub(crate) const LAYERS_PANEL_NAME: &str = "LayersPanel";
 /// Stable persisted name of the Viewer placeholder panel.
@@ -77,8 +80,6 @@ pub(crate) const STYLING_PANEL_NAME: &str = "StylingPanel";
 
 /// Debug selector for the whole editor surface.
 pub(crate) const EDITOR_SELECTOR: &str = "project-editor";
-/// Debug selector for the Results placeholder panel body.
-pub(crate) const RESULTS_PANEL_SELECTOR: &str = "project-editor-results-panel";
 /// Debug selector for the Layers placeholder panel body.
 pub(crate) const LAYERS_PANEL_SELECTOR: &str = "project-editor-layers-panel";
 /// Debug selector for the Viewer placeholder panel body.
@@ -86,7 +87,7 @@ pub(crate) const VIEWER_PANEL_SELECTOR: &str = "project-editor-viewer-panel";
 /// Debug selector for the Styling placeholder panel body.
 pub(crate) const STYLING_PANEL_SELECTOR: &str = "project-editor-styling-panel";
 
-/// One of the four editor placeholder panels. The macro is
+/// One of the remaining editor placeholder panels. The macro is
 /// the skeleton seam: a later issue replaces the invocation
 /// body (render and panel-local state) while keeping the
 /// entity type and panel_name, so persisted layouts restore
@@ -181,11 +182,11 @@ macro_rules! placeholder_panel {
     };
 }
 
-placeholder_panel!(
-    /// Results placeholder panel (P4-06 replaces the body).
-    ResultsPanel, RESULTS_PANEL_NAME, "Results", RESULTS_PANEL_SELECTOR,
-    "Entry rows arrive in a later issue."
-);
+// ResultsPanel is the real panel entity
+// (super::panels::results, P4-06), not macro-built here:
+// its body owns retained list/selection state the
+// placeholder shape cannot express. Same entity role and
+// persisted name as the placeholder it replaces.
 placeholder_panel!(
     /// Layers placeholder panel (its real issue replaces the body).
     LayersPanel, LAYERS_PANEL_NAME, "Layers", LAYERS_PANEL_SELECTOR,
