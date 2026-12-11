@@ -44,8 +44,8 @@ use gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::{
-    App, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div,
+    App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, Subscription, Window, div,
 };
 
 /// Label of the standalone dropdown option (legacy `SeriesOption`
@@ -305,7 +305,7 @@ impl SeriesPicker {
                 .focus_handle(cx)
                 .focus(window, cx);
         } else {
-            self.combobox.read(cx).focus(window, cx);
+            self.combobox.update(cx, |state, cx| state.focus(window, cx));
         }
     }
 

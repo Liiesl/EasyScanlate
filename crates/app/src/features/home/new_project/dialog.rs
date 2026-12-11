@@ -51,9 +51,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    App, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div,
+    App, AppContext as _, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, Subscription, Window, div,
 };
 
 use super::intake::NewProjectIntake;
@@ -435,7 +435,8 @@ impl NewProjectDialog {
                 self.inputs.path().read(cx).focus_handle(cx).focus(window, cx);
             }
             Some(NewProjectField::Series) => {
-                self.series_picker.read(cx).focus(window, cx);
+                self.series_picker
+                    .update(cx, |picker, cx| picker.focus(window, cx));
             }
             Some(NewProjectField::Language) => {
                 self.inputs
