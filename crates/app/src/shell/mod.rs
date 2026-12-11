@@ -913,46 +913,75 @@ mod tests {
     /// title-bar Settings button opens the Root-hosted settings
     /// dialog with the search input focused; closing it through
     /// the entity returns focus to the Settings button.
+    ///
+    /// Uses a real open_window (NewProjectDialog root-test
+    /// precedent): add_window_view does not install the
+    /// component Root entity the dialog layer looks up, so
+    /// window.open_dialog would panic there (gpui-component
+    /// root.rs: "component window state is missing").
     #[gpui_kit::test]
     fn settings_button_opens_dialog_and_close_restores_focus(cx: &mut TestAppContext) {
         use gpui_kit::Focusable as _;
-        use gpui_kit::{Modifiers, MouseButton};
+        use gpui_kit::{Modifiers, MouseButton, VisualTestContext, WindowOptions};
+
+        /// The output of a task the test has already run to
+        /// completion (same helper shape as the dialog tests).
+        fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
+            use std::future::Future as _;
+            let mut task = std::pin::pin!(task);
+            match task
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            {
+                std::task::Poll::Ready(output) => output,
+                std::task::Poll::Pending => {
+                    panic!("the task has not finished; run the executor first")
+                }
+            }
+        }
 
         cx.update(init_app);
-        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
-        cx.update(|window, cx| window.render_frame(cx));
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| AppShell::new(window, cx, startup()))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, shell) = ready(opening).expect("shell window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
 
         let settings_view = shell.read_with(cx, |shell, _cx| shell.settings_view.clone());
         let settings_focus = shell.read_with(cx, |shell, _cx| shell.settings_focus.clone());
         assert!(!settings_view.read_with(cx, |view, _cx| view.is_open()));
 
-        let button = cx
+        vcx.update(|window, cx| window.render_frame(cx));
+        let button = vcx
             .debug_bounds(super::title_bar::SETTINGS_BUTTON_SELECTOR)
             .expect("Settings button is drawn in the title bar");
-        cx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::default());
-        cx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
-        cx.update(|window, cx| window.render_frame(cx));
+        vcx.update(|window, cx| window.render_frame(cx));
         assert!(
             settings_view.read_with(cx, |view, _cx| view.is_open()),
             "Settings button must open the settings dialog"
         );
         let search_input =
             settings_view.read_with(cx, |view, _cx| view.search().input().clone());
-        cx.update(|window, cx| {
+        vcx.update(|window, cx| {
             assert!(
                 search_input.read(cx).focus_handle(cx).is_focused(window),
                 "opening settings must focus the search input"
             );
         });
 
-        cx.update(|window, cx| {
+        vcx.update(|window, cx| {
             settings_view.update(cx, |view, cx| view.close(window, cx));
         });
         cx.run_until_parked();
-        cx.update(|window, cx| window.render_frame(cx));
+        vcx.update(|window, cx| window.render_frame(cx));
         assert!(!settings_view.read_with(cx, |view, _cx| view.is_open()));
-        cx.update(|window, _cx| {
+        vcx.update(|window, _cx| {
             assert!(
                 settings_focus.is_focused(window),
                 "closing settings must restore focus to the Settings button"
