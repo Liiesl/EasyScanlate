@@ -311,7 +311,8 @@ impl AppShell {
         // a second Root or a rendered overlay.
         let settings_view = {
             let settings = services.settings().clone();
-            cx.new(|cx| SettingsView::new(window, cx, settings))
+            let translation_session = services.translation_session().clone();
+            cx.new(|cx| SettingsView::new(window, cx, settings, translation_session))
         };
         let settings_focus = cx.focus_handle().tab_stop(true);
         // Tab-bar keyboard chrome (issue #90, plan section 4.3): Ctrl+1
