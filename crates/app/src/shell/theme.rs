@@ -664,7 +664,13 @@ mod tests {
         let main = [59, 6, 0, 255];
         let (h_before, _, _) = color_to_hsv(main);
         let (h_after, _, _) = color_to_hsv(aurora_accent_color(main, true));
-        assert_eq!(h_before, h_after);
+        // Legacy asserted exact hue equality on float colors; the
+        // byte-domain port quantizes to 8-bit channels, which can
+        // shift the recovered hue by one degree (5 vs 6 here). The
+        // derivation keeps the hue sector; assert within that bound
+        // (circularly) instead of exact equality.
+        let diff = (h_before - h_after).abs();
+        assert!(diff <= 1 || diff >= 359, "hue drifted {h_before} -> {h_after}");
 
         let grey = [128, 128, 128, 255];
         assert_eq!(aurora_accent_color(grey, true), FALLBACK_ACCENT_DARK);
