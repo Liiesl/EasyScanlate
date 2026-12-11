@@ -45,7 +45,7 @@ jobs:
           export VELPK_VERSION="${{ steps.version.outputs.VERSION }}"
           export VPK_PACK_VERSION="${{ steps.version.outputs.VERSION }}"
           export VERSION="${{ steps.version.outputs.VERSION }}"
-          cargo build --release --features file-assoc
+          cargo build --release -p easyscanlate --features file-assoc
 
       - name: Stage files
         shell: pwsh

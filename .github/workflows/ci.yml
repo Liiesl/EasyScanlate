@@ -20,24 +20,22 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           submodules: recursive
 
-      # System libraries the tree needs on Linux (iced/winit + wgpu,
-      # openssl-sys via reqwest, zstd/ring C builds), plus cmake/pkg-config
-      # for *-sys build scripts.
+      # GPUI Kit Linux dependencies plus the C/C++ toolchain.
       - name: Install system dependencies
         run: |
           sudo apt-get update -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3
           sudo apt-get install -y --no-install-recommends -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 \
             gcc g++ clang cmake pkg-config \
-            libfontconfig-dev libwayland-dev \
+            libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev \
             libxkbcommon-x11-dev libx11-dev libx11-xcb-dev libxcb1-dev \
-            libssl-dev libzstd-dev \
+            libssl-dev libzstd-dev libasound2-dev \
             vulkan-validationlayers libvulkan1
 
       - name: Install Rust
@@ -46,16 +44,12 @@ jobs:
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ubuntu-check
+          shared-key: ubuntu-gpui-check
 
       - name: Install Forge
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh
           echo "$HOME/.forge/bin" >> "$GITHUB_PATH"
 
-      # Excludes the Windows-only defaults: file-assoc (winreg does not
-      # compile off Windows), directml (DirectML execution provider) and
-      # updates (Velopack). Those code paths are stubbed/cfg'd out in
-      # non-Windows builds, so nothing else needs to change.
-      - name: Forge check
-        run: forge check --no-default-features --features ocr,inpaint,styling,translation,segment,models
+      - name: Forge check (GPUI)
+        run: forge check -p easyscanlate-gpui
