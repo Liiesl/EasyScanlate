@@ -249,7 +249,10 @@ mod tests {
     use std::rc::Rc;
 
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    use gpui_kit::{
+        Context, IntoElement, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext,
+        Window,
+    };
 
     use super::{
         ACTIONS_BAR_SELECTOR, ActionsBar, ActionsBarSnapshot, OCR_BUTTON_SELECTOR,

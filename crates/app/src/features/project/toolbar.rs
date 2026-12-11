@@ -370,7 +370,10 @@ mod tests {
     use std::rc::Rc;
 
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+    use gpui_kit::{
+        Context, IntoElement, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext,
+        Window, point, px,
+    };
 
     use super::{
         ManualToolMode, TOOL_RAIL_INPAINT_LAYER_SELECTOR, TOOL_RAIL_MANUAL_GROUP_SELECTOR,
