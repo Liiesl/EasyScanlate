@@ -9,6 +9,14 @@
 //! stays in the feature views it hosts; today those are placeholders
 //! dispatched from [`ActiveView`].
 //!
+//! Onboarding gate (P1-08, plan section 4.3): each render reads the
+//! onboarding completion flag from the settings store and maps the
+//! raw active view through [`gated_view`] - incomplete always hosts
+//! the onboarding placeholder, complete hosts Home unless the editor
+//! placeholder is explicitly active. The gate lives in the shell
+//! dispatch only, so the raw active view and its notify-once switch
+//! (P1-04) are unchanged for the placeholder tab bar scaffold.
+//!
 //! Root host: the shell never creates a second Root and never renders
 //! dialog, sheet, or notification layers itself. `gpui_kit::open_window`
 //! mounts the one Root (in bootstrap) above this shell, and the Root
@@ -39,11 +47,47 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::*;
 
+use crate::features::home::HomePlaceholder;
+use crate::features::onboarding::OnboardingPlaceholder;
 use crate::preflight::{IpcListener, PreflightOutcome};
 use self::aurora::{AuroraBackdrop, AuroraCache, logical_size};
 use self::settings_observer::SettingsObserver;
 use self::theme::AuroraSettings;
 use state::{ActiveView, ShellState};
+
+/// Whether a stored onboarding flag/version pair counts as complete.
+/// Mirrors the legacy boot gate (`src/app.rs`): the flag must be set
+/// and the stored version must reach the current wizard version, so
+/// a stale completion from an older wizard re-gates on this build.
+fn is_onboarding_completed(completed: bool, version: u32) -> bool {
+    completed && version >= easyscanlate_settings::CURRENT_ONBOARDING_VERSION
+}
+
+/// Read onboarding completion from the settings store. Called per
+/// render (like the aurora snapshot in `Render`), so a later wizard
+/// flipping the stored flag takes effect on the next frame with no
+/// extra subscription - the D7 settings entity replaces this read
+/// without moving the gate (plan section 4.3).
+fn onboarding_completed_from_store() -> bool {
+    easyscanlate_settings::get(|s| {
+        is_onboarding_completed(s.onboarding_completed, s.onboarding_version)
+    })
+}
+
+/// Onboarding gate (plan section 4.3): map the raw active view to
+/// the view the shell actually hosts for a stored completion state.
+/// Incomplete always hosts Onboarding (blocking, as legacy); once
+/// complete, a raw Onboarding falls through to Home (there is no
+/// onboarding left to show) and other raw views pass through.
+fn gated_view(active: ActiveView, onboarding_completed: bool) -> ActiveView {
+    if !onboarding_completed {
+        return ActiveView::Onboarding;
+    }
+    match active {
+        ActiveView::Onboarding => ActiveView::Home,
+        other => other,
+    }
+}
 
 /// Shell entity: owns startup state and the active placeholder view,
 /// composes the title-bar / tab-bar placeholder regions and the active
@@ -104,6 +148,14 @@ impl AppShell {
         self.state.active_view()
     }
 
+    /// Active view after the onboarding gate: the raw switch state
+    /// mapped through the stored completion flag (see [`gated_view`]).
+    /// Render dispatch and the tab-bar selection both read this, so
+    /// the chrome never advertises a view the gate would not host.
+    fn gated_active_view(&self) -> ActiveView {
+        gated_view(self.active_view(), onboarding_completed_from_store())
+    }
+
     /// Switch the hosted placeholder view. Notifies exactly once when the
     /// view actually changes; a same-view switch is a no-op.
     pub(crate) fn set_active_view(&mut self, view: ActiveView, cx: &mut Context<Self>) {
@@ -151,7 +203,7 @@ impl AppShell {
     /// issue; switching goes through [`Self::set_active_view`].
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         TabBar::new("shell-views")
-            .selected_index(self.active_view().index())
+            .selected_index(self.gated_active_view().index())
             .on_click(cx.listener(|this, index, _window, cx| {
                 if let Some(view) = ActiveView::from_index(*index) {
                     this.set_active_view(view, cx);
@@ -165,21 +217,23 @@ impl AppShell {
     }
 
     /// Render dispatch to the placeholder feature views. No feature logic
-    /// beyond composition lives here.
-    fn render_active_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        match self.active_view() {
-            ActiveView::Onboarding => self.render_placeholder(cx, ActiveView::Onboarding),
-            ActiveView::Home => self.render_placeholder(cx, ActiveView::Home),
-            ActiveView::Editor => self.render_placeholder(cx, ActiveView::Editor),
+    /// beyond composition lives here. Onboarding/Home dispatch goes
+    /// through the onboarding gate (see module docs); the editor
+    /// placeholder stays shell-local until its feature issue lands.
+    /// Arms unify as AnyElement because each placeholder is a
+    /// distinct RenderOnce type.
+    fn render_active_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        match self.gated_active_view() {
+            ActiveView::Onboarding => OnboardingPlaceholder::new().into_any_element(),
+            ActiveView::Home => HomePlaceholder::new().into_any_element(),
+            ActiveView::Editor => self.render_editor_placeholder(cx).into_any_element(),
         }
     }
 
-    fn render_placeholder(&self, cx: &mut Context<Self>, view: ActiveView) -> impl IntoElement {
-        let detail = match view {
-            ActiveView::Onboarding => "First-run setup arrives in a later issue.",
-            ActiveView::Home => "The project home arrives in a later issue.",
-            ActiveView::Editor => "The project editor arrives in a later issue.",
-        };
+    /// Editor placeholder, the one shell-local placeholder left:
+    /// Onboarding and Home moved to their feature modules in P1-08.
+    fn render_editor_placeholder(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let detail = "The project editor arrives in a later issue.";
         div()
             .flex()
             .flex_1()
@@ -191,7 +245,7 @@ impl AppShell {
                     .flex_col()
                     .items_center()
                     .gap_2()
-                    .child(view.label())
+                    .child(ActiveView::Editor.label())
                     .child(
                         div()
                             .text_color(cx.theme().muted_foreground)
@@ -262,7 +316,7 @@ mod tests {
     use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt as _;
 
-    use super::{ActiveView, AppShell};
+    use super::{ActiveView, AppShell, gated_view, is_onboarding_completed};
     use crate::bootstrap::init_app;
     use crate::preflight::PreflightOutcome;
 
@@ -271,6 +325,36 @@ mod tests {
             initial_mmtl_path: None,
             ipc_listener: None,
         }
+    }
+
+    /// Onboarding gate, both stored states (issue #93 acceptance):
+    /// incomplete blocks every raw view onto Onboarding; complete
+    /// falls a raw Onboarding through to Home and passes the rest.
+    /// Pure mapping only - tests must not write the shared settings
+    /// store (process-global, persists to disk; see settings_observer
+    /// tests), so the flag/version pair is fed directly.
+    #[test]
+    fn onboarding_gate_switches_on_stored_flag() {
+        for view in ActiveView::ALL {
+            assert_eq!(
+                gated_view(view, false),
+                ActiveView::Onboarding,
+                "incomplete onboarding must host {view:?} as Onboarding"
+            );
+        }
+        assert_eq!(gated_view(ActiveView::Onboarding, true), ActiveView::Home);
+        assert_eq!(gated_view(ActiveView::Home, true), ActiveView::Home);
+        assert_eq!(gated_view(ActiveView::Editor, true), ActiveView::Editor);
+    }
+
+    #[test]
+    fn onboarding_completion_requires_current_version() {
+        let current = easyscanlate_settings::CURRENT_ONBOARDING_VERSION;
+        assert!(is_onboarding_completed(true, current));
+        assert!(is_onboarding_completed(true, current + 1));
+        // Flag set by an older wizard version does not count complete.
+        assert!(!is_onboarding_completed(true, current - 1));
+        assert!(!is_onboarding_completed(false, current));
     }
 
     /// Active-view switching through the shell method: starts on
