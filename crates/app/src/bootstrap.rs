@@ -1,0 +1,120 @@
+//! GPUI runtime bootstrap (plan section 3.3, guide: coding-guides
+//! Bootstrap section).
+//!
+//! Sequence: gpui_kit::init(cx) once, settings init, theme sync - all
+//! before the first view is built - then exactly one open_window whose
+//! view gpui_kit::open_window wraps in exactly one Root. Never add a
+//! second Root around the shell. Shutdown is the framework default
+//! (QuitMode::Default quits when the last window closes on
+//! Windows/Linux), so closing the one window exits run cleanly.
+
+use gpui_kit::assets::Assets;
+use gpui_kit::component::Theme;
+use gpui_kit::*;
+
+use crate::preflight::PreflightOutcome;
+use crate::shell::AppShell;
+
+/// Run the GPUI application. startup is the P1-02 preflight outcome;
+/// ownership moves into the shell view for the process lifetime.
+pub(crate) fn run(startup: PreflightOutcome) {
+    application().with_assets(Assets).run(move |cx| {
+        init_app(cx);
+        open_shell_window(cx, startup).detach_and_log_err(cx);
+    });
+}
+
+/// One-time app initialization, before any component-backed view exists:
+/// GPUI Kit layers first, then the settings store, then theme sync from
+/// settings so the first frame already uses the configured base font.
+pub(crate) fn init_app(cx: &mut App) {
+    gpui_kit::init(cx);
+    easyscanlate_settings::init();
+    sync_theme_from_settings(cx);
+}
+
+/// Apply the persisted UI base font size (plan section 10.1: the theme
+/// base font is the app zoom control). Aurora palette sync arrives with
+/// the backdrop work; P1-03 syncs the font size only.
+pub(crate) fn sync_theme_from_settings(cx: &mut App) {
+    let font_size = easyscanlate_settings::get(|settings| settings.ui_font_size);
+    // A stored 0 would collapse the rem scale; clamp to a usable minimum.
+    let font_size = font_size.max(1) as f32;
+    Theme::update(cx, |theme| {
+        theme.font_size = px(font_size);
+    });
+}
+
+/// Open the application's one window. gpui_kit::open_window wraps the
+/// returned AppShell in the window's single Root (kit source:
+/// base::Root::new(view, window, cx)); do not wrap again here.
+pub(crate) fn open_shell_window(
+    cx: &mut App,
+    startup: PreflightOutcome,
+) -> Task<Result<(AnyWindowHandle, Entity<AppShell>)>> {
+    open_window(WindowOptions::default(), cx, move |_window, cx| {
+        cx.new(move |_| AppShell::new(startup))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use gpui_kit::base::Root;
+    use gpui_kit::component::Theme;
+    use gpui_kit::{TestAppContext, px};
+
+    use super::{init_app, open_shell_window};
+    use crate::preflight::PreflightOutcome;
+
+    /// The output of a task the test has already run to completion, e.g. an
+    /// open_window request after run_until_parked (kit test fixture).
+    fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
+        use std::future::Future as _;
+        let mut task = std::pin::pin!(task);
+        match task
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        {
+            std::task::Poll::Ready(output) => output,
+            std::task::Poll::Pending => panic!("the task has not finished; run the executor first"),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn bootstrap_opens_one_window_with_one_root(cx: &mut TestAppContext) {
+        // Same init sequence as production bootstrap, before any view.
+        cx.update(init_app);
+
+        // Theme sync ran before the first frame: base font matches settings.
+        let expected_font_size = easyscanlate_settings::get(|s| s.ui_font_size);
+        cx.update(|cx| {
+            assert_eq!(
+                Theme::global(cx).font_size,
+                px(expected_font_size.max(1) as f32)
+            );
+        });
+
+        let startup = PreflightOutcome {
+            initial_mmtl_path: Some(PathBuf::from("project.mmtl")),
+            ipc_listener: None,
+        };
+        let opening = cx.update(|cx| open_shell_window(cx, startup));
+        cx.run_until_parked();
+        let (handle, shell) = ready(opening).expect("shell window opens");
+
+        // Exactly one window, and its root view is the one kit Root that
+        // gpui_kit::open_window mounts around the shell.
+        assert_eq!(cx.windows().len(), 1);
+        assert!(handle.downcast::<Root>().is_some());
+
+        // The mounted view is the production AppShell owning the outcome.
+        cx.update(|cx| {
+            assert_eq!(
+                shell.read(cx).initial_mmtl_path().map(Path::to_path_buf),
+                Some(PathBuf::from("project.mmtl"))
+            );
+        });
+    }
+}
