@@ -942,14 +942,14 @@ mod tests {
     fn initial_controls_mirror_the_settings_snapshot(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let settings = cx.new(|_| SettingsState::new(custom_settings()));
-        let (tab, mut vcx) = cx.add_window_view(|window, cx| {
+        let (tab, vcx) = cx.add_window_view(|window, cx| {
             InpaintTab::new(window, cx, settings.clone())
         });
 
         // Lama backend selected; stored Mixed displays as
         // Telea while style detection is off; radius text
         // is the stored string verbatim.
-        let initial = tab.read_with(&vcx, |tab, cx| {
+        let initial = tab.read_with(vcx, |tab, cx| {
             (
                 tab.backend_select().read(cx).selected_value().copied(),
                 tab.auto_model_select().read(cx).selected_value().copied(),
@@ -965,7 +965,7 @@ mod tests {
     fn handlers_persist_and_radius_commits_canonically(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let settings = cx.new(|_| SettingsState::new(custom_settings()));
-        let (tab, mut vcx) = cx.add_window_view(|window, cx| {
+        let (tab, vcx) = cx.add_window_view(|window, cx| {
             InpaintTab::new(window, cx, settings.clone())
         });
 
@@ -975,13 +975,13 @@ mod tests {
         vcx.update(|window, cx| {
             tab.update(cx, |tab, cx| tab.set_auto_inpaint(true, window, cx));
         });
-        assert!(settings.read_with(&vcx, |state, _cx| state.settings().auto_inpaint));
-        assert_eq!(settings.read_with(&vcx, |state, _cx| state.revision()), 1);
+        assert!(settings.read_with(vcx, |state, _cx| state.settings().auto_inpaint));
+        assert_eq!(settings.read_with(vcx, |state, _cx| state.revision()), 1);
         vcx.update(|window, cx| {
             tab.update(cx, |tab, cx| tab.set_auto_inpaint(true, window, cx));
         });
         assert_eq!(
-            settings.read_with(&vcx, |state, _cx| state.revision()),
+            settings.read_with(vcx, |state, _cx| state.revision()),
             1,
             "unchanged writes must not persist or notify again"
         );
@@ -991,13 +991,13 @@ mod tests {
             tab.update(cx, |tab, cx| tab.select_backend(InpaintBackend::Telea, window, cx));
         });
         assert_eq!(
-            settings.read_with(&vcx, |state, _cx| state.settings().inpaint_backend),
+            settings.read_with(vcx, |state, _cx| state.settings().inpaint_backend),
             InpaintBackend::Telea
         );
 
         // Radius commit canonicalizes "0" to the legacy
         // minimum "1" in both the store and the input.
-        let radius_input = tab.read_with(&vcx, |tab, _cx| tab.radius_input().clone());
+        let radius_input = tab.read_with(vcx, |tab, _cx| tab.radius_input().clone());
         vcx.update(|window, cx| {
             radius_input.update(cx, |input, cx| input.set_value("0", window, cx));
         });
@@ -1005,11 +1005,11 @@ mod tests {
             tab.update(cx, |tab, cx| tab.commit_radius(window, cx));
         });
         assert_eq!(
-            settings.read_with(&vcx, |state, _cx| state.settings().inpaint_radius.clone()),
+            settings.read_with(vcx, |state, _cx| state.settings().inpaint_radius.clone()),
             "1"
         );
         assert_eq!(
-            radius_input.read_with(&vcx, |input, _cx| input.value().to_string()),
+            radius_input.read_with(vcx, |input, _cx| input.value().to_string()),
             "1"
         );
 
@@ -1021,7 +1021,7 @@ mod tests {
             tab.update(cx, |tab, cx| tab.commit_radius(window, cx));
         });
         assert_eq!(
-            settings.read_with(&vcx, |state, _cx| state.settings().inpaint_radius.clone()),
+            settings.read_with(vcx, |state, _cx| state.settings().inpaint_radius.clone()),
             "5"
         );
         vcx.update(|window, cx| window.render_frame(cx));
@@ -1031,7 +1031,7 @@ mod tests {
     fn external_settings_changes_sync_the_controls(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let settings = cx.new(|_| SettingsState::new(custom_settings()));
-        let (tab, mut vcx) = cx.add_window_view(|window, cx| {
+        let (tab, vcx) = cx.add_window_view(|window, cx| {
             InpaintTab::new(window, cx, settings.clone())
         });
 
@@ -1044,7 +1044,7 @@ mod tests {
         });
         vcx.run_until_parked();
 
-        let synced = tab.read_with(&vcx, |tab, cx| {
+        let synced = tab.read_with(vcx, |tab, cx| {
             (
                 tab.backend_select().read(cx).selected_value().copied(),
                 tab.auto_model_select().read(cx).selected_value().copied(),
