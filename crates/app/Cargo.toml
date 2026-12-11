@@ -29,6 +29,9 @@ easyscanlate-mmtl = { workspace = true }
 # Settings store init + theme sync run in bootstrap before the first view
 # (issue #88 acceptance); kept crate, no GPUI dep of its own.
 easyscanlate-settings = { workspace = true }
+# Pure domain model wrapped by features::project::ProjectModel (issue #101);
+# the model crate itself stays toolkit-free (no GPUI dep of its own).
+easyscanlate-model = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 winreg = { version = "0.53", optional = true }
