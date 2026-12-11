@@ -630,7 +630,10 @@ mod tests {
         assert_eq!(connected, Ok(()));
         // The mutation through the clone is visible through the original.
         assert!(read_session(&session, cx, |s| s.has_connection("deepseek")));
-        assert_eq!(read_session(&session, cx, |s| s.selected_id()), "deepseek");
+        assert_eq!(
+            read_session(&session, cx, |s| s.selected_id().to_string()).as_str(),
+            "deepseek"
+        );
     }
 
     #[gpui_kit::test]
@@ -707,7 +710,10 @@ mod tests {
         ]));
         settings.last_provider = Some("deepseek".to_string());
         let session = new_entity(cx, &settings);
-        assert_eq!(read_session(&session, cx, |s| s.selected_id()), "deepseek");
+        assert_eq!(
+            read_session(&session, cx, |s| s.selected_id().to_string()).as_str(),
+            "deepseek"
+        );
 
         let result = session.update(cx, |session, cx| session.disconnect("deepseek", cx));
         assert_eq!(result, Ok(()));
