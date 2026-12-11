@@ -1,0 +1,16 @@
+[package]
+name = "easyscanlate-translation-session"
+version.workspace = true
+edition.workspace = true
+description = "GPUI translation session entity wrapping the pure translation service"
+
+[dependencies]
+gpui-kit = { workspace = true }
+easyscanlate-settings = { workspace = true }
+easyscanlate-translation = { workspace = true }
+
+[dev-dependencies]
+# Entity/Task tests run through gpui-kit's test support; the feature
+# unifies with the normal gpui-kit dependency for test builds only
+# (mirrors crates/app).
+gpui-kit = { workspace = true, features = ["test-support"] }
