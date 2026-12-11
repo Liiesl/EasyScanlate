@@ -10,8 +10,26 @@ build = "build.rs"
 name = "easyscanlate-gpui"
 path = "src/main.rs"
 
+# Subsystem switches mirror the legacy root package (`updates`,
+# `file-assoc`): the ported preflight keeps the same feature gates, so
+# Windows release builds enable them and lean test builds can disable
+# them. Both optional deps are Windows-target-only, so a default
+# (feature-on) build on Linux still compiles the stub paths.
+[features]
+default = ["file-assoc", "updates"]
+file-assoc = ["dep:winreg"]
+updates = ["dep:velopack"]
+
 [dependencies]
 gpui-kit = { workspace = true }
+rfd = { workspace = true }
+open = { workspace = true }
+serde_json = { workspace = true }
+easyscanlate-mmtl = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+winreg = { version = "0.53", optional = true }
+velopack = { version = "1.2", optional = true }
 
 [build-dependencies]
 winres = "0.1"
