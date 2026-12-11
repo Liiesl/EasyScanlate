@@ -1008,7 +1008,7 @@ impl Render for GeneralTab {
 #[cfg(test)]
 mod tests {
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
     use super::*;
     use crate::settings_state::SettingsState;
@@ -1209,7 +1209,7 @@ mod tests {
         assert!(!tab.update(vcx, |t, cx| t.commit_aurora_color(cx)));
         assert_eq!(stored(vcx, &settings).aurora_color, "#aabbcc");
         assert!(
-            tab.read_with(vcx, |t, _cx| t.hex_error.as_deref())
+            tab.read_with(vcx, |t, _cx| t.hex_error.clone())
                 .is_some_and(|e| e.contains("hex color")),
             "invalid hex must surface an inline error"
         );
@@ -1227,7 +1227,7 @@ mod tests {
         assert!(!tab.update(vcx, |t, cx| t.commit_autosave_interval(cx)));
         assert_eq!(stored(vcx, &settings).autosave_interval_secs, 600);
         assert!(
-            tab.read_with(vcx, |t, _cx| t.autosave_error.as_deref())
+            tab.read_with(vcx, |t, _cx| t.autosave_error.clone())
                 .is_some_and(|e| e.contains("15 and 600")),
             "invalid interval must surface an inline error"
         );
