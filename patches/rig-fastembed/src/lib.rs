@@ -1,4 +1,4 @@
-//! Workspace-local shim shadowing crates.io `rig-fastembed 0.46.0`.
+//! Workspace-local shim shadowing crates.io `rig-fastembed 0.47.2`.
 //!
 //! The published crate depends on `fastembed 4.5.0`, which pins
 //! `ort =2.0.0-rc.9`. That pin conflicts with our `ort ^2.0.0-rc.12`
