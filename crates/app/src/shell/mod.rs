@@ -13,7 +13,7 @@
 //! onboarding completion flag from the settings store and maps the
 //! raw active view through [`gated_view`] - incomplete always hosts
 //! the onboarding placeholder, complete hosts Home unless the editor
-//! placeholder is explicitly active. The gate lives in the shell
+//! is explicitly active. The gate lives in the shell
 //! dispatch only, so the raw active view and its notify-once switch
 //! (P1-04) are unchanged for the placeholder tab bar scaffold.
 //!
@@ -28,8 +28,12 @@
 //! dialog, sheet, or notification layers itself. `gpui_kit::open_window`
 //! mounts the one Root (in bootstrap) above this shell, and the Root
 //! renders those layers; features reach them through the window
-//! (`window.open_dialog`, `window.push_notification`). The placeholder
-//! action below exercises that host end to end.
+//! (`window.open_dialog`, `window.push_notification`).
+//!
+//! Project editor (P4-01, #120): the shell owns the one
+//! ProjectEditor entity and hosts it for the Editor view;
+//! HomeView's OpenProject event switches to it and records
+//! the path for the P4-02 load consumer.
 //!
 //! Window lifecycle: shutdown stays the framework default (quit when the
 //! last window closes). The close guard stub registered in
@@ -71,12 +75,15 @@ pub(crate) mod title_bar;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::Button;
 use gpui_kit::*;
 
+use easyscanlate_model::Project;
+
 use crate::features::home::HomeView;
+use crate::features::home::interactions::HomeEvent;
 use crate::features::onboarding::OnboardingPlaceholder;
+use crate::features::project::editor_view::ProjectEditor;
+use crate::features::project::model::ProjectModel;
 use crate::features::settings_ui::SettingsView;
 use crate::preflight::{IpcListener, PreflightOutcome};
 use self::aurora::{AuroraBackdrop, AuroraCache, logical_size};
@@ -176,6 +183,21 @@ pub(crate) struct AppShell {
     /// on close by the Dialog layer (and by SettingsView::close
     /// for programmatic closes).
     settings_focus: FocusHandle,
+    /// Subscription to HomeView semantic events (P4-01): a
+    /// HomeEvent::OpenProject records the path and switches
+    /// the gated view to the editor. Declared after home_view
+    /// so it drops (unsubscribes) before home_view.
+    _home_subscription: Subscription,
+    /// The one ProjectEditor entity (P4-01, #120): the
+    /// three-pane Dock skeleton, constructed once here
+    /// (its DockArea needs the window). It hosts whenever
+    /// the gated active view is Editor; loading real
+    /// projects into its model is P4-02.
+    project_editor: Entity<ProjectEditor>,
+    /// Last project path Home asked to open
+    /// (HomeEvent::OpenProject), retained for the P4-02
+    /// open/load consumer; the switch to Editor happens now.
+    opened_project_path: Option<SharedString>,
     /// Retained application title for the custom title bar, cloned as
     /// a SharedString handle into the frame-local bar (coding guides:
     /// persistent UI text is SharedString state, not rebuilt per render).
@@ -260,6 +282,23 @@ impl AppShell {
         } else {
             None
         };
+        // Home OpenProject seam (P4-01): the shell reacts by
+        // recording the path and hosting the editor; loading
+        // the project itself is P4-02.
+        let home_subscription =
+            cx.subscribe(&home_view, |this, _home, event: &HomeEvent, cx| {
+                this.on_home_event(event, cx);
+            });
+        // ProjectEditor (P4-01, #120), built once here: the
+        // DockArea needs the window. Under test-ui it wraps
+        // the fake project model (the fake tab view still
+        // renders in test-ui mode, unchanged); production
+        // starts from an empty model until P4-02 loads into it.
+        let editor_model = match &test_ui_view {
+            Some(view) => view.read(cx).model().clone(),
+            None => cx.new(|_| ProjectModel::new(Project::new())),
+        };
+        let project_editor = cx.new(|cx| ProjectEditor::new(window, editor_model, cx));
         let mut shell_state = ShellState::new();
         if test_ui_enabled {
             // Start on the editor placeholder whose tab-bar entry
@@ -316,6 +355,9 @@ impl AppShell {
             home_view,
             settings_view,
             settings_focus,
+            _home_subscription: home_subscription,
+            project_editor,
+            opened_project_path: None,
             app_title: SharedString::from("EasyScanlate"),
             shell_focus,
             tab_bar_scroll: ScrollHandle::new(),
@@ -345,6 +387,28 @@ impl AppShell {
     /// The retained fake project tab view, when test-ui is on.
     pub(crate) fn test_ui_view(&self) -> Option<&Entity<TestUiView>> {
         self.test_ui_view.as_ref()
+    }
+
+    /// The retained ProjectEditor entity (P4-01).
+    pub(crate) fn project_editor(&self) -> &Entity<ProjectEditor> {
+        &self.project_editor
+    }
+
+    /// Last project path Home asked to open, awaiting the
+    /// P4-02 load consumer.
+    pub(crate) fn opened_project_path(&self) -> Option<&SharedString> {
+        self.opened_project_path.as_ref()
+    }
+
+    /// Home semantic events (P4-01): opening a project
+    /// records its path for P4-02 and hosts the editor.
+    fn on_home_event(&mut self, event: &HomeEvent, cx: &mut Context<Self>) {
+        match event {
+            HomeEvent::OpenProject(path) => {
+                self.opened_project_path = Some(path.clone());
+                self.set_active_view(ActiveView::Editor, cx);
+            }
+        }
     }
 
     pub(crate) fn active_view(&self) -> ActiveView {
@@ -449,13 +513,6 @@ impl AppShell {
         true
     }
 
-    /// Root notification host demo for placeholder views: push a toast
-    /// through the window's Root instead of layering a custom overlay in
-    /// the shell. Real features call the same window APIs.
-    fn notify_placeholder(&self, window: &mut Window, cx: &mut App) {
-        window.push_notification("Placeholder: this feature is not wired yet.", cx);
-    }
-
     /// Custom title bar (title_bar.rs): the kit TitleBar owns dragging
     /// and the caption buttons; the shell supplies the retained title,
     /// the Settings button's tracked focus handle, and its open
@@ -499,13 +556,13 @@ impl AppShell {
     }
 
     /// Render dispatch to the feature views. No feature logic
-    /// beyond composition lives here. Onboarding/Home dispatch goes
+    /// beyond composition lives here. Onboarding/Editor dispatch goes
     /// through the onboarding gate (see module docs): Home mounts
     /// the retained HomeView entity (P3-01), Onboarding the P1-08
-    /// placeholder, and the editor placeholder stays shell-local
-    /// until its feature issue lands. Arms unify as AnyElement
-    /// because each hosted view is a distinct type.
-    fn render_active_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// placeholder, and Editor mounts the retained ProjectEditor
+    /// (P4-01). Arms unify as AnyElement because each hosted view
+    /// is a distinct type.
+    fn render_active_view(&self, _cx: &mut Context<Self>) -> AnyElement {
         // test-ui (#94): the fake tab bypasses the onboarding
         // gate entirely, mirroring the legacy test-ui boot.
         if let Some(view) = &self.test_ui_view {
@@ -514,40 +571,8 @@ impl AppShell {
         match self.gated_active_view() {
             ActiveView::Onboarding => OnboardingPlaceholder::new().into_any_element(),
             ActiveView::Home => self.home_view.clone().into_any_element(),
-            ActiveView::Editor => self.render_editor_placeholder(cx).into_any_element(),
+            ActiveView::Editor => self.project_editor.clone().into_any_element(),
         }
-    }
-
-    /// Editor placeholder, the one shell-local placeholder left:
-    /// Onboarding moved to its feature module in P1-08 and Home is
-    /// the retained HomeView entity from P3-01.
-    fn render_editor_placeholder(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let detail = "The project editor arrives in a later issue.";
-        div()
-            .flex()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_2()
-                    .child(ActiveView::Editor.label())
-                    .child(
-                        div()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(detail),
-                    )
-                    .child(
-                        Button::new("shell-placeholder-notify")
-                            .label("Placeholder action")
-                            .on_click(cx.listener(|this, _event, window, cx| {
-                                this.notify_placeholder(window, cx);
-                            })),
-                    ),
-            )
     }
 }
 
@@ -715,6 +740,55 @@ mod tests {
         // Close guard stub: the platform close request reaches the handler
         // registered in AppShell::new and is allowed through.
         assert!(cx.simulate_close(), "close guard stub must allow close");
+    }
+
+    /// Home OpenProject wiring (P4-01): opening an existing
+    /// project from Home records the path, switches the raw
+    /// view to Editor, and the retained editor entity is the
+    /// same one the shell built at startup. Loading the
+    /// project into the editor is P4-02.
+    #[gpui_kit::test]
+    fn home_open_project_switches_to_editor(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        cx.update(|window, cx| window.render_frame(cx));
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-shell-open-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let file = dir.join("solo.mmtl");
+        std::fs::write(&file, b"x").expect("temp project file");
+        let path = file.to_string_lossy().to_string();
+
+        let editor_id =
+            shell.read_with(cx, |shell, _cx| shell.project_editor().entity_id());
+        let home_view = shell.read_with(cx, |shell, _cx| shell.home_view.clone());
+        let opened = home_view.update(cx, |home, cx| {
+            home.open_project_path(&gpui_kit::SharedString::from(path.clone()), cx)
+        });
+        assert!(opened);
+        cx.run_until_parked();
+
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_view()),
+            ActiveView::Editor
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell
+                .opened_project_path()
+                .map(|path| path.as_ref().to_owned())),
+            Some(path)
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.project_editor().entity_id()),
+            editor_id,
+            "the editor entity is retained, not rebuilt per open"
+        );
+
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
     }
 
     /// The shell owns the one services bundle: a bundle cloned out
