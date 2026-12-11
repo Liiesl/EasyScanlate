@@ -396,7 +396,6 @@ impl AppShell {
             .on_tab_click(cx.listener(|this, index, _window, cx| {
                 this.select_placeholder_tab(*index, cx);
             }))
-            }))
     }
 
     /// Render dispatch to the feature views. No feature logic
