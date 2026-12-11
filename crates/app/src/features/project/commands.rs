@@ -603,6 +603,7 @@ impl ProjectEditor {
 mod tests {
     use easyscanlate_model::Project;
     use gpui_kit::{AppContext as _, Context, Entity, Subscription, TestAppContext, VisualTestContext};
+    use gpui_kit::test::TestWindowExt as _;
 
     use super::{
         DeleteEntry, EditorManualMode, EditorViewMode, EnterManualInpaint, ManualCancel,
@@ -763,16 +764,16 @@ mod tests {
         cx.update(init_app);
         cx.update(bind_keys);
         let (model, _fake) = fake_model(cx);
-        let (editor, mut cx) = open_editor(cx, model);
+        let (editor, cx) = open_editor(cx, model);
         cx.update(|window, cx| window.render_frame(cx));
-        let recorder = record(&mut cx, &editor);
+        let recorder = record(cx, &editor);
 
-        focus_editor(&mut cx, &editor);
+        focus_editor(cx, &editor);
         cx.simulate_keystrokes("ctrl-s");
         cx.run_until_parked();
 
         assert_eq!(
-            recorded_events(&cx, &recorder),
+            recorded_events(cx, &recorder),
             vec![ProjectCommandEvent::SaveProjectRequested]
         );
     }
@@ -785,16 +786,16 @@ mod tests {
         cx.update(init_app);
         cx.update(bind_keys);
         let model = cx.new(|_| ProjectModel::new(Project::new()));
-        let (editor, mut cx) = open_editor(cx, model);
+        let (editor, cx) = open_editor(cx, model);
         cx.update(|window, cx| window.render_frame(cx));
-        let recorder = record(&mut cx, &editor);
+        let recorder = record(cx, &editor);
 
-        focus_editor(&mut cx, &editor);
+        focus_editor(cx, &editor);
         cx.simulate_keystrokes("ctrl-s");
         cx.run_until_parked();
 
         assert!(
-            recorded_events(&cx, &recorder).is_empty(),
+            recorded_events(cx, &recorder).is_empty(),
             "disabled Save must not emit"
         );
     }
@@ -809,24 +810,24 @@ mod tests {
         cx.update(init_app);
         cx.update(bind_keys);
         let (model, _fake) = fake_model(cx);
-        let (editor, mut cx) = open_editor(cx, model);
+        let (editor, cx) = open_editor(cx, model);
         cx.update(|window, cx| window.render_frame(cx));
 
-        assert!(editor.read_with(&cx, |e, _cx| e.show_overlay_text()));
-        dispatch(&mut cx, &editor, &ToggleOverlayText);
-        assert!(!editor.read_with(&cx, |e, _cx| e.show_overlay_text()));
+        assert!(editor.read_with(cx, |e, _cx| e.show_overlay_text()));
+        dispatch(cx, &editor, &ToggleOverlayText);
+        assert!(!editor.read_with(cx, |e, _cx| e.show_overlay_text()));
 
         dispatch(
             &mut cx,
             &editor,
             &SetViewMode { mode: EditorViewMode::Compare },
         );
-        assert_eq!(editor.read_with(&cx, |e, _cx| e.view_mode()), EditorViewMode::Compare);
+        assert_eq!(editor.read_with(cx, |e, _cx| e.view_mode()), EditorViewMode::Compare);
 
-        dispatch(&mut cx, &editor, &EnterManualInpaint);
-        assert_eq!(editor.read_with(&cx, |e, _cx| e.manual_mode()), Some(EditorManualMode::Inpaint));
+        dispatch(cx, &editor, &EnterManualInpaint);
+        assert_eq!(editor.read_with(cx, |e, _cx| e.manual_mode()), Some(EditorManualMode::Inpaint));
         assert_eq!(
-            editor.read_with(&cx, |e, _cx| e.view_mode()),
+            editor.read_with(cx, |e, _cx| e.view_mode()),
             EditorViewMode::View,
             "entering manual mode forces single-column view"
         );
@@ -836,12 +837,12 @@ mod tests {
             &editor,
             &SetViewMode { mode: EditorViewMode::Compare },
         );
-        assert_eq!(editor.read_with(&cx, |e, _cx| e.view_mode()), EditorViewMode::View);
+        assert_eq!(editor.read_with(cx, |e, _cx| e.view_mode()), EditorViewMode::View);
 
-        dispatch(&mut cx, &editor, &ManualCancel);
-        assert_eq!(editor.read_with(&cx, |e, _cx| e.manual_mode()), None);
+        dispatch(cx, &editor, &ManualCancel);
+        assert_eq!(editor.read_with(cx, |e, _cx| e.manual_mode()), None);
         assert_eq!(
-            editor.read_with(&cx, |e, _cx| e.view_mode()),
+            editor.read_with(cx, |e, _cx| e.view_mode()),
             EditorViewMode::Compare,
             "cancelling manual mode restores the stashed view mode"
         );
@@ -855,24 +856,24 @@ mod tests {
         cx.update(init_app);
         cx.update(bind_keys);
         let (model, fake) = fake_model(cx);
-        let (editor, mut cx) = open_editor(cx, model.clone());
+        let (editor, cx) = open_editor(cx, model.clone());
         cx.update(|window, cx| window.render_frame(cx));
 
         let entry_id = fake.entry_ids[0];
         let image_id = fake.image_id;
-        editor.update(&mut cx, |editor, cx| {
+        editor.update(cx, |editor, cx| {
             editor.set_selected_entry(Some((image_id, entry_id)), cx);
         });
         cx.run_until_parked();
 
-        dispatch(&mut cx, &editor, &DeleteEntry);
+        dispatch(cx, &editor, &DeleteEntry);
         cx.update(|window, cx| window.render_frame(cx));
 
         assert_eq!(
-            model.read_with(&cx, |model, _cx| model.project().entry(entry_id).is_none()),
+            model.read_with(cx, |model, _cx| model.project().entry(entry_id).is_none()),
             true,
             "the selected entry is deleted through the model"
         );
-        assert_eq!(editor.read_with(&cx, |e, _cx| e.selected_entry()), None);
+        assert_eq!(editor.read_with(cx, |e, _cx| e.selected_entry()), None);
     }
 }

@@ -288,7 +288,8 @@ impl AppShell {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{TestAppContext};
+    use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt as _;
 
     use super::{
         AppShell, NextTab, SelectTab, ShellTabPolicy, ShellTabRequest, TabSelect,
@@ -331,20 +332,20 @@ mod tests {
         cx.update(init_app);
         let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
         cx.update(|window, cx| window.render_frame(cx));
-        let shell_focus = shell.read_with(&cx, |shell, _cx| shell.shell_focus.clone());
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
 
         cx.update(|window, cx| {
             shell_focus.dispatch_action(&SelectTab { selection: TabSelect::Project(1) }, window, cx);
         });
         cx.run_until_parked();
-        assert_eq!(shell.read_with(&cx, |s, _cx| s.active_view()), ActiveView::Editor);
-        assert_eq!(shell.read_with(&cx, |s, _cx| s.placeholder_tab_ix()), 1);
+        assert_eq!(shell.read_with(cx, |s, _cx| s.active_view()), ActiveView::Editor);
+        assert_eq!(shell.read_with(cx, |s, _cx| s.placeholder_tab_ix()), 1);
 
         cx.update(|window, cx| {
             shell_focus.dispatch_action(&SelectTab { selection: TabSelect::Home }, window, cx);
         });
         cx.run_until_parked();
-        assert_eq!(shell.read_with(&cx, |s, _cx| s.active_view()), ActiveView::Home);
+        assert_eq!(shell.read_with(cx, |s, _cx| s.active_view()), ActiveView::Home);
     }
 
     /// NextTab cycles Home -> project 1 -> project 2 -> Home over
@@ -354,7 +355,7 @@ mod tests {
         cx.update(init_app);
         let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
         cx.update(|window, cx| window.render_frame(cx));
-        let shell_focus = shell.read_with(&cx, |shell, _cx| shell.shell_focus.clone());
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
 
         for expected in [
             (ActiveView::Editor, 0),
@@ -363,8 +364,8 @@ mod tests {
         ] {
             cx.update(|window, cx| shell_focus.dispatch_action(&NextTab, window, cx));
             cx.run_until_parked();
-            assert_eq!(shell.read_with(&cx, |s, _cx| s.active_view()), expected.0);
-            assert_eq!(shell.read_with(&cx, |s, _cx| s.placeholder_tab_ix()), expected.1);
+            assert_eq!(shell.read_with(cx, |s, _cx| s.active_view()), expected.0);
+            assert_eq!(shell.read_with(cx, |s, _cx| s.placeholder_tab_ix()), expected.1);
         }
     }
 
@@ -377,14 +378,14 @@ mod tests {
         cx.update(init_app);
         let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
         cx.update(|window, cx| window.render_frame(cx));
-        let shell_focus = shell.read_with(&cx, |shell, _cx| shell.shell_focus.clone());
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
         cx.update(|window, cx| shell_focus.focus(window, cx));
 
         cx.simulate_keystrokes("ctrl-t");
         cx.run_until_parked();
 
         assert_eq!(
-            shell.read_with(&cx, |s, _cx| s.pending_tab_command().copied()),
+            shell.read_with(cx, |s, _cx| s.pending_tab_command().copied()),
             Some(ShellTabRequest::NewTab)
         );
     }
