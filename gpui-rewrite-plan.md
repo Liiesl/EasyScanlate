@@ -19,6 +19,19 @@
 > snippet fixes (§3.4, §6.1), Ctrl+1 mapping (§4.3), IME/GPU spikes
 > (§13 Phase 0, §14).
 
+> **Phase 0 resolved (2026-12-12):** ADR-0001 supersedes the Phase 0
+> spike list and the §14 defaults. Decisions: `gpui-kit` 0.13; custom
+> TitleBar; native-only transformed text; full custom color picker with
+> eyedropper; external file drop; CJK IME complete; no GPU contention;
+> Dock now; settings Entity/Global; screenshot backdrop blur dropped.
+
+> **Verification policy (2026-12-12, normative):** all verification is
+> CI-only. Never run `cargo build/check/test/run`, never build the app,
+> and never launch it locally. Push the branch and use the repository's
+> GitHub Actions workflows (`CI - check`, `CI - test`); attach the run
+> URLs to the PR. If a check cannot run in the existing workflow, extend
+> that workflow in the same PR — never fall back to local execution.
+
 ---
 
 ## 0. TL;DR
@@ -342,6 +355,10 @@ code. **Dock** (`component/dock.md`: draggable tab groups, edge docks,
 serialised `DockAreaState`, registered panel factories) is the upgrade
 path only if free-floating panels become a product goal — do not pay
 its `Panel`/`BasePanel` + persistence-schema cost for fixed splits.
+
+**ADR-0001 D4 overrides this recommendation:** v1 uses Dock
+(`gpui-component::dock`) from the start. Do not build the Resizable
+layout.
 
 ### 2.7 Polling everywhere (`src/app/subscription.rs`)
 
@@ -905,6 +922,9 @@ has the equivalent one-message lag (`viewer/mod.rs:1202` publish →
 
 ### 7.5 Highest-risk sub-problem: transformed text
 
+**ADR-0001 D6 overrides the fallback:** native GPUI glyph transforms
+only; do not implement the tiny-skia text-raster path.
+
 Overlay text must render inside rotated/skewed/distorted quads and
 gradients (today: `geometry.rs:87 apply_quad_transform`, `fit_affine`/
 SVD, perspective mapping in `overlay/warp.rs`). In GPUI the equivalent
@@ -1021,6 +1041,10 @@ clipboard) instead of today's `mask_key` display strings.
 
 ### 8.7 Colour fields (styling panel)
 
+**ADR-0001 D2/D5 overrides this section:** build a full custom picker,
+including gradient/library/recents and the eyedropper. Do not rely on
+`component::ColorPicker` and do not drop the eyedropper.
+
 Current: `NeverLiieIcedWidgets/color_picker/` ~12.5k lines implementing
 a unified solid-or-gradient picker (tabs, library/recents, gradient
 angle, hex, eyedropper), fed by pure `ui/src/color.rs` (301 lines —
@@ -1119,6 +1143,10 @@ The vendored `iced/` tree goes with it.
 
 ### 10.3 Settings store — deliberate, documented exception
 
+**ADR-0001 D7 overrides this section:** settings move to a GPUI-owned
+Entity/Global with `SettingsSnapshot` passed to background jobs. The
+static store is no longer the UI source of truth.
+
 `settings/src/lib.rs` keeps its `static RwLock<Settings>` + `get`/
 `modify` API **unchanged**. Reason: background engine threads read
 settings with no GPUI context available — a `Global`/`Entity` cannot
@@ -1168,6 +1196,9 @@ the refresh must be explicit per completion site, not assumed.)
 
 ### 11.2 Gaps with no guide equivalent (need decisions, §14)
 
+**ADR-0001 resolves D1/D3:** screenshot backdrop blur is dropped; external
+file drop is available and required (no paste-only fallback).
+
 1. **Window screenshot** — used today for (a) blurred-backdrop modals
    (`src/app/backdrop.rs`, 628 lines: capture clean base → crop →
    box-blur → tinted overlay image) and (b) the colour-picker
@@ -1204,17 +1235,16 @@ dismissal that the current code reimplements by hand in `shell/mod.rs`,
 
 ## 12. Workspace / Cargo changes
 
-- Add one dependency: `gpui-kit = "<ver>"` (brings GPUI + Base +
-  Component + default assets). **Version pin warning:** the fetched
-  guide templates its versions (`{{gpui_kit_version}}`,
-  `{{gpui_pre_version}}`) — resolve the real current version from
-  crates.io at Phase 0 and pin **`gpui-kit` only**; never list
-  `gpui-pre` separately or override one GPUI package (guide
-  `installation.md`). App code imports `gpui_kit::*`,
-  `gpui_kit::component`, `gpui_kit::base`, `gpui_kit::assets`.
+- Add one dependency: `gpui-kit = "0.13"` (brings GPUI + Base +
+  Component + default assets; owner decision P0-01 / ADR-0001). Pin
+  **`gpui-kit` only**; never list `gpui-pre` separately or override one
+  GPUI package (guide `installation.md`). App code imports
+  `gpui_kit::*`, `gpui_kit::component`, `gpui_kit::base`,
+  `gpui_kit::assets`.
 - Toolchain floor per `installation.md`: **Rust 1.100+** (`gpui-pre-macros`
   needs stable `str::trim_prefix`), MSVC toolchain + VS2022 C++ workload
-  + CMake on PATH (Windows). Check the dev machine before Phase 1.
+  + CMake on PATH (Windows). CI provides the toolchain; do not check the
+  dev machine. Verification is CI-only.
 - Dev-profile optimisation (guide-recommended, root `Cargo.toml` only):
   `[profile.dev.package]` opt-level 3 for `gpui-pre`, `gpui-component`,
   `gpui-kit`, `gpui-kit-assets`, `gpui-pre-platform`, `rustybuzz`,
@@ -1229,9 +1259,11 @@ dismissal that the current code reimplements by hand in `shell/mod.rs`,
   features formerly propagated into `ui` (`easyscanlate-ui/ocr`…)
   disappear with it.
 - During transition (Phases 1–7) the workspace carries **two binaries**:
-  existing Iced `easyscanlate` and new GPUI binary (e.g.
-  `easyscanlate-gpui` package under `crates/app`), sharing all kept
-  crates. Iced binary is deleted at Phase 8 parity. Both binaries can
+  existing Iced `easyscanlate` and the GPUI `easyscanlate-gpui` package
+  under `crates/app`, sharing all kept crates. `default-members` points at
+  `crates/app`, so Cargo targets the GPUI package by default; the Iced
+  binary is built explicitly with `-p easyscanlate`. Iced binary is
+  deleted at Phase 8 parity. Both binaries can
   coexist because kept crates never depend on a toolkit — verify no
   Iced type leaks into `model/settings/mmtl/translation/engine-pool`
   during Phase 2 cleanup (known leaks today: `ui/src/loaded.rs` and
@@ -1253,12 +1285,19 @@ dismissal that the current code reimplements by hand in `shell/mod.rs`,
 ## 13. Phased plan
 
 Effort is relative (S/M/L) for one developer; phases are sequenced so
-each ends with a runnable, demoable binary. S/M/L is sizing, not a
+each ends with a CI-green build/test state and a CI-produced artifact.
+Never build, run, or demo the app locally. S/M/L is sizing, not a
 schedule — convert to person-weeks only after Phase 0 (the viewer-text
 and ColorPicker outcomes swing Phases 5–6); the §13.1 checklist, not
 dates, is the gate.
 
 ### Phase 0 — Spikes & decisions (go/no-go) · S–M
+
+> **Resolved 2026-12-12:** Phase 0 was resolved by owner decision, not by
+> executing this spike list. See `docs-internal/decisions/ADR-0001-gpui-rewrite.md`
+> and issues #78–#85. The list below is retained as historical context; do
+> not execute it, and do not run any spike locally.
+
 1. Pin `gpui-kit` version; confirm Rust 1.100 + Windows toolchain; hello-world window with `init`/`open_window`/`Root` + `TitleBar` (caption buttons, drag-move, resize) — **spike #3**.
 2. Viewer text spike: shape + paint one rotated, one skewed, one gradient entry via custom `Element` (§7.5) — **spike #1**, including the inline-editor rect computed in render (§7.4) through a scroll and a resize. Fallback decision (tiny-skia raster) recorded either way.
 3. Colour-picker spike: solid/gradient/library support of `component::ColorPicker` (§8.7) — **spike #2**. Note the guide doc has zero mentions of gradient/library/recents (verified by grep), so scope the composed-gradient fallback as the assumed path; the spike decides whether full stop-editing UI is required (budget may exceed §2.5's 1–2k estimate, D5).
@@ -1266,41 +1305,44 @@ dates, is the gate.
 5. Decisions recorded (§14): backdrop blur drop?, eyedropper drop?, drop-zone hover?, Dock vs Resizable, crate extraction timing.
 6. Windows CJK IME test: IME is guide-covered for the base/component input primitives (`base/primitives/input.md`, `component/editor.md` IME preedit) — verify Windows Korean/Japanese composition, caret and commit in our overlay `TextareaState` specifically (D9).
 7. GPU coexistence measured test: GPUI window rendering while ORT DirectML OCR/inpaint runs on the target low-VRAM hardware. Hypothesis to measure (VRAM/perf), not an assumed failure (D10).
-**Exit:** all spikes demoed or explicitly descoped; versions pinned; paper decisions from the review (ColorLibrary/session ownership, dependency graph, close state machine, Ctrl mapping — §3.1/§4.1/§3.3/§4.3) recorded in this plan.
+**Exit:** all decisions recorded in ADR-0001; versions pinned; paper decisions from the review (ColorLibrary/session ownership, dependency graph, close state machine, Ctrl mapping — §3.1/§4.1/§3.3/§4.3) recorded in this plan. No local spike execution is required.
 
 ### Phase 1 — GPUI skeleton binary · S
 New `crates/app` binary: kept `main.rs` pre-flight verbatim, bootstrap (§3.3), `AppShell` entity with TitleBar+TabBar, Home placeholder view, onboarding gate reading settings, theme sync (§10.1), aurora canvas backdrop (ported palette gen), `test-ui` fake project tab. Iced binary untouched.
-**Exit:** GPUI window opens on a project tab with fake page; CLI flags/headless still work from both binaries.
+**Exit:** `CI - check` and `CI - test` are green for the GPUI package; the fake-project and CLI/headless paths are covered by CI tests. Do not launch the app locally.
 
 ### Phase 2 — Domain cleanup (no behaviour change) · S
 Strip toolkit types from kept crates' boundaries: `HexColorValue`/picker types out of `model`/`settings` consumers, `LoadedImage`/`PageDecode` ownership defined, `SharedString` at translation/UI boundaries, series-service unification (§8.4). Both binaries still build.
-**Exit:** kept crates compile with zero `iced` references (grep-verifiable).
+**Exit:** the CI guard verifies kept crates compile with zero `iced` references.
 
 ### Phase 3 — Home + New Project + Settings UI · M
 `HomeView`, `NewProjectDialog`, `SettingsView` (+ Manage Models, Connect) as entities per §8 — the `RenderOnce`-heavy, low-risk surface. `rfd` pickers via spawn tasks. Settings writes + theme sync live.
-**Exit:** full pre-editor flow usable in GPUI binary; onboarding wizard ported.
+**Exit:** CI tests cover the full pre-editor flow; onboarding wizard ported. No local run.
 
 ### Phase 4 — Project editor without canvas · M–L
 `ProjectModel` entity + events, `ProjectEditor` shell: Resizable layout, Results/Layers/Styling panels (§8.1), edit sessions, Actions + keybindings + TabBar document tabs, page list as static images (no overlays yet), save/open/autosave wiring (§11.1 crates), translation session entity + translate/retranslate runs.
-**Exit:** open project → browse pages → edit text in panels → translate → save in GPUI binary.
+**Exit:** CI tests cover open → browse → edit → translate → save. No local run.
 
 ### Phase 5 — Viewer Element port · L
 `PageCache` + decode scheduler, custom `Element` (§7.2), ported geometry/hit-test/motion, overlay painting incl. transformed text (spike outcome), drag/resize/skew/distort/gradient handles, marquee + manual modes, Compare mode, inline overlay editor positioning, scroll anchoring/reveal.
-**Exit:** parity checklist for viewer interactions (§13.1) green in GPUI binary; heavy-compute tab-switch freeze (known issue in `todo.md`) retested — background_spawn should fix the class.
+**Exit:** CI viewer parity tests (§13.1) green; heavy-compute tab-switch freeze (known issue in `todo.md`) covered by CI stress tests. No local run.
 
 ### Phase 6 — Engine runs wiring · M–L
 Run entities + bridge util + EngineQueue dispatch on background tasks (§6.1): OCR (ordered commit), segment filter, style classify, auto/manual inpaint incl. pipeline chaining + progress weighting, export streaming. Feature-flagged subsystems show "unavailable in this build" status exactly as today.
-**Exit:** Start OCR pipeline end-to-end (OCR→SFX→style→inpaint) and raster export in GPUI binary.
+**Exit:** CI end-to-end OCR pipeline and raster export tests green. No local run.
 
 ### Phase 7 — Platform parity · M
 Single-instance consumer task, drag-and-drop iff API exists, update check/download/apply flow + popup dialog, error dialogs, window-close guard, window size/position persistence (already on `todo.md` roadmap — cheap to add now via `WindowOptions`/stored bounds), crash-reporter child retest.
-**Exit:** §13.1 checklist fully green.
+**Exit:** §13.1 checklist fully green in CI.
 
 ### Phase 8 — Cutover · S
 Delete `ui/`, `src/app.rs` hub, `NeverLiieIcedWidgets/`, vendored `iced/`, old binary; extract feature crates if §3.2 applies; final Cargo feature remap (§12); update `todo.md`/docs references; Velopack smoke test.
-**Exit:** workspace builds with no `iced` dependency anywhere.
+**Exit:** the CI workspace build and dependency audit show no `iced` anywhere.
 
 ### 13.1 Parity checklist (gate for Phases 5–8)
+
+All items are verified by CI tests and CI artifacts. Do not launch the app
+locally to check them.
 
 - [ ] Open/save/save-as `.mmtl`, recents, series (Home + Project settings), dedup-open
 - [ ] New project from images/folder/paste-path (+ drop if supported)
@@ -1321,6 +1363,11 @@ Delete `ui/`, `src/app.rs` hub, `NeverLiieIcedWidgets/`, vendored `iced/`, old b
 ---
 
 ## 14. Risks and decisions needed
+
+**ADR-0001 supersedes this table.** The rows below are historical; use the
+ADR decisions: custom TitleBar, native-only text, full custom picker with
+eyedropper, external drop, Dock now, settings Entity/Global, no GPU
+mitigation, backdrop blur dropped.
 
 | # | Item | Recommendation | If rejected |
 | --- | --- | --- | --- |
@@ -1350,6 +1397,11 @@ which the event-emitting model already supports.
 
 ## 15. Testing strategy (per guide §"Testing strategy")
 
+**All verification below runs in GitHub Actions.** Never run `cargo`,
+never build, and never launch the app locally. Use the existing `CI -
+check` and `CI - test` jobs; extend them in the same PR if a check needs
+a new step.
+
 Lowest layer that proves the behaviour:
 
 1. **Pure tests (kept, unchanged):** all of `model/`, `settings/`,
@@ -1357,10 +1409,10 @@ Lowest layer that proves the behaviour:
    colour hex, translation session/cache, mmtl round-trips. These
    already exist and should not need rewrites — if a "pure" test needs
    a toolkit type to compile, that is a Phase 2 cleanup failure.
-2. **GPUI context tests** (`#[gpui_kit::test]` / `TestAppContext`):
+2. **GPUI context tests (run in CI)** (`#[gpui_kit::test]` / `TestAppContext`):
    model entity event emission, editor selection/edit-commit flow,
    run-entity staleness rejection, settings→theme sync.
-3. **`VisualTestContext` interaction tests:** viewer click/drag/marquee
+3. **`VisualTestContext` interaction tests (run in CI):** viewer click/drag/marquee
    (the Brush-pattern tests), inline-editor open/commit/cancel + focus
    restore, TabBar close flows, settings form controls, keyboard
    Actions (ctrl+s etc. dispatched through the real focus path);
@@ -1370,11 +1422,13 @@ Lowest layer that proves the behaviour:
    Port intent from `src/app/tests/{edit,preset,retranslate}_tests.rs`
    (today they call the Iced `update` fn directly — that style dies
    with the hub).
-4. **Smoke/manual:** parity checklist §13.1 per phase on Windows;
-   zoom test at 2–3 `font_size` values (rem scaling, viewer shaping
-   cache invalidation); light+dark theme pass; screenshot review for
-   alignment spines (guide: 1px drift = defect, fix at structural
-   owner, never with `px()` nudges).
+4. **Smoke/parity gate (CI):** verify checklist §13.1 per phase in the
+   existing Ubuntu/Forge GitHub Actions jobs; extend those jobs if a
+   check needs a new step. Zoom test at 2–3 `font_size` values (rem scaling,
+   viewer shaping cache invalidation); light+dark theme pass; review CI
+   screenshot artifacts for alignment spines (guide: 1px drift = defect,
+   fix at structural owner, never with `px()` nudges). Do not launch the
+   app locally.
 
 ## Appendix A — Per-file disposition (app-owned, grouped)
 
@@ -1430,4 +1484,4 @@ edit,tiles}.rs`, `ui/src/{event,state,loaded,icon,scroll,toggler_style}.rs`
 | Dock vs Resizable components; TabBar folder/context-menu | `component/dock.md`; `component/resizable.md`; `component/tabs.md` |
 | VirtualList sizing contract; ScrollHandle ownership | `base/virtual-list.md`; `coding-guides.md` §Lists |
 | No app screenshot/file-picker in guide (test-only capture) | grep over `gpui-guide/**`: `docs/driver.md`, `docs/test.md` only |
-| Font registration `add_fonts` / `all_font_names` / fallbacks | `docs/fonts.md`; `docs/text-system.md` |
+| Font registration `add_fonts` / `all_font_names` / fallbacks | `docs/fonts.md`; `docs/text-system.md` |xt-system.md` |
