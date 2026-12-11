@@ -179,7 +179,7 @@ impl SettingsSnapshot {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{AppContext as _, TestAppContext};
 
     use super::SettingsState;
 
