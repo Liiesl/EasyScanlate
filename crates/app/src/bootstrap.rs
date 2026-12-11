@@ -9,6 +9,7 @@
 //! Windows/Linux), so closing the one window exits run cleanly.
 
 use gpui_kit::assets::Assets;
+use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
 use crate::preflight::PreflightOutcome;
@@ -44,7 +45,11 @@ pub(crate) fn open_shell_window(
     cx: &mut App,
     startup: PreflightOutcome,
 ) -> Task<Result<(AnyWindowHandle, Entity<AppShell>)>> {
-    open_window(WindowOptions::default(), cx, move |window, cx| {
+    // Custom TitleBar is the only chrome path (issue #90, ADR-0001
+    // P0-02/D8): TitleBar::window_options() suppresses the native
+    // decorations and lets the bar own dragging/caption buttons. No
+    // native-decorations fallback is wired anywhere.
+    open_window(TitleBar::window_options(), cx, move |window, cx| {
         cx.new(move |cx| AppShell::new(window, cx, startup))
     })
 }
