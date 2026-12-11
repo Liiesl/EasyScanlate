@@ -22,6 +22,7 @@ bytes = { workspace = true }
 image = { workspace = true }
 neverliie-iced-widgets = { workspace = true }
 easyscanlate-model = { workspace = true }
+easyscanlate-page-decode = { workspace = true }
 easyscanlate-settings = { workspace = true }
 easyscanlate-translation = { workspace = true, optional = true }
 easyscanlate-segment = { workspace = true, optional = true }

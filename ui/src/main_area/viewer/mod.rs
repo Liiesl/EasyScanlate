@@ -417,7 +417,7 @@ where
             state.last_published_anchor.unwrap_or(0.0)
         };
         let new_width = content_width(width);
-        let (_, new_content_height) = tile_layout(&self.tiles, new_width);
+        let (layout_rows, new_content_height) = tile_layout(&self.tiles, new_width);
         let size_changed = (new_width - state.width).abs() > f32::EPSILON
             || (new_viewport - state.viewport_height).abs() > f32::EPSILON
             || (new_content_height - state.content_height).abs() > f32::EPSILON;
@@ -471,6 +471,29 @@ where
                 .min((new_content_height - new_viewport).max(0.0))
                 .max(0.0);
         }
+        // Convert visible pages to Iced handles once and cache them by
+        // page identity (see `TileViewState::page_handles`); prune entries
+        // whose decoded page has been dropped (evicted full tiers).
+        if new_viewport > f32::EPSILON {
+            state
+                .page_handles
+                .retain(|_, (page, _)| page.upgrade().is_some());
+            let viewport_bottom = state.offset + new_viewport;
+            for (tile, (y, height)) in self.tiles.iter().zip(layout_rows.iter()) {
+                if *y + *height <= state.offset || *y >= viewport_bottom {
+                    continue;
+                }
+                if let Some(decoded) = tile.decode.image() {
+                    let key = std::sync::Arc::as_ptr(decoded) as usize;
+                    state.page_handles.entry(key).or_insert_with(|| {
+                        (
+                            std::sync::Arc::downgrade(decoded),
+                            crate::main_area::decode::iced_handle(decoded),
+                        )
+                    });
+                }
+            }
+        }
         iced_layout::Node::new(Size::new(width, limits.max().height))
     }
 
@@ -511,9 +534,19 @@ where
                         frame.translate(Vector::new(tile_bounds.x, tile_bounds.y));
                         match tile.decode.image() {
                             Some(decoded) => {
+                                // Handle converted once per page in `layout()`;
+                                // the fallback only fires if a page became
+                                // visible without a preceding layout pass.
+                                let handle = state
+                                    .page_handles
+                                    .get(&(std::sync::Arc::as_ptr(decoded) as usize))
+                                    .map(|(_, handle)| handle.clone())
+                                    .unwrap_or_else(|| {
+                                        crate::main_area::decode::iced_handle(decoded)
+                                    });
                                 frame.draw_image(
                                     Rectangle::with_size(frame.size()),
-                                    geometry::Image::new(decoded.handle.clone()),
+                                    geometry::Image::new(handle),
                                 );
                                 if self.show_inpaint {
                                     let scale = frame.width() / tile.source_width.max(1) as f32;

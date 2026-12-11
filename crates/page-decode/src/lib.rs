@@ -6,8 +6,9 @@
 //! decoded on demand for the settled viewport neighborhood and freed again
 //! when the viewport moves far away.
 //!
-//! This crate is deliberately toolkit-free: it depends only on `image` and
-//! `std`. Decode functions return owned RGBA pixel data ([`DecodedPage`]),
+//! This crate is deliberately toolkit-free: it depends only on `image`,
+//! `easyscanlate-model` (for [`LoadedImage::image_id`]) and `std`. Decode
+//! functions return owned RGBA pixel data ([`DecodedPage`]),
 //! so callers can run them on any background executor (a blocking pool,
 //! a plain thread, ...) and hand the result to whatever toolkit image
 //! type they render with. The [`Scheduler`] is likewise pure range
@@ -39,6 +40,8 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+
+use easyscanlate_model::ImageId;
 
 /// Longest edge a decoded (full-tier) page may have, regardless of source
 /// resolution. Keeps decode fast and uploads within one atlas layer.
@@ -198,6 +201,33 @@ impl PageDecode {
     /// full decode will ever be requested for it either.
     pub fn thumb_failed(&self) -> bool {
         self.thumb.is_failed()
+    }
+}
+
+/// One loaded page: its decode tiers plus caller-owned inpaint layers.
+///
+/// The pure cache entry shared by both binaries. `Inpaint` is the
+/// caller's layer type — the legacy Iced UI instantiates it with its
+/// `InpaintLayer` (the `easyscanlate_ui::LoadedImage` alias), and the
+/// future GPUI project feature will use its own render-image-backed
+/// layers — so this crate stays toolkit-free while both sides share one
+/// entry shape. Geometry (`width`/`height`/`path`) stays in the
+/// chapter-wide `Project`, reached via `image_id`.
+#[derive(Debug, Clone)]
+pub struct LoadedImage<Inpaint> {
+    pub image_id: ImageId,
+    pub decode: PageDecode,
+    /// Inpaint layers drawn over the original image, oldest first.
+    pub inpaint: Vec<Inpaint>,
+}
+
+impl<Inpaint> LoadedImage<Inpaint> {
+    pub fn new(image_id: ImageId, decode: PageDecode, inpaint: Vec<Inpaint>) -> Self {
+        Self {
+            image_id,
+            decode,
+            inpaint,
+        }
     }
 }
 
@@ -499,6 +529,27 @@ mod tests {
         assert!(ready.page().is_some());
         assert!(Tier::Absent.page().is_none());
         assert!(matches!(Tier::default(), Tier::Absent));
+    }
+
+    #[test]
+    fn loaded_image_carries_decode_tiers_and_layers() {
+        let mut loaded = LoadedImage::new(
+            ImageId(7),
+            PageDecode::default(),
+            vec!["layer".to_string()],
+        );
+        assert_eq!(loaded.image_id.0, 7);
+        assert!(loaded.decode.image().is_none());
+        assert_eq!(loaded.inpaint.len(), 1);
+        loaded.decode.set_thumb(Tier::Failed);
+        assert!(loaded.decode.thumb_failed());
+        // Struct-literal construction (the form the Iced alias uses).
+        let literal = LoadedImage {
+            image_id: ImageId(8),
+            decode: PageDecode::default(),
+            inpaint: Vec::<u8>::new(),
+        };
+        assert_eq!(literal.image_id.0, 8);
     }
 
     #[test]

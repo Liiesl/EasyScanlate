@@ -253,7 +253,7 @@ fn build_loaded_images(res: easyscanlate_mmtl::LoadResult, display: String) -> L
         let layers = inpaint_map.remove(&meta.id).unwrap_or_default();
         out_images.push(easyscanlate_ui::LoadedImage {
             image_id: meta.id,
-            decode: easyscanlate_ui::main_area::decode::PageDecode::default(),
+            decode: easyscanlate_page_decode::PageDecode::default(),
             inpaint: layers,
         });
     }

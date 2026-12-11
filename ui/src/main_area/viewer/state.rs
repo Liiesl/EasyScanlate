@@ -5,6 +5,7 @@ use iced::Rectangle;
 use iced::keyboard;
 
 use easyscanlate_model::EntryId;
+use easyscanlate_page_decode::DecodedPage;
 
 use crate::event::ManualMode;
 
@@ -52,6 +53,13 @@ pub struct TileViewState {
     /// `Horizontal(y)` при Y frozen (moving horizontally, global content Y).
     /// Same pink style as [`super::constants::ALIGN_GUIDE`].
     pub axis_lock: Option<AxisLockGuide>,
+    /// Iced handles converted once per decoded page, keyed by the page
+    /// `Arc` identity. Populated in `layout()` for visible tiles (the
+    /// pure page carries RGBA bytes; `Handle::from_rgba` would mint a new
+    /// id — and re-upload — on every conversion). Entries are pruned
+    /// in `layout()` once their page is dropped.
+    pub page_handles:
+        std::collections::HashMap<usize, (std::sync::Weak<DecodedPage>, iced::widget::image::Handle)>,
 }
 
 /// Axis-lock guide line shown while `Shift`-dragging, same style as the
@@ -98,6 +106,7 @@ impl Default for TileViewState {
             gradient_rest: None,
             align_guide: None,
             axis_lock: None,
+            page_handles: std::collections::HashMap::new(),
         }
     }
 }

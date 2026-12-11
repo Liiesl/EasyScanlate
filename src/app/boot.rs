@@ -1,11 +1,9 @@
 use easyscanlate_model::{EntrySource, NewEntry, Quad};
 #[cfg(feature = "test-ui")]
-use easyscanlate_ui::main_area::decode::{DecodedPage, PageDecode, Tier};
+use easyscanlate_page_decode::{DecodedPage, PageDecode, Tier};
 #[allow(unused_imports)]
 use easyscanlate_ui::{KOREAN_FONT_PATH, LoadedImage};
 use iced::Task;
-#[cfg(feature = "test-ui")]
-use iced::widget::image::Handle;
 use neverliie_iced_widgets::title_bar::NativeFrame;
 #[cfg(feature = "test-ui")]
 use std::sync::Arc;
@@ -178,12 +176,10 @@ pub fn boot(
         let width = 900u32;
         let height = 1200u32;
         let white = image::RgbaImage::from_pixel(width, height, image::Rgba([245, 245, 245, 255]));
-        let pixels = bytes::Bytes::from(white.into_raw());
-        let page = Arc::new(DecodedPage {
-            handle: Handle::from_rgba(width, height, pixels),
-            width,
-            height,
-        });
+        let page = Arc::new(
+            DecodedPage::from_rgba(width, height, white.into_raw())
+                .expect("fake white page has valid RGBA dimensions"),
+        );
         // Live DB: go through granular ModelEvents even for test boot,
         // keeping the single Message::Model hub the reactivity source.
         // P4: keep Home pristine and push a real Project tab for test-ui (was mutating Home).
@@ -193,12 +189,12 @@ pub fn boot(
             let mut project = easyscanlate_model::Project::new();
             let (image_id, ev) =
                 project.add_image_with_event("fake-white-page.png", width as f32, height as f32);
+            let mut decode = PageDecode::default();
+            decode.set_thumb(Tier::Ready(page.clone()));
+            decode.set_full(Tier::Ready(page));
             let images = vec![LoadedImage {
                 image_id,
-                decode: PageDecode {
-                    thumb: Tier::Ready(page.clone()),
-                    full: Tier::Ready(page),
-                },
+                decode,
                 inpaint: Vec::new(),
             }];
             let mut tab = crate::app::tab::Tab::project_from_loaded(

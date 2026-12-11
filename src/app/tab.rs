@@ -19,7 +19,7 @@ use easyscanlate_ui::LoadedImage;
 use easyscanlate_ui::event::{
     EditOrigin, MainAreaMode, ManualMode, StyleField, TargetProfileSelection, TranslationPanelMode,
 };
-use easyscanlate_ui::main_area::decode::Scheduler;
+use easyscanlate_ui::main_area::decode::IcedScheduler;
 
 use easyscanlate_ui::layout::{
     EDITOR_LEFT_DEFAULT_RATIO, EditorPaneKind, MAIN_AREA_DEFAULT_RATIO, PaneKind,
@@ -212,7 +212,7 @@ pub struct Tab {
     pub edit_content: Option<text_editor::Content>,
     pub editing_dirty: bool,
     pub editing_rect: Option<Rectangle>,
-    pub scheduler: Scheduler,
+    pub scheduler: IcedScheduler,
     pub style_working: EntryStyle,
     pub style_picker: Option<StyleField>,
     pub style_picker_tab: Option<neverliie_iced_widgets::color_picker::PickerTab>,
@@ -385,7 +385,7 @@ impl Tab {
             edit_content: None,
             editing_dirty: false,
             editing_rect: None,
-            scheduler: Scheduler::new(),
+            scheduler: IcedScheduler::new(),
             style_working: style.clone(),
             style_picker: None,
             style_picker_tab: None,

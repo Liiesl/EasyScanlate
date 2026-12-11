@@ -1,6 +1,6 @@
 use easyscanlate_model::{Project, natural_cmp};
 use easyscanlate_ui::LoadedImage;
-use easyscanlate_ui::main_area::decode::PageDecode;
+use easyscanlate_page_decode::PageDecode;
 use iced::Task;
 
 use super::backdrop::{self, BackdropKind};
@@ -273,8 +273,15 @@ fn spawn_thumbs(app: &App) -> Task<Message> {
             tokio::task::spawn_blocking(move || {
                 let mut out = Vec::new();
                 for path in paths {
-                    match easyscanlate_ui::main_area::decode::decode_cover(&path, 96, 128) {
-                        Ok(page) => out.push(page.handle),
+                    match easyscanlate_page_decode::decode_cover(std::path::Path::new(&path), 96, 128) {
+                        Ok(page) => {
+                            let (w, h) = (page.width(), page.height());
+                            out.push(iced::widget::image::Handle::from_rgba(
+                                w,
+                                h,
+                                bytes::Bytes::from(page.into_rgba()),
+                            ));
+                        }
                         Err(_) => continue,
                     }
                 }
