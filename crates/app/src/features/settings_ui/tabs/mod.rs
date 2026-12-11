@@ -119,7 +119,11 @@ pub(crate) fn descriptors_for(tab: SettingsTab) -> &'static [super::registry::Fi
 /// by SettingsView, not a stub, so it returns None here.
 pub(crate) fn render_stub_by_id(id: &str) -> Option<AnyElement> {
     match id {
-        "general" => Some(general::GeneralTabStub::new().into_any_element()),
+        // #111: general is a retained entity owned by
+        // SettingsView (it needs a window and the settings
+        // handle at construction), so there is no RenderOnce
+        // stub to hand out here; the view renders it directly.
+        "general" => None,
         // #112: OCR is entity-rendered by SettingsView.
         "ocr" => None,
         "inpaint" => Some(inpaint::InpaintTabStub::new().into_any_element()),
@@ -169,12 +173,20 @@ mod tests {
     }
 
     #[test]
-    fn every_registered_tab_renders_a_stub_by_id_except_entity_rendered_ocr() {
+    fn every_registered_tab_renders_a_stub_by_id_except_entity_rendered_tabs() {
         for tab in REGISTERED_TABS {
             if tab.id == "ocr" {
                 // #112: OCR is a retained entity owned by
                 // SettingsView, not a stub.
                 assert!(render_stub_by_id(tab.id).is_none(), "OCR renders via its entity");
+                continue;
+            }
+            if tab.id == "general" {
+                // #111: entity-backed, rendered by SettingsView.
+                assert!(
+                    render_stub_by_id(tab.id).is_none(),
+                    "general has no RenderOnce stub (#111 entity)"
+                );
                 continue;
             }
             assert!(
@@ -209,11 +221,11 @@ mod tests {
         assert_eq!(registered_id_for(SettingsTab::Advanced), Some("advanced"));
         assert_eq!(registered_id_for(SettingsTab::Updates), Some("advanced"));
         // descriptors_for returns the serving module's
-        // slice (empty for the remaining #110 stubs; OCR
-        // is filled by #112 and Inpaint by #113). Identity
-        // is asserted via the registration id above, not
-        // slice pointers: const promotion may give each
-        // REGISTERED_TABS expansion its own empty slice.
+        // slice (empty for the remaining #110 stubs; General
+        // is filled by #111, OCR by #112, and Inpaint by
+        // #113). Identity is asserted via the registration id
+        // above, not slice pointers: const promotion may give
+        // each REGISTERED_TABS expansion its own empty slice.
         for tab in [
             SettingsTab::General,
             SettingsTab::Appearance,
@@ -222,6 +234,19 @@ mod tests {
             SettingsTab::Advanced,
             SettingsTab::Updates,
         ] {
+            if matches!(tab, SettingsTab::General | SettingsTab::Appearance) {
+                // #111 fills the general slice and renders its
+                // retained entity from SettingsView instead.
+                assert!(
+                    !descriptors_for(tab).is_empty(),
+                    "{tab:?} #111 slice is filled"
+                );
+                assert!(
+                    render_tab_stub(tab).is_none(),
+                    "{tab:?} has no RenderOnce stub (#111 entity)"
+                );
+                continue;
+            }
             if tab == SettingsTab::Inpaint {
                 assert_eq!(
                     descriptors_for(tab).len(),
@@ -259,9 +284,14 @@ mod tests {
         assert!(styling_tab.descriptors.is_empty(), "styling stub slice is empty");
         assert!(render_stub_by_id("styling").is_some());
         // Every registered slice is still the empty #110 stub
-        // except OCR (#112) and Inpaint (#113), filled in
-        // place; the remaining tab issues do the same.
+        // except General (#111), OCR (#112), and Inpaint
+        // (#113), filled in place; the remaining tab issues
+        // do the same.
         for tab in REGISTERED_TABS {
+            if tab.id == "general" {
+                assert!(!tab.descriptors.is_empty(), "general #111 slice is filled");
+                continue;
+            }
             if tab.id == "ocr" {
                 assert_eq!(tab.descriptors.len(), 7, "OCR slice is filled by #112");
             } else if tab.id == "inpaint" {
