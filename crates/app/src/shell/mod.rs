@@ -33,8 +33,27 @@
 //! persisted aurora/`ui_font_size` snapshot on each render and
 //! re-applies the theme through `Theme::update` only when the
 //! snapshot changed, so theme/zoom edits land without a restart.
+//!
+//! Long-lived services are constructed once here (P2-07):
+//! `AppShell::new` builds the `ShellServices` bundle (engine pool
+//! handle, GPUI-owned settings entity, updater handle,
+//! translation-session entity) and owns it for the process
+//! lifetime. Features receive cloned handles from
+//! [`AppShell::services`] - no feature reconstructs a service or
+//! reads one from a GPUI Global. The shell observes the settings
+//! entity and runs the same theme observer on change; the
+//! render-time poll stays as the convergence safety net for direct
+//! store writes (plan section 10.3), and both paths share the
+//! observer's last-applied guard so a change applies exactly once.
 
 pub(crate) mod aurora;
+// The services bundle's individual handles are consumed by
+// feature views landing in later issues (#93 home, #103 engine
+// dispatch, #119 settings UI); allow dead code until then so the
+// check build stays warning-free without fake callers (same
+// seam as features::project in features/mod.rs).
+#[allow(dead_code)]
+pub(crate) mod services;
 pub(crate) mod settings_observer;
 mod state;
 pub(crate) mod theme;
@@ -51,6 +70,7 @@ use crate::features::home::HomePlaceholder;
 use crate::features::onboarding::OnboardingPlaceholder;
 use crate::preflight::{IpcListener, PreflightOutcome};
 use self::aurora::{AuroraBackdrop, AuroraCache, logical_size};
+use self::services::ShellServices;
 use self::settings_observer::SettingsObserver;
 use self::theme::AuroraSettings;
 use state::{ActiveView, ShellState};
@@ -111,6 +131,16 @@ pub(crate) struct AppShell {
     /// are frame-local), keyed by (config, tiny size, rem_size).
     /// See aurora.rs.
     aurora_cache: AuroraCache,
+    /// Subscription observing the settings entity in `services`:
+    /// applies theme changes through the settings observer when
+    /// the GPUI-owned settings value is replaced. Declared before
+    /// `services` so field drop order unsubscribes before the
+    /// shell releases its service handles at shutdown.
+    _settings_subscription: Subscription,
+    /// P2-07 shell-owned services, constructed once in
+    /// [`AppShell::new`] and cloned (as handles) into features.
+    /// See services.rs for ownership and shutdown order.
+    services: ShellServices,
 }
 
 impl AppShell {
@@ -131,13 +161,38 @@ impl AppShell {
             this.update(app, |shell, _cx| shell.should_close())
                 .unwrap_or(true)
         });
+        // Shell-owned services, constructed exactly once (P2-07):
+        // the settings entity from the store snapshot bootstrap
+        // already initialized, the translation session from that
+        // same snapshot, the empty engine pool, the updater.
+        let services = ShellServices::new(cx);
+        // Theme sync on settings-entity changes (ADR-0001 D7): the
+        // observer's last-applied guard is shared with the render-
+        // time poll, so each change applies exactly once whichever
+        // path sees it first.
+        let settings_subscription = {
+            let settings = services.settings().clone();
+            cx.observe(&settings, |this, _settings, cx| {
+                this.settings_observer.poll(cx);
+            })
+        };
         Self {
             state: ShellState::new(),
             initial_mmtl_path: startup.initial_mmtl_path,
             _ipc_listener: startup.ipc_listener,
             settings_observer: SettingsObserver::new(),
             aurora_cache: AuroraCache::default(),
+            _settings_subscription: settings_subscription,
+            services,
         }
+    }
+
+    /// The shell-owned services bundle. Features clone the
+    /// individual handles from here (settings entity, translation
+    /// session, engine pool, updater) instead of constructing
+    /// their own or reading a Global.
+    pub(crate) fn services(&self) -> &ShellServices {
+        &self.services
     }
 
     pub(crate) fn initial_mmtl_path(&self) -> Option<&Path> {
@@ -416,5 +471,53 @@ mod tests {
         // Close guard stub: the platform close request reaches the handler
         // registered in AppShell::new and is allowed through.
         assert!(cx.simulate_close(), "close guard stub must allow close");
+    }
+
+    /// The shell owns the one services bundle: a bundle cloned out
+    /// of the shell shares its settings and translation-session
+    /// entities, and a replacement through the clone is visible
+    /// through the shell's own handles (features clone from here
+    /// instead of constructing their own services).
+    #[gpui_kit::test]
+    fn shell_owns_the_one_services_bundle(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+
+        let services = shell.read_with(cx, |shell, _cx| shell.services().clone());
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell
+                .services()
+                .translation_session()
+                .entity_id()),
+            services.translation_session().entity_id()
+        );
+
+        let replacement = easyscanlate_settings::Settings {
+            ui_font_size: 20,
+            ..easyscanlate_settings::Settings::default()
+        };
+        services
+            .settings()
+            .update(cx, |state, cx| state.replace(replacement, cx));
+        cx.run_until_parked();
+
+        assert_eq!(
+            shell.read_with(cx, |shell, cx| shell
+                .services()
+                .settings()
+                .read(cx)
+                .revision()),
+            1,
+            "the shell's settings entity sees the clone's replacement"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, cx| shell
+                .services()
+                .settings()
+                .read(cx)
+                .settings()
+                .ui_font_size),
+            20
+        );
     }
 }

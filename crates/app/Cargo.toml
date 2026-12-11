@@ -36,6 +36,13 @@ easyscanlate-settings = { workspace = true }
 # Pure domain model wrapped by features::project::ProjectModel (issue #101);
 # the model crate itself stays toolkit-free (no GPUI dep of its own).
 easyscanlate-model = { workspace = true }
+# Shell-owned services (issue #102, shell/services.rs): the engine
+# pool handle (workspace dep carries default-features = false, so no
+# engine crates link yet; dispatch issues enable them) and the
+# translation-session entity handle. Both crates stay toolkit-free
+# in their own layers (engine-pool has no GPUI dep).
+easyscanlate-engine-pool = { workspace = true }
+easyscanlate-translation-session = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 winreg = { version = "0.53", optional = true }
