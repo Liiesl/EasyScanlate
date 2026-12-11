@@ -32,8 +32,10 @@
 //!
 //! Project editor (P4-01, #120): the shell owns the one
 //! ProjectEditor entity and hosts it for the Editor view;
-//! HomeView's OpenProject event switches to it and records
-//! the path for the P4-02 load consumer.
+//! HomeView's OpenProject event switches to it, records the
+//! path, and hands it to the P4-02 loader
+//! (features::project::io::open_path), which loads off-thread
+//! into the editor's model (and dedups re-opens).
 //!
 //! Window lifecycle: shutdown stays the framework default (quit when the
 //! last window closes). The close guard stub registered in
@@ -195,8 +197,9 @@ pub(crate) struct AppShell {
     /// projects into its model is P4-02.
     project_editor: Entity<ProjectEditor>,
     /// Last project path Home asked to open
-    /// (HomeEvent::OpenProject), retained for the P4-02
-    /// open/load consumer; the switch to Editor happens now.
+    /// (HomeEvent::OpenProject), retained as the record of
+    /// the last open request; the switch to Editor and the
+    /// P4-02 load (io::open_path) happen now.
     opened_project_path: Option<SharedString>,
     /// Retained application title for the custom title bar, cloned as
     /// a SharedString handle into the frame-local bar (coding guides:
@@ -298,7 +301,21 @@ impl AppShell {
             Some(view) => view.read(cx).model().clone(),
             None => cx.new(|_| ProjectModel::new(Project::new())),
         };
+        let editor_model_for_initial = editor_model.clone();
         let project_editor = cx.new(|cx| ProjectEditor::new(window, editor_model, cx));
+        // Initial .mmtl path from the CLI / file association
+        // (issue #121): hand it to the P4-02 loader now that
+        // the editor (and its model) exists. Skipped under
+        // test-ui, whose fake model must stay fake.
+        if !test_ui_enabled {
+            if let Some(path) = &startup.initial_mmtl_path {
+                crate::features::project::io::open_path(
+                    editor_model_for_initial,
+                    path.clone(),
+                    cx,
+                );
+            }
+        }
         let mut shell_state = ShellState::new();
         if test_ui_enabled {
             // Start on the editor placeholder whose tab-bar entry
@@ -402,12 +419,20 @@ impl AppShell {
     }
 
     /// Home semantic events (P4-01): opening a project
-    /// records its path for P4-02 and hosts the editor.
+    /// records its path, hosts the editor, and hands the
+    /// path to the P4-02 loader (dedup + off-thread load
+    /// into the editor's model live in io.rs).
     fn on_home_event(&mut self, event: &HomeEvent, cx: &mut Context<Self>) {
         match event {
             HomeEvent::OpenProject(path) => {
                 self.opened_project_path = Some(path.clone());
                 self.set_active_view(ActiveView::Editor, cx);
+                let model = self.project_editor.read(cx).model().clone();
+                crate::features::project::io::open_path(
+                    model,
+                    PathBuf::from(path.as_ref()),
+                    cx,
+                );
             }
         }
     }

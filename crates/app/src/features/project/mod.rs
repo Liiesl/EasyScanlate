@@ -6,14 +6,20 @@
 //! editor entity, the placeholder Results/Layers/Viewer/
 //! Styling panels and the Dock factory/persistence seam;
 //! layout.rs owns the pure three-pane default arrangement
-//! (legacy ratios). Real panels, the viewer, and runs follow
-//! in their own issues; they will depend on this module,
-//! never the reverse.
+//! (legacy ratios). P4-02 (#121) adds the project lifecycle:
+//! io.rs owns open/save/save-as, recents, dedup, and the
+//! off-thread load/save tasks against the model;
+//! project_settings.rs owns the title/series/target-profile
+//! snapshot + apply step that persists through the next save.
+//! Real panels, the viewer, and runs follow in their own
+//! issues; they will depend on this module, never the reverse.
 
 pub(crate) mod editor_view;
 pub(crate) mod fake;
+pub(crate) mod io;
 pub(crate) mod layout;
 pub(crate) mod model;
+pub(crate) mod project_settings;
 
 // Re-exported as the feature boundary for the editor
 // consumer arriving in later Phase 2/3 issues.

@@ -27,15 +27,20 @@
 //!   variant; keeping it in the wrapper means editors no longer
 //!   re-derive the flag from events.
 //! - Save-state changes are *not* `ModelEvent`s (no such variant
-//!   exists): [`ProjectModel::mark_saved`] and
+//!   exists): [`ProjectModel::mark_saved`],
+//!   [`ProjectModel::replace_loaded_project`], and
 //!   [`ProjectModel::set_status`] only `notify()` observers.
 //! - The inner [`Project`] is private. There is deliberately no
 //!   `project_mut` escape hatch - bypassing the wrapper would
 //!   skip dirty tracking, notification, and events. Pure
-//!   mutators with no event variant at all (for example
-//!   `set_series` or the deprecated by-index inpaint removal)
-//!   are not wrapped; a freshly loaded project carries that
-//!   state in through the constructors.
+//!   mutators with no event variant at all (for example the
+//!   deprecated by-index inpaint removal) are not wrapped; a
+//!   freshly loaded project carries that state in through the
+//!   constructors (or `replace_loaded_project`, the P4-02 load
+//!   seam). `set_series` is the one exception: no `ModelEvent`
+//!   variant describes a series change, so its wrapper marks
+//!   dirty + notifies like the legacy `apply_series_change`
+//!   handler did.
 //!
 //! The wrapper is data-only by design: no `Render`, no widget
 //! code, no dependency beyond `gpui_kit` primitives and the pure
@@ -51,6 +56,8 @@ use easyscanlate_model::{
 };
 use gpui_kit::{Context, EventEmitter, SharedString};
 
+use super::io::LoadedAssets;
+
 /// GPUI entity holding one chapter's pure [`Project`] plus its
 /// save state. See the module docs for the event contract.
 pub(crate) struct ProjectModel {
@@ -58,6 +65,12 @@ pub(crate) struct ProjectModel {
     dirty: bool,
     mmtl_path: Option<PathBuf>,
     status: SharedString,
+    /// Retained extraction guard + inpaint files of the last
+    /// loaded project (P4-02; see io::LoadedAssets). None
+    /// for a fresh or test-ui fake model. Kept across saves:
+    /// extracted page images stay addressable until the next
+    /// load replaces them.
+    loaded_assets: Option<LoadedAssets>,
 }
 
 impl EventEmitter<ModelEvent> for ProjectModel {}
@@ -70,6 +83,7 @@ impl ProjectModel {
             dirty: false,
             mmtl_path: None,
             status: SharedString::from(""),
+            loaded_assets: None,
         }
     }
 
@@ -121,6 +135,85 @@ impl ProjectModel {
         self.mmtl_path = Some(mmtl_path);
         self.dirty = false;
         cx.notify();
+    }
+
+    /// Swap in a freshly loaded project (the P4-02 open seam):
+    /// replaces the inner project, retained loaded assets, and
+    /// path, clears dirty, and sets the status line - one
+    /// observer notification, no ModelEvent (a load is
+    /// construction-equivalent, like with_mmtl_path, so
+    /// subscribers redraw from the committed state instead of
+    /// replaying per-entry events for content that was never
+    /// edited in-session).
+    pub(crate) fn replace_loaded_project(
+        &mut self,
+        project: Project,
+        mmtl_path: PathBuf,
+        assets: LoadedAssets,
+        status: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        self.project = project;
+        self.mmtl_path = Some(mmtl_path);
+        self.loaded_assets = Some(assets);
+        self.dirty = false;
+        self.status = status;
+        cx.notify();
+    }
+
+    /// Extracted inpaint PNG files retained from the last load
+    /// (empty for a fresh/fake model); the save path decodes
+    /// their pixels off-thread.
+    pub(crate) fn loaded_inpaint_files(&self) -> &[(ImageId, [f32; 4], PathBuf)] {
+        match &self.loaded_assets {
+            Some(assets) => assets.inpaint_files(),
+            None => &[],
+        }
+    }
+
+    /// Set the project series (None = standalone), normalized
+    /// with the settings store's one series normalization. No
+    /// ModelEvent variant exists for series, so this is a
+    /// dirty + notify save-state-style change (legacy
+    /// apply_series_change set dirty the same way); returns
+    /// whether the series actually changed.
+    pub(crate) fn set_series(
+        &mut self,
+        series: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let series = easyscanlate_settings::series::normalize_series(series);
+        if series.as_deref() == self.project.series() {
+            return false;
+        }
+        self.project.set_series(series);
+        self.dirty = true;
+        cx.notify();
+        true
+    }
+
+    /// Stamp a project id when the pure project has none
+    /// (legacy files predating ids), returning the id. Identity
+    /// only - no event, no dirty change; the surrounding save
+    /// owns the dirty transition.
+    pub(crate) fn ensure_project_id(&mut self, cx: &mut Context<Self>) -> String {
+        match self.project.project_id() {
+            Some(id) => id.to_string(),
+            None => {
+                let id = self.project.ensure_project_id();
+                cx.notify();
+                id
+            }
+        }
+    }
+
+    /// Fork a fresh project id (save-as to a different path:
+    /// the copy diverges, legacy handle_save_picked parity),
+    /// returning the new id.
+    pub(crate) fn fork_project_id(&mut self, cx: &mut Context<Self>) -> String {
+        let id = self.project.fork_project_id();
+        cx.notify();
+        id
     }
 
     /// Queue one observer notification and one typed event for
