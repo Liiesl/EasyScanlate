@@ -1,0 +1,854 @@
+//! New Project dialog entity: retained inputs, validation, and
+//! the Root-hosted modal lifecycle (issue #106, plan section 8.4).
+//!
+//! Ownership: this entity belongs to the Home feature, which owns
+//! the "create a project" workflow. The reusable Dialog primitive
+//! stays in GPUI Kit; the window's single Root hosts the dialog
+//! layer. This module never creates a second Root and never
+//! renders overlay layers itself -- open() delegates to
+//! window.open_dialog, closed through the same window APIs.
+//!
+//! Focus contract (guide: focus.md, dialog.md):
+//!
+//! - open() is given the invoking control's FocusHandle (or the
+//!   window's current focus is left as-is). It focuses that
+//!   handle first so the Dialog layer remembers it as the
+//!   pre-dialog focus target, then opens the dialog and moves
+//!   focus to the name input exactly once per opening (a Cell
+//!   guard in the builder, because open_dialog builders may run
+//!   again on layer rebuilds).
+//! - The Dialog layer traps focus while open.
+//! - Cancel (button, Escape via on_cancel, or cancel()) closes
+//!   the dialog; the Dialog layer's deferred close restores the
+//!   remembered invoking focus, and cancel() additionally
+//!   re-focuses the stored invoking handle when one was given.
+//!
+//! Submit contract: submit() validates every field, stores
+//! per-field errors, and focuses the first invalid field. It
+//! emits NewProjectDialogEvent::CreateRequested only when the
+//! form is valid; it never creates a project, picks files, or
+//! touches the series index. The Home/create flow owns those
+//! steps and subscribes to the event (guide: entity/event docs:
+//! cx.emit for the semantic request, cx.notify for observers).
+//!
+//! Out of scope here, by issue boundary: image/folder/paste
+//! intake, thumbnails and the drop-zone (#107 -- it fills
+//! candidate images through set_image_paths and may set a path
+//! error for a pasted path), and the series combobox/create flow
+//! (#108 -- it replaces the plain series input and may set a
+//! series error). Both later modules extend this entity through
+//! the setters below instead of duplicating state.
+
+use std::cell::Cell;
+use std::path::PathBuf;
+
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::DialogId;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::{
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
+};
+
+use super::inputs::{
+    NewProjectField, NewProjectFieldErrors, NewProjectInputs, canonical_language,
+    validate_new_project,
+};
+
+/// Semantic events emitted by the dialog entity. Subscribers
+/// retain their Subscription for their own lifetime (guide:
+/// entity.md); payloads are snapshots taken at emit time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NewProjectDialogEvent {
+    /// The form validated and the user confirmed. Carries the
+    /// normalized request; creating the project is the
+    /// subscriber's job, not this dialog's.
+    CreateRequested(NewProjectCreateRequest),
+    /// The user cancelled (Cancel button, Escape, or cancel()).
+    /// No request follows a cancellation.
+    Cancelled,
+}
+
+/// Normalized, validated create request emitted on submit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NewProjectCreateRequest {
+    /// Trimmed project name.
+    pub(crate) name: String,
+    /// Trimmed typed source path (image or folder). Empty when
+    /// intake supplied candidate images instead (#107).
+    pub(crate) path: String,
+    /// Series resolved through the unified settings series
+    /// service: None means standalone (blank always does).
+    pub(crate) series: Option<String>,
+    /// Canonical original language (Korean/Japanese/Chinese).
+    pub(crate) language: SharedString,
+    /// Candidate source images supplied by intake (#107);
+    /// empty while only a typed path is present.
+    pub(crate) images: Vec<PathBuf>,
+}
+
+/// Retained entity for the New Project dialog. Created once by
+/// its owner (Home); inputs are created once in new() and never
+/// recreated by render, so typed text survives re-renders.
+pub(crate) struct NewProjectDialog {
+    inputs: NewProjectInputs,
+    errors: NewProjectFieldErrors,
+    /// True after the first submit attempt: from then on, input
+    /// changes re-validate live so messages clear as fields are
+    /// fixed. Before the first attempt, edits only clear their
+    /// own field's error (there is normally none yet).
+    attempted: bool,
+    existing_project_names: Vec<SharedString>,
+    image_paths: Vec<PathBuf>,
+    invoking_focus: Option<FocusHandle>,
+    dialog_id: Option<DialogId>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<NewProjectDialogEvent> for NewProjectDialog {}
+
+impl NewProjectDialog {
+    /// Create the dialog entity and its four retained inputs
+    /// exactly once. existing_project_names feeds the
+    /// duplicate-name validation; the owner refreshes it with
+    /// set_existing_project_names when the tracked projects
+    /// change.
+    pub(crate) fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        existing_project_names: Vec<SharedString>,
+    ) -> Self {
+        let inputs = NewProjectInputs::new(window, cx);
+        let mut subscriptions = Vec::with_capacity(4);
+        for (field, input) in [
+            (NewProjectField::Name, inputs.name()),
+            (NewProjectField::Path, inputs.path()),
+            (NewProjectField::Series, inputs.series()),
+            (NewProjectField::Language, inputs.language()),
+        ] {
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                move |this, _state, event, _window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.on_input_changed(field, cx);
+                    }
+                },
+            ));
+        }
+        Self {
+            inputs,
+            errors: NewProjectFieldErrors::default(),
+            attempted: false,
+            existing_project_names,
+            image_paths: Vec::new(),
+            invoking_focus: None,
+            dialog_id: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The retained inputs (intake #107 and series #108 render
+    /// and read these handles).
+    pub(crate) fn inputs(&self) -> &NewProjectInputs {
+        &self.inputs
+    }
+
+    /// Current field-specific validation errors (empty until the
+    /// first submit attempt).
+    pub(crate) fn errors(&self) -> &NewProjectFieldErrors {
+        &self.errors
+    }
+
+    /// Candidate source images currently held for validation.
+    /// Intake (#107) owns filling this list.
+    pub(crate) fn image_paths(&self) -> &[PathBuf] {
+        &self.image_paths
+    }
+
+    /// Replace the existing project names used by the
+    /// duplicate-name check. Notifies once when the list changes
+    /// after a submit attempt (errors may change); owners call
+    /// this when tracked projects change.
+    pub(crate) fn set_existing_project_names(
+        &mut self,
+        names: Vec<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if names != self.existing_project_names {
+            self.existing_project_names = names;
+            if self.attempted {
+                self.errors = self.compute_errors(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Supply the candidate source images collected by intake
+    /// (#107 pickers/drop). Clears the images field error and
+    /// notifies once when the list changes. No decoding or
+    /// thumbnail work happens here.
+    pub(crate) fn set_image_paths(&mut self, images: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if images != self.image_paths {
+            self.image_paths = images;
+            self.errors.clear(NewProjectField::Images);
+            self.errors.clear(NewProjectField::Path);
+            cx.notify();
+        }
+    }
+
+    /// Set (or clear) one field's error. Seam for #107 (invalid
+    /// pasted path) and #108 (series conflicts): those flows own
+    /// the message wording for their dynamic states. Notifies
+    /// only when the stored error actually changes.
+    pub(crate) fn set_field_error(
+        &mut self,
+        field: NewProjectField,
+        error: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.errors.set(field, error) {
+            cx.notify();
+        }
+    }
+
+    /// Open the dialog on the window's Root layer.
+    ///
+    /// invoking_focus is the control that invoked the dialog;
+    /// when given, it is focused before opening so the Dialog
+    /// layer remembers it for focus restoration, and it is also
+    /// stored for cancel(). The builder captures the entity
+    /// handle (created before opening, per the open_dialog
+    /// contract) and renders this entity as the dialog content;
+    /// its first invocation moves focus to the name input and
+    /// later rebuilds leave focus alone.
+    pub(crate) fn open(
+        dialog: &Entity<Self>,
+        invoking_focus: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> DialogId {
+        dialog.update(cx, |this, cx| {
+            this.invoking_focus = invoking_focus.clone();
+            this.errors = NewProjectFieldErrors::default();
+            this.attempted = false;
+            cx.notify();
+        });
+        if let Some(handle) = &invoking_focus {
+            handle.focus(window, cx);
+        }
+        let name_input = dialog.read(cx).inputs.name().clone();
+        let dialog_for_builder = dialog.clone();
+        let dialog_for_ok = dialog.clone();
+        let dialog_for_cancel = dialog.clone();
+        let initial_focus = Cell::new(true);
+        let id = window.open_dialog(cx, move |dlg, window, cx| {
+            if initial_focus.replace(false) {
+                name_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
+            }
+            let for_ok = dialog_for_ok.clone();
+            let for_cancel = dialog_for_cancel.clone();
+            dlg.title("New project")
+                .child(dialog_for_builder.clone())
+                .on_ok(move |_event, window, cx| {
+                    for_ok.update(cx, |this, cx| this.submit(window, cx))
+                })
+                .on_cancel(move |_event, _window, cx| {
+                    for_cancel.update(cx, |this, cx| this.request_cancel(cx));
+                    true
+                })
+        });
+        dialog.update(cx, |this, _cx| {
+            this.dialog_id = Some(id);
+        });
+        id
+    }
+
+    /// Cancel programmatically (#108 tests, owners): emits
+    /// Cancelled, closes this dialog when it is open, and
+    /// restores focus to the stored invoking control when one
+    /// was given. Safe to call when no dialog layer is open
+    /// (event + focus restore still happen).
+    pub(crate) fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_cancel(cx);
+        self.close_dialog(window, cx);
+        if let Some(handle) = self.invoking_focus.clone() {
+            handle.focus(window, cx);
+        }
+    }
+
+    /// Emit Cancelled without closing. The on_cancel dialog
+    /// callback uses this and returns true so the Dialog layer
+    /// performs the close (and its deferred focus restore).
+    fn request_cancel(&mut self, cx: &mut Context<Self>) {
+        cx.emit(NewProjectDialogEvent::Cancelled);
+    }
+
+    /// Validate and, when valid, emit CreateRequested. Returns
+    /// whether the dialog may close: true only on a valid form.
+    /// On failure the per-field errors are stored, observers are
+    /// notified once, and focus moves to the first invalid
+    /// field. Nothing is created here.
+    pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.attempted = true;
+        let errors = self.compute_errors(cx);
+        let valid = errors.is_valid();
+        self.errors = errors;
+        if !valid {
+            cx.notify();
+            self.focus_first_error(window, cx);
+            return false;
+        }
+        let request = self.create_request(cx);
+        cx.emit(NewProjectDialogEvent::CreateRequested(request));
+        true
+    }
+
+    /// Close this dialog through the window by the id open()
+    /// stored, even below a nested dialog. Closing an
+    /// already-closed id is a no-op in the Dialog layer. When
+    /// no id is stored this dialog is not open through open()
+    /// (mounted standalone in tests, or already closed), so
+    /// there is nothing to close here -- and window.close_dialog
+    /// would panic on a window without the Root layer, so it
+    /// must not be called speculatively.
+    fn close_dialog(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(id) = self.dialog_id.take() {
+            window.close_dialog_by_id(id, cx);
+        }
+    }
+
+    fn compute_errors(&self, cx: &App) -> NewProjectFieldErrors {
+        let name = self.inputs.name_value(cx);
+        let path = self.inputs.path_value(cx);
+        let language = self.inputs.language_value(cx);
+        validate_new_project(
+            &name,
+            &path,
+            &language,
+            &self.image_paths,
+            &self.existing_project_names,
+        )
+    }
+
+    /// Build the normalized request from current input values.
+    /// Only called after validation passed (submit path); the
+    /// language fallback keeps this total for defensive reuse.
+    fn create_request(&self, cx: &App) -> NewProjectCreateRequest {
+        let language_text = self.inputs.language_value(cx);
+        let language = canonical_language(&language_text)
+            .map(SharedString::from)
+            .unwrap_or_else(|| language_text.clone());
+        NewProjectCreateRequest {
+            name: self.inputs.name_value(cx).trim().to_string(),
+            path: self.inputs.path_value(cx).trim().to_string(),
+            // Unified normalization lives in the settings series
+            // service (issue #100): blank means standalone, case
+            // is preserved. Never trim/validate series locally.
+            series: easyscanlate_settings::series::normalize_series(Some(
+                self.inputs.series_value(cx).to_string(),
+            )),
+            language,
+            images: self.image_paths.clone(),
+        }
+    }
+
+    fn focus_first_error(&self, window: &mut Window, cx: &mut App) {
+        let input = match self.errors.first_error_field() {
+            Some(NewProjectField::Name) => self.inputs.name(),
+            Some(NewProjectField::Path) | Some(NewProjectField::Images) => self.inputs.path(),
+            Some(NewProjectField::Series) => self.inputs.series(),
+            Some(NewProjectField::Language) => self.inputs.language(),
+            None => return,
+        };
+        input.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
+    fn on_input_changed(&mut self, field: NewProjectField, cx: &mut Context<Self>) {
+        if self.attempted {
+            let errors = self.compute_errors(cx);
+            if errors != self.errors {
+                self.errors = errors;
+                cx.notify();
+            }
+        } else if self.errors.clear(field) {
+            cx.notify();
+        }
+    }
+
+    fn render_text_field(
+        label: &str,
+        input: &Entity<InputState>,
+        error: Option<&SharedString>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut field = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_sm().child(SharedString::from(label)))
+            .child(Input::new(input));
+        if let Some(error) = error {
+            field = field.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone()),
+            );
+        }
+        field
+    }
+}
+
+impl Render for NewProjectDialog {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut form = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(Self::render_text_field(
+                "Project name",
+                self.inputs.name(),
+                self.errors.name.as_ref(),
+                cx,
+            ))
+            .child(Self::render_text_field(
+                "Image or folder path",
+                self.inputs.path(),
+                self.errors.path.as_ref(),
+                cx,
+            ))
+            .child(Self::render_text_field(
+                "Original language",
+                self.inputs.language(),
+                self.errors.language.as_ref(),
+                cx,
+            ))
+            .child(Self::render_text_field(
+                "Series (optional)",
+                self.inputs.series(),
+                self.errors.series.as_ref(),
+                cx,
+            ));
+        if let Some(images_error) = self.errors.images.clone() {
+            form = form.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(images_error),
+            );
+        }
+        form.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap_2()
+                .child(
+                    Button::new("new-project-cancel")
+                        .label("Cancel")
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            this.cancel(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("new-project-create")
+                        .primary()
+                        .label("Create project")
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            if this.submit(window, cx) {
+                                this.close_dialog(window, cx);
+                            }
+                        })),
+                ),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use gpui_kit::component::button::Button;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, Entity, FocusHandle, Focusable as _, ParentElement as _,
+        Render, SharedString, Styled as _, Subscription, TestAppContext, VisualTestContext,
+        WindowOptions, div,
+    };
+
+    use super::super::inputs::NewProjectField;
+    use super::*;
+
+    /// Test subscriber standing in for the future Home owner: it
+    /// retains its subscription and records every dialog event.
+    struct Recorder {
+        events: Vec<NewProjectDialogEvent>,
+        _subscription: Subscription,
+    }
+
+    impl Recorder {
+        fn new(dialog: &Entity<NewProjectDialog>, cx: &mut Context<Self>) -> Self {
+            let subscribed =
+                cx.subscribe(dialog, |this, _dialog, event, _cx| {
+                    this.events.push(event.clone());
+                });
+            Self {
+                events: Vec::new(),
+                _subscription: subscribed,
+            }
+        }
+    }
+
+    fn setup<'a>(
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<NewProjectDialog>, Entity<Recorder>, &'a mut VisualTestContext) {
+        // Production init sequence first (kit init + settings +
+        // theme sync), as in bootstrap's own test, so render can
+        // read theme tokens.
+        cx.update(crate::bootstrap::init_app);
+        let (dialog, cx) = cx.add_window_view(|window, cx| {
+            NewProjectDialog::new(window, cx, vec![SharedString::from("Existing")])
+        });
+        let recorder = {
+            let dialog = dialog.clone();
+            cx.new(move |cx| Recorder::new(&dialog, cx))
+        };
+        (dialog, recorder, cx)
+    }
+
+    fn set_input(
+        cx: &mut VisualTestContext,
+        dialog: &Entity<NewProjectDialog>,
+        field: NewProjectField,
+        value: &str,
+    ) {
+        let input = dialog.read_with(cx, |dialog, _cx| {
+            let inputs = dialog.inputs();
+            match field {
+                NewProjectField::Name => inputs.name().clone(),
+                NewProjectField::Path => inputs.path().clone(),
+                NewProjectField::Series => inputs.series().clone(),
+                NewProjectField::Language => inputs.language().clone(),
+                NewProjectField::Images => inputs.path().clone(),
+            }
+        });
+        let value = value.to_string();
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.set_value(value, window, cx));
+        });
+    }
+
+    fn submit(cx: &mut VisualTestContext, dialog: &Entity<NewProjectDialog>) -> bool {
+        cx.update(|window, cx| dialog.update(cx, |dialog, cx| dialog.submit(window, cx)))
+    }
+
+    fn events(
+        cx: &mut VisualTestContext,
+        recorder: &Entity<Recorder>,
+    ) -> Vec<NewProjectDialogEvent> {
+        recorder.update(cx, |recorder, _cx| recorder.events.clone())
+    }
+
+    fn errors(
+        cx: &mut VisualTestContext,
+        dialog: &Entity<NewProjectDialog>,
+    ) -> NewProjectFieldErrors {
+        dialog.read_with(cx, |dialog, _cx| dialog.errors().clone())
+    }
+
+    #[gpui_kit::test]
+    fn inputs_survive_rerenders_without_resetting(cx: &mut TestAppContext) {
+        let (dialog, recorder, cx) = setup(cx);
+        let ids_before = dialog.read_with(cx, |dialog, _cx| {
+            let inputs = dialog.inputs();
+            (
+                inputs.name().entity_id(),
+                inputs.path().entity_id(),
+                inputs.series().entity_id(),
+                inputs.language().entity_id(),
+            )
+        });
+
+        set_input(cx, &dialog, NewProjectField::Name, "Chapter 1");
+        set_input(cx, &dialog, NewProjectField::Path, "pages/vol1");
+        set_input(cx, &dialog, NewProjectField::Series, "Solo");
+        // Language keeps its Korean default; typed values above
+        // must survive repeated renders untouched.
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.update(|window, cx| window.render_frame(cx));
+
+        let ids_after = dialog.read_with(cx, |dialog, _cx| {
+            let inputs = dialog.inputs();
+            (
+                inputs.name().entity_id(),
+                inputs.path().entity_id(),
+                inputs.series().entity_id(),
+                inputs.language().entity_id(),
+            )
+        });
+        assert_eq!(ids_before, ids_after, "input entities must not be recreated");
+        let values = dialog.read_with(cx, |dialog, cx| {
+            let inputs = dialog.inputs();
+            (
+                inputs.name_value(cx).to_string(),
+                inputs.path_value(cx).to_string(),
+                inputs.series_value(cx).to_string(),
+                inputs.language_value(cx).to_string(),
+            )
+        });
+        assert_eq!(
+            values,
+            (
+                "Chapter 1".to_string(),
+                "pages/vol1".to_string(),
+                "Solo".to_string(),
+                "Korean".to_string()
+            )
+        );
+        assert!(events(cx, &recorder).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn submit_blocks_on_empty_name_and_missing_path(cx: &mut TestAppContext) {
+        let (dialog, recorder, cx) = setup(cx);
+        assert!(!submit(cx, &dialog), "empty form must not submit");
+        cx.run_until_parked();
+        assert!(events(cx, &recorder).is_empty(), "no create request may fire");
+        let errors = errors(cx, &dialog);
+        assert_eq!(errors.name.as_deref(), Some("Enter a project name."));
+        assert_eq!(
+            errors.path.as_deref(),
+            Some("Enter an image or folder path, or add images.")
+        );
+        assert!(errors.language.is_none(), "default Korean is valid");
+        assert_eq!(errors.first_error_field(), Some(NewProjectField::Name));
+    }
+
+    #[gpui_kit::test]
+    fn submit_blocks_on_duplicate_name(cx: &mut TestAppContext) {
+        let (dialog, recorder, cx) = setup(cx);
+        set_input(cx, &dialog, NewProjectField::Name, " existing ");
+        set_input(cx, &dialog, NewProjectField::Path, "pages/");
+        assert!(!submit(cx, &dialog));
+        cx.run_until_parked();
+        assert!(events(cx, &recorder).is_empty());
+        let errors = errors(cx, &dialog);
+        assert_eq!(
+            errors.name.as_deref(),
+            Some("A project with this name already exists.")
+        );
+        assert!(errors.path.is_none());
+    }
+
+    #[gpui_kit::test]
+    fn submit_blocks_on_unsupported_image(cx: &mut TestAppContext) {
+        let (dialog, recorder, cx) = setup(cx);
+        set_input(cx, &dialog, NewProjectField::Name, "Chapter 1");
+        dialog.update(cx, |dialog, cx| {
+            dialog.set_image_paths(vec![PathBuf::from("notes.txt")], cx);
+        });
+        assert!(!submit(cx, &dialog));
+        cx.run_until_parked();
+        assert!(events(cx, &recorder).is_empty());
+        let errors = errors(cx, &dialog);
+        let message = errors.images.as_deref().expect("images field error");
+        assert!(message.contains("notes.txt"), "got: {message}");
+    }
+
+    #[gpui_kit::test]
+    fn valid_submit_emits_normalized_create_request_once(cx: &mut TestAppContext) {
+        let (dialog, recorder, cx) = setup(cx);
+        set_input(cx, &dialog, NewProjectField::Name, "  Chapter 1 ");
+        set_input(cx, &dialog, NewProjectField::Path, " pages/vol1 ");
+        set_input(cx, &dialog, NewProjectField::Series, "  Solo  ");
+        set_input(cx, &dialog, NewProjectField::Language, "japanese");
+        dialog.update(cx, |dialog, cx| {
+            dialog.set_image_paths(vec![PathBuf::from("pages/vol1/001.png")], cx);
+        });
+        assert!(submit(cx, &dialog), "valid form must submit");
+        cx.run_until_parked();
+        assert_eq!(
+            events(cx, &recorder),
+            vec![NewProjectDialogEvent::CreateRequested(NewProjectCreateRequest {
+                name: "Chapter 1".to_string(),
+                path: "pages/vol1".to_string(),
+                // Normalized through the settings series service:
+                // trimmed, case preserved.
+                series: Some("Solo".to_string()),
+                // Canonical casing of the typed language.
+                language: SharedString::from("Japanese"),
+                images: vec![PathBuf::from("pages/vol1/001.png")],
+            })]
+        );
+        assert!(errors(cx, &dialog).is_valid());
+    }
+
+    #[gpui_kit::test]
+    fn blank_series_means_standalone_in_the_request(cx: &mut TestAppContext) {
+        let (dialog, recorder, cx) = setup(cx);
+        set_input(cx, &dialog, NewProjectField::Name, "Chapter 1");
+        set_input(cx, &dialog, NewProjectField::Path, "pages/");
+        set_input(cx, &dialog, NewProjectField::Series, "   ");
+        assert!(submit(cx, &dialog));
+        cx.run_until_parked();
+        let binding = events(cx, &recorder);
+        let [NewProjectDialogEvent::CreateRequested(request)] = binding.as_slice()
+        else {
+            panic!("expected exactly one create request");
+        };
+        assert_eq!(request.series, None);
+        assert_eq!(request.language.as_str(), "Korean");
+    }
+
+    #[gpui_kit::test]
+    fn cancel_emits_once_and_restores_invoking_focus(cx: &mut TestAppContext) {
+        let (dialog, recorder, cx) = setup(cx);
+        let invoking: FocusHandle = cx.update(|_window, cx| cx.focus_handle());
+        // Store an invoking target the way open() would.
+        dialog.update(cx, |dialog, _cx| {
+            dialog.invoking_focus = Some(invoking.clone());
+        });
+        cx.update(|window, cx| {
+            invoking.focus(window, cx);
+            // Move focus away first so the restore is observable.
+            let other = cx.focus_handle();
+            other.focus(window, cx);
+            assert!(other.is_focused(window));
+        });
+        cx.update(|window, cx| {
+            dialog.update(cx, |dialog, cx| dialog.cancel(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.update(|window, _cx| {
+            assert!(invoking.is_focused(window), "cancel must restore focus");
+        });
+        assert_eq!(events(cx, &recorder), vec![NewProjectDialogEvent::Cancelled]);
+    }
+
+    /// Minimal host for the real Root dialog test: a tracked
+    /// invoking button plus the dialog entity, opened through
+    /// NewProjectDialog::open exactly as Home will.
+    struct HostView {
+        dialog: Entity<NewProjectDialog>,
+        invoking: FocusHandle,
+        events: Vec<NewProjectDialogEvent>,
+        _subscription: Subscription,
+    }
+
+    impl HostView {
+        fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+            let dialog = cx.new(|cx| NewProjectDialog::new(window, cx, Vec::new()));
+            let subscribed = cx.subscribe(&dialog, |this, _dialog, event, _cx| {
+                this.events.push(event.clone());
+            });
+            Self {
+                dialog,
+                invoking: cx.focus_handle(),
+                events: Vec::new(),
+                _subscription: subscribed,
+            }
+        }
+    }
+
+    impl Render for HostView {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let invoking = self.invoking.clone();
+            div()
+                .flex()
+                .child(
+                    Button::new("open-new-project")
+                        .label("New project")
+                        .track_focus(&invoking)
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            let dialog = this.dialog.clone();
+                            let invoking = this.invoking.clone();
+                            NewProjectDialog::open(&dialog, Some(invoking), window, cx);
+                        })),
+                )
+        }
+    }
+
+    /// The output of a task the test has already run to
+    /// completion (same helper shape as bootstrap's test).
+    fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
+        use std::future::Future as _;
+        let mut task = std::pin::pin!(task);
+        match task
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        {
+            std::task::Poll::Ready(output) => output,
+            std::task::Poll::Pending => panic!("the task has not finished; run the executor first"),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn root_dialog_initial_focus_and_cancel_restores_invoking_control(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::bootstrap::init_app);
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| HostView::new(window, cx))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, host) = ready(opening).expect("host window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let (dialog, invoking) = host.read_with(cx, |host, _cx| {
+            (host.dialog.clone(), host.invoking.clone())
+        });
+        let name_input = dialog.read_with(cx, |dialog, _cx| dialog.inputs().name().clone());
+
+        // The invoking control holds focus when the dialog opens.
+        vcx.update(|window, cx| {
+            invoking.focus(window, cx);
+            window.render_frame(cx);
+        });
+
+        vcx.update(|window, cx| {
+            NewProjectDialog::open(&dialog, Some(invoking.clone()), window, cx);
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.update(|window, cx| {
+            assert!(
+                name_input.read(cx).focus_handle(cx).is_focused(window),
+                "opening must focus the name input once"
+            );
+        });
+
+        // Typed text must survive the open-dialog rebuilds.
+        vcx.update(|window, cx| {
+            name_input.update(cx, |state, cx| {
+                state.set_value("Chapter 1", window, cx);
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let kept = dialog.read_with(cx, |dialog, cx| {
+            dialog.inputs().name_value(cx).to_string()
+        });
+        assert_eq!(kept, "Chapter 1");
+
+        vcx.update(|window, cx| {
+            dialog.update(cx, |dialog, cx| dialog.cancel(window, cx));
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.update(|window, _cx| {
+            assert!(
+                invoking.is_focused(window),
+                "cancel must restore focus to the invoking control"
+            );
+        });
+        let host_events = host.read_with(cx, |host, _cx| host.events.clone());
+        assert_eq!(host_events, vec![NewProjectDialogEvent::Cancelled]);
+    }
+}
