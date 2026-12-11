@@ -40,6 +40,12 @@ jobs:
         with:
           submodules: recursive
 
+      # Toolkit boundary guard (P2-08, issue #103): fail fast if `iced`
+      # leaks into a kept crate. Pure text scan, no toolchain needed, so
+      # it runs before the expensive installs below.
+      - name: Toolkit leak guard (no iced in kept crates)
+        run: pwsh -NoProfile -File .github/scripts/check_no_iced.ps1
+
       # GPUI Kit Linux dependencies plus the C/C++ toolchain.
       - name: Install system dependencies
         run: |
