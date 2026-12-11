@@ -26,6 +26,9 @@ rfd = { workspace = true }
 open = { workspace = true }
 serde_json = { workspace = true }
 easyscanlate-mmtl = { workspace = true }
+# Settings store init + theme sync run in bootstrap before the first view
+# (issue #88 acceptance); kept crate, no GPUI dep of its own.
+easyscanlate-settings = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 winreg = { version = "0.53", optional = true }
@@ -33,3 +36,9 @@ velopack = { version = "1.2", optional = true }
 
 [build-dependencies]
 winres = "0.1"
+
+[dev-dependencies]
+# GPUI context tests (bootstrap.rs asserts one window / one Root) run
+# through gpui-kit's test support; the feature unifies with the normal
+# gpui-kit dependency for test builds only.
+gpui-kit = { workspace = true, features = ["test-support"] }
