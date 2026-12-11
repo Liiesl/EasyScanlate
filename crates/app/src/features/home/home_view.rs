@@ -440,10 +440,23 @@ impl Render for HomeView {
             Rc::new(cx.listener(|this, _event, _window, cx| {
                 this.select_recent(cx);
             }));
-        let on_select_series: Rc<dyn Fn(&SharedString, &ClickEvent, &mut Window, &mut App)> =
-            Rc::new(cx.listener(|this, name: &SharedString, _event, _window, cx| {
-                this.select_series(name.clone(), cx);
-            }));
+        // One handler per series item, each capturing its name
+        // (the rows.rs per-row pattern): `cx.listener` carries a
+        // single event type, so the name cannot ride the event.
+        let series_items: Vec<(SharedString, Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>)> =
+            self.snapshot
+                .series_names()
+                .into_iter()
+                .map(|name| {
+                    let item_name = name.clone();
+                    let handler: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> = Rc::new(
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.select_series(name.clone(), cx);
+                        }),
+                    );
+                    (item_name, handler)
+                })
+                .collect();
         let on_toggle_series: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
             Rc::new(cx.listener(|this, _event, _window, cx| {
                 this.toggle_series_collapsed(cx);
@@ -458,11 +471,10 @@ impl Render for HomeView {
             .size_full()
             .child(HomeSidebar::new(
                 self.snapshot.recents().len(),
-                self.snapshot.series_names(),
+                series_items,
                 self.selection.clone(),
                 self.series_collapsed,
                 on_select_recent,
-                on_select_series,
                 on_toggle_series,
                 on_new_project,
             ))
@@ -640,19 +652,19 @@ mod tests {
         // precedent); the empty snapshot proves the empty state
         // renders - no recents, no series, no rows.
         cx.update(crate::bootstrap::init_app);
-        let (view, _cx) = cx.add_window_view(|_window, _cx| HomeView::with_snapshot(HomeSnapshot::default()));
+        let (view, cx) = cx.add_window_view(|_window, _cx| HomeView::with_snapshot(HomeSnapshot::default()));
         cx.update(|window, cx| window.render_frame(cx));
         assert_eq!(
-            view.read_with(_cx, |home, _| home.selection().clone()),
+            view.read_with(cx, |home, _| home.selection().clone()),
             HomeSelection::Recent
         );
-        assert!(view.read_with(_cx, |home, _| home.snapshot().visible_rows(home.selection())).is_empty());
+        assert!(view.read_with(cx, |home, _| home.snapshot().visible_rows(home.selection())).is_empty());
     }
 
     #[gpui_kit::test]
     fn populated_home_renders_sidebar_and_rows(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
-        let (_view, _cx) = cx.add_window_view(|_window, _cx| HomeView::with_snapshot(sample_snapshot()));
+        let (_view, cx) = cx.add_window_view(|_window, _cx| HomeView::with_snapshot(sample_snapshot()));
         cx.update(|window, cx| window.render_frame(cx));
     }
 }

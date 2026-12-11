@@ -20,4 +20,4 @@ pub(crate) mod sidebar;
 
 // Re-exported as the feature boundary for the shell, which owns
 // the one HomeView entity and mounts it for the Home view.
-pub(crate) use home_view::{HomeSelection, HomeView};
+pub(crate) use home_view::HomeView;

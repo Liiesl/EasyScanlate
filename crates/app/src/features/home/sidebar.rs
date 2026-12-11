@@ -71,21 +71,19 @@ pub(crate) fn recent_label(recent_count: usize) -> SharedString {
 /// Intent handler for a plain sidebar click (Recent, toggle, footer).
 pub(crate) type SidebarClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// Intent handler for a series filter click; receives the clicked
-/// series name so one handler shape serves every item.
-pub(crate) type SeriesSelectHandler =
-    Rc<dyn Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + 'static>;
-
 /// Home sidebar value: snapshot-derived lists and selection in,
 /// intent handlers out. See the module docs for ownership.
+///
+/// Series items arrive as `(name, handler)` pairs: HomeView builds
+/// one click handler per series (each capturing its name), the
+/// same per-row handler shape the project rows use.
 #[derive(IntoElement)]
 pub(crate) struct HomeSidebar {
     recent_count: usize,
-    series_names: Vec<SharedString>,
+    series_items: Vec<(SharedString, SidebarClickHandler)>,
     selection: HomeSelection,
     series_collapsed: bool,
     on_select_recent: SidebarClickHandler,
-    on_select_series: SeriesSelectHandler,
     on_toggle_series: SidebarClickHandler,
     on_new_project: SidebarClickHandler,
 }
@@ -94,21 +92,19 @@ impl HomeSidebar {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         recent_count: usize,
-        series_names: Vec<SharedString>,
+        series_items: Vec<(SharedString, SidebarClickHandler)>,
         selection: HomeSelection,
         series_collapsed: bool,
         on_select_recent: SidebarClickHandler,
-        on_select_series: SeriesSelectHandler,
         on_toggle_series: SidebarClickHandler,
         on_new_project: SidebarClickHandler,
     ) -> Self {
         Self {
             recent_count,
-            series_names,
+            series_items,
             selection,
             series_collapsed,
             on_select_recent,
-            on_select_series,
             on_toggle_series,
             on_new_project,
         }
@@ -136,32 +132,32 @@ impl RenderOnce for HomeSidebar {
         // Series group: present only when at least one series name
         // exists (legacy parity). The header suffix chevron toggles
         // the group; the items render only while expanded.
-        if !self.series_names.is_empty() {
+        if !self.series_items.is_empty() {
             let mut series_menu = SidebarMenu::new();
             if !self.series_collapsed {
-                for name in &self.series_names {
-                    let handler = self.on_select_series.clone();
-                    let item_name = name.clone();
+                for (name, item_handler) in &self.series_items {
+                    let handler = item_handler.clone();
                     series_menu = series_menu.child(
                         SidebarMenuItem::new(name.clone())
                             .id(series_item_id(name))
                             .active(matches!(&self.selection, HomeSelection::Series(selected) if selected == name))
-                            .on_click(move |event, window, cx| {
-                                handler(&item_name, event, window, cx)
-                            }),
+                            .on_click(move |event, window, cx| handler(event, window, cx)),
                     );
                 }
             }
             let toggle_handler = self.on_toggle_series.clone();
-            let toggle_icon = if self.series_collapsed {
-                IconName::ChevronRight
-            } else {
-                IconName::ChevronDown
-            };
+            let series_collapsed = self.series_collapsed;
             sidebar = sidebar.child(
                 SidebarGroup::new("Series")
                     .suffix(move |_window, _cx| {
                         let handler = toggle_handler.clone();
+                        // Built per call inside the Fn suffix: IconName
+                        // is not Copy, so it cannot be captured by move.
+                        let toggle_icon = if series_collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        };
                         Button::new(SERIES_TOGGLE_ID)
                             .ghost()
                             .xsmall()
