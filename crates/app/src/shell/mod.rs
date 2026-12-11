@@ -77,6 +77,7 @@ use gpui_kit::*;
 
 use crate::features::home::HomeView;
 use crate::features::onboarding::OnboardingPlaceholder;
+use crate::features::settings_ui::SettingsView;
 use crate::preflight::{IpcListener, PreflightOutcome};
 use self::aurora::{AuroraBackdrop, AuroraCache, logical_size};
 use self::services::ShellServices;
@@ -163,6 +164,18 @@ pub(crate) struct AppShell {
     /// feature; the shell only mounts the entity and asks for a
     /// refresh when the user switches to Home.
     home_view: Entity<HomeView>,
+    /// The one SettingsView entity (P3-06, #109), constructed once
+    /// here with the shell-owned settings entity handle and
+    /// opened through the window's Root dialog layer from the
+    /// title-bar Settings button. The entity is retained across
+    /// openings, so its active tab, per-tab scroll state, and
+    /// search text survive close/reopen.
+    settings_view: Entity<SettingsView>,
+    /// Tracked focus handle of the title-bar Settings button:
+    /// the invoking control for the settings dialog, restored
+    /// on close by the Dialog layer (and by SettingsView::close
+    /// for programmatic closes).
+    settings_focus: FocusHandle,
     /// Retained application title for the custom title bar, cloned as
     /// a SharedString handle into the frame-local bar (coding guides:
     /// persistent UI text is SharedString state, not rebuilt per render).
@@ -253,6 +266,15 @@ impl AppShell {
             // is the pre-existing fake project placeholder tab.
             let _ = shell_state.set_active_view(ActiveView::Editor);
         }
+        // Settings dialog shell (P3-06, #109): constructed once
+        // with the shell-owned settings entity handle (ADR-0001
+        // D7); opened later through the Root dialog layer, never
+        // a second Root or a rendered overlay.
+        let settings_view = {
+            let settings = services.settings().clone();
+            cx.new(|cx| SettingsView::new(window, cx, settings))
+        };
+        let settings_focus = cx.focus_handle().tab_stop(true);
         // Tab-bar keyboard chrome (issue #90, plan section 4.3): Ctrl+1
         // is Home, Ctrl+2/Ctrl+3 are the placeholder document tabs. The
         // bindings are scoped to the shell key context tracked on the
@@ -292,6 +314,8 @@ impl AppShell {
             _settings_subscription: settings_subscription,
             services,
             home_view,
+            settings_view,
+            settings_focus,
             app_title: SharedString::from("EasyScanlate"),
             shell_focus,
             tab_bar_scroll: ScrollHandle::new(),
@@ -433,12 +457,30 @@ impl AppShell {
     }
 
     /// Custom title bar (title_bar.rs): the kit TitleBar owns dragging
-    /// and the caption buttons; the shell only supplies the retained
-    /// title. This is the only chrome path - the window was opened
-    /// with TitleBar::window_options(), so no native title bar exists
-    /// behind it (ADR-0001 P0-02/D8).
-    fn render_title_bar(&self) -> impl IntoElement {
-        ShellTitleBar::new(self.app_title.clone())
+    /// and the caption buttons; the shell supplies the retained title,
+    /// the Settings button's tracked focus handle, and its open
+    /// handler (P3-06). This is the only chrome path - the window was
+    /// opened with TitleBar::window_options(), so no native title bar
+    /// exists behind it (ADR-0001 P0-02/D8).
+    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        ShellTitleBar::new(self.app_title.clone(), self.settings_focus.clone())
+            .on_settings_click(cx.listener(|this, _event, window, cx| {
+                this.open_settings(window, cx);
+            }))
+    }
+
+    /// Open the settings dialog through the window's Root layer
+    /// (P3-06, #109), with the title-bar Settings button as the
+    /// invoking control whose focus is restored on close. The
+    /// dialog entity is retained by the shell; opening while it
+    /// is already open is a no-op in SettingsView::open.
+    fn open_settings(&self, window: &mut Window, cx: &mut App) {
+        SettingsView::open(
+            &self.settings_view,
+            Some(self.settings_focus.clone()),
+            window,
+            cx,
+        );
     }
 
     /// Document tab bar chrome (tab_bar.rs): a distinct Home entry
@@ -556,7 +598,7 @@ impl Render for AppShell {
                     .flex()
                     .flex_col()
                     .size_full()
-                    .child(self.render_title_bar())
+                    .child(self.render_title_bar(cx))
                     .child(self.render_tab_bar(cx))
                     .child(self.render_active_view(cx)),
             )
@@ -865,5 +907,86 @@ mod tests {
             f32::from(tab.size.width) <= f32::from(super::tab_bar::MAX_TAB_WIDTH),
             "placeholder tab width stays capped at narrow width"
         );
+    }
+
+    /// Settings dialog from the shell (P3-06, #109): clicking the
+    /// title-bar Settings button opens the Root-hosted settings
+    /// dialog with the search input focused; closing it through
+    /// the entity returns focus to the Settings button.
+    ///
+    /// Uses a real open_window (NewProjectDialog root-test
+    /// precedent): add_window_view does not install the
+    /// component Root entity the dialog layer looks up, so
+    /// window.open_dialog would panic there (gpui-component
+    /// root.rs: "component window state is missing").
+    #[gpui_kit::test]
+    fn settings_button_opens_dialog_and_close_restores_focus(cx: &mut TestAppContext) {
+        use gpui_kit::AppContext as _;
+        use gpui_kit::Focusable as _;
+        use gpui_kit::{Modifiers, MouseButton, VisualTestContext, WindowOptions};
+
+        /// The output of a task the test has already run to
+        /// completion (same helper shape as the dialog tests).
+        fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
+            use std::future::Future as _;
+            let mut task = std::pin::pin!(task);
+            match task
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            {
+                std::task::Poll::Ready(output) => output,
+                std::task::Poll::Pending => {
+                    panic!("the task has not finished; run the executor first")
+                }
+            }
+        }
+
+        cx.update(init_app);
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| AppShell::new(window, cx, startup()))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, shell) = ready(opening).expect("shell window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+
+        let settings_view = shell.read_with(cx, |shell, _cx| shell.settings_view.clone());
+        let settings_focus = shell.read_with(cx, |shell, _cx| shell.settings_focus.clone());
+        assert!(!settings_view.read_with(cx, |view, _cx| view.is_open()));
+
+        vcx.update(|window, cx| window.render_frame(cx));
+        let button = vcx
+            .debug_bounds(super::title_bar::SETTINGS_BUTTON_SELECTOR)
+            .expect("Settings button is drawn in the title bar");
+        vcx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            settings_view.read_with(cx, |view, _cx| view.is_open()),
+            "Settings button must open the settings dialog"
+        );
+        let search_input =
+            settings_view.read_with(cx, |view, _cx| view.search().input().clone());
+        vcx.update(|window, cx| {
+            assert!(
+                search_input.read(cx).focus_handle(cx).is_focused(window),
+                "opening settings must focus the search input"
+            );
+        });
+
+        vcx.update(|window, cx| {
+            settings_view.update(cx, |view, cx| view.close(window, cx));
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(!settings_view.read_with(cx, |view, _cx| view.is_open()));
+        vcx.update(|window, _cx| {
+            assert!(
+                settings_focus.is_focused(window),
+                "closing settings must restore focus to the Settings button"
+            );
+        });
     }
 }

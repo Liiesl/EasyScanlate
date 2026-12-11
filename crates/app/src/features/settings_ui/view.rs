@@ -1,0 +1,636 @@
+//! SettingsView entity: Root-hosted dialog shell with tab
+//! navigation and search (issue #109, plan section 8.5).
+//!
+//! Ownership: this entity belongs to the settings-ui feature.
+//! The reusable Dialog primitive stays in GPUI Kit; the
+//! window's single Root hosts the dialog layer. This module
+//! never creates a second Root and never renders overlay
+//! layers itself -- open() delegates to window.open_dialog
+//! and close goes through the same window APIs, exactly like
+//! the NewProjectDialog precedent (#106). Nested dialogs above
+//! Settings (Manage Models, #117) open through the same Root
+//! layer stack; this dialog's stored DialogId keeps its own
+//! close targeted even while a nested dialog is on top.
+//!
+//! Focus contract (guide: focus.md, dialog.md):
+//!
+//! - open() is given the invoking control's FocusHandle (or
+//!   the window's current focus is left as-is). It focuses
+//!   that handle first so the Dialog layer remembers it as
+//!   the pre-dialog focus target, then opens the dialog and
+//!   moves focus to the search input exactly once per opening
+//!   (a Cell guard in the builder, because open_dialog
+//!   builders may run again on layer rebuilds).
+//! - The Dialog layer traps focus while open and restores
+//!   the remembered invoking focus on close; close() also
+//!   re-focuses the stored invoking handle for programmatic
+//!   use. Escape/overlay close routes through on_cancel,
+//!   which emits Closed once and lets the layer close.
+//! - Enter confirms nothing here: on_ok returns false, so
+//!   pressing Enter in the search field never closes the
+//!   dialog. Closing is Escape, the dialog close button,
+//!   overlay click, or a programmatic close().
+//!
+//! State retention: the active tab, per-tab scroll handles
+//! (navigation.rs), and the search InputState (search.rs) are
+//! created once in new() and survive re-renders, tab switches,
+//! and dialog close/reopen cycles -- the entity itself is
+//! retained by its owner across openings. The settings value
+//! itself is the shell-owned Entity<SettingsState> handle
+//! (ADR-0001 D7, #102): stored here for the tab issues and
+//! the #119 write helper, never reconstructed in this feature.
+//!
+//! Out of scope here, by issue boundary: settings fields and
+//! tab bodies (#110 registry/stubs, #111-#116 per-tab issues),
+//! Manage Models (#117), and the settings write helper (#119).
+//! The body shell below renders the active tab's placeholder
+//! heading only; #110 replaces it with descriptor-driven tab
+//! content keyed by SettingsTab and filtered by the retained
+//! search query (search.rs).
+
+use std::cell::Cell;
+
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Selectable as _;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::DialogId;
+use gpui_kit::component::input::{Input, InputEvent};
+use gpui_kit::{
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable as _, InteractiveElement,
+    IntoElement,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement, Styled as _,
+    Subscription, Window, div, px,
+};
+
+use crate::settings_state::SettingsState;
+
+use super::navigation::{SettingsNavigation, SettingsTab};
+use super::search::SettingsSearch;
+
+/// Requested width of the settings dialog. The Dialog layer
+/// caps it at the viewport minus margins (dialog guide), so a
+/// small window sees a narrower dialog, never an overflowing
+/// one. The legacy modal occupied 80% of the window; the
+/// fixed request keeps the two-column shell (sidebar + body)
+/// readable at normal window sizes.
+pub(crate) const SETTINGS_DIALOG_WIDTH: Pixels = px(860.);
+
+/// Requested height of the settings dialog (capped to the
+/// viewport by the Dialog layer; the body scrolls inside).
+pub(crate) const SETTINGS_DIALOG_HEIGHT: Pixels = px(600.);
+
+/// Debug selector for the tab body shell.
+pub(crate) const SETTINGS_BODY_SELECTOR: &str = "settings-tab-body";
+
+/// Semantic events emitted by the settings shell. Subscribers
+/// retain their Subscription for their own lifetime (guide:
+/// entity/event docs); payloads are snapshots at emit time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsViewEvent {
+    /// The dialog closed (programmatic close, Escape, or
+    /// overlay close). Emitted exactly once per opening.
+    Closed,
+}
+
+/// Retained entity for the settings dialog shell. Created
+/// once by its owner (the shell); the search input, active
+/// tab, and per-tab scroll handles are created once in new()
+/// and never recreated by render.
+pub(crate) struct SettingsView {
+    /// The one shell-owned settings entity (ADR-0001 D7).
+    /// Cloned in by the shell; tab issues read and write
+    /// settings through this handle (writes via the #119
+    /// helper), never a second construction.
+    settings: Entity<SettingsState>,
+    navigation: SettingsNavigation,
+    search: SettingsSearch,
+    invoking_focus: Option<FocusHandle>,
+    dialog_id: Option<DialogId>,
+    _search_subscription: Subscription,
+}
+
+impl EventEmitter<SettingsViewEvent> for SettingsView {}
+
+impl SettingsView {
+    /// Create the settings shell entity exactly once. The
+    /// settings handle is the shell-owned one from
+    /// ShellServices (ADR-0001 D7); the search subscription is
+    /// taken once here so query changes re-render the shell
+    /// (the #110 filtered body reads the retained query).
+    pub(crate) fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        settings: Entity<SettingsState>,
+    ) -> Self {
+        let search = SettingsSearch::new(window, cx);
+        let search_subscription = cx.subscribe_in(
+            search.input(),
+            window,
+            |_this, _state, event, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
+        Self {
+            settings,
+            navigation: SettingsNavigation::new(),
+            search,
+            invoking_focus: None,
+            dialog_id: None,
+            _search_subscription: search_subscription,
+        }
+    }
+
+    /// The shell-owned settings entity handle this shell was
+    /// built with.
+    pub(crate) fn settings(&self) -> &Entity<SettingsState> {
+        &self.settings
+    }
+
+    /// Retained navigation state (active tab + per-tab scroll
+    /// handles).
+    pub(crate) fn navigation(&self) -> &SettingsNavigation {
+        &self.navigation
+    }
+
+    /// Retained search input and query accessors.
+    pub(crate) fn search(&self) -> &SettingsSearch {
+        &self.search
+    }
+
+    /// The active settings tab.
+    pub(crate) fn active_tab(&self) -> SettingsTab {
+        self.navigation.active()
+    }
+
+    /// Whether this shell's dialog is currently open on the
+    /// Root layer.
+    pub(crate) fn is_open(&self) -> bool {
+        self.dialog_id.is_some()
+    }
+
+    /// Switch the active tab. Returns whether the tab changed;
+    /// observers are notified exactly once per real switch.
+    /// The search text and every tab's scroll handle are
+    /// retained untouched by a switch.
+    pub(crate) fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) -> bool {
+        if self.navigation.select(tab) {
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Open the settings dialog on the window's Root layer.
+    ///
+    /// invoking_focus is the control that invoked the dialog;
+    /// when given, it is focused before opening so the Dialog
+    /// layer remembers it for focus restoration, and it is
+    /// also stored for close(). The builder captures the
+    /// entity handle (created before opening, per the
+    /// open_dialog contract) and renders this entity as the
+    /// dialog content; its first invocation moves focus to
+    /// the search input and later rebuilds leave focus alone.
+    ///
+    /// Re-opening while already open is a no-op returning the
+    /// stored DialogId (focus returns to the search input);
+    /// this dialog's id stays valid below any nested dialog
+    /// (#117), and closing it by id leaves the nested dialog's
+    /// focus untouched.
+    pub(crate) fn open(
+        dialog: &Entity<Self>,
+        invoking_focus: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> DialogId {
+        if let Some(id) = dialog.read(cx).dialog_id {
+            let search_input = dialog.read(cx).search().input().clone();
+            search_input.read(cx).focus_handle(cx).focus(window, cx);
+            return id;
+        }
+        dialog.update(cx, |this, cx| {
+            this.invoking_focus = invoking_focus.clone();
+            cx.notify();
+        });
+        if let Some(handle) = &invoking_focus {
+            handle.focus(window, cx);
+        }
+        let search_input = dialog.read(cx).search().input().clone();
+        let dialog_for_builder = dialog.clone();
+        let dialog_for_cancel = dialog.clone();
+        let initial_focus = Cell::new(true);
+        let id = window.open_dialog(cx, move |dlg, window, cx| {
+            if initial_focus.replace(false) {
+                search_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
+            }
+            let for_cancel = dialog_for_cancel.clone();
+            dlg.title("Settings")
+                .w(SETTINGS_DIALOG_WIDTH)
+                .h(SETTINGS_DIALOG_HEIGHT)
+                .centered()
+                .child(dialog_for_builder.clone())
+                .on_ok(|_event, _window, _cx| false)
+                .on_cancel(move |_event, _window, cx| {
+                    for_cancel.update(cx, |this, cx| this.request_close(cx));
+                    true
+                })
+        });
+        dialog.update(cx, |this, _cx| {
+            this.dialog_id = Some(id);
+        });
+        id
+    }
+
+    /// Close the dialog programmatically: emits Closed once,
+    /// closes this dialog by its stored DialogId (even below
+    /// a nested dialog), and restores focus to the stored
+    /// invoking control when one was given. Safe to call when
+    /// no dialog layer is open (a no-op, and it never calls
+    /// window.close_dialog speculatively, which would panic
+    /// on a window without the Root layer).
+    pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.dialog_id.take() else {
+            return;
+        };
+        cx.emit(SettingsViewEvent::Closed);
+        window.close_dialog_by_id(id, cx);
+        if let Some(handle) = self.invoking_focus.clone() {
+            handle.focus(window, cx);
+        }
+    }
+
+    /// Emit Closed and forget the stored id without closing
+    /// through the window. The on_cancel dialog callback uses
+    /// this and returns true so the Dialog layer performs the
+    /// close (and its deferred focus restore to the invoking
+    /// control it remembered at open).
+    fn request_close(&mut self, cx: &mut Context<Self>) {
+        if self.dialog_id.take().is_some() {
+            cx.emit(SettingsViewEvent::Closed);
+        }
+    }
+
+    /// One tab-list button: stable per-tab element id, selected
+    /// styling while active (the shell Home-entry pattern), and
+    /// a wrapper carrying the same string as its debug selector
+    /// so tests click tabs by identity.
+    fn render_tab_button(
+        tab: SettingsTab,
+        is_active: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let mut button = Button::new(tab.element_id()).label(tab.label());
+        button = if is_active {
+            button.selected(true)
+        } else {
+            button.ghost()
+        };
+        let button = button.w_full().on_click(cx.listener(move |this, _event, _window, cx| {
+            this.select_tab(tab, cx);
+        }));
+        let selector = tab.element_id();
+        div()
+            .flex()
+            .w_full()
+            .debug_selector(move || selector.to_string())
+            .child(button)
+    }
+
+    /// The tab body shell: the active tab's heading inside its
+    /// retained per-tab scroll container, plus the search-mode
+    /// line while a query is active (legacy parity: a
+    /// non-blank query switches the body to the global
+    /// filtered view). Tab content itself is #110/#111+; this
+    /// shell renders no fields.
+    fn render_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = self.active_tab();
+        let scroll_handle = self.navigation.scroll_handle_for(active);
+        let muted = cx.theme().muted_foreground;
+        // .id() first: overflow_y_scroll/track_scroll live on
+        // StatefulInteractiveElement, implemented for the
+        // Stateful<E> wrapper (gpui-pre div.rs) -- plain Div
+        // has no such methods (home_view list precedent).
+        let mut body = div()
+            .id(SETTINGS_BODY_SELECTOR)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .gap_2()
+            .p_4()
+            .overflow_y_scroll()
+            .track_scroll(&scroll_handle)
+            .debug_selector(|| SETTINGS_BODY_SELECTOR.to_string())
+            .child(div().text_xl().child(active.label()))
+            .child(
+                div().text_sm().text_color(muted).child(SharedString::from(format!(
+                    "The {} settings arrive in a later issue.",
+                    active.label()
+                ))),
+            );
+        let query = self.search.trimmed_query(cx);
+        if !query.is_empty() {
+            body = body.child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(SharedString::from(format!(
+                        "Search results for \u{201c}{query}\u{201d}"
+                    ))),
+            );
+        }
+        body
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let active = self.active_tab();
+        let mut tab_buttons = Vec::with_capacity(SettingsTab::ALL.len());
+        for tab in SettingsTab::ALL {
+            tab_buttons.push(Self::render_tab_button(tab, tab == active, cx));
+        }
+        div()
+            .flex()
+            .size_full()
+            .min_h_0()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_3()
+                    .w(px(208.))
+                    .border_r_1()
+                    .border_color(cx.theme().border)
+                    .child(div().text_sm().text_color(muted).child("Search"))
+                    .child(Input::new(self.search.input()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Search all settings"),
+                    )
+                    .children(tab_buttons)
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Click outside to close"),
+                    ),
+            )
+            .child(self.render_body(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::button::Button;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, Entity, FocusHandle, Modifiers, MouseButton,
+        ParentElement as _, Render, Subscription, TestAppContext, VisualTestContext,
+        WindowOptions, div,
+    };
+
+    use crate::settings_state::SettingsState;
+
+    use super::super::navigation::SettingsTab;
+    use super::*;
+
+    fn default_settings(cx: &mut gpui_kit::App) -> Entity<SettingsState> {
+        cx.new(|_| SettingsState::new(easyscanlate_settings::Settings::default()))
+    }
+
+    /// Mounted-shell test: the shell starts on General, the
+    /// retained search input keeps its entity, text, and focus
+    /// across repeated renders and tab switches, and tab
+    /// selection notifies only on a real change.
+    #[gpui_kit::test]
+    fn search_text_and_focus_survive_renders_and_tab_switches(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let settings = default_settings(cx);
+            SettingsView::new(window, cx, settings)
+        });
+        let search_input = view.read_with(cx, |view, _cx| view.search().input().clone());
+        let search_id = search_input.entity_id();
+        assert_eq!(view.read_with(cx, |view, _cx| view.active_tab()), SettingsTab::General);
+        assert!(!view.read_with(cx, |view, _cx| view.is_open()));
+
+        cx.update(|window, cx| {
+            search_input
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+            search_input.update(cx, |state, cx| {
+                state.set_value("ocr engine", window, cx);
+            });
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.update(|window, cx| {
+            assert!(
+                search_input.read(cx).focus_handle(cx).is_focused(window),
+                "search input must retain focus across renders"
+            );
+        });
+
+        // Switch tabs: search entity, text, and query mode are
+        // retained untouched; re-selecting the active tab is a
+        // no-op.
+        let changed = view.update(cx, |view, cx| view.select_tab(SettingsTab::Ocr, cx));
+        assert!(changed);
+        cx.update(|window, cx| window.render_frame(cx));
+        let changed = view.update(cx, |view, cx| view.select_tab(SettingsTab::Ocr, cx));
+        assert!(!changed, "same-tab select must not report a change");
+
+        let after = view.read_with(cx, |view, cx| {
+            (
+                view.active_tab(),
+                view.search().input().entity_id(),
+                view.search().query(cx).to_string(),
+                view.search().is_active(cx),
+            )
+        });
+        assert_eq!(after.0, SettingsTab::Ocr);
+        assert_eq!(after.1, search_id, "search entity must not be recreated");
+        assert_eq!(after.2, "ocr engine");
+        assert!(after.3, "non-blank query must be in search mode");
+
+        // Back to General: everything still retained.
+        assert!(view.update(cx, |view, cx| view.select_tab(SettingsTab::General, cx)));
+        let query = view.read_with(cx, |view, cx| view.search().query(cx).to_string());
+        assert_eq!(query, "ocr engine");
+    }
+
+    /// Minimal host for the real Root dialog test: a tracked
+    /// invoking button plus the settings entity, opened
+    /// through SettingsView::open exactly as the shell does.
+    struct HostView {
+        settings_view: Entity<SettingsView>,
+        invoking: FocusHandle,
+        events: Vec<SettingsViewEvent>,
+        _subscription: Subscription,
+    }
+
+    impl HostView {
+        fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+            let settings = default_settings(cx);
+            let settings_view =
+                cx.new(|cx| SettingsView::new(window, cx, settings.clone()));
+            let subscribed =
+                cx.subscribe(&settings_view, |this, _view, event, _cx| {
+                    this.events.push(*event);
+                });
+            Self {
+                settings_view,
+                invoking: cx.focus_handle(),
+                events: Vec::new(),
+                _subscription: subscribed,
+            }
+        }
+    }
+
+    impl Render for HostView {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let invoking = self.invoking.clone();
+            div().flex().child(
+                div()
+                    .debug_selector(|| "host-open-settings".to_string())
+                    .child(
+                        Button::new("open-settings")
+                            .label("Settings")
+                            .track_focus(&invoking)
+                            .on_click(cx.listener(|this, _event, window, cx| {
+                                let view = this.settings_view.clone();
+                                let invoking = this.invoking.clone();
+                                SettingsView::open(&view, Some(invoking), window, cx);
+                            })),
+                    ),
+            )
+        }
+    }
+
+    /// The output of a task the test has already run to
+    /// completion (same helper shape as the NewProject tests).
+    fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
+        use std::future::Future as _;
+        let mut task = std::pin::pin!(task);
+        match task
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        {
+            std::task::Poll::Ready(output) => output,
+            std::task::Poll::Pending => panic!("the task has not finished; run the executor first"),
+        }
+    }
+
+    fn click_selector(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx.debug_bounds(selector).expect("click target is drawn");
+        cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+    }
+
+    /// Root-hosted lifecycle (acceptance): opening from the
+    /// invoking control focuses the search input once, tab
+    /// clicks switch the retained active tab without losing
+    /// search text, and programmatic close emits Closed once
+    /// and returns focus to the invoking control.
+    #[gpui_kit::test]
+    fn root_dialog_opens_focuses_search_switches_tabs_and_restores_focus(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::bootstrap::init_app);
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| HostView::new(window, cx))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, host) = ready(opening).expect("host window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let (settings_view, invoking) = host.read_with(cx, |host, _cx| {
+            (host.settings_view.clone(), host.invoking.clone())
+        });
+        let search_input =
+            settings_view.read_with(cx, |view, _cx| view.search().input().clone());
+
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(!settings_view.read_with(cx, |view, _cx| view.is_open()));
+
+        // Open through the invoking button click.
+        click_selector(&mut vcx, "host-open-settings");
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(settings_view.read_with(cx, |view, _cx| view.is_open()));
+        vcx.update(|window, cx| {
+            assert!(
+                search_input.read(cx).focus_handle(cx).is_focused(window),
+                "opening must focus the search input once"
+            );
+        });
+
+        // Clicking the OCR tab switches the retained active tab
+        // and the body shell for it.
+        click_selector(&mut vcx, SettingsTab::Ocr.element_id());
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            settings_view.read_with(cx, |view, _cx| view.active_tab()),
+            SettingsTab::Ocr
+        );
+        assert!(vcx.debug_bounds(SETTINGS_BODY_SELECTOR).is_some());
+
+        // Typed search text survives the switch and renders.
+        vcx.update(|window, cx| {
+            search_input.update(cx, |state, cx| {
+                state.set_value("font size", window, cx);
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let query = settings_view.read_with(cx, |view, cx| {
+            view.search().trimmed_query(cx)
+        });
+        assert_eq!(query, "font size");
+        assert_eq!(
+            settings_view.read_with(cx, |view, _cx| view.active_tab()),
+            SettingsTab::Ocr,
+            "search edits must not reset the active tab"
+        );
+
+        // Programmatic close: Closed once, focus restored to
+        // the invoking control, dialog no longer open.
+        vcx.update(|window, cx| {
+            settings_view.update(cx, |view, cx| view.close(window, cx));
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(!settings_view.read_with(cx, |view, _cx| view.is_open()));
+        vcx.update(|window, _cx| {
+            assert!(
+                invoking.is_focused(window),
+                "close must restore focus to the invoking control"
+            );
+        });
+        let host_events = host.read_with(cx, |host, _cx| host.events.clone());
+        assert_eq!(host_events, vec![SettingsViewEvent::Closed]);
+
+        // A second close is a no-op: no second Closed event.
+        vcx.update(|window, cx| {
+            settings_view.update(cx, |view, cx| view.close(window, cx));
+        });
+        cx.run_until_parked();
+        let host_events = host.read_with(cx, |host, _cx| host.events.clone());
+        assert_eq!(host_events, vec![SettingsViewEvent::Closed]);
+    }
+}
