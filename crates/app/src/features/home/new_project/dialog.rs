@@ -44,7 +44,7 @@ use std::path::PathBuf;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
@@ -322,10 +322,13 @@ impl NewProjectDialog {
     }
 
     fn compute_errors(&self, cx: &App) -> NewProjectFieldErrors {
+        let name = self.inputs.name_value(cx);
+        let path = self.inputs.path_value(cx);
+        let language = self.inputs.language_value(cx);
         validate_new_project(
-            self.inputs.name_value(cx),
-            self.inputs.path_value(cx),
-            self.inputs.language_value(cx),
+            &name,
+            &path,
+            &language,
             &self.image_paths,
             &self.existing_project_names,
         )
@@ -473,7 +476,8 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Context, Entity, FocusHandle, Focusable as _, ParentElement as _,
-        Render, SharedString, Styled as _, Subscription, TestAppContext, WindowOptions, div,
+        Render, SharedString, Styled as _, Subscription, TestAppContext, VisualTestContext,
+        WindowOptions, div,
     };
 
     use super::super::inputs::NewProjectField;
@@ -499,7 +503,9 @@ mod tests {
         }
     }
 
-    fn setup(cx: &mut TestAppContext) -> (Entity<NewProjectDialog>, Entity<Recorder>) {
+    fn setup<'a>(
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<NewProjectDialog>, Entity<Recorder>, &'a mut VisualTestContext) {
         // Production init sequence first (kit init + settings +
         // theme sync), as in bootstrap's own test, so render can
         // read theme tokens.
@@ -511,11 +517,11 @@ mod tests {
             let dialog = dialog.clone();
             cx.new(move |cx| Recorder::new(&dialog, cx))
         };
-        (dialog, recorder)
+        (dialog, recorder, cx)
     }
 
     fn set_input(
-        cx: &mut TestAppContext,
+        cx: &mut VisualTestContext,
         dialog: &Entity<NewProjectDialog>,
         field: NewProjectField,
         value: &str,
@@ -536,19 +542,19 @@ mod tests {
         });
     }
 
-    fn submit(cx: &mut TestAppContext, dialog: &Entity<NewProjectDialog>) -> bool {
+    fn submit(cx: &mut VisualTestContext, dialog: &Entity<NewProjectDialog>) -> bool {
         cx.update(|window, cx| dialog.update(cx, |dialog, cx| dialog.submit(window, cx)))
     }
 
     fn events(
-        cx: &mut TestAppContext,
+        cx: &mut VisualTestContext,
         recorder: &Entity<Recorder>,
     ) -> Vec<NewProjectDialogEvent> {
         recorder.update(cx, |recorder, _cx| recorder.events.clone())
     }
 
     fn errors(
-        cx: &mut TestAppContext,
+        cx: &mut VisualTestContext,
         dialog: &Entity<NewProjectDialog>,
     ) -> NewProjectFieldErrors {
         dialog.read_with(cx, |dialog, _cx| dialog.errors().clone())
@@ -556,7 +562,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn inputs_survive_rerenders_without_resetting(cx: &mut TestAppContext) {
-        let (dialog, recorder) = setup(cx);
+        let (dialog, recorder, cx) = setup(cx);
         let ids_before = dialog.read_with(cx, |dialog, _cx| {
             let inputs = dialog.inputs();
             (
@@ -608,7 +614,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn submit_blocks_on_empty_name_and_missing_path(cx: &mut TestAppContext) {
-        let (dialog, recorder) = setup(cx);
+        let (dialog, recorder, cx) = setup(cx);
         assert!(!submit(cx, &dialog), "empty form must not submit");
         cx.run_until_parked();
         assert!(events(cx, &recorder).is_empty(), "no create request may fire");
@@ -624,7 +630,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn submit_blocks_on_duplicate_name(cx: &mut TestAppContext) {
-        let (dialog, recorder) = setup(cx);
+        let (dialog, recorder, cx) = setup(cx);
         set_input(cx, &dialog, NewProjectField::Name, " existing ");
         set_input(cx, &dialog, NewProjectField::Path, "pages/");
         assert!(!submit(cx, &dialog));
@@ -640,7 +646,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn submit_blocks_on_unsupported_image(cx: &mut TestAppContext) {
-        let (dialog, recorder) = setup(cx);
+        let (dialog, recorder, cx) = setup(cx);
         set_input(cx, &dialog, NewProjectField::Name, "Chapter 1");
         dialog.update(cx, |dialog, cx| {
             dialog.set_image_paths(vec![PathBuf::from("notes.txt")], cx);
@@ -655,7 +661,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn valid_submit_emits_normalized_create_request_once(cx: &mut TestAppContext) {
-        let (dialog, recorder) = setup(cx);
+        let (dialog, recorder, cx) = setup(cx);
         set_input(cx, &dialog, NewProjectField::Name, "  Chapter 1 ");
         set_input(cx, &dialog, NewProjectField::Path, " pages/vol1 ");
         set_input(cx, &dialog, NewProjectField::Series, "  Solo  ");
@@ -683,14 +689,14 @@ mod tests {
 
     #[gpui_kit::test]
     fn blank_series_means_standalone_in_the_request(cx: &mut TestAppContext) {
-        let (dialog, recorder) = setup(cx);
+        let (dialog, recorder, cx) = setup(cx);
         set_input(cx, &dialog, NewProjectField::Name, "Chapter 1");
         set_input(cx, &dialog, NewProjectField::Path, "pages/");
         set_input(cx, &dialog, NewProjectField::Series, "   ");
         assert!(submit(cx, &dialog));
         cx.run_until_parked();
-        let [NewProjectDialogEvent::CreateRequested(request)] =
-            events(cx, &recorder).as_slice()
+        let binding = events(cx, &recorder);
+        let [NewProjectDialogEvent::CreateRequested(request)] = binding.as_slice()
         else {
             panic!("expected exactly one create request");
         };
@@ -700,7 +706,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn cancel_emits_once_and_restores_invoking_focus(cx: &mut TestAppContext) {
-        let (dialog, recorder) = setup(cx);
+        let (dialog, recorder, cx) = setup(cx);
         let invoking: FocusHandle = cx.update(|_window, cx| cx.focus_handle());
         // Store an invoking target the way open() would.
         dialog.update(cx, |dialog, _cx| {
@@ -792,24 +798,25 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        let (_handle, host) = ready(opening).expect("host window opens");
+        let (handle, host) = ready(opening).expect("host window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
         let (dialog, invoking) = host.read_with(cx, |host, _cx| {
             (host.dialog.clone(), host.invoking.clone())
         });
         let name_input = dialog.read_with(cx, |dialog, _cx| dialog.inputs().name().clone());
 
         // The invoking control holds focus when the dialog opens.
-        cx.update(|window, cx| {
+        vcx.update(|window, cx| {
             invoking.focus(window, cx);
             window.render_frame(cx);
         });
 
-        cx.update(|window, cx| {
+        vcx.update(|window, cx| {
             NewProjectDialog::open(&dialog, Some(invoking.clone()), window, cx);
         });
         cx.run_until_parked();
-        cx.update(|window, cx| window.render_frame(cx));
-        cx.update(|window, cx| {
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.update(|window, cx| {
             assert!(
                 name_input.read(cx).focus_handle(cx).is_focused(window),
                 "opening must focus the name input once"
@@ -817,23 +824,23 @@ mod tests {
         });
 
         // Typed text must survive the open-dialog rebuilds.
-        cx.update(|window, cx| {
+        vcx.update(|window, cx| {
             name_input.update(cx, |state, cx| {
                 state.set_value("Chapter 1", window, cx);
             });
         });
-        cx.update(|window, cx| window.render_frame(cx));
+        vcx.update(|window, cx| window.render_frame(cx));
         let kept = dialog.read_with(cx, |dialog, cx| {
             dialog.inputs().name_value(cx).to_string()
         });
         assert_eq!(kept, "Chapter 1");
 
-        cx.update(|window, cx| {
+        vcx.update(|window, cx| {
             dialog.update(cx, |dialog, cx| dialog.cancel(window, cx));
         });
         cx.run_until_parked();
-        cx.update(|window, cx| window.render_frame(cx));
-        cx.update(|window, _cx| {
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.update(|window, _cx| {
             assert!(
                 invoking.is_focused(window),
                 "cancel must restore focus to the invoking control"
