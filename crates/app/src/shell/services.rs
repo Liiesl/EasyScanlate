@@ -27,7 +27,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use gpui_kit::{App, Entity};
+use gpui_kit::{App, AppContext as _, Entity};
 
 use easyscanlate_engine_pool::EnginePool;
 use easyscanlate_translation_session::TranslationSession;
