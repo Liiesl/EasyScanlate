@@ -3,16 +3,19 @@
 //! The dialog entity and its retained inputs live here so later
 //! issues extend the same feature through sibling modules instead
 //! of scattering state: image/folder/paste intake, thumbnails and
-//! the drop-zone (#107) and the series assignment flow (#108).
-//! None of that behavior is built in #106 -- this module is the
-//! entity, its inputs, validation, and the Root dialog lifecycle
-//! they attach to.
+//! the drop-zone (#107, in intake.rs/thumbnails.rs/drop_zone.rs)
+//! and the series assignment flow (#108, not yet built). The
+//! #106 core is the entity, its inputs, validation, and the
+//! Root dialog lifecycle they attach to.
 //!
 //! The dialog emits a create request; it never creates the
 //! project itself.
 
 pub(crate) mod dialog;
+pub(crate) mod drop_zone;
+pub(crate) mod intake;
 pub(crate) mod inputs;
+pub(crate) mod thumbnails;
 
 // Re-exported as the feature boundary for the Home consumer
 // arriving in a later Phase 3 issue (same precedent as

@@ -31,13 +31,14 @@
 //! steps and subscribes to the event (guide: entity/event docs:
 //! cx.emit for the semantic request, cx.notify for observers).
 //!
-//! Out of scope here, by issue boundary: image/folder/paste
-//! intake, thumbnails and the drop-zone (#107 -- it fills
-//! candidate images through set_image_paths and may set a path
-//! error for a pasted path), and the series combobox/create flow
+//! Intake landed in #107 (intake.rs/thumbnails.rs/drop_zone.rs):
+//! pickers, pasted-path validation, background thumbnails, and
+//! the Explorer drop-zone fill candidate images through
+//! set_image_paths and set path errors through set_field_error.
+//! Still out of scope here: the series combobox/create flow
 //! (#108 -- it replaces the plain series input and may set a
-//! series error). Both later modules extend this entity through
-//! the setters below instead of duplicating state.
+//! series error). Later modules extend this entity through the
+//! setters below instead of duplicating state.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -48,9 +49,12 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
+    App, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div,
 };
+
+use super::intake::NewProjectIntake;
 
 use super::inputs::{
     NewProjectField, NewProjectFieldErrors, NewProjectInputs, canonical_language,
@@ -69,6 +73,11 @@ pub(crate) enum NewProjectDialogEvent {
     /// The user cancelled (Cancel button, Escape, or cancel()).
     /// No request follows a cancellation.
     Cancelled,
+    /// The user dropped an EasyScanlate project file (.mmtl)
+    /// onto the dialog (#107 external drag-open). The
+    /// subscriber owns opening it; this dialog never opens
+    /// projects itself.
+    ProjectDropped(PathBuf),
 }
 
 /// Normalized, validated create request emitted on submit.
@@ -102,6 +111,9 @@ pub(crate) struct NewProjectDialog {
     attempted: bool,
     existing_project_names: Vec<SharedString>,
     image_paths: Vec<PathBuf>,
+    /// Intake state (#107): drop-zone hover, thumbnail strip,
+    /// generation guard, and retained picker/scan/decode tasks.
+    intake: NewProjectIntake,
     invoking_focus: Option<FocusHandle>,
     dialog_id: Option<DialogId>,
     _subscriptions: Vec<Subscription>,
@@ -132,8 +144,16 @@ impl NewProjectDialog {
                 input,
                 window,
                 move |this, _state, event, _window, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        this.on_input_changed(field, cx);
+                    match event {
+                        InputEvent::Change => this.on_input_changed(field, cx),
+                        // Enter in the path field validates the
+                        // typed/pasted path (#107 intake).
+                        InputEvent::PressEnter { .. }
+                            if field == NewProjectField::Path =>
+                        {
+                            super::intake::load_typed_path(this, cx);
+                        }
+                        _ => {}
                     }
                 },
             ));
@@ -144,6 +164,7 @@ impl NewProjectDialog {
             attempted: false,
             existing_project_names,
             image_paths: Vec::new(),
+            intake: NewProjectIntake::default(),
             invoking_focus: None,
             dialog_id: None,
             _subscriptions: subscriptions,
@@ -168,6 +189,17 @@ impl NewProjectDialog {
         &self.image_paths
     }
 
+    /// Retained intake state (#107 pickers, paste, drop-zone,
+    /// thumbnails). Intake modules read/write it through these
+    /// accessors so the dialog stays the single owner.
+    pub(crate) fn intake(&self) -> &NewProjectIntake {
+        &self.intake
+    }
+
+    pub(crate) fn intake_mut(&mut self) -> &mut NewProjectIntake {
+        &mut self.intake
+    }
+
     /// Replace the existing project names used by the
     /// duplicate-name check. Notifies once when the list changes
     /// after a submit attempt (errors may change); owners call
@@ -187,14 +219,16 @@ impl NewProjectDialog {
     }
 
     /// Supply the candidate source images collected by intake
-    /// (#107 pickers/drop). Clears the images field error and
-    /// notifies once when the list changes. No decoding or
-    /// thumbnail work happens here.
+    /// (#107 pickers/paste/drop). Clears the images and path
+    /// field errors, starts a fresh dialog-local thumbnail
+    /// decode generation (thumbnails.rs, on the background
+    /// executor), and notifies once when the list changes.
     pub(crate) fn set_image_paths(&mut self, images: Vec<PathBuf>, cx: &mut Context<Self>) {
         if images != self.image_paths {
             self.image_paths = images;
             self.errors.clear(NewProjectField::Images);
             self.errors.clear(NewProjectField::Path);
+            super::thumbnails::spawn_decode(self, cx);
             cx.notify();
         }
     }
@@ -407,10 +441,37 @@ impl NewProjectDialog {
 
 impl Render for NewProjectDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The whole form is the drop zone (#107, ADR-0001 D3):
+        // Explorer drags highlight its border while hovering
+        // and drop onto it anywhere in the dialog. Handlers
+        // live in drop_zone.rs; state lives in intake.
+        let drop_border = if self.intake.drop_zone.hovered {
+            cx.theme().primary
+        } else {
+            cx.theme().border
+        };
         let mut form = div()
             .flex()
             .flex_col()
             .gap_3()
+            .id("new-project-drop-zone")
+            .border_1()
+            .border_color(drop_border)
+            .rounded(cx.theme().radius)
+            .p_3()
+            .on_drag_move(cx.listener(
+                |this, event: &DragMoveEvent<ExternalPaths>, _window, cx| {
+                    super::drop_zone::on_drag_move(this, event, cx);
+                },
+            ))
+            .on_drop(cx.listener(
+                |this, paths: &ExternalPaths, _window, cx| {
+                    super::drop_zone::on_drop(this, paths, cx);
+                },
+            ))
+            .on_file_drop_exit(cx.listener(|this, _event, _window, cx| {
+                super::drop_zone::on_file_drop_exit(this, cx);
+            }))
             .child(Self::render_text_field(
                 "Project name",
                 self.inputs.name(),
@@ -423,6 +484,41 @@ impl Render for NewProjectDialog {
                 self.errors.path.as_ref(),
                 cx,
             ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("new-project-choose-folder")
+                            .label("Choose folder")
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                super::intake::pick_folder(this, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("new-project-choose-images")
+                            .label("Choose images")
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                super::intake::pick_images(this, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("new-project-load-path")
+                            .label("Load path")
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                super::intake::load_typed_path(this, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("new-project-paste-path")
+                            .label("Paste path")
+                            .on_click(cx.listener(|this, _event, window, cx| {
+                                super::intake::load_clipboard_path(this, window, cx);
+                            })),
+                    ),
+            )
+            .child(self.intake.thumbnails.render(cx))
             .child(Self::render_text_field(
                 "Original language",
                 self.inputs.language(),

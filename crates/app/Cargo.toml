@@ -50,6 +50,10 @@ easyscanlate-model = { workspace = true }
 # in their own layers (engine-pool has no GPUI dep).
 easyscanlate-engine-pool = { workspace = true }
 easyscanlate-translation-session = { workspace = true }
+# Pure page decode for New Project thumbnails (issue #107):
+# decode_cover runs on the background executor into
+# dialog-local Arc<RenderImage>s; the crate stays toolkit-free.
+easyscanlate-page-decode = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 winreg = { version = "0.53", optional = true }
