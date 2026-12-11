@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,16 +15,30 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  DEBIAN_FRONTEND: noninteractive
 
 jobs:
   check:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
+
+      # System libraries the tree needs on Linux (iced/winit + wgpu,
+      # openssl-sys via reqwest, zstd/ring C builds), plus cmake/pkg-config
+      # for *-sys build scripts.
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 \
+            gcc g++ clang cmake pkg-config \
+            libfontconfig-dev libwayland-dev \
+            libxkbcommon-x11-dev libx11-dev libx11-xcb-dev libxcb1-dev \
+            libssl-dev libzstd-dev \
+            vulkan-validationlayers libvulkan1
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -31,7 +46,16 @@ jobs:
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: windows-check
+          shared-key: ubuntu-check
 
-      - name: Cargo check
-        run: cargo check
+      - name: Install Forge
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh
+          echo "$HOME/.forge/bin" >> "$GITHUB_PATH"
+
+      # Excludes the Windows-only defaults: file-assoc (winreg does not
+      # compile off Windows), directml (DirectML execution provider) and
+      # updates (Velopack). Those code paths are stubbed/cfg'd out in
+      # non-Windows builds, so nothing else needs to change.
+      - name: Forge check
+        run: forge check --no-default-features --features ocr,inpaint,styling,translation,segment,models
