@@ -1,0 +1,235 @@
+//! Settings tab modules: registration table and stub dispatch
+//! (issue #110, plan section 8.5).
+//!
+//! Registration is the parallel-safety seam for #111-#116:
+//! each tab module owns its fields, its 'DESCRIPTORS' slice,
+//! and its body render; this file only lists the six modules
+//! in 'REGISTERED_TABS' (order here is the registry order --
+//! do not reorder or rename entries) and dispatches a
+//! navigation tab to its module's stub. A tab issue therefore
+//! edits only its own file: fill 'DESCRIPTORS', replace the
+//! stub body with the real controls, done.
+//!
+//! Navigation mapping (navigation.rs has the eight legacy
+//! sidebar tabs from #109; #110 pre-creates six modules):
+//!
+//! - 'general' serves General *and* Appearance (#111 owns
+//!   both in general.rs: theme/font/aurora are Appearance
+//!   fields of the same module).
+//! - 'ocr', 'inpaint', 'translation' serve their namesakes.
+//! - 'advanced' serves Advanced *and* Updates (#116 owns
+//!   both in advanced.rs).
+//! - 'styling' serves no navigation tab yet. The legacy
+//!   sidebar has no Styling tab (Appearance is theme/font,
+//!   owned by general/#111), while #114 owns styling
+//!   defaults/presets in styling.rs. The module is fully
+//!   registered and renderable by id ('render_stub_by_id');
+//!   giving it a sidebar home is #114's shared-file call,
+//!   not this stub's. It must not be silently mapped onto
+//!   Appearance here, or #111 and #114 would both claim it.
+//! - 'project' (navigation only) has no #110 module and no
+//!   #111-#116 owner; 'render_tab_stub' returns None for it
+//!   and SettingsView keeps its shell placeholder. No stub is
+//!   invented for it in this issue.
+
+pub(crate) mod advanced;
+pub(crate) mod general;
+pub(crate) mod inpaint;
+pub(crate) mod ocr;
+pub(crate) mod styling;
+pub(crate) mod translation;
+
+use gpui_kit::{AnyElement, IntoElement};
+
+use super::navigation::SettingsTab;
+use super::registry::TabDescriptor;
+
+/// The six registered tab modules, in registry order. Each
+/// entry points at the owning module's own 'DESCRIPTORS'
+/// slice, so filling a tab (#111-#116) never edits this list.
+pub(crate) const REGISTERED_TABS: &[TabDescriptor] = &[
+    TabDescriptor {
+        id: "general",
+        navigation_tabs: &[SettingsTab::General, SettingsTab::Appearance],
+        keywords: &["general", "appearance", "theme", "font", "autosave"],
+        descriptors: general::DESCRIPTORS,
+    },
+    TabDescriptor {
+        id: "ocr",
+        navigation_tabs: &[SettingsTab::Ocr],
+        keywords: &["ocr", "recognition", "language"],
+        descriptors: ocr::DESCRIPTORS,
+    },
+    TabDescriptor {
+        id: "inpaint",
+        navigation_tabs: &[SettingsTab::Inpaint],
+        keywords: &["inpaint", "background", "patch"],
+        descriptors: inpaint::DESCRIPTORS,
+    },
+    TabDescriptor {
+        id: "styling",
+        navigation_tabs: &[],
+        keywords: &["styling", "style", "preset", "font"],
+        descriptors: styling::DESCRIPTORS,
+    },
+    TabDescriptor {
+        id: "translation",
+        navigation_tabs: &[SettingsTab::Translation],
+        keywords: &["translation", "provider", "model"],
+        descriptors: translation::DESCRIPTORS,
+    },
+    TabDescriptor {
+        id: "advanced",
+        navigation_tabs: &[SettingsTab::Advanced, SettingsTab::Updates],
+        keywords: &["advanced", "updates", "paths", "diagnostics"],
+        descriptors: advanced::DESCRIPTORS,
+    },
+];
+
+/// The registered descriptor slice serving navigation tab
+/// 'tab', or an empty slice when no module serves it
+/// (Project). Registry order is preserved by construction:
+/// the first registered module serving 'tab' wins, and the
+/// two-tab modules above are the only overlaps.
+#[allow(dead_code)]
+pub(crate) fn descriptors_for(tab: SettingsTab) -> &'static [super::registry::FieldDescriptor] {
+    for registered in REGISTERED_TABS {
+        if registered.serves(tab) {
+            return registered.descriptors;
+        }
+    }
+    &[]
+}
+
+/// Render the stub body of the module registered under 'id',
+/// or None for an unknown id. Value-like ('RenderOnce'
+/// precedent, onboarding placeholder): construction needs no
+/// window/context and creates no retained state; the stub's
+/// own 'render' reads the theme at element-render time.
+/// Arms unify as 'AnyElement' because each stub is a
+/// distinct type (shell 'render_active_view' precedent).
+pub(crate) fn render_stub_by_id(id: &str) -> Option<AnyElement> {
+    match id {
+        "general" => Some(general::GeneralTabStub::new().into_any_element()),
+        "ocr" => Some(ocr::OcrTabStub::new().into_any_element()),
+        "inpaint" => Some(inpaint::InpaintTabStub::new().into_any_element()),
+        "styling" => Some(styling::StylingTabStub::new().into_any_element()),
+        "translation" => Some(translation::TranslationTabStub::new().into_any_element()),
+        "advanced" => Some(advanced::AdvancedTabStub::new().into_any_element()),
+        _ => None,
+    }
+}
+
+/// Render the stub body serving navigation tab 'tab' (see the
+/// module mapping above), or None when no registered module
+/// serves it (Project, and styling which has no navigation
+/// tab yet). SettingsView falls back to its shell placeholder
+/// copy in the None case.
+pub(crate) fn render_tab_stub(tab: SettingsTab) -> Option<AnyElement> {
+    for registered in REGISTERED_TABS {
+        if registered.serves(tab) {
+            return render_stub_by_id(registered.id);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        REGISTERED_TABS, descriptors_for, render_stub_by_id, render_tab_stub,
+    };
+    use crate::features::settings_ui::navigation::SettingsTab;
+
+    #[test]
+    fn all_six_tab_modules_are_registered_in_order() {
+        // Registry completeness (#110 acceptance): exactly the
+        // six owned modules, ids distinct, order pinned for
+        // #111-#116 (never reorder or rename).
+        let ids: Vec<&str> = REGISTERED_TABS.iter().map(|tab| tab.id).collect();
+        assert_eq!(
+            ids,
+            ["general", "ocr", "inpaint", "styling", "translation", "advanced"]
+        );
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), REGISTERED_TABS.len(), "tab ids must be distinct");
+    }
+
+    #[test]
+    fn every_registered_tab_renders_a_stub_by_id() {
+        for tab in REGISTERED_TABS {
+            assert!(
+                render_stub_by_id(tab.id).is_some(),
+                "registered tab {} must render its stub",
+                tab.id
+            );
+        }
+        assert!(render_stub_by_id("project").is_none());
+        assert!(render_stub_by_id("").is_none());
+    }
+
+    fn registered_id_for(tab: SettingsTab) -> Option<&'static str> {
+        REGISTERED_TABS
+            .iter()
+            .find(|registered| registered.serves(tab))
+            .map(|registered| registered.id)
+    }
+
+    #[test]
+    fn navigation_tabs_dispatch_to_their_owning_module() {
+        // General module also serves Appearance (#111);
+        // Advanced module also serves Updates (#116).
+        assert_eq!(registered_id_for(SettingsTab::General), Some("general"));
+        assert_eq!(registered_id_for(SettingsTab::Appearance), Some("general"));
+        assert_eq!(registered_id_for(SettingsTab::Ocr), Some("ocr"));
+        assert_eq!(registered_id_for(SettingsTab::Inpaint), Some("inpaint"));
+        assert_eq!(
+            registered_id_for(SettingsTab::Translation),
+            Some("translation")
+        );
+        assert_eq!(registered_id_for(SettingsTab::Advanced), Some("advanced"));
+        assert_eq!(registered_id_for(SettingsTab::Updates), Some("advanced"));
+        // descriptors_for returns the serving module's
+        // slice (still empty in the #110 stubs). Identity
+        // is asserted via the registration id above, not
+        // slice pointers: const promotion may give each
+        // REGISTERED_TABS expansion its own empty slice.
+        for tab in [
+            SettingsTab::General,
+            SettingsTab::Appearance,
+            SettingsTab::Ocr,
+            SettingsTab::Inpaint,
+            SettingsTab::Translation,
+            SettingsTab::Advanced,
+            SettingsTab::Updates,
+        ] {
+            assert!(descriptors_for(tab).is_empty(), "{tab:?} stub slice is empty");
+            assert!(render_tab_stub(tab).is_some(), "{tab:?} must render a stub");
+        }
+        // Project has no #110 module: empty slice, no stub.
+        assert_eq!(registered_id_for(SettingsTab::Project), None);
+        assert!(descriptors_for(SettingsTab::Project).is_empty());
+        assert!(render_tab_stub(SettingsTab::Project).is_none());
+    }
+
+    #[test]
+    fn styling_is_registered_without_a_navigation_tab_yet() {
+        // Pinned deliberately (see module docs): #114 owns
+        // styling.rs and any future sidebar wiring; #110 must
+        // not claim Appearance for it over #111's general.rs.
+        let styling_tab = REGISTERED_TABS
+            .iter()
+            .find(|tab| tab.id == "styling")
+            .expect("styling is registered");
+        assert!(styling_tab.navigation_tabs.is_empty());
+        assert!(styling_tab.descriptors.is_empty(), "styling stub slice is empty");
+        assert!(render_stub_by_id("styling").is_some());
+        // Every registered slice is still the empty #110 stub;
+        // #111-#116 fill their own module's slice in place.
+        for tab in REGISTERED_TABS {
+            assert!(tab.descriptors.is_empty(), "{} stub slice is empty", tab.id);
+        }
+    }
+}
