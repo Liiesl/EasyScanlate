@@ -19,17 +19,22 @@
 //! Series, and Last Opened keep fixed rem widths and ellipsize instead
 //! of pushing the row wider (legacy `ui/src/home.rs` column parity).
 //!
-//! Row interaction in this issue is selection only: a click reports
-//! the row's path to HomeView, which records it as the selected path.
-//! Double-click parsing, opening, and context menus are
-//! `interactions.rs` in #105 (P3-02), which reuses these rows.
+//! Row interaction (#105): the row reports left mouse-downs to
+//! HomeView's one counting helper (single-click select,
+//! double-click open), carries its own focus handle for keyboard
+//! traversal, and wraps itself in the kit context menu whose
+//! items dispatch the `interactions::RowAction` commands back to
+//! HomeView. This module stays presentation only: it owns no
+//! click state and decides nothing about what a press means.
 
 use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::*;
 
 use super::home_view::HomeSelection;
+use super::interactions::RowAction;
 
 /// Column labels, mirroring the legacy Home table header.
 const HEADER_NAME: &str = "Name";
@@ -97,8 +102,32 @@ pub(crate) struct ProjectRowData {
 }
 
 /// Shared row click contract: HomeView supplies a handler per row
-/// that captures the row's path and records it as the selection.
+/// that captures the row's path and reports the intent (open,
+/// remove, reveal, copy) to the entity that owns the command.
 pub(crate) type RowClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// Mouse-down report contract: HomeView supplies one handler per
+/// row that feeds the press (with its platform click count) to
+/// the shared counting helper in `interactions.rs`.
+pub(crate) type RowMouseDownHandler =
+    Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
+
+/// The intent handlers HomeView hands to one row per frame. The
+/// row only forwards events; every handler captures the row's
+/// path and calls the HomeView method that owns the command.
+pub(crate) struct ProjectRowHandlers {
+    /// Left press classification (select vs. open) via the shared
+    /// counting helper.
+    pub on_mouse_down: RowMouseDownHandler,
+    /// Context-menu Open (same command a double-click dispatches).
+    pub on_open: RowClickHandler,
+    /// Context-menu Remove from recents.
+    pub on_remove: RowClickHandler,
+    /// Context-menu Reveal in Explorer.
+    pub on_reveal: RowClickHandler,
+    /// Context-menu Copy path.
+    pub on_copy: RowClickHandler,
+}
 
 /// A single truncating project row. Value-like: constructed from the
 /// current snapshot row each render and discarded after the frame.
@@ -107,7 +136,8 @@ pub(crate) struct ProjectRow {
     data: ProjectRowData,
     selected: bool,
     show_series: bool,
-    on_click: RowClickHandler,
+    focus_handle: FocusHandle,
+    handlers: ProjectRowHandlers,
 }
 
 impl ProjectRow {
@@ -115,28 +145,31 @@ impl ProjectRow {
         data: ProjectRowData,
         selected: bool,
         show_series: bool,
-        on_click: RowClickHandler,
+        focus_handle: FocusHandle,
+        handlers: ProjectRowHandlers,
     ) -> Self {
         Self {
             data,
             selected,
             show_series,
-            on_click,
+            focus_handle,
+            handlers,
         }
     }
 }
-
 impl RenderOnce for ProjectRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let focused = self.focus_handle.is_focused(window);
         let secondary = if self.selected {
             theme.accent_foreground
         } else {
             theme.muted_foreground
         };
-        let on_click = self.on_click.clone();
+        let on_mouse_down = self.handlers.on_mouse_down.clone();
         let mut row = div()
             .id(project_row_id(&self.data.path))
+            .track_focus(&self.focus_handle)
             .flex()
             .items_center()
             .gap_2()
@@ -144,7 +177,9 @@ impl RenderOnce for ProjectRow {
             .py_2()
             .rounded(theme.radius)
             .text_sm()
-            .on_click(move |event, window, cx| on_click(event, window, cx))
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                on_mouse_down(event, window, cx)
+            })
             .child(div().flex_1().min_w_0().truncate().child(self.data.name.clone()))
             .child(
                 div()
@@ -183,7 +218,43 @@ impl RenderOnce for ProjectRow {
         if self.selected {
             row = row.bg(theme.accent).text_color(theme.accent_foreground);
         }
-        row
+        if focused {
+            // Visible keyboard focus (guide: render a visible
+            // `focus_visible` state): a one-pixel ring in the
+            // foreground (or accent-foreground on the selected
+            // row, where the accent fill would swallow it).
+            let ring = if self.selected {
+                theme.accent_foreground
+            } else {
+                theme.foreground
+            };
+            row = row.border_1().border_color(ring);
+        }
+        // Standard kit context menu (guide: compose from the
+        // standard semantic component): right-click and Shift+F10
+        // on the focused row open the same menu, and each item
+        // dispatches its RowAction handler to HomeView.
+        let on_open = self.handlers.on_open.clone();
+        let on_remove = self.handlers.on_remove.clone();
+        let on_reveal = self.handlers.on_reveal.clone();
+        let on_copy = self.handlers.on_copy.clone();
+        row.context_menu(move |menu, _window, _cx| {
+            let mut menu = menu;
+            for action in RowAction::all() {
+                let handler = match action {
+                    RowAction::Open => on_open.clone(),
+                    RowAction::RemoveFromRecents => on_remove.clone(),
+                    RowAction::RevealInExplorer => on_reveal.clone(),
+                    RowAction::CopyPath => on_copy.clone(),
+                };
+                menu = menu.item(
+                    PopupMenuItem::new(action.label()).on_click(
+                        move |event, window, cx| handler(event, window, cx),
+                    ),
+                );
+            }
+            menu
+        })
     }
 }
 

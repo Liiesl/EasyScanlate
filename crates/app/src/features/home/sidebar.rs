@@ -83,6 +83,7 @@ pub(crate) struct HomeSidebar {
     series_items: Vec<(SharedString, SidebarClickHandler)>,
     selection: HomeSelection,
     series_collapsed: bool,
+    series_group_focused: bool,
     on_select_recent: SidebarClickHandler,
     on_toggle_series: SidebarClickHandler,
     on_new_project: SidebarClickHandler,
@@ -95,6 +96,7 @@ impl HomeSidebar {
         series_items: Vec<(SharedString, SidebarClickHandler)>,
         selection: HomeSelection,
         series_collapsed: bool,
+        series_group_focused: bool,
         on_select_recent: SidebarClickHandler,
         on_toggle_series: SidebarClickHandler,
         on_new_project: SidebarClickHandler,
@@ -104,6 +106,7 @@ impl HomeSidebar {
             series_items,
             selection,
             series_collapsed,
+            series_group_focused,
             on_select_recent,
             on_toggle_series,
             on_new_project,
@@ -147,6 +150,7 @@ impl RenderOnce for HomeSidebar {
             }
             let toggle_handler = self.on_toggle_series.clone();
             let series_collapsed = self.series_collapsed;
+            let series_group_focused = self.series_group_focused;
             sidebar = sidebar.child(
                 SidebarGroup::new("Series")
                     .suffix(move |_window, _cx| {
@@ -158,9 +162,16 @@ impl RenderOnce for HomeSidebar {
                         } else {
                             IconName::ChevronDown
                         };
-                        Button::new(SERIES_TOGGLE_ID)
-                            .ghost()
-                            .xsmall()
+                        // The focused Series-group stop (keyboard
+                        // traversal, #105) reads as a primary button;
+                        // at rest the chevron stays ghosted.
+                        let toggle = Button::new(SERIES_TOGGLE_ID).xsmall();
+                        let toggle = if series_group_focused {
+                            toggle.primary()
+                        } else {
+                            toggle.ghost()
+                        };
+                        toggle
                             .icon(toggle_icon)
                             .on_click(move |event, window, cx| handler(event, window, cx))
                     })
