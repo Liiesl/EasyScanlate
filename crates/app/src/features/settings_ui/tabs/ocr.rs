@@ -526,10 +526,9 @@ impl OcrTab {
             &language,
             window,
             |this, _state, event: &SelectEvent<SearchableVec<OcrLanguageOption>>, window, cx| {
-                if let SelectEvent::Confirm(value) = event {
-                    if let Some(language) = value {
-                        this.select_language(*language, window, cx);
-                    }
+                let SelectEvent::Confirm(value) = event;
+                if let Some(language) = value {
+                    this.select_language(*language, window, cx);
                 }
             },
         ));
@@ -808,11 +807,11 @@ impl Render for OcrTab {
 #[cfg(test)]
 mod tests {
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
+    use gpui_kit::{TestAppContext, VisualTestContext};
 
     use easyscanlate_settings::OcrLanguage;
 
-    use super::super::registry::{FieldValue, filter_fields};
+    use super::super::super::registry::{FieldValue, filter_fields};
     use super::*;
 
     fn ids() -> Vec<&'static str> {
