@@ -37,6 +37,13 @@
 //! (features::project::io::open_path), which loads off-thread
 //! into the editor's model (and dedups re-opens).
 //!
+//! Commands and menus (P4-05, #124): shell/commands.rs owns
+//! the document-tab Actions and their handlers on the shell
+//! root; shell/menus.rs builds the native File/Edit/Run/View/
+//! Window menus from the one command policies. Bindings are
+//! registered in new() before the first menus install, and
+//! refresh_menus reinstalls when policies change.
+//!
 //! Window lifecycle: shutdown stays the framework default (quit when the
 //! last window closes). The close guard stub registered in
 //! [`AppShell::new`] always allows the close; the dirty-tab confirmation
@@ -60,6 +67,8 @@
 //! observer's last-applied guard so a change applies exactly once.
 
 pub(crate) mod aurora;
+pub(crate) mod commands;
+pub(crate) mod menus;
 // The services bundle's individual handles are consumed by
 // feature views landing in later issues (#93 home, #103 engine
 // dispatch, #119 settings UI); allow dead code until then so the
@@ -84,11 +93,13 @@ use easyscanlate_model::Project;
 use crate::features::home::HomeView;
 use crate::features::home::interactions::HomeEvent;
 use crate::features::onboarding::OnboardingPlaceholder;
+use crate::features::project::commands::{ProjectCommandEvent, ProjectCommandPolicy};
 use crate::features::project::editor_view::ProjectEditor;
 use crate::features::project::model::ProjectModel;
 use crate::features::settings_ui::SettingsView;
 use crate::preflight::{IpcListener, PreflightOutcome};
 use self::aurora::{AuroraBackdrop, AuroraCache, logical_size};
+use self::commands::{ShellTabPolicy, ShellTabRequest};
 use self::services::ShellServices;
 use self::settings_observer::SettingsObserver;
 use self::tab_bar::{
@@ -201,6 +212,24 @@ pub(crate) struct AppShell {
     /// the last open request; the switch to Editor and the
     /// P4-02 load (io::open_path) happen now.
     opened_project_path: Option<SharedString>,
+    /// Latest tab command the placeholder-era shell recorded
+    /// instead of executing (P4-05 seam for P4-03/P4-04).
+    pending_tab_command: Option<ShellTabRequest>,
+    /// Latest project command event from the editor, retained
+    /// for its consumer (P4-02 IO / runs), mirroring
+    /// opened_project_path above.
+    pending_project_command: Option<ProjectCommandEvent>,
+    /// Policies the installed native menus were built from;
+    /// refresh_menus reinstalls only when they change.
+    installed_menu_policy: Option<(ProjectCommandPolicy, ShellTabPolicy)>,
+    /// Subscription to ProjectEditor command events (P4-05):
+    /// records the latest request above. Declared after
+    /// project_editor like _home_subscription after home_view.
+    _project_command_subscription: Subscription,
+    /// Observation of the editor for menu-policy refresh
+    /// (P4-05): editor state changes reinstall menus when the
+    /// derived policies move.
+    _project_observe_subscription: Subscription,
     /// Retained application title for the custom title bar, cloned as
     /// a SharedString handle into the frame-local bar (coding guides:
     /// persistent UI text is SharedString state, not rebuilt per render).
@@ -324,6 +353,18 @@ impl AppShell {
                 );
             }
         }
+        // Project command seam (P4-05): editor command events
+        // are recorded for their consumer (P4-02/runs), and
+        // editor changes refresh the native menu policies.
+        let project_command_subscription =
+            cx.subscribe(&project_editor, |this, _editor, event: &ProjectCommandEvent, cx| {
+                this.pending_project_command = Some(event.clone());
+                cx.notify();
+            });
+        let project_observe_subscription =
+            cx.observe(&project_editor, |this, _editor, cx| {
+                this.refresh_menus(cx);
+            });
         let mut shell_state = ShellState::new();
         if test_ui_enabled {
             // Start on the editor placeholder whose tab-bar entry
@@ -363,6 +404,12 @@ impl AppShell {
                 Some(tab_bar::TAB_BAR_KEY_CONTEXT),
             ),
         ]);
+        // Project-editor and shell tab commands (P4-05, #124):
+        // registered here, before the first menus install in
+        // refresh_menus at construction tail (menus bake the
+        // keymap shortcuts at build time).
+        crate::features::project::commands::bind_keys(cx);
+        self::commands::bind_keys(cx);
         // Native window title for taskbar/Alt-Tab: the visible title
         // is the custom TitleBar (ADR-0001 P0-02/D8, opened with
         // TitleBar::window_options() in bootstrap); this only labels
@@ -370,7 +417,7 @@ impl AppShell {
         window.set_window_title("EasyScanlate");
         let shell_focus = cx.focus_handle();
         shell_focus.focus(window, cx);
-        Self {
+        let mut shell = Self {
             state: shell_state,
             initial_mmtl_path: startup.initial_mmtl_path,
             _ipc_listener: startup.ipc_listener,
@@ -384,12 +431,21 @@ impl AppShell {
             _home_subscription: home_subscription,
             project_editor,
             opened_project_path: None,
+            pending_tab_command: None,
+            pending_project_command: None,
+            installed_menu_policy: None,
+            _project_command_subscription: project_command_subscription,
+            _project_observe_subscription: project_observe_subscription,
             app_title: SharedString::from("EasyScanlate"),
             shell_focus,
             tab_bar_scroll: ScrollHandle::new(),
             placeholder_tab_ix: if test_ui_enabled { 1 } else { 0 },
             test_ui_view,
-        }
+        };
+        // First native-menus install, after every binding
+        // above is registered (P4-05).
+        shell.refresh_menus(cx);
+        shell
     }
 
     /// The shell-owned services bundle. Features clone the
@@ -424,6 +480,20 @@ impl AppShell {
     /// P4-02 load consumer.
     pub(crate) fn opened_project_path(&self) -> Option<&SharedString> {
         self.opened_project_path.as_ref()
+    }
+
+    /// Latest recorded tab command awaiting its consumer
+    /// (P4-05 seam; see ShellTabRequest).
+    #[allow(dead_code)]
+    pub(crate) fn pending_tab_command(&self) -> Option<&ShellTabRequest> {
+        self.pending_tab_command.as_ref()
+    }
+
+    /// Latest recorded project command event from the editor,
+    /// awaiting its consumer (P4-02 IO / run entities).
+    #[allow(dead_code)]
+    pub(crate) fn pending_project_command(&self) -> Option<&ProjectCommandEvent> {
+        self.pending_project_command.as_ref()
     }
 
     /// Home semantic events (P4-01): opening a project
@@ -470,6 +540,8 @@ impl AppShell {
                 self.home_view
                     .update(cx, |home, cx| home.refresh_on_activation(cx));
             }
+            // Tab-command policy reads the gated view (P4-05).
+            self.refresh_menus(cx);
             cx.notify();
         }
     }
@@ -644,6 +716,12 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::on_select_home_tab))
             .on_action(cx.listener(Self::on_select_first_placeholder_tab))
             .on_action(cx.listener(Self::on_select_second_placeholder_tab))
+            .on_action(cx.listener(Self::on_action_new_tab))
+            .on_action(cx.listener(Self::on_action_close_tab))
+            .on_action(cx.listener(Self::on_action_close_all_tabs))
+            .on_action(cx.listener(Self::on_action_next_tab))
+            .on_action(cx.listener(Self::on_action_prev_tab))
+            .on_action(cx.listener(Self::on_action_select_tab))
             .child(
                 div()
                     .absolute()
