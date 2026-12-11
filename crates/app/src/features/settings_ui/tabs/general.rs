@@ -49,8 +49,8 @@ use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
 };
 
 use crate::settings_state::SettingsState;
@@ -220,8 +220,8 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["appearance", "interface", "font", "size", "scale", "zoom", "ui"],
         control_kind: ControlKind::Slider,
         validation: FieldValidation::Range {
-            min: f64::from(MIN_FONT_SIZE),
-            max: f64::from(MAX_FONT_SIZE),
+            min: MIN_FONT_SIZE as f64,
+            max: MAX_FONT_SIZE as f64,
         },
         value_accessor: ui_font_size_value,
     },
@@ -312,8 +312,8 @@ impl GeneralTab {
         let autosave_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("60")
-                .min(AUTOSAVE_MIN_SECS as f32)
-                .max(AUTOSAVE_MAX_SECS as f32)
+                .min(AUTOSAVE_MIN_SECS as f64)
+                .max(AUTOSAVE_MAX_SECS as f64)
                 .step(15.0)
         });
         autosave_input.update(cx, |state, cx| {
@@ -345,7 +345,9 @@ impl GeneralTab {
             &aurora_color_input,
             window,
             |this, _state, event, _window, cx| match event {
-                InputEvent::Change => this.commit_aurora_color_if_valid(cx),
+                InputEvent::Change => {
+                    this.commit_aurora_color_if_valid(cx);
+                }
                 InputEvent::PressEnter { .. } => {
                     this.commit_aurora_color(cx);
                 }
@@ -359,7 +361,9 @@ impl GeneralTab {
             &autosave_input,
             window,
             |this, _state, event, _window, cx| match event {
-                InputEvent::Change => this.commit_autosave_if_valid(cx),
+                InputEvent::Change => {
+                    this.commit_autosave_if_valid(cx);
+                }
                 InputEvent::PressEnter { .. } => {
                     this.commit_autosave_interval(cx);
                 }
@@ -995,8 +999,8 @@ impl GeneralTab {
 impl Render for GeneralTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.section {
-            SettingsTab::Appearance => self.render_appearance(cx),
-            _ => self.render_general(cx),
+            SettingsTab::Appearance => self.render_appearance(cx).into_any_element(),
+            _ => self.render_general(cx).into_any_element(),
         }
     }
 }
