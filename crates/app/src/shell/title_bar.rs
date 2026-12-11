@@ -14,6 +14,7 @@
 //! one blocks; the placeholder is a disabled button so it reads as chrome
 //! in place without offering behavior that does not exist yet.
 
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, IconName, TitleBar};
 use gpui_kit::*;
@@ -47,7 +48,7 @@ impl RenderOnce for ShellTitleBar {
                 .items_center()
                 .gap_2()
                 .debug_selector(|| TITLE_BAR_CONTENT_SELECTOR.to_string())
-                .child(div().font_weight_semibold().child(self.title))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(self.title))
                 .child(
                     Button::new("shell-menu-placeholder")
                         .label("Menu")
