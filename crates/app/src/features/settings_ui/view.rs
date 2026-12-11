@@ -57,7 +57,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent};
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable as _, IntoElement,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable as _, InteractiveElement,
+    IntoElement,
     ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 
@@ -205,7 +206,8 @@ impl SettingsView {
         cx: &mut App,
     ) -> DialogId {
         if let Some(id) = dialog.read(cx).dialog_id {
-            dialog.read(cx).search().focus(window, cx);
+            let search_input = dialog.read(cx).search().input().clone();
+            search_input.read(cx).focus_handle(cx).focus(window, cx);
             return id;
         }
         dialog.update(cx, |this, cx| {
@@ -281,7 +283,7 @@ impl SettingsView {
         tab: SettingsTab,
         is_active: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let mut button = Button::new(tab.element_id()).label(tab.label());
         button = if is_active {
             button.selected(true)
@@ -389,7 +391,7 @@ mod tests {
     use gpui_kit::component::button::Button;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, Entity, FocusHandle, Focusable as _, Modifiers, MouseButton,
+        AppContext as _, Context, Entity, FocusHandle, Modifiers, MouseButton,
         ParentElement as _, Render, Subscription, TestAppContext, VisualTestContext,
         WindowOptions, div,
     };
@@ -527,7 +529,7 @@ mod tests {
         }
     }
 
-    fn click_selector(cx: &mut VisualTestContext, selector: &str) {
+    fn click_selector(cx: &mut VisualTestContext, selector: &'static str) {
         let bounds = cx.debug_bounds(selector).expect("click target is drawn");
         cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
