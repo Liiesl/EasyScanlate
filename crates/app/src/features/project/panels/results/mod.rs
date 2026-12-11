@@ -488,7 +488,8 @@ mod tests {
         model: Entity<ProjectModel>,
     ) -> (Entity<ResultsPanel>, VisualTestContext) {
         cx.update(init_app);
-        cx.add_window_view(|_window, cx| ResultsPanel::new(model, cx))
+        let (panel, vcx) = cx.add_window_view(|_window, cx| ResultsPanel::new(model, cx));
+        (panel, vcx.clone())
     }
 
     fn draw(vcx: &mut VisualTestContext) {
@@ -506,9 +507,22 @@ mod tests {
         })
     }
 
+    /// `debug_bounds` requires a `'static` selector; row
+    /// selectors are runtime strings, so tests leak one per
+    /// row assertion (test-only, bounded by the row count
+    /// each test creates).
+    fn row_selector_static(id: easyscanlate_model::EntryId) -> &'static str {
+        Box::leak(entry_row_selector(id).into_boxed_str())
+    }
+
+    fn row_drawn(vcx: &VisualTestContext, id: easyscanlate_model::EntryId) -> bool {
+        vcx.debug_bounds(row_selector_static(id)).is_some()
+    }
+
     fn click_row(vcx: &mut VisualTestContext, id: easyscanlate_model::EntryId) {
-        let selector = entry_row_selector(id);
-        let bounds = vcx.debug_bounds(&selector).expect("row is drawn");
+        let bounds = vcx
+            .debug_bounds(row_selector_static(id))
+            .expect("row is drawn");
         vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
     }
@@ -526,7 +540,7 @@ mod tests {
         draw(&mut vcx);
 
         assert!(vcx.debug_bounds(RESULTS_PANEL_SELECTOR).is_some());
-        assert!(vcx.debug_bounds(&entry_row_selector(ids[0])).is_some());
+        assert!(row_drawn(&vcx, ids[0]));
         assert_eq!(row_texts(cx, &panel), vec!["alpha", "beta", "gamma\nsecond line"]);
         // Variable heights: the two-line entry is taller.
         let third = panel.update(cx, |panel, _cx| panel.rows()[2].lines);
@@ -542,7 +556,7 @@ mod tests {
             row_texts(cx, &panel),
             vec!["updated alpha", "beta", "gamma\nsecond line"]
         );
-        assert!(vcx.debug_bounds(&entry_row_selector(ids[0])).is_some());
+        assert!(row_drawn(&vcx, ids[0]));
     }
 
     /// Acceptance: selection is stable across reorder (it is
@@ -645,12 +659,9 @@ mod tests {
 
         let count = panel.update(cx, |panel, _cx| panel.row_count());
         assert_eq!(count, 1000);
+        assert!(row_drawn(&vcx, ids[0]), "first row drawn");
         assert!(
-            vcx.debug_bounds(&entry_row_selector(ids[0])).is_some(),
-            "first row drawn"
-        );
-        assert!(
-            vcx.debug_bounds(&entry_row_selector(ids[999])).is_none(),
+            !row_drawn(&vcx, ids[999]),
             "last row not drawn before scrolling (virtualized)"
         );
 
@@ -659,7 +670,7 @@ mod tests {
             draw(&mut vcx);
         }
         assert!(
-            vcx.debug_bounds(&entry_row_selector(ids[999])).is_some(),
+            row_drawn(&vcx, ids[999]),
             "last row drawn after scroll_to_entry"
         );
     }
