@@ -56,14 +56,15 @@ pub(crate) mod aurora;
 pub(crate) mod services;
 pub(crate) mod settings_observer;
 mod state;
+pub(crate) mod tab_bar;
 pub(crate) mod theme;
+pub(crate) mod title_bar;
 
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::*;
 
 use crate::features::home::HomeView;
@@ -72,7 +73,12 @@ use crate::preflight::{IpcListener, PreflightOutcome};
 use self::aurora::{AuroraBackdrop, AuroraCache, logical_size};
 use self::services::ShellServices;
 use self::settings_observer::SettingsObserver;
+use self::tab_bar::{
+    SelectFirstPlaceholderTab, SelectHomeTab, SelectSecondPlaceholderTab, ShellTabBar,
+    ShellTabSelection,
+};
 use self::theme::AuroraSettings;
+use self::title_bar::ShellTitleBar;
 use state::{ActiveView, ShellState};
 
 /// Whether a stored onboarding flag/version pair counts as complete.
@@ -110,8 +116,9 @@ fn gated_view(active: ActiveView, onboarding_completed: bool) -> ActiveView {
 }
 
 /// Shell entity: owns startup state and the active placeholder view,
-/// composes the title-bar / tab-bar placeholder regions and the active
-/// feature view, and hosts Root overlays by delegation (see module docs).
+/// composes the custom title bar and document tab bar chrome (issue
+/// #90, tab_bar.rs/title_bar.rs) and the active feature view, and hosts
+/// Root overlays by delegation (see module docs).
 pub(crate) struct AppShell {
     /// Which placeholder feature view is active (pure state, see state.rs).
     state: ShellState,
@@ -147,6 +154,23 @@ pub(crate) struct AppShell {
     /// feature; the shell only mounts the entity and asks for a
     /// refresh when the user switches to Home.
     home_view: Entity<HomeView>,
+    /// Retained application title for the custom title bar, cloned as
+    /// a SharedString handle into the frame-local bar (coding guides:
+    /// persistent UI text is SharedString state, not rebuilt per render).
+    app_title: SharedString,
+    /// Focus handle tracked on the shell root. It carries the tab-bar
+    /// key context so Ctrl+1 (Home) and Ctrl+2/Ctrl+3 (placeholder
+    /// tabs) dispatch while any chrome control - or nothing - has
+    /// focus; focused in new() and never re-requested from render.
+    shell_focus: FocusHandle,
+    /// Scroll handle retained for the document tab bar: owned here so
+    /// tab-bar scrolling (overflow) has one lifecycle owner.
+    tab_bar_scroll: ScrollHandle,
+    /// Selected placeholder document tab index (chrome only). Real
+    /// document tab state is P4-03; this index only highlights which
+    /// placeholder tab the folder bar shows selected while the editor
+    /// placeholder is hosted.
+    placeholder_tab_ix: usize,
 }
 
 impl AppShell {
@@ -183,6 +207,36 @@ impl AppShell {
             })
         };
         let home_view = cx.new(|cx| HomeView::new(cx));
+        // Tab-bar keyboard chrome (issue #90, plan section 4.3): Ctrl+1
+        // is Home, Ctrl+2/Ctrl+3 are the placeholder document tabs. The
+        // bindings are scoped to the shell key context tracked on the
+        // root below, so they cannot fire from feature views that set
+        // their own context. Bound here, while the shell is built,
+        // before the first frame can dispatch.
+        cx.bind_keys([
+            KeyBinding::new(
+                tab_bar::KEY_SELECT_HOME,
+                SelectHomeTab,
+                Some(tab_bar::TAB_BAR_KEY_CONTEXT),
+            ),
+            KeyBinding::new(
+                tab_bar::KEY_SELECT_FIRST_PLACEHOLDER_TAB,
+                SelectFirstPlaceholderTab,
+                Some(tab_bar::TAB_BAR_KEY_CONTEXT),
+            ),
+            KeyBinding::new(
+                tab_bar::KEY_SELECT_SECOND_PLACEHOLDER_TAB,
+                SelectSecondPlaceholderTab,
+                Some(tab_bar::TAB_BAR_KEY_CONTEXT),
+            ),
+        ]);
+        // Native window title for taskbar/Alt-Tab: the visible title
+        // is the custom TitleBar (ADR-0001 P0-02/D8, opened with
+        // TitleBar::window_options() in bootstrap); this only labels
+        // the window to the OS shell.
+        window.set_window_title("EasyScanlate");
+        let shell_focus = cx.focus_handle();
+        shell_focus.focus(window, cx);
         Self {
             state: ShellState::new(),
             initial_mmtl_path: startup.initial_mmtl_path,
@@ -192,6 +246,10 @@ impl AppShell {
             _settings_subscription: settings_subscription,
             services,
             home_view,
+            app_title: SharedString::from("EasyScanlate"),
+            shell_focus,
+            tab_bar_scroll: ScrollHandle::new(),
+            placeholder_tab_ix: 0,
         }
     }
 
@@ -236,6 +294,72 @@ impl AppShell {
         }
     }
 
+    /// Current chrome selection (Home entry vs placeholder document
+    /// tab), derived from the gated active view (P1-08: the tab bar
+    /// reads the same view the dispatch hosts, so incomplete
+    /// onboarding selects no entry) plus the retained placeholder
+    /// index. This is the value the tab bar renders controlled.
+    pub(crate) fn tab_selection(&self) -> ShellTabSelection {
+        ShellTabSelection::for_active_view(self.gated_active_view(), self.placeholder_tab_ix)
+    }
+
+    /// Selected placeholder document tab index (chrome only; real
+    /// document tab state is P4-03).
+    pub(crate) fn placeholder_tab_ix(&self) -> usize {
+        self.placeholder_tab_ix
+    }
+
+    /// Select the Home entry: hosts the Home placeholder view. A
+    /// same-view selection is a no-op through set_active_view.
+    pub(crate) fn select_home(&mut self, cx: &mut Context<Self>) {
+        self.set_active_view(ActiveView::Home, cx);
+    }
+
+    /// Select a placeholder document tab by tab-bar index: hosts the
+    /// editor placeholder and highlights that tab. Notifies exactly
+    /// once when either the view or the highlighted tab changes; an
+    /// unknown index or a repeat selection notifies zero times.
+    pub(crate) fn select_placeholder_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let ShellTabSelection::Placeholder(pix) =
+            ShellTabSelection::placeholder_for_tab_index(ix).unwrap_or(ShellTabSelection::None)
+        else {
+            return;
+        };
+        let view_changed = self.state.set_active_view(ActiveView::Editor);
+        let tab_changed = self.placeholder_tab_ix != pix;
+        self.placeholder_tab_ix = pix;
+        if view_changed || tab_changed {
+            cx.notify();
+        }
+    }
+
+    fn on_select_home_tab(
+        &mut self,
+        _action: &SelectHomeTab,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_home(cx);
+    }
+
+    fn on_select_first_placeholder_tab(
+        &mut self,
+        _action: &SelectFirstPlaceholderTab,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_placeholder_tab(0, cx);
+    }
+
+    fn on_select_second_placeholder_tab(
+        &mut self,
+        _action: &SelectSecondPlaceholderTab,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_placeholder_tab(1, cx);
+    }
+
     /// Close guard stub: invoked by the `on_window_should_close` callback
     /// for every platform close request. Always allows the close until
     /// dirty project tabs exist to confirm against (plan section 3.3).
@@ -250,42 +374,29 @@ impl AppShell {
         window.push_notification("Placeholder: this feature is not wired yet.", cx);
     }
 
-    /// Title-bar placeholder region. The real custom TitleBar (window
-    /// options, controls) is P1-05; this region only reserves the chrome
-    /// slot at the top of the shell column.
-    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child("EasyScanlate")
-            .child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("placeholder title bar"),
-            )
+    /// Custom title bar (title_bar.rs): the kit TitleBar owns dragging
+    /// and the caption buttons; the shell only supplies the retained
+    /// title. This is the only chrome path - the window was opened
+    /// with TitleBar::window_options(), so no native title bar exists
+    /// behind it (ADR-0001 P0-02/D8).
+    fn render_title_bar(&self) -> impl IntoElement {
+        ShellTitleBar::new(self.app_title.clone())
     }
 
-    /// Tab-bar placeholder region: selects which placeholder feature view
-    /// the shell hosts. Project tabs replace these entries in a later
-    /// issue; switching goes through [`Self::set_active_view`].
+    /// Document tab bar chrome (tab_bar.rs): a distinct Home entry
+    /// plus folder placeholder tabs with overflow handling. Controlled:
+    /// the shell passes its selection in and applies click requests
+    /// through select_home / select_placeholder_tab. No document tab
+    /// state beyond the selected placeholder index lives here.
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        TabBar::new("shell-views")
-            .selected_index(self.gated_active_view().index())
-            .on_click(cx.listener(|this, index, _window, cx| {
-                if let Some(view) = ActiveView::from_index(*index) {
-                    this.set_active_view(view, cx);
-                }
+        ShellTabBar::new(self.tab_selection(), self.tab_bar_scroll.clone())
+            .on_home_click(cx.listener(|this, _event, _window, cx| {
+                this.select_home(cx);
             }))
-            .children(
-                ActiveView::ALL
-                    .into_iter()
-                    .map(|view| Tab::new().label(view.label())),
-            )
+            .on_tab_click(cx.listener(|this, index, _window, cx| {
+                this.select_placeholder_tab(*index, cx);
+            }))
+            }))
     }
 
     /// Render dispatch to the feature views. No feature logic
@@ -362,6 +473,14 @@ impl Render for AppShell {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            // Tab-bar keyboard context (issue #90): the tracked shell
+            // focus keeps Ctrl+1/Ctrl+2/Ctrl+3 dispatchable from any
+            // chrome control, and the actions land on this root.
+            .track_focus(&self.shell_focus)
+            .key_context(tab_bar::TAB_BAR_KEY_CONTEXT)
+            .on_action(cx.listener(Self::on_select_home_tab))
+            .on_action(cx.listener(Self::on_select_first_placeholder_tab))
+            .on_action(cx.listener(Self::on_select_second_placeholder_tab))
             .child(
                 div()
                     .absolute()
@@ -375,7 +494,7 @@ impl Render for AppShell {
                     .flex()
                     .flex_col()
                     .size_full()
-                    .child(self.render_title_bar(cx))
+                    .child(self.render_title_bar())
                     .child(self.render_tab_bar(cx))
                     .child(self.render_active_view(cx)),
             )
@@ -390,7 +509,9 @@ mod tests {
     use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt as _;
 
-    use super::{ActiveView, AppShell, gated_view, is_onboarding_completed};
+    use super::{
+        ActiveView, AppShell, ShellTabSelection, gated_view, is_onboarding_completed,
+    };
     use crate::bootstrap::init_app;
     use crate::preflight::PreflightOutcome;
 
@@ -537,6 +658,143 @@ mod tests {
                 .settings()
                 .ui_font_size),
             20
+        );
+    }
+
+    /// Visual/interaction test for the shell chrome (issue #90): the
+    /// custom title bar content is drawn at the top, the tab row below
+    /// it renders the Home entry plus both placeholder tabs, clicking
+    /// a placeholder tab selects it, clicking Home selects Home, the
+    /// Ctrl-key actions dispatch through the shell focus path, and at
+    /// a narrow window width the Home entry stays in the window while
+    /// tab widths stay capped (overflow handling). Tab selection is
+    /// asserted through the onboarding gate (P1-08: selection derives
+    /// from the gated view, and tests never write the shared settings
+    /// store), alongside the store-independent raw view and retained
+    /// placeholder index the clicks actually move. Caption-button
+    /// behavior itself is the kit TitleBar's own tested contract.
+    #[gpui_kit::test]
+    fn chrome_renders_and_selects_home_and_placeholder_tabs(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton, px, size};
+
+        // Production init sequence first, as in the test above.
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        cx.update(|window, cx| window.render_frame(cx));
+
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.tab_selection()),
+            shell.read_with(cx, |shell, _cx| ShellTabSelection::for_active_view(
+                shell.gated_active_view(),
+                shell.placeholder_tab_ix()
+            )),
+            "tab selection derives from the gated view, not the raw view"
+        );
+
+        let title = cx
+            .debug_bounds(super::title_bar::TITLE_BAR_CONTENT_SELECTOR)
+            .expect("custom title bar content is drawn");
+        assert!(
+            f32::from(title.origin.y) < 1.0 && f32::from(title.size.height) > 0.0,
+            "title bar content sits at the top of the window"
+        );
+        let tab_bar = cx
+            .debug_bounds(super::tab_bar::TAB_BAR_SELECTOR)
+            .expect("tab bar row is drawn");
+        assert!(
+            f32::from(tab_bar.origin.y) >= f32::from(title.origin.y) + f32::from(title.size.height),
+            "tab bar row is below the title bar"
+        );
+        assert!(
+            cx.debug_bounds(super::tab_bar::HOME_ENTRY_SELECTOR)
+                .expect("Home entry is drawn")
+                .size
+                .width
+                > px(0.),
+            "Home entry has non-zero width"
+        );
+        assert!(
+            cx.debug_bounds("shell-placeholder-tab-0").is_some(),
+            "first placeholder tab is drawn"
+        );
+
+        // Click the second placeholder tab: editor placeholder hosts
+        // and that tab becomes the selection.
+        let tab = cx
+            .debug_bounds("shell-placeholder-tab-1")
+            .expect("second placeholder tab is drawn");
+        cx.simulate_mouse_down(tab.center(), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(tab.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_view()),
+            ActiveView::Editor
+        );
+        assert_eq!(shell.read_with(cx, |shell, _cx| shell.placeholder_tab_ix()), 1);
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.tab_selection()),
+            shell.read_with(cx, |shell, _cx| ShellTabSelection::for_active_view(
+                shell.gated_active_view(),
+                shell.placeholder_tab_ix()
+            )),
+            "tab selection derives from the gated view, not the raw view"
+        );
+
+        // Click the distinct Home entry: Home hosts, no document tab
+        // is selected.
+        cx.update(|window, cx| window.render_frame(cx));
+        let home = cx
+            .debug_bounds(super::tab_bar::HOME_ENTRY_SELECTOR)
+            .expect("Home entry is drawn");
+        cx.simulate_mouse_down(home.center(), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(home.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_view()),
+            ActiveView::Home
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.tab_selection()),
+            shell.read_with(cx, |shell, _cx| ShellTabSelection::for_active_view(
+                shell.gated_active_view(),
+                shell.placeholder_tab_ix()
+            )),
+            "tab selection derives from the gated view, not the raw view"
+        );
+
+        // Keyboard path: dispatching the Ctrl+2 action through the
+        // shell focus handle selects the first placeholder tab,
+        // distinct from the Ctrl+1 Home action.
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+        cx.update(|window, cx| {
+            shell_focus.dispatch_action(&super::tab_bar::SelectFirstPlaceholderTab, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_view()),
+            ActiveView::Editor
+        );
+        assert_eq!(shell.read_with(cx, |shell, _cx| shell.placeholder_tab_ix()), 0);
+
+        // Narrow window: the Home entry and the first tab stay inside
+        // the window and the tab width remains capped (the overflow
+        // menu/truncation configuration in tab_bar.rs), not clipped
+        // mid-glyph by the window edge.
+        cx.simulate_resize(size(px(220.), px(600.)));
+        cx.update(|window, cx| window.render_frame(cx));
+        let home = cx
+            .debug_bounds(super::tab_bar::HOME_ENTRY_SELECTOR)
+            .expect("Home entry is drawn at narrow width");
+        assert!(
+            f32::from(home.origin.x) + f32::from(home.size.width) <= 220.0,
+            "Home entry fits a narrow window"
+        );
+        let tab = cx
+            .debug_bounds("shell-placeholder-tab-0")
+            .expect("first placeholder tab is drawn at narrow width");
+        assert!(
+            f32::from(tab.size.width) <= f32::from(super::tab_bar::MAX_TAB_WIDTH),
+            "placeholder tab width stays capped at narrow width"
         );
     }
 }
