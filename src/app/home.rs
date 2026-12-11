@@ -10,13 +10,6 @@ use easyscanlate_ui::home::DOUBLE_CLICK_DELAY;
 
 use super::{App, Message};
 
-fn normalize_series(series: Option<String>) -> Option<String> {
-    series.and_then(|s| {
-        let t = s.trim().to_string();
-        if t.is_empty() { None } else { Some(t) }
-    })
-}
-
 /// Clears the Home selection, double-click timer and inline series editor.
 pub fn clear_interaction(app: &mut App) {
     app.home_selected_project = None;
@@ -68,10 +61,10 @@ pub fn handle_series_create_confirm(app: &mut App) -> Task<Message> {
     let Some(path) = app.home_series_creating.clone() else {
         return Task::none();
     };
-    let name = app.home_series_name.trim().to_string();
-    if name.is_empty() {
+    let Some(name) = easyscanlate_settings::series::create_series_name(&app.home_series_name)
+    else {
         return Task::none();
-    }
+    };
     app.home_series_creating = None;
     app.home_series_name.clear();
     apply_series_change(app, path, Some(name))
@@ -92,19 +85,15 @@ pub fn handle_series_changed(
 }
 
 fn apply_series_change(app: &mut App, path: String, series: Option<String>) -> Task<Message> {
-    let series = normalize_series(series);
-    easyscanlate_settings::series::reassign(&path, series.clone());
-    app.series_items = easyscanlate_settings::series::load_series().items;
+    let series = easyscanlate_settings::series::assign_series(&path, series);
+    app.series_items = easyscanlate_settings::series::list_series();
 
     if let Some(idx) = app
         .tabs
         .iter()
         .position(|t| t.mmtl_path.as_deref() == Some(Path::new(&path)))
     {
-        let label = match series.as_deref() {
-            Some(name) => format!("Series set to “{name}” — save the project to keep it."),
-            None => "Series removed — save the project to keep the change.".to_string(),
-        };
+        let label = easyscanlate_settings::series::assignment_label(series.as_deref());
         let tab = &mut app.tabs[idx];
         tab.project.set_series(series);
         tab.dirty = true;

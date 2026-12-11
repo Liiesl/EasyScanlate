@@ -31,11 +31,6 @@ pub struct NewProjectState {
     pub drag_hovered: bool,
 }
 
-fn normalize_series_name(name: &str) -> Option<String> {
-    let t = name.trim().to_string();
-    if t.is_empty() { None } else { Some(t) }
-}
-
 pub(crate) fn ensure_new_project_state(app: &mut App) {
     app.new_project = Some(NewProjectState {
         source_files: Vec::new(),
@@ -359,7 +354,7 @@ pub fn handle_dropped(app: &mut App, paths: Vec<String>) -> Task<Message> {
 
 pub fn handle_series_select(app: &mut App, series: Option<String>) -> Task<Message> {
     if let Some(np) = app.new_project.as_mut() {
-        np.series = normalize_series_name(series.as_deref().unwrap_or_default());
+        np.series = easyscanlate_settings::series::normalize_series(series);
         np.creating_series = false;
         np.new_series_name.clear();
     }
@@ -383,7 +378,9 @@ pub fn handle_series_name(app: &mut App, name: String) -> Task<Message> {
 
 pub fn handle_series_create_confirm(app: &mut App) -> Task<Message> {
     if let Some(np) = app.new_project.as_mut() {
-        if let Some(name) = normalize_series_name(&np.new_series_name.clone()) {
+        if let Some(name) =
+            easyscanlate_settings::series::create_series_name(&np.new_series_name.clone())
+        {
             np.series = Some(name);
         }
         np.creating_series = false;

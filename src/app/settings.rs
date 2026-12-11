@@ -68,18 +68,11 @@ pub fn handle_settings_changed(app: &mut App) -> Task<Message> {
     cache_task
 }
 
-fn normalize_series(series: Option<String>) -> Option<String> {
-    series.and_then(|s| {
-        let t = s.trim().to_string();
-        if t.is_empty() { None } else { Some(t) }
-    })
-}
-
 /// Assigns `series` to the active tab's project (`None` = standalone):
 /// updates the in-memory project, marks the tab dirty so the next save
 /// persists it, and retags the series index so the home sidebar refreshes.
 fn assign_project_series(app: &mut App, series: Option<String>) {
-    let series = normalize_series(series);
+    let series = easyscanlate_settings::series::normalize_series(series);
     let path_opt = {
         let tab = app.active_tab_mut();
         if !tab.is_project() {
@@ -87,16 +80,13 @@ fn assign_project_series(app: &mut App, series: Option<String>) {
         }
         tab.project.set_series(series.clone());
         tab.dirty = true;
-        let label = match series.as_deref() {
-            Some(name) => format!("Series set to “{name}” — save the project to keep it."),
-            None => "Series removed — save the project to keep the change.".to_string(),
-        };
+        let label = easyscanlate_settings::series::assignment_label(series.as_deref());
         tab.status = label;
         tab.mmtl_path.clone()
     };
     if let Some(path) = path_opt {
-        easyscanlate_settings::series::reassign(&path.to_string_lossy(), series);
-        app.series_items = easyscanlate_settings::series::load_series().items;
+        let _ = easyscanlate_settings::series::assign_series(&path.to_string_lossy(), series);
+        app.series_items = easyscanlate_settings::series::list_series();
     }
     app.project_series_creating = false;
     app.project_series_name.clear();
