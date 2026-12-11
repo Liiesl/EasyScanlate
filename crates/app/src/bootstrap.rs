@@ -44,8 +44,8 @@ pub(crate) fn open_shell_window(
     cx: &mut App,
     startup: PreflightOutcome,
 ) -> Task<Result<(AnyWindowHandle, Entity<AppShell>)>> {
-    open_window(WindowOptions::default(), cx, move |_window, cx| {
-        cx.new(move |_| AppShell::new(startup))
+    open_window(WindowOptions::default(), cx, move |window, cx| {
+        cx.new(move |cx| AppShell::new(window, cx, startup))
     })
 }
 
