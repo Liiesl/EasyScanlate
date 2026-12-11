@@ -44,6 +44,13 @@ pub(crate) const OCR_BUTTON_SELECTOR: &str = "project-editor-actions-bar-ocr-but
 /// Debug selector wrapping the OCR progress readout.
 pub(crate) const OCR_PROGRESS_SELECTOR: &str = "project-editor-actions-bar-ocr-progress";
 
+/// Outer actions-bar height in rem, mirroring the h_12 in the
+/// render below (GPUI lays out border-box, so the bottom
+/// border lives inside it; vertically centered content needs
+/// no padding term). The editor subtracts this from the
+/// viewport when resolving default dock slot sizes.
+pub(crate) const ACTIONS_BAR_HEIGHT_REM: f32 = 3.0;
+
 /// Pure actions-bar state, derived by the editor from the
 /// model (images, status line) and the run snapshots (busy,
 /// running, progress). Progress is the legacy pipeline
@@ -226,7 +233,7 @@ impl RenderOnce for ActionsBar {
             .items_center()
             .gap_3()
             .px_3()
-            .py_2()
+            .h_12()
             .border_b_1()
             .border_color(cx.theme().border)
             .child(self.render_ocr_button());

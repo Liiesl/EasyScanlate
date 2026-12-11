@@ -60,8 +60,8 @@ use super::panels::results::ResultsPanel;
 // selector (P4-06); re-exported here so the factory seam
 // and this module's tests keep citing them unchanged.
 pub(crate) use super::panels::results::{RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR};
-use super::panels::actions::{ActionsBar, ActionsBarSnapshot};
-use super::toolbar::{ManualToolMode, ToolRail, ToolRailSnapshot};
+use super::panels::actions::{ACTIONS_BAR_HEIGHT_REM, ActionsBar, ActionsBarSnapshot};
+use super::toolbar::{TOOL_RAIL_WIDTH_REM, ManualToolMode, ToolRail, ToolRailSnapshot};
 
 /// DockArea id recorded in serialized layouts (the host's own
 /// persistence key; never rename without a schema bump).
@@ -296,7 +296,16 @@ fn install_default_layout(
     cx: &mut App,
 ) {
     let viewport = window.viewport_size();
-    let sizes = DefaultLayoutSizes::at(f32::from(viewport.width), f32::from(viewport.height));
+    // Resolve slots against the space the dock actually gets:
+    // the tool rail sits left of it and the actions bar above
+    // it (#130 chrome, border-box outer sizes in rem). Sizing
+    // against the full viewport instead squeezes the dock on
+    // first layout and bakes distorted shares into the slots
+    // (the 1024x600 ratio test caught exactly that).
+    let rem = f32::from(window.rem_size());
+    let available_width = f32::from(viewport.width) - TOOL_RAIL_WIDTH_REM * rem;
+    let available_height = f32::from(viewport.height) - ACTIONS_BAR_HEIGHT_REM * rem;
+    let sizes = DefaultLayoutSizes::at(available_width, available_height);
     let layout = layout::default_layout(
         panel_handle(results.clone()),
         panel_handle(layers.clone()),

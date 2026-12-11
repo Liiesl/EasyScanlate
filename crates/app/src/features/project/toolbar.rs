@@ -58,6 +58,14 @@ pub(crate) const TOOL_RAIL_MANUAL_GROUP_SELECTOR: &str =
 /// Debug selector wrapping the Settings button.
 pub(crate) const TOOL_RAIL_SETTINGS_SELECTOR: &str = "project-editor-tool-rail-settings";
 
+/// Outer rail width in rem, mirroring the w_20 in the render
+/// below (20 spacing units = 5rem; GPUI lays out border-box,
+/// so padding and the right border live inside it). The
+/// editor subtracts this from the viewport when resolving
+/// default dock slot sizes, so the dock receives exactly the
+/// space the rail leaves it.
+pub(crate) const TOOL_RAIL_WIDTH_REM: f32 = 5.0;
+
 /// The exclusive manual tool mode the rail edits, one enum so
 /// the two manual entries can never both be active at once.
 /// Mirrors the legacy ManualMode (without its Reset/Start
