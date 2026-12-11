@@ -1306,23 +1306,24 @@ mod tests {
             HomeSelection::Series("B Series".into())
         );
 
-        // -> first row of that series, then the next row.
+        // -> the remaining series filter, then that filter's
+        // first (only) row: sidebar stops all precede rows.
         view.update(cx, |home, cx| home.move_keyboard_focus(FocusMove::Next, cx));
         assert_eq!(
-            view.read_with(cx, |home, _| home.selected_path().cloned()),
-            Some("C:/books/zeta.mmtl".into())
+            focus(cx),
+            Some(HomeFocusTarget::Series("A Series".into()))
         );
         view.update(cx, |home, cx| home.move_keyboard_focus(FocusMove::Next, cx));
         assert_eq!(
             view.read_with(cx, |home, _| home.selected_path().cloned()),
-            Some("C:/books/zeta-2.mmtl".into())
+            Some("C:/books/alpha.mmtl".into())
         );
 
         // The last stop clamps: another Next stays put.
         view.update(cx, |home, cx| home.move_keyboard_focus(FocusMove::Next, cx));
         assert_eq!(
             view.read_with(cx, |home, _| home.selected_path().cloned()),
-            Some("C:/books/zeta-2.mmtl".into())
+            Some("C:/books/alpha.mmtl".into())
         );
 
         // Home/End jump to the traversal ends.
@@ -1439,8 +1440,9 @@ mod tests {
 
     /// Visual keyboard test (#105 acceptance: selection and
     /// focus): real keystrokes from the focused root walk
-    /// Recent -> Series group -> B Series -> its first row,
-    /// and GPUI window focus lands on that row's own handle.
+    /// Recent -> Series group -> B Series -> A Series -> its
+    /// first row, and GPUI window focus lands on that row's
+    /// own handle.
     #[gpui_kit::test]
     fn keyboard_selection_and_focus_are_visible_state(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -1450,24 +1452,24 @@ mod tests {
 
         let root_handle = view.read_with(cx, |home, _| home.focus_handle.clone());
         cx.update(|window, cx| root_handle.focus(window, cx));
-        cx.simulate_keystrokes("down down down");
+        cx.simulate_keystrokes("down down down down");
         cx.update(|window, cx| window.render_frame(cx));
 
         assert_eq!(
             view.read_with(cx, |home, _| home.selection().clone()),
-            HomeSelection::Series("B Series".into())
+            HomeSelection::Series("A Series".into())
         );
         assert_eq!(
             view.read_with(cx, |home, _| home.selected_path().cloned()),
-            Some("C:/books/zeta.mmtl".into())
+            Some("C:/books/alpha.mmtl".into())
         );
         assert_eq!(
             view.read_with(cx, |home, _| home.focus_target().cloned()),
-            Some(HomeFocusTarget::Project("C:/books/zeta.mmtl".into()))
+            Some(HomeFocusTarget::Project("C:/books/alpha.mmtl".into()))
         );
         let row_handle = view
             .read_with(cx, |home, _| {
-                home.row_focus_handles.get("C:/books/zeta.mmtl").cloned()
+                home.row_focus_handles.get("C:/books/alpha.mmtl").cloned()
             })
             .expect("the focused row retained its focus handle");
         assert!(
