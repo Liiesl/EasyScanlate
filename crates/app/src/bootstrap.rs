@@ -9,7 +9,6 @@
 //! Windows/Linux), so closing the one window exits run cleanly.
 
 use gpui_kit::assets::Assets;
-use gpui_kit::component::Theme;
 use gpui_kit::*;
 
 use crate::preflight::PreflightOutcome;
@@ -30,20 +29,13 @@ pub(crate) fn run(startup: PreflightOutcome) {
 pub(crate) fn init_app(cx: &mut App) {
     gpui_kit::init(cx);
     easyscanlate_settings::init();
-    sync_theme_from_settings(cx);
+    crate::shell::theme::sync_theme_from_settings(cx);
 }
 
-/// Apply the persisted UI base font size (plan section 10.1: the theme
-/// base font is the app zoom control). Aurora palette sync arrives with
-/// the backdrop work; P1-03 syncs the font size only.
-pub(crate) fn sync_theme_from_settings(cx: &mut App) {
-    let font_size = easyscanlate_settings::get(|settings| settings.ui_font_size);
-    // A stored 0 would collapse the rem scale; clamp to a usable minimum.
-    let font_size = font_size.max(1) as f32;
-    Theme::update(cx, |theme| {
-        theme.font_size = px(font_size);
-    });
-}
+// P1-06: the full aurora + rem-zoom sync lives in
+// crate::shell::theme::sync_theme_from_settings (called from init_app
+// above, before the first view). The P1-03 font-size-only stub that
+// was here is deleted; bootstrap delegates to the one theme path.
 
 /// Open the application's one window. gpui_kit::open_window wraps the
 /// returned AppShell in the window's single Root (kit source:
@@ -88,11 +80,13 @@ mod tests {
         cx.update(init_app);
 
         // Theme sync ran before the first frame: base font matches settings.
-        let expected_font_size = easyscanlate_settings::get(|s| s.ui_font_size);
+        let expected_font_size = crate::shell::theme::clamped_font_size(
+            easyscanlate_settings::get(|s| s.ui_font_size),
+        );
         cx.update(|cx| {
             assert_eq!(
                 Theme::global(cx).font_size,
-                px(expected_font_size.max(1) as f32)
+                px(expected_font_size as f32)
             );
         });
 

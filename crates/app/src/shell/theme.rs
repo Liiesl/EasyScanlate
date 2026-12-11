@@ -1,0 +1,749 @@
+//! Aurora theme sync: settings -> semantic theme tokens (plan section
+//! 10.1, guide: coding-guides Theme and styling).
+//!
+//! This module is the single source of truth that turns the persisted
+//! aurora settings (color, blob count, dark/light, schema) and
+//! `ui_font_size` into GPUI component theme tokens. It ports the pure
+//! color math from the legacy Iced code:
+//!
+//! - `ui/src/background.rs`: `AuroraSchema`, HSV helpers,
+//!   `generate_aurora_palette` hue offsets and saturation/value clamps,
+//!   and the base-color derivation from `generate_aurora_rgba` (dark:
+//!   value scaled to 20%; light: saturation scaled to 10%, value 250).
+//!   Blob x/y placement is deliberately not ported: it belongs to the
+//!   aurora backdrop element, which is out of scope for P1-06.
+//! - `ui/src/accent.rs`: brightened-hue accent (keep the aurora hue,
+//!   boost saturation/value), hover lighten/darken, the achromatic
+//!   fallback accent, the progress track (12% white/black over the base),
+//!   and the slate label grays.
+//! - `ui/src/scale.rs`: the `ui_font_size` clamp range (8..=30,
+//!   default 12). The P1-03 bootstrap stub clamped only a minimum of 1;
+//!   this module replaces that stub rule with the legacy range so a
+//!   stored 0 cannot collapse the rem scale and parity with the Iced
+//!   scaling holds.
+//!
+//! Token mapping (legacy derivation -> semantic role):
+//!
+//! | Derivation | Tokens |
+//! | --- | --- |
+//! | aurora base color | `background`, `tab_bar`, `title_bar` |
+//! | base blended toward accent | `group_box`, `sidebar`, `status_bar`, `tab_active` |
+//! | base blended further toward accent | `accent`, `sidebar_accent` (kit hover-surface roles) |
+//! | aurora accent | `primary` family, `button_primary` family, `ring`, `caret`, `link` family, `progress_bar`, `slider_bar`, `sidebar_primary` |
+//! | accent hover / active | `primary_hover` / `primary_active` (+ button/link counterparts) |
+//! | aurora palette blobs | `chart_1`..=`chart_5` |
+//! | track blend (12% over base) | `muted` |
+//! | slate label gray | `muted_foreground` |
+//! | base blended 35% toward accent | `selection` |
+//!
+//! Everything else (foreground, borders, danger/success/info/warning,
+//! secondary, popover, table, ...) keeps the stock GPUI light/dark
+//! palette for the active mode, matching the legacy Iced theme which
+//! started from `Palette::DARK`/`Palette::LIGHT` and only overrode
+//! the aurora-derived roles. Starting each sync from the stock palette
+//! also makes re-syncs idempotent: no stale aurora tint survives a
+//! color, schema, or mode change.
+//!
+//! Raw color bytes appear only in this token-definition module (guide
+//! rule: raw colors are acceptable inside the theme definition itself);
+//! shell feature code reads semantic tokens via `cx.theme()` only.
+//!
+//! The theme base font is the application zoom control (guide:
+//! coding-guides "Base font is the application zoom control"): the
+//! component Root plugin copies `theme.font_size` into the window rem
+//! size before rendering, so setting `font_size` here re-scales every
+//! rem-based helper (`p_2`, `gap_3`, `text_sm`, ...) with no
+//! per-view scaling math. This replaces legacy `scale::s(x)`.
+//!
+//! All edits go through `Theme::update` only (guide rule), which
+//! reconciles `colors`/`tokens` and the Base projection and
+//! refreshes every window. A mode switch goes through
+//! `Theme::change` first and the aurora colors are applied in a
+//! second `Theme::update`, because `change` reloads the registered
+//! stock theme for the mode (kit `Theme::update` docs).
+
+use gpui_kit::component::{Theme, ThemeColor, ThemeMode};
+use gpui_kit::*;
+
+/// Legacy `scale.rs` bounds for `ui_font_size`.
+pub(crate) const MIN_FONT_SIZE: u32 = 8;
+pub(crate) const MAX_FONT_SIZE: u32 = 30;
+pub(crate) const DEFAULT_FONT_SIZE: u32 = 12;
+
+/// Default aurora color bytes ("#3b0600", legacy QSettings default).
+const DEFAULT_AURORA_COLOR: [u8; 4] = [0x3b, 0x06, 0x00, 255];
+
+/// Achromatic fallback accents (legacy `accent.rs`): sky blue in dark
+/// mode, darkened sky in light mode.
+const FALLBACK_ACCENT_DARK: [u8; 4] = [92, 190, 255, 255];
+const FALLBACK_ACCENT_LIGHT: [u8; 4] = [2, 132, 199, 255];
+
+/// Ink used for text on the accent when the accent is bright
+/// (legacy loading-pair void edge bytes).
+const ACCENT_INK: [u8; 4] = [17, 24, 39, 255];
+const ACCENT_PAPER: [u8; 4] = [255, 255, 255, 255];
+
+/// Clamp a stored `ui_font_size` to the legacy usable range.
+pub(crate) fn clamped_font_size(value: u32) -> u32 {
+    value.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
+}
+
+/// Aurora color-theory schema (legacy `background.rs` `AuroraSchema`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum AuroraSchema {
+    Vibrant,
+    #[default]
+    Analogous,
+    Contrast,
+    Neon,
+}
+
+impl AuroraSchema {
+    /// Map a persisted schema index (0..=3, wraps modulo 4 like legacy).
+    pub(crate) fn from_index(index: u8) -> Self {
+        match index % 4 {
+            0 => Self::Vibrant,
+            1 => Self::Analogous,
+            2 => Self::Contrast,
+            _ => Self::Neon,
+        }
+    }
+}
+
+/// Snapshot of every setting that feeds the theme. Compared by value so
+/// the settings observer can apply a sync only when something changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AuroraSettings {
+    /// Main aurora color as RGBA bytes parsed from the stored hex string.
+    pub(crate) color: [u8; 4],
+    /// Blob count, clamped to 1..=5.
+    pub(crate) blob_count: u8,
+    /// Dark (true) or light (false) aurora mode; also the theme mode.
+    pub(crate) is_dark: bool,
+    pub(crate) schema: AuroraSchema,
+    /// Raw stored `ui_font_size`; clamped at apply time.
+    pub(crate) ui_font_size: u32,
+}
+
+impl Default for AuroraSettings {
+    fn default() -> Self {
+        Self {
+            color: DEFAULT_AURORA_COLOR,
+            blob_count: 2,
+            is_dark: true,
+            schema: AuroraSchema::Analogous,
+            ui_font_size: DEFAULT_FONT_SIZE,
+        }
+    }
+}
+
+impl AuroraSettings {
+    /// Read the theme-relevant fields from the shared settings store.
+    pub(crate) fn from_store() -> Self {
+        easyscanlate_settings::get(|s| Self {
+            color: parse_hex_color(&s.aurora_color)
+                .unwrap_or(DEFAULT_AURORA_COLOR),
+            blob_count: s.aurora_blob_count.clamp(1, 5),
+            is_dark: s.aurora_is_dark,
+            schema: AuroraSchema::from_index(s.aurora_schema),
+            ui_font_size: s.ui_font_size,
+        })
+    }
+
+    /// The GPUI component theme mode for this snapshot.
+    pub(crate) fn theme_mode(&self) -> ThemeMode {
+        if self.is_dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        }
+    }
+}
+
+/// Parse a stored hex color ("#rrggbb" or "#rrggbbaa") like the legacy
+/// `AuroraConfig::from_hex`. Returns None for malformed input.
+pub(crate) fn parse_hex_color(input: &str) -> Option<[u8; 4]> {
+    let s = input.trim().trim_start_matches('#');
+    let byte = |range: std::ops::Range<usize>| {
+        u8::from_str_radix(&s[range], 16).ok()
+    };
+    match s.len() {
+        6 => Some([byte(0..2)?, byte(2..4)?, byte(4..6)?, 255]),
+        8 => Some([
+            byte(0..2)?,
+            byte(2..4)?,
+            byte(4..6)?,
+            byte(6..8)?,
+        ]),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HSV helpers (ports of the legacy background.rs conversions, on bytes)
+// ---------------------------------------------------------------------------
+
+/// Convert RGB bytes to HSV ints: h 0..359 (-1 if achromatic), s/v 0..255.
+pub(crate) fn color_to_hsv(color: [u8; 4]) -> (i32, u8, u8) {
+    let r = color[0] as f32 / 255.0;
+    let g = color[1] as f32 / 255.0;
+    let b = color[2] as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    let v = (max * 255.0).round().clamp(0.0, 255.0) as u8;
+    let s = if max == 0.0 {
+        0
+    } else {
+        ((delta / max) * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    let h = if delta == 0.0 {
+        -1
+    } else {
+        let h_deg = if max == r {
+            60.0 * (((g - b) / delta) % 6.0)
+        } else if max == g {
+            60.0 * (((b - r) / delta) + 2.0)
+        } else {
+            60.0 * (((r - g) / delta) + 4.0)
+        };
+        let mut h = h_deg as i32 % 360;
+        if h < 0 {
+            h += 360;
+        }
+        h
+    };
+    (h, s, v)
+}
+
+/// Convert HSV ints (h degrees, s/v 0..255) to opaque RGB bytes.
+pub(crate) fn hsv_to_color(h: i32, s: u8, v: u8) -> [u8; 4] {
+    if s == 0 {
+        return [v, v, v, 255];
+    }
+    let h_norm = (h % 360) as f32 / 60.0;
+    let s_norm = s as f32 / 255.0;
+    let v_norm = v as f32 / 255.0;
+    let i = h_norm.floor() as i32;
+    let f = h_norm - i as f32;
+    let p = v_norm * (1.0 - s_norm);
+    let q = v_norm * (1.0 - s_norm * f);
+    let t = v_norm * (1.0 - s_norm * (1.0 - f));
+    let (r, g, b) = match i % 6 {
+        0 => (v_norm, t, p),
+        1 => (q, v_norm, p),
+        2 => (p, v_norm, t),
+        3 => (p, q, v_norm),
+        4 => (t, p, v_norm),
+        _ => (v_norm, p, q),
+    };
+    let byte = |c: f32| (c * 255.0).round().clamp(0.0, 255.0) as u8;
+    [byte(r), byte(g), byte(b), 255]
+}
+
+// ---------------------------------------------------------------------------
+// Aurora palette + accent derivations (byte domain, legacy parity)
+// ---------------------------------------------------------------------------
+
+/// Port of legacy `generate_aurora_palette`: hue offsets per schema and
+/// the dark/light saturation+value clamps. Returns one color per blob;
+/// placement stays with the future backdrop element (out of scope here).
+pub(crate) fn generate_aurora_palette(
+    main_color: [u8; 4],
+    count: usize,
+    is_dark_mode: bool,
+    schema: AuroraSchema,
+) -> Vec<[u8; 4]> {
+    let count = count.clamp(1, 5);
+    let (h_raw, s_raw, v_raw) = color_to_hsv(main_color);
+    let h = if h_raw == -1 { 0 } else { h_raw };
+    let s = s_raw as i32;
+    let v = v_raw as i32;
+
+    let offsets: Vec<i32> = match schema {
+        AuroraSchema::Vibrant | AuroraSchema::Analogous => {
+            let step = if schema == AuroraSchema::Vibrant {
+                40
+            } else {
+                20
+            };
+            (0..count)
+                .map(|i| {
+                    if i == 0 {
+                        0
+                    } else {
+                        let mut shift =
+                            ((i + 1).div_ceil(2) as i32) * step;
+                        if i % 2 == 0 {
+                            shift = -shift;
+                        }
+                        shift
+                    }
+                })
+                .collect()
+        }
+        AuroraSchema::Contrast => match count {
+            2 => vec![0, 180],
+            3 => vec![0, 120, 240],
+            4 => vec![0, 90, 180, 270],
+            _ => (0..count).map(|i| i as i32 * 72).collect(),
+        },
+        AuroraSchema::Neon => (0..count).map(|i| i as i32 * 70).collect(),
+    };
+
+    offsets
+        .into_iter()
+        .enumerate()
+        .map(|(i, shift)| {
+            let new_h = (h + shift).rem_euclid(360);
+            let (new_s, new_v) = if is_dark_mode {
+                let base_v = if i > 0 { v + 20 } else { v };
+                (s as f32, base_v.min(115) as f32)
+            } else {
+                let nv = (v as f32).min(230.0);
+                let mut ns = (s as f32).max(100.0);
+                if schema == AuroraSchema::Neon && i > 0 {
+                    ns = ns.min(225.0) + 30.0;
+                    ns = ns.min(255.0);
+                }
+                (ns, nv)
+            };
+            hsv_to_color(new_h, new_s as u8, new_v as u8)
+        })
+        .collect()
+}
+
+/// Port of the base fill in legacy `generate_aurora_rgba`: the flat
+/// color under the blobs. Dark dims the main color (value * 0.2); light
+/// washes it out (saturation * 0.1, value 250). Used as the opaque
+/// `background` token until the backdrop element lands.
+pub(crate) fn aurora_base_color(main_color: [u8; 4], is_dark: bool) -> [u8; 4] {
+    let (h_raw, s_raw, v_raw) = color_to_hsv(main_color);
+    let hue = if h_raw == -1 { 0 } else { h_raw };
+    if is_dark {
+        hsv_to_color(hue, s_raw, (v_raw as f32 * 0.2).round() as u8)
+    } else {
+        let ns = (s_raw as f32 * 0.1).round() as u8;
+        hsv_to_color(hue, ns, 250)
+    }
+}
+
+/// Port of legacy `aurora_accent`: brightened-hue accent. Achromatic
+/// auroras (no hue, or saturation < 15) fall back to sky blue, darkened
+/// in light mode for contrast.
+pub(crate) fn aurora_accent_color(main_color: [u8; 4], is_dark: bool) -> [u8; 4] {
+    let (h_raw, s_raw, _) = color_to_hsv(main_color);
+    if h_raw == -1 || s_raw < 15 {
+        return if is_dark {
+            FALLBACK_ACCENT_DARK
+        } else {
+            FALLBACK_ACCENT_LIGHT
+        };
+    }
+    if is_dark {
+        hsv_to_color(h_raw, s_raw.max(180), 242)
+    } else {
+        hsv_to_color(h_raw, s_raw.max(170), 175)
+    }
+}
+
+/// Port of legacy `aurora_accent_hover`: lighten in dark mode, darken
+/// in light mode.
+pub(crate) fn aurora_accent_hover_color(
+    main_color: [u8; 4],
+    is_dark: bool,
+) -> [u8; 4] {
+    let accent = aurora_accent_color(main_color, is_dark);
+    if is_dark {
+        lighten(accent, 0.12)
+    } else {
+        darken(accent, 0.10)
+    }
+}
+
+/// Pressed/active variant derived from the hover color (no legacy
+/// source; kit needs a distinct active role): one more small darken
+/// step from hover in both modes.
+pub(crate) fn aurora_accent_active_color(
+    main_color: [u8; 4],
+    is_dark: bool,
+) -> [u8; 4] {
+    darken(aurora_accent_hover_color(main_color, is_dark), 0.08)
+}
+
+/// Port of legacy `aurora_track` composited over the base color:
+/// 12% white in dark mode, 12% black in light mode.
+pub(crate) fn aurora_track_color(base: [u8; 4], is_dark: bool) -> [u8; 4] {
+    if is_dark {
+        blend(base, [255, 255, 255, 255], 0.12)
+    } else {
+        blend(base, [0, 0, 0, 255], 0.12)
+    }
+}
+
+/// Port of legacy `aurora_label` (slate-400 / slate-600 grays).
+pub(crate) fn aurora_label_color(is_dark: bool) -> [u8; 4] {
+    if is_dark {
+        [148, 163, 184, 255]
+    } else {
+        [71, 85, 105, 255]
+    }
+}
+
+fn lighten(color: [u8; 4], t: f32) -> [u8; 4] {
+    let t = t.clamp(0.0, 1.0);
+    let channel = |c: u8| {
+        let c = c as f32 / 255.0;
+        ((c + (1.0 - c) * t) * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    [channel(color[0]), channel(color[1]), channel(color[2]), 255]
+}
+
+fn darken(color: [u8; 4], t: f32) -> [u8; 4] {
+    let t = t.clamp(0.0, 1.0);
+    let channel = |c: u8| {
+        let c = c as f32 / 255.0;
+        (c * (1.0 - t) * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    [channel(color[0]), channel(color[1]), channel(color[2]), 255]
+}
+
+/// Linear blend of two opaque colors (alpha forced opaque).
+fn blend(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
+    let t = t.clamp(0.0, 1.0);
+    let channel = |x: u8, y: u8| {
+        let x = x as f32;
+        let y = y as f32;
+        (x + (y - x) * t).round().clamp(0.0, 255.0) as u8
+    };
+    [
+        channel(a[0], b[0]),
+        channel(a[1], b[1]),
+        channel(a[2], b[2]),
+        255,
+    ]
+}
+
+/// Text color that stays legible on the accent fill.
+fn on_accent_color(accent: [u8; 4]) -> [u8; 4] {
+    let luminance = 0.2126 * (accent[0] as f32 / 255.0)
+        + 0.7152 * (accent[1] as f32 / 255.0)
+        + 0.0722 * (accent[2] as f32 / 255.0);
+    if luminance > 0.55 {
+        ACCENT_INK
+    } else {
+        ACCENT_PAPER
+    }
+}
+
+/// Convert derived RGB bytes to a theme `Hsla`. This helper is the
+/// only color-construction site for the aurora tokens.
+pub(crate) fn hsla(color: [u8; 4]) -> Hsla {
+    Rgba {
+        r: color[0] as f32 / 255.0,
+        g: color[1] as f32 / 255.0,
+        b: color[2] as f32 / 255.0,
+        a: color[3] as f32 / 255.0,
+    }
+    .into()
+}
+
+// ---------------------------------------------------------------------------
+// Theme application
+// ---------------------------------------------------------------------------
+
+/// Write one aurora snapshot into a theme value. Mode must already match
+/// (see `sync_theme`): this function only edits colors and the base
+/// font size. It resets to the stock palette for the mode first, then
+/// applies the aurora-derived roles from the module mapping table.
+pub(crate) fn apply_aurora_theme(theme: &mut Theme, settings: &AuroraSettings) {
+    let stock = if settings.is_dark {
+        ThemeColor::dark()
+    } else {
+        ThemeColor::light()
+    };
+    theme.colors = *stock;
+
+    let blobs = generate_aurora_palette(
+        settings.color,
+        settings.blob_count as usize,
+        settings.is_dark,
+        settings.schema,
+    );
+    let base = aurora_base_color(settings.color, settings.is_dark);
+    let accent = aurora_accent_color(settings.color, settings.is_dark);
+    let hover = aurora_accent_hover_color(settings.color, settings.is_dark);
+    let active = aurora_accent_active_color(settings.color, settings.is_dark);
+    let on_accent = hsla(on_accent_color(accent));
+    let surface = hsla(blend(
+        base,
+        accent,
+        if settings.is_dark { 0.12 } else { 0.08 },
+    ));
+    let tint = hsla(blend(base, accent, 0.22));
+    let base_h = hsla(base);
+    let accent_h = hsla(accent);
+
+    // Surfaces over the (future) aurora backdrop.
+    theme.background = base_h;
+    theme.group_box = surface;
+    theme.sidebar = surface;
+    theme.status_bar = surface;
+    theme.tab_active = surface;
+    theme.tab_bar = base_h;
+    theme.title_bar = base_h;
+
+    // Kit hover-surface roles (not the brand accent).
+    theme.accent = tint;
+    theme.sidebar_accent = tint;
+
+    // Brand accent family.
+    theme.primary = accent_h;
+    theme.primary_hover = hsla(hover);
+    theme.primary_active = hsla(active);
+    theme.primary_foreground = on_accent;
+    theme.button_primary = accent_h;
+    theme.button_primary_hover = hsla(hover);
+    theme.button_primary_active = hsla(active);
+    theme.button_primary_foreground = on_accent;
+    theme.sidebar_primary = accent_h;
+    theme.sidebar_primary_foreground = on_accent;
+    theme.link = accent_h;
+    theme.link_hover = hsla(hover);
+    theme.link_active = hsla(active);
+    theme.ring = accent_h;
+    theme.caret = accent_h;
+    theme.progress_bar = accent_h;
+    theme.slider_bar = accent_h;
+    theme.selection = hsla(blend(base, accent, 0.35));
+
+    // Palette blobs as chart series colors.
+    if let Some(first) = blobs.first() {
+        theme.chart_1 = hsla(*first);
+    }
+    if let Some(second) = blobs.get(1) {
+        theme.chart_2 = hsla(*second);
+    }
+    if let Some(third) = blobs.get(2) {
+        theme.chart_3 = hsla(*third);
+    }
+    if let Some(fourth) = blobs.get(3) {
+        theme.chart_4 = hsla(*fourth);
+    }
+    if let Some(fifth) = blobs.get(4) {
+        theme.chart_5 = hsla(*fifth);
+    }
+
+    // Muted track + labels.
+    theme.muted = hsla(aurora_track_color(base, settings.is_dark));
+    theme.muted_foreground = hsla(aurora_label_color(settings.is_dark));
+
+    // Rem zoom anchor: the Root plugin copies this into the window rem
+    // size, so every rem helper re-scales from this one value.
+    theme.font_size = px(clamped_font_size(settings.ui_font_size) as f32);
+}
+
+/// Apply an explicit snapshot through `Theme::update` only. If the
+/// mode differs, `Theme::change` loads the stock registered theme
+/// first and the aurora colors land in a second update (kit rule: a
+/// mode load in the same closure would overwrite color edits).
+/// Returns the snapshot that was applied.
+pub(crate) fn sync_theme(cx: &mut App, settings: &AuroraSettings) -> AuroraSettings {
+    let desired_mode = settings.theme_mode();
+    if Theme::global(cx).mode != desired_mode {
+        Theme::change(desired_mode, None, cx);
+    }
+    Theme::update(cx, |theme| apply_aurora_theme(theme, settings));
+    *settings
+}
+
+/// Read the settings store and apply it as the global theme. Called
+/// once at bootstrap before the first view (replaces the P1-03 stub in
+/// `crate::bootstrap`, which now delegates here) and by the settings
+/// observer whenever the snapshot changes.
+pub(crate) fn sync_theme_from_settings(cx: &mut App) -> AuroraSettings {
+    let settings = AuroraSettings::from_store();
+    sync_theme(cx, &settings)
+}
+
+#[cfg(test)]
+mod tests {
+    // Explicit imports only: the parent module's gpui_kit glob would
+    // bring GPUI's `test` macro into scope and shadow Rust's #[test],
+    // recursing during expansion (kit lib.rs test-support note).
+    use gpui_kit::TestAppContext;
+    use gpui_kit::component::Theme;
+    use gpui_kit::px;
+
+    use crate::shell::theme::{
+        FALLBACK_ACCENT_DARK, FALLBACK_ACCENT_LIGHT, AuroraSchema, AuroraSettings,
+        aurora_accent_color, aurora_accent_hover_color, aurora_base_color,
+        aurora_label_color, clamped_font_size, color_to_hsv,
+        generate_aurora_palette, hsla, hsv_to_color, parse_hex_color, sync_theme,
+    };
+
+    fn luminance(color: [u8; 4]) -> f32 {
+        0.2126 * (color[0] as f32 / 255.0)
+            + 0.7152 * (color[1] as f32 / 255.0)
+            + 0.0722 * (color[2] as f32 / 255.0)
+    }
+
+    #[test]
+    fn default_matches_legacy_aurora_config() {
+        let settings = AuroraSettings::default();
+        assert_eq!(settings.color, [0x3b, 0x06, 0x00, 255]);
+        assert_eq!(settings.blob_count, 2);
+        assert!(settings.is_dark);
+        assert_eq!(settings.schema, AuroraSchema::Analogous);
+        assert_eq!(settings.ui_font_size, 12);
+    }
+
+    #[test]
+    fn font_size_clamps_to_legacy_range() {
+        assert_eq!(clamped_font_size(0), 8);
+        assert_eq!(clamped_font_size(14), 14);
+        assert_eq!(clamped_font_size(18), 18);
+        assert_eq!(clamped_font_size(24), 24);
+        assert_eq!(clamped_font_size(99), 30);
+    }
+
+    #[test]
+    fn hex_parse_round_trips_and_rejects_malformed() {
+        assert_eq!(
+            parse_hex_color("#3b0600"),
+            Some([0x3b, 0x06, 0x00, 255])
+        );
+        assert_eq!(
+            parse_hex_color("3B060080"),
+            Some([0x3b, 0x06, 0x00, 0x80])
+        );
+        assert_eq!(parse_hex_color("#xyz"), None);
+        assert_eq!(parse_hex_color(""), None);
+        assert_eq!(parse_hex_color("#12345g"), None);
+    }
+
+    #[test]
+    fn hsv_round_trip_matches_legacy() {
+        let color = [59, 6, 0, 255];
+        let (h, s, v) = color_to_hsv(color);
+        assert_eq!(hsv_to_color(h, s, v), color);
+        // Achromatic reports hue -1 like the legacy conversion.
+        let (h, s, _) = color_to_hsv([128, 128, 128, 255]);
+        assert_eq!(h, -1);
+        assert_eq!(s, 0);
+    }
+
+    #[test]
+    fn palette_count_schema_offsets_and_dark_clamp() {
+        let main = [0x3b, 0x06, 0x00, 255];
+        for count in 1..=5 {
+            let blobs =
+                generate_aurora_palette(main, count, true, AuroraSchema::Analogous);
+            assert_eq!(blobs.len(), count);
+        }
+        // Schema offsets differ (legacy test).
+        let other = [100, 50, 200, 255];
+        let vibrant =
+            generate_aurora_palette(other, 3, false, AuroraSchema::Vibrant);
+        let contrast =
+            generate_aurora_palette(other, 3, false, AuroraSchema::Contrast);
+        let (h_vibrant, _, _) = color_to_hsv(vibrant[1]);
+        let (h_contrast, _, _) = color_to_hsv(contrast[1]);
+        assert_ne!(h_vibrant, h_contrast);
+        // Dark-mode blobs keep value at or below the legacy 115 cap.
+        for blob in
+            generate_aurora_palette(other, 5, true, AuroraSchema::Neon)
+        {
+            let (_, _, v) = color_to_hsv(blob);
+            assert!(v <= 115, "dark blob value {v} exceeds legacy cap");
+        }
+    }
+
+    #[test]
+    fn accent_preserves_hue_and_falls_back_when_achromatic() {
+        let main = [59, 6, 0, 255];
+        let (h_before, _, _) = color_to_hsv(main);
+        let (h_after, _, _) = color_to_hsv(aurora_accent_color(main, true));
+        // Legacy asserted exact hue equality on float colors; the
+        // byte-domain port quantizes to 8-bit channels, which can
+        // shift the recovered hue by one degree (5 vs 6 here). The
+        // derivation keeps the hue sector; assert within that bound
+        // (circularly) instead of exact equality.
+        let diff = (h_before - h_after).abs();
+        assert!(diff <= 1 || diff >= 359, "hue drifted {h_before} -> {h_after}");
+
+        let grey = [128, 128, 128, 255];
+        assert_eq!(aurora_accent_color(grey, true), FALLBACK_ACCENT_DARK);
+        assert_eq!(
+            aurora_accent_color(grey, false),
+            FALLBACK_ACCENT_LIGHT
+        );
+    }
+
+    #[test]
+    fn light_accent_and_base_are_darker_and_paler_than_dark() {
+        let main = [100, 50, 200, 255];
+        let dark_accent = aurora_accent_color(main, true);
+        let light_accent = aurora_accent_color(main, false);
+        assert!(luminance(light_accent) < luminance(dark_accent));
+
+        // Dark base dims toward black; light base washes toward white.
+        assert!(luminance(aurora_base_color(main, true)) < 0.2);
+        assert!(luminance(aurora_base_color(main, false)) > 0.7);
+
+        // Hover: lighter than accent in dark, darker in light.
+        assert!(
+            luminance(aurora_accent_hover_color(main, true))
+                > luminance(dark_accent)
+        );
+        assert!(
+            luminance(aurora_accent_hover_color(main, false))
+                < luminance(light_accent)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn theme_sync_applies_aurora_tokens_and_rem_zoom(cx: &mut TestAppContext) {
+        cx.update(|cx| gpui_kit::init(cx));
+
+        // (ui_font_size, is_dark): the three acceptance zoom sizes.
+        for (size, is_dark) in [(14u32, true), (18u32, true), (24u32, false)] {
+            let settings = AuroraSettings {
+                color: [0x3b, 0x06, 0x00, 255],
+                blob_count: 2,
+                is_dark,
+                schema: AuroraSchema::Analogous,
+                ui_font_size: size,
+            };
+            cx.update(|cx| {
+                sync_theme(cx, &settings);
+                let theme = Theme::global(cx);
+
+                // Rem zoom: font_size is the anchor the Root plugin
+                // copies into window.rem_size() (coding-guides), and
+                // the semantic typography token derives from it.
+                assert_eq!(theme.font_size, px(size as f32));
+                assert_eq!(
+                    theme.semantic_tokens().typography.md.size,
+                    px(size as f32)
+                );
+
+                assert_eq!(theme.mode, settings.theme_mode());
+                assert_eq!(
+                    theme.background,
+                    hsla(aurora_base_color(settings.color, is_dark))
+                );
+                let accent = hsla(aurora_accent_color(settings.color, is_dark));
+                assert_eq!(theme.primary, accent);
+                assert_eq!(theme.progress_bar, accent);
+                assert_eq!(
+                    theme.muted_foreground,
+                    hsla(aurora_label_color(is_dark))
+                );
+                // Theme::update reconciled colors into tokens.
+                assert_eq!(theme.tokens.primary.color, accent);
+                assert_eq!(theme.tokens.background.color, theme.background);
+            });
+        }
+    }
+}
