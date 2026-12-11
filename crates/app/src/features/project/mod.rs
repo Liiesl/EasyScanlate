@@ -5,6 +5,7 @@
 //! editor view, panels, and viewer follow in their own issues;
 //! they will depend on this module, never the reverse.
 
+pub(crate) mod fake;
 pub(crate) mod model;
 
 // Re-exported as the feature boundary for the editor
