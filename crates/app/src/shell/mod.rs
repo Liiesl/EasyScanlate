@@ -66,7 +66,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::*;
 
-use crate::features::home::HomePlaceholder;
+use crate::features::home::HomeView;
 use crate::features::onboarding::OnboardingPlaceholder;
 use crate::preflight::{IpcListener, PreflightOutcome};
 use self::aurora::{AuroraBackdrop, AuroraCache, logical_size};
@@ -141,6 +141,12 @@ pub(crate) struct AppShell {
     /// [`AppShell::new`] and cloned (as handles) into features.
     /// See services.rs for ownership and shutdown order.
     services: ShellServices,
+    /// The one HomeView entity (P3-01, #104), constructed once here
+    /// and hosted whenever the gated active view is Home. Its boot
+    /// maintenance task and activation refreshes live in the
+    /// feature; the shell only mounts the entity and asks for a
+    /// refresh when the user switches to Home.
+    home_view: Entity<HomeView>,
 }
 
 impl AppShell {
@@ -176,6 +182,7 @@ impl AppShell {
                 this.settings_observer.poll(cx);
             })
         };
+        let home_view = cx.new(|cx| HomeView::new(cx));
         Self {
             state: ShellState::new(),
             initial_mmtl_path: startup.initial_mmtl_path,
@@ -184,6 +191,7 @@ impl AppShell {
             aurora_cache: AuroraCache::default(),
             _settings_subscription: settings_subscription,
             services,
+            home_view,
         }
     }
 
@@ -215,6 +223,15 @@ impl AppShell {
     /// view actually changes; a same-view switch is a no-op.
     pub(crate) fn set_active_view(&mut self, view: ActiveView, cx: &mut Context<Self>) {
         if self.state.set_active_view(view) {
+            // Activation refresh (P3-01): Home re-reads its
+            // recents/series snapshots when it becomes visible, so
+            // store writes made while it was hidden show up. The
+            // initial gated Home at boot is covered by HomeView's
+            // construction snapshot + maintenance completion.
+            if view == ActiveView::Home {
+                self.home_view
+                    .update(cx, |home, cx| home.refresh_on_activation(cx));
+            }
             cx.notify();
         }
     }
@@ -271,22 +288,24 @@ impl AppShell {
             )
     }
 
-    /// Render dispatch to the placeholder feature views. No feature logic
+    /// Render dispatch to the feature views. No feature logic
     /// beyond composition lives here. Onboarding/Home dispatch goes
-    /// through the onboarding gate (see module docs); the editor
-    /// placeholder stays shell-local until its feature issue lands.
-    /// Arms unify as AnyElement because each placeholder is a
-    /// distinct RenderOnce type.
+    /// through the onboarding gate (see module docs): Home mounts
+    /// the retained HomeView entity (P3-01), Onboarding the P1-08
+    /// placeholder, and the editor placeholder stays shell-local
+    /// until its feature issue lands. Arms unify as AnyElement
+    /// because each hosted view is a distinct type.
     fn render_active_view(&self, cx: &mut Context<Self>) -> AnyElement {
         match self.gated_active_view() {
             ActiveView::Onboarding => OnboardingPlaceholder::new().into_any_element(),
-            ActiveView::Home => HomePlaceholder::new().into_any_element(),
+            ActiveView::Home => self.home_view.clone().into_any_element(),
             ActiveView::Editor => self.render_editor_placeholder(cx).into_any_element(),
         }
     }
 
     /// Editor placeholder, the one shell-local placeholder left:
-    /// Onboarding and Home moved to their feature modules in P1-08.
+    /// Onboarding moved to its feature module in P1-08 and Home is
+    /// the retained HomeView entity from P3-01.
     fn render_editor_placeholder(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let detail = "The project editor arrives in a later issue.";
         div()
