@@ -465,12 +465,24 @@ mod tests {
     }
 
     #[test]
-    fn production_registry_search_is_empty_until_tab_issues_fill_slices() {
-        // #110 registers the mechanism and empty per-tab slices;
-        // #111-#116 fill them. This pins that the production
-        // entry points run and stay empty (not stale data).
-        assert!(search_fields("").is_empty());
+    fn production_registry_search_covers_the_filled_inpaint_slice() {
+        // #110 registers the mechanism; per-tab issues fill
+        // slices in place. Inpaint landed first (#113): its
+        // four descriptors are the whole production result
+        // until siblings fill theirs.
+        let all_ids: Vec<&str> = search_fields("").iter().map(|field| field.id).collect();
+        assert_eq!(
+            all_ids,
+            [
+                "auto_inpaint",
+                "auto_inpaint_model",
+                "inpaint_backend",
+                "inpaint_radius"
+            ]
+        );
         assert!(search_fields("font").is_empty());
+        assert_eq!(search_fields("radius").len(), 1);
+        assert_eq!(search_fields("radius")[0].id, "inpaint_radius");
         // Tab metadata search covers all six registrations even
         // before any field exists.
         assert_eq!(search_tabs("").len(), 6);

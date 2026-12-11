@@ -75,6 +75,7 @@ use super::navigation::{SettingsNavigation, SettingsTab};
 use super::registry;
 use super::search::SettingsSearch;
 use super::tabs;
+use super::tabs::inpaint::InpaintTab;
 
 /// Requested width of the settings dialog. The Dialog layer
 /// caps it at the viewport minus margins (dialog guide), so a
@@ -126,6 +127,11 @@ pub(crate) struct SettingsView {
     /// button: the invoking control for the nested dialog,
     /// restored on its close.
     manage_models_focus: FocusHandle,
+    /// Retained Inpaint tab entity (#113); created once
+    /// in new() and rendered directly for the Inpaint
+    /// tab (the #110 stub dispatch cannot construct it:
+    /// it needs a window and the settings handle).
+    inpaint_tab: Entity<InpaintTab>,
     navigation: SettingsNavigation,
     search: SettingsSearch,
     invoking_focus: Option<FocusHandle>,
@@ -151,6 +157,8 @@ impl SettingsView {
         translation_session: Entity<TranslationSession>,
     ) -> Self {
         let search = SettingsSearch::new(window, cx);
+        let inpaint_tab =
+            cx.new(|cx| InpaintTab::new(window, cx, settings.clone()));
         let search_subscription = cx.subscribe_in(
             search.input(),
             window,
@@ -169,6 +177,7 @@ impl SettingsView {
             translation_session,
             manage_models,
             manage_models_focus,
+            inpaint_tab,
             navigation: SettingsNavigation::new(),
             search,
             invoking_focus: None,
@@ -209,6 +218,12 @@ impl SettingsView {
             window,
             cx,
         )
+    }
+
+    /// Retained Inpaint tab entity handle.
+    #[allow(dead_code)]
+    pub(crate) fn inpaint_tab(&self) -> &Entity<InpaintTab> {
+        &self.inpaint_tab
     }
 
     /// Retained navigation state (active tab + per-tab scroll
@@ -373,6 +388,7 @@ impl SettingsView {
     ///   here from static data (label + home tab), or a
     ///   no-match line when none do. No elements were
     ///   pre-built to search.
+    /// - Inpaint: the retained InpaintTab entity (#113).
     /// - Otherwise: the active tab's registered stub
     ///   (tabs/), which carries its own heading -- or, for
     ///   a navigation tab with no #110 module (Project),
@@ -431,6 +447,11 @@ impl SettingsView {
                     );
                 }
             }
+        } else if active == SettingsTab::Inpaint {
+            // #113: the Inpaint tab is a retained entity
+            // (Select/Input states created once), not a
+            // value-like stub; render it directly.
+            body = body.child(self.inpaint_tab.clone());
         } else if let Some(stub) = tabs::render_tab_stub(active) {
             body = body.child(stub);
         } else {

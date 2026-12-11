@@ -192,10 +192,11 @@ mod tests {
         assert_eq!(registered_id_for(SettingsTab::Advanced), Some("advanced"));
         assert_eq!(registered_id_for(SettingsTab::Updates), Some("advanced"));
         // descriptors_for returns the serving module's
-        // slice (still empty in the #110 stubs). Identity
-        // is asserted via the registration id above, not
-        // slice pointers: const promotion may give each
-        // REGISTERED_TABS expansion its own empty slice.
+        // slice (still empty in the #110 stubs; Inpaint is
+        // filled by #113). Identity is asserted via the
+        // registration id above, not slice pointers: const
+        // promotion may give each REGISTERED_TABS expansion
+        // its own empty slice.
         for tab in [
             SettingsTab::General,
             SettingsTab::Appearance,
@@ -205,7 +206,19 @@ mod tests {
             SettingsTab::Advanced,
             SettingsTab::Updates,
         ] {
-            assert!(descriptors_for(tab).is_empty(), "{tab:?} stub slice is empty");
+            if tab == SettingsTab::Inpaint {
+                assert_eq!(
+                    descriptors_for(tab).len(),
+                    super::inpaint::DESCRIPTORS.len(),
+                    "inpaint slice is filled by #113"
+                );
+                assert!(
+                    !descriptors_for(tab).is_empty(),
+                    "inpaint slice is filled by #113"
+                );
+            } else {
+                assert!(descriptors_for(tab).is_empty(), "{tab:?} stub slice is empty");
+            }
             assert!(render_tab_stub(tab).is_some(), "{tab:?} must render a stub");
         }
         // Project has no #110 module: empty slice, no stub.
@@ -226,10 +239,15 @@ mod tests {
         assert!(styling_tab.navigation_tabs.is_empty());
         assert!(styling_tab.descriptors.is_empty(), "styling stub slice is empty");
         assert!(render_stub_by_id("styling").is_some());
-        // Every registered slice is still the empty #110 stub;
-        // #111-#116 fill their own module's slice in place.
+        // Every registered slice is still the empty #110 stub
+        // except Inpaint, filled by #113; #111-#116 fill their
+        // own module's slice in place.
         for tab in REGISTERED_TABS {
-            assert!(tab.descriptors.is_empty(), "{} stub slice is empty", tab.id);
+            if tab.id == "inpaint" {
+                assert!(!tab.descriptors.is_empty(), "inpaint slice is filled by #113");
+            } else {
+                assert!(tab.descriptors.is_empty(), "{} stub slice is empty", tab.id);
+            }
         }
     }
 }
