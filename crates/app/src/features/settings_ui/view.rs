@@ -312,7 +312,12 @@ impl SettingsView {
         let active = self.active_tab();
         let scroll_handle = self.navigation.scroll_handle_for(active);
         let muted = cx.theme().muted_foreground;
+        // .id() first: overflow_y_scroll/track_scroll live on
+        // StatefulInteractiveElement, implemented for the
+        // Stateful<E> wrapper (gpui-pre div.rs) -- plain Div
+        // has no such methods (home_view list precedent).
         let mut body = div()
+            .id(SETTINGS_BODY_SELECTOR)
             .flex()
             .flex_col()
             .flex_1()
