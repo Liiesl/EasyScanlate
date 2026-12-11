@@ -674,6 +674,7 @@ mod tests {
     /// behavior itself is the kit TitleBar's own tested contract.
     #[gpui_kit::test]
     fn chrome_renders_and_selects_home_and_placeholder_tabs(cx: &mut TestAppContext) {
+        use gpui_kit::component::TITLE_BAR_HEIGHT;
         use gpui_kit::{Modifiers, MouseButton, px, size};
 
         // Production init sequence first, as in the test above.
@@ -693,9 +694,15 @@ mod tests {
         let title = cx
             .debug_bounds(super::title_bar::TITLE_BAR_CONTENT_SELECTOR)
             .expect("custom title bar content is drawn");
+        // The kit bar centers its content row inside its fixed
+        // height, so assert containment in that first bar-height
+        // band rather than a literal y of zero.
         assert!(
-            f32::from(title.origin.y) < 1.0 && f32::from(title.size.height) > 0.0,
-            "title bar content sits at the top of the window"
+            f32::from(title.origin.y) < f32::from(TITLE_BAR_HEIGHT)
+                && f32::from(title.origin.y) + f32::from(title.size.height)
+                    <= f32::from(TITLE_BAR_HEIGHT) + 1.0
+                && f32::from(title.size.height) > 0.0,
+            "title bar content sits inside the top title bar"
         );
         let tab_bar = cx
             .debug_bounds(super::tab_bar::TAB_BAR_SELECTOR)
