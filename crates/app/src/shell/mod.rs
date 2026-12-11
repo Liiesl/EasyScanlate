@@ -281,7 +281,10 @@ mod tests {
     fn active_view_switching_notifies_once_per_change(cx: &mut TestAppContext) {
         let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
 
-        assert_eq!(shell.read(cx).active_view(), ActiveView::Onboarding);
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_view()),
+            ActiveView::Onboarding
+        );
         cx.update(|window, cx| window.render_frame(cx));
 
         // Count notifications delivered to observers of the shell entity.
@@ -293,7 +296,10 @@ mod tests {
 
         shell.update(cx, |shell, cx| shell.set_active_view(ActiveView::Home, cx));
         cx.run_until_parked();
-        assert_eq!(shell.read(cx).active_view(), ActiveView::Home);
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_view()),
+            ActiveView::Home
+        );
         assert_eq!(notifications.get(), 1);
         cx.update(|window, cx| window.render_frame(cx));
 
@@ -304,13 +310,19 @@ mod tests {
 
         shell.update(cx, |shell, cx| shell.set_active_view(ActiveView::Editor, cx));
         cx.run_until_parked();
-        assert_eq!(shell.read(cx).active_view(), ActiveView::Editor);
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_view()),
+            ActiveView::Editor
+        );
         assert_eq!(notifications.get(), 2);
         cx.update(|window, cx| window.render_frame(cx));
 
         shell.update(cx, |shell, cx| shell.set_active_view(ActiveView::Onboarding, cx));
         cx.run_until_parked();
-        assert_eq!(shell.read(cx).active_view(), ActiveView::Onboarding);
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_view()),
+            ActiveView::Onboarding
+        );
         assert_eq!(notifications.get(), 3);
 
         // Close guard stub: the platform close request reaches the handler
