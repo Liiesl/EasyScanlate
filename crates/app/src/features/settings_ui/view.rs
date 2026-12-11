@@ -40,13 +40,15 @@
 //! (ADR-0001 D7, #102): stored here for the tab issues and
 //! the #119 write helper, never reconstructed in this feature.
 //!
-//! Out of scope here, by issue boundary: real tab fields
-//! (#111-#116, one tab module each), Manage Models (#117),
-//! and the settings write helper (#119). The body below
-//! delegates to the #110 tab stubs (tabs/) and, while a
-//! search query is active, renders the registry descriptors
-//! it matches (registry.rs) -- built lazily at render time,
-//! never pre-built or stored.
+//! Manage Models (#117, manage_models.rs) is retained on this
+//! entity and opens as a nested dialog above Settings; see
+//! that module. Out of scope here, by issue boundary: real
+//! tab fields (#111-#116, one tab module each) and the
+//! settings write helper (#119). The body below delegates
+//! to the #110 tab stubs (tabs/) and, while a search query
+//! is active, renders the registry descriptors it matches
+//! (registry.rs) -- built lazily at render time, never
+//! pre-built or stored.
 
 use std::cell::Cell;
 
@@ -63,8 +65,11 @@ use gpui_kit::{
     Subscription, Window, div, px,
 };
 
+use easyscanlate_translation_session::TranslationSession;
+
 use crate::settings_state::SettingsState;
 
+use super::manage_models::ManageModelsDialog;
 use super::navigation::{SettingsNavigation, SettingsTab};
 use super::registry;
 use super::search::SettingsSearch;
@@ -84,6 +89,10 @@ pub(crate) const SETTINGS_DIALOG_HEIGHT: Pixels = px(600.);
 
 /// Debug selector for the tab body shell.
 pub(crate) const SETTINGS_BODY_SELECTOR: &str = "settings-tab-body";
+
+/// Debug selector / element id of the sidebar "Manage models..."
+/// button that opens the nested Manage Models dialog (#117).
+pub(crate) const MANAGE_MODELS_BUTTON_SELECTOR: &str = "settings-manage-models";
 
 /// Semantic events emitted by the settings shell. Subscribers
 /// retain their Subscription for their own lifetime (guide:
@@ -105,6 +114,17 @@ pub(crate) struct SettingsView {
     /// settings through this handle (writes via the #119
     /// helper), never a second construction.
     settings: Entity<SettingsState>,
+    /// The one shared translation-session entity (#99), also
+    /// held by the retained Manage Models dialog; stored here
+    /// for the tab issues that read provider/model state.
+    translation_session: Entity<TranslationSession>,
+    /// The retained Manage Models dialog entity (#117),
+    /// constructed once here and opened nested above Settings.
+    manage_models: Entity<ManageModelsDialog>,
+    /// Tracked focus handle of the sidebar Manage Models
+    /// button: the invoking control for the nested dialog,
+    /// restored on its close.
+    manage_models_focus: FocusHandle,
     navigation: SettingsNavigation,
     search: SettingsSearch,
     invoking_focus: Option<FocusHandle>,
@@ -117,13 +137,17 @@ impl EventEmitter<SettingsViewEvent> for SettingsView {}
 impl SettingsView {
     /// Create the settings shell entity exactly once. The
     /// settings handle is the shell-owned one from
-    /// ShellServices (ADR-0001 D7); the search subscription is
-    /// taken once here so query changes re-render the shell
-    /// (the #110 filtered body reads the retained query).
+    /// ShellServices (ADR-0001 D7), as is the shared
+    /// translation-session handle (#99) the retained Manage
+    /// Models dialog (#117) is built with; the search
+    /// subscription is taken once here so query changes
+    /// re-render the shell (the #110 filtered body reads the
+    /// retained query).
     pub(crate) fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
         settings: Entity<SettingsState>,
+        translation_session: Entity<TranslationSession>,
     ) -> Self {
         let search = SettingsSearch::new(window, cx);
         let search_subscription = cx.subscribe_in(
@@ -135,8 +159,15 @@ impl SettingsView {
                 }
             },
         );
+        let manage_models = cx.new(|cx| {
+            ManageModelsDialog::new(window, cx, translation_session.clone(), settings.clone())
+        });
+        let manage_models_focus = cx.focus_handle().tab_stop(true);
         Self {
             settings,
+            translation_session,
+            manage_models,
+            manage_models_focus,
             navigation: SettingsNavigation::new(),
             search,
             invoking_focus: None,
@@ -149,6 +180,34 @@ impl SettingsView {
     /// built with.
     pub(crate) fn settings(&self) -> &Entity<SettingsState> {
         &self.settings
+    }
+
+    /// The shared translation-session entity this shell was
+    /// built with (also held by the Manage Models dialog).
+    pub(crate) fn translation_session(&self) -> &Entity<TranslationSession> {
+        &self.translation_session
+    }
+
+    /// The retained Manage Models dialog entity (#117).
+    pub(crate) fn manage_models(&self) -> &Entity<ManageModelsDialog> {
+        &self.manage_models
+    }
+
+    /// Open Manage Models as a nested dialog above Settings,
+    /// with the sidebar button's tracked handle as the
+    /// invoking focus (restored when the nested dialog closes,
+    /// while this dialog stays open below it).
+    pub(crate) fn open_manage_models(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> DialogId {
+        ManageModelsDialog::open(
+            &self.manage_models,
+            Some(self.manage_models_focus.clone()),
+            window,
+            cx,
+        )
     }
 
     /// Retained navigation state (active tab + per-tab scroll
@@ -417,6 +476,20 @@ impl Render for SettingsView {
                             .child("Search all settings"),
                     )
                     .children(tab_buttons)
+                    .child(
+                        div()
+                            .flex()
+                            .debug_selector(|| MANAGE_MODELS_BUTTON_SELECTOR.to_string())
+                            .child(
+                                Button::new(MANAGE_MODELS_BUTTON_SELECTOR)
+                                    .label("Manage models\u{2026}")
+                                    .track_focus(&self.manage_models_focus)
+                                    .w_full()
+                                    .on_click(cx.listener(|this, _event, window, cx| {
+                                        this.open_manage_models(window, cx);
+                                    })),
+                            ),
+                    )
                     .child(div().flex_1())
                     .child(
                         div()
@@ -448,6 +521,15 @@ mod tests {
         cx.new(|_| SettingsState::new(easyscanlate_settings::Settings::default()))
     }
 
+    fn default_translation_session(
+        cx: &mut gpui_kit::App,
+    ) -> Entity<easyscanlate_translation_session::TranslationSession> {
+        let settings = easyscanlate_settings::Settings::default();
+        cx.new(|_| {
+            easyscanlate_translation_session::TranslationSession::from_settings(&settings)
+        })
+    }
+
     /// Mounted-shell test: the shell starts on General, the
     /// retained search input keeps its entity, text, and focus
     /// across repeated renders and tab switches, and tab
@@ -457,7 +539,8 @@ mod tests {
         cx.update(crate::bootstrap::init_app);
         let (view, cx) = cx.add_window_view(|window, cx| {
             let settings = default_settings(cx);
-            SettingsView::new(window, cx, settings)
+            let translation_session = default_translation_session(cx);
+            SettingsView::new(window, cx, settings, translation_session)
         });
         let search_input = view.read_with(cx, |view, _cx| view.search().input().clone());
         let search_id = search_input.entity_id();
@@ -523,8 +606,15 @@ mod tests {
     impl HostView {
         fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
             let settings = default_settings(cx);
-            let settings_view =
-                cx.new(|cx| SettingsView::new(window, cx, settings.clone()));
+            let translation_session = default_translation_session(cx);
+            let settings_view = cx.new(|cx| {
+                SettingsView::new(
+                    window,
+                    cx,
+                    settings.clone(),
+                    translation_session.clone(),
+                )
+            });
             let subscribed =
                 cx.subscribe(&settings_view, |this, _view, event, _cx| {
                     this.events.push(*event);
@@ -667,6 +757,106 @@ mod tests {
             settings_view.update(cx, |view, cx| view.close(window, cx));
         });
         cx.run_until_parked();
+        let host_events = host.read_with(cx, |host, _cx| host.events.clone());
+        assert_eq!(host_events, vec![SettingsViewEvent::Closed]);
+    }
+
+    /// Nested lifecycle (#117): Manage Models opens above
+    /// Settings from its sidebar button, focuses its search,
+    /// and programmatic close restores focus to that button
+    /// while Settings stays open below it (and still closes
+    /// normally afterwards, restoring focus to the invoking
+    /// Settings button with exactly one Closed event).
+    #[gpui_kit::test]
+    fn root_dialog_manage_models_nested_open_close_restores_focus(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::bootstrap::init_app);
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| HostView::new(window, cx))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, host) = ready(opening).expect("host window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let (settings_view, invoking) = host.read_with(cx, |host, _cx| {
+            (host.settings_view.clone(), host.invoking.clone())
+        });
+        let manage_dialog =
+            settings_view.read_with(cx, |view, _cx| view.manage_models().clone());
+        let manage_search = manage_dialog.read_with(cx, |dialog, _cx| {
+            dialog.search_input().clone()
+        });
+        let manage_focus = settings_view.read_with(cx, |view, _cx| {
+            view.manage_models_focus.clone()
+        });
+
+        vcx.update(|window, cx| window.render_frame(cx));
+        click_selector(&mut vcx, "host-open-settings");
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(settings_view.read_with(cx, |view, _cx| view.is_open()));
+        assert!(!manage_dialog.read_with(cx, |dialog, _cx| dialog.is_open()));
+
+        // Open the nested dialog from the sidebar button.
+        click_selector(&mut vcx, MANAGE_MODELS_BUTTON_SELECTOR);
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            manage_dialog.read_with(cx, |dialog, _cx| dialog.is_open()),
+            "Manage Models must open nested above Settings"
+        );
+        assert!(
+            settings_view.read_with(cx, |view, _cx| view.is_open()),
+            "Settings stays open below the nested dialog"
+        );
+        vcx.update(|window, cx| {
+            assert!(
+                manage_search.read(cx).focus_handle(cx).is_focused(window),
+                "nested dialog must focus its search input"
+            );
+        });
+
+        // Programmatic nested close: Settings remains open,
+        // focus returns to the Manage Models button, and no
+        // Settings Closed event fires.
+        vcx.update(|window, cx| {
+            manage_dialog.update(cx, |dialog, cx| dialog.close(window, cx));
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(!manage_dialog.read_with(cx, |dialog, _cx| dialog.is_open()));
+        assert!(
+            settings_view.read_with(cx, |view, _cx| view.is_open()),
+            "closing the nested dialog must not close Settings"
+        );
+        vcx.update(|window, _cx| {
+            assert!(
+                manage_focus.is_focused(window),
+                "nested close must restore focus to the Manage Models button"
+            );
+        });
+        let host_events = host.read_with(cx, |host, _cx| host.events.clone());
+        assert!(
+            host_events.is_empty(),
+            "Settings must not emit Closed yet"
+        );
+
+        // Settings still closes normally afterwards, emitting
+        // Closed exactly once.
+        vcx.update(|window, cx| {
+            settings_view.update(cx, |view, cx| view.close(window, cx));
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(!settings_view.read_with(cx, |view, _cx| view.is_open()));
+        vcx.update(|window, _cx| {
+            assert!(
+                invoking.is_focused(window),
+                "closing Settings must restore focus to its invoking button"
+            );
+        });
         let host_events = host.read_with(cx, |host, _cx| host.events.clone());
         assert_eq!(host_events, vec![SettingsViewEvent::Closed]);
     }

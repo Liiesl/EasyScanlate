@@ -21,13 +21,15 @@
 //!
 //! - #111-#116: real fields in each tab module behind that
 //!   registry (fill its DESCRIPTORS slice, replace its stub).
-//! - #117: Manage Models opens as a nested dialog above
-//!   Settings through the same Root layer; SettingsView's
-//!   stored DialogId keeps its own close targeted meanwhile.
+//! - #117: Manage Models (manage_models.rs) is retained on
+//!   SettingsView and opens as a nested dialog above Settings
+//!   through the same Root layer; SettingsView's stored
+//!   DialogId keeps its own close targeted meanwhile.
 //! - #119: the settings write helper, writing through the
 //!   shell-owned Entity<SettingsState> handle stored on
 //!   SettingsView (ADR-0001 D7).
 
+pub(crate) mod manage_models;
 pub(crate) mod navigation;
 pub(crate) mod registry;
 pub(crate) mod search;
