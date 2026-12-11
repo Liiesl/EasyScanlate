@@ -1,7 +1,7 @@
 //! Retained text inputs and pure validation for the New Project
 //! dialog (issue #106, plan section 8.4).
 //!
-//! The four InputState entities are created exactly once, in
+//! The three InputState entities are created exactly once, in
 //! NewProjectInputs::new, and owned by
 //! super::dialog::NewProjectDialog for its whole lifetime. The
 //! dialog's Render only reads those handles, so re-renders never
@@ -22,12 +22,13 @@
 //!   pasted file-vs-folder path itself; this module only checks
 //!   the typed path is present and every candidate image has a
 //!   supported extension.
-//! - Series assignment (#108) replaces the plain series input with
-//!   a combobox + create flow. Until then the series text is a
-//!   free-form optional name; the create request normalizes it
-//!   through the unified settings series service
-//!   (easyscanlate_settings::series), never through local
-//!   trimming rules (issue #100).
+//! - Series assignment (#108) lives in super::series: the
+//!   picker entity owns the combobox selection and the inline
+//!   create-series input, and the create request reads its
+//!   pending selection normalized through the unified settings
+//!   series service (easyscanlate_settings::series), never
+//!   through local trimming rules (issue #100). This module
+//!   therefore has no series input.
 
 use std::path::{Path, PathBuf};
 
@@ -51,34 +52,28 @@ pub(crate) const SUPPORTED_IMAGE_EXTENSIONS: [&str; 8] = [
     "png", "jpg", "jpeg", "gif", "bmp", "webp", "tiff", "avif",
 ];
 
-/// The four retained inputs of the New Project dialog, created
-/// once in NewProjectInputs::new.
+/// The three retained inputs of the New Project dialog, created
+/// once in NewProjectInputs::new. (Series assignment is the
+/// picker entity in super::series, issue #108.)
 pub(crate) struct NewProjectInputs {
     name: Entity<InputState>,
     path: Entity<InputState>,
-    series: Entity<InputState>,
     language: Entity<InputState>,
 }
 
 impl NewProjectInputs {
-    /// Create the four input states once. Callers retain this
+    /// Create the three input states once. Callers retain this
     /// struct on the dialog entity; rendering must never call
     /// this again.
     pub(crate) fn new(window: &mut Window, cx: &mut App) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Project name..."));
         let path = cx.new(|cx| InputState::new(window, cx).placeholder("Image or folder path"));
-        let series = cx.new(|cx| InputState::new(window, cx).placeholder("No series"));
         let language = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Korean")
                 .default_value(DEFAULT_LANGUAGE)
         });
-        Self {
-            name,
-            path,
-            series,
-            language,
-        }
+        Self { name, path, language }
     }
 
     /// Project-name input handle.
@@ -90,12 +85,6 @@ impl NewProjectInputs {
     /// pickers that fill candidate images land in #107).
     pub(crate) fn path(&self) -> &Entity<InputState> {
         &self.path
-    }
-
-    /// Optional series-name input handle (combobox + create flow
-    /// lands in #108).
-    pub(crate) fn series(&self) -> &Entity<InputState> {
-        &self.series
     }
 
     /// Original-language input handle.
@@ -112,11 +101,6 @@ impl NewProjectInputs {
     /// Current typed source-path text.
     pub(crate) fn path_value(&self, cx: &App) -> SharedString {
         self.path.read(cx).value()
-    }
-
-    /// Current series text.
-    pub(crate) fn series_value(&self, cx: &App) -> SharedString {
-        self.series.read(cx).value()
     }
 
     /// Current language text.
@@ -248,10 +232,10 @@ pub(crate) fn is_supported_image_path(path: &Path) -> bool {
 /// - language: required and one of SUPPORTED_LANGUAGES.
 /// - images: every candidate image must have a supported
 ///   extension; the first offender is named.
-/// - series: never an error here -- blank means standalone and
-///   any other text is normalized by the settings series service
-///   when the create request is built. The inline create flow
-///   and its conflicts belong to #108.
+/// - series: never an error here -- the picker in super::series
+///   (#108) owns series conflicts and invalid names; a blank
+///   selection means standalone and any other selection is
+///   normalized by the settings series service.
 pub(crate) fn validate_new_project(
     name: &str,
     path: &str,

@@ -35,10 +35,12 @@
 //! pickers, pasted-path validation, background thumbnails, and
 //! the Explorer drop-zone fill candidate images through
 //! set_image_paths and set path errors through set_field_error.
-//! Still out of scope here: the series combobox/create flow
-//! (#108 -- it replaces the plain series input and may set a
-//! series error). Later modules extend this entity through the
-//! setters below instead of duplicating state.
+//! Series assignment landed in #108 (series.rs): a picker
+//! entity owned by this dialog replaces the plain series
+//! input; its pending selection becomes the create request's
+//! series, and its surfaced errors block submit. Later
+//! modules extend this entity through the setters below
+//! instead of duplicating state.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -60,6 +62,7 @@ use super::inputs::{
     NewProjectField, NewProjectFieldErrors, NewProjectInputs, canonical_language,
     validate_new_project,
 };
+use super::series::SeriesPicker;
 
 /// Semantic events emitted by the dialog entity. Subscribers
 /// retain their Subscription for their own lifetime (guide:
@@ -103,6 +106,7 @@ pub(crate) struct NewProjectCreateRequest {
 /// recreated by render, so typed text survives re-renders.
 pub(crate) struct NewProjectDialog {
     inputs: NewProjectInputs,
+    series_picker: Entity<SeriesPicker>,
     errors: NewProjectFieldErrors,
     /// True after the first submit attempt: from then on, input
     /// changes re-validate live so messages clear as fields are
@@ -122,22 +126,25 @@ pub(crate) struct NewProjectDialog {
 impl EventEmitter<NewProjectDialogEvent> for NewProjectDialog {}
 
 impl NewProjectDialog {
-    /// Create the dialog entity and its four retained inputs
+    /// Create the dialog entity and its retained inputs
     /// exactly once. existing_project_names feeds the
     /// duplicate-name validation; the owner refreshes it with
     /// set_existing_project_names when the tracked projects
-    /// change.
+    /// change. available_series seeds the series picker's
+    /// dropdown (owner-supplied from the settings series
+    /// service); refresh it with set_available_series.
     pub(crate) fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
         existing_project_names: Vec<SharedString>,
+        available_series: Vec<String>,
     ) -> Self {
         let inputs = NewProjectInputs::new(window, cx);
-        let mut subscriptions = Vec::with_capacity(4);
+        let series_picker = cx.new(|cx| SeriesPicker::new(window, cx, available_series));
+        let mut subscriptions = Vec::with_capacity(3);
         for (field, input) in [
             (NewProjectField::Name, inputs.name()),
             (NewProjectField::Path, inputs.path()),
-            (NewProjectField::Series, inputs.series()),
             (NewProjectField::Language, inputs.language()),
         ] {
             subscriptions.push(cx.subscribe_in(
@@ -160,6 +167,7 @@ impl NewProjectDialog {
         }
         Self {
             inputs,
+            series_picker,
             errors: NewProjectFieldErrors::default(),
             attempted: false,
             existing_project_names,
@@ -171,10 +179,16 @@ impl NewProjectDialog {
         }
     }
 
-    /// The retained inputs (intake #107 and series #108 render
-    /// and read these handles).
+    /// The retained text inputs (intake #107 renders and reads
+    /// these handles; series state lives on the picker below).
     pub(crate) fn inputs(&self) -> &NewProjectInputs {
         &self.inputs
+    }
+
+    /// The retained series picker entity (combobox selection
+    /// plus inline create flow, #108).
+    pub(crate) fn series_picker(&self) -> &Entity<SeriesPicker> {
+        &self.series_picker
     }
 
     /// Current field-specific validation errors (empty until the
@@ -216,6 +230,21 @@ impl NewProjectDialog {
             }
             cx.notify();
         }
+    }
+
+    /// Replace the series picker's known-series list (owner
+    /// refresh from the settings series service when the index
+    /// changes). The picker preserves its current selection
+    /// and notifies once when the list actually changes.
+    pub(crate) fn set_available_series(
+        &mut self,
+        available: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.series_picker.update(cx, |picker, cx| {
+            picker.set_available_series(available, window, cx);
+        });
     }
 
     /// Supply the candidate source images collected by intake
@@ -330,7 +359,13 @@ impl NewProjectDialog {
     /// field. Nothing is created here.
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.attempted = true;
-        let errors = self.compute_errors(cx);
+        let mut errors = self.compute_errors(cx);
+        // The picker owns series conflicts/invalid names (#108);
+        // mirror its current error so it blocks submit here and
+        // focus targeting below finds the series field. The
+        // picker renders the message itself, so this mirror is
+        // state-only and is refreshed on every submit attempt.
+        errors.series = self.series_picker.read(cx).error().cloned();
         let valid = errors.is_valid();
         self.errors = errors;
         if !valid {
@@ -381,26 +416,36 @@ impl NewProjectDialog {
         NewProjectCreateRequest {
             name: self.inputs.name_value(cx).trim().to_string(),
             path: self.inputs.path_value(cx).trim().to_string(),
-            // Unified normalization lives in the settings series
-            // service (issue #100): blank means standalone, case
-            // is preserved. Never trim/validate series locally.
-            series: easyscanlate_settings::series::normalize_series(Some(
-                self.inputs.series_value(cx).to_string(),
-            )),
+            // The picker resolves its pending selection through
+            // the unified settings series service (issue #100):
+            // blank means standalone, case preserved. Never
+            // trim/validate series locally.
+            series: self.series_picker.read(cx).selected_series(cx),
             language,
             images: self.image_paths.clone(),
         }
     }
 
     fn focus_first_error(&self, window: &mut Window, cx: &mut App) {
-        let input = match self.errors.first_error_field() {
-            Some(NewProjectField::Name) => self.inputs.name(),
-            Some(NewProjectField::Path) | Some(NewProjectField::Images) => self.inputs.path(),
-            Some(NewProjectField::Series) => self.inputs.series(),
-            Some(NewProjectField::Language) => self.inputs.language(),
-            None => return,
-        };
-        input.read(cx).focus_handle(cx).focus(window, cx);
+        match self.errors.first_error_field() {
+            Some(NewProjectField::Name) => {
+                self.inputs.name().read(cx).focus_handle(cx).focus(window, cx);
+            }
+            Some(NewProjectField::Path) | Some(NewProjectField::Images) => {
+                self.inputs.path().read(cx).focus_handle(cx).focus(window, cx);
+            }
+            Some(NewProjectField::Series) => {
+                self.series_picker.read(cx).focus(window, cx);
+            }
+            Some(NewProjectField::Language) => {
+                self.inputs
+                    .language()
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
+            }
+            None => {}
+        }
     }
 
     fn on_input_changed(&mut self, field: NewProjectField, cx: &mut Context<Self>) {
@@ -525,12 +570,7 @@ impl Render for NewProjectDialog {
                 self.errors.language.as_ref(),
                 cx,
             ))
-            .child(Self::render_text_field(
-                "Series (optional)",
-                self.inputs.series(),
-                self.errors.series.as_ref(),
-                cx,
-            ));
+            .child(self.series_picker.clone());
         if let Some(images_error) = self.errors.images.clone() {
             form = form.child(
                 div()
@@ -609,7 +649,12 @@ mod tests {
         // read theme tokens.
         cx.update(crate::bootstrap::init_app);
         let (dialog, cx) = cx.add_window_view(|window, cx| {
-            NewProjectDialog::new(window, cx, vec![SharedString::from("Existing")])
+            NewProjectDialog::new(
+                window,
+                cx,
+                vec![SharedString::from("Existing")],
+                vec!["Solo".to_string(), "Other".to_string()],
+            )
         });
         let recorder = {
             let dialog = dialog.clone();
@@ -624,12 +669,16 @@ mod tests {
         field: NewProjectField,
         value: &str,
     ) {
-        let input = dialog.read_with(cx, |dialog, _cx| {
+        let input = dialog.read_with(cx, |dialog, cx| {
             let inputs = dialog.inputs();
             match field {
                 NewProjectField::Name => inputs.name().clone(),
                 NewProjectField::Path => inputs.path().clone(),
-                NewProjectField::Series => inputs.series().clone(),
+                // Series text now lives on the picker's inline
+                // create input (#108).
+                NewProjectField::Series => {
+                    dialog.series_picker().read(cx).create_input().clone()
+                }
                 NewProjectField::Language => inputs.language().clone(),
                 NewProjectField::Images => inputs.path().clone(),
             }
@@ -637,6 +686,17 @@ mod tests {
         let value = value.to_string();
         cx.update(|window, cx| {
             input.update(cx, |state, cx| state.set_value(value, window, cx));
+        });
+    }
+
+    fn select_series(
+        cx: &mut VisualTestContext,
+        dialog: &Entity<NewProjectDialog>,
+        series: Option<String>,
+    ) {
+        let picker = dialog.read_with(cx, |dialog, _cx| dialog.series_picker().clone());
+        cx.update(|window, cx| {
+            picker.update(cx, |picker, cx| picker.select_series(series, window, cx))
         });
     }
 
@@ -666,14 +726,12 @@ mod tests {
             (
                 inputs.name().entity_id(),
                 inputs.path().entity_id(),
-                inputs.series().entity_id(),
                 inputs.language().entity_id(),
             )
         });
 
         set_input(cx, &dialog, NewProjectField::Name, "Chapter 1");
         set_input(cx, &dialog, NewProjectField::Path, "pages/vol1");
-        set_input(cx, &dialog, NewProjectField::Series, "Solo");
         // Language keeps its Korean default; typed values above
         // must survive repeated renders untouched.
         cx.update(|window, cx| window.render_frame(cx));
@@ -684,7 +742,6 @@ mod tests {
             (
                 inputs.name().entity_id(),
                 inputs.path().entity_id(),
-                inputs.series().entity_id(),
                 inputs.language().entity_id(),
             )
         });
@@ -694,7 +751,6 @@ mod tests {
             (
                 inputs.name_value(cx).to_string(),
                 inputs.path_value(cx).to_string(),
-                inputs.series_value(cx).to_string(),
                 inputs.language_value(cx).to_string(),
             )
         });
@@ -703,7 +759,6 @@ mod tests {
             (
                 "Chapter 1".to_string(),
                 "pages/vol1".to_string(),
-                "Solo".to_string(),
                 "Korean".to_string()
             )
         );
@@ -762,7 +817,7 @@ mod tests {
         let (dialog, recorder, cx) = setup(cx);
         set_input(cx, &dialog, NewProjectField::Name, "  Chapter 1 ");
         set_input(cx, &dialog, NewProjectField::Path, " pages/vol1 ");
-        set_input(cx, &dialog, NewProjectField::Series, "  Solo  ");
+        select_series(cx, &dialog, Some("Solo".to_string()));
         set_input(cx, &dialog, NewProjectField::Language, "japanese");
         dialog.update(cx, |dialog, cx| {
             dialog.set_image_paths(vec![PathBuf::from("pages/vol1/001.png")], cx);
@@ -790,7 +845,6 @@ mod tests {
         let (dialog, recorder, cx) = setup(cx);
         set_input(cx, &dialog, NewProjectField::Name, "Chapter 1");
         set_input(cx, &dialog, NewProjectField::Path, "pages/");
-        set_input(cx, &dialog, NewProjectField::Series, "   ");
         assert!(submit(cx, &dialog));
         cx.run_until_parked();
         let binding = events(cx, &recorder);
@@ -800,6 +854,45 @@ mod tests {
         };
         assert_eq!(request.series, None);
         assert_eq!(request.language.as_str(), "Korean");
+    }
+
+    #[gpui_kit::test]
+    fn picker_series_error_blocks_submit_until_cancelled(cx: &mut TestAppContext) {
+        let (dialog, recorder, cx) = setup(cx);
+        set_input(cx, &dialog, NewProjectField::Name, "Chapter 1");
+        set_input(cx, &dialog, NewProjectField::Path, "pages/");
+
+        // Drive the picker into its duplicate-name error state:
+        // "Solo" is already a known series (#108).
+        let picker = dialog.read_with(cx, |dialog, _cx| dialog.series_picker().clone());
+        cx.update(|window, cx| {
+            picker.update(cx, |picker, cx| picker.start_create(window, cx))
+        });
+        set_input(cx, &dialog, NewProjectField::Series, "Solo");
+        cx.update(|window, cx| {
+            picker.update(cx, |picker, cx| picker.confirm_create(window, cx))
+        });
+
+        assert!(!submit(cx, &dialog), "picker error must block submit");
+        cx.run_until_parked();
+        assert!(events(cx, &recorder).is_empty(), "no create request may fire");
+        let errors = errors(cx, &dialog);
+        let message = errors.series.as_deref().expect("series field error");
+        assert!(message.contains("already exists"), "got: {message}");
+
+        // Cancelling the inline create clears the picker error;
+        // the form then submits as standalone.
+        cx.update(|window, cx| {
+            picker.update(cx, |picker, cx| picker.cancel_create(window, cx))
+        });
+        assert!(submit(cx, &dialog));
+        cx.run_until_parked();
+        let binding = events(cx, &recorder);
+        let [NewProjectDialogEvent::CreateRequested(request)] = binding.as_slice()
+        else {
+            panic!("expected exactly one create request");
+        };
+        assert_eq!(request.series, None);
     }
 
     #[gpui_kit::test]
@@ -840,7 +933,7 @@ mod tests {
 
     impl HostView {
         fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-            let dialog = cx.new(|cx| NewProjectDialog::new(window, cx, Vec::new()));
+            let dialog = cx.new(|cx| NewProjectDialog::new(window, cx, Vec::new(), Vec::new()));
             let subscribed = cx.subscribe(&dialog, |this, _dialog, event, _cx| {
                 this.events.push(event.clone());
             });
