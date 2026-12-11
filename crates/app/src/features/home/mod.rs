@@ -21,3 +21,10 @@ pub(crate) mod sidebar;
 // Re-exported as the feature boundary for the shell, which owns
 // the one HomeView entity and mounts it for the Home view.
 pub(crate) use home_view::HomeView;
+
+// P3-03 (#106) New Project dialog entity, retained under
+// new_project/ as the sibling #104 anticipated. HomeView's
+// New Project button consumer wiring lands with the create
+// flow; allow dead code until then (project precedent).
+#[allow(dead_code)]
+pub(crate) mod new_project;
