@@ -1,0 +1,783 @@
+//! Project file IO for the GPUI editor (issue #121, plan
+//! sections 4.2 and 11.1): open, save, and save-as for real
+//! `.mmtl` files through the kept-verbatim
+//! `easyscanlate-mmtl` crate, plus the legacy recents/series
+//! bookkeeping (`src/app/mmtl.rs` parity) and dedup activation.
+//!
+//! Threading (guide task.md): picker dialogs run on the
+//! foreground executor via `cx.spawn` (`rfd::AsyncFileDialog`,
+//! plan section 11.1), the blocking zip load/save runs on
+//! `background_spawn` with owned snapshots only, and results
+//! are applied back through `WeakEntity<ProjectModel>` on the
+//! foreground thread. Foreground tasks are detached: the
+//! completion is delivered by updating the model entity
+//! itself, so no owner retains the handle; a dropped model
+//! (app shutdown) turns the final update into a no-op.
+//!
+//! Dirty contract (acceptance): `dirty` clears only in
+//! `apply_save_result` on the success branch, after
+//! `save_mmtl` returned `Ok`. A failed or cancelled save
+//! leaves the flag (and the previous `mmtl_path`) untouched
+//! and reports through the model status line.
+//!
+//! Loaded assets: `load_mmtl` extracts page images (and
+//! inpaint PNGs) into a temp dir and rewrites `ImageMeta.path`
+//! to point there, so the returned `LoadedProject` retains
+//! the temp dir guard (`LoadedAssets`) for the model's
+//! lifetime; the model stores it via `replace_loaded_project`.
+//! Inpaint pixels are decoded from those retained files at
+//! save time on the background executor (legacy
+//! `decode_raw_inpaint` parity). Until the Phase 5 PageCache
+//! owns inpaint layers, patches created in-session (bounds
+//! only, no pixels anywhere) persist their metadata without
+//! pixel payloads.
+//!
+//! Dedup (single-editor skeleton; document tabs are #122): if
+//! the model already holds `path`, opening it again does not
+//! reload - it bumps recency (legacy `bump_opened`) and
+//! reports `Already open: {title}`, mirroring
+//! `dedup_activate`. A second load of the same path already
+//! in flight is not tracked: both loads carry identical
+//! content and the last completion wins.
+
+use std::path::{Path, PathBuf};
+
+use easyscanlate_mmtl::InpaintImageData;
+use easyscanlate_model::{ImageId, Project};
+use gpui_kit::{App, Context, Entity};
+
+use super::model::ProjectModel;
+use super::project_settings::project_title;
+
+/// Retained sidecar files of a loaded project: the extracted
+/// inpaint PNGs plus the opaque temp-dir guard that keeps the
+/// extracted page images on disk for as long as the model
+/// holds them. The guard is boxed `dyn` so this module never
+/// names the `tempfile` type (the app crate has no direct
+/// `tempfile` dependency; `mmtl` owns extraction).
+pub(crate) struct LoadedAssets {
+    inpaint_files: Vec<(ImageId, [f32; 4], PathBuf)>,
+    _temp_guard: Box<dyn Send>,
+}
+
+impl LoadedAssets {
+    /// Extracted inpaint PNG files as
+    /// `(image_id, bounds, png_path)`, decoded back to pixels
+    /// at save time.
+    pub(crate) fn inpaint_files(&self) -> &[(ImageId, [f32; 4], PathBuf)] {
+        &self.inpaint_files
+    }
+}
+
+/// One `.mmtl` loaded off-thread, ready to swap into a
+/// `ProjectModel` (see `replace_loaded_project`).
+pub(crate) struct LoadedProject {
+    pub(crate) project: Project,
+    pub(crate) path: PathBuf,
+    pub(crate) assets: LoadedAssets,
+}
+
+/// Load and extract `.mmtl` at `path` (blocking; call on the
+/// background executor). The returned project keeps its
+/// extracted temp dir alive inside `assets`.
+pub(crate) fn load_project_from_disk(path: &Path) -> Result<LoadedProject, String> {
+    let result = easyscanlate_mmtl::load_mmtl(path)?;
+    Ok(LoadedProject {
+        project: result.project,
+        path: path.to_path_buf(),
+        assets: LoadedAssets {
+            inpaint_files: result.inpaint_files,
+            _temp_guard: Box::new(result.temp_dir),
+        },
+    })
+}
+
+/// Append `.mmtl` when the extension is missing, mirroring
+/// `save_mmtl`'s own rule so the path recorded on the model
+/// always names the file actually written.
+pub(crate) fn normalize_mmtl_path(path: &Path) -> PathBuf {
+    let has_mmtl_ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        == Some("mmtl".to_string());
+    if has_mmtl_ext {
+        path.to_path_buf()
+    } else {
+        let mut owned = path.as_os_str().to_owned();
+        owned.push(".mmtl");
+        PathBuf::from(owned)
+    }
+}
+
+/// Decode retained inpaint PNG files into the pixel payloads
+/// `save_mmtl` packages. Read/decode failures fail the save
+/// (dirty stays set) instead of silently dropping pixels.
+fn decode_inpaint_files(
+    files: &[(ImageId, [f32; 4], PathBuf)],
+) -> Result<Vec<InpaintImageData>, String> {
+    let mut out = Vec::with_capacity(files.len());
+    for (image_id, bounds, png_path) in files {
+        let img = image::open(png_path)
+            .map_err(|e| format!("read inpaint {png_path:?}: {e}"))?
+            .to_rgba8();
+        let (width, height) = (img.width(), img.height());
+        out.push(InpaintImageData {
+            image_id: *image_id,
+            bounds: *bounds,
+            width,
+            height,
+            rgba: img.into_raw(),
+        });
+    }
+    Ok(out)
+}
+
+/// Save `project` to `dest` (blocking; call on the background
+/// executor), packaging inpaint pixels decoded from the
+/// retained `inpaint_files`. Returns the normalized
+/// destination actually written.
+pub(crate) fn save_project_to_disk(
+    project: &Project,
+    inpaint_files: &[(ImageId, [f32; 4], PathBuf)],
+    dest: &Path,
+) -> Result<PathBuf, String> {
+    let dest = normalize_mmtl_path(dest);
+    // The snapshot clone carries the on-disk identity even for
+    // legacy files with no id yet; the model stamps its own
+    // copy in `save`/`begin_save_as` before snapshotting.
+    let mut project = project.clone();
+    project.ensure_project_id();
+    let inpaint = decode_inpaint_files(inpaint_files)?;
+    easyscanlate_mmtl::save_mmtl(&project, &inpaint, &dest)?;
+    Ok(dest)
+}
+
+fn path_string(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// Legacy `touch_opened` (`src/app/mmtl.rs`): bump `path` to
+/// the front of recents and record it in the series index
+/// under the project's own series (the `.mmtl` is the source
+/// of truth).
+pub(crate) fn record_opened(path: &Path, series: Option<String>) {
+    let path = path_string(path);
+    easyscanlate_settings::touch_recent(path.clone());
+    easyscanlate_settings::series::touch_series(path, series);
+}
+
+/// Legacy `bump_opened`: re-bump recency without a loaded
+/// project change, keeping whatever series the index already
+/// has for `path`.
+pub(crate) fn bump_opened(path: &Path) {
+    let path = path_string(path);
+    let series = easyscanlate_settings::series::resolve_series(&path);
+    easyscanlate_settings::touch_recent(path.clone());
+    easyscanlate_settings::series::touch_series(path, series);
+}
+
+/// Legacy `drop_missing`: forget `path` in both indexes (the
+/// file moved or was deleted).
+pub(crate) fn drop_missing(path: &Path) {
+    let path = path_string(path);
+    easyscanlate_settings::series::remove_series_path(&path);
+    let owned = path.clone();
+    let _ = easyscanlate_settings::modify(|s| {
+        s.recent_projects.retain(|r| r.path != owned);
+    });
+}
+
+/// Swap a loaded project into the model (clean, path recorded,
+/// status `Loaded {title} ({n} image(s))` - legacy wording)
+/// and record it in recents/series. Foreground only.
+fn apply_loaded(
+    model: &mut ProjectModel,
+    loaded: LoadedProject,
+    cx: &mut Context<ProjectModel>,
+) {
+    let title = project_title(Some(&loaded.path));
+    let image_count = loaded.project.image_count();
+    let series = loaded.project.series().map(str::to_owned);
+    let path = loaded.path.clone();
+    model.replace_loaded_project(
+        loaded.project,
+        loaded.path,
+        loaded.assets,
+        format!("Loaded {} ({image_count} image(s))", &*title).into(),
+        cx,
+    );
+    record_opened(&path, series);
+}
+
+fn apply_open_result(
+    model: &mut ProjectModel,
+    result: Result<LoadedProject, String>,
+    cx: &mut Context<ProjectModel>,
+) {
+    match result {
+        Ok(loaded) => apply_loaded(model, loaded, cx),
+        Err(error) => {
+            model.set_status(format!("Couldn't open the project: {error}"), cx);
+        }
+    }
+}
+
+/// Apply a finished save. Only the success branch clears
+/// dirty / records the new path / touches recents; failures
+/// leave both untouched and report in the status line
+/// (legacy `MmtlSaved` parity, minus the modal dialog - the
+/// status line is the skeleton's error surface).
+fn apply_save_result(
+    model: &mut ProjectModel,
+    result: Result<PathBuf, String>,
+    cx: &mut Context<ProjectModel>,
+) {
+    match result {
+        Ok(path) => {
+            let series = model.project().series().map(str::to_owned);
+            model.mark_saved(path.clone(), cx);
+            model.set_status(format!("Saved to {}", path.display()), cx);
+            record_opened(&path, series);
+        }
+        Err(error) => {
+            model.set_status(format!("Save failed: {error}"), cx);
+        }
+    }
+}
+
+/// Decide an open request against the current model state,
+/// applying the missing-file and dedup side effects. Returns
+/// `true` when the caller should load `path` off-thread.
+fn handle_open_decision(
+    model: &mut ProjectModel,
+    path: &Path,
+    cx: &mut Context<ProjectModel>,
+) -> bool {
+    if !path.exists() {
+        model.set_status(format!("Missing: {}", path.display()), cx);
+        drop_missing(path);
+        return false;
+    }
+    if model.mmtl_path() == Some(path) {
+        let title = project_title(Some(path));
+        model.set_status(format!("Already open: {}", &*title), cx);
+        bump_opened(path);
+        return false;
+    }
+    true
+}
+
+/// Spawn the off-thread load for an already-decided open and
+/// apply its result through the (weak) model handle.
+fn spawn_load(model: Entity<ProjectModel>, path: PathBuf, cx: &mut App) {
+    let weak = model.downgrade();
+    cx.spawn(async move |cx| {
+        let result = cx
+            .background_spawn(async move { load_project_from_disk(&path) })
+            .await;
+        let _ = weak.update(cx, |model, cx| apply_open_result(model, result, cx));
+    })
+    .detach();
+}
+
+/// Spawn the off-thread save of an owned snapshot and apply
+/// its result through the (weak) model handle.
+fn spawn_save(
+    model: Entity<ProjectModel>,
+    project: Project,
+    inpaint_files: Vec<(ImageId, [f32; 4], PathBuf)>,
+    dest: PathBuf,
+    cx: &mut App,
+) {
+    let weak = model.downgrade();
+    cx.spawn(async move |cx| {
+        let result = cx
+            .background_spawn(async move {
+                save_project_to_disk(&project, &inpaint_files, &dest)
+            })
+            .await;
+        let _ = weak.update(cx, |model, cx| apply_save_result(model, result, cx));
+    })
+    .detach();
+}
+
+/// Foreground save-as snapshot: fork the project id when
+/// `dest` differs from the current path (legacy
+/// `handle_save_picked` parity - the copy diverges), ensure
+/// an id otherwise, then clone the project + retained
+/// inpaint files for the background write. Returns the
+/// snapshot, the retained files, and the normalized dest.
+fn begin_save_as(
+    model: &mut ProjectModel,
+    dest: &Path,
+    cx: &mut Context<ProjectModel>,
+) -> (Project, Vec<(ImageId, [f32; 4], PathBuf)>, PathBuf) {
+    let dest = normalize_mmtl_path(dest);
+    let is_new_path = model.mmtl_path().is_some_and(|old| old != dest.as_path());
+    if is_new_path {
+        let _ = model.fork_project_id(cx);
+    } else {
+        let _ = model.ensure_project_id(cx);
+    }
+    (
+        model.project().clone(),
+        model.loaded_inpaint_files().to_vec(),
+        dest,
+    )
+}
+
+/// Open `path` into `model`: missing files and re-opens of the
+/// already-open project are handled synchronously (status +
+/// index bookkeeping, legacy parity); real loads run
+/// off-thread and swap in clean on completion.
+pub(crate) fn open_path(model: Entity<ProjectModel>, path: PathBuf, cx: &mut App) {
+    let should_load = model.update(cx, |model, cx| handle_open_decision(model, &path, cx));
+    if should_load {
+        spawn_load(model, path, cx);
+    }
+}
+
+/// Save `model` to its recorded path, or fall through to the
+/// save-as picker when it has never been saved (legacy
+/// `handle_save` parity).
+pub(crate) fn save(model: Entity<ProjectModel>, cx: &mut App) {
+    let path = model.read(cx).mmtl_path().map(Path::to_path_buf);
+    match path {
+        Some(path) => {
+            let (project, inpaint_files) = model.update(cx, |model, cx| {
+                let _ = model.ensure_project_id(cx);
+                (
+                    model.project().clone(),
+                    model.loaded_inpaint_files().to_vec(),
+                )
+            });
+            spawn_save(model, project, inpaint_files, path, cx);
+        }
+        None => pick_and_save_as(model, cx),
+    }
+}
+
+/// Save `model` to `dest` without a picker (the picker's
+/// continuation and tests call this directly).
+pub(crate) fn save_as_to(model: Entity<ProjectModel>, dest: PathBuf, cx: &mut App) {
+    let (project, inpaint_files, dest) =
+        model.update(cx, |model, cx| begin_save_as(model, &dest, cx));
+    spawn_save(model, project, inpaint_files, dest, cx);
+}
+
+/// Pick a `.mmtl` to open with the native dialog (foreground
+/// task), then load it through the same decision path as
+/// `open_path`. Cancelling reports `Open cancelled.` in the
+/// status line (legacy parity).
+pub(crate) fn pick_and_open(model: Entity<ProjectModel>, cx: &mut App) {
+    let weak = model.downgrade();
+    cx.spawn(async move |cx| {
+        let picked = rfd::AsyncFileDialog::new()
+            .add_filter("Manga Translation (.mmtl)", &["mmtl"])
+            .pick_file()
+            .await;
+        let Some(file) = picked else {
+            let _ = weak.update(cx, |model, cx| model.set_status("Open cancelled.", cx));
+            return;
+        };
+        let path = file.path().to_path_buf();
+        let should_load =
+            weak.update(cx, |model, cx| handle_open_decision(model, &path, cx));
+        if matches!(should_load, Ok(true)) {
+            let result = cx
+                .background_spawn(async move { load_project_from_disk(&path) })
+                .await;
+            let _ = weak.update(cx, |model, cx| apply_open_result(model, result, cx));
+        }
+    })
+    .detach();
+}
+
+/// Pick a `.mmtl` destination with the native dialog
+/// (foreground task), snapshot through `begin_save_as`, and
+/// save off-thread. Cancelling reports `Save cancelled.` in
+/// the status line (legacy parity).
+pub(crate) fn pick_and_save_as(model: Entity<ProjectModel>, cx: &mut App) {
+    let weak = model.downgrade();
+    cx.spawn(async move |cx| {
+        let picked = rfd::AsyncFileDialog::new()
+            .add_filter("Manga Translation (.mmtl)", &["mmtl"])
+            .set_file_name("project.mmtl")
+            .save_file()
+            .await;
+        let Some(file) = picked else {
+            let _ = weak.update(cx, |model, cx| model.set_status("Save cancelled.", cx));
+            return;
+        };
+        let dest = file.path().to_path_buf();
+        let snapshot = weak.update(cx, |model, cx| begin_save_as(model, &dest, cx));
+        let Ok((project, inpaint_files, dest)) = snapshot else {
+            return;
+        };
+        let result = cx
+            .background_spawn(async move {
+                save_project_to_disk(&project, &inpaint_files, &dest)
+            })
+            .await;
+        let _ = weak.update(cx, |model, cx| apply_save_result(model, result, cx));
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use easyscanlate_model::{
+        EntrySource, ModelEvent, NewEntry, Project, Quad,
+    };
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    use super::{
+        load_project_from_disk, normalize_mmtl_path, open_path, save, save_as_to,
+        save_project_to_disk,
+    };
+    use crate::bootstrap::init_app;
+    use crate::features::project::model::ProjectModel;
+
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    /// Unique scratch dir per test (parallel tests share the
+    /// process), removed best-effort by the caller at the end.
+    fn temp_dir(tag: &str) -> PathBuf {
+        let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-io-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    fn write_tiny_png(path: &Path) {
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 255, 255, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .save(path)
+            .expect("write tiny png");
+    }
+
+    fn sample_project(png: &Path) -> (Project, easyscanlate_model::EntryId, easyscanlate_model::ProfileId) {
+        let mut project = Project::new();
+        project.set_series(Some("Solo Leveling".to_string()));
+        let image_id = project.add_image(png.to_string_lossy().into_owned(), 2.0, 2.0);
+        let quad = Quad {
+            points: [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
+        };
+        let event = project
+            .append_ocr_for_image_with_event(
+                image_id,
+                vec![NewEntry {
+                    source: EntrySource::AutoOcr,
+                    text: "raw ocr".to_string(),
+                    score: 0.9,
+                    quad,
+                }],
+            )
+            .expect("entry appended");
+        let ModelEvent::EntriesAdded { ids, .. } = event else {
+            panic!("expected EntriesAdded, got {event:?}");
+        };
+        let entry_id = ids[0];
+        let (profile_id, _created) = project.create_profile_with_event("EN");
+        let _selected = project.select_profile_with_event(profile_id);
+        let _translated =
+            project.set_translation_with_event(entry_id, Some("Hello".to_string()));
+        (project, entry_id, profile_id)
+    }
+
+    /// Pure layer: the `.mmtl` extension rule matches
+    /// `save_mmtl` (append when missing, case-insensitive keep).
+    #[test]
+    fn normalize_appends_mmtl_only_when_missing() {
+        assert_eq!(
+            normalize_mmtl_path(Path::new("chapter")),
+            PathBuf::from("chapter.mmtl")
+        );
+        assert_eq!(
+            normalize_mmtl_path(Path::new("chapter.mmtl")),
+            PathBuf::from("chapter.mmtl")
+        );
+        assert_eq!(
+            normalize_mmtl_path(Path::new("chapter.MMTL")),
+            PathBuf::from("chapter.MMTL")
+        );
+    }
+
+    /// Acceptance (pure layer): a real `.mmtl` round-trips -
+    /// entry translation, series, and selected target profile
+    /// all survive save -> load, and extracted page images
+    /// exist while the loaded guard lives.
+    #[test]
+    fn save_then_load_round_trips_real_mmtl() {
+        let dir = temp_dir("roundtrip");
+        let png = dir.join("page.png");
+        write_tiny_png(&png);
+        let (project, entry_id, profile_id) = sample_project(&png);
+        let dest = dir.join("chapter.mmtl");
+
+        let saved = save_project_to_disk(&project, &[], &dest).expect("save");
+        assert_eq!(saved, dest);
+        assert!(dest.exists(), "file written");
+
+        let loaded = load_project_from_disk(&dest).expect("load");
+        assert_eq!(loaded.path, dest);
+        assert_eq!(loaded.project.series(), Some("Solo Leveling"));
+        assert_eq!(loaded.project.profiles.selected_id(), profile_id);
+        assert_eq!(loaded.project.image_count(), 1);
+        assert_eq!(
+            loaded.project.display_text_for(entry_id),
+            Some("Hello"),
+            "translation in the selected profile round-trips"
+        );
+        assert!(
+            Path::new(&loaded.project.images()[0].path).exists(),
+            "extracted page image lives while the guard is retained"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Acceptance (entity layer): dirty clears only after a
+    /// successful save - a failed save keeps dirty and the old
+    /// path and reports in the status; the next successful
+    /// save clears it; a later edit re-dirties and `save`
+    /// (recorded path) clears it again.
+    #[gpui_kit::test]
+    fn dirty_clears_only_after_successful_save(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let dir = temp_dir("dirty");
+        let png = dir.join("page.png");
+        write_tiny_png(&png);
+        let good = dir.join("good.mmtl");
+        let bad = dir.join("missing").join("bad.mmtl");
+
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let (entry_id, profile_id) = model.update(cx, |model, cx| {
+            let image_id = model.add_image(png.to_string_lossy().into_owned(), 2.0, 2.0);
+            let ids = model
+                .append_ocr_for_image(
+                    image_id,
+                    vec![NewEntry {
+                        source: EntrySource::AutoOcr,
+                        text: "raw".to_string(),
+                        score: 0.9,
+                        quad: Quad {
+                            points: [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
+                        },
+                    }],
+                    cx,
+                )
+                .expect("entry appended");
+            let profile_id = model.create_profile("EN", cx);
+            let _ = model.select_profile(profile_id, cx);
+            (ids[0], profile_id)
+        });
+        assert!(model.update(cx, |model, _cx| model.is_dirty()));
+
+        // Failed save (parent dir does not exist): still dirty,
+        // no path recorded, failure in the status line.
+        save_as_to(model.clone(), bad, cx);
+        cx.run_until_parked();
+        model.update(cx, |model, _cx| {
+            assert!(model.is_dirty(), "failed save must not clear dirty");
+            assert_eq!(model.mmtl_path(), None);
+            assert!(
+                model.status().as_str().starts_with("Save failed:"),
+                "status reports the failure: {}",
+                model.status()
+            );
+        });
+
+        // Successful save-as: dirty clears, path recorded.
+        save_as_to(model.clone(), good.clone(), cx);
+        cx.run_until_parked();
+        model.update(cx, |model, _cx| {
+            assert!(!model.is_dirty(), "successful save clears dirty");
+            assert_eq!(model.mmtl_path(), Some(good.as_path()));
+            assert!(model.status().as_str().starts_with("Saved to "));
+        });
+
+        // Edit re-dirties; plain save to the recorded path and
+        // its success clears dirty again.
+        model.update(cx, |model, cx| {
+            model.set_translation(entry_id, Some("Edited".to_string()), cx);
+        });
+        assert!(model.update(cx, |model, _cx| model.is_dirty()));
+        save(model.clone(), cx);
+        cx.run_until_parked();
+        model.update(cx, |model, _cx| {
+            assert!(!model.is_dirty());
+            assert_eq!(model.mmtl_path(), Some(good.as_path()));
+            assert_eq!(model.project().profiles.selected_id(), profile_id);
+        });
+        let reloaded = load_project_from_disk(&good).expect("reload after save");
+        assert_eq!(
+            reloaded.project.display_text_for(entry_id),
+            Some("Edited"),
+            "the cleared save is the file on disk"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Acceptance: save-as to a new path forks the project id
+    /// (legacy parity); save-as back to the current path keeps
+    /// it; the id on disk matches the model's after each save.
+    #[gpui_kit::test]
+    fn save_as_forks_project_id(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let dir = temp_dir("fork");
+        let png = dir.join("page.png");
+        write_tiny_png(&png);
+        let first = dir.join("first.mmtl");
+        let second = dir.join("second.mmtl");
+
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        model.update(cx, |model, cx| {
+            model.add_image(png.to_string_lossy().into_owned(), 2.0, 2.0);
+        });
+        let original_id = model.update(cx, |model, _cx| {
+            model
+                .project()
+                .project_id()
+                .expect("fresh project has an id")
+                .to_string()
+        });
+
+        save_as_to(model.clone(), first.clone(), cx);
+        cx.run_until_parked();
+        let after_first = model.update(cx, |model, _cx| {
+            model.project().project_id().expect("id kept").to_string()
+        });
+        assert_eq!(after_first, original_id, "first save keeps the id");
+
+        save_as_to(model.clone(), second.clone(), cx);
+        cx.run_until_parked();
+        let forked_id = model.update(cx, |model, _cx| {
+            assert_eq!(model.mmtl_path(), Some(second.as_path()));
+            model.project().project_id().expect("id forked").to_string()
+        });
+        assert_ne!(forked_id, original_id, "save-as elsewhere forks");
+        let on_disk =
+            load_project_from_disk(&second).expect("load second").project;
+        assert_eq!(on_disk.project_id(), Some(forked_id.as_str()));
+
+        save_as_to(model.clone(), second.clone(), cx);
+        cx.run_until_parked();
+        let after_same = model.update(cx, |model, _cx| {
+            model.project().project_id().expect("id kept").to_string()
+        });
+        assert_eq!(after_same, forked_id, "save-as to same path keeps the id");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Acceptance: `open_path` loads a real `.mmtl` off-thread
+    /// into the existing model (clean, path + recents
+    /// recorded); re-opening the same path dedups - the loaded
+    /// project is not replaced and dirty is preserved.
+    #[gpui_kit::test]
+    fn open_loads_then_dedup_activates(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let dir = temp_dir("open");
+        let png = dir.join("page.png");
+        write_tiny_png(&png);
+        let (project, entry_id, _profile_id) = sample_project(&png);
+        let dest = dir.join("solo.mmtl");
+        save_project_to_disk(&project, &[], &dest).expect("fixture save");
+
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        open_path(model.clone(), dest.clone(), cx);
+        cx.run_until_parked();
+        model.update(cx, |model, _cx| {
+            assert!(!model.is_dirty(), "freshly loaded project is clean");
+            assert_eq!(model.mmtl_path(), Some(dest.as_path()));
+            assert_eq!(model.project().image_count(), 1);
+            assert_eq!(model.project().series(), Some("Solo Leveling"));
+            assert_eq!(
+                model.status().as_str(),
+                "Loaded solo (1 image(s))",
+                "legacy loaded-status wording"
+            );
+        });
+        // Recents recorded (store membership, not position:
+        // parallel tests share the store).
+        let dest_string = dest.to_string_lossy().into_owned();
+        let recents = easyscanlate_settings::get(|s| s.recent_projects.clone());
+        assert!(
+            recents.iter().any(|r| r.path == dest_string),
+            "open records the path in recents"
+        );
+
+        // Dirty the loaded project, then re-open the same path:
+        // dedup must not reload (edit survives) nor clean.
+        model.update(cx, |model, cx| {
+            model.set_translation(entry_id, Some("Unsaved edit".to_string()), cx);
+        });
+        assert!(model.update(cx, |model, _cx| model.is_dirty()));
+        open_path(model.clone(), dest.clone(), cx);
+        cx.run_until_parked();
+        model.update(cx, |model, _cx| {
+            assert!(model.is_dirty(), "dedup-open preserves dirty");
+            assert_eq!(
+                model.status().as_str(),
+                "Already open: solo",
+                "legacy dedup status wording"
+            );
+            assert_eq!(
+                model.project().display_text_for(entry_id),
+                Some("Unsaved edit"),
+                "dedup-open does not reload over the edit"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Open failures surface in the status line and leave the
+    /// model untouched: missing file (synchronous legacy
+    /// `Missing:` + index drop) and invalid archive (async
+    /// load error).
+    #[gpui_kit::test]
+    fn open_missing_and_invalid_report_in_status(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let dir = temp_dir("openfail");
+        let missing = dir.join("gone.mmtl");
+        let invalid = dir.join("bad.mmtl");
+        std::fs::write(&invalid, b"x").expect("write invalid fixture");
+
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+
+        open_path(model.clone(), missing.clone(), cx);
+        cx.run_until_parked();
+        model.update(cx, |model, _cx| {
+            assert_eq!(
+                model.status().as_str(),
+                format!("Missing: {}", missing.display())
+            );
+            assert_eq!(model.mmtl_path(), None);
+            assert!(!model.is_dirty());
+        });
+
+        open_path(model.clone(), invalid, cx);
+        cx.run_until_parked();
+        model.update(cx, |model, _cx| {
+            assert!(
+                model.status().as_str().starts_with("Couldn't open the project:"),
+                "load failure reported in status: {}",
+                model.status()
+            );
+            assert_eq!(model.mmtl_path(), None);
+            assert!(!model.is_dirty(), "failed load changes no state");
+            assert_eq!(model.project().image_count(), 0);
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

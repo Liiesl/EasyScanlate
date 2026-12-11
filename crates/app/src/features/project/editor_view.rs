@@ -422,6 +422,29 @@ impl ProjectEditor {
         &self.model
     }
 
+    /// Open a project via the native file picker (P4-02,
+    /// io::pick_and_open). The consumer surface (actions in
+    /// #124, toolbar in #130) does not exist yet, hence the
+    /// allow - the methods are the seam those issues bind to.
+    #[allow(dead_code)]
+    pub(crate) fn open_project(&self, cx: &mut App) {
+        super::io::pick_and_open(self.model.clone(), cx);
+    }
+
+    /// Save the project to its recorded path, falling through
+    /// to the save-as picker when never saved (P4-02, io::save).
+    #[allow(dead_code)]
+    pub(crate) fn save_project(&self, cx: &mut App) {
+        super::io::save(self.model.clone(), cx);
+    }
+
+    /// Save the project under a picked new path (P4-02,
+    /// io::pick_and_save_as).
+    #[allow(dead_code)]
+    pub(crate) fn save_project_as(&self, cx: &mut App) {
+        super::io::pick_and_save_as(self.model.clone(), cx);
+    }
+
     /// The DockArea entity (drag, dock, zoom and dump/load
     /// operations live there).
     pub(crate) fn dock_area(&self) -> &Entity<DockArea> {
