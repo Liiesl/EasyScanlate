@@ -818,7 +818,7 @@ mod tests {
         assert!(!editor.read_with(cx, |e, _cx| e.show_overlay_text()));
 
         dispatch(
-            &mut cx,
+            cx,
             &editor,
             &SetViewMode { mode: EditorViewMode::Compare },
         );
@@ -833,7 +833,7 @@ mod tests {
         );
 
         dispatch(
-            &mut cx,
+            cx,
             &editor,
             &SetViewMode { mode: EditorViewMode::Compare },
         );
