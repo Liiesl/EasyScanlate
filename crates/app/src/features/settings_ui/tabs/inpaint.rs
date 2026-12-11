@@ -81,6 +81,7 @@
 //! the Inpaint tab.
 
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::input::{InputEvent, InputState, NumberInput};
 use gpui_kit::component::searchable_list::SearchableListItem;
@@ -326,7 +327,7 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         // i32 of at least 1 (unparseable text reads as 5).
         validation: FieldValidation::Range {
             min: 1.0,
-            max: f64::from(i32::MAX),
+            max: 2_147_483_647.0,
         },
         value_accessor: inpaint_radius_value,
     },
@@ -432,12 +433,10 @@ impl InpaintTab {
             &settings,
             window,
             |this, _state, event, window, cx| {
-                // SettingsStateEvent::Changed is the only
-                // variant; any settings replacement (ours
-                // or external) re-syncs the controls.
-                let _ = event;
-                this.sync_from_settings(window, cx);
-                cx.notify();
+                if matches!(event, SettingsStateEvent::Changed { .. }) {
+                    this.sync_from_settings(window, cx);
+                    cx.notify();
+                }
             },
         ));
 
@@ -837,7 +836,7 @@ mod tests {
             DESCRIPTORS[3].validation,
             FieldValidation::Range {
                 min: 1.0,
-                max: f64::from(i32::MAX),
+                max: 2_147_483_647.0,
             }
         );
         // Legacy search terms for the two cards still find
@@ -943,14 +942,14 @@ mod tests {
     fn initial_controls_mirror_the_settings_snapshot(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let settings = cx.new(|_| SettingsState::new(custom_settings()));
-        let (tab, _vcx) = cx.add_window_view(|window, cx| {
+        let (tab, mut vcx) = cx.add_window_view(|window, cx| {
             InpaintTab::new(window, cx, settings.clone())
         });
 
         // Lama backend selected; stored Mixed displays as
         // Telea while style detection is off; radius text
         // is the stored string verbatim.
-        let initial = tab.update(cx, |tab, cx| {
+        let initial = tab.read_with(&mut vcx, |tab, cx| {
             (
                 tab.backend_select().read(cx).selected_value().copied(),
                 tab.auto_model_select().read(cx).selected_value().copied(),
@@ -966,7 +965,7 @@ mod tests {
     fn handlers_persist_and_radius_commits_canonically(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let settings = cx.new(|_| SettingsState::new(custom_settings()));
-        let (tab, vcx) = cx.add_window_view(|window, cx| {
+        let (tab, mut vcx) = cx.add_window_view(|window, cx| {
             InpaintTab::new(window, cx, settings.clone())
         });
 
@@ -976,13 +975,13 @@ mod tests {
         vcx.update(|window, cx| {
             tab.update(cx, |tab, cx| tab.set_auto_inpaint(true, window, cx));
         });
-        assert!(settings.read_with(cx, |state, _cx| state.settings().auto_inpaint));
-        assert_eq!(settings.read_with(cx, |state, _cx| state.revision()), 1);
+        assert!(settings.read_with(&mut vcx, |state, _cx| state.settings().auto_inpaint));
+        assert_eq!(settings.read_with(&mut vcx, |state, _cx| state.revision()), 1);
         vcx.update(|window, cx| {
             tab.update(cx, |tab, cx| tab.set_auto_inpaint(true, window, cx));
         });
         assert_eq!(
-            settings.read_with(cx, |state, _cx| state.revision()),
+            settings.read_with(&mut vcx, |state, _cx| state.revision()),
             1,
             "unchanged writes must not persist or notify again"
         );
@@ -992,13 +991,13 @@ mod tests {
             tab.update(cx, |tab, cx| tab.select_backend(InpaintBackend::Telea, window, cx));
         });
         assert_eq!(
-            settings.read_with(cx, |state, _cx| state.settings().inpaint_backend),
+            settings.read_with(&mut vcx, |state, _cx| state.settings().inpaint_backend),
             InpaintBackend::Telea
         );
 
         // Radius commit canonicalizes "0" to the legacy
         // minimum "1" in both the store and the input.
-        let radius_input = tab.read_with(cx, |tab, _cx| tab.radius_input().clone());
+        let radius_input = tab.read_with(&mut vcx, |tab, _cx| tab.radius_input().clone());
         vcx.update(|window, cx| {
             radius_input.update(cx, |input, cx| input.set_value("0", window, cx));
         });
@@ -1006,10 +1005,13 @@ mod tests {
             tab.update(cx, |tab, cx| tab.commit_radius(window, cx));
         });
         assert_eq!(
-            settings.read_with(cx, |state, _cx| state.settings().inpaint_radius),
+            settings.read_with(&mut vcx, |state, _cx| state.settings().inpaint_radius.clone()),
             "1"
         );
-        assert_eq!(radius_input.read_with(cx, |input, _cx| input.value().to_string()), "1");
+        assert_eq!(
+            radius_input.read_with(&mut vcx, |input, _cx| input.value().to_string()),
+            "1"
+        );
 
         // Unparseable text commits the legacy fallback.
         vcx.update(|window, cx| {
@@ -1019,17 +1021,17 @@ mod tests {
             tab.update(cx, |tab, cx| tab.commit_radius(window, cx));
         });
         assert_eq!(
-            settings.read_with(cx, |state, _cx| state.settings().inpaint_radius),
+            settings.read_with(&mut vcx, |state, _cx| state.settings().inpaint_radius.clone()),
             "5"
         );
-        vcx.update(|window, _cx| window.render_frame(_cx));
+        vcx.update(|window, cx| window.render_frame(cx));
     }
 
     #[gpui_kit::test]
     fn external_settings_changes_sync_the_controls(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let settings = cx.new(|_| SettingsState::new(custom_settings()));
-        let (tab, _cx) = cx.add_window_view(|window, cx| {
+        let (tab, mut vcx) = cx.add_window_view(|window, cx| {
             InpaintTab::new(window, cx, settings.clone())
         });
 
@@ -1037,10 +1039,12 @@ mod tests {
         next.inpaint_backend = InpaintBackend::ShiftMap;
         next.auto_inpaint_model = AutoInpaintModel::Harmonic;
         next.inpaint_radius = "3".to_string();
-        settings.update(cx, |state, cx| state.replace(next, cx));
-        cx.run_until_parked();
+        vcx.update(|_window, cx| {
+            settings.update(cx, |state, cx| state.replace(next, cx));
+            cx.run_until_parked();
+        });
 
-        let synced = tab.update(cx, |tab, cx| {
+        let synced = tab.read_with(&mut vcx, |tab, cx| {
             (
                 tab.backend_select().read(cx).selected_value().copied(),
                 tab.auto_model_select().read(cx).selected_value().copied(),
@@ -1048,8 +1052,7 @@ mod tests {
             )
         });
         assert_eq!(synced.0, Some(InpaintBackend::ShiftMap));
-        assert_eq!(synced.1, Some(InpaintBackend::Harmonic));
+        assert_eq!(synced.1, Some(AutoInpaintModel::Harmonic));
         assert_eq!(synced.2, "3");
     }
-
 }
