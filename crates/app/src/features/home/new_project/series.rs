@@ -454,7 +454,8 @@ impl Render for SeriesPicker {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{TestAppContext, VisualTestContext};
 
     use super::*;
 
