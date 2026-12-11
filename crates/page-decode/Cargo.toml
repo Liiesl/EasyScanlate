@@ -6,3 +6,4 @@ description = "Pure page decode functions and tier/scheduler policy (no toolkit 
 
 [dependencies]
 image = { workspace = true }
+easyscanlate-model = { workspace = true }

@@ -124,6 +124,7 @@ easyscanlate-segment = { workspace = true, optional = true }
 easyscanlate-engine-pool = { workspace = true }
 easyscanlate-ui = { workspace = true }
 easyscanlate-mmtl = { workspace = true }
+easyscanlate-page-decode = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }
 fontdb = { workspace = true }

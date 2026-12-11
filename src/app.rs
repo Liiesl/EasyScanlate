@@ -11,7 +11,7 @@ use easyscanlate_model::{EntryId, EntryStyle, ModelEvent, NewEntry, ProfileId};
 #[cfg(feature = "ocr")]
 use easyscanlate_ocr::{self as ocr_engine};
 use easyscanlate_settings::StylePresets;
-use easyscanlate_ui::main_area::decode::{DecodedPage, Tier};
+use easyscanlate_page_decode::{DecodedPage, Tier};
 use easyscanlate_ui::translation as ui_translation;
 use easyscanlate_ui::{
     ConnectModal,
@@ -745,10 +745,10 @@ fn handle_tab_message(app: &mut App, tab_id: TabId, msg: TabMessage) -> Task<Mes
         }
         TabMessage::ThumbDecoded(index, result) => {
             if index < app.tabs[idx].images.len() {
-                app.tabs[idx].images[index].decode.thumb = match result {
+                app.tabs[idx].images[index].decode.set_thumb(match result {
                     Ok(decoded) => Tier::Ready(decoded),
                     Err(_) => Tier::Failed,
-                };
+                });
             }
             Task::none()
         }
@@ -756,14 +756,14 @@ fn handle_tab_message(app: &mut App, tab_id: TabId, msg: TabMessage) -> Task<Mes
             let len = app.tabs[idx].images.len();
             if index < len {
                 let keep = app.tabs[idx].scheduler.keep_full(len, index);
-                app.tabs[idx].images[index].decode.full = if keep {
+                app.tabs[idx].images[index].decode.set_full(if keep {
                     match result {
                         Ok(decoded) => Tier::Ready(decoded),
                         Err(_) => Tier::Failed,
                     }
                 } else {
                     Tier::Absent
-                };
+                });
             }
             Task::none()
         }

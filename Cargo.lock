@@ -2502,6 +2502,7 @@ dependencies = [
  "easyscanlate-model",
  "easyscanlate-models",
  "easyscanlate-ocr",
+ "easyscanlate-page-decode",
  "easyscanlate-segment",
  "easyscanlate-settings",
  "easyscanlate-styling",
@@ -2614,6 +2615,7 @@ dependencies = [
 name = "easyscanlate-page-decode"
 version = "0.1.0"
 dependencies = [
+ "easyscanlate-model",
  "image",
 ]
 
@@ -2671,6 +2673,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "easyscanlate-model",
+ "easyscanlate-page-decode",
  "easyscanlate-segment",
  "easyscanlate-settings",
  "easyscanlate-translation",
