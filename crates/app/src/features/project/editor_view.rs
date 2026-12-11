@@ -542,7 +542,7 @@ mod tests {
         DockAreaState, DockPlacement, InsertTarget, PanelId, PanelState,
     };
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Entity, TestAppContext, px, size};
+    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
 
     use super::{
         DOCK_SCHEMA_VERSION, EDITOR_SELECTOR, LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR,
@@ -600,7 +600,7 @@ mod tests {
         model
     }
 
-    fn assert_all_panels_drawn(cx: &mut TestAppContext) {
+    fn assert_all_panels_drawn(cx: &mut VisualTestContext) {
         for selector in [
             EDITOR_SELECTOR,
             RESULTS_PANEL_SELECTOR,
