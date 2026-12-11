@@ -921,6 +921,7 @@ mod tests {
     /// root.rs: "component window state is missing").
     #[gpui_kit::test]
     fn settings_button_opens_dialog_and_close_restores_focus(cx: &mut TestAppContext) {
+        use gpui_kit::AppContext as _;
         use gpui_kit::Focusable as _;
         use gpui_kit::{Modifiers, MouseButton, VisualTestContext, WindowOptions};
 
