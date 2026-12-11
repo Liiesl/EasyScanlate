@@ -12,6 +12,7 @@
 //! re-applies the theme through `Theme::update` only when the
 //! snapshot changed, so theme/zoom edits land without a restart.
 
+pub(crate) mod aurora;
 pub(crate) mod settings_observer;
 pub(crate) mod theme;
 
@@ -21,7 +22,9 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use crate::preflight::{IpcListener, PreflightOutcome};
+use self::aurora::{AuroraBackdrop, AuroraCache, logical_size};
 use self::settings_observer::SettingsObserver;
+use self::theme::AuroraSettings;
 
 /// Placeholder shell view: owns startup state, renders the app title.
 pub(crate) struct AppShell {
@@ -37,6 +40,10 @@ pub(crate) struct AppShell {
     /// settings_observer.rs; replaced by a D7 entity subscription in
     /// a later phase).
     settings_observer: SettingsObserver,
+    /// P1-07 aurora raster cache: retained across frames (elements
+    /// are frame-local), keyed by (config, tiny size, rem_size).
+    /// See aurora.rs.
+    aurora_cache: AuroraCache,
 }
 
 impl AppShell {
@@ -45,6 +52,7 @@ impl AppShell {
             initial_mmtl_path: startup.initial_mmtl_path,
             _ipc_listener: startup.ipc_listener,
             settings_observer: SettingsObserver::new(),
+            aurora_cache: AuroraCache::default(),
         }
     }
 
@@ -54,19 +62,46 @@ impl AppShell {
 }
 
 impl Render for AppShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Settings observer (P1-06): applies a changed aurora/font
         // snapshot through Theme::update (guide: the only theme write
         // path) before this frame reads theme tokens. Unchanged
         // snapshots are a pure comparison, so this converges.
         self.settings_observer.poll(cx);
+        // Aurora backdrop (P1-07): cached raster behind content,
+        // resolved from theme tokens + the settings snapshot scalars.
+        // The observer just synced the theme from the same snapshot,
+        // so blob colors/count/dark agree within this frame. Cache
+        // hits clone an Arc only; rasterization happens on misses.
+        let settings = AuroraSettings::from_store();
+        let backdrop = AuroraBackdrop::cached(
+            &mut self.aurora_cache,
+            cx.theme(),
+            settings.blob_count,
+            settings.is_dark,
+            logical_size(window.viewport_size()),
+            window.rem_size(),
+        );
         div()
-            .flex()
+            .relative()
             .size_full()
-            .items_center()
-            .justify_center()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child("EasyScanlate")
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .child(backdrop),
+            )
+            .child(
+                div()
+                    .flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .child("EasyScanlate"),
+            )
     }
 }
