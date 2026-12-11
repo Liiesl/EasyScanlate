@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace]
-members = ["model", "translation", "ui", "settings", "mmtl", "engine-pool", "engine-pool/ocr", "engine-pool/segment", "engine-pool/styling", "engine-pool/inpaint", "engine-pool/model-store", "engine-pool/ort-env", "crates/app"]
+members = ["model", "translation", "ui", "settings", "mmtl", "engine-pool", "engine-pool/ocr", "engine-pool/segment", "engine-pool/styling", "engine-pool/inpaint", "engine-pool/model-store", "engine-pool/ort-env", "crates/app", "crates/page-decode"]
 # The GPUI binary is the default build/run target while the Iced binary is
 # kept buildable with `cargo build -p easyscanlate` until the Phase 8 cutover.
 default-members = ["crates/app"]
@@ -68,6 +68,7 @@ easyscanlate-ort-env = { path = "engine-pool/ort-env" }
 easyscanlate-engine-pool = { path = "engine-pool", default-features = false }
 easyscanlate-ui = { path = "ui", default-features = false }
 easyscanlate-mmtl = { path = "mmtl" }
+easyscanlate-page-decode = { path = "crates/page-decode" }
 neverliie-iced-widgets = { path = "NeverLiieIcedWidgets" }
 rapidocr-core = { version = "0.3.1", default-features = false }
 

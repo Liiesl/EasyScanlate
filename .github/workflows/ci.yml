@@ -53,3 +53,6 @@ jobs:
 
       - name: Forge check (GPUI)
         run: forge check -p easyscanlate-gpui
+
+      - name: Forge check (page-decode)
+        run: forge check -p easyscanlate-page-decode

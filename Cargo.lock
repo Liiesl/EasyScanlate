@@ -2611,6 +2611,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "easyscanlate-page-decode"
+version = "0.1.0"
+dependencies = [
+ "image",
+]
+
+[[package]]
 name = "easyscanlate-segment"
 version = "0.1.0"
 dependencies = [
