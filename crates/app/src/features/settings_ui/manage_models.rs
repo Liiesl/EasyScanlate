@@ -807,7 +807,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
 
     use easyscanlate_settings::Connection;
 
@@ -840,21 +840,26 @@ mod tests {
         Entity<ManageModelsDialog>,
         Entity<TranslationSession>,
         Entity<SettingsState>,
+        &mut VisualTestContext,
     ) {
         cx.update(crate::bootstrap::init_app);
-        let (dialog, cx) = cx.add_window_view(|window, cx| {
+        let (dialog, vcx) = cx.add_window_view(|window, cx| {
             let session =
                 cx.new(|_| TranslationSession::from_settings(&test_settings()));
             let settings = cx.new(|_| SettingsState::new(test_settings()));
             ManageModelsDialog::new(window, cx, session, settings)
         });
-        let (session, settings) = dialog.read_with(cx, |dialog, _cx| {
+        let (session, settings) = dialog.read_with(vcx, |dialog, _cx| {
             (dialog.session().clone(), dialog.settings().clone())
         });
-        (dialog, session, settings)
+        (dialog, session, settings, vcx)
     }
 
-    fn type_search(cx: &mut TestAppContext, dialog: &Entity<ManageModelsDialog>, value: &str) {
+    fn type_search(
+        cx: &mut VisualTestContext,
+        dialog: &Entity<ManageModelsDialog>,
+        value: &str,
+    ) {
         let input = dialog.read_with(cx, |dialog, _cx| dialog.search_input().clone());
         cx.update(|window, cx| {
             input.update(cx, |state, cx| {
@@ -879,7 +884,7 @@ mod tests {
     /// search input or losing its text.
     #[gpui_kit::test]
     fn search_filters_rows_without_rebuilding_state(cx: &mut TestAppContext) {
-        let (dialog, _session, _settings) = mount_dialog(cx);
+        let (dialog, _session, _settings, cx) = mount_dialog(cx);
         let search_input = dialog.read_with(cx, |dialog, _cx| dialog.search_input().clone());
         let search_id = search_input.entity_id();
 
@@ -943,7 +948,7 @@ mod tests {
     /// and no-op toggles write nothing.
     #[gpui_kit::test]
     fn toggles_persist_through_session_and_settings(cx: &mut TestAppContext) {
-        let (dialog, session, settings) = mount_dialog(cx);
+        let (dialog, session, settings, cx) = mount_dialog(cx);
 
         // Per-model visibility: hide deepseek-chat.
         let changed = dialog.update(cx, |dialog, cx| {
@@ -1018,7 +1023,7 @@ mod tests {
     /// settings mirror ends up identical to the session state.
     #[gpui_kit::test]
     fn reset_to_defaults_mirrors_session_into_settings(cx: &mut TestAppContext) {
-        let (dialog, session, settings) = mount_dialog(cx);
+        let (dialog, session, settings, cx) = mount_dialog(cx);
         dialog.update(cx, |dialog, cx| {
             dialog.set_model_visible("deepseek", "deepseek-chat", false, cx)
         });
@@ -1027,7 +1032,7 @@ mod tests {
 
         let settings_hidden =
             settings.read_with(cx, |s, _cx| s.settings().hidden_models.clone());
-        cx.update(|app| {
+        cx.update(|_window, app| {
             let session = session.read(app);
             let expected: BTreeMap<String, BTreeSet<String>> = session
                 .all_model_groups()

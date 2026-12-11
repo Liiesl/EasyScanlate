@@ -59,7 +59,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent};
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable as _, InteractiveElement,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    InteractiveElement,
     IntoElement,
     ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement, Styled as _,
     Subscription, Window, div, px,
