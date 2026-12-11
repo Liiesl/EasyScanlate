@@ -1,0 +1,8 @@
+[package]
+name = "easyscanlate-page-decode"
+version.workspace = true
+edition.workspace = true
+description = "Pure page decode functions and tier/scheduler policy (no toolkit dependency)"
+
+[dependencies]
+image = { workspace = true }
