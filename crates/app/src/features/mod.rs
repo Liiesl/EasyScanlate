@@ -15,3 +15,12 @@ pub(crate) mod project;
 // wizard (#118) land in their own issues behind these boundaries.
 pub(crate) mod home;
 pub(crate) mod onboarding;
+
+// P3-06 (#109) SettingsView shell: retained entity, Root dialog
+// host, tab navigation, and search. The shell owns the one
+// Entity<SettingsView> and opens it from the title bar; tab
+// bodies and field descriptors land in #110+ behind this
+// boundary. Allow dead code on internal seams (accessors the
+// later issues consume) until then (project precedent).
+#[allow(dead_code)]
+pub(crate) mod settings_ui;
