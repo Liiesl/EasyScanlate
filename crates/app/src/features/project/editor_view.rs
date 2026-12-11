@@ -60,6 +60,8 @@ use super::panels::results::ResultsPanel;
 // selector (P4-06); re-exported here so the factory seam
 // and this module's tests keep citing them unchanged.
 pub(crate) use super::panels::results::{RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR};
+use super::panels::actions::{ActionsBar, ActionsBarSnapshot};
+use super::toolbar::{ManualToolMode, ToolRail, ToolRailSnapshot};
 
 /// DockArea id recorded in serialized layouts (the host's own
 /// persistence key; never rename without a schema bump).
@@ -80,6 +82,12 @@ pub(crate) const STYLING_PANEL_NAME: &str = "StylingPanel";
 
 /// Debug selector for the whole editor surface.
 pub(crate) const EDITOR_SELECTOR: &str = "project-editor";
+
+/// Key context of the editor region (plan section 5.2).
+/// Issue #124 binds the project Actions under this context and
+/// puts their handlers on this focused region; tracked here
+/// from P4-11 (#130) so the rail/bar dispatch route exists.
+pub(crate) const PROJECT_EDITOR_KEY_CONTEXT: &str = "ProjectEditor";
 /// Debug selector for the Layers placeholder panel body.
 pub(crate) const LAYERS_PANEL_SELECTOR: &str = "project-editor-layers-panel";
 /// Debug selector for the Viewer placeholder panel body.
@@ -305,6 +313,14 @@ fn install_default_layout(
 /// the four panel entities, and the last serialized
 /// DockAreaState snapshot.
 pub(crate) struct ProjectEditor {
+    focus_handle: FocusHandle,
+    /// Cross-cutting coordination state the editor owns
+    /// (plan section 4.2): overlay/inpaint visibility and the
+    /// exclusive manual mode, edited through the rail (#130).
+    /// Legacy defaults: both layers shown, no manual mode.
+    show_overlay_text: bool,
+    show_inpaint_layer: bool,
+    manual_mode: ManualToolMode,
     model: Entity<ProjectModel>,
     dock_area: Entity<DockArea>,
     dock_skin: Rc<DockSkin>,
@@ -405,6 +421,10 @@ impl ProjectEditor {
             });
 
         Self {
+            focus_handle: cx.focus_handle(),
+            show_overlay_text: true,
+            show_inpaint_layer: true,
+            manual_mode: ManualToolMode::None,
             model,
             dock_area,
             dock_skin,
@@ -444,6 +464,88 @@ impl ProjectEditor {
     #[allow(dead_code)]
     pub(crate) fn save_project_as(&self, cx: &mut App) {
         super::io::pick_and_save_as(self.model.clone(), cx);
+    }
+
+    /// Whether the text overlay layer is currently shown.
+    pub(crate) fn show_overlay_text(&self) -> bool {
+        self.show_overlay_text
+    }
+
+    /// Whether the inpaint layer is currently shown.
+    pub(crate) fn show_inpaint_layer(&self) -> bool {
+        self.show_inpaint_layer
+    }
+
+    /// The active manual tool mode, if any.
+    pub(crate) fn manual_mode(&self) -> ManualToolMode {
+        self.manual_mode
+    }
+
+    /// Set overlay-text visibility from the rail toggle's new
+    /// checked state. Notifies only on an actual change.
+    pub(crate) fn set_show_overlay_text(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.show_overlay_text != shown {
+            self.show_overlay_text = shown;
+            cx.notify();
+        }
+    }
+
+    /// Set inpaint-layer visibility from the rail toggle.
+    pub(crate) fn set_show_inpaint_layer(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.show_inpaint_layer != shown {
+            self.show_inpaint_layer = shown;
+            cx.notify();
+        }
+    }
+
+    /// Set the exclusive manual mode from the rail group
+    /// (clicked mode, a switch, or None on exit).
+    pub(crate) fn set_manual_mode(&mut self, mode: ManualToolMode, cx: &mut Context<Self>) {
+        if self.manual_mode != mode {
+            self.manual_mode = mode;
+            cx.notify();
+        }
+    }
+
+    /// Placeholder dispatch seam for Start OCR (#130/#124):
+    /// the actions bar reports here today; issue #124 turns
+    /// this into the StartOcr Action handler and the run
+    /// issue starts the run and feeds its snapshot back.
+    /// Deliberately no fake run state until then.
+    pub(crate) fn start_ocr(&mut self, _cx: &mut Context<Self>) {}
+
+    /// Placeholder dispatch seam for Stop OCR; see start_ocr.
+    pub(crate) fn stop_ocr(&mut self, _cx: &mut Context<Self>) {}
+
+    /// Placeholder dispatch seam for the rail Settings
+    /// button. The settings dialog itself is shell-owned
+    /// (P3-06); the shell seam that replaces this placeholder
+    /// lands with #124's command surface.
+    pub(crate) fn open_settings(&mut self, _cx: &mut Context<Self>) {}
+
+    /// Rail/bar snapshots for this frame (plan section 4.2:
+    /// the editor is the narrow owner that derives them).
+    /// Image presence and the status line come from the
+    /// model today; run-derived fields (bulk busy, OCR
+    /// running, progress) stay at the snapshots' idle
+    /// defaults until the run entities feed them.
+    fn chrome_snapshots(&self, cx: &App) -> (ToolRailSnapshot, ActionsBarSnapshot) {
+        let (has_images, status) = {
+            let model = self.model.read(cx);
+            (
+                model.project().image_count() > 0,
+                model.status().clone(),
+            )
+        };
+        (
+            ToolRailSnapshot::new(
+                has_images,
+                self.show_overlay_text,
+                self.show_inpaint_layer,
+                self.manual_mode,
+            ),
+            ActionsBarSnapshot::new(has_images, status),
+        )
     }
 
     /// The DockArea entity (drag, dock, zoom and dump/load
@@ -549,13 +651,61 @@ impl ProjectEditor {
 }
 
 impl Render for ProjectEditor {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Chrome (#130): the vertical tool rail pinned left of
+        // the dock (never resizable, legacy parity) and the
+        // actions bar across the top of the dock column. The
+        // root is the ProjectEditor key-context region #124
+        // binds Actions on; the rail/bar callbacks wire to
+        // this entity's handler methods for now.
+        let (rail_snapshot, bar_snapshot) = self.chrome_snapshots(cx);
         div()
             .debug_selector(|| EDITOR_SELECTOR.to_string())
+            .track_focus(&self.focus_handle)
+            .key_context(PROJECT_EDITOR_KEY_CONTEXT)
             .flex()
             .flex_1()
             .size_full()
-            .child(self.dock_area.clone().into_any_element())
+            .child(
+                ToolRail::new(rail_snapshot)
+                    .on_toggle_overlay_text(cx.listener(|this, shown: &bool, _window, cx| {
+                        this.set_show_overlay_text(*shown, cx);
+                    }))
+                    .on_toggle_inpaint_layer(cx.listener(|this, shown: &bool, _window, cx| {
+                        this.set_show_inpaint_layer(*shown, cx);
+                    }))
+                    .on_manual_mode_change(cx.listener(
+                        |this, mode: &ManualToolMode, _window, cx| {
+                            this.set_manual_mode(*mode, cx);
+                        },
+                    ))
+                    .on_open_settings(cx.listener(|this, _event, _window, cx| {
+                        this.open_settings(cx);
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(
+                        ActionsBar::new(bar_snapshot)
+                            .on_start_ocr(cx.listener(|this, _event, _window, cx| {
+                                this.start_ocr(cx);
+                            }))
+                            .on_stop_ocr(cx.listener(|this, _event, _window, cx| {
+                                this.stop_ocr(cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .child(self.dock_area.clone().into_any_element()),
+                    ),
+            )
     }
 }
 
@@ -566,7 +716,10 @@ mod tests {
         DockAreaState, DockPlacement, InsertTarget, PanelId, PanelState,
     };
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
+    use gpui_kit::{
+        AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point,
+        px, size,
+    };
 
     use super::{
         DOCK_SCHEMA_VERSION, EDITOR_SELECTOR, LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR,
@@ -576,6 +729,11 @@ mod tests {
     use crate::bootstrap::init_app;
     use crate::features::project::fake::populate_fake_project;
     use crate::features::project::model::ProjectModel;
+    use crate::features::project::panels::actions::{ACTIONS_BAR_SELECTOR, OCR_BUTTON_SELECTOR};
+    use crate::features::project::toolbar::{
+        ManualToolMode, TOOL_RAIL_MANUAL_GROUP_SELECTOR, TOOL_RAIL_OVERLAY_TOGGLE_SELECTOR,
+        TOOL_RAIL_SELECTOR, TOOL_RAIL_SETTINGS_SELECTOR,
+    };
 
     /// Leaf panel names of a serialized DockAreaState in
     /// traversal order (stack/tab containers have no leaf name
@@ -888,5 +1046,104 @@ mod tests {
         assert_all_panels_drawn(cx);
         let state = editor.read_with(cx, |e, cx| e.dump_dock_state(cx));
         assert_eq!(panel_names(&state), default_names());
+    }
+
+    fn click_selector(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx.debug_bounds(selector).expect("click target is drawn");
+        cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+    }
+
+    /// Click one item of the rail's horizontal manual group
+    /// by x-quarter of its drawn bounds (second item = manual
+    /// OCR, the right quarter).
+    fn click_manual_ocr(cx: &mut VisualTestContext) {
+        let bounds = cx
+            .debug_bounds(TOOL_RAIL_MANUAL_GROUP_SELECTOR)
+            .expect("manual group is drawn");
+        let target = point(
+            px(f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.75),
+            px(f32::from(bounds.center().y)),
+        );
+        cx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+    }
+
+    fn redraw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+    }
+
+    /// Acceptance (#130): the actions bar and tool rail mount
+    /// around the dock in the real editor, every control
+    /// draws, real clicks flip the editor-owned overlay and
+    /// manual-mode state (enter, then exit on re-click), and
+    /// the Start OCR / Settings placeholder dispatch runs
+    /// without inventing run or dialog state.
+    #[gpui_kit::test]
+    fn actions_bar_and_tool_rail_render_and_dispatch(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let model = fake_model(cx);
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            ProjectEditor::new(window, model.clone(), cx)
+        });
+        redraw(cx);
+
+        for selector in [
+            TOOL_RAIL_SELECTOR,
+            TOOL_RAIL_OVERLAY_TOGGLE_SELECTOR,
+            TOOL_RAIL_MANUAL_GROUP_SELECTOR,
+            TOOL_RAIL_SETTINGS_SELECTOR,
+            ACTIONS_BAR_SELECTOR,
+            OCR_BUTTON_SELECTOR,
+        ] {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is drawn"));
+            assert!(
+                f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0,
+                "{selector} has positive size: {bounds:?}"
+            );
+        }
+        assert_all_panels_drawn(cx);
+
+        // Legacy defaults on the fake project (one image):
+        // both layers shown, no manual mode.
+        editor.read_with(cx, |e, _cx| {
+            assert!(e.show_overlay_text());
+            assert!(e.show_inpaint_layer());
+            assert_eq!(e.manual_mode(), ManualToolMode::None);
+        });
+
+        // Overlay toggle click flips editor state off.
+        click_selector(cx, TOOL_RAIL_OVERLAY_TOGGLE_SELECTOR);
+        redraw(cx);
+        editor.read_with(cx, |e, _cx| {
+            assert!(!e.show_overlay_text(), "overlay toggle flips editor state");
+        });
+
+        // Manual OCR: first click enters, re-clicking the
+        // checked group item exits back to None.
+        click_manual_ocr(cx);
+        redraw(cx);
+        editor.read_with(cx, |e, _cx| {
+            assert_eq!(e.manual_mode(), ManualToolMode::Ocr);
+        });
+        click_manual_ocr(cx);
+        redraw(cx);
+        editor.read_with(cx, |e, _cx| {
+            assert_eq!(e.manual_mode(), ManualToolMode::None);
+        });
+
+        // Placeholder dispatch seams run cleanly and invent
+        // no state: Settings (shell-owned dialog) and Start
+        // OCR (run entities land separately).
+        click_selector(cx, TOOL_RAIL_SETTINGS_SELECTOR);
+        click_selector(cx, OCR_BUTTON_SELECTOR);
+        redraw(cx);
+        editor.read_with(cx, |e, _cx| {
+            assert_eq!(e.manual_mode(), ManualToolMode::None);
+            assert!(!e.show_overlay_text());
+        });
     }
 }
