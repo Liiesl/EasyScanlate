@@ -44,7 +44,7 @@ use std::path::{Path, PathBuf};
 
 use easyscanlate_mmtl::InpaintImageData;
 use easyscanlate_model::{ImageId, Project};
-use gpui_kit::{App, Context, Entity};
+use gpui_kit::{App, AppContext as _, Context, Entity};
 
 use super::model::ProjectModel;
 use super::project_settings::project_title;
@@ -559,7 +559,7 @@ mod tests {
 
         let model = cx.new(|_| ProjectModel::new(Project::new()));
         let (entry_id, profile_id) = model.update(cx, |model, cx| {
-            let image_id = model.add_image(png.to_string_lossy().into_owned(), 2.0, 2.0);
+            let image_id = model.add_image(png.to_string_lossy().into_owned(), 2.0, 2.0, cx);
             let ids = model
                 .append_ocr_for_image(
                     image_id,
@@ -582,7 +582,7 @@ mod tests {
 
         // Failed save (parent dir does not exist): still dirty,
         // no path recorded, failure in the status line.
-        save_as_to(model.clone(), bad, cx);
+        cx.update(|cx| save_as_to(model.clone(), bad, cx));
         cx.run_until_parked();
         model.update(cx, |model, _cx| {
             assert!(model.is_dirty(), "failed save must not clear dirty");
@@ -595,7 +595,7 @@ mod tests {
         });
 
         // Successful save-as: dirty clears, path recorded.
-        save_as_to(model.clone(), good.clone(), cx);
+        cx.update(|cx| save_as_to(model.clone(), good.clone(), cx));
         cx.run_until_parked();
         model.update(cx, |model, _cx| {
             assert!(!model.is_dirty(), "successful save clears dirty");
@@ -609,7 +609,7 @@ mod tests {
             model.set_translation(entry_id, Some("Edited".to_string()), cx);
         });
         assert!(model.update(cx, |model, _cx| model.is_dirty()));
-        save(model.clone(), cx);
+        cx.update(|cx| save(model.clone(), cx));
         cx.run_until_parked();
         model.update(cx, |model, _cx| {
             assert!(!model.is_dirty());
@@ -640,7 +640,7 @@ mod tests {
 
         let model = cx.new(|_| ProjectModel::new(Project::new()));
         model.update(cx, |model, cx| {
-            model.add_image(png.to_string_lossy().into_owned(), 2.0, 2.0);
+            model.add_image(png.to_string_lossy().into_owned(), 2.0, 2.0, cx);
         });
         let original_id = model.update(cx, |model, _cx| {
             model
@@ -650,14 +650,14 @@ mod tests {
                 .to_string()
         });
 
-        save_as_to(model.clone(), first.clone(), cx);
+        cx.update(|cx| save_as_to(model.clone(), first.clone(), cx));
         cx.run_until_parked();
         let after_first = model.update(cx, |model, _cx| {
             model.project().project_id().expect("id kept").to_string()
         });
         assert_eq!(after_first, original_id, "first save keeps the id");
 
-        save_as_to(model.clone(), second.clone(), cx);
+        cx.update(|cx| save_as_to(model.clone(), second.clone(), cx));
         cx.run_until_parked();
         let forked_id = model.update(cx, |model, _cx| {
             assert_eq!(model.mmtl_path(), Some(second.as_path()));
@@ -668,7 +668,7 @@ mod tests {
             load_project_from_disk(&second).expect("load second").project;
         assert_eq!(on_disk.project_id(), Some(forked_id.as_str()));
 
-        save_as_to(model.clone(), second.clone(), cx);
+        cx.update(|cx| save_as_to(model.clone(), second.clone(), cx));
         cx.run_until_parked();
         let after_same = model.update(cx, |model, _cx| {
             model.project().project_id().expect("id kept").to_string()
@@ -693,7 +693,7 @@ mod tests {
         save_project_to_disk(&project, &[], &dest).expect("fixture save");
 
         let model = cx.new(|_| ProjectModel::new(Project::new()));
-        open_path(model.clone(), dest.clone(), cx);
+        cx.update(|cx| open_path(model.clone(), dest.clone(), cx));
         cx.run_until_parked();
         model.update(cx, |model, _cx| {
             assert!(!model.is_dirty(), "freshly loaded project is clean");
@@ -721,7 +721,7 @@ mod tests {
             model.set_translation(entry_id, Some("Unsaved edit".to_string()), cx);
         });
         assert!(model.update(cx, |model, _cx| model.is_dirty()));
-        open_path(model.clone(), dest.clone(), cx);
+        cx.update(|cx| open_path(model.clone(), dest.clone(), cx));
         cx.run_until_parked();
         model.update(cx, |model, _cx| {
             assert!(model.is_dirty(), "dedup-open preserves dirty");
@@ -754,7 +754,7 @@ mod tests {
 
         let model = cx.new(|_| ProjectModel::new(Project::new()));
 
-        open_path(model.clone(), missing.clone(), cx);
+        cx.update(|cx| open_path(model.clone(), missing.clone(), cx));
         cx.run_until_parked();
         model.update(cx, |model, _cx| {
             assert_eq!(
@@ -765,7 +765,7 @@ mod tests {
             assert!(!model.is_dirty());
         });
 
-        open_path(model.clone(), invalid, cx);
+        cx.update(|cx| open_path(model.clone(), invalid, cx));
         cx.run_until_parked();
         model.update(cx, |model, _cx| {
             assert!(
