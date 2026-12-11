@@ -5,16 +5,19 @@
 //! Stored at `<config_dir>/color_library.json` (sibling of the confy TOML),
 //! so large libraries do not bloat `default-config.toml`.
 //!
-//! Types here are plain DTOs (`[u8; 4]` RGBA, `f32` offsets) with no `iced`
-//! dependency; the `ui`/`app` boundary converts to/from
-//! `neverliie_iced_widgets::color_picker::{SwatchSet, PickedValue}`.
+//! Types here are plain DTOs (`[u8; 4]` RGBA, `f32` offsets) with no toolkit
+//! dependency; the `ui`/`app` boundary (outside this crate) converts
+//! to/from its color-picker widget types. No widget or picker type
+//! appears in this crate's public API.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Max swatches per set, mirroring the widget limit.
+/// Max swatches per set (persistence limit enforced by
+/// [`StoredLibrary::sanitized`]).
 pub const MAX_SWATCHES_PER_SET: usize = 24;
-/// Max recent colors, mirroring the widget limit.
+/// Max recent colors (persistence limit enforced by
+/// [`StoredLibrary::sanitized`]).
 pub const MAX_RECENT: usize = 12;
 /// File name inside the config dir.
 pub const FILE_NAME: &str = "color_library.json";
@@ -74,7 +77,7 @@ impl Default for StoredLibrary {
 }
 
 impl StoredLibrary {
-    /// Clamp offsets, truncate to widget limits, restore the Default set
+    /// Clamp offsets, truncate to library limits, restore the Default set
     /// when empty and clamp `active_tab`. Idempotent.
     pub fn sanitized(mut self) -> Self {
         for set in &mut self.sets {
@@ -90,7 +93,7 @@ impl StoredLibrary {
             }
             set.colors.truncate(MAX_SWATCHES_PER_SET);
         }
-        // Gradients with wrong stop counts are kept as-is; the widget layer
+        // Gradients with wrong stop counts are kept as-is; the UI adapter
         // drops malformed ones on conversion (expects exactly 2 stops).
         self.recents.truncate(MAX_RECENT);
         if self.sets.is_empty() {
@@ -228,5 +231,107 @@ mod tests {
         assert_eq!(clean.sets.len(), 1);
         assert_eq!(clean.active_tab, 0);
         assert_eq!(clean.recents.len(), MAX_RECENT);
+    }
+
+    #[test]
+    fn sanitized_clamps_offsets_names_and_active_tab() {
+        let lib = StoredLibrary {
+            sets: vec![
+                StoredSwatchSet {
+                    name: "  ".to_string(),
+                    colors: vec![StoredPicked::Gradient {
+                        stops: vec![
+                            StoredStop {
+                                offset: -1.0,
+                                rgba: [0, 0, 0, 255],
+                            },
+                            StoredStop {
+                                offset: 2.0,
+                                rgba: [255, 255, 255, 255],
+                            },
+                        ],
+                    }],
+                },
+                StoredSwatchSet {
+                    name: "Other".to_string(),
+                    colors: vec![
+                        StoredPicked::Solid {
+                            rgba: [1, 2, 3, 255]
+                        };
+                        MAX_SWATCHES_PER_SET + 3
+                    ],
+                },
+            ],
+            recents: vec![],
+            active_tab: 99,
+        };
+        let clean = lib.sanitized();
+        // Blank set names fall back to the default name.
+        assert_eq!(clean.sets[0].name, "Default");
+        // Gradient offsets clamp into `0..=1`.
+        match &clean.sets[0].colors[0] {
+            StoredPicked::Gradient { stops } => {
+                assert_eq!(stops[0].offset, 0.0);
+                assert_eq!(stops[1].offset, 1.0);
+            }
+            other => panic!("expected gradient, got {other:?}"),
+        }
+        // Per-set colors truncate to the library limit.
+        assert_eq!(clean.sets[1].colors.len(), MAX_SWATCHES_PER_SET);
+        // `active_tab` clamps to the last set when several sets exist.
+        assert_eq!(clean.active_tab, 1);
+    }
+
+    #[test]
+    fn sanitized_keeps_malformed_gradients_for_the_adapter_to_drop() {
+        // The settings DTO layer does not interpret gradients: a
+        // one-stop gradient survives `sanitized()` unchanged so the
+        // UI adapter remains the single place that drops malformed
+        // (not exactly 2-stop) values on conversion.
+        let lib = StoredLibrary {
+            sets: vec![StoredSwatchSet {
+                name: "Mine".to_string(),
+                colors: vec![StoredPicked::Gradient {
+                    stops: vec![StoredStop {
+                        offset: 0.5,
+                        rgba: [9, 9, 9, 255],
+                    }],
+                }],
+            }],
+            recents: vec![],
+            active_tab: 0,
+        };
+        assert_eq!(lib.clone().sanitized(), lib);
+    }
+
+    #[test]
+    fn picked_json_mapping_uses_tagged_shape_and_round_trips() {
+        let solid = StoredPicked::Solid {
+            rgba: [255, 0, 0, 255],
+        };
+        let text = serde_json::to_string(&solid).unwrap();
+        assert!(text.contains("\"type\":\"solid\""), "{text}");
+        assert!(text.contains("\"rgba\":[255,0,0,255]"), "{text}");
+        assert_eq!(serde_json::from_str::<StoredPicked>(&text).unwrap(), solid);
+
+        let gradient = StoredPicked::Gradient {
+            stops: vec![
+                StoredStop {
+                    offset: 0.0,
+                    rgba: [0, 0, 0, 255],
+                },
+                StoredStop {
+                    offset: 1.0,
+                    rgba: [255, 255, 255, 255],
+                },
+            ],
+        };
+        let text = serde_json::to_string(&gradient).unwrap();
+        assert!(text.contains("\"type\":\"gradient\""), "{text}");
+        assert!(text.contains("\"offset\":0.0"), "{text}");
+        assert_eq!(
+            serde_json::from_str::<StoredPicked>(&text).unwrap(),
+            gradient
+        );
     }
 }

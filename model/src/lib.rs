@@ -28,6 +28,12 @@
 //!   `ModelEvent`; the hub `src/app.rs: Message::Model(ModelEvent)` consumes it
 //!   inline via `handle_model_event` (no channel). Raw mutators are `pub(crate)`
 //!   or batch-only; app code must go through `*_with_event`.
+//! - Toolkit-free boundary: colors are plain `[u8; 4]` RGBA bytes and
+//!   hex parse/format ([`parse_hex_rgba`], [`format_hex_rgba`],
+//!   [`is_valid_hex_input`]) is pure logic here — no widget/picker types.
+//!   Domain text stays owned `String`/`&str`; a UI layer that retains
+//!   text across frames converts it to its own retained-text type
+//!   (GPUI `SharedString`) at that layer's boundary, not in this crate.
 //! - `InpaintPatch` is first-class with stable `InpaintId` (model holds
 //!   `bounds`+`image_id`; pixels/`Handle` live outside in `ui::LoadedImage` /
 //!   `mmtl` temp dir).
@@ -54,5 +60,6 @@ pub use style::{
     ALL_FONTS_LABEL, ANIME_ACE_FAMILY, AUGIE_FAMILY, BUNDLED_FONTS, CapsMode, DEFAULT_FONT_FAMILY,
     EntryStyle, FEATURED_FONTS_LABEL, FUZZY_BUBBLES_FAMILY, KOMIKA_BOO_FAMILY, KOMIKA_HAND_FAMILY,
     KOMIKA_JAM_FAMILY, KOMIKA_SLICK_FAMILY, KOMIKA_SLIM_FAMILY, NANUM_PEN_FAMILY, TextAlign,
-    TextGradientDir, apply_caps, partition_featured_fonts, title_case,
+    TextGradientDir, apply_caps, format_hex_rgba, is_valid_hex_input, parse_hex_rgba,
+    partition_featured_fonts, title_case,
 };

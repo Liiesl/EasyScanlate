@@ -2,6 +2,14 @@
 //! selected, the model picker lists and the free-only filter. The app stores
 //! one of these and forwards `UiEvent`s to it; the crate owns all rules
 //! (catalog ordering, selection fallback, model list sync).
+//!
+//! Retained-text boundary: [`ModelPair`]/[`ModelGroup`] are plain owned
+//! `String` tuples — toolkit-free domain data, no `gpui`/`iced` type and
+//! no `SharedString` in this crate. [`Session::model_groups`] lends the
+//! internal cache for the current frame; [`Session::all_model_groups`]
+//! returns owned clones. A GPUI view that retains provider/model labels
+//! converts them to `SharedString` when storing them in view state; the
+//! legacy Iced view clones the `String`s instead.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 

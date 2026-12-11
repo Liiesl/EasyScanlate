@@ -11,6 +11,23 @@
 //! by tag, so the order the model emits the lines in does not matter. The
 //! result is a `Vec<String>` aligned with the input order, which the app
 //! stores into the selected profile named `english(auto)` style.
+//!
+//! ## Retained-text boundary
+//!
+//! [`Provider`]/[`Model`] are transport/domain DTOs (models-mirror JSON),
+//! so their fields stay owned `String` and the deserialized payload is
+//! kept intact — this crate depends on no UI toolkit. Text accessors
+//! lend borrows tied to `&self` ([`Model::display_name`],
+//! [`Provider::model_display_name`]); [`Provider::selectable_models`]
+//! returns owned wire ids. A UI layer that retains any of this text
+//! across frames — GPUI labels/titles held in a View/Entity — converts
+//! it at its own boundary (to GPUI `SharedString`, cloned once when
+//! stored in view state); a `&str` borrowed from here is only for the
+//! current call/frame. Static catalog text ([`LANGUAGES`],
+//! [`RECOMMENDED`]) is `&'static str` and needs no allocation to wrap.
+//! Mutable editing buffers stay `String` in the UI layer and convert
+//! when ready; formatted presentation text lives in the UI/view model,
+//! never written back into these DTOs.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;

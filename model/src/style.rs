@@ -205,17 +205,102 @@ fn default_opaque_black() -> [u8; 4] {
     [0, 0, 0, 255]
 }
 
-/// Section titles of the font-picker dropdown.
+/// Parses a hex color string into plain RGBA bytes (the domain color
+/// representation used by [`EntryStyle`] and the settings color library).
+///
+/// Accepts the short and long forms plus the styling panel's `"None"`
+/// (fully transparent) sentinel. Trims whitespace, strips an optional
+/// leading `#`, case-insensitive. Accepted digit lengths: `3`
+/// (`RGB` -> `RRGGBB`), `4` (`RGBA`), `6` (`RRGGBB`), `8` (`RRGGBBAA`).
+/// Short forms expand each nibble (e.g. `"f80"` -> `[255, 136, 0]`).
+/// Missing alpha defaults to `255`. Returns `None` for any other length,
+/// non-hex digits, or an empty string. `"None"`/`"none"` (any case)
+/// yields `[0, 0, 0, 0]`; for strict hex-only checks see
+/// [`is_valid_hex_input`], which accepts `"None"` too.
+///
+/// Toolkit-free: callers in a UI crate map the returned bytes to their
+/// own color type (e.g. an Iced or GPUI color) at that crate's boundary.
+pub fn parse_hex_rgba(s: &str) -> Option<[u8; 4]> {
+    let trimmed = s.trim();
+    if trimmed.eq_ignore_ascii_case("none") {
+        return Some([0, 0, 0, 0]);
+    }
+    let s = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if s.is_empty() {
+        return None;
+    }
+    parse_hex_digits(s)
+}
+
+/// Formats RGBA bytes as the canonical hex label: `"None"` for fully
+/// transparent (`a == 0`, the styling panel's transparent sentinel),
+/// `"#RRGGBB"` (uppercase) for opaque colors, otherwise `"#RRGGBBAA"`.
+pub fn format_hex_rgba(rgba: [u8; 4]) -> String {
+    let [r, g, b, a] = rgba;
+    if a == 0 {
+        "None".to_string()
+    } else if a == 255 {
+        format!("#{r:02X}{g:02X}{b:02X}")
+    } else {
+        format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
+    }
+}
+
+/// Returns `true` if `s` (with optional `#` and surrounding whitespace)
+/// is a valid hex color or `"None"`. Used to decide when a typed hex
+/// buffer can be live-applied.
+pub fn is_valid_hex_input(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.eq_ignore_ascii_case("none") {
+        return true;
+    }
+    let s = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    parse_hex_digits(s).is_some()
+}
+
+/// Parses hex digits (already stripped of `#`) into RGBA bytes.
+fn parse_hex_digits(s: &str) -> Option<[u8; 4]> {
+    let digits: Vec<char> = s.chars().collect();
+    let expand = matches!(digits.len(), 3 | 4);
+    if !matches!(digits.len(), 3 | 4 | 6 | 8) || !digits.iter().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let nibble = |c: char| c.to_digit(16).unwrap_or(0) as u8;
+    let byte = |hi: char, lo: char| (nibble(hi) << 4) | nibble(lo);
+    let (r, g, b) = if expand {
+        (
+            byte(digits[0], digits[0]),
+            byte(digits[1], digits[1]),
+            byte(digits[2], digits[2]),
+        )
+    } else {
+        (
+            byte(digits[0], digits[1]),
+            byte(digits[2], digits[3]),
+            byte(digits[4], digits[5]),
+        )
+    };
+    let a = match digits.len() {
+        3 | 6 => 255,
+        4 => byte(digits[3], digits[3]),
+        _ => byte(digits[6], digits[7]),
+    };
+    Some([r, g, b, a])
+}
+
+/// Display labels for the featured / all-fonts sections of a font
+/// selection list. Plain `&'static str` domain constants; a UI layer
+/// wraps them in its retained-text type when rendering.
 pub const FEATURED_FONTS_LABEL: &str = "Featured";
 pub const ALL_FONTS_LABEL: &str = "All fonts";
 
 /// Split `installed` (the sorted, deduped union of system + bundled families)
-/// into `(featured, rest)` index lists for the font-picker dropdown.
+/// into `(featured, rest)` index lists for a font selection list.
 ///
 /// - `featured` holds indices into `installed` in the curated
 ///   [`BUNDLED_FONTS`] order, matched case-insensitively; bundled names
-///   missing from `installed` are skipped. Indices borrow from the caller's
-///   slice so dropdown labels can borrow them for the widget lifetime.
+///   missing from `installed` are skipped. Indices refer to the caller's
+///   slice, so names can be borrowed from it while the caller holds it.
 /// - `rest` holds the remaining indices in `installed` order (the "All
 ///   fonts" section is deduped against Featured).
 pub fn partition_featured_fonts(installed: &[String]) -> (Vec<usize>, Vec<usize>) {
@@ -289,7 +374,7 @@ pub struct EntryStyle {
     pub gradient_b: [u8; 4],
     /// Gradient direction, used when `text_gradient`.
     pub gradient_dir: TextGradientDir,
-    /// Gradient angle in degrees (`0..360`, widget convention: `0` =
+    /// Gradient angle in degrees (`0..360`, color convention: `0` =
     /// bottom→top, `90` = left→right, `180` = top→bottom). New code reads
     /// this; `gradient_dir` stays for back-compat until the MMTL migration
     /// is wired.
@@ -471,5 +556,47 @@ mod tests {
         let (featured, rest) = partition_featured_fonts(&installed);
         assert_eq!(featured, vec![0]);
         assert_eq!(rest, vec![1]);
+    }
+
+    #[test]
+    fn parse_hex_rgba_accepts_all_lengths_and_none() {
+        // 6-digit, with and without '#'
+        assert_eq!(parse_hex_rgba("#FF8000"), Some([255, 128, 0, 255]));
+        assert_eq!(parse_hex_rgba("FF8000"), Some([255, 128, 0, 255]));
+        // 3-digit short form expands each nibble
+        assert_eq!(parse_hex_rgba("#F80"), Some([255, 136, 0, 255]));
+        // 8-digit with alpha; 4-digit short form with alpha
+        assert_eq!(parse_hex_rgba("#FF800080"), Some([255, 128, 0, 128]));
+        assert_eq!(parse_hex_rgba("#F80A"), Some([255, 136, 0, 170]));
+        // surrounding whitespace and case-insensitivity
+        assert_eq!(parse_hex_rgba("  #ff8000  "), Some([255, 128, 0, 255]));
+        // "None" sentinel (any case) is fully transparent
+        assert_eq!(parse_hex_rgba("None"), Some([0, 0, 0, 0]));
+        assert_eq!(parse_hex_rgba("none"), Some([0, 0, 0, 0]));
+        // invalid lengths, non-hex digits, and empty input
+        assert_eq!(parse_hex_rgba("#12"), None);
+        assert_eq!(parse_hex_rgba("#12345"), None);
+        assert_eq!(parse_hex_rgba("GGGGGG"), None);
+        assert_eq!(parse_hex_rgba(""), None);
+    }
+
+    #[test]
+    fn format_hex_rgba_formats_none_and_rgb_and_rgba() {
+        assert_eq!(format_hex_rgba([0, 0, 0, 0]), "None");
+        assert_eq!(format_hex_rgba([0x12, 0x34, 0x56, 255]), "#123456");
+        assert_eq!(format_hex_rgba([0x12, 0x34, 0x56, 0x80]), "#12345680");
+        // format -> parse round-trips for opaque and alpha colors
+        for rgba in [[255, 128, 0, 255], [0x12, 0x34, 0x56, 0x80]] {
+            assert_eq!(parse_hex_rgba(&format_hex_rgba(rgba)), Some(rgba));
+        }
+    }
+
+    #[test]
+    fn is_valid_hex_input_mirrors_parse() {
+        assert!(is_valid_hex_input("#ff8000"));
+        assert!(is_valid_hex_input("None"));
+        assert!(!is_valid_hex_input("#12"));
+        assert!(!is_valid_hex_input("zzzz"));
+        assert!(!is_valid_hex_input(""));
     }
 }

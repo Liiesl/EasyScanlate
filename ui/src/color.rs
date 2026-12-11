@@ -162,17 +162,11 @@ pub fn shadow_value(
 /// The uppercase hex value of `color`, or "None" for fully transparent
 /// colors (matching the mockup's background swatch). Used by the styling
 /// panel's hex inputs: `a==0` → `"None"`, `a==255` → `"#RRGGBB"`,
-/// otherwise `"#RRGGBBAA"`. Kept here so app handlers and widgets share the
-/// same canonical display.
+/// otherwise `"#RRGGBBAA"`. The pure byte-level formatting lives in
+/// `easyscanlate_model::format_hex_rgba`; this adapter only maps the
+/// Iced `Color` to/from RGBA bytes at the UI boundary.
 pub fn hex_label(color: Color) -> String {
-    let [r, g, b, a] = color.into_rgba8();
-    if a == 0 {
-        "None".to_string()
-    } else if a == 255 {
-        format!("#{r:02X}{g:02X}{b:02X}")
-    } else {
-        format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
-    }
+    easyscanlate_model::format_hex_rgba(color.into_rgba8())
 }
 
 /// Parses a hex string into a `Color`, accepting the picker's short and long
@@ -186,59 +180,15 @@ pub fn hex_label(color: Color) -> String {
 /// where the styling panel wants fully transparent. For strict hex-only
 /// callers, check `is_valid_hex` before.
 pub fn parse_hex_color(s: &str) -> Option<Color> {
-    let trimmed = s.trim();
-    if trimmed.eq_ignore_ascii_case("none") {
-        return Some(Color::from_rgba8(0, 0, 0, 0.0));
-    }
-    let s = trimmed.strip_prefix('#').unwrap_or(trimmed);
-    if s.is_empty() {
-        return None;
-    }
-    parse_hex_digits(s).map(|(r, g, b, a)| Color::from_rgba8(r, g, b, a as f32 / 255.0))
+    easyscanlate_model::parse_hex_rgba(s)
+        .map(|[r, g, b, a]| Color::from_rgba8(r, g, b, a as f32 / 255.0))
 }
 
 /// Returns `true` if `s` (with optional `#` and surrounding whitespace) is a
 /// valid hex color or `"None"`. Used to decide when a typed hex buffer can be
 /// live-applied.
 pub fn is_valid_hex_input(s: &str) -> bool {
-    let trimmed = s.trim();
-    if trimmed.eq_ignore_ascii_case("none") {
-        return true;
-    }
-    let s = trimmed.strip_prefix('#').unwrap_or(trimmed);
-    parse_hex_digits(s).is_some()
-}
-
-/// Parses hex digits (already stripped `#`) into `(r,g,b,a)`. Duplicates the
-/// `neverliie_iced_widgets::color_picker::color::parse_hex_digits` logic so
-/// the ui crate has no internal dep on the picker's private module.
-fn parse_hex_digits(s: &str) -> Option<(u8, u8, u8, u8)> {
-    let digits: Vec<char> = s.chars().collect();
-    let expand = matches!(digits.len(), 3 | 4);
-    if !matches!(digits.len(), 3 | 4 | 6 | 8) || !digits.iter().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    let nibble = |c: char| c.to_digit(16).unwrap_or(0) as u8;
-    let byte = |hi: char, lo: char| (nibble(hi) << 4) | nibble(lo);
-    let (r, g, b) = if expand {
-        (
-            byte(digits[0], digits[0]),
-            byte(digits[1], digits[1]),
-            byte(digits[2], digits[2]),
-        )
-    } else {
-        (
-            byte(digits[0], digits[1]),
-            byte(digits[2], digits[3]),
-            byte(digits[4], digits[5]),
-        )
-    };
-    let a = match digits.len() {
-        3 | 6 => 255,
-        4 => byte(digits[3], digits[3]),
-        _ => byte(digits[6], digits[7]),
-    };
-    Some((r, g, b, a))
+    easyscanlate_model::is_valid_hex_input(s)
 }
 
 #[cfg(test)]
@@ -296,5 +246,106 @@ mod tests {
         assert!(is_valid_hex_input("None"));
         assert!(!is_valid_hex_input("#12"));
         assert!(!is_valid_hex_input("zzzz"));
+    }
+
+    #[test]
+    fn library_mapping_round_trips_solid_and_two_stop_gradient() {
+        use easyscanlate_settings::color_library::{
+            StoredLibrary, StoredPicked, StoredStop, StoredSwatchSet,
+        };
+        let lib = StoredLibrary {
+            sets: vec![
+                StoredSwatchSet {
+                    name: "Mine".to_string(),
+                    colors: vec![
+                        StoredPicked::Solid {
+                            rgba: [255, 0, 0, 255],
+                        },
+                        StoredPicked::Gradient {
+                            stops: vec![
+                                StoredStop {
+                                    offset: 0.0,
+                                    rgba: [0, 0, 0, 255],
+                                },
+                                StoredStop {
+                                    offset: 1.0,
+                                    rgba: [255, 255, 255, 255],
+                                },
+                            ],
+                        },
+                    ],
+                },
+                StoredSwatchSet {
+                    name: "Other".to_string(),
+                    colors: vec![],
+                },
+            ],
+            recents: vec![StoredPicked::Solid {
+                rgba: [1, 2, 3, 255],
+            }],
+            active_tab: 1,
+        };
+        let (sets, recents, active) = library_to_widget(&lib);
+        assert_eq!(active, 1);
+        assert_eq!(library_from_widget(&sets, &recents, active), lib.sanitized());
+    }
+
+    #[test]
+    fn library_to_widget_drops_malformed_gradients_and_defaults_empty_sets() {
+        use easyscanlate_settings::color_library::{
+            StoredLibrary, StoredPicked, StoredStop, StoredSwatchSet,
+        };
+        // Gradients that are not exactly 2 stops are dropped by this
+        // adapter (the settings DTO layer keeps them as-is).
+        let lib = StoredLibrary {
+            sets: vec![StoredSwatchSet {
+                name: "Mine".to_string(),
+                colors: vec![
+                    StoredPicked::Solid {
+                        rgba: [255, 0, 0, 255],
+                    },
+                    StoredPicked::Gradient {
+                        stops: vec![StoredStop {
+                            offset: 0.5,
+                            rgba: [9, 9, 9, 255],
+                        }],
+                    },
+                ],
+            }],
+            recents: vec![StoredPicked::Gradient {
+                stops: vec![
+                    StoredStop {
+                        offset: 0.0,
+                        rgba: [0, 0, 0, 255],
+                    },
+                    StoredStop {
+                        offset: 0.5,
+                        rgba: [9, 9, 9, 255],
+                    },
+                    StoredStop {
+                        offset: 1.0,
+                        rgba: [255, 255, 255, 255],
+                    },
+                ],
+            }],
+            active_tab: 0,
+        };
+        let (sets, recents, active) = library_to_widget(&lib);
+        let back = library_from_widget(&sets, &recents, active);
+        assert_eq!(back.sets.len(), 1);
+        assert_eq!(back.sets[0].colors.len(), 1);
+        assert!(back.recents.is_empty());
+
+        // An empty set list falls back to one "Default" set.
+        let empty = StoredLibrary {
+            sets: vec![],
+            recents: vec![],
+            active_tab: 3,
+        };
+        let (sets, recents, active) = library_to_widget(&empty);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].name().to_string(), "Default");
+        assert!(recents.is_empty());
+        assert_eq!(active, 0);
     }
 }
