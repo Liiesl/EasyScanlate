@@ -15,4 +15,4 @@ releases.*.json
 assets.*.json
 EasyScanlate-Installer.exe
 /legacy
-docs/
+/docs/
