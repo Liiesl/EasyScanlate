@@ -38,10 +38,13 @@
 //! serialize seam; writing the snapshot to disk (debounced,
 //! per the Dock guide) belongs to the open/save issue.
 //!
-//! Out of scope here (later issues): real panel content,
-//! the viewer Element and page decode, project IO, and
-//! engine runs. Nothing in this module touches the legacy
-//! Iced tree.
+//! The Viewer panel body is replaced in place by issue
+//! #132: it hosts the static PageList over the basic
+//! PageCache (the full viewer Element arrives in Phase 5).
+//! Out of scope here (later issues): the remaining real
+//! panel content, the viewer Element, project IO (landed
+//! in io.rs), and engine runs. Nothing in this module
+//! touches the legacy Iced tree.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -55,6 +58,7 @@ use gpui_kit::*;
 
 use super::layout::{self, DefaultLayoutSizes};
 use super::model::ProjectModel;
+use super::page_list::PageList;
 use super::panels::results::ResultsPanel;
 // The Results panel owns its stable persisted name and
 // selector (P4-06); re-exported here so the factory seam
@@ -192,11 +196,81 @@ placeholder_panel!(
     LayersPanel, LAYERS_PANEL_NAME, "Layers", LAYERS_PANEL_SELECTOR,
     "Inpaint layers arrive in a later issue."
 );
-placeholder_panel!(
-    /// Viewer placeholder panel (Phase 5 replaces the body).
-    ViewerPanel, VIEWER_PANEL_NAME, "Viewer", VIEWER_PANEL_SELECTOR,
-    "The page viewer arrives in a later issue."
-);
+/// Viewer panel entity (issue #132; the Phase 5 custom
+/// viewer Element replaces this body in place, keeping the
+/// entity type and panel_name). Today it hosts the static
+/// PageList: the model-ordered column of page images
+/// decoded off-thread into the basic PageCache. The panel
+/// keeps the shared model handle its tests and factories
+/// bind through; PageList observes the model itself.
+pub(crate) struct ViewerPanel {
+    model: Entity<ProjectModel>,
+    page_list: Entity<PageList>,
+    focus_handle: FocusHandle,
+}
+
+impl ViewerPanel {
+    pub(crate) fn new(model: Entity<ProjectModel>, cx: &mut Context<Self>) -> Self {
+        let page_list = cx.new(|cx| PageList::new(model.clone(), cx));
+        Self {
+            model,
+            page_list,
+            focus_handle: cx.focus_handle(),
+        }
+    }
+
+    /// The shared project model this panel renders from.
+    pub(crate) fn model(&self) -> &Entity<ProjectModel> {
+        &self.model
+    }
+
+    /// The static page list hosted in the viewer (basic
+    /// seam; Phase 5 paints pages from the same cache).
+    pub(crate) fn page_list(&self) -> &Entity<PageList> {
+        &self.page_list
+    }
+}
+
+impl EventEmitter<PanelEvent> for ViewerPanel {}
+
+impl Focusable for ViewerPanel {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl BasePanel for ViewerPanel {
+    fn panel_name(&self) -> &'static str {
+        VIEWER_PANEL_NAME
+    }
+}
+
+impl Panel for ViewerPanel {
+    fn tab_name(&self, _cx: &App) -> Option<SharedString> {
+        Some(SharedString::from("Viewer"))
+    }
+
+    fn title(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div().child("Viewer")
+    }
+}
+
+impl Render for ViewerPanel {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .debug_selector(|| VIEWER_PANEL_SELECTOR.to_string())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .size_full()
+            .child(self.page_list.clone().into_any_element())
+    }
+}
+
 placeholder_panel!(
     /// Styling placeholder panel (P4-08 replaces the body).
     StylingPanel, STYLING_PANEL_NAME, "Styling", STYLING_PANEL_SELECTOR,
