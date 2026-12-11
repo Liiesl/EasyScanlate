@@ -2666,6 +2666,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "easyscanlate-translation-session"
+version = "0.1.0"
+dependencies = [
+ "easyscanlate-settings",
+ "easyscanlate-translation",
+ "gpui-kit",
+]
+
+[[package]]
 name = "easyscanlate-ui"
 version = "0.1.0"
 dependencies = [
