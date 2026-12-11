@@ -10,13 +10,22 @@
 //! hosts it behind the onboarding gate; feature logic stays behind
 //! this boundary.
 //!
-//! The New Project dialog (`new_project/`, #106) joins this module
-//! as a sibling when it merges; HomeView's New Project button
-//! already routes through the seam described in `home_view.rs`.
+//! #105 (P3-02) adds the interaction layer on the same entity:
+//! `interactions.rs` (the one mouse-down counting helper, row
+//! action commands, and the pure keyboard-navigation model) and
+//! `states.rs` (explicit loading/ready/failed list states with
+//! retry), wired through `home_view.rs` and `rows.rs`.
+//!
+//! The New Project dialog (`new_project/`, #106) is retained
+//! there as a sibling; HomeView's New Project button still
+//! routes through the seam described in `home_view.rs` (its
+//! consumer wiring lands with the dialog's create flow).
 
 pub(crate) mod home_view;
+pub(crate) mod interactions;
 pub(crate) mod rows;
 pub(crate) mod sidebar;
+pub(crate) mod states;
 
 // Re-exported as the feature boundary for the shell, which owns
 // the one HomeView entity and mounts it for the Home view.

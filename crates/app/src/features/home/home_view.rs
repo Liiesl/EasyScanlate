@@ -30,10 +30,17 @@
 //! list index (see `rows::project_row_id`). Selection survives a
 //! refresh that reorders rows because it stores the path.
 //!
-//! Interactions in this issue stop at selection: clicking a row
-//! records `selected_path`. Double-click open, context menus, and
-//! keyboard activation belong to #105 (P3-02), which extends these
-//! rows rather than replacing them. The New Project footer button
+//! Interactions (#105, P3-02) extend the #104 rows rather than
+//! replacing them: one mouse-down counting helper (owned here,
+//! reused by every row) splits single-click select from
+//! double-click open, the kit context menu dispatches Open /
+//! Remove from recents / Reveal in Explorer / Copy path to the
+//! methods below, and a retained focus model (root handle plus
+//! one handle per row path) drives full keyboard traversal over
+//! sidebar and list (see `interactions.rs` for the pure model).
+//! Open emits `HomeEvent::OpenProject` - the editor consuming it
+//! is Phase 4 - and validates the path with a Root notification
+//! on failure. The New Project footer button
 //! routes through `request_new_project`, the seam the #106 dialog
 //! swaps into; until that dialog lands on main it pushes the same
 //! stub notification the P1-08 placeholder used. No parallel dialog
@@ -47,18 +54,29 @@
 //! (guide: virtualize only unbounded collections); #105 can revisit
 //! if the caps ever grow.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use easyscanlate_settings::RecentProject;
 use easyscanlate_settings::series::TrackedProject;
 
-use super::rows::{HomeEmptyState, ProjectListHeader, ProjectRow, ProjectRowData, file_size_display};
+use super::interactions::{
+    ClickCounter, FocusMove, HomeEvent, HomeFocusTarget, PressKind, focus_stops, move_in_stops,
+    project_display_name, reveal_in_explorer, selection_stop, snapshot_without_path,
+};
+use super::rows::{
+    HomeEmptyState, ProjectListHeader, ProjectRow, ProjectRowData, ProjectRowHandlers,
+    RowClickHandler, RowMouseDownHandler, file_size_display,
+};
 use super::sidebar::HomeSidebar;
+use super::states::{HomeErrorState, HomeListState, HomeLoadingState};
 
 /// Max rows shown in the Recent view (legacy `.take(10)`; the store
 /// caps recents at the same bound).
@@ -69,6 +87,10 @@ pub(crate) const SERIES_LIMIT: usize = 20;
 /// Stub feedback from the New Project button until the #106 dialog
 /// lands (same wording the P1-08 placeholder carried).
 const NEW_PROJECT_STUB_MESSAGE: &str = "New Project dialog arrives in a later issue.";
+
+/// Stable id of the HomeView root region, which carries the
+/// retained root focus handle and the key handler.
+pub(crate) const HOME_VIEW_ID: &str = "home-view";
 
 /// Which sidebar filter the project list shows. `Recent` is the
 /// standalone recents list; `Series(name)` filters the series index
@@ -211,6 +233,16 @@ fn run_boot_maintenance() -> HomeSnapshot {
     HomeSnapshot::from_store()
 }
 
+/// Background snapshot load for explicit reloads (#105): the
+/// reload half of the `HomeListState` machine. The settings
+/// store read is infallible today, so this returns `Ok`; the
+/// `Result` keeps the failure branch real - a future fallible
+/// store read surfaces as the recoverable `Failed` state
+/// instead of a panic or a silently empty list.
+fn load_snapshot_background() -> Result<HomeSnapshot, SharedString> {
+    Ok(HomeSnapshot::from_store())
+}
+
 /// Retained Home entity. See the module docs for the ownership and
 /// snapshot lifecycle contract.
 pub(crate) struct HomeView {
@@ -222,10 +254,33 @@ pub(crate) struct HomeView {
     series_collapsed: bool,
     /// Scroll owner for the project list column.
     list_scroll: ScrollHandle,
-    /// Boot maintenance task, completing into `apply_snapshot`.
-    /// Retained so dropping the entity cancels unfinished work.
-    _maintenance_task: Option<Task<()>>,
+    /// Root focus handle for the whole Home surface (tab stop):
+    /// keyboard traversal starts here when no row is focused,
+    /// and sidebar stops keep focus on it (guide: retain the
+    /// `FocusHandle` in the entity that owns keyboard
+    /// interaction).
+    focus_handle: FocusHandle,
+    /// One focus handle per project path, created lazily in
+    /// render and pruned to the visible rows: a focused row is a
+    /// real GPUI focus target, so Shift+F10 and key bubbling
+    /// behave, and its ring renders from `is_focused`.
+    row_focus_handles: HashMap<SharedString, FocusHandle>,
+    /// Current keyboard traversal stop, by identity. Distinct
+    /// from selection (guide terminology): arrows move it and
+    /// apply the stop, mouse clicks move window focus to the
+    /// clicked row, and snapshot refreshes reconcile it.
+    focus_target: Option<HomeFocusTarget>,
+    /// Loading/ready/failed list state (#105, see `states.rs`).
+    list_state: HomeListState,
+    /// The one mouse-down counter shared by every row.
+    click_counter: ClickCounter,
+    /// Boot maintenance / reload task, completing into the
+    /// snapshot apply paths. Retained so dropping the entity
+    /// cancels unfinished work.
+    _background_task: Option<Task<()>>,
 }
+
+impl EventEmitter<HomeEvent> for HomeView {}
 
 impl HomeView {
     /// Construct with the first snapshot read from the store, then
@@ -239,7 +294,7 @@ impl HomeView {
                 .spawn(async move { run_boot_maintenance() })
                 .await;
             _ = this.update(cx, |view, cx| {
-                view.apply_snapshot(snapshot, cx);
+                view.finish_loading(snapshot, cx);
             });
         });
         Self {
@@ -248,21 +303,33 @@ impl HomeView {
             selected_path: None,
             series_collapsed: false,
             list_scroll: ScrollHandle::new(),
-            _maintenance_task: Some(maintenance_task),
+            focus_handle: cx.focus_handle().tab_stop(true),
+            row_focus_handles: HashMap::new(),
+            focus_target: None,
+            list_state: HomeListState::Loading,
+            click_counter: ClickCounter::default(),
+            _background_task: Some(maintenance_task),
         }
     }
 
     /// Construct from an explicit snapshot with no maintenance task.
     /// Test seam (and any future caller that owns snapshot timing):
     /// proves refresh/reconcile behavior without touching the store.
-    pub(crate) fn with_snapshot(snapshot: HomeSnapshot) -> Self {
+    /// Takes the app only to create the retained focus handle
+    /// alongside the list state; the snapshot arrives `Ready`.
+    pub(crate) fn with_snapshot(snapshot: HomeSnapshot, cx: &App) -> Self {
         Self {
             snapshot,
             selection: HomeSelection::Recent,
             selected_path: None,
             series_collapsed: false,
             list_scroll: ScrollHandle::new(),
-            _maintenance_task: None,
+            focus_handle: cx.focus_handle().tab_stop(true),
+            row_focus_handles: HashMap::new(),
+            focus_target: None,
+            list_state: HomeListState::Ready,
+            click_counter: ClickCounter::default(),
+            _background_task: None,
         }
     }
 
@@ -282,6 +349,14 @@ impl HomeView {
         self.series_collapsed
     }
 
+    pub(crate) fn focus_target(&self) -> Option<&HomeFocusTarget> {
+        self.focus_target.as_ref()
+    }
+
+    pub(crate) fn list_state(&self) -> &HomeListState {
+        &self.list_state
+    }
+
     /// Re-read both snapshots from the settings store and apply
     /// them. The shell calls this on activation (switching to Home);
     /// it is also the foreground half of any future background-write
@@ -299,6 +374,55 @@ impl HomeView {
         self.refresh_snapshots(cx);
     }
 
+    /// Settle a completed background load: the state leaves
+    /// `Loading` for `Ready` and the snapshot applies through
+    /// the one apply path. Notifies once when either the state
+    /// or the snapshot/selection actually changed.
+    fn finish_loading(&mut self, snapshot: HomeSnapshot, cx: &mut Context<Self>) -> bool {
+        let was_loading = self.list_state.is_loading();
+        self.list_state = HomeListState::Ready;
+        let changed = self.apply_snapshot(snapshot, cx);
+        if was_loading && !changed {
+            cx.notify();
+        }
+        changed || was_loading
+    }
+
+    /// Reload both snapshots on the background executor,
+    /// entering the explicit `Loading` state first. A failed
+    /// load lands in `Failed` (rendered with Retry); a
+    /// successful one settles through `finish_loading`. No-op
+    /// while a load is already in flight. This is also the
+    /// error state's recovery path.
+    pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.list_state.is_loading() {
+            return;
+        }
+        self.list_state = HomeListState::Loading;
+        cx.notify();
+        self._background_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { load_snapshot_background() })
+                .await;
+            _ = this.update(cx, |view, cx| match result {
+                Ok(snapshot) => {
+                    view.finish_loading(snapshot, cx);
+                }
+                Err(message) => {
+                    view.list_state = HomeListState::Failed(message);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Retry after a failed load: exactly `reload`, named for
+    /// the error state's button.
+    pub(crate) fn retry(&mut self, cx: &mut Context<Self>) {
+        self.reload(cx);
+    }
+
     /// Apply a snapshot (activation refresh or background
     /// maintenance completion) and reconcile retained selection
     /// against it. Notifies exactly once when the snapshot or the
@@ -313,10 +437,11 @@ impl HomeView {
         let changed = snapshot != self.snapshot;
         self.snapshot = snapshot;
         let reconciled = self.reconcile_selection();
-        if changed || reconciled {
+        let focus_reconciled = self.reconcile_focus_target();
+        if changed || reconciled || focus_reconciled {
             cx.notify();
         }
-        changed || reconciled
+        changed || reconciled || focus_reconciled
     }
 
     /// Drop retained selections the new snapshot no longer
@@ -341,40 +466,448 @@ impl HomeView {
         reconciled
     }
 
+    /// Set the sidebar filter without notifying; returns whether
+    /// it changed. The keyboard path batches this with the focus
+    /// move into one notify; the public selectors notify after.
+    fn set_selection(&mut self, next: HomeSelection) -> bool {
+        if self.selection == next {
+            false
+        } else {
+            self.selection = next;
+            true
+        }
+    }
+
+    /// Set the selected project path without notifying.
+    fn set_selected_path(&mut self, next: Option<SharedString>) -> bool {
+        if self.selected_path == next {
+            false
+        } else {
+            self.selected_path = next;
+            true
+        }
+    }
+
+    /// Set the keyboard focus target without notifying.
+    fn set_focus_target(&mut self, next: Option<HomeFocusTarget>) -> bool {
+        if self.focus_target == next {
+            false
+        } else {
+            self.focus_target = next;
+            true
+        }
+    }
+
+    /// Reconcile the focus target after the sidebar filter
+    /// changed: a row focus survives only while its row is
+    /// visible under the new filter; anything else follows the
+    /// selection to its stop. Returns whether focus changed.
+    fn focus_after_selection_change(&mut self) -> bool {
+        match &self.focus_target {
+            Some(HomeFocusTarget::Project(path)) => {
+                let rows = self.snapshot.visible_rows(&self.selection);
+                if rows.iter().any(|row| &row.path == path) {
+                    false
+                } else {
+                    self.set_focus_target(Some(selection_stop(
+                        &self.selection,
+                        self.series_collapsed,
+                    )))
+                }
+            }
+            _ => self.set_focus_target(Some(selection_stop(
+                &self.selection,
+                self.series_collapsed,
+            ))),
+        }
+    }
+
+    /// Drop a focus target the current stops no longer contain
+    /// (its series vanished, its row left the filtered list, the
+    /// group collapsed over it) back to the selection stop.
+    /// Returns whether anything was dropped.
+    fn reconcile_focus_target(&mut self) -> bool {
+        let Some(target) = self.focus_target.clone() else {
+            return false;
+        };
+        let rows = self.snapshot.visible_rows(&self.selection);
+        let stops = focus_stops(&self.snapshot, self.series_collapsed, &rows);
+        if stops.contains(&target) {
+            return false;
+        }
+        self.set_focus_target(Some(selection_stop(
+            &self.selection,
+            self.series_collapsed,
+        )))
+    }
+
     /// Select the Recent filter. Same-selection is a no-op (no
     /// notify); a change notifies once.
     pub(crate) fn select_recent(&mut self, cx: &mut Context<Self>) {
-        if self.selection != HomeSelection::Recent {
-            self.selection = HomeSelection::Recent;
+        let changed = self.set_selection(HomeSelection::Recent);
+        let focus_changed = self.focus_after_selection_change();
+        if changed || focus_changed {
             cx.notify();
         }
     }
 
-    /// Select a series filter by name. Same-selection is a no-op.
+    /// Select a series filter by name. Same-selection only
+    /// reconciles focus (a mouse re-click keeps keyboard focus
+    /// where the traversal left it when still valid).
     pub(crate) fn select_series(&mut self, name: SharedString, cx: &mut Context<Self>) {
-        let next = HomeSelection::Series(name);
-        if self.selection != next {
-            self.selection = next;
+        let changed = self.set_selection(HomeSelection::Series(name));
+        let focus_changed = self.focus_after_selection_change();
+        if changed || focus_changed {
             cx.notify();
         }
     }
 
     /// Toggle the Series group between expanded and collapsed.
+    /// A series-item focus folds back to the group header stop
+    /// when the group collapses over it.
     pub(crate) fn toggle_series_collapsed(&mut self, cx: &mut Context<Self>) {
         self.series_collapsed = !self.series_collapsed;
+        if self.series_collapsed
+            && matches!(self.focus_target, Some(HomeFocusTarget::Series(_)))
+        {
+            self.set_focus_target(Some(HomeFocusTarget::SeriesGroup));
+        }
         cx.notify();
     }
 
-    /// Record the clicked row's path as the selection. Re-clicking
-    /// the already-selected row is a no-op. This is the whole row
-    /// interaction in #104; opening is #105.
+    /// Record a row's path as the selection and the keyboard
+    /// focus target. Re-selecting the already-selected row is a
+    /// no-op apart from the focus move.
     pub(crate) fn select_project(&mut self, path: SharedString, cx: &mut Context<Self>) {
-        if self.selected_path.as_ref() != Some(&path) {
-            self.selected_path = Some(path);
+        let changed = self.set_selected_path(Some(path.clone()));
+        let focus_changed =
+            self.set_focus_target(Some(HomeFocusTarget::Project(path)));
+        if changed || focus_changed {
             cx.notify();
         }
     }
 
+    /// Focus the row at `path`, creating its retained focus
+    /// handle on first use. Handles are pruned to the visible
+    /// rows in render, so this map stays bounded by the list.
+    fn focus_row(&mut self, path: SharedString, window: &mut Window, cx: &mut App) {
+        let handle = self
+            .row_focus_handles
+            .entry(path)
+            .or_insert_with(|| cx.focus_handle());
+        handle.focus(window, cx);
+    }
+
+    /// One left press on a row (#105): classify it through the
+    /// shared counting helper, focus and select the row, and on
+    /// a double press open it. The platform click count counts
+    /// as a double even when the wall-clock helper disagrees.
+    pub(crate) fn handle_row_mouse_down(
+        &mut self,
+        path: SharedString,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let press = self.click_counter.record(path.clone(), Instant::now());
+        self.focus_row(path.clone(), window, cx);
+        self.select_project(path.clone(), cx);
+        if press == PressKind::Double || event.click_count >= 2 {
+            self.click_counter.reset();
+            self.open_project(path, window, cx);
+        }
+    }
+
+    /// Open core, window-free so tests can drive it: a tracked
+    /// path that exists on disk selects, emits
+    /// `HomeEvent::OpenProject` for the future editor, and
+    /// returns true. A missing file returns false and emits
+    /// nothing.
+    pub(crate) fn open_project_path(
+        &mut self,
+        path: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !Path::new(path.as_ref()).exists() {
+            return false;
+        }
+        self.select_project(path.clone(), cx);
+        cx.emit(HomeEvent::OpenProject(path.clone()));
+        true
+    }
+
+    /// Open a project from a row press or the context menu:
+    /// validate, emit the open event, and confirm through the
+    /// Root notifications. A missing file is an error
+    /// notification (the row stays; boot pruning will drop the
+    /// stale entry on the next launch).
+    pub(crate) fn open_project(
+        &mut self,
+        path: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !Path::new(path.as_ref()).exists() {
+            window.push_notification(
+                Notification::error(format!(
+                    "Couldn't open {}: file not found.",
+                    project_display_name(path.as_ref())
+                )),
+                cx,
+            );
+            return false;
+        }
+        if self.open_project_path(&path, cx) {
+            window.push_notification(
+                Notification::success(format!(
+                    "Opening {}",
+                    project_display_name(path.as_ref())
+                )),
+                cx,
+            );
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Remove a project from Home's lists (#105 context-menu
+    /// action): drop its recent entry and its series-index row
+    /// in the settings store, then apply the filtered snapshot
+    /// locally so selection and focus reconcile through the one
+    /// apply path. The `.mmtl` file itself is never touched.
+    /// A store write failure surfaces as an error notification
+    /// and leaves the lists untouched.
+    pub(crate) fn remove_from_recents(
+        &mut self,
+        path: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Err(error) = easyscanlate_settings::modify(|settings| {
+            settings
+                .recent_projects
+                .retain(|recent| recent.path != path.as_ref());
+        }) {
+            window.push_notification(
+                Notification::error(format!(
+                    "Couldn't remove {} from recents: {error}",
+                    project_display_name(path.as_ref())
+                )),
+                cx,
+            );
+            return false;
+        }
+        easyscanlate_settings::series::remove_series_path(path.as_ref());
+        self.remove_path_local(&path, cx);
+        window.push_notification(
+            Notification::success(format!(
+                "Removed {} from recents",
+                project_display_name(path.as_ref())
+            )),
+            cx,
+        );
+        true
+    }
+
+    /// Apply a removal to the retained snapshot without touching
+    /// the store (the window-free core of `remove_from_recents`,
+    /// and what tests drive): forgets the click pair, filters
+    /// both lists, and reconciles selection/focus. Returns
+    /// whether the apply notified.
+    pub(crate) fn remove_path_local(
+        &mut self,
+        path: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.click_counter.clear_if(path.as_ref());
+        let snapshot = snapshot_without_path(&self.snapshot, path.as_ref());
+        self.apply_snapshot(snapshot, cx)
+    }
+
+    /// Reveal a project path in the file manager (context-menu
+    /// action). Spawn failures surface as error notifications.
+    pub(crate) fn reveal_project(
+        &mut self,
+        path: &SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match reveal_in_explorer(path.as_ref()) {
+            Ok(()) => {
+                window.push_notification(
+                    Notification::success("Revealed in file manager"),
+                    cx,
+                );
+                true
+            }
+            Err(error) => {
+                window.push_notification(Notification::error(error), cx);
+                false
+            }
+        }
+    }
+
+    /// Copy a project path to the clipboard (context-menu
+    /// action), confirmed through the Root notifications.
+    pub(crate) fn copy_project_path(
+        &mut self,
+        path: &SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.write_to_clipboard(ClipboardItem::new_string(path.to_string()));
+        window.push_notification(Notification::success("Path copied"), cx);
+    }
+
+    /// Move keyboard focus one traversal step and apply the
+    /// resolved stop. Window-free (the window focus sync lives
+    /// in `handle_home_key`) so entity tests drive the model.
+    pub(crate) fn move_keyboard_focus(&mut self, movement: FocusMove, cx: &mut Context<Self>) {
+        let rows = self.snapshot.visible_rows(&self.selection);
+        let stops = focus_stops(&self.snapshot, self.series_collapsed, &rows);
+        let fallback = selection_stop(&self.selection, self.series_collapsed);
+        let Some(target) = move_in_stops(
+            &stops,
+            self.focus_target.as_ref(),
+            &fallback,
+            movement,
+        ) else {
+            return;
+        };
+        self.apply_focus_target(target, cx);
+    }
+
+    /// Apply one focus stop: move the keyboard target and the
+    /// selection it implies (sidebar stops select their filter,
+    /// row stops select their project and scroll it into view),
+    /// notifying exactly once when anything changed. The Series
+    /// group stop moves focus only; Enter toggles it.
+    fn apply_focus_target(&mut self, target: HomeFocusTarget, cx: &mut Context<Self>) {
+        let mut changed = self.set_focus_target(Some(target.clone()));
+        match target {
+            HomeFocusTarget::Recent => {
+                changed |= self.set_selection(HomeSelection::Recent);
+            }
+            HomeFocusTarget::SeriesGroup => {}
+            HomeFocusTarget::Series(name) => {
+                changed |= self.set_selection(HomeSelection::Series(name));
+            }
+            HomeFocusTarget::Project(path) => {
+                changed |= self.set_selected_path(Some(path.clone()));
+                let rows = self.snapshot.visible_rows(&self.selection);
+                if let Some(index) = rows.iter().position(|row| row.path == path) {
+                    self.list_scroll.scroll_to_item(index);
+                }
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Point real window focus at the current target: the row's
+    /// own handle for a project stop, the retained root handle
+    /// for every sidebar stop.
+    fn sync_keyboard_focus(&mut self, window: &mut Window, cx: &mut App) {
+        match self.focus_target.clone() {
+            Some(HomeFocusTarget::Project(path)) => {
+                self.focus_row(path, window, cx);
+            }
+            _ => self.focus_handle.focus(window, cx),
+        }
+    }
+
+    /// Whether Home's own keyboard model currently holds window
+    /// focus (the root handle or any row handle). Enter/Space
+    /// activation is gated on this so a focused kit button
+    /// (New Project, the series chevron) keeps its native
+    /// activation instead of also opening a stale row focus.
+    fn keyboard_focus_active(&self, window: &Window) -> bool {
+        self.focus_handle.is_focused(window)
+            || self
+                .row_focus_handles
+                .values()
+                .any(|handle| handle.is_focused(window))
+    }
+
+    /// Right-arrow: jump keyboard focus to the first visible row.
+    fn focus_first_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.snapshot.visible_rows(&self.selection);
+        if let Some(first) = rows.first() {
+            let target = HomeFocusTarget::Project(first.path.clone());
+            self.apply_focus_target(target, cx);
+            self.sync_keyboard_focus(window, cx);
+        }
+    }
+
+    /// Activate the focused stop: sidebar stops select (already
+    /// applied by traversal, so this is a no-op re-select),
+    /// the group stop toggles collapse, a row stop opens. With
+    /// no stop yet, Enter opens the mouse-selected row.
+    fn activate_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.focus_target.clone() {
+            Some(HomeFocusTarget::Recent) => self.select_recent(cx),
+            Some(HomeFocusTarget::Series(name)) => self.select_series(name, cx),
+            Some(HomeFocusTarget::SeriesGroup) => self.toggle_series_collapsed(cx),
+            Some(HomeFocusTarget::Project(path)) => {
+                self.open_project(path, window, cx);
+            }
+            None => {
+                if let Some(path) = self.selected_path.clone() {
+                    self.open_project(path, window, cx);
+                }
+            }
+        }
+    }
+
+    /// Key handling for the whole Home surface (bubbling from
+    /// whichever descendant holds focus): Down/Up/Home/End walk
+    /// the unified stops, Left returns to the selection stop,
+    /// Right jumps to the first row, and Enter/Space activate
+    /// the focused stop while Home holds keyboard focus.
+    /// Arrows are handled even when a kit button holds focus
+    /// (buttons do not consume them); repeats are welcome, so
+    /// holding Down keeps walking the list.
+    pub(crate) fn handle_home_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event.keystroke.key.as_str() {
+            "down" => {
+                self.move_keyboard_focus(FocusMove::Next, cx);
+                self.sync_keyboard_focus(window, cx);
+            }
+            "up" => {
+                self.move_keyboard_focus(FocusMove::Previous, cx);
+                self.sync_keyboard_focus(window, cx);
+            }
+            "home" => {
+                self.move_keyboard_focus(FocusMove::First, cx);
+                self.sync_keyboard_focus(window, cx);
+            }
+            "end" => {
+                self.move_keyboard_focus(FocusMove::Last, cx);
+                self.sync_keyboard_focus(window, cx);
+            }
+            "left" => {
+                let stop = selection_stop(&self.selection, self.series_collapsed);
+                if self.set_focus_target(Some(stop)) {
+                    cx.notify();
+                }
+                self.sync_keyboard_focus(window, cx);
+            }
+            "right" => self.focus_first_row(window, cx),
+            "enter" | "return" | "space" => {
+                if self.keyboard_focus_active(window) {
+                    self.activate_focused(window, cx);
+                }
+            }
+            _ => {}
+        }
+    }
     /// New Project intent seam. The #106 `NewProjectDialog` entity
     /// is the dialog this button opens; when it lands on main, this
     /// one handler creates/opens it (its `open` takes the invoking
@@ -394,20 +927,81 @@ impl HomeView {
             HomeSelection::Recent => "Recent Projects".into(),
             HomeSelection::Series(name) => SharedString::from(format!("Series \u{2014} {name}")),
         };
-        let body: AnyElement = if rows.is_empty() {
+        // Explicit list states (#105): a failed load replaces
+        // the body with its error + Retry; a load in flight
+        // over an empty snapshot shows the loading placeholder;
+        // a load in flight over existing rows keeps them on
+        // screen (stale-while-revalidate).
+        let body: AnyElement = if let Some(message) = self.list_state.error_message().cloned() {
+            let on_retry: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
+                Rc::new(cx.listener(|this, _event, _window, cx| {
+                    this.retry(cx);
+                }));
+            HomeErrorState::new(message, on_retry).into_any_element()
+        } else if !self.list_state.is_ready() && rows.is_empty() {
+            HomeLoadingState::new().into_any_element()
+        } else if rows.is_empty() {
             HomeEmptyState::for_selection(&self.selection).into_any_element()
         } else {
-            let selected_path = self.selected_path.clone();
             let mut row_elements: Vec<ProjectRow> = Vec::with_capacity(rows.len());
+            // Prune per-row focus handles to the visible paths,
+            // then retain one handle per row (created once and
+            // reused across frames while the path stays listed).
+            let visible_paths: std::collections::HashSet<SharedString> =
+                rows.iter().map(|row| row.path.clone()).collect();
+            self.row_focus_handles
+                .retain(|path, _handle| visible_paths.contains(path));
             for row in rows {
-                let is_selected = selected_path.as_ref() == Some(&row.path);
+                let is_selected = self.selected_path.as_ref() == Some(&row.path);
                 let path = row.path.clone();
-                let on_click: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> = Rc::new(
-                    cx.listener(move |this, _event, _window, cx| {
-                        this.select_project(path.clone(), cx);
-                    }),
-                );
-                row_elements.push(ProjectRow::new(row, is_selected, show_series, on_click));
+                let focus_handle = self
+                    .row_focus_handles
+                    .entry(path.clone())
+                    .or_insert_with(|| cx.focus_handle())
+                    .clone();
+                let on_mouse_down: RowMouseDownHandler = Rc::new(cx.listener({
+                    let path = path.clone();
+                    move |this, event, window, cx| {
+                        this.handle_row_mouse_down(path.clone(), event, window, cx);
+                    }
+                }));
+                let on_open: RowClickHandler = Rc::new(cx.listener({
+                    let path = path.clone();
+                    move |this, _event, window, cx| {
+                        this.open_project(path.clone(), window, cx);
+                    }
+                }));
+                let on_remove: RowClickHandler = Rc::new(cx.listener({
+                    let path = path.clone();
+                    move |this, _event, window, cx| {
+                        this.remove_from_recents(path.clone(), window, cx);
+                    }
+                }));
+                let on_reveal: RowClickHandler = Rc::new(cx.listener({
+                    let path = path.clone();
+                    move |this, _event, window, cx| {
+                        this.reveal_project(&path, window, cx);
+                    }
+                }));
+                let on_copy: RowClickHandler = Rc::new(cx.listener({
+                    let path = path.clone();
+                    move |this, _event, window, cx| {
+                        this.copy_project_path(&path, window, cx);
+                    }
+                }));
+                row_elements.push(ProjectRow::new(
+                    row,
+                    is_selected,
+                    show_series,
+                    focus_handle,
+                    ProjectRowHandlers {
+                        on_mouse_down,
+                        on_open,
+                        on_remove,
+                        on_reveal,
+                        on_copy,
+                    },
+                ));
             }
             div()
                 .id("home-project-list")
@@ -435,7 +1029,7 @@ impl HomeView {
 }
 
 impl Render for HomeView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let on_select_recent: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
             Rc::new(cx.listener(|this, _event, _window, cx| {
                 this.select_recent(cx);
@@ -465,7 +1059,19 @@ impl Render for HomeView {
             Rc::new(cx.listener(|this, _event, window, cx| {
                 this.request_new_project(window, cx);
             }));
+        // The Series-group stop is visibly focused only while
+        // the root handle holds focus (sidebar stops sync focus
+        // there); the selected filter's own highlight covers
+        // the Recent/Series stops.
+        let series_group_focused =
+            matches!(self.focus_target, Some(HomeFocusTarget::SeriesGroup))
+                && self.focus_handle.is_focused(window);
         div()
+            .id(HOME_VIEW_ID)
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event, window, cx| {
+                this.handle_home_key(event, window, cx);
+            }))
             .flex()
             .items_stretch()
             .size_full()
@@ -474,6 +1080,7 @@ impl Render for HomeView {
                 series_items,
                 self.selection.clone(),
                 self.series_collapsed,
+                series_group_focused,
                 on_select_recent,
                 on_toggle_series,
                 on_new_project,
@@ -485,7 +1092,8 @@ impl Render for HomeView {
 #[cfg(test)]
 mod tests {
     use super::{
-        HomeSelection, HomeSnapshot, HomeView, RECENT_LIMIT, SERIES_LIMIT,
+        FocusMove, HomeEvent, HomeFocusTarget, HomeListState, HomeSelection, HomeSnapshot,
+        HomeView, RECENT_LIMIT, SERIES_LIMIT,
     };
     use easyscanlate_settings::RecentProject;
     use easyscanlate_settings::series::TrackedProject;
@@ -594,7 +1202,7 @@ mod tests {
     /// and a selected path that disappears is cleared.
     #[gpui_kit::test]
     fn snapshot_refresh_reconciles_selection_by_path(cx: &mut TestAppContext) {
-        let view = cx.new(|_| HomeView::with_snapshot(sample_snapshot()));
+        let view = cx.new(|cx| HomeView::with_snapshot(sample_snapshot(), cx));
 
         // Select a project and a series filter by their identities.
         view.update(cx, |home, cx| {
@@ -652,7 +1260,7 @@ mod tests {
         // precedent); the empty snapshot proves the empty state
         // renders - no recents, no series, no rows.
         cx.update(crate::bootstrap::init_app);
-        let (view, cx) = cx.add_window_view(|_window, _cx| HomeView::with_snapshot(HomeSnapshot::default()));
+        let (view, cx) = cx.add_window_view(|_window, cx| HomeView::with_snapshot(HomeSnapshot::default(), cx));
         cx.update(|window, cx| window.render_frame(cx));
         assert_eq!(
             view.read_with(cx, |home, _| home.selection().clone()),
@@ -664,7 +1272,226 @@ mod tests {
     #[gpui_kit::test]
     fn populated_home_renders_sidebar_and_rows(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
-        let (_view, cx) = cx.add_window_view(|_window, _cx| HomeView::with_snapshot(sample_snapshot()));
+        let (_view, cx) = cx.add_window_view(|_window, cx| HomeView::with_snapshot(sample_snapshot(), cx));
         cx.update(|window, cx| window.render_frame(cx));
+    }
+    /// Keyboard traversal (#105 acceptance): arrows walk the
+    /// unified stops - Recent, the Series group header, each
+    /// series filter, then that filter's rows - applying each
+    /// stop, and clamp at the last row instead of wrapping.
+    #[gpui_kit::test]
+    fn keyboard_traversal_walks_sidebar_then_rows(cx: &mut TestAppContext) {
+        let view = cx.new(|cx| HomeView::with_snapshot(sample_snapshot(), cx));
+        let focus = |cx: &TestAppContext| {
+            view.read_with(cx, |home, _| home.focus_target().cloned())
+        };
+
+        // Recent -> Series group header: focus only, the filter
+        // is still Recent.
+        view.update(cx, |home, cx| home.move_keyboard_focus(FocusMove::Next, cx));
+        assert_eq!(focus(cx), Some(HomeFocusTarget::SeriesGroup));
+        assert_eq!(
+            view.read_with(cx, |home, _| home.selection().clone()),
+            HomeSelection::Recent
+        );
+
+        // -> first series filter: the selection follows focus.
+        view.update(cx, |home, cx| home.move_keyboard_focus(FocusMove::Next, cx));
+        assert_eq!(
+            focus(cx),
+            Some(HomeFocusTarget::Series("B Series".into()))
+        );
+        assert_eq!(
+            view.read_with(cx, |home, _| home.selection().clone()),
+            HomeSelection::Series("B Series".into())
+        );
+
+        // -> the remaining series filter, then that filter's
+        // first (only) row: sidebar stops all precede rows.
+        view.update(cx, |home, cx| home.move_keyboard_focus(FocusMove::Next, cx));
+        assert_eq!(
+            focus(cx),
+            Some(HomeFocusTarget::Series("A Series".into()))
+        );
+        view.update(cx, |home, cx| home.move_keyboard_focus(FocusMove::Next, cx));
+        assert_eq!(
+            view.read_with(cx, |home, _| home.selected_path().cloned()),
+            Some("C:/books/alpha.mmtl".into())
+        );
+
+        // The last stop clamps: another Next stays put.
+        view.update(cx, |home, cx| home.move_keyboard_focus(FocusMove::Next, cx));
+        assert_eq!(
+            view.read_with(cx, |home, _| home.selected_path().cloned()),
+            Some("C:/books/alpha.mmtl".into())
+        );
+
+        // Home/End jump to the traversal ends.
+        view.update(cx, |home, cx| home.move_keyboard_focus(FocusMove::First, cx));
+        assert_eq!(focus(cx), Some(HomeFocusTarget::Recent));
+        view.update(cx, |home, cx| home.move_keyboard_focus(FocusMove::Last, cx));
+        // Back on Recent, the traversal ends at the last
+        // recent row.
+        assert_eq!(
+            view.read_with(cx, |home, _| home.selected_path().cloned()),
+            Some("C:/books/solo.mmtl".into())
+        );
+    }
+
+    /// Open (#105 acceptance): an existing file emits
+    /// `HomeEvent::OpenProject` exactly once and selects; a
+    /// missing path emits nothing.
+    #[gpui_kit::test]
+    fn open_emits_only_for_existing_files(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-home-open-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let file = dir.join("solo.mmtl");
+        std::fs::write(&file, b"x").expect("temp project file");
+        let path = file.to_string_lossy().to_string();
+
+        let snapshot = HomeSnapshot::new(vec![recent(&path, 0)], Vec::new());
+        let view = cx.new(|cx| HomeView::with_snapshot(snapshot, cx));
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let _subscription = cx.update(|app| {
+            app.subscribe(&view, move |_entity, event, _app| {
+                if let HomeEvent::OpenProject(opened) = event {
+                    seen.borrow_mut().push(opened.clone());
+                }
+            })
+        });
+
+        let opened = view.update(cx, |home, cx| {
+            home.open_project_path(&gpui_kit::SharedString::from(path.clone()), cx)
+        });
+        assert!(opened);
+        assert_eq!(events.borrow().len(), 1);
+        assert_eq!(events.borrow()[0].as_ref(), path.as_str());
+        assert_eq!(
+            view.read_with(cx, |home, _| home.selected_path().cloned()),
+            Some(gpui_kit::SharedString::from(path.clone()))
+        );
+
+        let missing = view.update(cx, |home, cx| {
+            home.open_project_path(&gpui_kit::SharedString::from("C:/definitely/missing.mmtl"), cx)
+        });
+        assert!(!missing);
+        assert_eq!(events.borrow().len(), 1, "a missing file emits nothing");
+
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// Removal core (#105): applying a removal drops the path
+    /// from both lists and reconciles a selection/focus that
+    /// pointed at it, without touching the settings store.
+    #[gpui_kit::test]
+    fn remove_path_local_reconciles_selection_and_focus(cx: &mut TestAppContext) {
+        let view = cx.new(|cx| HomeView::with_snapshot(sample_snapshot(), cx));
+        view.update(cx, |home, cx| {
+            home.select_project("C:/books/alpha.mmtl".into(), cx);
+        });
+        let changed = view.update(cx, |home, cx| {
+            home.remove_path_local(&"C:/books/alpha.mmtl".into(), cx)
+        });
+        assert!(changed);
+        assert_eq!(view.read_with(cx, |home, _| home.selected_path().cloned()), None);
+        assert_eq!(
+            view.read_with(cx, |home, _| home.focus_target().cloned()),
+            Some(HomeFocusTarget::Recent)
+        );
+        let remaining: Vec<String> = view.read_with(cx, |home, _| {
+            home.snapshot()
+                .series_items()
+                .iter()
+                .map(|item| item.path.clone())
+                .collect()
+        });
+        assert!(
+            remaining.iter().all(|path| path != "C:/books/alpha.mmtl"),
+            "the series index row is gone too: {remaining:?}"
+        );
+        // Removing again is a no-op apply.
+        let changed = view.update(cx, |home, cx| {
+            home.remove_path_local(&"C:/books/alpha.mmtl".into(), cx)
+        });
+        assert!(!changed);
+    }
+
+    /// Failed loads are recoverable (#105 states): entering
+    /// `Failed` and retrying reloads in the background and
+    /// settles back to `Ready` (the reload reads the real
+    /// store, so only the state - not the sample rows - is
+    /// asserted after the flight).
+    #[gpui_kit::test]
+    fn retry_after_a_failed_load_recovers_to_ready(cx: &mut TestAppContext) {
+        let view = cx.new(|cx| HomeView::with_snapshot(sample_snapshot(), cx));
+        view.update(cx, |home, cx| {
+            home.list_state = HomeListState::Failed("boom".into());
+            home.retry(cx);
+            assert!(home.list_state().is_loading(), "retry re-enters Loading");
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |home, _| home.list_state().is_ready()));
+    }
+
+    /// Visual keyboard test (#105 acceptance: selection and
+    /// focus): real keystrokes from the focused root walk
+    /// Recent -> Series group -> B Series -> A Series -> its
+    /// first row, and GPUI window focus lands on that row's
+    /// own handle.
+    #[gpui_kit::test]
+    fn keyboard_selection_and_focus_are_visible_state(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let (view, cx) =
+            cx.add_window_view(|_window, cx| HomeView::with_snapshot(sample_snapshot(), cx));
+        cx.update(|window, cx| window.render_frame(cx));
+
+        let root_handle = view.read_with(cx, |home, _| home.focus_handle.clone());
+        cx.update(|window, cx| root_handle.focus(window, cx));
+        cx.simulate_keystrokes("down down down down");
+        cx.update(|window, cx| window.render_frame(cx));
+
+        assert_eq!(
+            view.read_with(cx, |home, _| home.selection().clone()),
+            HomeSelection::Series("A Series".into())
+        );
+        assert_eq!(
+            view.read_with(cx, |home, _| home.selected_path().cloned()),
+            Some("C:/books/alpha.mmtl".into())
+        );
+        assert_eq!(
+            view.read_with(cx, |home, _| home.focus_target().cloned()),
+            Some(HomeFocusTarget::Project("C:/books/alpha.mmtl".into()))
+        );
+        let row_handle = view
+            .read_with(cx, |home, _| {
+                home.row_focus_handles.get("C:/books/alpha.mmtl").cloned()
+            })
+            .expect("the focused row retained its focus handle");
+        assert!(
+            cx.update(|window, _cx| row_handle.is_focused(window)),
+            "window focus follows the keyboard traversal to the row"
+        );
+    }
+
+    /// Loading state (#105): with an empty snapshot the boot
+    /// `Loading` state renders its placeholder slot without
+    /// panicking (the populated stale-while-revalidate path is
+    /// the ordinary rows render).
+    #[gpui_kit::test]
+    fn loading_state_renders_over_an_empty_snapshot(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let (view, cx) = cx.add_window_view(|_window, cx| {
+            HomeView::with_snapshot(HomeSnapshot::default(), cx)
+        });
+        view.update(cx, |home, _cx| {
+            home.list_state = HomeListState::Loading;
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(view.read_with(cx, |home, _| home.list_state().is_loading()));
     }
 }
