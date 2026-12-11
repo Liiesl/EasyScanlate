@@ -413,9 +413,14 @@ mod tests {
     fn multiple_errors_are_all_reported_per_field() {
         let errors = validate("", "", "English", &["x.txt"], &[]);
         assert!(errors.name.is_some());
-        assert!(errors.path.is_some());
+        // A candidate image satisfies the path requirement even
+        // when the typed path is empty (its own unsupported-
+        // extension error is reported on the images field).
+        assert!(errors.path.is_none());
         assert!(errors.language.is_some());
         assert!(errors.images.is_some());
+        let missing_path = validate("Chapter 1", "", "Korean", &[], &[]);
+        assert!(missing_path.path.is_some());
         assert_eq!(errors.first_error_field(), Some(NewProjectField::Name));
         assert!(!errors.is_valid());
     }

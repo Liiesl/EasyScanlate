@@ -309,15 +309,17 @@ impl NewProjectDialog {
         true
     }
 
-    /// Close this dialog through the window when its id is
-    /// known (even below a nested dialog), else close the top
-    /// dialog. Closing an already-closed id is a no-op in the
-    /// Dialog layer.
+    /// Close this dialog through the window by the id open()
+    /// stored, even below a nested dialog. Closing an
+    /// already-closed id is a no-op in the Dialog layer. When
+    /// no id is stored this dialog is not open through open()
+    /// (mounted standalone in tests, or already closed), so
+    /// there is nothing to close here -- and window.close_dialog
+    /// would panic on a window without the Root layer, so it
+    /// must not be called speculatively.
     fn close_dialog(&mut self, window: &mut Window, cx: &mut App) {
         if let Some(id) = self.dialog_id.take() {
             window.close_dialog_by_id(id, cx);
-        } else {
-            window.close_dialog(cx);
         }
     }
 
