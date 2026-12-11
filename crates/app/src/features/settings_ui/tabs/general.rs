@@ -43,7 +43,7 @@
 //!   claim the styling navigation mapping.
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
@@ -506,7 +506,7 @@ impl GeneralTab {
     /// Aurora color-theory schema, stored modulo 4 like the
     /// legacy \`from_index\` wrap.
     pub(crate) fn set_aurora_schema(&mut self, value: u8, cx: &mut Context<Self>) -> bool {
-        let value %= 4;
+        let value = value % 4;
         if self.settings.read(cx).settings().aurora_schema == value {
             return true;
         }
