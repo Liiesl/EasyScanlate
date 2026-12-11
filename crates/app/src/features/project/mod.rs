@@ -1,14 +1,23 @@
 //! Project feature: the editor (plan section 3.2, module-first
 //! inside the GPUI binary until a crate boundary pays off).
 //!
-//! P2-06 lands only the data-only model entity here. The
-//! editor view, panels, and viewer follow in their own issues;
-//! they will depend on this module, never the reverse.
+//! P2-06 lands the data-only model entity here. P4-01 (#120)
+//! adds the ProjectEditor skeleton: editor_view.rs owns the
+//! editor entity, the placeholder Results/Layers/Viewer/
+//! Styling panels and the Dock factory/persistence seam;
+//! layout.rs owns the pure three-pane default arrangement
+//! (legacy ratios). Real panels, the viewer, and runs follow
+//! in their own issues; they will depend on this module,
+//! never the reverse.
 
+pub(crate) mod editor_view;
 pub(crate) mod fake;
+pub(crate) mod layout;
 pub(crate) mod model;
 
 // Re-exported as the feature boundary for the editor
 // consumer arriving in later Phase 2/3 issues.
+#[allow(unused_imports)]
+pub(crate) use editor_view::ProjectEditor;
 #[allow(unused_imports)]
 pub(crate) use model::ProjectModel;
