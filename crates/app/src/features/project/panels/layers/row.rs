@@ -1,0 +1,310 @@
+//! One inpaint layer row of the Layers panel (issue #129, plan
+//! section 8.1): a RenderOnce value keyed by the stable
+//! InpaintId.
+//!
+//! The retained panel entity owns the row snapshot, the
+//! selection, the visibility toggle, and the size table; each
+//! frame it hands the current row data to a fresh LayerRow and
+//! discards it (gpui-guide coding-guides: RenderOnce for
+//! value-like elements). The row itself owns no state beyond
+//! the press and delete handlers the panel supplies: clicks
+//! report back to the panel entity, which alone decides what
+//! a press means and performs the model mutation.
+//!
+//! Stable identity (issue #129 acceptance, guide: Stable
+//! identity): the element id is the ("layer-row", InpaintId)
+//! pair - never the list index and never the displayOrdinal -
+//! so reordering, sibling deletes, or renumbering after an
+//! edit keep a row's identity, and the panel selection keeps
+//! pointing at its InpaintId. The debug selector mirrors the
+//! same stable key for tests. The title ordinal ("Inpaint 2")
+//! is display-only text recomputed per snapshot (the legacy
+//! panel's per-image numbering); it is never identity.
+//!
+//! Row content is the legacy layers slice (ui/src/panel/
+//! inpaint.rs): an eye-state thumbnail placeholder (the model
+//! carries bounds only; runtime pixels belong to the Phase 5
+//! PageCache, out of scope here), the "Inpaint N" title, the
+//! "image • WxH @ X,Y" subtitle, and - only while selected -
+//! the Delete action. Repaint is inpaint execution and stays
+//! out of scope (#129). The eye in the legacy row only
+//! reflected the panel-global show/hide state; here the same
+//! panel-global visibility dims the thumbnail and title, and
+//! the header switch is the one toggle (controlled value,
+//! coding-guides).
+
+use std::rc::Rc;
+
+use easyscanlate_model::InpaintId;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::*;
+
+/// Press report contract: the panel supplies one handler per
+/// row (capturing the row's InpaintId and the panel entity)
+/// that forwards the mouse-down to the panel's selection
+/// logic. The row decides nothing about what a press means.
+pub(crate) type LayerMouseDownHandler =
+    Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
+
+/// Delete report contract: the panel supplies one handler per
+/// selected row that forwards the button click to the panel's
+/// model-backed delete. The row decides nothing about what a
+/// press means.
+pub(crate) type LayerDeleteHandler =
+    Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// Uniform row height in rem units (see row_height).
+const ROW_HEIGHT_REM: f32 = 3.5;
+
+/// Stable debug selector for a row, derived from its
+/// InpaintId exactly like the element id: two snapshots that
+/// move the same patch keep the same selector.
+pub(crate) fn layer_row_selector(id: InpaintId) -> String {
+    format!("layer-row-{}", id.0)
+}
+
+/// Stable debug selector for a row's Delete button wrapper,
+/// derived from the same InpaintId.
+pub(crate) fn layer_delete_selector(id: InpaintId) -> String {
+    format!("layer-delete-{}", id.0)
+}
+
+/// Uniform row height at the given rem size: vertical padding
+/// (py_2, 1 rem total) + title line (text_sm leading, 1.25 rem)
+/// + gap_1 (0.25 rem) + subtitle line (text_xs leading, 1 rem)
+/// = 3.5 rem. Keyed by `rem` so application zoom re-measures
+/// instead of clipping (coding-guides: cached layout must
+/// include window.rem_size() in its key).
+pub(crate) fn row_height(rem: Pixels) -> Pixels {
+    px(f32::from(rem) * ROW_HEIGHT_REM)
+}
+
+/// One patch's snapshot row, retained by the panel across
+/// frames. All text is SharedString (coding-guides: Own
+/// persistent UI text with SharedString): cloning row data
+/// for a frame does not copy the text bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LayerRowData {
+    /// Stable patch identity; the row's element-id key.
+    pub(crate) id: InpaintId,
+    /// Display title, the legacy per-image ordinal label
+    /// ("Inpaint 2"). Recomputed per snapshot; never identity.
+    pub(crate) title: SharedString,
+    /// Display subtitle: "{image}  •  {w}x{h}  @ {x},{y}" in
+    /// the legacy format (the multiplication sign is U+00D7,
+    /// the separator U+2022), from the patch bounds.
+    pub(crate) subtitle: SharedString,
+}
+
+impl LayerRowData {
+    /// Build one snapshot row from the patch's stable id, its
+    /// 1-based ordinal within its image, the image file name,
+    /// and its pixel bounds [x, y, w, h].
+    pub(crate) fn new(
+        id: InpaintId,
+        ordinal: usize,
+        image_name: String,
+        bounds: [f32; 4],
+    ) -> Self {
+        let [x, y, w, h] = bounds;
+        Self {
+            id,
+            title: SharedString::from(format!("Inpaint  {ordinal}")),
+            subtitle: SharedString::from(format!(
+                "{image_name}  \u{2022}  {w:.0}\u{d7}{h:.0}  @ {x:.0},{y:.0}"
+            )),
+        }
+    }
+}
+
+/// A single layer row. Value-like: constructed from the
+/// current snapshot row each render and discarded after the
+/// frame.
+#[derive(IntoElement)]
+pub(crate) struct LayerRow {
+    data: LayerRowData,
+    selected: bool,
+    visible: bool,
+    height: Pixels,
+    on_mouse_down: LayerMouseDownHandler,
+    on_delete: LayerDeleteHandler,
+}
+
+impl LayerRow {
+    pub(crate) fn new(
+        data: LayerRowData,
+        selected: bool,
+        visible: bool,
+        height: Pixels,
+        on_mouse_down: LayerMouseDownHandler,
+        on_delete: LayerDeleteHandler,
+    ) -> Self {
+        Self {
+            data,
+            selected,
+            visible,
+            height,
+            on_mouse_down,
+            on_delete,
+        }
+    }
+}
+
+impl RenderOnce for LayerRow {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let on_mouse_down = self.on_mouse_down.clone();
+        let on_delete = self.on_delete.clone();
+        let id = self.data.id;
+        let selector = layer_row_selector(id);
+        let delete_selector = layer_delete_selector(id);
+        let title_color = if self.selected {
+            theme.accent_foreground
+        } else if self.visible {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        };
+        let subtitle_color = if self.selected {
+            theme.accent_foreground
+        } else {
+            theme.muted_foreground
+        };
+        // Model-only patches have no runtime pixels yet (the
+        // Phase 5 PageCache owns those), so the thumbnail is a
+        // placeholder box like the legacy fallback: solid while
+        // the panel-global layer is shown, dimmed while hidden.
+        let thumb_bg = if self.visible {
+            theme.muted_foreground
+        } else {
+            theme.border
+        };
+        let mut row = div()
+            .id(("layer-row", id.0))
+            .debug_selector(move || selector.clone())
+            .h(self.height)
+            .w_full()
+            .px_3()
+            .py_2()
+            .rounded(theme.radius)
+            .flex()
+            .items_center()
+            .gap_2()
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                on_mouse_down(event, window, cx)
+            })
+            .child(div().w_7().h_7().rounded(theme.radius).bg(thumb_bg))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(title_color)
+                            .truncate()
+                            .child(self.data.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(subtitle_color)
+                            .truncate()
+                            .child(self.data.subtitle.clone()),
+                    ),
+            );
+        if self.selected {
+            row = row.bg(theme.accent).text_color(theme.accent_foreground);
+        }
+        // Legacy parity: the Delete action appears only on the
+        // selected row. The wrapper carries the stable debug
+        // selector (the settings-tab pattern) so tests click
+        // the button by identity.
+        if self.selected {
+            row = row.child(
+                div()
+                    .debug_selector(move || delete_selector.clone())
+                    .child(
+                        Button::new(format!("layers-delete-{}", id.0))
+                            .danger()
+                            .xsmall()
+                            .label("Delete")
+                            .on_click(move |event, window, cx| {
+                                on_delete(event, window, cx);
+                            }),
+                    ),
+            );
+        }
+        row
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use easyscanlate_model::InpaintId;
+
+    use super::{LayerRowData, layer_delete_selector, layer_row_selector, row_height};
+    use gpui_kit::{Pixels, px};
+
+    #[test]
+    fn title_and_subtitle_keep_the_legacy_formats() {
+        let row = LayerRowData::new(InpaintId(7), 2, "page-01.png".to_string(), [10.0, 20.0, 30.0, 40.0]);
+        assert_eq!(row.title.as_str(), "Inpaint  2");
+        assert_eq!(
+            row.subtitle.as_str(),
+            "page-01.png  \u{2022}  30\u{d7}40  @ 10,20"
+        );
+        // Bounds render rounded like the legacy {:.0} format.
+        let rounded = LayerRowData::new(
+            InpaintId(8),
+            1,
+            "p.png".to_string(),
+            [10.4, 20.6, 30.2, 39.8],
+        );
+        assert_eq!(
+            rounded.subtitle.as_str(),
+            "p.png  \u{2022}  30\u{d7}40  @ 10,21"
+        );
+    }
+
+    #[test]
+    fn row_height_scales_with_rem() {
+        let rem = px(16.);
+        let base: Pixels = row_height(rem);
+        assert!((f32::from(base) - 56.0).abs() < 0.01, "3.5 rem at 16px");
+        let zoomed: Pixels = row_height(px(20.));
+        assert!(
+            f32::from(zoomed) > f32::from(base),
+            "zoomed rem re-measures taller"
+        );
+        assert!((f32::from(zoomed) - 70.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn row_identity_is_the_inpaint_id_not_the_position() {
+        // The same patch keeps its selectors wherever it sits;
+        // distinct patches never share one - the acceptance
+        // "no index-based ElementIds" at the key level. The
+        // sibling-delete ordinal renumber changes the title,
+        // never the key.
+        assert_eq!(layer_row_selector(InpaintId(7)), "layer-row-7");
+        assert_eq!(layer_delete_selector(InpaintId(7)), "layer-delete-7");
+        assert_eq!(
+            layer_row_selector(InpaintId(7)),
+            layer_row_selector(InpaintId(7))
+        );
+        assert_ne!(
+            layer_row_selector(InpaintId(7)),
+            layer_row_selector(InpaintId(8))
+        );
+        let before = LayerRowData::new(InpaintId(7), 3, "p.png".to_string(), [0.0, 0.0, 1.0, 1.0]);
+        let after = LayerRowData::new(InpaintId(7), 1, "p.png".to_string(), [0.0, 0.0, 1.0, 1.0]);
+        assert_ne!(before.title, after.title, "ordinal display renumbers");
+        assert_eq!(before.id, after.id, "identity does not");
+    }
+}
