@@ -648,10 +648,10 @@ mod tests {
         (model, fake)
     }
 
-    fn open_editor(
-        cx: &mut TestAppContext,
+    fn open_editor<'a>(
+        cx: &'a mut TestAppContext,
         model: Entity<ProjectModel>,
-    ) -> (Entity<ProjectEditor>, VisualTestContext) {
+    ) -> (Entity<ProjectEditor>, &'a mut VisualTestContext) {
         cx.add_window_view(|window, cx| ProjectEditor::new(window, model, cx))
     }
 
