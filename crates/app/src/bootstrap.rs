@@ -39,7 +39,7 @@ pub(crate) fn init_app(cx: &mut App) {
 pub(crate) fn sync_theme_from_settings(cx: &mut App) {
     let font_size = easyscanlate_settings::get(|settings| settings.ui_font_size);
     // A stored 0 would collapse the rem scale; clamp to a usable minimum.
-    let font_size = f32::from(font_size.max(1));
+    let font_size = font_size.max(1) as f32;
     Theme::update(cx, |theme| {
         theme.font_size = px(font_size);
     });
@@ -63,14 +63,14 @@ mod tests {
 
     use gpui_kit::base::Root;
     use gpui_kit::component::Theme;
-    use gpui_kit::{AppContext as _, TestAppContext, px};
+    use gpui_kit::{TestAppContext, px};
 
     use super::{init_app, open_shell_window};
     use crate::preflight::PreflightOutcome;
 
     /// The output of a task the test has already run to completion, e.g. an
     /// open_window request after run_until_parked (kit test fixture).
-    fn ready<T>(task: gpui_kit::Task<T>) -> T {
+    fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
         use std::future::Future as _;
         let mut task = std::pin::pin!(task);
         match task
@@ -92,7 +92,7 @@ mod tests {
         cx.update(|cx| {
             assert_eq!(
                 Theme::global(cx).font_size,
-                px(f32::from(expected_font_size.max(1)))
+                px(expected_font_size.max(1) as f32)
             );
         });
 
