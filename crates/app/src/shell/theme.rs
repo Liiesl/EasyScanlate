@@ -568,9 +568,19 @@ pub(crate) fn sync_theme_from_settings(cx: &mut App) -> AuroraSettings {
 
 #[cfg(test)]
 mod tests {
+    // Explicit imports only: the parent module's gpui_kit glob would
+    // bring GPUI's `test` macro into scope and shadow Rust's #[test],
+    // recursing during expansion (kit lib.rs test-support note).
     use gpui_kit::TestAppContext;
+    use gpui_kit::component::Theme;
+    use gpui_kit::px;
 
-    use super::*;
+    use crate::shell::theme::{
+        FALLBACK_ACCENT_DARK, FALLBACK_ACCENT_LIGHT, AuroraSchema, AuroraSettings,
+        aurora_accent_color, aurora_accent_hover_color, aurora_base_color,
+        aurora_label_color, clamped_font_size, color_to_hsv,
+        generate_aurora_palette, hsla, hsv_to_color, parse_hex_color, sync_theme,
+    };
 
     fn luminance(color: [u8; 4]) -> f32 {
         0.2126 * (color[0] as f32 / 255.0)
