@@ -733,16 +733,25 @@ mod tests {
     fn ctrl_s_from_focused_editor_saves_to_the_recorded_path(cx: &mut TestAppContext) {
         cx.update(init_app);
         cx.update(bind_keys);
-        let dest = std::env::temp_dir().join(format!(
-            "easyscanlate-p405-save-{}.mmtl",
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-p405-save-{}",
             std::process::id()
         ));
-        let _ = std::fs::remove_file(&dest);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        // The .mmtl writer embeds page bytes, so the image must
+        // be a real file (io tests precedent).
+        let png = dir.join("page.png");
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 255, 255, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .save(&png)
+            .expect("write tiny png");
+        let dest = dir.join("chapter.mmtl");
         let model = cx.new(|_| {
             ProjectModel::with_mmtl_path(Project::new(), dest.clone())
         });
         model.update(cx, |model, cx| {
-            model.add_image("page.png", 100.0, 200.0, cx);
+            model.add_image(png.to_string_lossy().into_owned(), 2.0, 2.0, cx);
         });
         let (editor, cx) = open_editor(cx, model.clone());
         cx.update(|window, cx| window.render_frame(cx));
@@ -760,7 +769,7 @@ mod tests {
             false,
             "the completed save cleared the dirty flag"
         );
-        let _ = std::fs::remove_file(&dest);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The same shortcut on an empty project is declined by the
