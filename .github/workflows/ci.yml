@@ -1,9 +1,19 @@
 name: CI - check
 
+# Docs-only changes cannot break the packages run here (no markdown or
+# docs inputs are compiled), so skip the job for them; manual runs always run.
 on:
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs-internal/**'
+      - 'gpui-guide/**'
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs-internal/**'
+      - 'gpui-guide/**'
   workflow_dispatch:
 
 permissions:
@@ -16,6 +26,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   DEBIAN_FRONTEND: noninteractive
+  # Pinned Forge release (see Install Forge): bump deliberately, together
+  # with the pinned installer commit, instead of drifting to "latest".
+  FORGE_VERSION: v0.2.0
 
 jobs:
   check:
@@ -44,15 +57,38 @@ jobs:
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ubuntu-gpui-check
+          # Namespace by workflow + lockfile so a change to the system
+          # deps/toolchain steps never restores artifacts built under the
+          # old setup (rust-cache's own key already covers rustc/lock).
+          shared-key: ubuntu-gpui-check-${{ hashFiles('.github/workflows/ci.yml', 'Cargo.lock') }}
 
+      # Installer script pinned by commit (the script currently on main at
+      # pin time) and Forge release pinned by FORGE_VERSION above; the
+      # installer verifies the release tarball against its SHA256SUMS.
+      # pipefail makes a failed curl fail here instead of piping an
+      # empty/truncated script into sh.
       - name: Install Forge
         run: |
-          curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-all-errors \
+            --connect-timeout 15 --max-time 300 \
+            https://raw.githubusercontent.com/0xtlt/forge/310dfcdc2a574a11f0ad4aca8bf036bfaf9788b5/install.sh | sh
           echo "$HOME/.forge/bin" >> "$GITHUB_PATH"
+          "$HOME/.forge/bin/forge" --forge-version
 
       - name: Forge check (GPUI)
-        run: forge check -p easyscanlate-gpui
+        run: |
+          set -euo pipefail
+          forge check -p easyscanlate-gpui 2>&1 | tee forge-check.log
 
       - name: Forge check (page-decode)
         run: forge check -p easyscanlate-page-decode
+
+      - name: Upload Forge check log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: forge-check-log-${{ github.run_id }}-${{ github.run_attempt }}
+          path: forge-check.log
+          if-no-files-found: ignore
+          retention-days: 7
