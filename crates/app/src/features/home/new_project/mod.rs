@@ -9,8 +9,11 @@
 //! dialog lifecycle they attach to.
 //!
 //! The dialog emits a create request; it never creates the
-//! project itself.
+//! project itself. #251 wires the workflow: the shell retains one
+//! dialog, opens it from Home's New Project event, and turns
+//! `CreateRequested` into a saved project through create.rs.
 
+pub(crate) mod create;
 pub(crate) mod dialog;
 pub(crate) mod drop_zone;
 pub(crate) mod intake;
@@ -18,8 +21,7 @@ pub(crate) mod inputs;
 pub(crate) mod series;
 pub(crate) mod thumbnails;
 
-// Re-exported as the feature boundary for the Home consumer
-// arriving in a later Phase 3 issue (same precedent as
-// features::project).
-#[allow(unused_imports)]
+// Re-exported as the feature boundary for the shell consumer
+// (same precedent as features::project).
+pub(crate) use create::{CreatedProject, create_project};
 pub(crate) use dialog::{NewProjectCreateRequest, NewProjectDialog, NewProjectDialogEvent};

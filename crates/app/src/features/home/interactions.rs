@@ -26,11 +26,10 @@
 //! full traversal is covered by unit tests and the visual test
 //! drives the same code through real keystrokes.
 //!
-//! Opening a project emits [`HomeEvent::OpenProject`]; the editor
-//! that consumes it lands in Phase 4, so until then the event is
-//! the seam (the same pattern as HomeView's New Project stub) and
-//! the handler additionally validates the path and confirms to
-//! the user through a Root notification.
+//! Opening a project emits [`HomeEvent::OpenProject`]; the shell
+//! consumes it and the handler additionally validates the path and
+//! confirms to the user through a Root notification. The New Project
+//! button uses the same seam ([`HomeEvent::NewProject`], #251).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -107,6 +106,10 @@ impl ClickCounter {
 pub(crate) enum HomeEvent {
     /// Open the project at this `.mmtl` path in the editor.
     OpenProject(SharedString),
+    /// Open the shell-owned New Project dialog (Home footer
+    /// button). The dialog itself, its create flow, and the
+    /// document tab it produces are the shell's, not Home's.
+    NewProject,
     /// Open the shell-owned settings dialog (Home footer gear).
     OpenSettings,
 }

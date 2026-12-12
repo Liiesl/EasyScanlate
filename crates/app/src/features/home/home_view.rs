@@ -40,11 +40,13 @@
 //! sidebar and list (see `interactions.rs` for the pure model).
 //! Open emits `HomeEvent::OpenProject` - the editor consuming it
 //! is Phase 4 - and validates the path with a Root notification
-//! on failure. The New Project footer button
-//! routes through `request_new_project`, the seam the #106 dialog
-//! swaps into; until that dialog lands on main it pushes the same
-//! stub notification the P1-08 placeholder used. No parallel dialog
-//! is built here, and project creation stays out of scope.
+//! on failure. The New Project footer button emits
+//! `HomeEvent::NewProject` (#251): the shell owns the retained
+//! #106 `NewProjectDialog`, the create flow that builds and saves
+//! the project, and the document tab it opens. Home keeps the
+//! invoking focus handle (`new_project_focus`) so the dialog can
+//! restore it on cancel. No parallel dialog or project creation
+//! is built here.
 //!
 //! List bounds are the legacy ones: Recent shows at most
 //! `RECENT_LIMIT` rows (the settings store itself caps recents at
@@ -86,10 +88,6 @@ use crate::shell::theme::{panel_bg, panel_text};
 pub(crate) const RECENT_LIMIT: usize = 10;
 /// Max rows shown in one series view (legacy `.take(20)`).
 pub(crate) const SERIES_LIMIT: usize = 20;
-
-/// Stub feedback from the New Project button until the #106 dialog
-/// lands (same wording the P1-08 placeholder carried).
-const NEW_PROJECT_STUB_MESSAGE: &str = "New Project dialog arrives in a later issue.";
 
 /// Stable id of the HomeView root region, which carries the
 /// retained root focus handle and the key handler.
@@ -188,6 +186,30 @@ impl HomeSnapshot {
                 && seen.insert(name.to_string())
             {
                 names.push(SharedString::from(name.to_string()));
+            }
+        }
+        names
+    }
+
+    /// Distinct project display names (file stems), in snapshot
+    /// order. The New Project dialog's duplicate-name validation
+    /// compares typed names against this list (#251).
+    pub(crate) fn project_names(&self) -> Vec<SharedString> {
+        let mut seen = BTreeSet::new();
+        let mut names = Vec::new();
+        for name in self
+            .recents
+            .iter()
+            .map(|recent| recent.name.as_str())
+            .chain(self.series_items.iter().map(|item| item.name.as_str()))
+        {
+            let stem = Path::new(name)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or(name)
+                .trim();
+            if !stem.is_empty() && seen.insert(stem.to_lowercase()) {
+                names.push(SharedString::from(stem.to_string()));
             }
         }
         names
@@ -301,6 +323,11 @@ pub(crate) struct HomeView {
     /// `FocusHandle` in the entity that owns keyboard
     /// interaction).
     focus_handle: FocusHandle,
+    /// Tracked focus handle of the sidebar New Project button.
+    /// Retained so the shell can pass the invoking control to
+    /// `NewProjectDialog::open` and the dialog restores it on
+    /// cancel (#251).
+    new_project_focus: FocusHandle,
     /// One focus handle per project path, created lazily in
     /// render and pruned to the visible rows: a focused row is a
     /// real GPUI focus target, so Shift+F10 and key bubbling
@@ -352,6 +379,7 @@ impl HomeView {
             list_scroll: ScrollHandle::new(),
             sidebar_scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle().tab_stop(true),
+            new_project_focus: cx.focus_handle(),
             row_focus_handles: HashMap::new(),
             focus_target: None,
             list_state: HomeListState::Loading,
@@ -376,6 +404,7 @@ impl HomeView {
             list_scroll: ScrollHandle::new(),
             sidebar_scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle().tab_stop(true),
+            new_project_focus: cx.focus_handle(),
             row_focus_handles: HashMap::new(),
             focus_target: None,
             list_state: HomeListState::Ready,
@@ -425,6 +454,12 @@ impl HomeView {
 
     pub(crate) fn focus_target(&self) -> Option<&HomeFocusTarget> {
         self.focus_target.as_ref()
+    }
+
+    /// The tracked New Project button handle; the shell passes it
+    /// to `NewProjectDialog::open` as the invoking control (#251).
+    pub(crate) fn new_project_focus(&self) -> &FocusHandle {
+        &self.new_project_focus
     }
 
     pub(crate) fn list_state(&self) -> &HomeListState {
@@ -982,15 +1017,13 @@ impl HomeView {
             _ => {}
         }
     }
-    /// New Project intent seam. The #106 `NewProjectDialog` entity
-    /// is the dialog this button opens; when it lands on main, this
-    /// one handler creates/opens it (its `open` takes the invoking
-    /// focus) and Home subscribes to its create request. Until then
-    /// it pushes the placeholder stub notification through the
-    /// window's single Root host, exactly as P1-08 did - no parallel
-    /// dialog is built in Home.
-    fn request_new_project(&self, window: &mut Window, cx: &mut App) {
-        window.push_notification(NEW_PROJECT_STUB_MESSAGE, cx);
+    /// New Project intent (#251): report the request to the shell,
+    /// which owns the retained `NewProjectDialog`, opens it with
+    /// this button's focus handle as the invoking control, and
+    /// runs the create flow. No dialog state or project creation
+    /// lives in Home.
+    fn request_new_project(&mut self, cx: &mut Context<Self>) {
+        cx.emit(HomeEvent::NewProject);
     }
 
     /// Open Project footer action and Ctrl+O seam (issue #252): pick
@@ -1182,8 +1215,8 @@ impl Render for HomeView {
                 this.toggle_series_collapsed(cx);
             }));
         let on_new_project: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
-            Rc::new(cx.listener(|this, _event, window, cx| {
-                this.request_new_project(window, cx);
+            Rc::new(cx.listener(|this, _event, _window, cx| {
+                this.request_new_project(cx);
             }));
         let on_open_project: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
             Rc::new(cx.listener(|this, _event, _window, cx| {
@@ -1219,6 +1252,7 @@ impl Render for HomeView {
                 self.selection.clone(),
                 self.series_collapsed,
                 series_group_focused,
+                self.new_project_focus.clone(),
                 self.sidebar_scroll.clone(),
                 on_select_recent,
                 on_toggle_series,
@@ -1327,6 +1361,22 @@ mod tests {
             ]
         );
         assert!(HomeSnapshot::default().series_names().is_empty());
+    }
+
+    /// New Project duplicate-name input (#251): stems from both
+    /// recents and the series index, deduplicated case-insensitively.
+    #[test]
+    fn project_names_are_file_stems_deduplicated() {
+        assert_eq!(
+            sample_snapshot().project_names(),
+            vec![
+                gpui_kit::SharedString::from("zeta"),
+                gpui_kit::SharedString::from("alpha"),
+                gpui_kit::SharedString::from("solo"),
+                gpui_kit::SharedString::from("zeta-2"),
+            ]
+        );
+        assert!(HomeSnapshot::default().project_names().is_empty());
     }
 
     #[test]
