@@ -1675,9 +1675,9 @@ mod tests {
         EngineDispatch::new(EngineHandle::new())
     }
 
-    fn tiny_patch(bounds: [f32; 4]) -> CommittedPatch {
+    fn tiny_patch(image_id: ImageId, bounds: [f32; 4]) -> CommittedPatch {
         CommittedPatch {
-            image_id: ImageId(1),
+            image_id,
             image: RgbaImage::from_pixel(2, 2, image::Rgba([255, 255, 255, 255])),
             bounds,
             quad: None,
@@ -1743,10 +1743,7 @@ mod tests {
             &run,
             cx,
             vec![
-                PatchItem::Patches(vec![CommittedPatch {
-                    bounds: [10.0, 10.0, 4.0, 4.0],
-                    ..tiny_patch([10.0, 10.0, 4.0, 4.0])
-                }]),
+                PatchItem::Patches(vec![tiny_patch(image_id, [10.0, 10.0, 4.0, 4.0])]),
                 PatchItem::Done,
             ],
         );
@@ -1791,7 +1788,7 @@ mod tests {
                     entry_id: None,
                     reason: "decode failed".to_string(),
                 }),
-                PatchItem::Patches(vec![tiny_patch([1.0, 2.0, 3.0, 4.0])]),
+                PatchItem::Patches(vec![tiny_patch(ImageId(0), [1.0, 2.0, 3.0, 4.0])]),
                 PatchItem::Done,
             ],
         );
@@ -1842,7 +1839,7 @@ mod tests {
     #[gpui_kit::test]
     fn cancel_rejects_late_delivery(cx: &mut TestAppContext) {
         let (model, _cache, run, _image_id) = armed_run(cx);
-        push_items(&run, cx, vec![PatchItem::Patches(vec![tiny_patch([0.0, 0.0, 2.0, 2.0])])]);
+        push_items(&run, cx, vec![PatchItem::Patches(vec![tiny_patch(ImageId(0), [0.0, 0.0, 2.0, 2.0])])]);
         run.update(cx, |run, cx| run.cancel(cx));
         assert_eq!(
             run.update(cx, |run, _cx| run.status().clone()),
@@ -1859,7 +1856,7 @@ mod tests {
     #[gpui_kit::test]
     fn stale_job_outcome_is_ignored(cx: &mut TestAppContext) {
         let (model, _cache, run, _image_id) = armed_run(cx);
-        push_items(&run, cx, vec![PatchItem::Patches(vec![tiny_patch([0.0, 0.0, 2.0, 2.0])])]);
+        push_items(&run, cx, vec![PatchItem::Patches(vec![tiny_patch(ImageId(0), [0.0, 0.0, 2.0, 2.0])])]);
         run.update(cx, |run, cx| run.on_outcome(outcome(999), cx));
         assert_eq!(
             model.update(cx, |model, _cx| model.project().inpaint_patches().len()),
