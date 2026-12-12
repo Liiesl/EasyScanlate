@@ -22,6 +22,8 @@ pub mod crash;
 pub mod features;
 pub mod platform;
 pub mod preflight;
+#[allow(dead_code)]
 pub mod services;
+#[allow(dead_code)]
 pub mod settings_state;
 pub mod shell;
