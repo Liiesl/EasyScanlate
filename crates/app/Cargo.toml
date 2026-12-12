@@ -16,7 +16,13 @@ path = "src/main.rs"
 # them. Both optional deps are Windows-target-only, so a default
 # (feature-on) build on Linux still compiles the stub paths.
 [features]
-default = ["file-assoc", "updates", "models", "segment"]
+default = ["file-assoc", "updates", "models", "segment", "inpaint"]
+# Engine-backed inpaint runs (features/project/runs/inpaint.rs, issue
+# #152): the pool's inpaint engines (all five backends) linked into
+# the GPUI binary. Lean builds (`--no-default-features --features
+# test-ui`) drop it and the run entity reports the legacy
+# "not available in this build" failure instead.
+inpaint = ["easyscanlate-engine-pool/inpaint"]
 file-assoc = ["dep:winreg"]
 updates = ["dep:velopack"]
 # UI-dev fake project tab (issue #94): empty on purpose, mirroring the

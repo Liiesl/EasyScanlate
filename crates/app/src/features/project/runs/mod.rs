@@ -7,8 +7,10 @@
 //! and pipeline orchestration. This module holds the
 //! translation run seam from issue #133, the OCR run entity
 //! from issue #149, the SFX-filter run entity from issue
-//! #150, and the style run entity from issue #151.
+//! #150, the style run entity from issue #151, and the
+//! inpaint run from issue #152.
 
+pub(crate) mod inpaint;
 pub(crate) mod ocr;
 pub(crate) mod segment;
 pub(crate) mod style;

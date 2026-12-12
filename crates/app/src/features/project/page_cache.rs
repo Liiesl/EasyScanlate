@@ -383,6 +383,71 @@ impl PageCache {
             .find(|e| e.image_id() == image_id)
     }
 
+    /// Append one inpaint layer to a page (the Phase 6 run
+    /// commit path, issue #152): layers stay oldest-first, the
+    /// same order the model's patch list grows in, so per-page
+    /// ordinals line up between the two. Notifies once when a
+    /// layer landed; a missing page is a silent no-op (the
+    /// page was deleted while the run was in flight).
+    pub(crate) fn append_inpaint_layer(
+        &mut self,
+        image_id: ImageId,
+        layer: PageInpaintLayer,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(entry) = self.get_mut(image_id) else {
+            return false;
+        };
+        entry.inpaint_layers.push(layer);
+        cx.notify();
+        true
+    }
+
+    /// Remove the layer at per-page ordinal (legacy patch-index
+    /// delete parity, issue #152). Notifies once when removed.
+    pub(crate) fn remove_inpaint_layer(
+        &mut self,
+        image_id: ImageId,
+        ordinal: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(entry) = self.get_mut(image_id) else {
+            return false;
+        };
+        if ordinal >= entry.inpaint_layers.len() {
+            return false;
+        }
+        entry.inpaint_layers.remove(ordinal);
+        cx.notify();
+        true
+    }
+
+    /// Remove the first layer covering exactly bounds (the
+    /// repaint-replace path, issue #152: the run commits the
+    /// fresh patch, then drops the superseded layer by the
+    /// bounds it captured at dispatch). Notifies once when
+    /// removed.
+    pub(crate) fn remove_inpaint_layer_by_bounds(
+        &mut self,
+        image_id: ImageId,
+        bounds: [f32; 4],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(entry) = self.get_mut(image_id) else {
+            return false;
+        };
+        let Some(pos) = entry
+            .inpaint_layers
+            .iter()
+            .position(|layer| layer.bounds() == bounds)
+        else {
+            return false;
+        };
+        entry.inpaint_layers.remove(pos);
+        cx.notify();
+        true
+    }
+
     /// The current decode generation.
     pub(crate) fn generation(&self) -> u64 {
         self.generation
