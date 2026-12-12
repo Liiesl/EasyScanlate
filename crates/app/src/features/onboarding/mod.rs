@@ -67,12 +67,16 @@ pub(crate) const NEXT_SELECTOR: &str = "onboarding-next";
 pub(crate) const BACK_SELECTOR: &str = "onboarding-back";
 /// Debug selector / element id of the translation Skip button.
 pub(crate) const SKIP_SELECTOR: &str = "onboarding-skip";
+/// Debug selector of the wizard card surface (geometry/surface
+/// visual test).
+pub(crate) const CARD_SELECTOR: &str = "onboarding-card";
 
-/// Requested wizard card width (the Dialog-free page card; the
-/// legacy card was 560px wide).
-const WIZARD_WIDTH: gpui_kit::Pixels = px(600.);
-/// Requested wizard card height; the step body scrolls inside.
-const WIZARD_HEIGHT: gpui_kit::Pixels = px(560.);
+/// Wizard card width (legacy Iced `build_wizard_card`: 560px).
+const WIZARD_WIDTH: gpui_kit::Pixels = px(560.);
+/// Wizard card height; the step body scrolls inside (legacy 520px).
+const WIZARD_HEIGHT: gpui_kit::Pixels = px(520.);
+/// Wizard card corner radius (legacy 12px; no border).
+const WIZARD_RADIUS: gpui_kit::Pixels = px(12.);
 
 /// Semantic events emitted by the wizard. The shell subscribes
 /// to `Completed` to re-render through its gate.
@@ -661,6 +665,10 @@ impl Render for OnboardingView {
         let danger = cx.theme().danger;
         let step_content = self.render_step_content(cx);
 
+        // Legacy `build_wizard_card`: a 560x520 PANEL_BG panel with a
+        // 12px radius and no border - the fill alone separates it from
+        // the aurora. `group_box` is the theme slot the shell maps to
+        // the Iced PANEL_BG palette (shell/theme.rs).
         let mut card = div()
             .flex()
             .flex_col()
@@ -668,10 +676,9 @@ impl Render for OnboardingView {
             .w(WIZARD_WIDTH)
             .h(WIZARD_HEIGHT)
             .p_4()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded(cx.theme().radius)
-            .bg(cx.theme().background)
+            .rounded(WIZARD_RADIUS)
+            .bg(cx.theme().group_box)
+            .debug_selector(|| CARD_SELECTOR.to_string())
             .child(
                 div()
                     .flex()
@@ -774,6 +781,20 @@ mod tests {
             description: format!("{id} description"),
             status,
         }
+    }
+
+    /// Acceptance (ON-03): the card keeps the legacy Iced geometry
+    /// (560x520) instead of the older 600x560 port; the surface is
+    /// pinned in `render` to the PANEL_BG theme slot with a 12px
+    /// radius and no border.
+    #[gpui_kit::test]
+    fn card_matches_legacy_geometry(cx: &mut TestAppContext) {
+        let (_view, _session, _settings, vcx) = mount_view(cx);
+        let card = vcx
+            .debug_bounds(CARD_SELECTOR)
+            .expect("the wizard card is drawn");
+        assert_eq!(card.size.width, px(560.), "legacy card width");
+        assert_eq!(card.size.height, px(520.), "legacy card height");
     }
 
     /// Acceptance: the Stepper owns exactly one item per wizard
