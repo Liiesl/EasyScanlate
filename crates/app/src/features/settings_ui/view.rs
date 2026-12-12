@@ -478,10 +478,13 @@ impl SettingsView {
     /// Close the dialog programmatically: emits Closed once,
     /// closes this dialog by its stored DialogId (even below
     /// a nested dialog), and restores focus to the stored
-    /// invoking control when one was given. Safe to call when
-    /// no dialog layer is open (a no-op, and it never calls
-    /// window.close_dialog speculatively, which would panic
-    /// on a window without the Root layer).
+    /// invoking control when one was given. The shell calls
+    /// this from its project-open funnel (#308), so a project
+    /// opened while Settings is up closes the dialog instead
+    /// of leaving it stacked over the new editor. Safe to call
+    /// when no dialog layer is open (a no-op, and it never
+    /// calls window.close_dialog speculatively, which would
+    /// panic on a window without the Root layer).
     pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.dialog_id.take() else {
             return;
