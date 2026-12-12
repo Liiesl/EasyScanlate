@@ -1961,8 +1961,9 @@ mod tests {
             layer_inner_bg().into(),
             "the empty state sits on the Iced INNER_BG inset"
         );
-        assert_eq!(empty_x, inset_x + 4.0, "the inset's 4px padding");
-        assert_eq!(empty_y, inset_y + 4.0, "the inset's 4px padding");
+        // The inset's 4px padding sits inside its 1px hairline.
+        assert_eq!(empty_x, inset_x + 5.0, "the inset's 4px padding");
+        assert_eq!(empty_y, inset_y + 5.0, "the inset's 4px padding");
         assert_eq!(footer_x, inset_x, "the footer starts at the inset edge");
         assert!(
             footer_y >= inset_y + inset_h,
