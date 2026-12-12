@@ -9,10 +9,12 @@
 //! tiles, scrollbar). Entry, transform-handle, and
 //! toolbar hit regions resolve through the same pure
 //! maths and resolver once those layers paint
-//! (#139/#140); their model updates are #141. Painting
-//! tiers beyond the cache best-tier image (#139) and
-//! transformed overlay text (#140) remain later
-//! Phase 5 issues.
+//! (#140); their model updates are #141. Painting
+//! tiers, tile/viewport clipping, placeholders, and
+//! inpaint patch compositing live in paint_pages.rs
+//! (#139), called from the element paint phase.
+//! Transformed overlay text (#140) remains a later
+//! Phase 5 issue.
 //!
 //! Ownership follows plan 7.2 and the guide retained vs
 //! fresh split (gpui-guide coding-guides.md, element.md):
@@ -44,6 +46,7 @@
 pub(crate) mod element;
 pub(crate) mod hit_test;
 pub(crate) mod input;
+pub(crate) mod paint_pages;
 pub(crate) mod scroll;
 pub(crate) mod state;
 
@@ -73,3 +76,4 @@ pub(crate) fn viewer_page_padding(rem_size: Pixels) -> Pixels {
 pub(crate) fn viewer_page_spacing(rem_size: Pixels) -> Pixels {
     px(VIEWER_PAGE_SPACING_REM * f32::from(rem_size))
 }
+
