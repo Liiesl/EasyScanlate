@@ -1,0 +1,1303 @@
+//! StylingPanel: the retained entity behind the Styling
+//! Dock panel (issue #127, plan sections 4.2/8.1;
+//! ADR-0001 D4). This replaces the #120 placeholder body
+//! in place: same entity role and stable persisted panel
+//! name ("StylingPanel"), so layouts saved by the skeleton
+//! restore into this real panel.
+//!
+//! Ownership (plan 4.2 anti-god-entity guardrail): the
+//! panel owns the style working copy (`working` over the
+//! bound entry), the last committed snapshot, the bound
+//! entry id, every per-control retained state (one
+//! `InputState` per number/hex field, one combobox for
+//! fonts, scroll handles), and the preset slot list. The
+//! editor keeps only the handle and forwards selection
+//! changes; a later viewer reads the working copy through
+//! the handle. Nothing here touches the legacy Iced tree.
+//!
+//! Commit contract (issue #127 scope): control edits
+//! mutate only the working copy. The copy commits to the
+//! bound entry — one `EntryStyleUpdated` model event via
+//! `ProjectModel::set_entry_style` — when the selection
+//! changes (the previous entry receives the edits, the
+//! new entry's style loads into the working copy) or on an
+//! explicit `commit` / preset apply. The panel notifies
+//! its observers once per selection change. A commit
+//! whose working copy equals the committed snapshot is a
+//! silent no-op (no event, no dirty change). With no
+//! entry bound the controls are inert, as in legacy.
+//!
+//! External style changes to the bound entry (engine runs,
+//! undo) are adopted on model observation: the committed
+//! snapshot refreshes and the control states re-sync on
+//! the next render (the render-time drift guard the
+//! settings dialog uses). Our own commit echo compares
+//! equal to the snapshot and is ignored.
+//!
+//! Rendering splits into `RenderOnce` sections
+//! (`sections.rs`), the font picker (`font.rs`), and the
+//! preset strip (`presets.rs`); color rows are hex-text
+//! fields for now and are replaced by the custom picker
+//! in #128 without touching this state or the commit path.
+
+use easyscanlate_model::{
+    CapsMode, EntryId, EntryStyle, TextAlign, format_hex_rgba, parse_hex_rgba,
+};
+use easyscanlate_settings::StylePresets;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::combobox::ComboboxEvent;
+use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::*;
+
+use crate::features::project::model::ProjectModel;
+
+pub(crate) mod font;
+pub(crate) mod presets;
+pub(crate) mod sections;
+
+use font::FontComboboxState;
+use sections::{ColorKind, ColorSection, FormatAlignRow, ShadowSection, TrailingNumber, TypographySection};
+
+/// Stable persisted name of the Styling panel. Once
+/// chosen, never change it: saved Dock layouts key on it
+/// (owned by the panel now; editor_view re-exports it for
+/// its seam).
+pub(crate) const STYLING_PANEL_NAME: &str = "StylingPanel";
+/// Debug selector for the Styling panel body.
+pub(crate) const STYLING_PANEL_SELECTOR: &str = "project-editor-styling-panel";
+/// Empty-selection hint (legacy panel copy).
+const NO_SELECTION_HINT: &str = "Select a text entry in the image to style it.";
+
+/// Retained per-control states, created once in
+/// `StylingPanel::new` and rendered by the sections.
+/// Numbers are `NumberInput`s over these states; hex
+/// colors are plain inputs over the same states.
+#[derive(Clone)]
+pub(crate) struct StyleControls {
+    pub(crate) font_size: Entity<InputState>,
+    pub(crate) line_height: Entity<InputState>,
+    pub(crate) letter_spacing: Entity<InputState>,
+    pub(crate) stroke_width: Entity<InputState>,
+    pub(crate) bg_radius: Entity<InputState>,
+    pub(crate) shadow_distance: Entity<InputState>,
+    pub(crate) shadow_angle: Entity<InputState>,
+    pub(crate) shadow_blur: Entity<InputState>,
+    pub(crate) gradient_angle: Entity<InputState>,
+    pub(crate) stroke_gradient_angle: Entity<InputState>,
+    pub(crate) bg_gradient_angle: Entity<InputState>,
+    pub(crate) text_color: Entity<InputState>,
+    pub(crate) gradient_a: Entity<InputState>,
+    pub(crate) gradient_b: Entity<InputState>,
+    pub(crate) stroke_color: Entity<InputState>,
+    pub(crate) stroke_gradient_a: Entity<InputState>,
+    pub(crate) stroke_gradient_b: Entity<InputState>,
+    pub(crate) bg_color: Entity<InputState>,
+    pub(crate) bg_gradient_a: Entity<InputState>,
+    pub(crate) bg_gradient_b: Entity<InputState>,
+    pub(crate) shadow_color: Entity<InputState>,
+    pub(crate) font_combobox: Entity<FontComboboxState>,
+}
+
+/// Which numeric field a number-input change targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NumberField {
+    FontSize,
+    LineHeight,
+    LetterSpacing,
+    StrokeWidth,
+    BgRadius,
+    ShadowDistance,
+    ShadowAngle,
+    ShadowBlur,
+    GradientAngle,
+    StrokeGradientAngle,
+    BgGradientAngle,
+}
+
+/// Which hex color field a hex-input change targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HexField {
+    TextColor,
+    GradientA,
+    GradientB,
+    StrokeColor,
+    StrokeGradientA,
+    StrokeGradientB,
+    BgColor,
+    BgGradientA,
+    BgGradientB,
+    ShadowColor,
+}
+
+/// Format an f32 for a retained number state: integral
+/// values without a fraction (`14`, not `14.0`), others
+/// trimmed to at most three decimals. Matches the legacy
+/// number inputs' display.
+fn fmt_num(value: f32) -> String {
+    if !value.is_finite() {
+        return "0".to_string();
+    }
+    if value == value.trunc() && value.abs() < 1_000_000.0 {
+        format!("{}", value as i64)
+    } else {
+        let text = format!("{value:.3}");
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+/// Normalize a degree angle into `0..360` (legacy
+/// `normalize_angle` parity for shadow/gradient angles).
+fn normalize_angle(angle: f32) -> f32 {
+    angle.rem_euclid(360.0)
+}
+
+fn number_state(
+    window: &mut Window,
+    cx: &mut Context<StylingPanel>,
+    value: f32,
+    min: f32,
+    max: f32,
+    step: f64,
+) -> Entity<InputState> {
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .default_value(fmt_num(value))
+            .step(step)
+            .min(f64::from(min))
+            .max(f64::from(max))
+    })
+}
+
+fn hex_state(
+    window: &mut Window,
+    cx: &mut Context<StylingPanel>,
+    color: [u8; 4],
+) -> Entity<InputState> {
+    cx.new(|cx| InputState::new(window, cx).default_value(format_hex_rgba(color)))
+}
+
+fn set_input_text(state: &Entity<InputState>, text: String, window: &mut Window, cx: &mut App) {
+    state.update(cx, |state, cx| {
+        state.set_value(text, window, cx);
+    });
+}
+
+/// The Styling panel entity: retained inspector state
+/// over the shared ProjectModel.
+pub(crate) struct StylingPanel {
+    model: Entity<ProjectModel>,
+    focus_handle: FocusHandle,
+    scroll_handle: ScrollHandle,
+    preset_scroll_handle: ScrollHandle,
+    controls: StyleControls,
+    /// Working copy of the bound entry's style (or the
+    /// default style while nothing is bound). Control
+    /// edits land here only; see the module commit contract.
+    working: EntryStyle,
+    /// Last committed snapshot for the bound entry: the
+    /// style the model held when the binding loaded (or
+    /// the last commit wrote). `working != committed` is
+    /// the uncommitted-edits flag.
+    committed: EntryStyle,
+    /// Bound entry by stable id (selection is reported by
+    /// the Results panel through the editor).
+    bound_entry: Option<EntryId>,
+    /// Render-time sync request: control states are stale
+    /// relative to `working` (selection load, preset
+    /// apply, external change) and re-sync on next render.
+    needs_sync: bool,
+    /// Sorted/deduped font families the combobox currently
+    /// lists; the render drift guard rebuilds the items
+    /// when the text system list changes (fonts loaded
+    /// after construction).
+    fonts_cache: Vec<String>,
+    /// Preset slots, loaded from and persisted to the
+    /// settings store's `style_presets`.
+    presets: StylePresets,
+    /// Slot whose Replace/Remove actions are shown under
+    /// the grid (right-click, or click on an empty slot).
+    preset_menu_index: Option<usize>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl StylingPanel {
+    /// Create the panel once: retained control states
+    /// from the default style, subscriptions wired to the
+    /// working-copy setters, presets loaded from settings.
+    pub(crate) fn new(
+        window: &mut Window,
+        model: Entity<ProjectModel>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let working = EntryStyle::default();
+        let fonts = Self::installed_fonts(cx);
+        let font_combobox = cx.new(|cx| {
+            FontComboboxState::new(
+                font::build_font_items(&fonts, working.font_family.as_deref()),
+                vec![],
+                window,
+                cx,
+            )
+            .searchable(true)
+        });
+        if let Some(family) = working.font_family.clone() {
+            font_combobox.update(cx, |state, cx| {
+                state.set_selected_values(&[family], window, cx);
+            });
+        }
+        let default = EntryStyle::default();
+        let controls = StyleControls {
+            font_size: number_state(window, cx, default.font_size, 1.0, 500.0, 1.0),
+            line_height: number_state(window, cx, default.line_height, 0.5, 3.0, 0.1),
+            letter_spacing: number_state(window, cx, default.letter_spacing, 0.0, 20.0, 0.5),
+            stroke_width: number_state(window, cx, default.stroke_width, 0.0, 50.0, 0.5),
+            bg_radius: number_state(window, cx, default.bg_radius, 0.0, 100.0, 1.0),
+            shadow_distance: number_state(window, cx, default.shadow_distance, 0.0, 50.0, 0.5),
+            shadow_angle: number_state(window, cx, default.shadow_angle, 0.0, 360.0, 1.0),
+            shadow_blur: number_state(window, cx, default.shadow_blur, 0.0, 20.0, 0.5),
+            gradient_angle: number_state(window, cx, default.gradient_angle, 0.0, 360.0, 1.0),
+            stroke_gradient_angle: number_state(
+                window,
+                cx,
+                default.stroke_gradient_angle,
+                0.0,
+                360.0,
+                1.0,
+            ),
+            bg_gradient_angle: number_state(window, cx, default.bg_gradient_angle, 0.0, 360.0, 1.0),
+            text_color: hex_state(window, cx, default.text_color),
+            gradient_a: hex_state(window, cx, default.gradient_a),
+            gradient_b: hex_state(window, cx, default.gradient_b),
+            stroke_color: hex_state(window, cx, default.stroke_color),
+            stroke_gradient_a: hex_state(window, cx, default.stroke_gradient_a),
+            stroke_gradient_b: hex_state(window, cx, default.stroke_gradient_b),
+            bg_color: hex_state(window, cx, default.bg_color),
+            bg_gradient_a: hex_state(window, cx, default.bg_gradient_a),
+            bg_gradient_b: hex_state(window, cx, default.bg_gradient_b),
+            shadow_color: hex_state(window, cx, default.shadow_color),
+            font_combobox,
+        };
+
+        let mut subscriptions: Vec<Subscription> = Vec::new();
+        subscriptions.push(cx.subscribe_in(
+            &controls.font_combobox,
+            window,
+            |this, _state, event, _window, cx| {
+                if let ComboboxEvent::Change(values) = event {
+                    if let Some(name) = values.first() {
+                        this.set_font_family(name.clone(), cx);
+                    }
+                }
+            },
+        ));
+        macro_rules! number_subscription {
+            ($field:expr, $state:expr) => {{
+                let field = $field;
+                let state = $state.clone();
+                subscriptions.push(cx.subscribe_in(&state, window, move |this, state, event, _window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let text = state.read(cx).value();
+                        this.on_number_input(field, &text, cx);
+                    }
+                }));
+            }};
+        }
+        number_subscription!(NumberField::FontSize, controls.font_size);
+        number_subscription!(NumberField::LineHeight, controls.line_height);
+        number_subscription!(NumberField::LetterSpacing, controls.letter_spacing);
+        number_subscription!(NumberField::StrokeWidth, controls.stroke_width);
+        number_subscription!(NumberField::BgRadius, controls.bg_radius);
+        number_subscription!(NumberField::ShadowDistance, controls.shadow_distance);
+        number_subscription!(NumberField::ShadowAngle, controls.shadow_angle);
+        number_subscription!(NumberField::ShadowBlur, controls.shadow_blur);
+        number_subscription!(NumberField::GradientAngle, controls.gradient_angle);
+        number_subscription!(NumberField::StrokeGradientAngle, controls.stroke_gradient_angle);
+        number_subscription!(NumberField::BgGradientAngle, controls.bg_gradient_angle);
+        macro_rules! hex_subscription {
+            ($field:expr, $state:expr) => {{
+                let field = $field;
+                let state = $state.clone();
+                subscriptions.push(cx.subscribe_in(&state, window, move |this, state, event, _window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let text = state.read(cx).value();
+                        this.apply_hex_input(field, &text, cx);
+                    }
+                }));
+            }};
+        }
+        hex_subscription!(HexField::TextColor, controls.text_color);
+        hex_subscription!(HexField::GradientA, controls.gradient_a);
+        hex_subscription!(HexField::GradientB, controls.gradient_b);
+        hex_subscription!(HexField::StrokeColor, controls.stroke_color);
+        hex_subscription!(HexField::StrokeGradientA, controls.stroke_gradient_a);
+        hex_subscription!(HexField::StrokeGradientB, controls.stroke_gradient_b);
+        hex_subscription!(HexField::BgColor, controls.bg_color);
+        hex_subscription!(HexField::BgGradientA, controls.bg_gradient_a);
+        hex_subscription!(HexField::BgGradientB, controls.bg_gradient_b);
+        hex_subscription!(HexField::ShadowColor, controls.shadow_color);
+
+        let observed = cx.observe(&model, |this, model, cx| {
+            this.on_model_changed(&model, cx);
+            cx.notify();
+        });
+        subscriptions.push(observed);
+
+        Self {
+            model,
+            focus_handle: cx.focus_handle(),
+            scroll_handle: ScrollHandle::new(),
+            preset_scroll_handle: ScrollHandle::new(),
+            controls,
+            working: working.clone(),
+            committed: working,
+            bound_entry: None,
+            needs_sync: false,
+            fonts_cache: fonts,
+            presets: easyscanlate_settings::get(|s| s.style_presets.clone()),
+            preset_menu_index: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The shared project model this panel edits.
+    pub(crate) fn model(&self) -> &Entity<ProjectModel> {
+        &self.model
+    }
+
+    /// The entry the working copy is bound to, if any.
+    pub(crate) fn bound_entry(&self) -> Option<EntryId> {
+        self.bound_entry
+    }
+
+    /// The working style copy (uncommitted edits included).
+    pub(crate) fn working_style(&self) -> &EntryStyle {
+        &self.working
+    }
+
+    /// Whether the working copy differs from the bound
+    /// entry's committed style.
+    pub(crate) fn has_uncommitted_edits(&self) -> bool {
+        self.bound_entry.is_some() && self.working != self.committed
+    }
+
+    /// Font families the text system currently sees,
+    /// sorted and deduped for the pure partition.
+    fn installed_fonts(cx: &App) -> Vec<String> {
+        let mut names: Vec<String> = cx
+            .text_system()
+            .all_font_names()
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Adopt an external style change to the bound entry
+    /// (engine/undo): refresh the committed snapshot and
+    /// the working copy, and request a control re-sync.
+    /// Our own commit echo compares equal and is ignored.
+    fn on_model_changed(&mut self, model: &Entity<ProjectModel>, cx: &mut Context<Self>) {
+        let Some(entry) = self.bound_entry else {
+            return;
+        };
+        let current = model.read(cx).project().entry_style(entry);
+        if current == self.committed {
+            return;
+        }
+        self.committed = current.clone();
+        if current != self.working {
+            self.working = current;
+            self.needs_sync = true;
+        }
+    }
+
+    /// Write the working copy to the bound entry when it
+    /// has uncommitted edits: one model event (through
+    /// `set_entry_style`), no panel notification of its
+    /// own. Returns whether a commit landed.
+    pub(crate) fn commit(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = self.bound_entry else {
+            return false;
+        };
+        if self.working == self.committed {
+            return false;
+        }
+        let style = self.working.clone();
+        self.model
+            .update(cx, |model, cx| model.set_entry_style(entry, style, cx));
+        self.committed = self.working.clone();
+        true
+    }
+
+    /// Selection-change entry point (the editor forwards
+    /// the Results panel's `SelectionChanged` here):
+    /// commit the working copy to the previous entry,
+    /// bind the new entry, load its style, and notify
+    /// observers once. Re-selecting the bound entry is a
+    /// silent no-op.
+    pub(crate) fn on_selection_changed(
+        &mut self,
+        next: Option<EntryId>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if next == self.bound_entry {
+            return false;
+        }
+        self.commit(cx);
+        self.bound_entry = next;
+        let style = next
+            .map(|entry| self.model.read(cx).project().entry_style(entry))
+            .unwrap_or_default();
+        self.working = style.clone();
+        self.committed = style;
+        self.needs_sync = true;
+        cx.notify();
+        true
+    }
+
+    /// Apply one working-copy mutation: inert while no
+    /// entry is bound (legacy parity), and notifies only
+    /// when the copy actually changes. Equality guards
+    /// also absorb the Change events the programmatic
+    /// control sync emits.
+    fn mutate_working(
+        &mut self,
+        apply: impl FnOnce(&mut EntryStyle),
+        cx: &mut Context<Self>,
+    ) {
+        if self.bound_entry.is_none() {
+            return;
+        }
+        let mut next = self.working.clone();
+        apply(&mut next);
+        if next != self.working {
+            self.working = next;
+            cx.notify();
+        }
+    }
+
+    /// Number-input change: parse, then route to the
+    /// field setter (which clamps, legacy parity).
+    /// Unparseable in-progress text (`""`, `"-"`) leaves
+    /// the working copy untouched.
+    fn on_number_input(&mut self, field: NumberField, text: &str, cx: &mut Context<Self>) {
+        let Ok(value) = text.trim().parse::<f32>() else {
+            return;
+        };
+        match field {
+            NumberField::FontSize => self.set_font_size(value, cx),
+            NumberField::LineHeight => self.set_line_height(value, cx),
+            NumberField::LetterSpacing => self.set_letter_spacing(value, cx),
+            NumberField::StrokeWidth => self.set_stroke_width(value, cx),
+            NumberField::BgRadius => self.set_bg_radius(value, cx),
+            NumberField::ShadowDistance => self.set_shadow_distance(value, cx),
+            NumberField::ShadowAngle => self.set_shadow_angle(value, cx),
+            NumberField::ShadowBlur => self.set_shadow_blur(value, cx),
+            NumberField::GradientAngle => self.set_gradient_angle(value, cx),
+            NumberField::StrokeGradientAngle => self.set_stroke_gradient_angle(value, cx),
+            NumberField::BgGradientAngle => self.set_bg_gradient_angle(value, cx),
+        }
+    }
+
+    /// Hex-input change: parse through the pure model
+    /// helper (short/long forms, `"None"` sentinel) and
+    /// store the bytes. Returns whether the text parsed;
+    /// invalid text leaves the working copy untouched.
+    pub(crate) fn apply_hex_input(
+        &mut self,
+        field: HexField,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(rgba) = parse_hex_rgba(text) else {
+            return false;
+        };
+        self.mutate_working(
+            |style| match field {
+                HexField::TextColor => style.text_color = rgba,
+                HexField::GradientA => style.gradient_a = rgba,
+                HexField::GradientB => style.gradient_b = rgba,
+                HexField::StrokeColor => style.stroke_color = rgba,
+                HexField::StrokeGradientA => style.stroke_gradient_a = rgba,
+                HexField::StrokeGradientB => style.stroke_gradient_b = rgba,
+                HexField::BgColor => style.bg_color = rgba,
+                HexField::BgGradientA => style.bg_gradient_a = rgba,
+                HexField::BgGradientB => style.bg_gradient_b = rgba,
+                HexField::ShadowColor => style.shadow_color = rgba,
+            },
+            cx,
+        );
+        true
+    }
+
+    pub(crate) fn set_font_family(&mut self, name: String, cx: &mut Context<Self>) {
+        self.mutate_working(|s| s.font_family = Some(name), cx);
+    }
+
+    pub(crate) fn toggle_bold(&mut self, cx: &mut Context<Self>) {
+        let next = !self.working.bold;
+        self.mutate_working(|s| s.bold = next, cx);
+    }
+
+    pub(crate) fn toggle_italic(&mut self, cx: &mut Context<Self>) {
+        let next = !self.working.italic;
+        self.mutate_working(|s| s.italic = next, cx);
+    }
+
+    pub(crate) fn set_text_align(&mut self, align: TextAlign, cx: &mut Context<Self>) {
+        self.mutate_working(|s| s.text_align = align, cx);
+    }
+
+    /// Caps toggle: selecting the active mode clears it
+    /// to `None`; the two offered modes are mutually
+    /// exclusive (legacy AA/Aa segments).
+    pub(crate) fn toggle_caps(&mut self, mode: CapsMode, cx: &mut Context<Self>) {
+        let next = if self.working.caps == mode {
+            CapsMode::None
+        } else {
+            mode
+        };
+        self.mutate_working(|s| s.caps = next, cx);
+    }
+
+    pub(crate) fn set_auto_size(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.mutate_working(|s| s.auto_size = enabled, cx);
+    }
+
+    pub(crate) fn set_font_size(&mut self, value: f32, cx: &mut Context<Self>) {
+        let value = value.clamp(1.0, 500.0);
+        self.mutate_working(|s| s.font_size = value, cx);
+    }
+
+    pub(crate) fn set_line_height(&mut self, value: f32, cx: &mut Context<Self>) {
+        let value = value.clamp(0.5, 3.0);
+        self.mutate_working(|s| s.line_height = value, cx);
+    }
+
+    pub(crate) fn set_letter_spacing(&mut self, value: f32, cx: &mut Context<Self>) {
+        let value = value.clamp(0.0, 20.0);
+        self.mutate_working(|s| s.letter_spacing = value, cx);
+    }
+
+    pub(crate) fn set_stroke_width(&mut self, value: f32, cx: &mut Context<Self>) {
+        let value = value.clamp(0.0, 50.0);
+        self.mutate_working(|s| s.stroke_width = value, cx);
+    }
+
+    pub(crate) fn set_bg_radius(&mut self, value: f32, cx: &mut Context<Self>) {
+        let value = value.clamp(0.0, 100.0);
+        self.mutate_working(|s| s.bg_radius = value, cx);
+    }
+
+    pub(crate) fn set_shadow_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.mutate_working(|s| s.shadow_enabled = enabled, cx);
+    }
+
+    pub(crate) fn set_shadow_distance(&mut self, value: f32, cx: &mut Context<Self>) {
+        let value = value.clamp(0.0, 50.0);
+        self.mutate_working(|s| s.shadow_distance = value, cx);
+    }
+
+    pub(crate) fn set_shadow_angle(&mut self, value: f32, cx: &mut Context<Self>) {
+        let value = normalize_angle(value);
+        self.mutate_working(|s| s.shadow_angle = value, cx);
+    }
+
+    pub(crate) fn set_shadow_blur(&mut self, value: f32, cx: &mut Context<Self>) {
+        let value = value.clamp(0.0, 20.0);
+        self.mutate_working(|s| s.shadow_blur = value, cx);
+    }
+
+    pub(crate) fn set_gradient_angle(&mut self, value: f32, cx: &mut Context<Self>) {
+        let value = normalize_angle(value);
+        self.mutate_working(|s| s.gradient_angle = value, cx);
+    }
+
+    pub(crate) fn set_stroke_gradient_angle(&mut self, value: f32, cx: &mut Context<Self>) {
+        let value = normalize_angle(value);
+        self.mutate_working(|s| s.stroke_gradient_angle = value, cx);
+    }
+
+    pub(crate) fn set_bg_gradient_angle(&mut self, value: f32, cx: &mut Context<Self>) {
+        let value = normalize_angle(value);
+        self.mutate_working(|s| s.bg_gradient_angle = value, cx);
+    }
+
+    /// Fill gradient toggle: enabling seeds both stops
+    /// from the solid text color when not already a
+    /// gradient (legacy picker tab-change parity).
+    pub(crate) fn set_fill_gradient(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.mutate_working(
+            |s| {
+                if enabled && !s.text_gradient {
+                    s.gradient_a = s.text_color;
+                    s.gradient_b = s.text_color;
+                }
+                s.text_gradient = enabled;
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn set_stroke_gradient(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.mutate_working(
+            |s| {
+                if enabled && !s.stroke_gradient {
+                    s.stroke_gradient_a = s.stroke_color;
+                    s.stroke_gradient_b = s.stroke_color;
+                }
+                s.stroke_gradient = enabled;
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn set_bg_gradient(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.mutate_working(
+            |s| {
+                if enabled && !s.bg_gradient {
+                    s.bg_gradient_a = s.bg_color;
+                    s.bg_gradient_b = s.bg_color;
+                }
+                s.bg_gradient = enabled;
+            },
+            cx,
+        );
+    }
+
+    /// Every retained control text/selection mirrors the
+    /// working copy. Called on the render-time drift
+    /// guard; the Change events `set_value` emits are
+    /// absorbed by the setters' equality guards.
+    fn sync_controls(&self, window: &mut Window, cx: &mut App) {
+        let style = &self.working;
+        set_input_text(&self.controls.font_size, fmt_num(style.font_size), window, cx);
+        set_input_text(&self.controls.line_height, fmt_num(style.line_height), window, cx);
+        set_input_text(&self.controls.letter_spacing, fmt_num(style.letter_spacing), window, cx);
+        set_input_text(&self.controls.stroke_width, fmt_num(style.stroke_width), window, cx);
+        set_input_text(&self.controls.bg_radius, fmt_num(style.bg_radius), window, cx);
+        set_input_text(&self.controls.shadow_distance, fmt_num(style.shadow_distance), window, cx);
+        set_input_text(&self.controls.shadow_angle, fmt_num(style.shadow_angle), window, cx);
+        set_input_text(&self.controls.shadow_blur, fmt_num(style.shadow_blur), window, cx);
+        set_input_text(&self.controls.gradient_angle, fmt_num(style.gradient_angle), window, cx);
+        set_input_text(
+            &self.controls.stroke_gradient_angle,
+            fmt_num(style.stroke_gradient_angle),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.bg_gradient_angle,
+            fmt_num(style.bg_gradient_angle),
+            window,
+            cx,
+        );
+        set_input_text(&self.controls.text_color, format_hex_rgba(style.text_color), window, cx);
+        set_input_text(&self.controls.gradient_a, format_hex_rgba(style.gradient_a), window, cx);
+        set_input_text(&self.controls.gradient_b, format_hex_rgba(style.gradient_b), window, cx);
+        set_input_text(&self.controls.stroke_color, format_hex_rgba(style.stroke_color), window, cx);
+        set_input_text(
+            &self.controls.stroke_gradient_a,
+            format_hex_rgba(style.stroke_gradient_a),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.stroke_gradient_b,
+            format_hex_rgba(style.stroke_gradient_b),
+            window,
+            cx,
+        );
+        set_input_text(&self.controls.bg_color, format_hex_rgba(style.bg_color), window, cx);
+        set_input_text(&self.controls.bg_gradient_a, format_hex_rgba(style.bg_gradient_a), window, cx);
+        set_input_text(&self.controls.bg_gradient_b, format_hex_rgba(style.bg_gradient_b), window, cx);
+        set_input_text(&self.controls.shadow_color, format_hex_rgba(style.shadow_color), window, cx);
+        if let Some(family) = style.font_family.clone() {
+            self.controls.font_combobox.update(cx, |state, cx| {
+                state.set_selected_values(&[family], window, cx);
+            });
+        }
+    }
+
+    /// Font-list drift guard: rebuild the combobox items
+    /// (and re-select the working family) when the text
+    /// system sees new families since construction.
+    fn refresh_fonts(&mut self, window: &mut Window, cx: &mut App) {
+        let installed = Self::installed_fonts(cx);
+        if installed == self.fonts_cache {
+            return;
+        }
+        let items = font::build_font_items(&installed, self.working.font_family.as_deref());
+        let family = self.working.font_family.clone();
+        self.controls.font_combobox.update(cx, |state, cx| {
+            state.set_items(items, window, cx);
+            if let Some(family) = family {
+                state.set_selected_values(&[family], window, cx);
+            }
+        });
+        self.fonts_cache = installed;
+    }
+
+    /// Persist the preset slots to the settings store
+    /// (write-through, legacy handler parity). Best-effort:
+    /// a failed write keeps the in-memory slots and prints
+    /// from inside the store.
+    fn persist_presets(&self) {
+        let presets = self.presets.clone();
+        let _ = easyscanlate_settings::modify(|s| s.style_presets = presets);
+    }
+
+    /// Apply preset `index` to the bound entry: load it
+    /// into the working copy and commit immediately
+    /// (legacy apply parity). Inert with no bound entry
+    /// or an empty slot.
+    pub(crate) fn apply_preset(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.bound_entry.is_none() {
+            return;
+        }
+        let Some(style) = self.presets.get(index) else {
+            return;
+        };
+        if style != self.working {
+            self.working = style;
+            self.needs_sync = true;
+        }
+        self.commit(cx);
+        cx.notify();
+    }
+
+    /// Capture the working style into the first empty
+    /// preset slot, or append a new slot when none is
+    /// empty (legacy add parity). Persists.
+    pub(crate) fn add_preset_from_working(&mut self, cx: &mut Context<Self>) {
+        self.presets.add(self.working.clone());
+        self.persist_presets();
+        cx.notify();
+    }
+
+    /// Replace slot `index` with the working style. Persists.
+    pub(crate) fn replace_preset(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.presets.replace(index, self.working.clone());
+        self.preset_menu_index = None;
+        self.persist_presets();
+        cx.notify();
+    }
+
+    /// Empty slot `index`. Persists.
+    pub(crate) fn remove_preset(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.presets.remove(index);
+        self.preset_menu_index = None;
+        self.persist_presets();
+        cx.notify();
+    }
+
+    /// Toggle the per-slot action row for `index`.
+    pub(crate) fn show_preset_menu(&mut self, index: usize, cx: &mut Context<Self>) {
+        let next = if self.preset_menu_index == Some(index) {
+            None
+        } else {
+            Some(index)
+        };
+        if next != self.preset_menu_index {
+            self.preset_menu_index = next;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn hide_preset_menu(&mut self, cx: &mut Context<Self>) {
+        if self.preset_menu_index.take().is_some() {
+            cx.notify();
+        }
+    }
+}
+
+impl EventEmitter<PanelEvent> for StylingPanel {}
+
+impl Focusable for StylingPanel {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl BasePanel for StylingPanel {
+    fn panel_name(&self) -> &'static str {
+        STYLING_PANEL_NAME
+    }
+}
+
+impl Panel for StylingPanel {
+    fn tab_name(&self, _cx: &App) -> Option<SharedString> {
+        Some(SharedString::from("Styling"))
+    }
+
+    fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().child("Styling")
+    }
+}
+
+impl Render for StylingPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drift guards first: fonts loaded after construction
+        // rebuild the picker items, and a selection/external
+        // load re-syncs every control text from the working
+        // copy. Both read current authoritative state; the
+        // common path is a single Vec compare.
+        self.refresh_fonts(window, cx);
+        if self.needs_sync {
+            self.needs_sync = false;
+            self.sync_controls(window, cx);
+        }
+        let enabled = self.bound_entry.is_some();
+        let panel = cx.entity();
+        let style = self.working.clone();
+        let controls = self.controls.clone();
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().child("Typography"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(if enabled {
+                                SharedString::from("")
+                            } else {
+                                SharedString::from(NO_SELECTION_HINT)
+                            }),
+                    ),
+            )
+            .child(font::FontField::new(controls.font_combobox.clone(), enabled))
+            .child(FormatAlignRow::new(style.clone(), enabled, panel.clone()))
+            .child(TypographySection::new(
+                style.clone(),
+                controls.clone(),
+                enabled,
+                panel.clone(),
+            ))
+            .child(ColorSection::new(
+                ColorKind::Fill,
+                style.clone(),
+                controls.clone(),
+                enabled,
+                panel.clone(),
+                None,
+            ))
+            .child(ColorSection::new(
+                ColorKind::Stroke,
+                style.clone(),
+                controls.clone(),
+                enabled,
+                panel.clone(),
+                Some(TrailingNumber {
+                    label: SharedString::from("Width"),
+                    state: controls.stroke_width.clone(),
+                }),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(ShadowSection::new(
+                        style.clone(),
+                        controls.clone(),
+                        enabled,
+                        panel.clone(),
+                    )),
+            )
+            .child(ColorSection::new(
+                ColorKind::Background,
+                style.clone(),
+                controls.clone(),
+                enabled,
+                panel.clone(),
+                Some(TrailingNumber {
+                    label: SharedString::from("Corner"),
+                    state: controls.bg_radius.clone(),
+                }),
+            ))
+            .child(presets::PresetsGrid::new(
+                self.presets.as_slice().to_vec(),
+                enabled,
+                self.preset_menu_index,
+                panel.clone(),
+                self.preset_scroll_handle.clone(),
+            ));
+        if !enabled {
+            body = body.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(NO_SELECTION_HINT),
+            );
+        }
+        div()
+            .id(STYLING_PANEL_SELECTOR)
+            .track_focus(&self.focus_handle)
+            .debug_selector(|| STYLING_PANEL_SELECTOR.to_string())
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .child(
+                div()
+                    .id("styling-panel-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .child(body),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use easyscanlate_model::{EntrySource, EntryStyle, ImageId, ModelEvent, NewEntry, Project, Quad};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Entity, Subscription, TestAppContext, VisualTestContext};
+
+    use super::{HexField, NumberField, StylingPanel, fmt_num, normalize_angle};
+    use crate::bootstrap::init_app;
+    use crate::features::project::model::ProjectModel;
+
+    /// Model-event recorder: counts `EntryStyleUpdated`
+    /// deliveries per entry id.
+    struct StyleRecorder {
+        style_updates: Vec<easyscanlate_model::EntryId>,
+        _subscriptions: Vec<Subscription>,
+    }
+
+    impl StyleRecorder {
+        fn new(model: &Entity<ProjectModel>, cx: &mut gpui_kit::Context<Self>) -> Self {
+            let subscribed = cx.subscribe(model, |this, _model, event: &ModelEvent, _cx| {
+                if let ModelEvent::EntryStyleUpdated { id } = event {
+                    this.style_updates.push(*id);
+                }
+            });
+            Self {
+                style_updates: Vec::new(),
+                _subscriptions: vec![subscribed],
+            }
+        }
+    }
+
+    fn quad_at(y: f32) -> Quad {
+        Quad {
+            points: [[0.0, y], [10.0, y], [10.0, y + 10.0], [0.0, y + 10.0]],
+        }
+    }
+
+    fn model_with_two_entries(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<ProjectModel>,
+        ImageId,
+        Vec<easyscanlate_model::EntryId>,
+    ) {
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let image_id = model.update(cx, |model, cx| {
+            model.add_image("page.png", 900.0, 1200.0, cx)
+        });
+        let entries = vec![
+            NewEntry {
+                source: EntrySource::AutoOcr,
+                text: "alpha".to_string(),
+                score: 0.9,
+                quad: quad_at(0.0),
+            },
+            NewEntry {
+                source: EntrySource::AutoOcr,
+                text: "beta".to_string(),
+                score: 0.9,
+                quad: quad_at(20.0),
+            },
+        ];
+        let ids = model
+            .update(cx, |model, cx| model.append_ocr_for_image(image_id, entries, cx))
+            .expect("non-empty entry batch");
+        (model, image_id, ids)
+    }
+
+    fn panel_on(
+        cx: &mut TestAppContext,
+        model: Entity<ProjectModel>,
+    ) -> (Entity<StylingPanel>, VisualTestContext) {
+        cx.update(init_app);
+        let (panel, vcx) = cx.add_window_view(|window, cx| StylingPanel::new(window, model, cx));
+        (panel, vcx.clone())
+    }
+
+    fn draw(vcx: &mut VisualTestContext) {
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+    }
+
+    fn recorder_on(
+        cx: &mut TestAppContext,
+        model: &Entity<ProjectModel>,
+    ) -> Entity<StyleRecorder> {
+        let model = model.clone();
+        cx.new(move |cx| StyleRecorder::new(&model, cx))
+    }
+
+    fn style_updates(
+        cx: &mut TestAppContext,
+        recorder: &Entity<StyleRecorder>,
+    ) -> Vec<easyscanlate_model::EntryId> {
+        recorder.update(cx, |recorder, _cx| recorder.style_updates.clone())
+    }
+
+    fn entry_style(
+        cx: &mut TestAppContext,
+        model: &Entity<ProjectModel>,
+        id: easyscanlate_model::EntryId,
+    ) -> EntryStyle {
+        model.update(cx, |model, _cx| model.project().entry_style(id))
+    }
+
+    /// Acceptance: edits accumulate in the working copy
+    /// and commit to the previous entry exactly once when
+    /// the selection changes; the new entry's style loads.
+    #[gpui_kit::test]
+    fn selection_change_commits_working_copy_once_and_loads_next(
+        cx: &mut TestAppContext,
+    ) {
+        let (model, _image, ids) = model_with_two_entries(cx);
+        // Distinct committed styles per entry.
+        let first = EntryStyle {
+            font_size: 22.0,
+            ..EntryStyle::default()
+        };
+        let second = EntryStyle {
+            font_size: 33.0,
+            ..EntryStyle::default()
+        };
+        model.update(cx, |model, cx| model.set_entry_style(ids[0], first.clone(), cx));
+        model.update(cx, |model, cx| model.set_entry_style(ids[1], second.clone(), cx));
+        cx.run_until_parked();
+        let recorder = recorder_on(cx, &model);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+
+        // Bind the first entry: working copy loads its style.
+        let changed = panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[0]), cx));
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert!(changed);
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.working_style().clone()),
+            first
+        );
+        assert_eq!(panel.update(cx, |panel, _cx| panel.bound_entry()), Some(ids[0]));
+
+        // Edit the working copy: the model still holds the old style.
+        panel.update(cx, |panel, cx| panel.set_font_size(48.0, cx));
+        panel.update(cx, |panel, cx| panel.toggle_bold(cx));
+        cx.run_until_parked();
+        assert_eq!(entry_style(cx, &model, ids[0]), first);
+        assert!(panel.update(cx, |panel, _cx| panel.has_uncommitted_edits()));
+
+        // Selection change: exactly one commit event for the
+        // first entry, and the working copy loads the second.
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[1]), cx));
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert_eq!(style_updates(cx, &recorder), vec![ids[0]]);
+        let mut expected_first = first.clone();
+        expected_first.font_size = 48.0;
+        expected_first.bold = true;
+        assert_eq!(entry_style(cx, &model, ids[0]), expected_first);
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.working_style().clone()),
+            second
+        );
+        assert!(!panel.update(cx, |panel, _cx| panel.has_uncommitted_edits()));
+
+        // Re-selecting the bound entry is a silent no-op.
+        let again = panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[1]), cx));
+        cx.run_until_parked();
+        assert!(!again);
+        assert_eq!(style_updates(cx, &recorder), vec![ids[0]]);
+    }
+
+    /// Deselecting (None) commits the working copy to the
+    /// last bound entry and resets to the default style.
+    #[gpui_kit::test]
+    fn deselection_commits_and_resets_to_default(cx: &mut TestAppContext) {
+        let (model, _image, ids) = model_with_two_entries(cx);
+        let recorder = recorder_on(cx, &model);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[0]), cx));
+        panel.update(cx, |panel, cx| panel.on_number_input(NumberField::LineHeight, "2.0", cx));
+        panel.update(cx, |panel, cx| panel.on_selection_changed(None, cx));
+        cx.run_until_parked();
+
+        assert_eq!(style_updates(cx, &recorder), vec![ids[0]]);
+        assert_eq!(entry_style(cx, &model, ids[0]).line_height, 2.0);
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.working_style().clone()),
+            EntryStyle::default()
+        );
+        assert_eq!(panel.update(cx, |panel, _cx| panel.bound_entry()), None);
+    }
+
+    /// A selection change with no edits emits nothing.
+    #[gpui_kit::test]
+    fn selection_change_without_edits_emits_nothing(cx: &mut TestAppContext) {
+        let (model, _image, ids) = model_with_two_entries(cx);
+        let recorder = recorder_on(cx, &model);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[0]), cx));
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[1]), cx));
+        cx.run_until_parked();
+        assert!(style_updates(cx, &recorder).is_empty());
+    }
+
+    /// With no bound entry the controls are inert.
+    #[gpui_kit::test]
+    fn edits_without_selection_are_inert(cx: &mut TestAppContext) {
+        let (model, _image, ids) = model_with_two_entries(cx);
+        let recorder = recorder_on(cx, &model);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+
+        panel.update(cx, |panel, cx| panel.set_font_size(99.0, cx));
+        panel.update(cx, |panel, cx| panel.toggle_bold(cx));
+        assert!(!panel.update(cx, |panel, cx| panel.commit(cx)));
+        cx.run_until_parked();
+        assert!(style_updates(cx, &recorder).is_empty());
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.working_style().clone()),
+            EntryStyle::default()
+        );
+        // Binding loads the entry style, discarding the inert edits.
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[1]), cx));
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.working_style().clone()),
+            EntryStyle::default()
+        );
+    }
+
+    /// Number parsing clamps to the legacy ranges; invalid
+    /// in-progress text is ignored.
+    #[gpui_kit::test]
+    fn number_inputs_clamp_and_ignore_invalid_text(cx: &mut TestAppContext) {
+        let (model, _image, ids) = model_with_two_entries(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[0]), cx));
+
+        panel.update(cx, |panel, cx| panel.on_number_input(NumberField::FontSize, "9999", cx));
+        panel.update(cx, |panel, cx| panel.on_number_input(NumberField::LineHeight, "0.1", cx));
+        panel.update(cx, |panel, cx| panel.on_number_input(NumberField::ShadowAngle, "450", cx));
+        panel.update(cx, |panel, cx| panel.on_number_input(NumberField::FontSize, "-", cx));
+        panel.update(cx, |panel, cx| panel.on_number_input(NumberField::FontSize, "", cx));
+        let working = panel.update(cx, |panel, _cx| panel.working_style().clone());
+        assert_eq!(working.font_size, 500.0);
+        assert_eq!(working.line_height, 0.5);
+        assert_eq!(working.shadow_angle, 90.0);
+    }
+
+    /// Hex inputs parse through the model helpers: valid
+    /// forms (and "None") land, invalid text is ignored.
+    #[gpui_kit::test]
+    fn hex_inputs_parse_valid_and_ignore_invalid(cx: &mut TestAppContext) {
+        let (model, _image, ids) = model_with_two_entries(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[0]), cx));
+
+        let ok = panel.update(cx, |panel, cx| {
+            panel.apply_hex_input(HexField::TextColor, "#FF8000", cx)
+        });
+        let bad = panel.update(cx, |panel, cx| {
+            panel.apply_hex_input(HexField::TextColor, "#ZZZ", cx)
+        });
+        let none = panel.update(cx, |panel, cx| {
+            panel.apply_hex_input(HexField::BgColor, "None", cx)
+        });
+        assert!(ok && none && !bad);
+        let working = panel.update(cx, |panel, _cx| panel.working_style().clone());
+        assert_eq!(working.text_color, [255, 128, 0, 255]);
+        assert_eq!(working.bg_color, [0, 0, 0, 0]);
+    }
+
+    /// Presets: apply loads + commits immediately; add
+    /// fills the first empty slot; remove empties a slot.
+    #[gpui_kit::test]
+    fn presets_apply_add_replace_remove(cx: &mut TestAppContext) {
+        let (model, _image, ids) = model_with_two_entries(cx);
+        let recorder = recorder_on(cx, &model);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[0]), cx));
+        cx.run_until_parked();
+
+        // The settings store seeds five built-in presets.
+        let seeded = panel.update(cx, |panel, _cx| panel.presets.len());
+        assert!(seeded >= 5, "expected built-in presets, got {seeded}");
+        let preset1 = panel.update(cx, |panel, _cx| panel.presets.get(1)).expect("built-in preset 1");
+        panel.update(cx, |panel, cx| panel.apply_preset(1, cx));
+        cx.run_until_parked();
+        assert_eq!(style_updates(cx, &recorder), vec![ids[0]]);
+        assert_eq!(entry_style(cx, &model, ids[0]), preset1);
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.working_style().clone()),
+            preset1
+        );
+
+        // Add captures the working style into the first empty slot.
+        let first_empty = panel
+            .update(cx, |panel, _cx| {
+                panel
+                    .presets
+                    .as_slice()
+                    .iter()
+                    .position(|slot| slot.is_none())
+            })
+            .expect("an empty slot exists after seeding");
+        panel.update(cx, |panel, cx| panel.add_preset_from_working(cx));
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.presets.get(first_empty)),
+            Some(preset1.clone())
+        );
+
+        // Replace overwrites a slot with the working style; remove empties it.
+        panel.update(cx, |panel, cx| panel.set_font_size(61.0, cx));
+        panel.update(cx, |panel, cx| panel.replace_preset(first_empty, cx));
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.presets.get(first_empty).map(|s| s.font_size)),
+            Some(61.0)
+        );
+        panel.update(cx, |panel, cx| panel.remove_preset(first_empty, cx));
+        assert_eq!(panel.update(cx, |panel, _cx| panel.presets.get(first_empty)), None);
+    }
+
+    #[test]
+    fn fmt_num_and_normalize_angle_match_legacy_display() {
+        assert_eq!(fmt_num(14.0), "14");
+        assert_eq!(fmt_num(1.2), "1.2");
+        assert_eq!(fmt_num(0.5), "0.5");
+        assert_eq!(fmt_num(2.25), "2.25");
+        assert_eq!(fmt_num(360.0), "360");
+        assert_eq!(normalize_angle(450.0), 90.0);
+        assert_eq!(normalize_angle(-90.0), 270.0);
+        assert_eq!(normalize_angle(360.0), 0.0);
+    }
+}
