@@ -797,21 +797,17 @@ fn light_dark_screenshots_are_deterministic_and_theme_sensitive() {
         }
         sum / count.max(1) as f64
     };
-    // The WGPU headless readback is linear-space relative
-    // to the sRGB source frames (CI runs 48957245686 /
-    // 48957828242: zero sRGB-near pixels, luminance and
-    // determinism fine). Count near-colours in EITHER
-    // space -- volume proof the raster painted -- and
-    // cross-check channel dominance at the tile centres.
+    // The WGPU headless readback returns BGRA bytes read
+    // as RGBA (CI run 48958765565 palette: red [200,30,90]
+    // appears as [90,30,200] over 142964 px): compare
+    // un-swapped channels, near within +-16 -- volume
+    // proof the raster painted -- and cross-check channel
+    // dominance at the tile centres below.
     let page_color_pixels = |img: &image::RgbaImage, rgb: [u8; 3]| -> u64 {
-        let linear: [u8; 3] = core::array::from_fn(|c| {
-            ((f64::from(rgb[c]) / 255.0).powf(2.2) * 255.0).round() as u8
-        });
-        let near = |p: &image::Rgba<u8>, target: [u8; 3]| -> bool {
-            (0..3).all(|c| (i32::from(p[c]) - i32::from(target[c])).abs() <= 16)
-        };
         img.pixels()
-            .filter(|p| near(p, rgb) || near(p, linear))
+            .filter(|p| {
+                (0..3).all(|c| (i32::from(p[2 - c]) - i32::from(rgb[c])).abs() <= 16)
+            })
             .count() as u64
     };
     // Device-pixel samples (scale factor 2): page 0 centre
@@ -820,37 +816,9 @@ fn light_dark_screenshots_are_deterministic_and_theme_sensitive() {
     // rem in a 260-wide window, clipped by the 300 height.
     let sample = |img: &image::RgbaImage, x: u32, y: u32| -> [u8; 3] {
         let p = img.get_pixel(x, y);
-        [p[0], p[1], p[2]]
+        // Un-swap BGRA readback (see page_color_pixels).
+        [p[2], p[1], p[0]]
     };
-
-    // Diagnostic (CI runs 48957245686..48958443437: zero
-    // near-colour pixels in both spaces): show the actual
-    // palette so the transform stops being a guess.
-    {
-        let mut counts: std::collections::HashMap<[u8; 3], u64> =
-            std::collections::HashMap::new();
-        for p in light.pixels() {
-            *counts.entry([p[0], p[1], p[2]]).or_default() += 1;
-        }
-        let mut top: Vec<([u8; 3], u64)> = counts.into_iter().collect();
-        top.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-        let shown = top.len().min(8);
-        eprintln!("light top colours: {:?}", &top[..shown]);
-        eprintln!(
-            "light samples: red-centre(260,260)={:?} blue-centre(260,560)={:?}",
-            sample(&light, 260, 260),
-            sample(&light, 260, 560)
-        );
-        let mut dark_counts: std::collections::HashMap<[u8; 3], u64> =
-            std::collections::HashMap::new();
-        for p in dark.pixels() {
-            *dark_counts.entry([p[0], p[1], p[2]]).or_default() += 1;
-        }
-        let mut dark_top: Vec<([u8; 3], u64)> = dark_counts.into_iter().collect();
-        dark_top.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-        let shown_dark = dark_top.len().min(3);
-        eprintln!("dark top colours: {:?}", &dark_top[..shown_dark]);
-    }
 
     assert!(
         mean_luma(&light) > mean_luma(&dark),
