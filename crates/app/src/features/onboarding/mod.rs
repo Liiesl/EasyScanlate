@@ -776,6 +776,51 @@ mod tests {
         }
     }
 
+    /// Acceptance (ON-05): the legacy Lucide illustrations are drawn
+    /// again - the 28px Welcome/Done Sparkles and the 14px section
+    /// icons (welcome bullets, Appearance/Automation, models footer,
+    /// translation headings).
+    #[gpui_kit::test]
+    fn legacy_icons_are_drawn_on_every_step(cx: &mut TestAppContext) {
+        let (view, _session, _settings, vcx) = mount_view(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert!(vcx.debug_bounds("onboarding-welcome-icon").is_some());
+        assert!(vcx.debug_bounds("onboarding-welcome-download-icon").is_some());
+
+        view.update(vcx, |view, cx| {
+            view.step = OnboardingStep::Preferences;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(vcx.debug_bounds("onboarding-appearance-icon").is_some());
+        assert!(vcx.debug_bounds("onboarding-automation-icon").is_some());
+
+        view.update(vcx, |view, cx| {
+            view.downloads
+                .replace_rows(vec![test_row("a", DownloadStatus::Done)]);
+            view.step = OnboardingStep::Models;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(vcx.debug_bounds("onboarding-models-ready-icon").is_some());
+
+        view.update(vcx, |view, cx| {
+            view.step = OnboardingStep::Translation;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(vcx.debug_bounds("onboarding-connected-icon").is_some());
+        assert!(vcx.debug_bounds("onboarding-available-icon").is_some());
+
+        view.update(vcx, |view, cx| {
+            view.step = OnboardingStep::Done;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(vcx.debug_bounds("onboarding-done-icon").is_some());
+    }
+
     /// Acceptance: the Stepper owns exactly one item per wizard
     /// step, so its labels and order cannot drift from the
     /// `OnboardingStep::ALL` state machine.

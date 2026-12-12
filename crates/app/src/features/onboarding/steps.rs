@@ -16,13 +16,15 @@
 //! derived from the provider/model id, and row buttons track
 //! the focus handles created once in `OnboardingView::new`.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement as _, SharedString,
+    AnyElement, App, Context, Hsla, InteractiveElement, IntoElement, ParentElement as _, SharedString,
     Styled as _, div, px,
 };
 
@@ -67,6 +69,14 @@ pub(crate) fn provider_reconnect_selector(id: &str) -> String {
 /// Stable selector for a Recommended row's Docs button.
 pub(crate) fn provider_docs_selector(id: &str) -> String {
     format!("onboarding-docs:{id}")
+}
+
+/// One legacy Lucide icon at the Iced wizard size/color. The
+/// complete catalog is registered through `AllAssets` (bootstrap).
+fn step_icon(icon: IconName, size: f32, color: Hsla) -> gpui_kit::Div {
+    div()
+        .flex_shrink_0()
+        .child(Icon::new(icon).with_size(px(size)).text_color(color))
 }
 
 /// Provider ids partitioned for the translation step, in
@@ -149,6 +159,10 @@ impl OnboardingView {
             .flex()
             .flex_col()
             .gap_3()
+            .child(
+                step_icon(IconName::Sparkles, 28., cx.theme().primary)
+                    .debug_selector(|| "onboarding-welcome-icon".to_string()),
+            )
             .child(div().text_xl().child("Welcome to EasyScanlate"))
             .child(
                 div()
@@ -161,15 +175,41 @@ impl OnboardingView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(div().text_sm().child(
-                        "\u{2022} Downloads required models (OCR, styling, segmentation, inpainting)",
-                    ))
-                    .child(div().text_sm().child(
-                        "\u{2022} Pick appearance & automation preferences",
-                    ))
-                    .child(div().text_sm().child(
-                        "\u{2022} Connect a translation service (optional \u{2014} you can skip this)",
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                step_icon(IconName::Download, 14., cx.theme().primary)
+                                    .debug_selector(|| "onboarding-welcome-download-icon".to_string()),
+                            )
+                            .child(div().text_sm().child(
+                                "Downloads required models (OCR, styling, segmentation, inpainting)",
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(step_icon(IconName::Palette, 14., cx.theme().primary))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .child("Pick appearance & automation preferences"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(step_icon(IconName::Languages, 14., cx.theme().primary))
+                            .child(div().text_sm().child(
+                                "Connect a translation service (optional \u{2014} you can skip this)",
+                            )),
+                    ),
             )
             .child(
                 div()
@@ -185,6 +225,7 @@ impl OnboardingView {
     /// the entity per render, no local copies).
     fn render_preferences_step(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
         let (is_dark, font_size, auto_style, auto_sfx, auto_inpaint) = {
             let settings = self.settings.read(cx).settings();
             (
@@ -201,7 +242,17 @@ impl OnboardingView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_base().child("Appearance"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        step_icon(IconName::Palette, 14., primary)
+                            .debug_selector(|| "onboarding-appearance-icon".to_string()),
+                    )
+                    .child(div().text_base().child("Appearance")),
+            )
             .child(
                 div()
                     .flex()
@@ -257,7 +308,17 @@ impl OnboardingView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_base().child("Automation"));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        step_icon(IconName::Sparkles, 14., primary)
+                            .debug_selector(|| "onboarding-automation-icon".to_string()),
+                    )
+                    .child(div().text_base().child("Automation")),
+            );
         for (preference, value) in AutoPreference::ALL.into_iter().zip(auto_values.iter()) {
             let selector = preference.selector();
             automation = automation.child(
@@ -313,6 +374,7 @@ impl OnboardingView {
     /// mandatory model with retry/cancel, and Download all.
     fn render_models_step(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
         let danger = cx.theme().danger;
         let overall = self.downloads.overall_progress();
         let all_done = self.downloads.is_all_done();
@@ -444,7 +506,16 @@ impl OnboardingView {
                 .items_center()
                 .gap_2()
                 .debug_selector(|| "onboarding-models-ready".to_string())
-                .child(div().text_sm().child("All models ready"))
+                .child(
+                    step_icon(IconName::Check, 14., primary)
+                        .debug_selector(|| "onboarding-models-ready-icon".to_string()),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(primary)
+                        .child("All models ready"),
+                )
         } else {
             let label = if has_failure {
                 "Retry failed downloads"
@@ -453,6 +524,7 @@ impl OnboardingView {
             };
             let mut button = Button::new(DOWNLOAD_ALL_SELECTOR)
                 .primary()
+                .icon(IconName::Download)
                 .label(label)
                 .disabled(!startable);
             if let Some(handle) = self.focus_handles.get(DOWNLOAD_ALL_SELECTOR) {
@@ -473,8 +545,16 @@ impl OnboardingView {
                 )
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
                         .text_xs()
                         .text_color(muted)
+                        .child(if any_downloading {
+                            step_icon(IconName::RefreshCw, 14., primary)
+                        } else {
+                            div()
+                        })
                         .child(if any_downloading {
                             "Downloading\u{2026} progress is saved if a download stops"
                         } else {
@@ -592,6 +672,7 @@ impl OnboardingView {
     /// parity; the step itself is skippable via the nav row).
     fn render_translation_step(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
         let (partition, connections) = {
             let session = self.session.read(cx);
             let partition = partition_providers(session.connected_ids());
@@ -640,6 +721,9 @@ impl OnboardingView {
             .child(section_heading(
                 "Connected",
                 format!("{} connected", connected_rows.len()),
+                IconName::PlugZap,
+                primary,
+                "onboarding-connected-icon",
                 cx,
             ));
         if connected_rows.is_empty() {
@@ -659,6 +743,9 @@ impl OnboardingView {
             body = body.child(section_heading(
                 "Recommended",
                 format!("{} recommended", partition.recommended.len()),
+                IconName::Star,
+                primary,
+                "onboarding-recommended-icon",
                 cx,
             ));
             for id in &partition.recommended {
@@ -698,8 +785,16 @@ impl OnboardingView {
                                     .child(div().text_xs().text_color(muted).child(info.description))
                                     .child(
                                         div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
                                             .text_xs()
                                             .text_color(muted)
+                                            .child(
+                                                step_icon(IconName::Info, 12., muted).debug_selector(
+                                                    || "onboarding-not-connected-info".to_string(),
+                                                ),
+                                            )
                                             .child("Not connected yet"),
                                     ),
                             )
@@ -749,6 +844,9 @@ impl OnboardingView {
         body = body.child(section_heading(
             "Available",
             format!("{} available", available_rows.len()),
+            IconName::Globe,
+            muted,
+            "onboarding-available-icon",
             cx,
         ));
         if available_rows.is_empty() {
@@ -788,6 +886,10 @@ impl OnboardingView {
             .flex_col()
             .gap_3()
             .items_center()
+            .child(
+                step_icon(IconName::Sparkles, 28., cx.theme().primary)
+                    .debug_selector(|| "onboarding-done-icon".to_string()),
+            )
             .child(div().text_xl().child("You\u{2019}re all set!"))
             .child(
                 div()
@@ -819,12 +921,20 @@ impl OnboardingView {
 
 /// Section heading row for the translation step (title plus a
 /// muted count, Translation tab precedent).
-fn section_heading(title: &'static str, count: String, cx: &mut App) -> impl IntoElement {
+fn section_heading(
+    title: &'static str,
+    count: String,
+    icon: IconName,
+    icon_color: Hsla,
+    icon_selector: &'static str,
+    cx: &mut App,
+) -> impl IntoElement {
     let muted = cx.theme().muted_foreground;
     div()
         .flex()
         .items_center()
         .gap_2()
+        .child(step_icon(icon, 14., icon_color).debug_selector(move || icon_selector.to_string()))
         .child(div().text_base().child(title))
         .child(div().flex_1())
         .child(div().text_xs().text_color(muted).child(count))
