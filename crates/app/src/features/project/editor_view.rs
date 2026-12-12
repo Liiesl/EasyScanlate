@@ -1397,8 +1397,12 @@ fn subscribe_styling_event(
 /// entry selection (legacy handle_inpaint_click parity), and
 /// a panel delete drops the patch's PageCache layer and its
 /// retained save file so the viewer stops painting it and a
-/// later save cannot resurrect it. Re-created whenever a dock
-/// restore rebuilds the panel, like subscribe_results_selection.
+/// later save cannot resurrect it. The reverse direction -
+/// selecting an entry clears the patch selection - lives in
+/// sync_selected_to_panels (#295); this subscriber ignores
+/// SelectionChanged(None), so the two paths cannot loop.
+/// Re-created whenever a dock restore rebuilds the panel, like
+/// subscribe_results_selection.
 fn subscribe_layers_events(
     layers: &Entity<LayersPanel>,
     cx: &mut Context<ProjectEditor>,
@@ -2430,8 +2434,9 @@ impl ProjectEditor {
     /// Set the selected entry (panel selection events write
     /// here). Notifies once when the selection actually changes
     /// and fans the new selection out to every consumer through
-    /// sync_selected_to_panels, so the viewer, Results, and
-    /// Styling can never disagree (issue #259).
+    /// sync_selected_to_panels: the viewer, Results, and Styling
+    /// mirror it, and selecting an entry clears the Layers patch
+    /// selection (issue #259, legacy exclusivity #295).
     pub(crate) fn set_selected_entry(
         &mut self,
         selected: Option<(ImageId, EntryId)>,
@@ -2451,9 +2456,20 @@ impl ProjectEditor {
     /// mirror here and never emit a selection event back, so
     /// a viewer click or a Results click lands as one coherent
     /// update (issue #259).
+    ///
+    /// Selecting an entry also clears the Layers patch selection
+    /// (issue #295, legacy handle_entry_clicked): the entry and
+    /// patch selections are exclusive, and both directions meet
+    /// here and in subscribe_layers_events. The clear emits
+    /// SelectionChanged(None), which the layers subscriber
+    /// ignores, so the funnel cannot feed back.
     fn sync_selected_to_panels(&self, cx: &mut Context<Self>) {
         self.sync_selected_to_viewer(cx);
         let selected = self.selected_entry.map(|(_, id)| id);
+        if selected.is_some() {
+            let layers = self.layers_panel.clone();
+            layers.update(cx, |panel, cx| panel.clear_selection(cx));
+        }
         self.results_panel
             .update(cx, |panel, cx| panel.set_selected_entry(selected, cx));
         self.styling_panel
@@ -3984,6 +4000,77 @@ mod tests {
         assert!(
             vcx.debug_bounds(VIEWER_PANEL_SELECTOR).is_some(),
             "viewer still renders after the delete"
+        );
+    }
+
+    /// Acceptance (#295): the entry and patch selections are
+    /// exclusive in both directions. A patch press clears the
+    /// entry selection; selecting an entry through the viewer
+    /// clears the Layers patch selection and its painted
+    /// affordances, so the two mirrors cannot disagree.
+    #[gpui_kit::test]
+    fn entry_selection_clears_the_layers_patch_selection(cx: &mut TestAppContext) {
+        use crate::features::project::viewer::interaction::move_resize::MoveResizeEvent;
+
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        let patch = model.update(cx, |model, cx| {
+            model.add_inpaint_patch(fake.image_id, [10.0, 20.0, 30.0, 40.0], cx)
+        });
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        redraw(&mut vcx);
+
+        let row = static_selector(layer_row_selector(patch));
+        let delete = static_selector(layer_delete_selector(patch));
+
+        // A patch press selects the row and clears the entry side.
+        click_selector(&mut vcx, row);
+        redraw(&mut vcx);
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(editor.layers_panel().read(cx).selected_patch(), Some(patch));
+            assert_eq!(editor.selected_entry(), None);
+            assert_eq!(editor.results_panel().read(cx).selected_entry(), None);
+        });
+        assert!(
+            vcx.debug_bounds(delete).is_some(),
+            "selected row paints the Delete action"
+        );
+
+        // Selecting an entry through the viewer goes through the
+        // one funnel: the patch selection clears and the row's
+        // painted affordance follows.
+        let viewer_state = editor.read_with(vcx, |editor, cx| {
+            editor.viewer_panel().read(cx).viewer_state().clone()
+        });
+        let entry = fake.entry_ids[1];
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |_state, cx| {
+                cx.emit(MoveResizeEvent::EntryClicked {
+                    page_index: 0,
+                    id: entry,
+                });
+            });
+        });
+        vcx.run_until_parked();
+        redraw(&mut vcx);
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(editor.selected_entry(), Some((fake.image_id, entry)));
+            assert_eq!(
+                editor.layers_panel().read(cx).selected_patch(),
+                None,
+                "entry selection clears the patch selection"
+            );
+        });
+        assert!(
+            vcx.debug_bounds(delete).is_none(),
+            "deselected row paints no Delete action"
+        );
+        assert!(
+            vcx.debug_bounds(row).is_some(),
+            "the row stays listed after the clear"
         );
     }
 
