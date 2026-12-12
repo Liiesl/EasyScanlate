@@ -3849,20 +3849,20 @@ mod tests {
             model.mark_saved(dir.join("chapter.mmtl"), cx);
         });
 
-        editor.update(vcx, |editor, cx| {
+        editor.update(cx, |editor, cx| {
             editor.set_selected_entry(Some((image_id, entry_id)), cx);
         });
         vcx.update(|window, cx| window.render_frame(cx));
         vcx.run_until_parked();
-        let styling = editor.read_with(vcx, |editor, _cx| editor.styling_panel().clone());
-        styling.update(vcx, |panel, cx| panel.set_font_size(48.0, cx));
+        let styling = editor.read_with(cx, |editor, _cx| editor.styling_panel().clone());
+        styling.update(cx, |panel, cx| panel.set_font_size(48.0, cx));
         vcx.run_until_parked();
 
         assert!(
-            !model.read_with(vcx, |model, _cx| model.is_dirty()),
+            !model.read_with(cx, |model, _cx| model.is_dirty()),
             "only the Styling working copy changed"
         );
-        assert!(editor.read_with(vcx, |editor, cx| editor.has_uncommitted_style_edits(cx)));
+        assert!(editor.read_with(cx, |editor, cx| editor.has_uncommitted_style_edits(cx)));
 
         assert!(
             !vcx.simulate_close(),
@@ -3874,7 +3874,7 @@ mod tests {
             "the close guard records the tab as dirty"
         );
         assert!(
-            model.read_with(vcx, |model, _cx| model.is_dirty()),
+            model.read_with(cx, |model, _cx| model.is_dirty()),
             "the guard's commit moved the edit into the model"
         );
 
