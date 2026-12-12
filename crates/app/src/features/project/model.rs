@@ -181,8 +181,8 @@ impl ProjectModel {
     }
 
     /// Extracted inpaint PNG files retained from the last load
-    /// (empty for a fresh/fake model); the save path decodes
-    /// their pixels off-thread.
+    /// (empty for a fresh/fake model); a save resolves these
+    /// with the PageCache's in-session layers, both off-thread.
     pub(crate) fn loaded_inpaint_files(&self) -> &[(ImageId, [f32; 4], PathBuf)] {
         match &self.loaded_assets {
             Some(assets) => assets.inpaint_files(),
