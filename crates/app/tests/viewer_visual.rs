@@ -24,6 +24,7 @@
 //! CI-only verification (issue rule): never run cargo locally.
 
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -34,6 +35,7 @@ use gpui_kit::{AppContext as _, Bounds, Pixels, point, px, size};
 use easyscanlate_gpui::bootstrap::init_app;
 use easyscanlate_gpui::features::project::commands::EditorViewMode;
 use easyscanlate_gpui::features::project::toolbar::ManualToolMode;
+use easyscanlate_gpui::features::project::viewer::ManualBanner;
 use easyscanlate_gpui::features::project::viewer::compare::CompareConfig;
 use easyscanlate_gpui::features::project::viewer::element::{PageView, ViewerElement, layout_tiles};
 use easyscanlate_gpui::features::project::viewer::inline_editor::editing_rect;
@@ -869,4 +871,180 @@ fn light_dark_screenshots_are_deterministic_and_theme_sensitive() {
     // The pinned GPUI platform supplies headless renderers
     // only on macOS (Metal) and Linux (WGPU); see the Linux
     // implementation above and gpui-guide/docs/test.md.
+}
+
+/// Manual-banner host for the VW-01 visual gate: a fixed
+/// 640x180 window holding the production ManualBanner over a
+/// supplied mode/count/busy snapshot, recording each action
+/// the banner reports in order.
+struct ManualBannerHost {
+    mode: ManualToolMode,
+    count: usize,
+    busy: bool,
+    recorded: Rc<RefCell<Vec<&'static str>>>,
+}
+
+impl gpui_kit::Render for ManualBannerHost {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        _: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::{ParentElement as _, Styled as _, div};
+        let recorded = self.recorded.clone();
+        let start_recorded = recorded.clone();
+        let reset_recorded = recorded.clone();
+        div()
+            .w(px(640.0))
+            .h(px(180.0))
+            .child(ManualBanner::new(
+                self.mode,
+                self.count,
+                self.busy,
+                Rc::new(move |_event, _window, _cx| {
+                    start_recorded.borrow_mut().push("start");
+                }),
+                Rc::new(move |_event, _window, _cx| {
+                    reset_recorded.borrow_mut().push("reset");
+                }),
+                Rc::new(move |_event, _window, _cx| {
+                    recorded.borrow_mut().push("cancel");
+                }),
+            ))
+    }
+}
+
+/// Acceptance (VW-01 visual gate): the manual-mode card is the
+/// legacy 420px panel surface with Start/Reset/Cancel, and the
+/// legacy gates leave Start/Reset inert with no selection or
+/// while a bulk run is busy; Cancel always reports.
+#[gpui_kit::test]
+fn manual_banner_draws_legacy_card_and_dispatches(cx: &mut gpui_kit::TestAppContext) {
+    use easyscanlate_gpui::features::project::viewer::manual_banner::{
+        MANUAL_BANNER_CANCEL_SELECTOR, MANUAL_BANNER_RESET_SELECTOR, MANUAL_BANNER_SELECTOR,
+        MANUAL_BANNER_START_SELECTOR, MANUAL_BANNER_WIDTH,
+    };
+    use gpui_kit::{Modifiers, MouseButton};
+
+    fn mount<'a>(
+        cx: &'a mut gpui_kit::TestAppContext,
+        mode: ManualToolMode,
+        count: usize,
+        busy: bool,
+    ) -> (Rc<RefCell<Vec<&'static str>>>, &'a mut gpui_kit::VisualTestContext) {
+        let recorded: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+        let host_recorded = recorded.clone();
+        let (_host, vcx) = cx.add_window_view(move |_, _cx| ManualBannerHost {
+            mode,
+            count,
+            busy,
+            recorded: host_recorded,
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+        (recorded, vcx)
+    }
+
+    fn click(cx: &mut gpui_kit::VisualTestContext, selector: &'static str) {
+        let bounds = cx.debug_bounds(selector).expect("action is drawn");
+        cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    cx.update(init_app);
+    let (recorded, vcx) = mount(cx, ManualToolMode::Inpaint, 2, false);
+    let bounds = vcx
+        .debug_bounds(MANUAL_BANNER_SELECTOR)
+        .expect("manual banner is drawn");
+    let width = f32::from(bounds.size.width);
+    assert!(
+        (width - MANUAL_BANNER_WIDTH).abs() <= 2.0,
+        "manual banner is the legacy 420px card: {width}"
+    );
+    click(vcx, MANUAL_BANNER_START_SELECTOR);
+    click(vcx, MANUAL_BANNER_RESET_SELECTOR);
+    click(vcx, MANUAL_BANNER_CANCEL_SELECTOR);
+    assert_eq!(recorded.borrow().as_slice(), ["start", "reset", "cancel"]);
+}
+
+/// Acceptance (VW-01 gates): with no selection Start and Reset
+/// are inert and Cancel alone reports; a bulk run blocks Start
+/// but not Reset, as in the legacy on_press_maybe gates.
+#[gpui_kit::test]
+fn manual_banner_gates_actions(cx: &mut gpui_kit::TestAppContext) {
+    use easyscanlate_gpui::features::project::viewer::manual_banner::{
+        MANUAL_BANNER_CANCEL_SELECTOR, MANUAL_BANNER_RESET_SELECTOR, MANUAL_BANNER_START_SELECTOR,
+    };
+    use gpui_kit::{Modifiers, MouseButton};
+
+    fn mount<'a>(
+        cx: &'a mut gpui_kit::TestAppContext,
+        count: usize,
+        busy: bool,
+    ) -> (Rc<RefCell<Vec<&'static str>>>, &'a mut gpui_kit::VisualTestContext) {
+        let recorded: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+        let host_recorded = recorded.clone();
+        let (_host, vcx) = cx.add_window_view(move |_, _cx| ManualBannerHost {
+            mode: ManualToolMode::Ocr,
+            count,
+            busy,
+            recorded: host_recorded,
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+        (recorded, vcx)
+    }
+
+    fn click(cx: &mut gpui_kit::VisualTestContext, selector: &'static str) {
+        let bounds = cx.debug_bounds(selector).expect("action is drawn");
+        cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    cx.update(init_app);
+    let (recorded, vcx) = mount(cx, 0, false);
+    click(vcx, MANUAL_BANNER_START_SELECTOR);
+    click(vcx, MANUAL_BANNER_RESET_SELECTOR);
+    click(vcx, MANUAL_BANNER_CANCEL_SELECTOR);
+    assert_eq!(
+        recorded.borrow().as_slice(),
+        ["cancel"],
+        "no Start or Reset without a selection"
+    );
+}
+
+/// Acceptance (VW-01 busy gate): a bulk run blocks Start but
+/// leaves Reset available, so pending spans can be discarded.
+#[gpui_kit::test]
+fn manual_banner_blocks_start_while_busy(cx: &mut gpui_kit::TestAppContext) {
+    use easyscanlate_gpui::features::project::viewer::manual_banner::{
+        MANUAL_BANNER_RESET_SELECTOR, MANUAL_BANNER_START_SELECTOR,
+    };
+    use gpui_kit::{Modifiers, MouseButton};
+
+    cx.update(init_app);
+    let recorded: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+    let host_recorded = recorded.clone();
+    let (_host, vcx) = cx.add_window_view(move |_, _cx| ManualBannerHost {
+        mode: ManualToolMode::Ocr,
+        count: 2,
+        busy: true,
+        recorded: host_recorded,
+    });
+    vcx.update(|window, cx| window.render_frame(cx));
+    vcx.run_until_parked();
+
+    for selector in [MANUAL_BANNER_START_SELECTOR, MANUAL_BANNER_RESET_SELECTOR] {
+        let bounds = vcx.debug_bounds(selector).expect("action is drawn");
+        vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.run_until_parked();
+    }
+    assert_eq!(
+        recorded.borrow().as_slice(),
+        ["reset"],
+        "a bulk run blocks Start but not Reset"
+    );
 }

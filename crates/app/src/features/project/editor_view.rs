@@ -130,7 +130,10 @@ use super::viewer::toolbar::{
     ENTRY_TOOLBAR_HEIGHT_REM, ENTRY_TOOLBAR_WIDTH_REM, EntryToolbar, EntryToolbarButton,
     placement as toolbar_placement,
 };
-use super::viewer::{CompareConfig, ModePill, PageView, ViewerElement, ViewerState};
+use super::viewer::{
+    CompareConfig, ManualBanner, ModePill, PageView, ViewerElement, ViewerState,
+    manual_banner::MANUAL_BANNER_INSET,
+};
 use super::viewer::interaction::manual::ManualEvent;
 use super::viewer::interaction::move_resize::MoveResizeEvent;
 use super::viewer::interaction::transform::TransformEvent;
@@ -419,6 +422,26 @@ impl ViewerPanel {
         cx.emit(ViewerPanelEvent::ViewModeRequested(mode));
     }
 
+    /// A manual-banner Start click (#407): report the intent;
+    /// the editor runs the pending spans through the same
+    /// command path the Manual Start action uses.
+    fn request_manual_start(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ViewerPanelEvent::ManualStartRequested);
+    }
+
+    /// A manual-banner Reset click (#407): report the intent;
+    /// the editor clears its selections but stays in the mode
+    /// (legacy ManualModeReset).
+    fn request_manual_reset(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ViewerPanelEvent::ManualResetRequested);
+    }
+
+    /// A manual-banner Cancel click (#407): report the intent;
+    /// the editor exits the manual mode (legacy ManualModeCancel).
+    fn request_manual_cancel(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ViewerPanelEvent::ManualCancelRequested);
+    }
+
     /// The entry currently being edited inline, if an
     /// overlay session is open.
     pub(crate) fn editing_entry(&self) -> Option<EntryId> {
@@ -585,6 +608,14 @@ impl EventEmitter<PanelEvent> for ViewerPanel {}
 pub(crate) enum ViewerPanelEvent {
     /// The mode pill requested a presentation mode.
     ViewModeRequested(EditorViewMode),
+    /// The manual banner requested Start over the pending
+    /// selections (#407).
+    ManualStartRequested,
+    /// The manual banner requested Reset (clear the selections,
+    /// stay in the mode; #407).
+    ManualResetRequested,
+    /// The manual banner requested Cancel (exit the mode; #407).
+    ManualCancelRequested,
     /// The floating entry toolbar requested an
     /// action on an entry (#146). The editor applies
     /// Delete here; Rename is handled panel-side
@@ -828,29 +859,61 @@ impl Render for ViewerPanel {
         if is_focus_visible(&self.focus_handle, window) {
             root = root.border_1().border_color(cx.theme().foreground);
         }
-        // Mode pill (#144): the legacy View|Compare
-        // switcher pinned centre-top over the viewer,
-        // present only when pages exist (the legacy
-        // empty state shows no pill). It reports through
-        // this panel's ViewerPanelEvent; the tabs hide
-        // themselves while a manual mode is active.
+        // Mode banner / pill (#144, #407): the legacy
+        // View|Compare switcher is replaced by the manual-mode
+        // banner while a manual inpaint/OCR mode is active
+        // (ui/src/main_area/mode.rs mode_switcher). Both sit
+        // centre-top over the viewer and are present only when
+        // pages exist (the legacy empty state shows neither);
+        // every intent reports through this panel's
+        // ViewerPanelEvent. The editor owns the mode, the
+        // selections and the run gates.
         if !is_empty {
+            let manual_active = self.manual_mode != ManualToolMode::None;
             let panel = cx.entity();
-            card = card.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .child(ModePill::new(
-                        self.compare_config,
-                        Rc::new(move |mode, _window, cx| {
-                            panel.update(cx, |this, cx| this.request_view_mode(mode, cx));
-                        }),
-                    )),
-            );
+            let mut overlay_host = div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .flex()
+                .justify_center();
+            let overlay = if manual_active {
+                // The legacy banner sits in an 8px padded
+                // container; the View|Compare pill stays flush.
+                overlay_host = overlay_host.pt(px(MANUAL_BANNER_INSET));
+                let busy = self
+                    .actions_snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.bulk_busy);
+                let start_panel = panel.clone();
+                let reset_panel = panel.clone();
+                let cancel_panel = panel.clone();
+                ManualBanner::new(
+                    self.manual_mode,
+                    self.manual_selections.len(),
+                    busy,
+                    Rc::new(move |_event, _window, cx| {
+                        start_panel.update(cx, |this, cx| this.request_manual_start(cx));
+                    }),
+                    Rc::new(move |_event, _window, cx| {
+                        reset_panel.update(cx, |this, cx| this.request_manual_reset(cx));
+                    }),
+                    Rc::new(move |_event, _window, cx| {
+                        cancel_panel.update(cx, |this, cx| this.request_manual_cancel(cx));
+                    }),
+                )
+                .into_any_element()
+            } else {
+                ModePill::new(
+                    self.compare_config,
+                    Rc::new(move |mode, _window, cx| {
+                        panel.update(cx, |this, cx| this.request_view_mode(mode, cx));
+                    }),
+                )
+                .into_any_element()
+            };
+            card = card.child(overlay_host.child(overlay));
         }
         // Inline overlay editor (#145): absolutely
         // placed over the viewer at the render-computed
@@ -1415,6 +1478,20 @@ fn subscribe_viewer_mode(
                     this.sync_viewer_compare(cx);
                     cx.notify();
                 }
+            }
+            // Manual-banner intents (#407): the legacy
+            // Start/Reset/Cancel actions. Start shares the
+            // Manual Start command gate; Reset clears the
+            // pending spans but stays in the mode; Cancel
+            // exits it.
+            ViewerPanelEvent::ManualStartRequested => {
+                this.run_manual_start(cx);
+            }
+            ViewerPanelEvent::ManualResetRequested => {
+                this.clear_manual_selections(cx);
+            }
+            ViewerPanelEvent::ManualCancelRequested => {
+                this.exit_manual_mode(cx);
             }
             // Entry toolbar / context-menu intents
             // (#146): Delete applies through the model
@@ -2818,9 +2895,9 @@ impl ProjectEditor {
     }
 
     /// Clear the accumulated selections, staying in the
-    /// manual mode (legacy ManualModeReset semantics).
-    /// The viewer panel snapshot follows; notifies once.
-    #[cfg(test)]
+    /// manual mode (legacy ManualModeReset semantics). Reached
+    /// by the manual banner's Reset (#407). The viewer panel
+    /// snapshot follows; notifies once.
     pub(crate) fn clear_manual_selections(&mut self, cx: &mut Context<Self>) {
         if self.manual_selections.is_empty() {
             return;
@@ -3453,6 +3530,11 @@ mod tests {
         TOOL_RAIL_SETTINGS_SELECTOR, TOOL_RAIL_WIDTH,
     };
     use crate::features::project::viewer::PageView;
+    use crate::features::project::viewer::manual_banner::{
+        MANUAL_BANNER_CANCEL_SELECTOR, MANUAL_BANNER_RESET_SELECTOR, MANUAL_BANNER_SELECTOR,
+        MANUAL_BANNER_START_SELECTOR, MANUAL_BANNER_WIDTH,
+    };
+    use crate::features::project::viewer::mode_pill::MODE_PILL_SELECTOR;
 
     /// Leaf panel names of a serialized DockAreaState in
     /// traversal order (stack/tab containers have no leaf name
@@ -4578,6 +4660,120 @@ mod tests {
             }),
             0,
             "panel snapshot cleared on cancel"
+        );
+    }
+
+    /// Acceptance (VW-01 / #407): entering a manual mode
+    /// replaces the View|Compare pill with the legacy 420px
+    /// banner; Reset clears the pending spans without leaving
+    /// the mode, and Cancel exits the mode and restores the
+    /// pill.
+    #[gpui_kit::test]
+    fn manual_banner_replaces_pill_and_wires_reset_cancel(cx: &mut TestAppContext) {
+        use crate::features::project::viewer::interaction::manual::ManualEvent;
+        use crate::features::project::viewer::marquee::{ManualSpan, PageRect};
+
+        cx.update(init_app);
+        let model = fake_model(cx);
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.simulate_resize(size(px(1280.), px(800.)));
+        redraw(&mut vcx);
+
+        // Idle: the View|Compare pill, no banner.
+        assert!(
+            vcx.debug_bounds(MODE_PILL_SELECTOR).is_some(),
+            "idle viewer shows the mode pill"
+        );
+        assert!(
+            vcx.debug_bounds(MANUAL_BANNER_SELECTOR).is_none(),
+            "idle viewer shows no manual banner"
+        );
+
+        // Enter manual OCR: the banner takes the pill's place.
+        vcx.update(|_window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.enter_manual_mode(ManualToolMode::Ocr, cx);
+            });
+        });
+        redraw(&mut vcx);
+        let banner = vcx
+            .debug_bounds(MANUAL_BANNER_SELECTOR)
+            .expect("manual mode draws the banner");
+        let width = f32::from(banner.size.width);
+        assert!(
+            (width - MANUAL_BANNER_WIDTH).abs() <= 2.0,
+            "manual banner is the legacy 420px card: {width}"
+        );
+        assert!(
+            vcx.debug_bounds(MODE_PILL_SELECTOR).is_none(),
+            "the banner replaces the View|Compare pill"
+        );
+        assert!(
+            vcx.debug_bounds(MANUAL_BANNER_START_SELECTOR).is_some(),
+            "Start lives in the banner"
+        );
+
+        // One completed marquee selection makes Reset live.
+        let viewer_state = editor.read_with(vcx, |editor, cx| {
+            editor.viewer_panel().read(cx).viewer_state().clone()
+        });
+        let span = ManualSpan {
+            page_index: 0,
+            rect: PageRect {
+                x: 10.0,
+                y: 10.0,
+                width: 60.0,
+                height: 60.0,
+            },
+        };
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |_state, cx| {
+                cx.emit(ManualEvent::SelectionCompleted {
+                    mode: ManualToolMode::Ocr,
+                    spans: vec![span],
+                });
+            });
+        });
+        redraw(&mut vcx);
+        assert_eq!(
+            editor.read_with(vcx, |editor, _cx| editor.manual_selections().len()),
+            1,
+            "one pending selection before Reset"
+        );
+
+        // Reset: clears the pending spans, stays in the mode.
+        click_selector(&mut vcx, MANUAL_BANNER_RESET_SELECTOR);
+        redraw(&mut vcx);
+        assert!(
+            editor.read_with(vcx, |editor, _cx| editor.manual_selections().is_empty()),
+            "banner Reset clears the selections"
+        );
+        assert_eq!(
+            editor.read_with(vcx, |editor, _cx| editor.manual_mode()),
+            ManualToolMode::Ocr,
+            "banner Reset stays in the manual mode"
+        );
+        assert!(
+            vcx.debug_bounds(MANUAL_BANNER_SELECTOR).is_some(),
+            "the banner stays after Reset"
+        );
+
+        // Cancel: exits the mode and the pill returns.
+        click_selector(&mut vcx, MANUAL_BANNER_CANCEL_SELECTOR);
+        redraw(&mut vcx);
+        assert_eq!(
+            editor.read_with(vcx, |editor, _cx| editor.manual_mode()),
+            ManualToolMode::None,
+            "banner Cancel exits the manual mode"
+        );
+        assert!(
+            vcx.debug_bounds(MANUAL_BANNER_SELECTOR).is_none(),
+            "the banner is gone after Cancel"
+        );
+        assert!(
+            vcx.debug_bounds(MODE_PILL_SELECTOR).is_some(),
+            "the View|Compare pill returns after Cancel"
         );
     }
 
