@@ -220,6 +220,23 @@ impl OnboardingView {
         self.step
     }
 
+    /// Restart the wizard at Welcome for the Setup Wizard replay
+    /// card (ST-13; legacy \`handle_replay\` builds a fresh
+    /// \`OnboardingState\`): drop the previous run's step, inline
+    /// errors, expanded connect form and download state, and
+    /// re-snapshot the model rows from disk. The card resets the
+    /// stored completion flag first, so the shell gate hosts this
+    /// entity again; nothing here writes settings.
+    pub(crate) fn restart(&mut self, cx: &mut Context<Self>) {
+        self.step = OnboardingStep::Welcome;
+        self.error = None;
+        self.connect_provider = None;
+        self.connect_error = None;
+        self.downloads = ModelDownloads::from_disk();
+        self.scroll_handle = ScrollHandle::new();
+        cx.notify();
+    }
+
     /// The download state (rows/tasks).
     #[cfg(test)]
     pub(crate) fn downloads(&self) -> &ModelDownloads {
@@ -1446,5 +1463,42 @@ mod tests {
         assert!(status.is_downloading(), "retry restarts the download");
 
         restore_store(original);
+    }
+
+    /// ST-13: replay restarts the wizard at Welcome and drops the
+    /// previous run's errors, expanded connect form and download
+    /// rows, re-snapshotting from disk like a fresh wizard.
+    #[gpui_kit::test]
+    fn restart_returns_the_wizard_to_a_fresh_welcome_run(cx: &mut TestAppContext) {
+        let (view, _session, _settings, vcx) = mount_view(cx);
+        view.update(vcx, |view, cx| {
+            view.step = OnboardingStep::Done;
+            view.error = Some("stale error".into());
+            view.connect_provider = Some("openai".to_string());
+            view.connect_error = Some("stale connect error".into());
+            view.downloads
+                .replace_rows(vec![test_row("a", DownloadStatus::Done)]);
+            view.restart(cx);
+        });
+        assert_eq!(
+            view.read_with(vcx, |view, _cx| view.step()),
+            OnboardingStep::Welcome,
+            "a replay starts at the first step"
+        );
+        assert!(view.read_with(vcx, |view, _cx| view.error.is_none()));
+        assert!(
+            view.read_with(vcx, |view, _cx| view.connect_provider().is_none()),
+            "the expanded connect form closes"
+        );
+        assert!(view.read_with(vcx, |view, _cx| view.connect_error().is_none()));
+        assert!(
+            view.read_with(vcx, |view, _cx| view.downloads().row("a").is_none()),
+            "download rows are re-snapshotted from disk"
+        );
+        assert_eq!(
+            view.read_with(vcx, |view, _cx| view.downloads().generation("a")),
+            0,
+            "stale download generations are dropped"
+        );
     }
 }
