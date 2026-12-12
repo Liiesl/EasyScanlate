@@ -424,8 +424,15 @@ pub(crate) struct ExportRasterizer {
 impl ExportRasterizer {
     #[allow(dead_code)]
     pub(crate) fn new() -> Self {
+        // Own cosmic database on the producer thread: system fonts plus the
+        // same bundled bytes GPUI registered (issue #256), so export shapes
+        // Anime Ace and falls back for Hangul exactly like the viewer.
+        let mut font_system = FontSystem::new();
+        for bytes in crate::fonts::BUNDLED_FONT_FACES {
+            font_system.db_mut().load_font_data(bytes.to_vec());
+        }
         Self {
-            font_system: FontSystem::new(),
+            font_system,
             swash_cache: SwashCache::new(),
         }
     }
@@ -610,11 +617,9 @@ fn shape_buffer(
     buffer.set_size(font_system, Some(wrap_w.max(1.0)), None);
     buffer.set_wrap(font_system, Wrap::WordOrGlyph);
     let mut attrs = Attrs::new();
-    if let Some(family) = style.font_family.as_deref() {
-        if !family.is_empty() {
-            attrs = attrs.family(Family::Name(family));
-        }
-    }
+    // Same family resolution as the viewer (`entry_font_family`): a legacy
+    // style without a family is not left to cosmic's sans-serif default.
+    attrs = attrs.family(Family::Name(crate::fonts::entry_font_family(style)));
     if style.bold {
         attrs = attrs.weight(Weight::BOLD);
     }
@@ -1524,6 +1529,62 @@ mod tests {
             .unwrap_or_default();
         names.sort();
         names
+    }
+
+    /// Families of the faces that actually shaped a buffer, deduped in
+    /// paint order. Also returns whether every glyph is a real glyph
+    /// (a missing-glyph `.notdef` is id 0).
+    fn shaped_families(font_system: &FontSystem, buffer: &Buffer) -> (Vec<String>, bool) {
+        let mut families = Vec::new();
+        let mut all_defined = true;
+        for run in buffer.layout_runs() {
+            for glyph in run.glyphs {
+                all_defined &= glyph.glyph_id != 0;
+                let Some(face) = font_system.db().face(glyph.font_id) else {
+                    all_defined = false;
+                    continue;
+                };
+                let Some((family, _)) = face.families.first() else {
+                    all_defined = false;
+                    continue;
+                };
+                if !families.contains(family) {
+                    families.push(family.clone());
+                }
+            }
+        }
+        (families, all_defined)
+    }
+
+    /// Issue #256 acceptance: the export rasterizer registers the bundled
+    /// faces and shapes the default entry style in Anime Ace, while Hangul
+    /// falls back to a non-primary face instead of tofu.
+    #[test]
+    fn export_uses_the_bundled_default_family_and_cjk_fallback() {
+        let mut rasterizer = ExportRasterizer::new();
+        let mut style = EntryStyle::default();
+        style.font_family = None;
+
+        let latin = shape_buffer(&mut rasterizer.font_system, "Hello", &style, 24.0, 300.0);
+        let (latin_families, latin_defined) =
+            shaped_families(&rasterizer.font_system, &latin);
+        assert!(latin_defined, "Latin text shaped to real glyphs");
+        assert_eq!(
+            latin_families.first().map(String::as_str),
+            Some(easyscanlate_model::ANIME_ACE_FAMILY),
+            "legacy styles without a family use the viewer default"
+        );
+
+        let korean = shape_buffer(&mut rasterizer.font_system, "안녕하세요", &style, 24.0, 300.0);
+        let (korean_families, korean_defined) =
+            shaped_families(&rasterizer.font_system, &korean);
+        assert!(korean_defined, "Hangul shaped to real glyphs (no tofu)");
+        assert!(
+            korean_families
+                .iter()
+                .any(|family| family != easyscanlate_model::ANIME_ACE_FAMILY),
+            "Hangul must shape through a fallback face, got {korean_families:?}"
+        );
     }
 
     #[test]
