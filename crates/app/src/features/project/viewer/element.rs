@@ -35,10 +35,10 @@ use std::sync::Arc;
 use easyscanlate_model::ImageId;
 use gpui_kit::{
     App, Bounds, Corners, Element, ElementId, Entity, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, RenderImage, Style, Window, point, px, relative, size,
+    LayoutId, Pixels, RenderImage, Style, Window, point, px, relative, size,
 };
 
-use super::page_cache::PageEntry;
+use super::super::page_cache::PageEntry;
 use super::{VIEWER_PAGE_PADDING, VIEWER_PAGE_SPACING, ViewerState};
 
 /// One page as the viewer needs it for one frame: stable
@@ -187,13 +187,10 @@ impl ViewerElement {
     }
 }
 
-impl IntoElement for ViewerElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
+// No manual IntoElement impl: gpui-pre provides the
+// blanket impl for Element types (aurora.rs precedent),
+// and a manual one conflicts with it (E0119, CI run
+// 48934599083).
 
 impl Element for ViewerElement {
     type RequestLayoutState = ViewerLayout;
