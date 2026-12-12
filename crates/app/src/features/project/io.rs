@@ -17,8 +17,10 @@
 //! Dirty contract (acceptance): `dirty` clears only in
 //! `apply_save_result` on the success branch, after
 //! `save_mmtl` returned `Ok`. A failed or cancelled save
-//! leaves the flag (and the previous `mmtl_path`) untouched
-//! and reports through the model status line.
+//! leaves the flag (and the previous `mmtl_path`) untouched;
+//! a real failure also raises the platform error dialog
+//! (`platform::errors`) while the status line stays the
+//! persistent record. Cancellation stays status-only.
 //!
 //! Loaded assets: `load_mmtl` extracts page images (and
 //! inpaint PNGs) into a temp dir and rewrites `ImageMeta.path`
@@ -53,6 +55,9 @@ use gpui_kit::{App, AppContext as _, Context, Entity};
 
 use super::model::ProjectModel;
 use super::project_settings::project_title;
+use crate::platform::errors::{
+    ErrorDialogSpec, ErrorRetry, show_error_dialog_with_retry_on_active_window,
+};
 
 pub(crate) mod mmtl;
 pub(crate) mod translation_io;
@@ -123,24 +128,44 @@ fn apply_loaded(
 fn apply_open_result(
     model: &mut ProjectModel,
     result: Result<LoadedProject, String>,
+    path: &Path,
     cx: &mut Context<ProjectModel>,
 ) {
     match result {
         Ok(loaded) => apply_loaded(model, loaded, cx),
         Err(error) => {
             model.set_status(format!("Couldn't open the project: {error}"), cx);
+            // Blocking failure: the status line stays the
+            // persistent record, and the error service adds the
+            // interrupt with Copy details and a reload retry.
+            let retry = ErrorRetry::new("Try again", {
+                let weak = cx.weak_entity();
+                let path = path.to_path_buf();
+                move |_window, cx| {
+                    if let Some(model) = weak.upgrade() {
+                        open_path(model, path.clone(), cx);
+                    }
+                }
+            });
+            show_error_dialog_with_retry_on_active_window(
+                cx,
+                ErrorDialogSpec::new("Couldn't open the project", error)
+                    .with_details(path.display().to_string()),
+                retry,
+            );
         }
     }
 }
 
 /// Apply a finished save. Only the success branch clears
 /// dirty / records the new path / touches recents; failures
-/// leave both untouched and report in the status line
-/// (legacy `MmtlSaved` parity, minus the modal dialog - the
-/// status line is the skeleton's error surface).
+/// leave both untouched, report in the status line (legacy
+/// `MmtlSaved` parity) and raise the error dialog with a
+/// retry of the same destination.
 fn apply_save_result(
     model: &mut ProjectModel,
     result: Result<PathBuf, String>,
+    dest: &Path,
     cx: &mut Context<ProjectModel>,
 ) {
     match result {
@@ -152,6 +177,24 @@ fn apply_save_result(
         }
         Err(error) => {
             model.set_status(format!("Save failed: {error}"), cx);
+            // Blocking failure: dirty/path stay untouched, and
+            // the error service interrupts with Copy details and
+            // a retry that rewrites the same destination.
+            let retry = ErrorRetry::new("Try again", {
+                let weak = cx.weak_entity();
+                let dest = dest.to_path_buf();
+                move |_window, cx| {
+                    if let Some(model) = weak.upgrade() {
+                        save_as_to(model, dest.clone(), cx);
+                    }
+                }
+            });
+            show_error_dialog_with_retry_on_active_window(
+                cx,
+                ErrorDialogSpec::new("Couldn't save the project", error)
+                    .with_details(dest.display().to_string()),
+                retry,
+            );
         }
     }
 }
@@ -167,6 +210,23 @@ fn handle_open_decision(
     if !path.exists() {
         model.set_status(format!("Missing: {}", path.display()), cx);
         drop_missing(path);
+        // Legacy recent-open parity: a missing project interrupts
+        // with the path, and Try again probes the same path once
+        // the file is back.
+        let retry = ErrorRetry::new("Try again", {
+            let weak = cx.weak_entity();
+            let path = path.to_path_buf();
+            move |_window, cx| {
+                if let Some(model) = weak.upgrade() {
+                    open_path(model, path.clone(), cx);
+                }
+            }
+        });
+        show_error_dialog_with_retry_on_active_window(
+            cx,
+            ErrorDialogSpec::new("The project file is missing", path.display().to_string()),
+            retry,
+        );
         return false;
     }
     if model.mmtl_path() == Some(path) {
@@ -183,10 +243,13 @@ fn handle_open_decision(
 fn spawn_load(model: Entity<ProjectModel>, path: PathBuf, cx: &mut App) {
     let weak = model.downgrade();
     cx.spawn(async move |cx| {
+        let load_path = path.clone();
         let result = cx
-            .background_spawn(async move { load_project_from_disk(&path) })
+            .background_spawn(async move { load_project_from_disk(&load_path) })
             .await;
-        let _ = weak.update(cx, |model, cx| apply_open_result(model, result, cx));
+        let _ = weak.update(cx, |model, cx| {
+            apply_open_result(model, result, &path, cx)
+        });
     })
     .detach();
 }
@@ -202,12 +265,15 @@ fn spawn_save(
 ) {
     let weak = model.downgrade();
     cx.spawn(async move |cx| {
+        let dest_for_save = dest.clone();
         let result = cx
             .background_spawn(async move {
-                save_project_to_disk(&project, &inpaint_files, &dest)
+                save_project_to_disk(&project, &inpaint_files, &dest_for_save)
             })
             .await;
-        let _ = weak.update(cx, |model, cx| apply_save_result(model, result, cx));
+        let _ = weak.update(cx, |model, cx| {
+            apply_save_result(model, result, &dest, cx)
+        });
     })
     .detach();
 }
@@ -295,10 +361,13 @@ pub(crate) fn pick_and_open(model: Entity<ProjectModel>, cx: &mut App) {
         let should_load =
             weak.update(cx, |model, cx| handle_open_decision(model, &path, cx));
         if matches!(should_load, Ok(true)) {
+            let load_path = path.clone();
             let result = cx
-                .background_spawn(async move { load_project_from_disk(&path) })
+                .background_spawn(async move { load_project_from_disk(&load_path) })
                 .await;
-            let _ = weak.update(cx, |model, cx| apply_open_result(model, result, cx));
+            let _ = weak.update(cx, |model, cx| {
+                apply_open_result(model, result, &path, cx)
+            });
         }
     })
     .detach();
@@ -325,12 +394,15 @@ pub(crate) fn pick_and_save_as(model: Entity<ProjectModel>, cx: &mut App) {
         let Ok((project, inpaint_files, dest)) = snapshot else {
             return;
         };
+        let dest_for_save = dest.clone();
         let result = cx
             .background_spawn(async move {
-                save_project_to_disk(&project, &inpaint_files, &dest)
+                save_project_to_disk(&project, &inpaint_files, &dest_for_save)
             })
             .await;
-        let _ = weak.update(cx, |model, cx| apply_save_result(model, result, cx));
+        let _ = weak.update(cx, |model, cx| {
+            apply_save_result(model, result, &dest, cx)
+        });
     })
     .detach();
 }
@@ -351,6 +423,10 @@ mod tests {
     };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
+    use crate::platform::errors::test_support::{click, open_host, render_dialog};
+    use crate::platform::errors::{
+        ERROR_COPY_SELECTOR, ERROR_MESSAGE_SELECTOR, ERROR_OK_SELECTOR, ERROR_RETRY_SELECTOR,
+    };
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -688,6 +764,130 @@ mod tests {
             assert!(!model.is_dirty(), "failed load changes no state");
             assert_eq!(model.project().image_count(), 0);
         });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Acceptance (#260): a failing save opens the in-window
+    /// error dialog; Copy details writes the full title/path
+    /// text, Retry dismisses and reruns the save (succeeding
+    /// once the destination is writable), and OK dismisses a
+    /// later failure without retrying.
+    #[gpui_kit::test]
+    fn failing_save_opens_dialog_and_copy_retry_ok_behave(cx: &mut TestAppContext) {
+        let dir = temp_dir("savedialog");
+        let dest = dir.join("missing").join("chapter.mmtl");
+        let mut vcx = open_host(cx);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+
+        vcx.update(|_, cx| save_as_to(model.clone(), dest.clone(), cx));
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_MESSAGE_SELECTOR).is_some(),
+            "save failure draws the dialog body"
+        );
+        assert!(
+            vcx.debug_bounds(ERROR_COPY_SELECTOR).is_some(),
+            "save failure draws Copy details"
+        );
+        assert!(
+            vcx.debug_bounds(ERROR_RETRY_SELECTOR).is_some(),
+            "save failure draws Retry"
+        );
+
+        click(&mut vcx, ERROR_COPY_SELECTOR);
+        render_dialog(&mut vcx);
+        let copied = vcx
+            .update(|_, cx| cx.read_from_clipboard())
+            .and_then(|item| item.text())
+            .expect("Copy details wrote the clipboard");
+        assert!(
+            copied.contains("Couldn't save the project"),
+            "copy text carries the title: {copied}"
+        );
+        assert!(
+            copied.contains(&dest.display().to_string()),
+            "copy text carries the destination: {copied}"
+        );
+        assert!(
+            vcx.debug_bounds(ERROR_OK_SELECTOR).is_some(),
+            "dialog stays open after Copy"
+        );
+
+        // Make the retried destination writable, then Retry.
+        std::fs::create_dir_all(dest.parent().expect("dest parent")).expect("parent dir");
+        click(&mut vcx, ERROR_RETRY_SELECTOR);
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_OK_SELECTOR).is_none(),
+            "Retry dismisses before running"
+        );
+        assert!(dest.exists(), "Retry saved to the same destination");
+        assert!(
+            vcx.update(|_, cx| model.read(cx).status().starts_with("Saved to ")),
+            "retried save reports the legacy success status"
+        );
+
+        // A second failure is dismissed with OK only.
+        let bad = dir.join("gone").join("second.mmtl");
+        vcx.update(|_, cx| save_as_to(model.clone(), bad.clone(), cx));
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_OK_SELECTOR).is_some(),
+            "second failure draws the dialog"
+        );
+        click(&mut vcx, ERROR_OK_SELECTOR);
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_OK_SELECTOR).is_none(),
+            "OK dismisses the dialog"
+        );
+        assert!(!bad.exists(), "OK does not retry the save");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Acceptance (#260): both open failure shapes interrupt:
+    /// the synchronous missing-file decision (deferred out of
+    /// the window update) and the async invalid-archive load.
+    #[gpui_kit::test]
+    fn failing_open_opens_dialog_and_ok_dismisses(cx: &mut TestAppContext) {
+        let dir = temp_dir("opendialog");
+        let missing = dir.join("gone.mmtl");
+        let invalid = dir.join("bad.mmtl");
+        std::fs::write(&invalid, b"x").expect("write invalid fixture");
+        let mut vcx = open_host(cx);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+
+        vcx.update(|_, cx| open_path(model.clone(), missing.clone(), cx));
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_MESSAGE_SELECTOR).is_some(),
+            "missing file draws the dialog"
+        );
+        click(&mut vcx, ERROR_OK_SELECTOR);
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_OK_SELECTOR).is_none(),
+            "OK dismisses the missing-file dialog"
+        );
+
+        vcx.update(|_, cx| open_path(model.clone(), invalid, cx));
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_MESSAGE_SELECTOR).is_some(),
+            "load failure draws the dialog"
+        );
+        click(&mut vcx, ERROR_OK_SELECTOR);
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_OK_SELECTOR).is_none(),
+            "OK dismisses the load-failure dialog"
+        );
+        assert!(vcx.update(|_, cx| model
+            .read(cx)
+            .status()
+            .starts_with("Couldn't open the project:")));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

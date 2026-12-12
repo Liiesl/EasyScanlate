@@ -165,6 +165,9 @@ use crate::features::project::editor_view::ProjectEditor;
 use crate::features::project::model::ProjectModel;
 use crate::features::project::project_settings::project_title;
 use crate::features::settings_ui::SettingsView;
+use crate::platform::errors::{
+    ErrorDialogSpec, ErrorRetry, show_error_dialog_with_retry_on_active_window,
+};
 use crate::preflight::PreflightOutcome;
 use self::aurora::{AuroraBackdrop, AuroraCache, logical_size};
 use self::commands::ShellTabPolicy;
@@ -1471,9 +1474,32 @@ impl AppShell {
         } else {
             let message = close_guard::first_save_error(&failures)
                 .unwrap_or_else(|| "save failed".to_string());
-            pending.phase = close_guard::ClosePhase::Failed(message.into());
+            pending.phase = close_guard::ClosePhase::Failed(message.clone().into());
             self.close_pending = Some(pending);
             cx.notify();
+            // Blocking failure: the close dialog stays open with the
+            // inline record, and the platform error service adds the
+            // Copy details surface plus a Retry that reruns Save All.
+            // A user-cancelled picker is not an error worth a second
+            // interrupt when every failure was a cancellation.
+            if failures
+                .iter()
+                .any(|(_, error)| error.as_str() != "Save cancelled")
+            {
+                let retry = ErrorRetry::new("Try again", {
+                    let shell = cx.weak_entity();
+                    move |_window, cx| {
+                        if let Some(shell) = shell.upgrade() {
+                            shell.update(cx, |shell, cx| shell.confirm_save_all(cx));
+                        }
+                    }
+                });
+                show_error_dialog_with_retry_on_active_window(
+                    cx,
+                    ErrorDialogSpec::new("Couldn't save the project", message),
+                    retry,
+                );
+            }
         }
     }
 
@@ -3277,6 +3303,71 @@ mod tests {
                 .is_some_and(|p| matches!(p.phase, ClosePhase::Failed(_)))),
             "dialog stays open in Failed phase"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Acceptance (P7-09, #260): a failed Save All keeps the
+    /// close dialog in Failed phase inline *and* raises the
+    /// platform error dialog (Copy details / Retry / OK) on the
+    /// active window; OK returns to the still-open close dialog.
+    #[gpui_kit::test]
+    fn failed_save_all_opens_error_dialog(cx: &mut TestAppContext) {
+        use super::close_guard::CLOSE_SAVE_ALL_SELECTOR;
+        use crate::platform::errors::test_support::{click, render_dialog};
+        use crate::platform::errors::{ERROR_MESSAGE_SELECTOR, ERROR_OK_SELECTOR};
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, _cx| window.activate_window());
+        vcx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(&*vcx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(&mut vcx, &shell_focus);
+        let model = shell
+            .read_with(&*vcx, |shell, _cx| shell.document_tab_model(0))
+            .expect("tab model exists");
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-saveall-dialog-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        // Parent dir does not exist: Save All must fail.
+        let mmtl = dir.join("missing").join("chapter.mmtl");
+        model.update(&mut vcx, |m, cx| m.mark_saved(mmtl, cx));
+        mark_document_dirty(&model, &mut vcx);
+
+        // The dirty window close guard opens the confirm dialog
+        // eagerly (the callback holds the Window).
+        assert!(!vcx.simulate_close(), "dirty window close blocks");
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(CLOSE_SAVE_ALL_SELECTOR).is_some(),
+            "close dialog offers Save All"
+        );
+
+        click(&mut vcx, CLOSE_SAVE_ALL_SELECTOR);
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_MESSAGE_SELECTOR).is_some(),
+            "failed Save All draws the error dialog body"
+        );
+        assert!(
+            vcx.debug_bounds(CLOSE_SAVE_ALL_SELECTOR).is_some(),
+            "the close dialog stays behind the error dialog"
+        );
+
+        click(&mut vcx, ERROR_OK_SELECTOR);
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_OK_SELECTOR).is_none(),
+            "OK dismisses the Save All error dialog"
+        );
+        assert!(
+            vcx.debug_bounds(CLOSE_SAVE_ALL_SELECTOR).is_some(),
+            "OK returns to the still-open close dialog"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

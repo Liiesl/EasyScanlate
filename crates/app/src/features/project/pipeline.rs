@@ -91,6 +91,7 @@ use super::runs::inpaint::{InpaintRun, InpaintRunEvent, build_auto_jobs};
 use super::runs::ocr::{OcrPageInput, OcrRun, OcrRunEvent, OcrRunItem, OcrRunPlan};
 use super::runs::segment::{SegmentPageInput, SegmentRun, SegmentRunEvent};
 use super::runs::style::{StyleClassifier, StyleRun, StyleRunEvent, StyleRunStatus};
+use crate::platform::errors::{ErrorDialogSpec, show_error_dialog_on_active_window};
 use crate::services::bridge::BridgeSender;
 use crate::services::engine_dispatch::EngineDispatch;
 use crate::settings_state::SettingsSnapshot;
@@ -116,6 +117,18 @@ impl PipelineStage {
             PipelineStage::Inpaint => Some(PipelineStage::Export),
             PipelineStage::Export => None,
         }
+    }
+}
+
+/// Legacy dialog title for a failed (blocking) stage - the same
+/// wording the Iced engine-build handlers used.
+fn stage_failure_title(stage: PipelineStage) -> &'static str {
+    match stage {
+        PipelineStage::Ocr => "OCR couldn't start",
+        PipelineStage::Segment => "Segmentation couldn't start",
+        PipelineStage::Style => "Styling couldn't start",
+        PipelineStage::Inpaint => "Auto-inpainting couldn't start",
+        PipelineStage::Export => "Couldn't export images",
     }
 }
 
@@ -608,7 +621,18 @@ impl PipelineRun {
         self.advance_past(stage, cx);
     }
 
-    fn fail_pipeline(&mut self, stage: PipelineStage, message: String, cx: &mut Context<Self>) {
+    /// Terminate the chain as `Failed`. `blocking` failures also
+    /// raise the platform error dialog (engine unavailable, engine
+    /// build failure, export failure); refusals that legacy only
+    /// reported on the status line (busy, empty project, user
+    /// cancellation) pass false.
+    fn fail_pipeline(
+        &mut self,
+        stage: PipelineStage,
+        message: String,
+        blocking: bool,
+        cx: &mut Context<Self>,
+    ) {
         let pipeline_id = self.pipeline_id;
         self.status = PipelineStatus::Failed {
             pipeline_id,
@@ -625,8 +649,14 @@ impl PipelineRun {
         cx.emit(PipelineEvent::Failed {
             pipeline_id,
             stage,
-            message,
+            message: message.clone(),
         });
+        if blocking {
+            show_error_dialog_on_active_window(
+                cx,
+                ErrorDialogSpec::new(stage_failure_title(stage), message),
+            );
+        }
     }
 
     fn complete_pipeline(&mut self, cx: &mut Context<Self>) {
@@ -663,6 +693,7 @@ impl PipelineRun {
             self.fail_pipeline(
                 PipelineStage::Ocr,
                 "Pipeline dispatch is not attached.".to_string(),
+                true,
                 cx,
             );
             return;
@@ -671,6 +702,7 @@ impl PipelineRun {
             self.fail_pipeline(
                 PipelineStage::Ocr,
                 "Pipeline dispatch lost its settings snapshot.".to_string(),
+                true,
                 cx,
             );
             return;
@@ -683,6 +715,7 @@ impl PipelineRun {
             self.fail_pipeline(
                 PipelineStage::Ocr,
                 "OCR is not available in this build.".to_string(),
+                true,
                 cx,
             );
             return;
@@ -703,7 +736,12 @@ impl PipelineRun {
         };
         if pages.is_empty() {
             // Legacy refusal wording (handle_start_ocr).
-            self.fail_pipeline(PipelineStage::Ocr, "Open images first.".to_string(), cx);
+            self.fail_pipeline(
+                PipelineStage::Ocr,
+                "Open images first.".to_string(),
+                false,
+                cx,
+            );
             return;
         }
         let plan = OcrRunPlan::for_pages(&pages);
@@ -732,6 +770,7 @@ impl PipelineRun {
                 self.fail_pipeline(
                     PipelineStage::Ocr,
                     "Wait for current task to finish.".to_string(),
+                    false,
                     cx,
                 );
             }
@@ -858,7 +897,7 @@ impl PipelineRun {
         let plan = match plan {
             Ok(plan) => plan,
             Err(message) => {
-                self.fail_pipeline(PipelineStage::Export, message, cx);
+                self.fail_pipeline(PipelineStage::Export, message, true, cx);
                 return;
             }
         };
@@ -872,6 +911,7 @@ impl PipelineRun {
                 self.fail_pipeline(
                     PipelineStage::Export,
                     "Wait for current task to finish.".to_string(),
+                    false,
                     cx,
                 );
             }
@@ -893,12 +933,17 @@ impl PipelineRun {
             }
             OcrRunEvent::Failed { run_id, message } => {
                 if self.stage_ids.ocr == Some(run_id) {
-                    self.fail_pipeline(PipelineStage::Ocr, message, cx);
+                    self.fail_pipeline(PipelineStage::Ocr, message, true, cx);
                 }
             }
             OcrRunEvent::Cancelled { run_id } => {
                 if self.stage_ids.ocr == Some(run_id) {
-                    self.fail_pipeline(PipelineStage::Ocr, "OCR cancelled.".to_string(), cx);
+                    self.fail_pipeline(
+                        PipelineStage::Ocr,
+                        "OCR cancelled.".to_string(),
+                        false,
+                        cx,
+                    );
                 }
             }
             _ => {}
@@ -955,7 +1000,7 @@ impl PipelineRun {
             }
             StyleRunEvent::Failed { run_id, message } => {
                 if self.stage_ids.style == Some(run_id) {
-                    self.fail_pipeline(PipelineStage::Style, message, cx);
+                    self.fail_pipeline(PipelineStage::Style, message, true, cx);
                 }
             }
             StyleRunEvent::Cancelled { run_id } => {
@@ -963,6 +1008,7 @@ impl PipelineRun {
                     self.fail_pipeline(
                         PipelineStage::Style,
                         "Style detection cancelled.".to_string(),
+                        false,
                         cx,
                     );
                 }
@@ -988,7 +1034,7 @@ impl PipelineRun {
                 run_id, message, ..
             } => {
                 if self.stage_ids.inpaint == Some(run_id) {
-                    self.fail_pipeline(PipelineStage::Inpaint, message, cx);
+                    self.fail_pipeline(PipelineStage::Inpaint, message, true, cx);
                 }
             }
             InpaintRunEvent::Cancelled { run_id } => {
@@ -996,6 +1042,7 @@ impl PipelineRun {
                     self.fail_pipeline(
                         PipelineStage::Inpaint,
                         "Inpaint cancelled.".to_string(),
+                        false,
                         cx,
                     );
                 }
@@ -1019,7 +1066,7 @@ impl PipelineRun {
             }
             ExportRunEvent::Failed { run_id, message } => {
                 if self.stage_ids.export == Some(run_id) {
-                    self.fail_pipeline(PipelineStage::Export, message, cx);
+                    self.fail_pipeline(PipelineStage::Export, message, true, cx);
                 }
             }
             ExportRunEvent::Cancelled { run_id } => {
@@ -1027,6 +1074,7 @@ impl PipelineRun {
                     self.fail_pipeline(
                         PipelineStage::Export,
                         "Export cancelled.".to_string(),
+                        false,
                         cx,
                     );
                 }
@@ -1459,6 +1507,8 @@ mod tests {
     use super::super::runs::segment::{SegmentRun, SegmentRunStatus};
     use super::super::runs::style::{StyleJob, StyleRun, StyleRunStatus};
     use super::*;
+    use crate::platform::errors::test_support::{click, open_host, render_dialog};
+    use crate::platform::errors::{ERROR_MESSAGE_SELECTOR, ERROR_OK_SELECTOR};
     use crate::services::engine_dispatch::EngineDispatch;
     use crate::shell::services::EngineHandle;
 
@@ -2131,5 +2181,79 @@ mod tests {
         assert!(!running, "cancel_pipeline stopped the chain");
         assert_eq!(progress, None);
         ocr_release.store(true, Ordering::SeqCst);
+    }
+
+    /// Legacy stage titles map from the pipeline stage (the Iced
+    /// engine-build handlers' wording).
+    #[test]
+    fn stage_failure_titles_match_the_legacy_handlers() {
+        assert_eq!(stage_failure_title(PipelineStage::Ocr), "OCR couldn't start");
+        assert_eq!(
+            stage_failure_title(PipelineStage::Segment),
+            "Segmentation couldn't start"
+        );
+        assert_eq!(
+            stage_failure_title(PipelineStage::Style),
+            "Styling couldn't start"
+        );
+        assert_eq!(
+            stage_failure_title(PipelineStage::Inpaint),
+            "Auto-inpainting couldn't start"
+        );
+        assert_eq!(
+            stage_failure_title(PipelineStage::Export),
+            "Couldn't export images"
+        );
+    }
+
+    /// Acceptance (#260): an engine-unavailable pipeline start
+    /// (the legacy "OCR is not available in this build." engine
+    /// build failure) raises the platform error dialog; OK
+    /// dismisses it and the pipeline stays Failed on the status.
+    #[gpui_kit::test]
+    fn engine_unavailable_start_opens_error_dialog(cx: &mut TestAppContext) {
+        let mut vcx = open_host(cx);
+        let setup = setup(&mut vcx, "engine-dialog");
+        let snapshot = settings_snapshot(false, false, false);
+        let started = setup.pipeline.update(&mut vcx, |pipeline, cx| {
+            pipeline.start_pipeline(
+                &setup.dispatch,
+                &snapshot,
+                PipelineProducers::new(None, None),
+                None,
+                cx,
+            )
+        });
+        let pipeline_id = started.expect("pipeline start mints an id");
+        assert_eq!(
+            pipeline_status(&mut vcx, &setup),
+            PipelineStatus::Failed {
+                pipeline_id,
+                stage: PipelineStage::Ocr,
+                message: "OCR is not available in this build.".to_string(),
+            },
+            "engine-unavailable start fails the OCR stage"
+        );
+
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_MESSAGE_SELECTOR).is_some(),
+            "engine start failure draws the dialog body"
+        );
+        assert!(
+            vcx.debug_bounds(ERROR_OK_SELECTOR).is_some(),
+            "engine start failure draws OK"
+        );
+
+        click(&mut vcx, ERROR_OK_SELECTOR);
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_OK_SELECTOR).is_none(),
+            "OK dismisses the engine-start dialog"
+        );
+
+        let _ = std::fs::remove_dir_all(
+            setup.page_path.parent().expect("page dir"),
+        );
     }
 }
