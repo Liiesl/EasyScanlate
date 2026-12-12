@@ -12,7 +12,7 @@
 //! Onboarding gate (P1-08, plan section 4.3): each render reads the
 //! onboarding completion flag from the settings store and maps the
 //! raw active view through [`gated_view`] - incomplete always hosts
-//! the onboarding placeholder, complete hosts Home unless the editor
+//! the retained onboarding wizard (#118), complete hosts Home unless the editor
 //! is explicitly active. The gate lives in the shell
 //! dispatch only, so the raw active view and its notify-once switch
 //! (P1-04) are unchanged for the placeholder tab bar scaffold.
@@ -115,7 +115,7 @@ use easyscanlate_model::{ImageId, Project};
 
 use crate::features::home::HomeView;
 use crate::features::home::interactions::HomeEvent;
-use crate::features::onboarding::OnboardingPlaceholder;
+use crate::features::onboarding::{OnboardingEvent, OnboardingView};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dialog::DialogId;
 
@@ -268,6 +268,17 @@ pub(crate) struct AppShell {
     /// feature; the shell only mounts the entity and asks for a
     /// refresh when the user switches to Home.
     home_view: Entity<HomeView>,
+    /// The one OnboardingView entity (P3-15, #118), constructed
+    /// once here with the shell-owned settings/session handles
+    /// and hosted by the gate while onboarding is incomplete.
+    /// Its Completed event re-renders the shell so the gate
+    /// read sees the persisted flag flip and unblocks Home.
+    onboarding_view: Entity<OnboardingView>,
+    /// Subscription to OnboardingView semantic events (P3-15):
+    /// Completed notifies the shell through the gate. Declared
+    /// after home_view (before its subscription below-anyway)
+    /// so it drops before onboarding_view.
+    _onboarding_subscription: Subscription,
     /// The one SettingsView entity (P3-06, #109), constructed once
     /// here with the shell-owned settings entity handle and
     /// opened through the window's Root dialog layer from the
@@ -525,6 +536,24 @@ impl AppShell {
             let updater = *services.updater();
             cx.new(|cx| SettingsView::new(window, cx, settings, translation_session, updater))
         };
+        // Onboarding wizard (P3-15, #118): constructed once
+        // with the shell-owned handles; the gate hosts it while
+        // incomplete. Its Completed event re-renders the shell
+        // so the per-render gate read unblocks Home.
+        let onboarding_view = {
+            let settings = services.settings().clone();
+            let translation_session = services.translation_session().clone();
+            cx.new(|cx| OnboardingView::new(window, cx, settings, translation_session))
+        };
+        let onboarding_subscription = cx.subscribe(
+            &onboarding_view,
+            |this, _view, event: &OnboardingEvent, cx| {
+                if matches!(event, OnboardingEvent::Completed) {
+                    this.refresh_menus(cx);
+                    cx.notify();
+                }
+            },
+        );
         let settings_focus = cx.focus_handle().tab_stop(true);
         // Tab-bar keyboard chrome (issue #90, plan section 4.3):
         // Ctrl+1 is Home and Ctrl+2..9 are document tabs 1..8,
@@ -555,6 +584,8 @@ impl AppShell {
             _settings_subscription: settings_subscription,
             services,
             home_view,
+            onboarding_view,
+            _onboarding_subscription: onboarding_subscription,
             settings_view,
             settings_focus,
             _home_subscription: home_subscription,
@@ -1821,8 +1852,8 @@ impl AppShell {
     /// Render dispatch to the feature views. No feature logic
     /// beyond composition lives here. Onboarding/Editor dispatch goes
     /// through the onboarding gate (see module docs): Home mounts
-    /// the retained HomeView entity (P3-01), Onboarding the P1-08
-    /// placeholder, and Editor mounts the active document tab
+    /// the retained HomeView entity (P3-01), Onboarding the retained
+    /// OnboardingView wizard (P3-15), and Editor mounts the active document tab
     /// editor (P4-03), falling back to the boot ProjectEditor
     /// (P4-01) before any document opens. Arms unify as
     /// AnyElement because each hosted view
@@ -1834,7 +1865,7 @@ impl AppShell {
             return view.clone().into_any_element();
         }
         match self.gated_active_view() {
-            ActiveView::Onboarding => OnboardingPlaceholder::new().into_any_element(),
+            ActiveView::Onboarding => self.onboarding_view.clone().into_any_element(),
             ActiveView::Home => self.home_view.clone().into_any_element(),
             ActiveView::Editor => self.active_project_editor().clone().into_any_element(),
         }
