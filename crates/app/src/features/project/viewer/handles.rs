@@ -561,16 +561,17 @@ fn paint_circle(
 }
 
 /// Paint the rotate stem and knob (legacy
-/// draw_top_decor): a 1.5px accent stem from the quad
-/// edge to the knob, the knob filled with the background
-/// token and stroked in the accent (the GPUI twin of
-/// the legacy white fill, matching the resize-handle
-/// squares the element already paints).
+/// draw_top_decor): a 1.5px brand-accent stem from the
+/// quad edge to the knob, the knob filled with the
+/// legacy white HANDLE_FILL and stroked in the same
+/// accent, matching the resize-handle squares the
+/// element paints. `accent` is the semantic `primary`
+/// brand role, never `accent` (the row-hover wash).
 pub(crate) fn paint_rotate_handle(
     window: &mut Window,
     handle: RotateHandle,
     accent: Hsla,
-    background: Hsla,
+    fill: Hsla,
 ) {
     let mut stem = PathBuilder::stroke(px(1.5));
     stem.move_to(handle.stem_from);
@@ -579,15 +580,16 @@ pub(crate) fn paint_rotate_handle(
         window.paint_path(path, accent);
     }
     let radius = HANDLE_SIZE / 2.0;
-    paint_circle(window, handle.anchor, radius, None, background);
+    paint_circle(window, handle.anchor, radius, None, fill);
     paint_circle(window, handle.anchor, radius, Some(1.5), accent);
 }
 
 /// Paint the gradient handles (legacy
 /// draw_gradient_handle): a white line between the
 /// handle points, white dots at the ends, and the two
-/// stop-color squares stroked white (accent on the
-/// hovered or grabbed endpoint).
+/// stop-color squares stroked white (the brand accent
+/// on the hovered or grabbed endpoint, the legacy
+/// handle_border role).
 pub(crate) fn paint_gradient_handles(
     window: &mut Window,
     resolved: &ResolvedGradientHandles,

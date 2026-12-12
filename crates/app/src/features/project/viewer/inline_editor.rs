@@ -148,9 +148,10 @@ pub fn editing_rect(
 /// box stop propagation too (caret placement belongs
 /// to the session, never to a viewer press or a
 /// click-away blur commit from the element below).
-/// The theme background and accent border keep the
-/// box legible over arbitrary page art (legacy parity:
-/// the entry background fill with an accent border).
+/// The theme background and brand-accent border keep
+/// the box legible over arbitrary page art (legacy
+/// parity: edit.rs's 2px accent() border, the semantic
+/// `primary` role, not the `accent` hover wash).
 pub fn render_overlay(
     state: Entity<TextareaState>,
     entry: EntryId,
@@ -170,7 +171,7 @@ pub fn render_overlay(
         .h(rect.size.height)
         .bg(theme.background)
         .border_2()
-        .border_color(theme.accent)
+        .border_color(theme.primary)
         .on_key_down(move |event, window, cx| {
             on_key_down(event, window, cx);
             cx.stop_propagation();

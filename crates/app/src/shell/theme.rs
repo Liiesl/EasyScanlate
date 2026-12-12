@@ -112,6 +112,13 @@ const ROW_HOVER_RGBA: [u8; 4] = [255, 255, 255, 20];
 const MANUAL_BANNER_BORDER_RGBA: [u8; 4] = [80, 85, 110, 153];
 /// Iced manual-mode banner instruction text: rgb(160, 165, 180).
 const MANUAL_BANNER_MUTED_RGBA: [u8; 4] = [160, 165, 180, 255];
+/// Legacy viewer resize-handle fill (Iced `HANDLE_FILL`): solid white,
+/// so a handle reads over any page art; only its frame takes the brand
+/// accent.
+const HANDLE_FILL_RGBA: [u8; 4] = [255, 255, 255, 255];
+/// Legacy manual OCR marquee (Iced `OCR_STROKE`, its `OCR_FILL` the same
+/// bytes at 16%). Inpaint instead follows the aurora brand accent.
+const OCR_MARQUEE_RGBA: [u8; 4] = [120, 220, 120, 255];
 
 /// Card/sidebar surface over the aurora backdrop.
 pub(crate) fn panel_bg() -> Hsla {
@@ -186,6 +193,20 @@ pub(crate) fn manual_banner_border() -> Hsla {
 /// Manual-mode banner instruction text.
 pub(crate) fn manual_banner_muted() -> Hsla {
     hsla(MANUAL_BANNER_MUTED_RGBA)
+}
+
+/// Selected-entry resize handle centre (legacy viewer `HANDLE_FILL`).
+/// The frame around it is the semantic `primary` brand accent, never the
+/// `accent` row-hover wash (VW-03).
+pub(crate) fn handle_fill() -> Hsla {
+    hsla(HANDLE_FILL_RGBA)
+}
+
+/// Manual OCR marquee colour (legacy `OCR_STROKE`; the fill paints the
+/// same colour at 16%). Inpaint uses the brand accent instead, keeping
+/// the legacy blue/green mode coding.
+pub(crate) fn ocr_marquee() -> Hsla {
+    hsla(OCR_MARQUEE_RGBA)
 }
 
 /// Transparent row hover fill.
@@ -664,6 +685,9 @@ pub(crate) fn apply_aurora_theme(theme: &mut Theme, settings: &AuroraSettings) {
     theme.selection = selected_bg();
 
     // Neutral hover/selected roles now read as the Iced slate fills.
+    // This is the 8% row-hover wash, not the brand accent: viewer chrome
+    // (selection outline, handles, rotate decor, gradient hover, inline
+    // editor, inpaint marquee) reads `primary` (VW-03).
     theme.accent = row_hover();
     theme.accent_foreground = panel_text();
 
@@ -786,7 +810,7 @@ mod tests {
         TAB_INACTIVE_RGBA, AuroraSchema, AuroraSettings, aurora_accent_color,
         aurora_accent_hover_color, aurora_base_color, aurora_label_color,
         clamped_font_size, color_to_hsv, design_rems, generate_aurora_palette,
-        hsla, hsv_to_color, parse_hex_color, sync_theme,
+        hsla, hsv_to_color, parse_hex_color, row_hover, sync_theme,
     };
 
     fn luminance(color: [u8; 4]) -> f32 {
@@ -998,6 +1022,16 @@ mod tests {
                 let accent = hsla(aurora_accent_color(settings.color, is_dark));
                 assert_eq!(theme.primary, accent);
                 assert_eq!(theme.progress_bar, accent);
+                // VW-03: `accent` is the 8% row-hover wash, not the
+                // brand accent, so viewer chrome (selection outline,
+                // handles, rotate decor, gradient hover, inline
+                // editor, inpaint marquee) reads `primary`. The two
+                // roles must stay distinct.
+                assert_eq!(theme.accent, row_hover());
+                assert_ne!(
+                    theme.accent, accent,
+                    "the hover wash must never stand in for the brand accent"
+                );
                 assert_eq!(
                     theme.muted_foreground,
                     hsla(aurora_label_color(is_dark))
