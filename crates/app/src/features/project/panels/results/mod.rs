@@ -88,9 +88,9 @@
 //! owned by this panel, opened on double-click, Enter
 //! commits / Escape cancels / blur commits, focus
 //! restores to this panel's handle. The
-//! row shows the selected profile's name and display text
-//! in both modes; the legacy dual base/target row text
-//! lands with the row/editor issues that own row.rs.
+//! row shows mode-specific content: the selected profile's
+//! name and display text in Edit mode, and the legacy dual
+//! base/target columns in Translate mode (RES-01, #380).
 
 use std::rc::Rc;
 
@@ -120,7 +120,10 @@ mod row;
 mod translate_bar;
 
 pub(crate) use modes::{ResultsPanelMode, TargetProfileSelection};
-pub(crate) use row::{EntryRow, EntryRowData, entry_row_selector};
+pub(crate) use row::{
+    EntryRow, EntryRowColumn, EntryRowData, entry_base_column_selector, entry_row_selector,
+    entry_target_column_selector,
+};
 pub(crate) use translate_bar::TranslatePayload;
 use controls::{
     LangSelectState, ModelComboboxState, ModelValue, ProfileOption, ProfileSelectState,
@@ -321,8 +324,9 @@ impl ResultsPanel {
         session: Entity<TranslationSession>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let rows = Self::build_rows(&model, cx);
         let translate_lang = SharedString::from(controls::LANGUAGES[0]);
+        let target = default_target(translate_lang.as_str());
+        let rows = Self::build_rows(&model, ResultsPanelMode::Edit, None, &target, cx);
         let (profile_items, selected_id, base_id, target_items, target_resolved) = {
             let state = model.read(cx);
             let project = state.project();
@@ -474,7 +478,7 @@ impl ResultsPanel {
             mode: ResultsPanelMode::Edit,
             translate_lang,
             base: None,
-            target: default_target(controls::LANGUAGES[0]),
+            target,
             profile_select,
             base_select,
             target_select,
@@ -603,23 +607,102 @@ impl ResultsPanel {
     }
 
     /// Snapshot rows from committed model state: every
-    /// visible entry in model order, with the selected
-    /// profile's name and display text (Project::display_text:
-    /// profile translation, OCR fallback).
-    fn build_rows(model: &Entity<ProjectModel>, cx: &App) -> Vec<EntryRowData> {
+    /// visible entry in model order. Edit mode carries the
+    /// selected profile's name and display text
+    /// (Project::display_text: profile translation, OCR
+    /// fallback); Translate mode carries the resolved base and
+    /// target columns, mirroring the legacy two-box row
+    /// (ui/src/panel/results.rs:295-312). Base text falls back
+    /// to the OCR text; an untranslated target stays empty so
+    /// the missing translation is visible (RES-01, #380).
+    fn build_rows(
+        model: &Entity<ProjectModel>,
+        mode: ResultsPanelMode,
+        stored_base: Option<ProfileId>,
+        stored_target: &TargetProfileSelection,
+        cx: &App,
+    ) -> Vec<EntryRowData> {
         let model = model.read(cx);
         let project = model.project();
-        let profile_name = SharedString::from(project.profiles.selected().name.clone());
-        project
-            .visible_entries()
-            .map(|entry| {
-                EntryRowData::new(
-                    entry.id,
-                    profile_name.clone(),
-                    project.display_text(entry),
-                )
-            })
-            .collect()
+        let profiles = &project.profiles;
+        match mode {
+            ResultsPanelMode::Edit => {
+                let profile_name = SharedString::from(profiles.selected().name.clone());
+                project
+                    .visible_entries()
+                    .map(|entry| {
+                        EntryRowData::edit(
+                            entry.id,
+                            profile_name.clone(),
+                            project.display_text(entry),
+                        )
+                    })
+                    .collect()
+            }
+            ResultsPanelMode::Translate => {
+                let base = resolve_base(stored_base, profiles);
+                let target = resolve_target(stored_target, profiles, base);
+                let base_name = SharedString::from(
+                    profiles
+                        .iter()
+                        .find(|profile| profile.id == base)
+                        .map(|profile| profile.name.clone())
+                        .unwrap_or_else(|| "—".to_string()),
+                );
+                // Legacy target resolution: an existing profile
+                // shows its name and translation; an unmatured
+                // placeholder shows its virtual name with empty
+                // text, and a stale id reads as "—".
+                let (target_name, target_id) = match &target {
+                    TargetProfileSelection::Existing(id) => (
+                        SharedString::from(
+                            profiles
+                                .iter()
+                                .find(|profile| profile.id == *id)
+                                .map(|profile| profile.name.clone())
+                                .unwrap_or_else(|| "—".to_string()),
+                        ),
+                        profiles.iter().any(|profile| profile.id == *id).then_some(*id),
+                    ),
+                    TargetProfileSelection::AutoPlaceholder(name) => {
+                        match profiles.find_by_name(name) {
+                            Some(id) => (
+                                SharedString::from(
+                                    profiles
+                                        .iter()
+                                        .find(|profile| profile.id == id)
+                                        .map(|profile| profile.name.clone())
+                                        .unwrap_or_else(|| name.clone()),
+                                ),
+                                Some(id),
+                            ),
+                            None => (SharedString::from(name.clone()), None),
+                        }
+                    }
+                };
+                project
+                    .visible_entries()
+                    .map(|entry| {
+                        let base_text = project
+                            .resolved_text_for(base, entry.id)
+                            .unwrap_or(entry.text.as_str());
+                        let target_text = target_id
+                            .and_then(|id| {
+                                profiles
+                                    .iter()
+                                    .find(|profile| profile.id == id)
+                                    .and_then(|profile| profile.translation_of(entry.id))
+                            })
+                            .unwrap_or("");
+                        EntryRowData::translate(
+                            entry.id,
+                            EntryRowColumn::new(base_name.clone(), base_text),
+                            EntryRowColumn::new(target_name.clone(), target_text),
+                        )
+                    })
+                    .collect()
+            }
+        }
     }
     /// Rebuild the snapshot from the model and reconcile the
     /// selection: a surviving selected id keeps the selection
@@ -628,7 +711,7 @@ impl ResultsPanel {
     /// position, else the last entry, else None.
     fn rebuild(&mut self, cx: &mut App) {
         let old_rows = std::mem::take(&mut self.rows);
-        let new_rows = Self::build_rows(&self.model, cx);
+        let new_rows = Self::build_rows(&self.model, self.mode, self.base, &self.target, cx);
         if let Some(selected) = self.selected {
             if !new_rows.iter().any(|row| row.id == selected) {
                 let old_ix = old_rows.iter().position(|row| row.id == selected);
@@ -785,6 +868,9 @@ impl ResultsPanel {
             );
         }
         self.mode = mode;
+        // Rows are mode-specific: Edit shows the selected
+        // profile, Translate the base/target columns.
+        self.rebuild(cx);
         cx.notify();
     }
 
@@ -805,6 +891,7 @@ impl ResultsPanel {
         if matches!(self.target, TargetProfileSelection::AutoPlaceholder(_)) {
             self.target = default_target(self.translate_lang.as_str());
         }
+        self.rebuild(cx);
         cx.notify();
     }
 
@@ -823,6 +910,7 @@ impl ResultsPanel {
         if resolved == TargetProfileSelection::Existing(id) {
             self.target = default_target(self.translate_lang.as_str());
         }
+        self.rebuild(cx);
         cx.notify();
     }
 
@@ -835,6 +923,7 @@ impl ResultsPanel {
         self.commit_edit_session_deferred(cx);
         if self.target != selection {
             self.target = selection;
+            self.rebuild(cx);
             cx.notify();
         }
     }
@@ -1453,7 +1542,9 @@ impl Render for ResultsPanel {
                         Some(state) => edit::render_edit_row(
                             edit_panel,
                             state,
-                            data.profile_name.clone(),
+                            data.edit_profile_name()
+                                .expect("panel editing only exists in Edit mode")
+                                .clone(),
                             height,
                             id,
                             cx,
@@ -1528,8 +1619,8 @@ mod tests {
     use super::{
         FAILURES_ROW_SELECTOR, NEW_PROFILE_SELECTOR, RESULTS_PANEL_SELECTOR,
         RESULTS_TRANSLATION_SELECTOR, RETRY_FAILED_BUTTON_SELECTOR, ResultsPanel,
-        ResultsPanelEvent, ResultsPanelMode, TargetProfileSelection, entry_row_selector,
-        profile_created_status,
+        ResultsPanelEvent, ResultsPanelMode, TargetProfileSelection, entry_base_column_selector,
+        entry_row_selector, entry_target_column_selector, profile_created_status,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
@@ -1668,7 +1759,11 @@ mod tests {
             panel
                 .rows()
                 .iter()
-                .map(|row| row.text.to_string())
+                .map(|row| {
+                    row.edit_text()
+                        .expect("Edit mode snapshot rows carry edit text")
+                        .to_string()
+                })
                 .collect()
         })
     }
@@ -1679,6 +1774,10 @@ mod tests {
     /// each test creates).
     fn row_selector_static(id: easyscanlate_model::EntryId) -> &'static str {
         Box::leak(entry_row_selector(id).into_boxed_str())
+    }
+
+    fn column_selector_static(selector: String) -> &'static str {
+        Box::leak(selector.into_boxed_str())
     }
 
     fn row_drawn(vcx: &mut VisualTestContext, id: easyscanlate_model::EntryId) -> bool {
@@ -1981,6 +2080,129 @@ mod tests {
             TargetProfileSelection::Existing(korean),
             "target survives the round trip"
         );
+    }
+
+    /// Acceptance (RES-01, #380): Translate mode shows the
+    /// base and target profiles as two labelled columns per
+    /// row, matching the legacy two-box row
+    /// (ui/src/panel/results.rs:295-312); the Base picker
+    /// re-renders the list, base text falls back to OCR, and
+    /// an untranslated target stays empty.
+    #[gpui_kit::test]
+    fn translate_rows_show_base_and_target_columns(cx: &mut TestAppContext) {
+        let (model, _image, ids) =
+            model_with_entries(cx, &[("OCR alpha", 0.0), ("OCR beta", 20.0)]);
+        let base = model.update(cx, |model, cx| model.create_profile("Base", cx));
+        let target = model.update(cx, |model, cx| model.create_profile("Target", cx));
+        let third = model.update(cx, |model, cx| model.create_profile("Third", cx));
+        model.update(cx, |model, cx| {
+            model.select_profile(base, cx);
+            model.set_translation(ids[0], Some("base alpha".to_string()), cx);
+            model.select_profile(target, cx);
+            model.set_translation(ids[0], Some("target alpha".to_string()), cx);
+            model.select_profile(third, cx);
+            model.set_translation(ids[0], Some("third alpha".to_string()), cx);
+        });
+        let session = session_on(cx);
+        let (panel, mut vcx) = panel_with_session_on(cx, model.clone(), session);
+        panel.update(cx, |panel, cx| {
+            panel.set_mode(ResultsPanelMode::Translate, cx);
+            panel.apply_base_pick(base, cx);
+            panel.apply_target_pick(TargetProfileSelection::Existing(target), cx);
+        });
+        draw(&mut vcx);
+
+        let rows = panel.update(cx, |panel, _cx| {
+            panel
+                .rows()
+                .iter()
+                .map(|row| {
+                    let (base, target) = row
+                        .translate_columns()
+                        .expect("Translate rows carry columns");
+                    (
+                        base.name.to_string(),
+                        base.text.to_string(),
+                        target.name.to_string(),
+                        target.text.to_string(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            rows[0],
+            (
+                "Base".to_string(),
+                "base alpha".to_string(),
+                "Target".to_string(),
+                "target alpha".to_string(),
+            ),
+            "each row carries the base and target label plus its own text"
+        );
+        assert_eq!(
+            rows[1].1, "OCR beta",
+            "the base box falls back to the OCR text"
+        );
+        assert_eq!(
+            rows[1].3, "",
+            "an untranslated target stays empty instead of echoing the source"
+        );
+        assert!(row_drawn(&mut vcx, ids[0]));
+
+        // Both columns are drawn, base left of target, sharing
+        // the row width.
+        let base_bounds = vcx
+            .debug_bounds(column_selector_static(entry_base_column_selector(ids[0])))
+            .expect("base column is drawn");
+        let target_bounds = vcx
+            .debug_bounds(column_selector_static(entry_target_column_selector(ids[0])))
+            .expect("target column is drawn");
+        assert!(
+            base_bounds.center().x < target_bounds.center().x,
+            "base column sits left of the target column"
+        );
+        assert!(
+            (f32::from(base_bounds.size.width) - f32::from(target_bounds.size.width)).abs() < 1.0,
+            "both columns share the row width equally"
+        );
+
+        // Picking a different base re-renders the list: the
+        // Default profile has no translation, so its box shows
+        // the OCR fallback.
+        panel.update(cx, |panel, cx| panel.apply_base_pick(ProfileId(0), cx));
+        draw(&mut vcx);
+        let (name, text) = panel.update(cx, |panel, _cx| {
+            let (base, _) = panel.rows()[0]
+                .translate_columns()
+                .expect("Translate rows carry columns");
+            (base.name.to_string(), base.text.to_string())
+        });
+        assert_eq!(name, "Default", "the base picker renames the column");
+        assert_eq!(text, "OCR alpha", "the base box follows the picked profile");
+
+        // The target picker re-renders the list too.
+        panel.update(cx, |panel, cx| {
+            panel.apply_target_pick(TargetProfileSelection::Existing(third), cx)
+        });
+        draw(&mut vcx);
+        let (name, text) = panel.update(cx, |panel, _cx| {
+            let (_, target) = panel.rows()[0]
+                .translate_columns()
+                .expect("Translate rows carry columns");
+            (target.name.to_string(), target.text.to_string())
+        });
+        assert_eq!(name, "Third", "the target picker renames the column");
+        assert_eq!(text, "third alpha", "the target box follows the picked profile");
+
+        // Edit mode returns to the single profile column.
+        panel.update(cx, |panel, cx| panel.set_mode(ResultsPanelMode::Edit, cx));
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds(column_selector_static(entry_base_column_selector(ids[0])))
+                .is_none(),
+            "Edit rows have no base/target columns"
+        );
+        assert_eq!(row_texts(cx, &panel)[0], "third alpha");
     }
 
     /// Acceptance (#126): a language pick re-points a still

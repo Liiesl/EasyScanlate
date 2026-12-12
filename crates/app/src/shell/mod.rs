@@ -4206,6 +4206,27 @@ mod tests {
             "fresher backup prompts on the clean tab"
         );
 
+        // DL-01: the autosave dialog's choices end on the body's
+        // trailing edge (DialogFooter), not at its leading edge.
+        crate::platform::errors::test_support::render_dialog(&mut vcx);
+        let body = vcx
+            .debug_bounds(super::close_guard::AUTOSAVE_BODY_SELECTOR)
+            .expect("autosave dialog body is drawn");
+        let load = vcx
+            .debug_bounds(super::close_guard::AUTOSAVE_LOAD_SELECTOR)
+            .expect("Load autosave button is drawn");
+        let later = vcx
+            .debug_bounds(super::close_guard::AUTOSAVE_LATER_SELECTOR)
+            .expect("Later button is drawn");
+        assert!(
+            body.right() - load.right() <= gpui_kit::px(1.),
+            "Load autosave ends on the trailing edge: body {body:?}, button {load:?}"
+        );
+        assert!(
+            later.left() - body.left() > body.right() - load.right(),
+            "the footer group sits at the trailing edge: body {body:?}, Later {later:?}"
+        );
+
         shell.update(cx, |shell, cx| shell.load_autosave(cx));
         cx.run_until_parked();
         assert!(
@@ -4385,11 +4406,12 @@ mod tests {
         cx.run_until_parked();
         vcx.update(|window, cx| window.render_frame(cx));
 
-        assert!(
-            vcx.debug_bounds(super::close_guard::CLOSE_SAVE_ALL_SELECTOR)
-                .is_some(),
-            "Save All button is drawn"
-        );
+        let body = vcx
+            .debug_bounds(super::close_guard::CLOSE_BODY_SELECTOR)
+            .expect("close dialog body is drawn");
+        let save_all = vcx
+            .debug_bounds(super::close_guard::CLOSE_SAVE_ALL_SELECTOR)
+            .expect("Save All button is drawn");
         assert!(
             vcx.debug_bounds(super::close_guard::CLOSE_WITHOUT_SELECTOR)
                 .is_some(),
@@ -4398,6 +4420,16 @@ mod tests {
         let cancel = vcx
             .debug_bounds(super::close_guard::CLOSE_CANCEL_SELECTOR)
             .expect("Cancel button is drawn");
+        // DL-01: the choices end on the body's trailing edge
+        // (DialogFooter), not at its leading edge.
+        assert!(
+            body.right() - save_all.right() <= gpui_kit::px(1.),
+            "Save All ends on the trailing edge: body {body:?}, button {save_all:?}"
+        );
+        assert!(
+            cancel.left() - body.left() > body.right() - save_all.right(),
+            "the footer group sits at the trailing edge: body {body:?}, Cancel {cancel:?}"
+        );
         vcx.simulate_mouse_down(cancel.center(), MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_up(cancel.center(), MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
