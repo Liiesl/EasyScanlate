@@ -11,9 +11,11 @@
 //! run from issue #152, and the raster export run from
 //! issue #153.
 
+pub(crate) mod availability;
 pub(crate) mod export;
 pub(crate) mod inpaint;
 pub(crate) mod ocr;
 pub(crate) mod segment;
+pub(crate) mod staleness;
 pub(crate) mod style;
 pub(crate) mod translate;
