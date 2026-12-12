@@ -1439,7 +1439,13 @@ mod tests {
         // lifecycle-test precedent).
         let flow = vcx.update(|_window, cx| cx.new(|_| UpdateFlow::new(UpdaterHandle::new())));
         vcx.update(|_window, cx| {
-            tab.update(cx, |tab, cx| tab.set_update_flow(flow.clone(), cx));
+            tab.update(cx, |tab, cx| {
+                tab.set_update_flow(flow.clone(), cx);
+                // The tab mounts on Advanced; the Updates
+                // card (and its Download action) renders only
+                // on the Updates section.
+                tab.set_section(SettingsTab::Updates, cx);
+            });
         });
         vcx.update(|_window, cx| {
             flow.update(cx, |flow, _cx| {
