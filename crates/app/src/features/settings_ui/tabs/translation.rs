@@ -1113,7 +1113,13 @@ mod tests {
             let translation_session =
                 cx.new(|_| TranslationSession::from_settings(&session_settings));
             let settings_view = cx.new(|cx| {
-                SettingsView::new(window, cx, settings, translation_session)
+                SettingsView::new(
+                    window,
+                    cx,
+                    settings,
+                    translation_session,
+                    crate::shell::services::UpdaterHandle::new(),
+                )
             });
             let subscribed =
                 cx.subscribe(&settings_view, |this, _view, event, _cx| {
