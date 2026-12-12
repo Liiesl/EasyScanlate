@@ -1413,6 +1413,12 @@ mod tests {
             cache.set_visible_range(3..5, cx);
         });
         cx.run_until_parked();
+        // Parked alone does not fire timers in GPUI tests:
+        // advance the executor clock past the debounce so
+        // the settle timer elapses (guide test.md).
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
 
         cache_entity.read_with(cx, |cache, _cx| {
             assert_eq!(
