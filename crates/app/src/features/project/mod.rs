@@ -12,6 +12,12 @@
 //! off-thread load/save tasks against the model;
 //! project_settings.rs owns the title/series/target-profile
 //! snapshot + apply step that persists through the next save.
+//! P4-13 (#132) adds the basic page seam: page_cache.rs owns
+//! the retained ImageId-keyed decoded tiers (the bounded
+//! full tier, generation-guarded applies), and page_list.rs
+//! owns the static Render column that observes the model
+//! and decodes off-thread into it; the Viewer panel hosts
+//! that list until the Phase 5 viewer replaces the body.
 //! Real panels, the viewer, and runs follow in their own
 //! issues; they will depend on this module, never the reverse.
 //! P4-11 (#130) adds toolbar.rs (the vertical tool rail) and
@@ -24,6 +30,8 @@ pub(crate) mod fake;
 pub(crate) mod io;
 pub(crate) mod layout;
 pub(crate) mod model;
+pub(crate) mod page_cache;
+pub(crate) mod page_list;
 pub(crate) mod panels;
 pub(crate) mod project_settings;
 pub(crate) mod toolbar;
