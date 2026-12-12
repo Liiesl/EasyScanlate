@@ -97,7 +97,9 @@ use super::panels::results::{ResultsPanel, ResultsPanelEvent};
 // P4-08); re-exported here so the factory seam and
 // this module's tests keep citing them unchanged.
 pub(crate) use super::panels::layers::{LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR};
-pub(crate) use super::panels::results::{RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR};
+pub(crate) use super::panels::results::{
+    RESULTS_CARD_SELECTOR, RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR,
+};
 use super::panels::styling::{StylingPanel, StylingPanelEvent};
 use super::pipeline::{PipelineProducers, PipelineRun};
 use super::runs::availability::{
@@ -219,6 +221,12 @@ pub(crate) struct ViewerPanel {
     /// The panel only renders it (element config + mode
     /// pill); the editor owns the values.
     compare_config: CompareConfig,
+    /// Bulk-run gate pushed down by the editor render
+    /// (#407): the manual banner disables Start while a
+    /// pipeline/OCR/translation run is busy, exactly like
+    /// the actions bar. A render snapshot, never a second
+    /// source.
+    bulk_busy: bool,
     focus_handle: FocusHandle,
     _page_list_observation: Subscription,
     _viewer_state_observation: Subscription,
@@ -231,11 +239,6 @@ pub(crate) struct ViewerPanel {
     /// the PageView list, never a second source).
     manual_mode: ManualToolMode,
     manual_selections: Rc<Vec<ManualSpan>>,
-    /// Bulk-busy gate for the manual banner (#407): pushed down by
-    /// ProjectEditor::render before the dock paints. The actions
-    /// snapshot that used to carry it moved out of this panel with
-    /// the ED-01 actions-row hoist, so the one flag travels alone.
-    bulk_busy: bool,
     /// Selected-entry snapshot for the viewer element
     /// (#141): the editor-owned selection forwarded
     /// one-way (the manual snapshot pattern above);
@@ -281,6 +284,7 @@ impl ViewerPanel {
             page_list,
             viewer_state,
             compare_config: CompareConfig::default(),
+            bulk_busy: false,
             // Tab stop (#146): the viewer panel is a
             // keyboard region of its own; its tracked
             // root carries the Viewer key context.
@@ -291,7 +295,6 @@ impl ViewerPanel {
             _viewer_state_observation: viewer_state_observation,
             manual_mode: ManualToolMode::None,
             manual_selections: Rc::new(Vec::new()),
-            bulk_busy: false,
             selected_snapshot: None,
             edit_session: None,
         }
@@ -330,16 +333,6 @@ impl ViewerPanel {
         if self.manual_mode != mode || self.manual_selections != selections {
             self.manual_mode = mode;
             self.manual_selections = selections;
-            cx.notify();
-        }
-    }
-
-    /// Replace the manual banner's busy gate (#407), pushed by
-    /// ProjectEditor::render before the dock paints. Notifies only
-    /// on an actual change.
-    pub(crate) fn set_bulk_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
-        if self.bulk_busy != busy {
-            self.bulk_busy = busy;
             cx.notify();
         }
     }
@@ -426,6 +419,17 @@ impl ViewerPanel {
     ) {
         if self.compare_config != config {
             self.compare_config = config;
+            cx.notify();
+        }
+    }
+
+    /// Replace the bulk-run gate the manual banner renders
+    /// (#407). Called at the top of the editor render, before
+    /// the dock paints this panel (the set_manual_snapshot
+    /// snapshot pattern); notifies only on a change.
+    pub(crate) fn set_bulk_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        if self.bulk_busy != busy {
+            self.bulk_busy = busy;
             cx.notify();
         }
     }
@@ -3424,9 +3428,9 @@ impl Render for ProjectEditor {
         layers_panel.update(cx, |panel, _cx| {
             panel.set_bulk_busy(styling_busy);
         });
-        // Manual banner (#407): mirror the same bulk-busy gate into
-        // the viewer panel; the banner's Start disables while any run
-        // is in flight (the legacy enabled state).
+        // Manual banner (#407): the viewer panel cannot read the
+        // editor-owned runs during its own render, so the same
+        // bulk-busy gate is pushed down before the dock paints it.
         let viewer_panel = self.viewer_panel.clone();
         viewer_panel.update(cx, |panel, cx| {
             panel.set_bulk_busy(styling_busy, cx);
@@ -3526,8 +3530,9 @@ mod tests {
 
     use super::{
         DOCK_SCHEMA_VERSION, EDITOR_SELECTOR, LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR,
-        ProjectEditor, RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR, STYLING_PANEL_NAME,
-        STYLING_PANEL_SELECTOR, VIEWER_PANEL_NAME, VIEWER_PANEL_SELECTOR, ViewerPanelEvent,
+        ProjectEditor, RESULTS_CARD_SELECTOR, RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR,
+        STYLING_PANEL_NAME, STYLING_PANEL_SELECTOR, VIEWER_PANEL_NAME, VIEWER_PANEL_SELECTOR,
+        ViewerPanelEvent,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::dock_layout::{DockLayoutStore, layout_file_in_root};
@@ -3760,7 +3765,12 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
 
-        let results = cx.debug_bounds(RESULTS_PANEL_SELECTOR).expect("results drawn");
+        // Results and Layers are measured by their cards: the panel
+        // selector now names the slot gutter edge, and the share is
+        // about the drawn cards (the 6px inset cancels on both sides).
+        let results = cx
+            .debug_bounds(RESULTS_CARD_SELECTOR)
+            .expect("results drawn");
         let layers = cx.debug_bounds(LAYERS_PANEL_SELECTOR).expect("layers drawn");
         let viewer = cx.debug_bounds(VIEWER_PANEL_SELECTOR).expect("viewer drawn");
         let styling = cx.debug_bounds(STYLING_PANEL_SELECTOR).expect("styling drawn");
@@ -3802,10 +3812,10 @@ mod tests {
     /// The rail is the fixed 36px lane at the Iced OUTER_PADDING inset,
     /// full height of the right side: it starts level with the actions
     /// row and ends at the card bottom. The actions row spans the
-    /// viewer+styling region, the Styling card starts on the same card
-    /// row as the Viewer card (no 42px actions-row inset inside the
-    /// panel), and both chrome strips stay mounted while the Viewer tab
-    /// is inactive.
+    /// viewer+styling region, the Results and Styling cards start on the
+    /// same card row as the Viewer card (no panel-local actions inset),
+    /// and both chrome strips stay mounted while the Viewer tab is
+    /// inactive.
     #[gpui_kit::test]
     fn editor_chrome_is_a_full_height_dock_sibling(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -3823,6 +3833,12 @@ mod tests {
             .debug_bounds(ACTIONS_BAR_SELECTOR)
             .expect("actions bar drawn");
         let viewer = cx.debug_bounds(VIEWER_PANEL_SELECTOR).expect("viewer drawn");
+        let results = cx
+            .debug_bounds(RESULTS_PANEL_SELECTOR)
+            .expect("results drawn");
+        let results_card = cx
+            .debug_bounds(RESULTS_CARD_SELECTOR)
+            .expect("results card drawn");
         let styling = cx
             .debug_bounds(STYLING_PANEL_SELECTOR)
             .expect("styling drawn");
@@ -3875,8 +3891,26 @@ mod tests {
             bottom(&actions) <= top(&viewer) + 0.5,
             "actions row sits above the viewer grid: actions {actions:?}, viewer {viewer:?}"
         );
-        // Styling starts on the shared card row: only the 6px dock
-        // margin above its card, no panel-local 42px actions inset.
+        // Results and Styling start on the shared card row: only the
+        // 6px dock margin above each card, no panel-local actions inset
+        // (ED-02). Iced's left column starts at the 10px outer padding
+        // and its panel bodies are symmetric with the right side.
+        assert!(
+            (top(&results_card) - top(&results) - 6.0).abs() < 1.0,
+            "results card sits at its dock margin: card {results_card:?}, panel {results:?}"
+        );
+        assert!(
+            (top(&results_card) - (top(&viewer) + 6.0)).abs() < 1.0,
+            "results card shares the viewer card row: card {results_card:?}, viewer {viewer:?}"
+        );
+        assert!(
+            (top(&results_card) - top(&styling_card)).abs() < 1.0,
+            "results and styling cards share the top row: results {results_card:?}, styling {styling_card:?}"
+        );
+        assert!(
+            (left(&results_card) - left(&results) - 6.0).abs() < 1.0,
+            "results card keeps the symmetric 6px side inset: card {results_card:?}, panel {results:?}"
+        );
         assert!(
             (top(&styling_card) - top(&styling) - 6.0).abs() < 1.0,
             "styling card sits at its dock margin: card {styling_card:?}, panel {styling:?}"
