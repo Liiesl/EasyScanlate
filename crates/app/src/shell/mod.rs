@@ -405,13 +405,24 @@ impl AppShell {
         // The callback captures this entity weakly (guide: no strong
         // back-reference); a released shell cannot block the close,
         // so it allows it. A dirty close returns false (cancelling
-        // the platform close) and records close_pending; the
-        // render-top pass opens the one confirm dialog. Clean
-        // closes pass through untouched.
+        // the platform close), records close_pending, and opens
+        // the one confirm dialog while the Window is at hand.
+        // Clean closes pass through untouched.
         let this = cx.weak_entity();
-        window.on_window_should_close(cx, move |_window, app| {
-            this.update(app, |shell, cx| shell.on_should_close(cx))
-                .unwrap_or(true)
+        window.on_window_should_close(cx, move |window, app| {
+            let should_close = this
+                .update(app, |shell, cx| shell.on_should_close(cx))
+                .unwrap_or(true);
+            if !should_close {
+                // Blocked: open the one confirm dialog now, while
+                // the callback still holds the Window (opening from
+                // render would need the Root layer - present in
+                // production windows, absent in bare test windows).
+                let _ = this.update(app, |shell, cx| {
+                    shell.open_close_dialog_now(window, cx);
+                });
+            }
+            should_close
         });
         // Autosave timer loop (P4-04, plan section 6.3): one
         // retained foreground task on the shell for its lifetime
@@ -1563,12 +1574,32 @@ impl AppShell {
         cx.notify();
     }
 
+    /// Open the close-confirm dialog now, while a Window is at
+    /// hand (guard callback, tab-bar listeners, shell actions).
+    /// No-op when nothing is pending or the dialog is already
+    /// open; an autosave prompt yields (close wins).
+    fn open_close_dialog_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_pending.is_none() {
+            return;
+        }
+        if let Some(id) = self.autosave_dialog_id.take() {
+            window.close_dialog_by_id(id, cx);
+        }
+        self.autosave_prompt = None;
+        if self.close_dialog_id.is_none()
+            && let Some(entity) = cx.weak_entity().upgrade()
+        {
+            self.close_dialog_id =
+                Some(close_guard::show_close_dialog(window, cx, entity));
+        }
+    }
+
     /// Render-top dialog pass (P4-04): execute a staged window
-    /// close, close dialogs whose state cleared, then open the
-    /// confirm dialog for a pending close (an autosave prompt
-    /// yields to it) or the autosave prompt. Dialogs open only
-    /// here, where the Window is at hand - the pending-opens
-    /// precedent; guard/subscription paths only record state.
+    /// close, close dialogs whose state cleared, drain queued
+    /// autosave finds, and open the autosave prompt when both
+    /// slots are free. The close dialog opens eagerly from the
+    /// Window-holding entry points (open_close_dialog_now);
+    /// a pending close suppresses the autosave prompt here.
     fn process_dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(request) = self.ready_close.take() {
             if let Some(id) = self.close_dialog_id.take() {
@@ -1593,16 +1624,16 @@ impl AppShell {
         }
         self.process_autosave_found(cx);
         if self.close_pending.is_some() {
+            // Close wins over an autosave prompt (legacy
+            // precedence). The close dialog itself opens eagerly
+            // from the Window-holding entry points (guard
+            // callback, tab-bar/action handlers) via
+            // open_close_dialog_now - never from render, where a
+            // Root-less window would panic in open_dialog.
             if let Some(id) = self.autosave_dialog_id.take() {
                 window.close_dialog_by_id(id, cx);
             }
             self.autosave_prompt = None;
-            if self.close_dialog_id.is_none()
-                && let Some(entity) = cx.weak_entity().upgrade()
-            {
-                self.close_dialog_id =
-                    Some(close_guard::show_close_dialog(window, cx, entity));
-            }
             return;
         }
         if self.autosave_prompt.is_some() && self.autosave_dialog_id.is_none()
@@ -1773,14 +1804,17 @@ impl AppShell {
             .on_tab_click(cx.listener(|this, index, _window, cx| {
                 this.select_document_tab(*index, cx);
             }))
-            .on_close_tab(cx.listener(|this, id, _window, cx| {
+            .on_close_tab(cx.listener(|this, id, window, cx| {
                 this.close_document_tab(*id, cx);
+                this.open_close_dialog_now(window, cx);
             }))
-            .on_close_others(cx.listener(|this, id, _window, cx| {
+            .on_close_others(cx.listener(|this, id, window, cx| {
                 this.close_other_document_tabs(*id, cx);
+                this.open_close_dialog_now(window, cx);
             }))
-            .on_close_all(cx.listener(|this, _event, _window, cx| {
+            .on_close_all(cx.listener(|this, _event, window, cx| {
                 this.close_all_document_tabs(cx);
+                this.open_close_dialog_now(window, cx);
             }))
     }
 

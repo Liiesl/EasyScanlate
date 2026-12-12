@@ -93,7 +93,7 @@ pub(crate) fn format_saved_at(unix: i64) -> String {
     let y = yoe + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 153 + 1;
+    let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if m <= 2 { y + 1 } else { y };
     format!("{year:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02} UTC")
@@ -569,7 +569,15 @@ mod tests {
         assert_eq!(found_dir, dir);
         assert_eq!(meta.mmtl_path, mmtl.to_string_lossy());
         assert_eq!(meta.project_id, pid);
-        assert!(is_fresher(&meta, &mmtl), "fresh autosave prompts");
+        // Strict-> comparison: the fixture file and the meta
+        // share a wall-clock second, so bump the meta past it
+        // instead of sleeping (dedicated missing/Newer cases
+        // live in is_fresher_prompts_... below).
+        let fresher_meta = AutosaveMeta {
+            saved_at_unix: meta.saved_at_unix + 1,
+            ..meta.clone()
+        };
+        assert!(is_fresher(&fresher_meta, &mmtl), "fresh autosave prompts");
 
         clear_autosave_in_root(&root, &mmtl, None);
         assert!(!dir.exists(), "clear removes the dir");
