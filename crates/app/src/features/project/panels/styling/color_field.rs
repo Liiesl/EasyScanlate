@@ -1,9 +1,12 @@
 //! Project-owned full custom color picker (issue #128,
 //! plan section 8.7, ADR-0001 D2/D5): `StyleColorField`
-//! is the closed field (swatch + value button) and
-//! `ColorPickerView` is the retained popover body with
-//! solid + gradient editing, hex entry, the shared
-//! library/recents, and the Windows eyedropper.
+//! is the closed field — a pill with the swatch, the
+//! inline-editable hex, and the alpha percentage (or
+//! gradient angle) with wheel/step handling, legacy
+//! `HexColorInput` parity — and `ColorPickerView` is the
+//! retained popover body with solid + gradient editing,
+//! hex entry, the shared library/recents, and the
+//! Windows eyedropper.
 //!
 //! Deliberately NOT `gpui_component::ColorPicker`: the
 //! kit picker has no gradient stops/angle and no
@@ -50,8 +53,9 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{Input, InputState, NumberInput};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::*;
@@ -182,6 +186,72 @@ pub(crate) fn lerp_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
         channel(a[2], b[2]),
         channel(a[3], b[3]),
     ]
+}
+
+/// Parse the closed field's alpha percentage text
+/// (`0..=100`, sentence- and space-tolerant) into a
+/// `0..=100` value. In-progress text ("", "-") and
+/// non-numbers parse to `None`, so live typing never
+/// clobbers the working copy with junk.
+pub(crate) fn parse_alpha_percent(text: &str) -> Option<f32> {
+    let value: f32 = text.trim().parse().ok()?;
+    if !value.is_finite() {
+        return None;
+    }
+    Some(value.clamp(0.0, 100.0))
+}
+
+/// A `0..=100` alpha percentage as its rounded byte
+/// (legacy percentage field -> `0..=255` alpha).
+pub(crate) fn alpha_percent_to_byte(percent: f32) -> u8 {
+    (percent.clamp(0.0, 100.0) / 100.0 * 255.0)
+        .round()
+        .clamp(0.0, 255.0) as u8
+}
+
+/// An alpha byte as the rounded `0..=100` percentage the
+/// closed field shows (legacy `alpha_pct`).
+pub(crate) fn alpha_byte_to_percent(alpha: u8) -> i32 {
+    (f32::from(alpha) / 255.0 * 100.0).round() as i32
+}
+
+/// Whether `state`'s input currently owns keyboard focus
+/// (drives the closed field's focus border and text
+/// sync guards).
+fn input_focused(state: &Entity<InputState>, window: &Window, cx: &App) -> bool {
+    state.read(cx).focus_handle(cx).is_focused(window)
+}
+
+/// Write `text` into `state` when the input is idle (not
+/// focused) and the text differs. `set_value` emits no
+/// change event, so this cannot feed back into the
+/// setters.
+fn sync_input_text(
+    state: &Entity<InputState>,
+    text: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if input_focused(state, window, cx) {
+        return;
+    }
+    if state.read(cx).value() != text {
+        state.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+        });
+    }
+}
+
+/// One wheel notch over a stepper zone: `(+1, shift)`
+/// for a scroll towards the content start, `(-1, shift)`
+/// for the other direction, `None` for no movement
+/// (legacy `WheelScrolled` stepper parity).
+fn scroll_step(event: &ScrollEvent) -> Option<(i32, bool)> {
+    let y = f32::from(event.delta.pixel_delta(px(20.0)).y);
+    if !y.is_finite() || y == 0.0 {
+        return None;
+    }
+    Some((if y > 0.0 { 1 } else { -1 }, event.modifiers.shift))
 }
 
 /// Whether the eyedropper capture path exists on this
@@ -353,6 +423,23 @@ fn set_gradient_mode(
     }
 }
 
+/// Set `kind`'s gradient angle on the panel (shadows
+/// have no gradient; no-op). Normalized to `0..360`.
+fn set_gradient_angle_on(
+    panel: &mut StylingPanel,
+    kind: ColorKind,
+    angle: f32,
+    cx: &mut Context<StylingPanel>,
+) {
+    let angle = angle.rem_euclid(360.0);
+    match kind {
+        ColorKind::Fill => panel.set_gradient_angle(angle, cx),
+        ColorKind::Stroke => panel.set_stroke_gradient_angle(angle, cx),
+        ColorKind::Background => panel.set_bg_gradient_angle(angle, cx),
+        ColorKind::Shadow => {}
+    }
+}
+
 /// Muted section caption inside the picker ("Library",
 /// "Recents").
 fn picker_title(label: &'static str, cx: &App) -> impl IntoElement {
@@ -417,6 +504,10 @@ pub(crate) struct ColorPickerView {
     /// Retained gradient-angle number input (`None` for
     /// the solid-only shadow field).
     angle_state: Option<Entity<InputState>>,
+    /// Retained alpha percentage input for the closed
+    /// field (legacy `100 %` pill field; the picker's
+    /// slider stays the 0..=255 source).
+    alpha_pct: Entity<InputState>,
     hue: Entity<SliderState>,
     saturation: Entity<SliderState>,
     brightness: Entity<SliderState>,
@@ -438,6 +529,7 @@ impl ColorPickerView {
     /// subscriptions wired to the panel setters.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
+        window: &mut Window,
         cx: &mut Context<Self>,
         panel: WeakEntity<StylingPanel>,
         kind: ColorKind,
@@ -447,6 +539,13 @@ impl ColorPickerView {
         gradient_b_hex: Entity<InputState>,
         angle_state: Option<Entity<InputState>>,
     ) -> Self {
+        let alpha_pct = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value("100")
+                .step(1.0)
+                .min(0.0)
+                .max(100.0)
+        });
         let hue = cx.new(|_| {
             SliderState::new().min(0.0).max(360.0).step(1.0).default_value(0.0)
         });
@@ -468,6 +567,11 @@ impl ColorPickerView {
                 }
             }));
         }
+        subscriptions.push(cx.subscribe(&alpha_pct, |this, _state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.on_alpha_pct_change(cx);
+            }
+        }));
         Self {
             panel,
             kind,
@@ -476,6 +580,7 @@ impl ColorPickerView {
             gradient_a_hex,
             gradient_b_hex,
             angle_state,
+            alpha_pct,
             hue,
             saturation,
             brightness,
@@ -563,6 +668,97 @@ impl ColorPickerView {
             panel.apply_hex_input(field, &format_hex_rgba(rgba), cx);
             panel.request_control_sync();
         });
+    }
+
+    /// The hex state the closed field edits: the solid
+    /// color, or the gradient's start stop (legacy pill
+    /// shows `solid_color()`, which is stop 0).
+    pub(crate) fn closed_hex_state(&self, gradient: bool) -> Entity<InputState> {
+        if gradient {
+            self.gradient_a_hex.clone()
+        } else {
+            self.solid_hex.clone()
+        }
+    }
+
+    /// The closed field's alpha percentage state
+    /// (solid values only; gradients hide alpha, legacy
+    /// parity).
+    pub(crate) fn alpha_pct_state(&self) -> Entity<InputState> {
+        self.alpha_pct.clone()
+    }
+
+    /// The gradient angle state, when this field supports
+    /// gradients (shadows do not).
+    pub(crate) fn angle_input(&self) -> Option<Entity<InputState>> {
+        self.angle_state.clone()
+    }
+
+    /// The edited RGBA for the current working value.
+    fn current_rgba(&self, cx: &App) -> Option<[u8; 4]> {
+        let panel = self.panel.upgrade()?;
+        let value = value_for_kind(self.kind, panel.read(cx).working_style());
+        Some(self.edited_rgba(value))
+    }
+
+    /// Closed-field alpha typing: apply the parsed
+    /// percentage to the edited slot's alpha, keeping its
+    /// RGB (legacy `% ` field edits alpha only).
+    fn on_alpha_pct_change(&mut self, cx: &mut Context<Self>) {
+        let text = self.alpha_pct.read(cx).value();
+        let Some(percent) = parse_alpha_percent(&text) else {
+            return;
+        };
+        let Some(mut rgba) = self.current_rgba(cx) else {
+            return;
+        };
+        rgba[3] = alpha_percent_to_byte(percent);
+        self.apply_edited(rgba, cx);
+    }
+
+    /// Wheel/stepper alpha step in percentage points.
+    /// Clamped to `0..=100`; a step at the bound is a
+    /// no-op (legacy stepper behavior).
+    pub(crate) fn step_alpha(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let Some(rgba) = self.current_rgba(cx) else {
+            return;
+        };
+        let next = (alpha_byte_to_percent(rgba[3]) + delta).clamp(0, 100);
+        let mut rgba = rgba;
+        rgba[3] = alpha_percent_to_byte(next as f32);
+        self.apply_edited(rgba, cx);
+        cx.notify();
+    }
+
+    /// Wheel/stepper gradient-angle step in degrees
+    /// (wraps through `0..360`).
+    pub(crate) fn step_angle(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let Some(panel) = self.panel.upgrade() else {
+            return;
+        };
+        let value = value_for_kind(self.kind, panel.read(cx).working_style());
+        let ColorValue::Gradient { angle, .. } = value else {
+            return;
+        };
+        let kind = self.kind;
+        self.with_panel(cx, |panel, cx| {
+            set_gradient_angle_on(panel, kind, angle + delta, cx);
+            panel.request_control_sync();
+        });
+        cx.notify();
+    }
+
+    /// Keep the closed alpha text on the current value when
+    /// the input is not focused (external edits, slider
+    /// drags, eyedropper commits). `set_value` emits no
+    /// change event, so this cannot feed back.
+    fn sync_alpha_pct(&self, window: &mut Window, cx: &mut App, alpha: u8) {
+        sync_input_text(
+            &self.alpha_pct,
+            SharedString::from(format!("{}", alpha_byte_to_percent(alpha))),
+            window,
+            cx,
+        );
     }
 
     /// Apply a whole picked value (library/recents
@@ -724,7 +920,9 @@ impl Render for ColorPickerView {
                 panel_state.bound_entry().is_some(),
             )
         };
-        self.sync_sliders(window, cx, self.edited_rgba(value));
+        let edited_rgba = self.edited_rgba(value);
+        self.sync_sliders(window, cx, edited_rgba);
+        self.sync_alpha_pct(window, cx, edited_rgba[3]);
         let gradient = matches!(value, ColorValue::Gradient { .. });
         let capable = self.kind != ColorKind::Shadow;
         let ix = self.kind.ix();
@@ -1121,9 +1319,37 @@ impl StyleColorField {
 }
 
 impl RenderOnce for StyleColorField {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let ix = self.kind.ix();
         let theme = cx.theme();
+        let gradient = matches!(self.value, ColorValue::Gradient { .. });
+        let (hex_state, alpha_state, angle_state) = {
+            let picker = self.picker.read(cx);
+            (
+                picker.closed_hex_state(gradient),
+                picker.alpha_pct_state(),
+                picker.angle_input(),
+            )
+        };
+        // Keep the inline alpha text on the current value while the
+        // closed pill renders the authoritative working copy.
+        if let ColorValue::Solid(rgba) = self.value {
+            sync_input_text(
+                &alpha_state,
+                SharedString::from(format!("{}", alpha_byte_to_percent(rgba[3]))),
+                window,
+                cx,
+            );
+        }
+        // Iced's pill border: hover brightens, focus uses the accent.
+        let focused = input_focused(&hex_state, window, cx)
+            || (!gradient && input_focused(&alpha_state, window, cx))
+            || (gradient
+                && angle_state
+                    .as_ref()
+                    .is_some_and(|state| input_focused(state, window, cx)));
+        let pill_border = if focused { theme.ring } else { theme.border };
+        let ring = theme.ring;
         let swatch = match self.value {
             ColorValue::Solid(rgba) => div()
                 .w(px(20.0))
@@ -1150,52 +1376,133 @@ impl RenderOnce for StyleColorField {
                 )
                 .into_any_element(),
         };
-        // Iced's unified color field is one control: swatch, hex and
-        // alpha percentage (gradient angle for gradient values) inside
-        // the same rounded box. The picker's Solid/Gradient tabs still
-        // own the representation switch.
-        let trailing = match self.value {
-            ColorValue::Solid(rgba) => {
-                Some(format!("{} %", (f32::from(rgba[3]) / 2.55).round() as i32))
-            }
-            ColorValue::Gradient { angle, .. } => Some(format!("{angle:.0}°")),
-        };
-        let mut trigger = Button::new(("style-color-field", ix))
+        // Swatch opens the retained picker (the rest of the pill is
+        // inline-editable, legacy HexColorInput parity).
+        let swatch_trigger = Button::new(("style-color-swatch", ix))
+            .ghost()
             .small()
-            .accessibility_label(self.value.label())
+            .p(px(0.0))
+            .w(px(20.0))
+            .h(px(20.0))
+            .accessibility_label(format!("Color {}", self.value.label()))
+            .tooltip("Open color picker")
             .disabled(!self.enabled)
-            .w_full()
-            .child(swatch)
+            .child(swatch);
+        let popover = Popover::new(("style-color-popover", ix))
+            .trigger(swatch_trigger)
+            .child(self.picker.clone());
+
+        // Editable hex, inline in the pill: typing applies through
+        // the panel's existing hex subscription (live, legacy).
+        let hex_input = div()
+            .debug_selector(move || format!("style-color-hex-{ix}"))
+            .flex_1()
+            .min_w_0()
             .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(12.0))
-                    .child(self.value.label()),
-            )
-            .child(div().flex_1());
-        if let Some(trailing) = trailing {
-            trigger = trigger.child(
-                div()
-                    .flex_none()
-                    .text_size(px(12.0))
-                    .text_color(theme.muted_foreground)
-                    .child(trailing),
+                Input::new(&hex_state)
+                    .small()
+                    .appearance(false)
+                    .focus_bordered(false)
+                    .disabled(!self.enabled),
             );
-        }
-        let row = div().flex().flex_row()
+
+        let alpha_picker = self.picker.clone();
+        let alpha_scroll = move |event: &ScrollEvent, _window: &mut Window, cx: &mut App| {
+            let Some((steps, large)) = scroll_step(event) else {
+                return;
+            };
+            let delta = if large { steps * 10 } else { steps };
+            alpha_picker.update(cx, |this, cx| this.step_alpha(delta, cx));
+            cx.stop_propagation();
+        };
+        let alpha_control = div()
+            .debug_selector(move || format!("style-color-alpha-{ix}"))
+            .flex()
+            .flex_row()
             .items_center()
+            .gap(px(1.0))
+            .flex_none()
+            .on_scroll(alpha_scroll)
             .child(
-                div().flex_1().min_w_0().child(
-                    Popover::new(("style-color-popover", ix))
-                        .trigger(trigger)
-                        .child(self.picker.clone()),
-                ),
+                NumberInput::new(&alpha_state)
+                    .small()
+                    .appearance(false)
+                    .stepper(false)
+                    .w(px(32.0))
+                    .disabled(!self.enabled),
+            )
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(theme.muted_foreground)
+                    .child("%"),
             );
-        let selector_ix = ix;
+
+        let angle_picker = self.picker.clone();
+        let angle_scroll = move |event: &ScrollEvent, _window: &mut Window, cx: &mut App| {
+            let Some((steps, large)) = scroll_step(event) else {
+                return;
+            };
+            let step = if large { 15.0 } else { 1.0 };
+            angle_picker.update(cx, |this, cx| {
+                this.step_angle(f32::from(steps) * step, cx);
+            });
+            cx.stop_propagation();
+        };
+        let angle_control = angle_state.as_ref().map(|state| {
+            div()
+                .debug_selector(move || format!("style-color-angle-{ix}"))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .flex_none()
+                .text_size(px(12.0))
+                .on_scroll(angle_scroll)
+                .child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child(IconName::Compass),
+                )
+                .child(
+                    NumberInput::new(state)
+                        .small()
+                        .appearance(false)
+                        .stepper(false)
+                        .w(px(32.0))
+                        .disabled(!self.enabled),
+                )
+        });
+
+        let mut pill = div()
+            .id(("style-color-pill", ix))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .h(px(24.0))
+            .w_full()
+            .min_w_0()
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(pill_border)
+            .bg(theme.input_background())
+            .px(px(2.0))
+            .hover(move |style| style.border_color(ring))
+            .child(popover)
+            .child(hex_input);
+        // Legacy pill: solid shows the alpha percentage, a gradient
+        // shows the shared angle (alpha is hidden for gradients).
+        if gradient {
+            if let Some(angle_control) = angle_control {
+                pill = pill.child(angle_control);
+            }
+        } else {
+            pill = pill.child(alpha_control);
+        }
         let mut wrapped = div()
-            .debug_selector(move || format!("style-color-field-{selector_ix}"))
-            .child(row);
+            .debug_selector(move || format!("style-color-field-{ix}"))
+            .child(pill);
         if let Some(label) = self.label {
             wrapped = div()
                 .flex()
@@ -1217,10 +1524,15 @@ impl RenderOnce for StyleColorField {
 mod tests {
     use easyscanlate_model::{EntrySource, ImageId, NewEntry, Project, Quad};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    use gpui_kit::{
+        AppContext as _, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext,
+        VisualTestContext, point, px,
+    };
 
     use super::{
-        ColorValue, colorref_to_rgba, eyedropper_available, hsv_to_rgba, lerp_rgba, rgba_to_hsv,
+        ColorValue, alpha_byte_to_percent, alpha_percent_to_byte, colorref_to_rgba,
+        eyedropper_available, hsv_to_rgba, lerp_rgba, parse_alpha_percent, rgba_to_hsv,
+        scroll_step,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::color_library::PickedColor;
@@ -1294,6 +1606,42 @@ mod tests {
     #[test]
     fn eyedropper_availability_matches_platform() {
         assert_eq!(eyedropper_available(), cfg!(windows));
+    }
+
+    #[test]
+    fn alpha_percentage_parses_and_clamps() {
+        assert_eq!(parse_alpha_percent("50"), Some(50.0));
+        assert_eq!(parse_alpha_percent(" 12.5 "), Some(12.5));
+        assert_eq!(parse_alpha_percent("250"), Some(100.0));
+        assert_eq!(parse_alpha_percent("-3"), Some(0.0));
+        for junk in ["", "-", "abc", "NaN"] {
+            assert_eq!(parse_alpha_percent(junk), None, "{junk:?}");
+        }
+        assert_eq!(alpha_percent_to_byte(0.0), 0);
+        assert_eq!(alpha_percent_to_byte(50.0), 128);
+        assert_eq!(alpha_percent_to_byte(100.0), 255);
+        assert_eq!(alpha_byte_to_percent(0), 0);
+        assert_eq!(alpha_byte_to_percent(128), 50);
+        assert_eq!(alpha_byte_to_percent(255), 100);
+    }
+
+    #[test]
+    fn wheel_steps_follow_scroll_direction_and_shift() {
+        let mut event = ScrollEvent {
+            position: point(px(0.0), px(0.0)),
+            delta: ScrollDelta::Lines(point(0.0, 1.0)),
+            ..Default::default()
+        };
+        assert_eq!(scroll_step(&event), Some((1, false)));
+        event.delta = ScrollDelta::Lines(point(0.0, -2.0));
+        assert_eq!(scroll_step(&event), Some((-1, false)));
+        event.modifiers = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(scroll_step(&event), Some((-1, true)));
+        event.delta = ScrollDelta::Pixels(point(px(0.0), px(0.0)));
+        assert_eq!(scroll_step(&event), None);
     }
 
     #[test]
@@ -1418,8 +1766,55 @@ mod tests {
         assert_eq!(working.gradient_b, [0, 0, 255, 255]);
     }
 
-    /// Visual: the closed field draws, and clicking it
-    /// opens the picker popover with library + recents.
+    /// Acceptance: the closed pill is inline-editable —
+    /// typing hex and alpha in the pill applies live with
+    /// no popover, and a gradient swaps the alpha field for
+    /// the editable angle (legacy `HexColorInput` parity).
+    #[gpui_kit::test]
+    fn closed_field_edits_hex_alpha_and_angle_inline(cx: &mut TestAppContext) {
+        let (model, entry) = model_with_one_entry(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(entry), cx));
+        draw(&mut vcx);
+
+        // The editable fields are in the closed pill; the
+        // picker body stays closed.
+        assert!(vcx.debug_bounds("style-color-hex-0").is_some());
+        assert!(vcx.debug_bounds("style-color-alpha-0").is_some());
+        assert!(vcx.debug_bounds("color-picker-library-0").is_none());
+
+        // Hex edit: focus, select all, type over.
+        let hex = vcx.debug_bounds("style-color-hex-0").unwrap();
+        vcx.simulate_mouse_down(hex.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(hex.center(), MouseButton::Left, Modifiers::default());
+        draw(&mut vcx);
+        vcx.simulate_keystrokes("ctrl-a");
+        vcx.simulate_input("#00FF00");
+        draw(&mut vcx);
+        let working = panel.update(cx, |panel, _cx| panel.working_style().clone());
+        assert_eq!(working.text_color, [0, 255, 0, 255]);
+
+        // Alpha edit: same pill, percentage only.
+        let alpha = vcx.debug_bounds("style-color-alpha-0").unwrap();
+        vcx.simulate_mouse_down(alpha.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(alpha.center(), MouseButton::Left, Modifiers::default());
+        draw(&mut vcx);
+        vcx.simulate_keystrokes("ctrl-a");
+        vcx.simulate_input("50");
+        draw(&mut vcx);
+        let working = panel.update(cx, |panel, _cx| panel.working_style().clone());
+        assert_eq!(working.text_color, [0, 255, 0, 128]);
+
+        // Gradient: alpha is hidden, the angle input takes its place.
+        panel.update(cx, |panel, cx| panel.set_fill_gradient(true, cx));
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("style-color-angle-0").is_some());
+        assert!(vcx.debug_bounds("style-color-alpha-0").is_none());
+    }
+
+    /// Visual: the closed field draws, and clicking its
+    /// swatch opens the picker popover with library + recents.
     #[gpui_kit::test]
     fn field_opens_picker_popover_with_library(cx: &mut TestAppContext) {
         let (model, entry) = model_with_one_entry(cx);
@@ -1429,8 +1824,8 @@ mod tests {
         draw(&mut vcx);
 
         let bounds = vcx
-            .debug_bounds("style-color-field-0")
-            .expect("fill color field is drawn");
+            .debug_bounds("style-color-swatch-0")
+            .expect("fill color swatch is drawn");
         vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
         draw(&mut vcx);
