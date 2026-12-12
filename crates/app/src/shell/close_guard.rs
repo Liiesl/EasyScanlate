@@ -294,7 +294,7 @@ pub(crate) fn show_close_dialog(
                     )
                     .child(
                         Button::new("shell-close-without-saving").debug_selector(|| CLOSE_WITHOUT_SELECTOR.to_string())
-                            .outline()
+                            .danger()
                             .label("Close Without Saving")
                             .on_click(on_discard),
                     )
@@ -397,7 +397,7 @@ pub(crate) fn show_autosave_dialog(
                     )
                     .child(
                         Button::new("shell-autosave-discard").debug_selector(|| AUTOSAVE_DISCARD_SELECTOR.to_string())
-                            .outline()
+                            .danger()
                             .label("Discard")
                             .on_click(on_discard),
                     )
