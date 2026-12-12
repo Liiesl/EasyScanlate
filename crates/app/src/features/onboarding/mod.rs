@@ -67,12 +67,17 @@ pub(crate) const NEXT_SELECTOR: &str = "onboarding-next";
 pub(crate) const BACK_SELECTOR: &str = "onboarding-back";
 /// Debug selector / element id of the translation Skip button.
 pub(crate) const SKIP_SELECTOR: &str = "onboarding-skip";
+/// Debug selector / element id of the wizard card surface.
+pub(crate) const CARD_SELECTOR: &str = "onboarding-card";
 
-/// Requested wizard card width (the Dialog-free page card; the
-/// legacy card was 560px wide).
-const WIZARD_WIDTH: gpui_kit::Pixels = px(600.);
-/// Requested wizard card height; the step body scrolls inside.
-const WIZARD_HEIGHT: gpui_kit::Pixels = px(560.);
+/// Wizard card width: the legacy wizard card is a fixed 560px
+/// wide (ui/src/onboarding.rs:1209-1221).
+const WIZARD_WIDTH: gpui_kit::Pixels = px(560.);
+/// Wizard card height; the step body scrolls inside.
+const WIZARD_HEIGHT: gpui_kit::Pixels = px(520.);
+/// Wizard card corner radius: the legacy card uses 12, not the
+/// kit theme radius (6).
+const WIZARD_RADIUS: f32 = 12.0;
 
 /// Semantic events emitted by the wizard. The shell subscribes
 /// to `Completed` to re-render through its gate.
@@ -661,17 +666,20 @@ impl Render for OnboardingView {
         let danger = cx.theme().danger;
         let step_content = self.render_step_content(cx);
 
+        // Card chrome (ON-03, #349): the legacy wizard is a
+        // 560x520 PANEL_BG surface, radius 12, no border, so it
+        // reads as a panel over the aurora instead of blending
+        // into the page background (ui/src/onboarding.rs:1209-1221).
         let mut card = div()
+            .debug_selector(|| CARD_SELECTOR.to_string())
             .flex()
             .flex_col()
             .gap_3()
             .w(WIZARD_WIDTH)
             .h(WIZARD_HEIGHT)
             .p_4()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded(cx.theme().radius)
-            .bg(cx.theme().background)
+            .rounded(px(WIZARD_RADIUS))
+            .bg(crate::shell::theme::panel_bg())
             .child(
                 div()
                     .flex()
@@ -726,7 +734,7 @@ impl Render for OnboardingView {
 mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Modifiers, MouseButton, TestAppContext, VisualTestContext,
+        AppContext as _, Modifiers, MouseButton, TestAppContext, VisualTestContext, size,
     };
 
     use easyscanlate_translation_session::TranslationSession;
@@ -782,6 +790,43 @@ mod tests {
     #[test]
     fn stepper_has_one_item_per_step() {
         assert_eq!(stepper_items().len(), OnboardingStep::ALL.len());
+    }
+
+    /// Acceptance (ON-03, #349): the wizard card keeps the legacy
+    /// 560x520 fixed surface (ui/src/onboarding.rs:1211-1212),
+    /// centered with the page's 16px padding (ui/src/onboarding.rs:1235),
+    /// so it reads as a panel over the aurora instead of a surface
+    /// that blends into the page background.
+    #[gpui_kit::test]
+    fn wizard_card_keeps_legacy_size_and_centering(cx: &mut TestAppContext) {
+        let (_view, _session, _settings, vcx) = mount_view(cx);
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let card = vcx
+            .debug_bounds(CARD_SELECTOR)
+            .expect("the wizard card is drawn");
+        assert_eq!(
+            f32::from(card.size.width),
+            560.0,
+            "legacy card width is fixed at 560px"
+        );
+        assert_eq!(
+            f32::from(card.size.height),
+            520.0,
+            "legacy card height is fixed at 520px"
+        );
+        // 1024x600 with p_4: (1024 - 560) / 2 and (600 - 520) / 2.
+        assert!(
+            (f32::from(card.origin.x) - 232.0).abs() < 0.5,
+            "card is horizontally centered, got {:?}",
+            card.origin
+        );
+        assert!(
+            (f32::from(card.origin.y) - 40.0).abs() < 0.5,
+            "card is vertically centered, got {:?}",
+            card.origin
+        );
     }
 
     /// Acceptance: the flow walks welcome -> models (gated) ->
