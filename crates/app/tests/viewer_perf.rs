@@ -45,6 +45,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use easyscanlate_model::{EntryId, EntryStyle, ImageId, Quad};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Bounds, Pixels, RenderImage, point, px, size};
 
 use crate::bootstrap::init_app;
@@ -196,11 +197,11 @@ fn shaping_budget_visible_only_then_stable(cx: &mut gpui_kit::TestAppContext) {
     // pages 0..2, so frame 1 shapes exactly pages 0-1 (8).
     let mut pages: Vec<PageView> = (0..3).map(|id| blank_page(id, 100.0, 100.0)).collect();
     for (page_index, page) in pages.iter_mut().enumerate() {
-        page.entries = (0..4)
+        page.entries = (0..4_u64)
             .map(|i| {
-                let top = 5.0 + f32::from(i) * 20.0;
+                let top = 5.0 + i as f32 * 20.0;
                 entry_data(
-                    u64::from(page_index) * 4 + u64::from(i) + 1,
+                    page_index as u64 * 4 + i + 1,
                     "bubble text",
                     Quad::from_xyxy(5.0, top, 60.0, top + 15.0),
                 )

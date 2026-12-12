@@ -48,6 +48,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use easyscanlate_model::{EntryId, EntryStyle, ImageId, Quad};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Bounds, Pixels, point, px, size};
 
 use crate::bootstrap::init_app;
@@ -703,7 +704,6 @@ fn manual_marquee_with_stored_compare_uses_view_pane(cx: &mut gpui_kit::TestAppC
 #[test]
 fn light_dark_screenshots_are_deterministic_and_theme_sensitive() {
     use gpui_kit::component::{Theme, ThemeMode};
-    use gpui_kit::platform::CosmicTextSystem;
     use gpui_kit::{
         Context, IntoElement, ParentElement as _, Render, RenderImage, Styled as _, Window, div,
     };
@@ -731,15 +731,19 @@ fn light_dark_screenshots_are_deterministic_and_theme_sensitive() {
     // No WGPU adapter on this runner (guide: Linux needs a
     // software Vulkan adapter such as Mesa lavapipe): skip the
     // pixels, keep the suite green, say why in the log.
-    match gpui_kit::platform::current_headless_renderer() {
-        Ok(Some(_renderer)) => {}
-        other => {
-            eprintln!("viewer screenshots skipped: no headless renderer ({other:?})");
-            return;
-        }
+    let has_renderer = matches!(
+        gpui_kit::platform::current_headless_renderer(),
+        Ok(Some(_renderer))
+    );
+    if !has_renderer {
+        eprintln!("viewer screenshots skipped: no headless renderer on this runner");
+        return;
     }
 
-    let text_system = Arc::new(CosmicTextSystem::new("fallback"));
+    // Real platform text system (Cosmic on Linux via the
+    // platform crate): current_platform is the platform-neutral
+    // source the guide prescribes for HeadlessAppContext.
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
     let mut cx = gpui_kit::HeadlessAppContext::with_platform(
         text_system,
         Arc::new(()),
