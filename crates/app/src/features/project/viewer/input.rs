@@ -24,10 +24,18 @@
 //! event, and notify only on notify=true outcomes
 //! (scroll moves and gesture transitions), never on
 //! hover-only changes.
+//!
+//! Wheel and trackpad scrolling (#257) joins the same
+//! seam: the element's capture-phase scroll listener turns
+//! the GPUI ScrollEvent delta into a content-space offset
+//! delta through wheel_scroll_delta and applies it with
+//! ViewerState::scroll_by, so wheel, scrollbar drag, and
+//! reveal all move the one retained offset and clamp
+//! through the same scroll maths.
 
 use easyscanlate_model::EntryId;
 use gpui_kit::{
-    Bounds, CursorStyle, EventEmitter, Modifiers, Point, Pixels, px,
+    Bounds, CursorStyle, EventEmitter, Modifiers, Point, Pixels, ScrollDelta, px,
 };
 
 use super::hit_test::{
@@ -221,6 +229,21 @@ pub(crate) fn cursor_for_region(region: Option<HitRegion>) -> CursorStyle {
         Some(HitRegion::Entry { .. }) => CursorStyle::IBeam,
         Some(HitRegion::Tile { .. } | HitRegion::Viewport) | None => CursorStyle::Arrow,
     }
+}
+
+/// Content-space vertical delta for one wheel or trackpad
+/// step (#257). GPUI reports deltas in content-motion
+/// direction - positive y scrolls towards the content
+/// start - while the viewer offset grows downwards, so the
+/// sign flips exactly as the legacy `WheelScrolled` arm did
+/// (`-y`). Line deltas scale by the window line height,
+/// the GPUI conversion for non-precise devices (div.rs),
+/// so one OS wheel step keeps the platform's scroll
+/// distance; pixel deltas from trackpads apply 1:1. The
+/// result clamps in ViewerState::scroll_by, not here.
+pub(crate) fn wheel_scroll_delta(delta: ScrollDelta, line_height: Pixels) -> Pixels {
+    let raw = f32::from(delta.pixel_delta(line_height).y);
+    px(if raw.is_finite() { -raw } else { 0.0 })
 }
 
 /// Scrollbar geometry snapshot a drag move needs: the
@@ -475,11 +498,11 @@ impl PointerInput {
 #[cfg(test)]
 mod tests {
     use easyscanlate_model::EntryId;
-    use gpui_kit::{Bounds, CursorStyle, Modifiers, Point, point, px, size};
+    use gpui_kit::{Bounds, CursorStyle, Modifiers, Point, ScrollDelta, point, px, size};
 
     use super::{
         HitContext, HitRegion, PointerInput, SelectedHit, ScrollDragGeometry, ViewerDragKind,
-        ViewerEvent, cursor_for_region, resolve_hit,
+        ViewerEvent, cursor_for_region, resolve_hit, wheel_scroll_delta,
     };
     use crate::features::project::viewer::hit_test::{
         EntryHitRegion, OverlayButton, ResizeHandle,
@@ -800,5 +823,38 @@ mod tests {
         assert_eq!(pointer.hover(), Some(tile), "hover frozen while pressed");
         assert!(pointer.modifiers().alt, "modifiers still tracked mid-press");
         pointer.on_up(Modifiers::default());
+    }
+
+    /// Acceptance (#257): wheel deltas convert to
+    /// content-space scrolling with the legacy sign
+    /// flip; line deltas scale by the line height and
+    /// pixel deltas pass through 1:1.
+    #[test]
+    fn wheel_scroll_delta_flips_sign_and_scales_lines() {
+        let line = px(20.0);
+        // A downward wheel (negative GPUI delta) scrolls
+        // the viewer towards later content.
+        assert_eq!(
+            wheel_scroll_delta(ScrollDelta::Pixels(point(px(0.0), px(-40.0))), line),
+            px(40.0)
+        );
+        assert_eq!(
+            wheel_scroll_delta(ScrollDelta::Pixels(point(px(0.0), px(40.0))), line),
+            px(-40.0)
+        );
+        assert_eq!(
+            wheel_scroll_delta(ScrollDelta::Lines(point(0.0, -3.0)), line),
+            px(60.0)
+        );
+        assert_eq!(
+            wheel_scroll_delta(ScrollDelta::Lines(point(0.0, 2.0)), line),
+            px(-40.0)
+        );
+        // Horizontal-only motion never moves the page
+        // column.
+        assert_eq!(
+            wheel_scroll_delta(ScrollDelta::Pixels(point(px(-30.0), px(0.0))), line),
+            px(0.0)
+        );
     }
 }
