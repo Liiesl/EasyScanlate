@@ -166,6 +166,7 @@ fn nav_item(
 fn series_header(
     collapsed: bool,
     focused: bool,
+    rem: Pixels,
     handler: SidebarClickHandler,
 ) -> impl IntoElement {
     let icon = if collapsed {
@@ -187,7 +188,7 @@ fn series_header(
         .text_color(text_color)
         .hover(|style| style.text_color(panel_text()))
         .on_click(move |event, window, cx| handler(event, window, cx))
-        .child(Icon::new(icon).with_size(scale::s(14.)))
+        .child(Icon::new(icon).with_size(scale::s_px(14., rem)))
         .child(div().child("Series"));
     if focused {
         header = header.bg(row_hover());
@@ -201,6 +202,7 @@ fn footer_button(
     id: &'static str,
     label: SharedString,
     icon: IconName,
+    rem: Pixels,
     focus_handle: Option<&FocusHandle>,
     handler: SidebarClickHandler,
 ) -> impl IntoElement {
@@ -224,12 +226,13 @@ fn footer_button(
         button = button.track_focus(handle);
     }
     button
-        .child(Icon::new(icon).with_size(scale::s(14.)))
+        .child(Icon::new(icon).with_size(scale::s_px(14., rem)))
         .child(label)
 }
 
 impl RenderOnce for HomeSidebar {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let rem = window.rem_size();
         let recent_handler = self.on_select_recent.clone();
         let is_recent = matches!(self.selection, HomeSelection::Recent);
         let scroll_handle = self.scroll_handle.clone();
@@ -255,6 +258,7 @@ impl RenderOnce for HomeSidebar {
             nav = nav.child(series_header(
                 self.series_collapsed,
                 self.series_group_focused,
+                rem,
                 toggle_handler,
             ));
             if !self.series_collapsed {
@@ -277,6 +281,7 @@ impl RenderOnce for HomeSidebar {
             NEW_PROJECT_BUTTON_ID,
             NEW_PROJECT_LABEL.into(),
             IconName::Plus,
+            rem,
             Some(&self.new_project_focus),
             new_project_handler,
         );
@@ -286,6 +291,7 @@ impl RenderOnce for HomeSidebar {
             OPEN_PROJECT_BUTTON_ID,
             OPEN_PROJECT_LABEL.into(),
             IconName::FolderOpen,
+            rem,
             None,
             open_project_handler,
         );
@@ -304,7 +310,7 @@ impl RenderOnce for HomeSidebar {
             .text_color(panel_text())
             .hover(|style| style.bg(panel_pressed()))
             .on_click(move |event, window, cx| settings_handler(event, window, cx))
-            .child(Icon::new(IconName::Settings).with_size(scale::s(16.)));
+            .child(Icon::new(IconName::Settings).with_size(scale::s_px(16., rem)));
 
         let footer = div()
             .flex()
