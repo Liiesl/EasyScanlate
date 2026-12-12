@@ -69,37 +69,31 @@ pub(crate) const REGISTERED_TABS: &[TabDescriptor] = &[
     TabDescriptor {
         id: "general",
         navigation_tabs: &[SettingsTab::General, SettingsTab::Appearance],
-        keywords: &["general", "appearance", "theme", "font", "autosave"],
         descriptors: general::DESCRIPTORS,
     },
     TabDescriptor {
         id: "ocr",
         navigation_tabs: &[SettingsTab::Ocr],
-        keywords: &["ocr", "recognition", "language"],
         descriptors: ocr::DESCRIPTORS,
     },
     TabDescriptor {
         id: "inpaint",
         navigation_tabs: &[SettingsTab::Inpaint],
-        keywords: &["inpaint", "background", "patch"],
         descriptors: inpaint::DESCRIPTORS,
     },
     TabDescriptor {
         id: "styling",
         navigation_tabs: &[],
-        keywords: &["styling", "style", "preset", "font"],
         descriptors: styling::DESCRIPTORS,
     },
     TabDescriptor {
         id: "translation",
         navigation_tabs: &[SettingsTab::Translation],
-        keywords: &["translation", "provider", "model"],
         descriptors: translation::DESCRIPTORS,
     },
     TabDescriptor {
         id: "advanced",
         navigation_tabs: &[SettingsTab::Advanced, SettingsTab::Updates],
-        keywords: &["advanced", "updates", "paths", "diagnostics"],
         descriptors: advanced::DESCRIPTORS,
     },
 ];
