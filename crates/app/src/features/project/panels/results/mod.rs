@@ -144,14 +144,17 @@ use modes::{
 };
 use row::{EntryDeleteHandler, EntryMouseDownHandler, EntryRetranslateHandler, row_height};
 use translate_bar::{TranslateBar, build_payload};
-use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, EDITOR_CARD_TOP, PANEL_LABEL_SIZE};
+use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, PANEL_LABEL_SIZE};
 
 /// Stable persisted name of the Results panel. Once chosen,
 /// never change it: saved Dock layouts key on it (owned by
 /// the panel now; editor_view re-exports it for its seam).
 pub(crate) const RESULTS_PANEL_NAME: &str = "ResultsPanel";
-/// Debug selector for the Results panel body.
+/// Debug selector for the Results panel slot (the dock gutter edge,
+/// like the Styling panel).
 pub(crate) const RESULTS_PANEL_SELECTOR: &str = "project-editor-results-panel";
+/// Debug selector for the Results card inside the dock slot.
+pub(crate) const RESULTS_CARD_SELECTOR: &str = "project-editor-results-card";
 /// Stable id of the virtualized entry list element.
 const RESULTS_LIST_ID: &str = "results-entries";
 /// Empty-list copy when the project has no visible entries.
@@ -1391,7 +1394,6 @@ impl Render for ResultsPanel {
                     this.commit_edit_session_deferred(cx);
                 }
             }))
-            .debug_selector(|| RESULTS_PANEL_SELECTOR.to_string())
             .flex()
             .flex_col()
             .flex_1()
@@ -1624,16 +1626,25 @@ impl Render for ResultsPanel {
         }
         // Iced card chrome: rounded PANEL_BG inside the dock slot's
         // gutter. The focus/key handlers stay on the inner root so
-        // row presses and the panel session keep working unchanged.
-        let card = root
-            .rounded(px(EDITOR_CARD_RADIUS))
-            .bg(crate::shell::theme::panel_bg());
-        div()
+        // row presses and the panel session keep working unchanged;
+        // the outer wrapper is the panel slot (gutter edge), the card
+        // wrapper is the rounded surface, exactly like Styling.
+        let card = div()
+            .debug_selector(|| RESULTS_CARD_SELECTOR.to_string())
             .flex()
             .flex_col()
             .size_full()
+            .min_h_0()
+            .rounded(px(EDITOR_CARD_RADIUS))
+            .bg(crate::shell::theme::panel_bg())
+            .child(root);
+        div()
+            .debug_selector(|| RESULTS_PANEL_SELECTOR.to_string())
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
             .p(px(EDITOR_CARD_MARGIN))
-            .pt(px(EDITOR_CARD_TOP))
             .child(card)
     }
 }
