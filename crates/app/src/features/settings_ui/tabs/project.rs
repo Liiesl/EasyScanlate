@@ -699,7 +699,9 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, TestAppContext};
 
-    use crate::features::project::io::{load_project_from_disk, save_project_to_disk};
+    use crate::features::project::io::{
+        InpaintSavePayload, load_project_from_disk, save_project_to_disk,
+    };
     use crate::features::project::model::ProjectModel;
 
     use super::{
@@ -842,7 +844,8 @@ mod tests {
         let dir = temp_dir("roundtrip");
         let dest = dir.join("chapter.mmtl");
         let project = model.read_with(vcx, |model, _cx| model.project().clone());
-        save_project_to_disk(&project, &[], &dest).expect("save");
+        save_project_to_disk(&project, &InpaintSavePayload::default(), &dest)
+            .expect("save");
         let loaded = load_project_from_disk(&dest).expect("load");
         assert_eq!(loaded.project.series(), Some("Solo Leveling"));
         assert_eq!(loaded.project.profiles.selected_id(), target);
