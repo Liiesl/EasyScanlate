@@ -85,7 +85,7 @@
 //! not a per-patch flag - the pure model carries no
 //! visibility field and this issue must not invent one
 //! there. The editor is the single owner (issue #255; plan
-//! section 4.2 cross-cutting owner): the header Switch
+//! section 4.2 cross-cutting owner): the header eye button
 //! renders the value the editor mirrors in through
 //! sync_show_inpaint, and a change only emits
 //! VisibilityChanged as a request. The editor applies it
@@ -123,7 +123,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::button::{Toggle, ToggleVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::*;
 
@@ -147,12 +147,14 @@ use row::{LayerDeleteHandler, LayerMouseDownHandler, LayerRepaintHandler, row_he
 pub(crate) const LAYERS_PANEL_NAME: &str = "LayersPanel";
 /// Debug selector for the Layers panel body.
 pub(crate) const LAYERS_PANEL_SELECTOR: &str = "project-editor-layers-panel";
-/// Debug selector for the header visibility toggle wrapper.
+/// Debug selector for the header visibility button wrapper.
 pub(crate) const LAYERS_VISIBILITY_SELECTOR: &str = "layers-show-toggle";
+/// Debug selector for the header's neutral show/hide icon button.
+const LAYERS_VISIBILITY_BUTTON_SELECTOR: &str = "layers-show-inpaint-button";
 /// Stable id of the virtualized patch list element.
 const LAYERS_LIST_ID: &str = "layers-patches";
-/// Stable id of the header show/hide toggle.
-const SHOW_INPAINT_SWITCH_ID: &str = "layers-show-inpaint";
+/// Stable id of the header show/hide icon button.
+const SHOW_INPAINT_BUTTON_ID: &str = "layers-show-inpaint";
 /// Debug selector for the header's LAYERS overline: the 11px
 /// section-size reference the empty copy shares (LY-05).
 const LAYERS_HEADER_LABEL_SELECTOR: &str = "layers-header-label";
@@ -217,8 +219,8 @@ pub(crate) enum LayersPanelEvent {
     /// The selected patch changed (None when the selection
     /// cleared because its patch left the model).
     SelectionChanged(Option<InpaintId>),
-    /// The header switch requested a visibility change. The
-    /// editor owns the value; it applies the request and
+    /// The header eye button requested a visibility change.
+    /// The editor owns the value; it applies the request and
     /// mirrors the result back through sync_show_inpaint.
     VisibilityChanged(bool),
     /// A patch was deleted through the panel (the model also
@@ -280,7 +282,7 @@ pub(crate) struct LayersPanel {
     selected: Option<InpaintId>,
     /// Layer visibility mirror (legacy tab default: shown).
     /// The editor owns the value (issue #255); this field only
-    /// renders it for the header Switch and rows, written
+    /// renders it for the header eye button and rows, written
     /// solely by sync_show_inpaint.
     show_inpaint: bool,
     /// Bulk-run gate mirror (legacy bulk_busy): Repaint is
@@ -657,7 +659,7 @@ impl LayersPanel {
     }
 
     /// Ask the owner to change the panel-global inpaint
-    /// visibility (the header Switch's click). The panel does
+    /// visibility (the header eye button's click). The panel does
     /// not apply the request itself: the editor owns the value
     /// (issue #255) and mirrors the result back through
     /// sync_show_inpaint, so the rail and panel switches read
@@ -839,7 +841,16 @@ impl Render for LayersPanel {
         let rem = window.rem_size();
         let muted = cx.theme().muted_foreground;
         // Iced header: LAYERS + count pill, with the show/hide eye
-        // as an icon button at the trailing edge.
+        // as a neutral icon button at the trailing edge
+        // (ui/src/panel/inpaint.rs:58-90). LY-06: the port used a
+        // checked kit Toggle, which painted the accent chip of a
+        // pressed control; Iced's eye is chrome-neutral and the
+        // icon plus the Hide/Show tooltip carry the state.
+        let visibility_label = if self.show_inpaint {
+            "Hide inpaint layer"
+        } else {
+            "Show inpaint layer"
+        };
         let header = div()
             .flex()
             .items_center()
@@ -865,21 +876,26 @@ impl Render for LayersPanel {
                 div()
                     .debug_selector(|| LAYERS_VISIBILITY_SELECTOR.to_string())
                     .child(
-                        Toggle::new(SHOW_INPAINT_SWITCH_ID)
-                            .ghost()
-                            .small()
-                            .icon(if self.show_inpaint {
-                                IconName::Image
-                            } else {
-                                IconName::ImageOff
+                        div()
+                            .debug_selector(|| {
+                                LAYERS_VISIBILITY_BUTTON_SELECTOR.to_string()
                             })
-                            .checked(self.show_inpaint)
-                            .tooltip("Show inpaint layers")
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .on_click(cx.listener(|this, checked, _window, cx| {
-                                this.request_show_inpaint(*checked, cx);
-                            })),
+                            .child(
+                                Button::new(SHOW_INPAINT_BUTTON_ID)
+                                    .ghost()
+                                    .small()
+                                    .icon(if self.show_inpaint {
+                                        IconName::Image
+                                    } else {
+                                        IconName::ImageOff
+                                    })
+                                    .tooltip(visibility_label)
+                                    .accessibility_label(visibility_label)
+                                    .toggled(self.show_inpaint)
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.request_show_inpaint(!this.show_inpaint, cx);
+                                    })),
+                            ),
                     ),
             );
         let root = div()
@@ -1063,6 +1079,7 @@ impl Render for LayersPanel {
 #[cfg(test)]
 mod tests {
     use easyscanlate_model::{ImageId, InpaintId, Project};
+    use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Entity, Modifiers, MouseButton, SharedString, TestAppContext,
@@ -1072,10 +1089,10 @@ mod tests {
     use super::{
         LAYERS_EMPTY_PRIMARY_SELECTOR, LAYERS_EMPTY_SELECTOR, LAYERS_EMPTY_TIP_SELECTOR,
         LAYERS_FOOTER_SELECTOR, LAYERS_HEADER_LABEL_SELECTOR, LAYERS_INSET_SELECTOR,
-        LAYERS_PANEL_SELECTOR, LAYERS_VISIBILITY_SELECTOR, LayerItem, LayersPanel,
-        LayersPanelEvent, layer_delete_selector, layer_image_header_selector,
-        layer_repaint_selector, layer_row_selector, layer_thumb_image_selector,
-        layer_thumb_placeholder_selector,
+        LAYERS_PANEL_SELECTOR, LAYERS_VISIBILITY_BUTTON_SELECTOR, LAYERS_VISIBILITY_SELECTOR,
+        LayerItem, LayersPanel, LayersPanelEvent, layer_delete_selector,
+        layer_image_header_selector, layer_repaint_selector, layer_row_selector,
+        layer_thumb_image_selector, layer_thumb_placeholder_selector,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
@@ -1243,6 +1260,41 @@ mod tests {
                 .unwrap_or_else(|| panic!("a fill is painted at {selector}"))
         })
     }
+    /// The fills painted exactly at a debug target's bounds (the
+    /// `painted_fill` read without asserting one exists): empty for
+    /// a chrome-neutral control at rest.
+    fn fills_at(
+        vcx: &mut VisualTestContext,
+        selector: &'static str,
+    ) -> Vec<gpui_kit::Background> {
+        let bounds = vcx.debug_bounds(selector).expect("fill target is drawn");
+        vcx.update(|window, _cx| {
+            let scaled = bounds.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.bounds == scaled && !quad.background.is_transparent())
+                .map(|quad| quad.background)
+                .collect()
+        })
+    }
+
+    /// Label and native toggled state of the header eye button, read
+    /// from the accessibility snapshots inside its drawn bounds.
+    fn visibility_button(vcx: &mut VisualTestContext) -> (Option<String>, Option<bool>) {
+        let bounds = vcx
+            .debug_bounds(LAYERS_VISIBILITY_BUTTON_SELECTOR)
+            .expect("header eye is drawn");
+        vcx.update(|window, _cx| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|node| node.role() == Some(gpui_kit::Role::Button))
+                .find(|node| bounds.contains(&node.bounds().center()))
+                .map(|node| (node.label().map(str::to_owned), node.checked()))
+                .expect("the header eye is an accessible button")
+        })
+    }
+
     fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
         let bounds = vcx
             .debug_bounds(selector)
@@ -1782,13 +1834,13 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(events(cx, &recorder).len(), 1);
 
-        // The header Switch is the same request path: it asks
+        // The header eye button is the same request path: it asks
         // for the opposite value, and the owner mirrors it back.
         click_selector(&mut vcx, LAYERS_VISIBILITY_SELECTOR);
         cx.run_until_parked();
         assert!(
             !panel.update(cx, |panel, _cx| panel.show_inpaint()),
-            "switch click only requests until the owner syncs"
+            "button click only requests until the owner syncs"
         );
         assert_eq!(
             events(cx, &recorder).last(),
@@ -1799,6 +1851,45 @@ mod tests {
         draw(&mut vcx);
         assert!(panel.update(cx, |panel, _cx| panel.show_inpaint()));
         assert!(row_drawn(&mut vcx, ids[0]));
+    }
+
+    /// LY-06 visual gate: Iced draws the header eye as a neutral icon
+    /// button with a Hide/Show tooltip (`ui/src/panel/inpaint.rs:58-90`).
+    /// The port used a checked kit Toggle, whose pressed state filled
+    /// the control with the accent token as a solid chip, so the eye
+    /// read as a selected control instead of a plain icon button.
+    #[gpui_kit::test]
+    fn header_eye_is_a_neutral_icon_button_with_hide_show_affordance(cx: &mut TestAppContext) {
+        let (model, _image1, _image2, _ids) = model_with_patches(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+
+        let accent: gpui_kit::Background =
+            vcx.update(|_window, cx| cx.theme().tokens.accent).into();
+        assert!(
+            !fills_at(&mut vcx, LAYERS_VISIBILITY_BUTTON_SELECTOR).contains(&accent),
+            "the shown header eye must not paint a checked accent chip"
+        );
+        let (label, checked) = visibility_button(&mut vcx);
+        assert_eq!(label.as_deref(), Some("Hide inpaint layer"));
+        assert_eq!(
+            checked,
+            Some(true),
+            "the shown state stays exposed to assistive tech"
+        );
+
+        // Hiding swaps the affordance: the icon and the tooltip both
+        // describe the action the next click performs, like Iced.
+        panel.update(cx, |panel, cx| panel.sync_show_inpaint(false, cx));
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert!(
+            !fills_at(&mut vcx, LAYERS_VISIBILITY_BUTTON_SELECTOR).contains(&accent),
+            "the hidden header eye must not paint a checked accent chip"
+        );
+        let (label, checked) = visibility_button(&mut vcx);
+        assert_eq!(label.as_deref(), Some("Show inpaint layer"));
+        assert_eq!(checked, Some(false));
     }
 
     /// Acceptance (LY-01): a row whose page has a runtime
