@@ -64,7 +64,7 @@ use std::rc::Rc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::component::popup_menu::PopupMenuExt as _;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 use gpui_kit::component::dock::{
     BasePanel, DockArea, DockAreaState, DockEvent, DockSkin, Panel, PanelEvent, panel_handle,
@@ -930,7 +930,7 @@ impl Render for ViewerPanel {
         let panel = cx.entity().downgrade();
         let viewer_focus = self.focus_handle.clone();
         let rename_target = menu_snapshot.target;
-        root = root.context_menu(move |menu, _window, cx| {
+        root.context_menu(move |menu, _window, cx| {
             let popup = cx.entity();
             let _ = panel.update(cx, |this, cx| {
                 this._menu_dismiss_subscription = Some(cx.subscribe(
@@ -954,8 +954,7 @@ impl Render for ViewerPanel {
                 }
             });
             entry_menu(menu, menu_snapshot, viewer_focus.clone(), on_rename)
-        });
-        root
+        })
     }
 }
 
@@ -2763,7 +2762,7 @@ mod tests {
         // retained handle (the Tab-stop region).
         let viewer_handle = editor.read_with(vcx, |editor, cx| {
             let panel = editor.viewer_panel().read(cx);
-            <ViewerPanel as gpui_kit::Focusable>::focus_handle(panel, cx).clone()
+            <super::ViewerPanel as gpui_kit::Focusable>::focus_handle(panel, cx).clone()
         });
         vcx.update(|window, cx| viewer_handle.focus(window, cx));
         vcx.run_until_parked();

@@ -32,9 +32,10 @@ use std::rc::Rc;
 
 use easyscanlate_model::EntryId;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{Sizable as _, h_flex};
 use gpui_kit::{
-    App, Bounds, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, Size, StatefulInteractiveElement as _, Styled, Window, div, h_flex, point, px,
+    App, Bounds, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
+    RenderOnce, Size, StatefulInteractiveElement as _, Styled, Window, div, point, px,
 };
 
 use super::hit_test::TOOLBAR_GAP;
