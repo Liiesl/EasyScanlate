@@ -2004,20 +2004,19 @@ impl AppShell {
         let Some(found) = found else {
             return;
         };
-        let still_clean = self
+        let title = self
             .document_tabs
             .iter()
-            .find(|tab| tab.id == id)
-            .is_some_and(|tab| !tab.is_dirty(cx));
-        if !still_clean {
+            .find(|tab| tab.id == id && !tab.is_dirty(cx))
+            .map(|tab| tab.title(cx));
+        let Some(title) = title else {
             return;
-        }
+        };
         if self.autosave_prompt.is_some() || self.close_pending.is_some() {
             self.pending_autosave_found.push((id, found));
             return;
         }
-        self.autosave_prompt =
-            Some(close_guard::AutosavePrompt::new(id, found));
+        self.autosave_prompt = Some(close_guard::AutosavePrompt::new(id, title, found));
         cx.notify();
     }
 
@@ -2029,14 +2028,14 @@ impl AppShell {
         }
         while let Some((id, found)) = self.pending_autosave_found.first().cloned() {
             self.pending_autosave_found.remove(0);
-            let still_clean = self
+            let title = self
                 .document_tabs
                 .iter()
-                .find(|tab| tab.id == id)
-                .is_some_and(|tab| !tab.is_dirty(cx));
-            if still_clean {
+                .find(|tab| tab.id == id && !tab.is_dirty(cx))
+                .map(|tab| tab.title(cx));
+            if let Some(title) = title {
                 self.autosave_prompt =
-                    Some(close_guard::AutosavePrompt::new(id, found));
+                    Some(close_guard::AutosavePrompt::new(id, title, found));
                 return;
             }
         }
@@ -4860,19 +4859,30 @@ mod tests {
             "fresher backup prompts on the clean tab"
         );
 
-        // DL-01: the autosave dialog's choices end on the body's
-        // trailing edge (DialogFooter), not at its leading edge.
-        crate::platform::errors::test_support::render_dialog(&mut vcx);
-        // DL-02: settle the dialog entrance so the painted bounds
-        // and fills are at rest before reading them.
-        vcx.executor()
-            .advance_clock(std::time::Duration::from_millis(600));
-        cx.run_until_parked();
-        vcx.update(|window, cx| window.render_frame(cx));
-        cx.run_until_parked();
+        // DL-04: the prompt names the tab's project and keeps Iced's
+        // found/consequence body (autosave.rs:73-81).
+        let tab_title = shell.read_with(cx, |shell, cx| shell.document_tabs[0].title(cx));
+        // DL-01/DL-02: settle the dialog entrance so the painted
+        // bounds and fills are at rest before reading them.
+        settle_dialog(&mut vcx, cx);
+        assert_eq!(
+            dialog_labels(&mut vcx),
+            [format!("Load autosave for \"{tab_title}\"?")],
+            "the question quotes the tab's project title"
+        );
         let body = vcx
             .debug_bounds(super::close_guard::AUTOSAVE_BODY_SELECTOR)
             .expect("autosave dialog body is drawn");
+        let found_line = vcx
+            .debug_bounds(super::close_guard::AUTOSAVE_TIMESTAMP_SELECTOR)
+            .expect("the found-timestamp line is drawn");
+        let consequence = vcx
+            .debug_bounds(super::close_guard::AUTOSAVE_CONSEQUENCE_SELECTOR)
+            .expect("the consequence line is drawn");
+        assert!(
+            body.top() <= found_line.top() && found_line.bottom() < consequence.top(),
+            "the timestamp precedes the consequence line: body {body:?}, found {found_line:?}, consequence {consequence:?}"
+        );
         let load = vcx
             .debug_bounds(super::close_guard::AUTOSAVE_LOAD_SELECTOR)
             .expect("Load autosave button is drawn");
