@@ -44,7 +44,8 @@ impl SearchableListItem for FontOption {
 
 /// The font combobox state type: grouped searchable list of
 /// families (Featured first, then All fonts).
-pub(crate) type FontComboboxState = ComboboxState<SearchableVec<FontOption>>;
+pub(crate) type FontComboboxState =
+    ComboboxState<SearchableVec<SearchableGroup<FontOption>>>;
 
 /// Split `installed` (sorted, deduped union of system and
 /// bundled families) into `(featured, rest)` family names
@@ -79,7 +80,7 @@ pub(crate) fn partition_font_names(
 pub(crate) fn build_font_items(
     installed: &[String],
     current: Option<&str>,
-) -> SearchableVec<FontOption> {
+) -> SearchableVec<SearchableGroup<FontOption>> {
     let (featured, rest) = partition_font_names(installed, current);
     let to_options = |names: Vec<String>| -> Vec<FontOption> {
         names.into_iter().map(|name| FontOption { name }).collect()

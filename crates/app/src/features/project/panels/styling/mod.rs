@@ -338,7 +338,7 @@ impl StylingPanel {
         hex_subscription!(HexField::ShadowColor, controls.shadow_color);
 
         let observed = cx.observe(&model, |this, model, cx| {
-            this.on_model_changed(model, cx);
+            this.on_model_changed(&model, cx);
             cx.notify();
         });
         subscriptions.push(observed);

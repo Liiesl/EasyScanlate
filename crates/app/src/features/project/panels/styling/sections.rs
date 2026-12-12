@@ -261,7 +261,7 @@ impl RenderOnce for FormatAlignRow {
                     .flex()
                     .flex_row()
                     .gap_2()
-                    .flex_2()
+                    .flex_1()
                     .child(align_button(
                         "styling-align-left",
                         "Left",
@@ -610,12 +610,12 @@ impl RenderOnce for ColorSection {
             .flex_row()
             .items_end()
             .gap_2()
-            .child(div().flex_3().min_w_0().child(color_area));
+            .child(div().flex_1().min_w_0().child(color_area));
         if let Some(trailing) = self.trailing {
             // Trailing number appended beside the color
             // (stroke width / background corner radius).
             body_row = body_row.child(
-                div().flex_2().min_w_0().child(NumberField::new(
+                div().flex_1().min_w_0().child(NumberField::new(
                     trailing.label,
                     trailing.state,
                     self.enabled,
