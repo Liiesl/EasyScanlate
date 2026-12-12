@@ -1373,7 +1373,7 @@ mod tests {
             "Home entry has non-zero width"
         );
         assert!(
-            cx.debug_bounds(super::tab_bar::document_tab_selector(
+            selector_bounds(cx, super::tab_bar::document_tab_selector(
                 super::tab_bar::DocumentTabId(1)
             ))
             .is_none(),
@@ -1400,7 +1400,7 @@ mod tests {
             Some(1)
         );
         assert!(
-            cx.debug_bounds(super::tab_bar::document_tab_selector(
+            selector_bounds(cx, super::tab_bar::document_tab_selector(
                 super::tab_bar::DocumentTabId(1)
             ))
             .is_some(),
@@ -1409,10 +1409,10 @@ mod tests {
 
         // Click the first document tab: its editor hosts and
         // that tab becomes the selection.
-        let tab = cx
-            .debug_bounds(super::tab_bar::document_tab_selector(
+        let tab = selector_bounds(
+            cx, super::tab_bar::document_tab_selector(
                 super::tab_bar::DocumentTabId(1),
-            ))
+            )))
             .expect("first document tab is drawn");
         cx.simulate_mouse_down(tab.center(), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(tab.center(), MouseButton::Left, Modifiers::default());
@@ -1481,10 +1481,10 @@ mod tests {
         // Close button: clicking the second tab close button
         // removes that (clean) tab without selecting it first.
         cx.update(|window, cx| window.render_frame(cx));
-        let close = cx
-            .debug_bounds(super::tab_bar::document_tab_close_selector(
+        let close = selector_bounds(
+            cx, super::tab_bar::document_tab_close_selector(
                 super::tab_bar::DocumentTabId(2),
-            ))
+            )))
             .expect("second document tab close button is drawn");
         cx.simulate_mouse_down(close.center(), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(close.center(), MouseButton::Left, Modifiers::default());
@@ -1504,7 +1504,7 @@ mod tests {
         // reports the dirty state live from the model.
         cx.update(|window, cx| window.render_frame(cx));
         assert!(
-            cx.debug_bounds(super::tab_bar::document_tab_dirty_selector(
+            selector_bounds(cx, super::tab_bar::document_tab_dirty_selector(
                 super::tab_bar::DocumentTabId(1)
             ))
             .is_none(),
@@ -1519,7 +1519,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
         assert!(
-            cx.debug_bounds(super::tab_bar::document_tab_dirty_selector(
+            selector_bounds(cx, super::tab_bar::document_tab_dirty_selector(
                 super::tab_bar::DocumentTabId(1)
             ))
             .is_some(),
@@ -1548,15 +1548,26 @@ mod tests {
             f32::from(home.origin.x) + f32::from(home.size.width) <= 220.0,
             "Home entry fits a narrow window"
         );
-        let tab = cx
-            .debug_bounds(super::tab_bar::document_tab_selector(
+        let tab = selector_bounds(
+            cx, super::tab_bar::document_tab_selector(
                 super::tab_bar::DocumentTabId(1),
-            ))
+            )))
             .expect("first document tab is drawn at narrow width");
         assert!(
             f32::from(tab.size.width) <= f32::from(super::tab_bar::MAX_TAB_WIDTH),
             "document tab width stays capped at narrow width"
         );
+    }
+
+    /// Bounds lookup for a formatted document tab selector:
+    /// debug_bounds takes a static str while tab selectors are
+    /// formatted from stable ids, so the (test-only, handful of)
+    /// formatted strings are leaked for the lookup.
+    fn selector_bounds(
+        cx: &mut gpui_kit::VisualTestContext,
+        selector: String,
+    ) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        cx.debug_bounds(Box::leak(selector.into_boxed_str()))
     }
 
     /// Create one document tab through the NewTab action (the
@@ -1763,7 +1774,7 @@ mod tests {
         );
         for raw in 1..=6u64 {
             assert!(
-                cx.debug_bounds(super::tab_bar::document_tab_selector(DocumentTabId(raw)))
+                selector_bounds(cx, super::tab_bar::document_tab_selector(DocumentTabId(raw)))
                     .is_some(),
                 "document tab {raw} is drawn at default width"
             );
@@ -1778,8 +1789,8 @@ mod tests {
             f32::from(home.origin.x) + f32::from(home.size.width) <= 220.0,
             "Home entry fits a narrow window with many tabs"
         );
-        let first = cx
-            .debug_bounds(super::tab_bar::document_tab_selector(DocumentTabId(1)))
+        let first =
+            selector_bounds(cx, super::tab_bar::document_tab_selector(DocumentTabId(1)))
             .expect("first document tab is drawn at narrow width");
         assert!(
             f32::from(first.size.width) <= f32::from(super::tab_bar::MAX_TAB_WIDTH),
