@@ -19,18 +19,22 @@
 //!   ViewerState and performs no business operation: it
 //!   never touches the PageCache (the host panel forwards
 //!   the published range from its observer path).
-//! - paint submits window.paint_image for each visible
-//!   tile that has a decoded tier, clipped to the element
-//!   bounds, then the scrollbar track and thumb quads from
-//!   the resolved geometry (#137). Prepaint also inserts
-//!   hitboxes for the viewport, the clipped visible tiles,
-//!   and the scrollbar strip (#138), and paint registers
-//!   the pointer listeners those hitboxes gate: pure
-//!   input::resolve_hit decides the region, the input.rs
-//!   state machine transitions it, and scrollbar drags
-//!   drive the #137 scroll seams. Entry/handle/toolbar
-//!   hitboxes join when those layers paint (#139/#140);
-//!   overlays and text are later Phase 5 work.
+//! - paint delegates each visible tile to
+//!   paint_pages::paint_tile (#139): the resolved tier
+//!   image (full when ready, else thumb, in place at the
+//!   same rect so the swap never blanks), a placeholder
+//!   quad before any tier lands, then inpaint patches in
+//!   layer order clipped to tile intersect viewport; the
+//!   scrollbar track and thumb quads follow (#137).
+//!   Prepaint also inserts hitboxes for the viewport, the
+//!   clipped visible tiles, and the scrollbar strip
+//!   (#138), and paint registers the pointer listeners
+//!   those hitboxes gate: pure input::resolve_hit decides
+//!   the region, the input.rs state machine transitions
+//!   it, and scrollbar drags drive the #137 scroll seams.
+//!   Entry/handle/toolbar hitboxes join when those layers
+//!   paint (#140); overlays and text are later Phase 5
+//!   work.
 //!
 //! Geometry mirrors the legacy tile maths
 //! (ui/src/main_area/viewer/layout.rs + scroll.rs):
@@ -48,13 +52,14 @@ use std::sync::Arc;
 use easyscanlate_model::ImageId;
 use gpui_kit::component::Theme;
 use gpui_kit::{
-    App, Bounds, Corners, CursorStyle, Element, ElementId, Entity, GlobalElementId, Hitbox,
+    App, Bounds, CursorStyle, Element, ElementId, Entity, GlobalElementId, Hitbox,
     HitboxBehavior, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, RenderImage, Style, Window, fill, point, px, relative, size,
 };
 
-use super::super::page_cache::PageEntry;
+use super::super::page_cache::{PageEntry, PageInpaintLayer};
 use super::input::{HitContext, ScrollDragGeometry, resolve_hit};
+use super::paint_pages;
 use super::scroll::{ScrollbarGeometry, scrollbar_geometry};
 use super::{ViewerState, viewer_page_padding, viewer_page_spacing};
 
@@ -68,7 +73,21 @@ pub(crate) struct PageView {
     pub(crate) image_id: ImageId,
     pub(crate) width: f32,
     pub(crate) height: f32,
+    /// Best decoded tier (full when ready, else thumb),
+    /// kept for snapshot consumers (#136/#138 seams).
+    /// Painting itself resolves thumb/full through
+    /// paint_pages so the swap rule lives in one place.
     pub(crate) image: Option<Arc<RenderImage>>,
+    /// Decoded thumb tier handle, when ready (#139).
+    pub(crate) thumb: Option<Arc<RenderImage>>,
+    /// Decoded full tier handle, when ready (#139).
+    pub(crate) full: Option<Arc<RenderImage>>,
+    /// Whether the thumb decode failed (#139 placeholder
+    /// tone; a failed thumb also blocks the full tier).
+    pub(crate) thumb_failed: bool,
+    /// Inpaint layers over this page, oldest first,
+    /// cloned handles only (#139 paint order).
+    pub(crate) inpaint_layers: Vec<PageInpaintLayer>,
 }
 
 impl PageView {
@@ -81,6 +100,10 @@ impl PageView {
             width: entry.width(),
             height: entry.height(),
             image: entry.image().cloned(),
+            thumb: entry.thumb().cloned(),
+            full: entry.full().cloned(),
+            thumb_failed: entry.thumb_failed(),
+            inpaint_layers: entry.inpaint_layers().to_vec(),
         }
     }
 }
@@ -93,10 +116,16 @@ pub(crate) struct ViewerLayout {
 
 /// One visible page prepared by prepaint: its rect in
 /// window coordinates (unclipped; paint masks to the
-/// element bounds) and its image handle, when decoded.
+/// element bounds), its source width, tier handles, and
+/// inpaint layers for paint_pages (#139).
 struct ViewerTile {
     bounds: Bounds<Pixels>,
-    image: Option<Arc<RenderImage>>,
+    /// Source image width for the inpaint scale (#139).
+    source_width: f32,
+    thumb: Option<Arc<RenderImage>>,
+    full: Option<Arc<RenderImage>>,
+    thumb_failed: bool,
+    inpaint_layers: Vec<PageInpaintLayer>,
 }
 
 /// Scrollbar hitboxes inserted in prepaint (front-most,
@@ -324,7 +353,11 @@ impl Element for ViewerElement {
                     ),
                     size: size(width, span.height),
                 },
-                image: self.pages[index].image.clone(),
+                source_width: self.pages[index].width,
+                thumb: self.pages[index].thumb.clone(),
+                full: self.pages[index].full.clone(),
+                thumb_failed: self.pages[index].thumb_failed,
+                inpaint_layers: self.pages[index].inpaint_layers.clone(),
             });
         }
         // Publication only (plan 7.2): record the range this
@@ -380,22 +413,26 @@ impl Element for ViewerElement {
     ) {
         // Only visible tiles are in the prepaint state, so
         // a 100-page project paints its on-screen pages
-        // and nothing else. The element bounds are the
-        // content mask, clipping tiles that straddle the
-        // viewport edge. Pages without a decoded tier
-        // paint nothing yet (placeholder treatment is
-        // painting-tier work, #139).
+        // and nothing else. Per tile, paint_pages (#139)
+        // paints the resolved tier (or placeholder) at the
+        // tile rect under the element-bounds mask, then
+        // inpaint patches in layer order under the
+        // tile-intersect-viewport mask: tiles straddling an
+        // edge clip instead of bleeding, and a full tier
+        // landing swaps in place over the thumb.
+        let muted = Theme::global(cx).muted_foreground;
         for tile in &prepaint.tiles {
-            if let Some(image) = &tile.image {
-                let _ = window.paint_image(
-                    tile.bounds,
-                    bounds,
-                    Corners::default(),
-                    Arc::clone(image),
-                    0,
-                    false,
-                );
-            }
+            paint_pages::paint_tile(
+                window,
+                bounds,
+                tile.bounds,
+                tile.source_width,
+                &tile.thumb,
+                &tile.full,
+                tile.thumb_failed,
+                &tile.inpaint_layers,
+                muted,
+            );
         }
         // Scrollbar (#137): theme-derived track and thumb
         // quads over the painted pages. Geometry comes from
@@ -404,7 +441,6 @@ impl Element for ViewerElement {
         // semantic muted-foreground token at different
         // opacities.
         if let Some(scrollbar) = &prepaint.scrollbar {
-            let muted = Theme::global(cx).muted_foreground;
             window.paint_quad(fill(scrollbar.track, muted.opacity(0.12)));
             window.paint_quad(fill(scrollbar.thumb, muted.opacity(0.38)));
         }
@@ -585,6 +621,10 @@ mod tests {
             width,
             height,
             image: None,
+            thumb: None,
+            full: None,
+            thumb_failed: false,
+            inpaint_layers: Vec::new(),
         }
     }
 
@@ -687,6 +727,10 @@ mod tests {
                     width: 100.0,
                     height: 100.0,
                     image: Some(Arc::clone(&image)),
+                    thumb: Some(Arc::clone(&image)),
+                    full: None,
+                    thumb_failed: false,
+                    inpaint_layers: Vec::new(),
                 })
                 .collect(),
         );
@@ -787,6 +831,10 @@ mod tests {
                     width: 100.0,
                     height: 100.0,
                     image: Some(Arc::clone(&image)),
+                    thumb: Some(Arc::clone(&image)),
+                    full: None,
+                    thumb_failed: false,
+                    inpaint_layers: Vec::new(),
                 })
                 .collect(),
         );
@@ -915,4 +963,98 @@ mod tests {
             "tile click leaves no stuck press"
         );
     }
+
+    /// Acceptance (visual, mounted): tiered tiles paint
+    /// through the element -- a thumb-only page carrying an
+    /// inpaint layer, a full-tier page, and a failed page
+    /// on the placeholder path -- at the top range and,
+    /// after scrolling to the bottom, at the last page.
+    /// The pure placement/clipping/tier maths is pinned in
+    /// paint_pages::tests; this mounts the paint phase over
+    /// the same 124x224 host so the wiring itself is covered.
+    #[gpui_kit::test]
+    fn viewer_paints_tiered_pages_with_inpaint_and_placeholder(cx: &mut TestAppContext) {
+        use crate::features::project::page_cache::PageInpaintLayer;
+
+        cx.update(init_app);
+        let thumb: Arc<RenderImage> = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([200, 30, 90, 255])),
+        )]));
+        let full: Arc<RenderImage> = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::from_pixel(4, 4, image::Rgba([30, 200, 90, 255])),
+        )]));
+        let patch: Arc<RenderImage> = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([30, 90, 200, 255])),
+        )]));
+        let pages: Rc<Vec<PageView>> = Rc::new(vec![
+            // Thumb tier now, full later; one inpaint patch.
+            PageView {
+                image_id: ImageId(0),
+                width: 100.0,
+                height: 100.0,
+                image: Some(Arc::clone(&thumb)),
+                thumb: Some(Arc::clone(&thumb)),
+                full: None,
+                thumb_failed: false,
+                inpaint_layers: vec![PageInpaintLayer::new(
+                    [10.0, 10.0, 20.0, 20.0],
+                    None,
+                    patch,
+                    2,
+                    2,
+                )],
+            },
+            // Full tier ready: paints full over any thumb.
+            PageView {
+                image_id: ImageId(1),
+                width: 100.0,
+                height: 100.0,
+                image: Some(Arc::clone(&full)),
+                thumb: Some(Arc::clone(&thumb)),
+                full: Some(full),
+                thumb_failed: false,
+                inpaint_layers: Vec::new(),
+            },
+            // Failed decode: placeholder path, no image.
+            PageView {
+                image_id: ImageId(2),
+                width: 100.0,
+                height: 100.0,
+                image: None,
+                thumb: None,
+                full: None,
+                thumb_failed: true,
+                inpaint_layers: Vec::new(),
+            },
+        ]);
+        let state = cx.new(|_| ViewerState::new());
+        let host_pages = pages.clone();
+        let host_state = state.clone();
+        let (_host, cx) = cx.add_window_view(move |_window, _cx| ViewerHost {
+            pages: host_pages,
+            state: host_state,
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+
+        let at_top = state.read_with(cx, |state, _cx| state.visible_range());
+        let at_top = at_top.expect("range published with tiered pages");
+        assert_eq!(at_top.start, 0);
+        assert!(at_top.contains(&0) && at_top.contains(&1), "tiered pages visible");
+
+        // Scroll to the bottom so the placeholder page
+        // paints, then repaint without a panic.
+        let content_height = state.read_with(cx, |state, _cx| state.content_height());
+        let bottom = px(f32::from(content_height) - 224.0);
+        cx.update(|_window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_scroll_offset_y(bottom, cx);
+            });
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        let at_bottom = state.read_with(cx, |state, _cx| state.visible_range());
+        let at_bottom = at_bottom.expect("range published at the bottom");
+        assert_eq!(at_bottom.end, 3, "placeholder page reached at the bottom");
+        assert!(at_bottom.contains(&2));
+    }
 }
+
