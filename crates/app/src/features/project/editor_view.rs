@@ -82,6 +82,7 @@ use super::commands::{EditorViewMode, PROJECT_EDITOR_KEY_CONTEXT, ProjectCommand
 use super::edit_session::PanelEditSession;
 use super::layout::{self, DefaultLayoutSizes};
 use super::model::ProjectModel;
+use super::page_cache::{InpaintLayerPixels, PageCache};
 use super::page_list::PageList;
 use super::panels::layers::LayersPanel;
 use super::panels::results::{ResultsPanel, ResultsPanelEvent};
@@ -2274,14 +2275,34 @@ impl ProjectEditor {
     /// to the save-as picker when never saved (P4-02, io::save).
     #[allow(dead_code)]
     pub(crate) fn save_project(&self, cx: &mut App) {
-        super::io::save(self.model.clone(), cx);
+        let pixels = self.inpaint_cache_pixels(cx);
+        super::io::save(self.model.clone(), pixels, cx);
     }
 
     /// Save the project under a picked new path (P4-02,
     /// io::pick_and_save_as).
     #[allow(dead_code)]
     pub(crate) fn save_project_as(&self, cx: &mut App) {
-        super::io::pick_and_save_as(self.model.clone(), cx);
+        let pixels = self.inpaint_cache_pixels(cx);
+        super::io::pick_and_save_as(self.model.clone(), pixels, cx);
+    }
+
+    /// The viewer's PageCache entity, the owner of in-session
+    /// inpaint layer pixels (save/autosave snapshots read it).
+    pub(crate) fn page_cache(&self, cx: &App) -> Entity<PageCache> {
+        self.viewer_panel
+            .read(cx)
+            .page_list()
+            .read(cx)
+            .cache()
+            .clone()
+    }
+
+    /// Snapshot the cache's inpaint layers as RGBA for a save
+    /// or autosave write (foreground: the disk write moves the
+    /// copy off-thread).
+    pub(crate) fn inpaint_cache_pixels(&self, cx: &App) -> Vec<InpaintLayerPixels> {
+        self.page_cache(cx).read(cx).inpaint_pixels()
     }
 
     /// The editor region focus handle (key context and command

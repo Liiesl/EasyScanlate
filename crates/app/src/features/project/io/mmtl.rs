@@ -6,6 +6,11 @@
 //! translation exchange (`translation_io.rs`) share one
 //! disk seam.
 //!
+//! Inpaint pixels are packaged per patch (stable ImageId +
+//! bounds, issue #254) from the PNG files retained by the last
+//! load and the in-session PageCache layers: see
+//! `InpaintSavePayload` and `resolve_inpaint_payload`.
+//!
 //! Save integration for translated entries: the whole
 //! pure `Project` snapshot is serialized by the mmtl
 //! crate - profile translation deltas and per-entry
@@ -20,11 +25,14 @@
 //! (issue #134 acceptance: errors do not corrupt the
 //! project file).
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use easyscanlate_mmtl::InpaintImageData;
 use easyscanlate_model::{ImageId, Project};
+
+use crate::features::project::page_cache::InpaintLayerPixels;
 
 /// Retained sidecar files of a loaded project: the extracted
 /// inpaint PNGs plus the opaque temp-dir guard that keeps the
@@ -40,9 +48,47 @@ pub(crate) struct LoadedAssets {
 impl LoadedAssets {
     /// Extracted inpaint PNG files as
     /// `(image_id, bounds, png_path)`, decoded back to pixels
-    /// at save time.
+    /// when a save packages them.
     pub(crate) fn inpaint_files(&self) -> &[(ImageId, [f32; 4], PathBuf)] {
         &self.inpaint_files
+    }
+}
+
+/// Inpaint pixels gathered for one save or autosave write: the
+/// PNG files retained from the last `.mmtl` load plus the
+/// PageCache layers created in-session, already copied out as
+/// RGBA on the foreground. The blocking write resolves both
+/// against the project's patch list, so every patch keeps its
+/// own pixels and stable ImageId association.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct InpaintSavePayload {
+    /// PNG files retained from the last load (decoded on the
+    /// background executor).
+    pub(crate) retained_files: Vec<(ImageId, [f32; 4], PathBuf)>,
+    /// In-session layers as RGBA, keyed by ImageId + bounds.
+    pub(crate) cache_layers: Vec<InpaintImageData>,
+}
+
+impl InpaintSavePayload {
+    /// Assemble from the model's retained files and a
+    /// foreground `PageCache::inpaint_pixels` snapshot.
+    pub(crate) fn from_cache(
+        retained_files: Vec<(ImageId, [f32; 4], PathBuf)>,
+        cache_pixels: Vec<InpaintLayerPixels>,
+    ) -> Self {
+        Self {
+            retained_files,
+            cache_layers: cache_pixels
+                .into_iter()
+                .map(|pixels| InpaintImageData {
+                    image_id: pixels.image_id(),
+                    bounds: pixels.bounds(),
+                    width: pixels.width(),
+                    height: pixels.height(),
+                    rgba: pixels.rgba().to_vec(),
+                })
+                .collect(),
+        }
     }
 }
 
@@ -109,6 +155,89 @@ fn decode_inpaint_files(
     Ok(out)
 }
 
+/// Take the first candidate whose bounds match (per-image
+/// order is the association fallback for duplicate bounds).
+fn take_matching(
+    candidates: Option<&mut Vec<InpaintImageData>>,
+    bounds: [f32; 4],
+) -> Option<InpaintImageData> {
+    let candidates = candidates?;
+    let pos = candidates
+        .iter()
+        .position(|candidate| candidate.bounds == bounds)?;
+    Some(candidates.remove(pos))
+}
+
+/// Transparent pixels that keep a metadata-only patch's
+/// per-image slot aligned in the archive: the loader maps PNGs
+/// back to patches by per-image ordinal, so a gap would shift
+/// every later patch's pixels onto the wrong patch. Dimensions
+/// follow the patch bounds.
+fn transparent_placeholder(patch: &easyscanlate_model::InpaintPatch) -> InpaintImageData {
+    let width = patch.bounds[2].round().max(1.0) as u32;
+    let height = patch.bounds[3].round().max(1.0) as u32;
+    InpaintImageData {
+        image_id: patch.image_id,
+        bounds: patch.bounds,
+        width,
+        height,
+        rgba: vec![0; width as usize * height as usize * 4],
+    }
+}
+
+/// Resolve the save payload against `project`'s patch list, in
+/// patch order: each patch takes its in-session PageCache layer
+/// (same ImageId + bounds) first, then its retained PNG from the
+/// last load. Retained files no patch claims (a deleted patch)
+/// are not written, so a delete is never resurrected by the next
+/// save. A patch with neither source keeps its metadata only;
+/// when a sibling patch on the same image does have pixels, it
+/// gets a transparent placeholder instead so the loader's
+/// per-image patch/PNG ordinal association stays intact.
+pub(crate) fn resolve_inpaint_payload(
+    project: &Project,
+    payload: &InpaintSavePayload,
+) -> Result<Vec<InpaintImageData>, String> {
+    let patches = project.inpaint_patches();
+    if patches.is_empty() {
+        return Ok(Vec::new());
+    }
+    let retained = decode_inpaint_files(&payload.retained_files)?;
+    let mut retained_by_image: HashMap<ImageId, Vec<InpaintImageData>> = HashMap::new();
+    for data in retained {
+        retained_by_image.entry(data.image_id).or_default().push(data);
+    }
+    let mut layers_by_image: HashMap<ImageId, Vec<InpaintImageData>> = HashMap::new();
+    for data in &payload.cache_layers {
+        layers_by_image
+            .entry(data.image_id)
+            .or_default()
+            .push(data.clone());
+    }
+    let mut resolved: Vec<Option<InpaintImageData>> = Vec::with_capacity(patches.len());
+    let mut images_with_pixels: HashSet<ImageId> = HashSet::new();
+    for patch in patches {
+        let image_id = patch.image_id;
+        let data = take_matching(layers_by_image.get_mut(&image_id), patch.bounds)
+            .or_else(|| take_matching(retained_by_image.get_mut(&image_id), patch.bounds));
+        if data.is_some() {
+            images_with_pixels.insert(image_id);
+        }
+        resolved.push(data);
+    }
+    let mut out = Vec::new();
+    for (patch, data) in patches.iter().zip(resolved) {
+        match data {
+            Some(data) => out.push(data),
+            None if images_with_pixels.contains(&patch.image_id) => {
+                out.push(transparent_placeholder(patch));
+            }
+            None => {}
+        }
+    }
+    Ok(out)
+}
+
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A unique scratch sibling of `dest` in the same directory
@@ -153,9 +282,9 @@ fn replace_atomically(tmp: &Path, dest: &Path) -> Result<(), String> {
 }
 
 /// Save `project` to `dest` (blocking; call on the background
-/// executor), packaging inpaint pixels decoded from the
-/// retained `inpaint_files`. Returns the normalized
-/// destination actually written.
+/// executor), packaging the inpaint pixels resolved from the
+/// payload's retained files and in-session cache layers.
+/// Returns the normalized destination actually written.
 ///
 /// The archive is built in a temporary sibling file and
 /// atomically replaced over `dest` only when complete, so
@@ -167,13 +296,13 @@ fn replace_atomically(tmp: &Path, dest: &Path) -> Result<(), String> {
 /// `save`/`begin_save_as` before snapshotting.
 pub(crate) fn save_project_to_disk(
     project: &Project,
-    inpaint_files: &[(ImageId, [f32; 4], PathBuf)],
+    payload: &InpaintSavePayload,
     dest: &Path,
 ) -> Result<PathBuf, String> {
     let dest = normalize_mmtl_path(dest);
     let mut project = project.clone();
     project.ensure_project_id();
-    let inpaint = decode_inpaint_files(inpaint_files)?;
+    let inpaint = resolve_inpaint_payload(&project, payload)?;
     let tmp = temp_sibling(&dest, "save");
     let written = easyscanlate_mmtl::save_mmtl(&project, &inpaint, &tmp).and_then(|()| {
         replace_atomically(&tmp, &dest)?;
@@ -196,8 +325,8 @@ mod tests {
     };
 
     use super::{
-        load_project_from_disk, normalize_mmtl_path, replace_atomically, save_project_to_disk,
-        temp_sibling,
+        InpaintSavePayload, load_project_from_disk, normalize_mmtl_path, replace_atomically,
+        resolve_inpaint_payload, save_project_to_disk, temp_sibling,
     };
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -269,7 +398,8 @@ mod tests {
         let (project, entry_id, profile_id) = styled_project(&png);
         let dest = dir.join("chapter.mmtl");
 
-        let saved = save_project_to_disk(&project, &[], &dest).expect("save");
+        let saved = save_project_to_disk(&project, &InpaintSavePayload::default(), &dest)
+            .expect("save");
         assert_eq!(saved, dest);
         assert!(dest.exists(), "file written");
 
@@ -299,6 +429,126 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Acceptance (#254): the save payload keeps each patch's
+    /// own pixels with a stable ImageId + bounds association -
+    /// a retained PNG for a loaded patch, PageCache layers for
+    /// in-session patches, in model patch order - and a
+    /// retained file no surviving patch claims (a deleted
+    /// patch) is not written back.
+    #[test]
+    fn save_payload_keeps_patch_association_and_drops_orphans() {
+        use easyscanlate_mmtl::InpaintImageData;
+
+        let dir = temp_dir("payloadassociation");
+        let page_a = dir.join("page-a.png");
+        let page_b = dir.join("page-b.png");
+        write_tiny_png(&page_a);
+        write_tiny_png(&page_b);
+        let mut project = Project::new();
+        let image_a = project.add_image(page_a.to_string_lossy().into_owned(), 2.0, 2.0);
+        let image_b = project.add_image(page_b.to_string_lossy().into_owned(), 2.0, 2.0);
+        let bounds_loaded = [0.0, 0.0, 1.0, 1.0];
+        let bounds_cached_a = [1.0, 0.0, 1.0, 1.0];
+        let bounds_placeholder = [0.0, 1.0, 1.0, 1.0];
+        let bounds_cached_b = [0.0, 0.0, 2.0, 1.0];
+        let _ = project.add_inpaint_patch(image_a, bounds_loaded);
+        let _ = project.add_inpaint_patch(image_a, bounds_cached_a);
+        let _ = project.add_inpaint_patch(image_b, bounds_placeholder);
+        let _ = project.add_inpaint_patch(image_b, bounds_cached_b);
+
+        let retained_png = dir.join("retained.png");
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([10, 20, 30, 255]))
+            .save(&retained_png)
+            .expect("retained fixture");
+        let orphan_png = dir.join("orphan.png");
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([200, 200, 200, 255]))
+            .save(&orphan_png)
+            .expect("orphan fixture");
+        let payload = InpaintSavePayload {
+            retained_files: vec![
+                (image_a, bounds_loaded, retained_png),
+                (image_a, [9.0, 9.0, 1.0, 1.0], orphan_png),
+            ],
+            cache_layers: vec![
+                InpaintImageData {
+                    image_id: image_a,
+                    bounds: bounds_cached_a,
+                    width: 1,
+                    height: 1,
+                    rgba: vec![40, 50, 60, 255],
+                },
+                InpaintImageData {
+                    image_id: image_b,
+                    bounds: bounds_cached_b,
+                    width: 2,
+                    height: 1,
+                    rgba: vec![70, 80, 90, 255, 100, 110, 120, 255],
+                },
+            ],
+        };
+
+        let resolved = resolve_inpaint_payload(&project, &payload).expect("resolve");
+        assert_eq!(resolved.len(), 4, "one payload entry per surviving patch");
+        assert_eq!(
+            resolved
+                .iter()
+                .map(|data| data.bounds)
+                .collect::<Vec<_>>(),
+            vec![
+                bounds_loaded,
+                bounds_cached_a,
+                bounds_placeholder,
+                bounds_cached_b
+            ],
+            "payload order follows the model patch list"
+        );
+
+        let dest = dir.join("chapter.mmtl");
+        save_project_to_disk(&project, &payload, &dest).expect("save");
+        let loaded = load_project_from_disk(&dest).expect("load");
+        let files = loaded.assets.inpaint_files();
+        assert_eq!(files.len(), 4, "the orphan file is not resurrected");
+        let decoded = |expected_image: easyscanlate_model::ImageId, bounds: [f32; 4]| {
+            let (image_id, _, path) = files
+                .iter()
+                .find(|(_, candidate, _)| *candidate == bounds)
+                .expect("file for bounds");
+            assert_eq!(*image_id, expected_image);
+            image::open(path)
+                .expect("decode inpaint png")
+                .to_rgba8()
+                .into_raw()
+        };
+        assert_eq!(decoded(image_a, bounds_loaded), vec![10, 20, 30, 255]);
+        assert_eq!(decoded(image_a, bounds_cached_a), vec![40, 50, 60, 255]);
+        assert_eq!(
+            decoded(image_b, bounds_placeholder),
+            vec![0, 0, 0, 0],
+            "the metadata-only patch keeps a transparent slot"
+        );
+        assert_eq!(
+            decoded(image_b, bounds_cached_b),
+            vec![70, 80, 90, 255, 100, 110, 120, 255]
+        );
+        assert_eq!(
+            loaded
+                .project
+                .inpaint_patches()
+                .iter()
+                .map(|patch| patch.bounds)
+                .collect::<Vec<_>>(),
+            vec![
+                bounds_loaded,
+                bounds_cached_a,
+                bounds_placeholder,
+                bounds_cached_b
+            ],
+            "reopened patch metadata keeps its bounds"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Acceptance: a failed save does not corrupt the
     /// project file (issue #134). The archive is built in a
     /// temp sibling, so the missing-image failure leaves the
@@ -311,7 +561,8 @@ mod tests {
         write_tiny_png(&png);
         let (project, entry_id, _profile_id) = styled_project(&png);
         let dest = dir.join("chapter.mmtl");
-        save_project_to_disk(&project, &[], &dest).expect("good save");
+        save_project_to_disk(&project, &InpaintSavePayload::default(), &dest)
+            .expect("good save");
         let good_bytes = std::fs::read(&dest).expect("read good archive");
 
         // Same shape, but the page image is gone: the mmtl
@@ -322,7 +573,7 @@ mod tests {
             2.0,
             2.0,
         );
-        let err = save_project_to_disk(&broken, &[], &dest)
+        let err = save_project_to_disk(&broken, &InpaintSavePayload::default(), &dest)
             .expect_err("missing page image must fail the save");
         assert!(!err.is_empty(), "failure is reported: {err}");
 

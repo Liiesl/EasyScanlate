@@ -25,12 +25,19 @@
 //! to point there, so the returned `LoadedProject` retains
 //! the temp dir guard (`LoadedAssets`) for the model's
 //! lifetime; the model stores it via `replace_loaded_project`.
-//! Inpaint pixels are decoded from those retained files at
-//! save time on the background executor (legacy
-//! `decode_raw_inpaint` parity). Until the Phase 5 PageCache
-//! owns inpaint layers, patches created in-session (bounds
-//! only, no pixels anywhere) persist their metadata without
-//! pixel payloads.
+//!
+//! Inpaint pixels are packaged at save time from two sources,
+//! both resolved against the model's patch list on the
+//! background executor: the retained PNGs decoded from those
+//! assets (patches that came from the last load) and the
+//! in-session PageCache layers snapshotted on the foreground
+//! (patches committed by the runs). Each patch keeps its own
+//! ImageId + bounds association; a patch with pixels in
+//! neither source stays metadata-only (a transparent slot
+//! keeps its siblings' ordinal association when the same page
+//! has pixel patches), and a retained file no surviving patch
+//! claims (a deleted patch) is dropped instead of being
+//! resurrected.
 //!
 //! Disk layer and translation exchange live in the
 //! submodules: `mmtl` owns load/save serialization
@@ -48,10 +55,11 @@
 
 use std::path::{Path, PathBuf};
 
-use easyscanlate_model::{ImageId, Project};
+use easyscanlate_model::Project;
 use gpui_kit::{App, AppContext as _, Context, Entity};
 
 use super::model::ProjectModel;
+use super::page_cache::InpaintLayerPixels;
 use super::project_settings::project_title;
 
 pub(crate) mod mmtl;
@@ -59,8 +67,8 @@ pub(crate) mod translation_io;
 
 #[allow(unused_imports)]
 pub(crate) use mmtl::{
-    LoadedAssets, LoadedProject, load_project_from_disk, normalize_mmtl_path,
-    save_project_to_disk,
+    InpaintSavePayload, LoadedAssets, LoadedProject, load_project_from_disk,
+    normalize_mmtl_path, resolve_inpaint_payload, save_project_to_disk,
 };
 
 fn path_string(path: &Path) -> String {
@@ -196,7 +204,7 @@ fn spawn_load(model: Entity<ProjectModel>, path: PathBuf, cx: &mut App) {
 fn spawn_save(
     model: Entity<ProjectModel>,
     project: Project,
-    inpaint_files: Vec<(ImageId, [f32; 4], PathBuf)>,
+    payload: InpaintSavePayload,
     dest: PathBuf,
     cx: &mut App,
 ) {
@@ -204,7 +212,7 @@ fn spawn_save(
     cx.spawn(async move |cx| {
         let result = cx
             .background_spawn(async move {
-                save_project_to_disk(&project, &inpaint_files, &dest)
+                save_project_to_disk(&project, &payload, &dest)
             })
             .await;
         let _ = weak.update(cx, |model, cx| apply_save_result(model, result, cx));
@@ -212,17 +220,28 @@ fn spawn_save(
     .detach();
 }
 
+/// Foreground save snapshot: the model's retained inpaint
+/// files plus the viewer PageCache layers the caller copied
+/// out (empty for models saved without a cache, e.g. tests).
+pub(crate) fn inpaint_save_payload(
+    model: &ProjectModel,
+    cache_pixels: Vec<InpaintLayerPixels>,
+) -> InpaintSavePayload {
+    InpaintSavePayload::from_cache(model.loaded_inpaint_files().to_vec(), cache_pixels)
+}
+
 /// Foreground save-as snapshot: fork the project id when
 /// `dest` differs from the current path (legacy
 /// `handle_save_picked` parity - the copy diverges), ensure
-/// an id otherwise, then clone the project + retained
-/// inpaint files for the background write. Returns the
-/// snapshot, the retained files, and the normalized dest.
+/// an id otherwise, then clone the project and build the
+/// inpaint payload for the background write. Returns the
+/// snapshot, the payload, and the normalized dest.
 fn begin_save_as(
     model: &mut ProjectModel,
     dest: &Path,
+    cache_pixels: Vec<InpaintLayerPixels>,
     cx: &mut Context<ProjectModel>,
-) -> (Project, Vec<(ImageId, [f32; 4], PathBuf)>, PathBuf) {
+) -> (Project, InpaintSavePayload, PathBuf) {
     let dest = normalize_mmtl_path(dest);
     let is_new_path = model.mmtl_path().is_some_and(|old| old != dest.as_path());
     if is_new_path {
@@ -232,7 +251,7 @@ fn begin_save_as(
     }
     (
         model.project().clone(),
-        model.loaded_inpaint_files().to_vec(),
+        inpaint_save_payload(model, cache_pixels),
         dest,
     )
 }
@@ -250,37 +269,52 @@ pub(crate) fn open_path(model: Entity<ProjectModel>, path: PathBuf, cx: &mut App
 
 /// Save `model` to its recorded path, or fall through to the
 /// save-as picker when it has never been saved (legacy
-/// `handle_save` parity).
-pub(crate) fn save(model: Entity<ProjectModel>, cx: &mut App) {
+/// `handle_save` parity). `cache_pixels` is the foreground
+/// PageCache snapshot (`ProjectEditor::inpaint_cache_pixels`);
+/// an empty snapshot saves retained pixels only.
+pub(crate) fn save(
+    model: Entity<ProjectModel>,
+    cache_pixels: Vec<InpaintLayerPixels>,
+    cx: &mut App,
+) {
     let path = model.read(cx).mmtl_path().map(Path::to_path_buf);
     match path {
         Some(path) => {
-            let (project, inpaint_files) = model.update(cx, |model, cx| {
+            let (project, payload) = model.update(cx, |model, cx| {
                 let _ = model.ensure_project_id(cx);
                 (
                     model.project().clone(),
-                    model.loaded_inpaint_files().to_vec(),
+                    inpaint_save_payload(model, cache_pixels),
                 )
             });
-            spawn_save(model, project, inpaint_files, path, cx);
+            spawn_save(model, project, payload, path, cx);
         }
-        None => pick_and_save_as(model, cx),
+        None => pick_and_save_as(model, cache_pixels, cx),
     }
 }
 
 /// Save `model` to `dest` without a picker (the picker's
 /// continuation and tests call this directly).
-pub(crate) fn save_as_to(model: Entity<ProjectModel>, dest: PathBuf, cx: &mut App) {
-    let (project, inpaint_files, dest) =
-        model.update(cx, |model, cx| begin_save_as(model, &dest, cx));
-    spawn_save(model, project, inpaint_files, dest, cx);
+pub(crate) fn save_as_to(
+    model: Entity<ProjectModel>,
+    dest: PathBuf,
+    cache_pixels: Vec<InpaintLayerPixels>,
+    cx: &mut App,
+) {
+    let (project, payload, dest) =
+        model.update(cx, |model, cx| begin_save_as(model, &dest, cache_pixels, cx));
+    spawn_save(model, project, payload, dest, cx);
 }
 
 /// Pick a `.mmtl` destination with the native dialog
 /// (foreground task), snapshot through `begin_save_as`, and
 /// save off-thread. Cancelling reports `Save cancelled.` in
 /// the status line (legacy parity).
-pub(crate) fn pick_and_save_as(model: Entity<ProjectModel>, cx: &mut App) {
+pub(crate) fn pick_and_save_as(
+    model: Entity<ProjectModel>,
+    cache_pixels: Vec<InpaintLayerPixels>,
+    cx: &mut App,
+) {
     let weak = model.downgrade();
     cx.spawn(async move |cx| {
         let picked = rfd::AsyncFileDialog::new()
@@ -293,13 +327,14 @@ pub(crate) fn pick_and_save_as(model: Entity<ProjectModel>, cx: &mut App) {
             return;
         };
         let dest = file.path().to_path_buf();
-        let snapshot = weak.update(cx, |model, cx| begin_save_as(model, &dest, cx));
-        let Ok((project, inpaint_files, dest)) = snapshot else {
+        let snapshot =
+            weak.update(cx, |model, cx| begin_save_as(model, &dest, cache_pixels, cx));
+        let Ok((project, payload, dest)) = snapshot else {
             return;
         };
         let result = cx
             .background_spawn(async move {
-                save_project_to_disk(&project, &inpaint_files, &dest)
+                save_project_to_disk(&project, &payload, &dest)
             })
             .await;
         let _ = weak.update(cx, |model, cx| apply_save_result(model, result, cx));
@@ -323,6 +358,7 @@ mod tests {
     };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
+    use crate::features::project::page_cache::{PageCache, PageInpaintLayer};
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -404,7 +440,12 @@ mod tests {
         let (project, entry_id, profile_id) = sample_project(&png);
         let dest = dir.join("chapter.mmtl");
 
-        let saved = save_project_to_disk(&project, &[], &dest).expect("save");
+        let saved = save_project_to_disk(
+            &project,
+            &super::InpaintSavePayload::default(),
+            &dest,
+        )
+        .expect("save");
         assert_eq!(saved, dest);
         assert!(dest.exists(), "file written");
 
@@ -422,6 +463,60 @@ mod tests {
             Path::new(&loaded.project.images()[0].path).exists(),
             "extracted page image lives while the guard is retained"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Acceptance (#254): an in-session inpaint patch
+    /// (PageCache layer, no retained file) survives save and
+    /// reopen with matching pixels and bounds.
+    #[gpui_kit::test]
+    fn save_round_trips_in_session_inpaint_pixels(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let dir = temp_dir("inpaintsave");
+        let png = dir.join("page.png");
+        write_tiny_png(&png);
+        let dest = dir.join("chapter.mmtl");
+
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let (image_id, bounds) = model.update(cx, |model, cx| {
+            let image_id = model.add_image(png.to_string_lossy().into_owned(), 2.0, 2.0, cx);
+            let bounds = [0.0, 0.0, 2.0, 1.0];
+            let _ = model.add_inpaint_patch_with_bounds_and_quad(image_id, bounds, None, cx);
+            (image_id, bounds)
+        });
+        let source = vec![200u8, 30, 90, 255, 10, 20, 30, 255];
+        let cache = cx.new(|_| PageCache::new());
+        let metas = model.read_with(cx, |model, _cx| model.project().images().to_vec());
+        cache.update(cx, |cache, cx| {
+            cache.sync(&metas);
+            let layer = PageInpaintLayer::from_rgba(bounds, None, 2, 1, source.clone());
+            assert!(cache.append_inpaint_layer(image_id, layer, cx));
+        });
+        let pixels = cache.read_with(cx, |cache, _cx| cache.inpaint_pixels());
+        assert_eq!(pixels.len(), 1, "one in-session layer snapshot");
+
+        cx.update(|cx| save_as_to(model.clone(), dest.clone(), pixels, cx));
+        cx.run_until_parked();
+        model.update(cx, |model, _cx| {
+            assert!(!model.is_dirty(), "save success clears dirty");
+            assert_eq!(model.mmtl_path(), Some(dest.as_path()));
+        });
+
+        let loaded = load_project_from_disk(&dest).expect("reopen");
+        let patches = loaded.project.inpaint_patches();
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches[0].image_id, image_id);
+        assert_eq!(patches[0].bounds, bounds);
+        let files = loaded.assets.inpaint_files();
+        assert_eq!(files.len(), 1, "the patch pixels are in the archive");
+        assert_eq!(files[0].0, image_id);
+        assert_eq!(files[0].1, bounds);
+        let decoded = image::open(&files[0].2)
+            .expect("decode patch png")
+            .to_rgba8();
+        assert_eq!(decoded.dimensions(), (2, 1));
+        assert_eq!(decoded.into_raw(), source, "pixels match the cache layer");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -465,7 +560,7 @@ mod tests {
 
         // Failed save (parent dir does not exist): still dirty,
         // no path recorded, failure in the status line.
-        cx.update(|cx| save_as_to(model.clone(), bad, cx));
+        cx.update(|cx| save_as_to(model.clone(), bad, Vec::new(), cx));
         cx.run_until_parked();
         model.update(cx, |model, _cx| {
             assert!(model.is_dirty(), "failed save must not clear dirty");
@@ -478,7 +573,7 @@ mod tests {
         });
 
         // Successful save-as: dirty clears, path recorded.
-        cx.update(|cx| save_as_to(model.clone(), good.clone(), cx));
+        cx.update(|cx| save_as_to(model.clone(), good.clone(), Vec::new(), cx));
         cx.run_until_parked();
         model.update(cx, |model, _cx| {
             assert!(!model.is_dirty(), "successful save clears dirty");
@@ -492,7 +587,7 @@ mod tests {
             model.set_translation(entry_id, Some("Edited".to_string()), cx);
         });
         assert!(model.update(cx, |model, _cx| model.is_dirty()));
-        cx.update(|cx| save(model.clone(), cx));
+        cx.update(|cx| save(model.clone(), Vec::new(), cx));
         cx.run_until_parked();
         model.update(cx, |model, _cx| {
             assert!(!model.is_dirty());
@@ -533,14 +628,14 @@ mod tests {
                 .to_string()
         });
 
-        cx.update(|cx| save_as_to(model.clone(), first.clone(), cx));
+        cx.update(|cx| save_as_to(model.clone(), first.clone(), Vec::new(), cx));
         cx.run_until_parked();
         let after_first = model.update(cx, |model, _cx| {
             model.project().project_id().expect("id kept").to_string()
         });
         assert_eq!(after_first, original_id, "first save keeps the id");
 
-        cx.update(|cx| save_as_to(model.clone(), second.clone(), cx));
+        cx.update(|cx| save_as_to(model.clone(), second.clone(), Vec::new(), cx));
         cx.run_until_parked();
         let forked_id = model.update(cx, |model, _cx| {
             assert_eq!(model.mmtl_path(), Some(second.as_path()));
@@ -551,7 +646,7 @@ mod tests {
             load_project_from_disk(&second).expect("load second").project;
         assert_eq!(on_disk.project_id(), Some(forked_id.as_str()));
 
-        cx.update(|cx| save_as_to(model.clone(), second.clone(), cx));
+        cx.update(|cx| save_as_to(model.clone(), second.clone(), Vec::new(), cx));
         cx.run_until_parked();
         let after_same = model.update(cx, |model, _cx| {
             model.project().project_id().expect("id kept").to_string()
@@ -573,7 +668,8 @@ mod tests {
         write_tiny_png(&png);
         let (project, entry_id, _profile_id) = sample_project(&png);
         let dest = dir.join("solo.mmtl");
-        save_project_to_disk(&project, &[], &dest).expect("fixture save");
+        save_project_to_disk(&project, &super::InpaintSavePayload::default(), &dest)
+            .expect("fixture save");
 
         let model = cx.new(|_| ProjectModel::new(Project::new()));
         cx.update(|cx| open_path(model.clone(), dest.clone(), cx));
