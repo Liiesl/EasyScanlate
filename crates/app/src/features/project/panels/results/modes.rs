@@ -31,6 +31,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::*;
 
+use crate::shell::theme::design_rems;
+
 /// The mode of the results panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ResultsPanelMode {
@@ -171,7 +173,7 @@ impl RenderOnce for ModeSwitch {
                 .flex()
                 .items_center()
                 .gap(px(4.0))
-                .text_size(px(12.0))
+                .text_size(design_rems(12.0))
                 .text_color(if ix == active_ix { active } else { idle })
                 .child(icon)
                 .child(label)

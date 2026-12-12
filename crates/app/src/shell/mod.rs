@@ -52,6 +52,15 @@
 //! events carry no Window, so their opens are deferred to
 //! the top of the next render, where editors can be built.
 //!
+//! Project-open splash (SH-01, #323): while the active document
+//! tab's `.mmtl` load is in flight, the shell layers the legacy
+//! blocking card over the content (loading_splash.rs) instead of
+//! exposing the empty editor: the title strip is dimmed but stays
+//! interactive, and the content area shows a centered
+//! "Opening project..." card with the cycling 11px status line.
+//! Home hides the splash without cancelling the load; the tab
+//! model's loading flag is the one gate.
+//!
 //! New Project workflow (P3-03, #251): the shell owns the one
 //! retained `NewProjectDialog` and opens it from Home's New Project
 //! event at render-top (HomeEvent carries no Window), passing the
@@ -60,10 +69,10 @@
 //! that resolves the source images, probes dimensions, assigns the
 //! series, and writes the `.mmtl`; the completion opens it through
 //! the normal `open_document_path` funnel. ProjectDropped on the
-//! dialog routes through the same pending-open funnel. Destination is
-//! derived from the source (the dialog has no location field): beside
-//! the source folder/image, named from the project name, never
-//! overwriting an existing file.
+//! dialog routes through the same pending-open funnel. Destination
+//! comes from the dialog's "Save to" field (NP-01, legacy
+//! project_location): the chosen `.mmtl` path, with a ` (n)` suffix
+//! rather than overwriting an existing file.
 //!
 //! External file drop (P7-02, #157): the shell root registers
 //! the GPUI ExternalPaths drag listeners (`platform/file_drop.rs`
@@ -136,6 +145,7 @@
 pub(crate) mod aurora;
 pub(crate) mod close_guard;
 pub(crate) mod commands;
+pub(crate) mod loading_splash;
 pub(crate) mod menus;
 // The services bundle's individual handles are consumed by
 // feature views landing in later issues (#93 home, #103 engine
@@ -196,6 +206,7 @@ use crate::platform::errors::{
 use crate::preflight::PreflightOutcome;
 use self::aurora::{AuroraBackdrop, AuroraCache, logical_size};
 use self::commands::ShellTabPolicy;
+use self::loading_splash::OpenSplash;
 use crate::platform::updater::UpdateFlow;
 use self::services::ShellServices;
 use self::settings_observer::SettingsObserver;
@@ -1264,7 +1275,12 @@ impl AppShell {
             let model = self.document_tabs[ix].model.clone();
             let title = project_title(Some(&normalized));
             model.update(cx, |model, cx| {
-                model.set_status(format!("Already open: {}", &*title), cx);
+                // A tab still loading keeps its placeholder status
+                // (legacy dedup_activate skipped loading tabs); the
+                // load completion writes "Loaded ..." over it.
+                if !model.is_loading() {
+                    model.set_status(format!("Already open: {}", &*title), cx);
+                }
             });
             crate::features::project::io::bump_opened(&normalized);
             self.select_document_tab(ix, cx);
@@ -2455,12 +2471,47 @@ impl AppShell {
     /// handler (P3-06). This is the only chrome path - the window was
     /// opened with TitleBar::window_options(), so no native title bar
     /// exists behind it (ADR-0001 P0-02/D8).
+    ///
+    /// Onboarding gate chrome (ON-02, #348): the legacy frame was
+    /// called without title content while setup was mandatory
+    /// (`src/app/view.rs:16-20`), so the tab strip disappeared while
+    /// the title bar itself stayed. The strip renders only when the
+    /// gate hosts a non-onboarding view; the fake test-ui tab
+    /// bypasses the gate and keeps it.
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        ShellTitleBar::new(self.settings_focus.clone())
-            .tabs(self.render_tab_bar(cx))
+        let mut title_bar = ShellTitleBar::new(self.settings_focus.clone())
             .on_settings_click(cx.listener(|this, _event, window, cx| {
                 this.open_settings(window, cx);
-            }))
+            }));
+        if self.is_tab_strip_visible() {
+            title_bar = title_bar.tabs(self.render_tab_bar(cx));
+        }
+        title_bar
+    }
+
+    /// Whether the title-bar tab strip is visible. The onboarding
+    /// gate is blocking (see `render_title_bar`); test-ui bypasses
+    /// the gate, so the fake tab keeps the full chrome.
+    fn is_tab_strip_visible(&self) -> bool {
+        self.is_test_ui() || self.gated_active_view() != ActiveView::Onboarding
+    }
+
+    /// Project-open splash state (SH-01, #323): the active editor
+    /// tab's in-flight load as the (status, generation) pair the
+    /// splash renders, or None when no editor load is running.
+    /// Iced gated the splash on the active non-Home tab's own
+    /// loading flag, so switching Home hides it without cancelling
+    /// the load.
+    fn open_splash(&self, cx: &App) -> Option<(SharedString, u64)> {
+        if self.gated_active_view() != ActiveView::Editor {
+            return None;
+        }
+        let editor = self.active_project_editor().read(cx);
+        let model = editor.model().read(cx);
+        if !model.is_loading() {
+            return None;
+        }
+        Some((model.status().clone(), model.load_generation()))
     }
 
     /// Open the settings dialog through the window's Root layer
@@ -2674,6 +2725,13 @@ impl Render for AppShell {
                     .border_color(cx.theme().primary),
             );
         }
+        // Project-open splash (SH-01, #323): block the empty editor
+        // while the active tab's load is still in flight. Painted
+        // last so it sits over the content and the drop ring; its
+        // title strip has no hitbox, so the tab bar stays live.
+        if let Some((status, generation)) = self.open_splash(cx) {
+            root = root.child(OpenSplash::new(status, generation));
+        }
         root
     }
 }
@@ -2831,6 +2889,119 @@ mod tests {
 
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// Project-open splash (SH-01 / #323): an unresolved `.mmtl` load
+    /// blocks the editor with the legacy card instead of exposing the
+    /// empty project. The title strip stays interactive (only the
+    /// content area occludes), Home hides the splash without
+    /// cancelling the load, and the resolved load unmounts it.
+    #[gpui_kit::test]
+    fn open_splash_covers_the_editor_until_the_load_resolves(cx: &mut TestAppContext) {
+        use gpui_kit::component::TITLE_BAR_HEIGHT;
+
+        use super::loading_splash::{
+            SPLASH_CARD_SELECTOR, SPLASH_SCRIM_SELECTOR, SPLASH_STATUS_SELECTOR,
+        };
+
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        shell.update(cx, |shell, cx| shell.set_onboarding_completed_override(true, cx));
+        cx.update(|window, cx| window.render_frame(cx));
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-shell-splash-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let file = dir.join("pending.mmtl");
+        std::fs::write(&file, b"x").expect("temp project file");
+
+        // Stage an open without pumping the background loader: this
+        // is the frame a slow load leaves on screen.
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_document_path(window, file.clone(), cx);
+            });
+        });
+        let model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("open adds a tab");
+        assert!(
+            model.read_with(cx, |model, _cx| model.is_loading()),
+            "the tab model is in its loading state"
+        );
+        assert!(shell.read_with(cx, |shell, cx| shell.open_splash(cx).is_some()));
+
+        cx.update(|window, cx| window.render_frame(cx));
+        let viewport = cx.update(|window, _cx| window.viewport_size());
+        let scrim = cx
+            .debug_bounds(SPLASH_SCRIM_SELECTOR)
+            .expect("content scrim is drawn");
+        let card = cx
+            .debug_bounds(SPLASH_CARD_SELECTOR)
+            .expect("splash card is drawn");
+        let status = cx
+            .debug_bounds(SPLASH_STATUS_SELECTOR)
+            .expect("status line is drawn");
+
+        // The title strip is dimmed only: the content scrim starts
+        // under the kit title bar and covers the rest of the window.
+        assert!(
+            f32::from(scrim.origin.y) >= f32::from(TITLE_BAR_HEIGHT),
+            "the splash leaves the title bar band interactive"
+        );
+        assert!(
+            (f32::from(scrim.origin.y) + f32::from(scrim.size.height)
+                - f32::from(viewport.height))
+            .abs()
+                <= 1.0,
+            "the scrim reaches the window bottom"
+        );
+        assert!(
+            (f32::from(scrim.size.width) - f32::from(viewport.width)).abs() <= 1.0,
+            "the scrim spans the window width"
+        );
+
+        // The card is centered in the dimmed content area; the status
+        // line paints inside it (top-left, legacy layout).
+        let card_center = f32::from(card.origin.y) + f32::from(card.size.height) / 2.0;
+        let content_center =
+            f32::from(scrim.origin.y) + f32::from(scrim.size.height) / 2.0;
+        assert!(
+            (card_center - content_center).abs() <= 1.0,
+            "the splash card is centered in the content area"
+        );
+        assert!(
+            f32::from(status.origin.y) >= f32::from(card.origin.y)
+                && f32::from(status.origin.y)
+                    < f32::from(card.origin.y) + f32::from(card.size.height),
+            "the status line paints inside the card"
+        );
+
+        // Home hides the splash without cancelling the load; returning
+        // to the tab restores it.
+        shell.update(cx, |shell, cx| shell.select_home(cx));
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(cx.debug_bounds(SPLASH_CARD_SELECTOR).is_none());
+        assert!(model.read_with(cx, |model, _cx| model.is_loading()));
+
+        shell.update(cx, |shell, cx| shell.select_document_tab(0, cx));
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(cx.debug_bounds(SPLASH_CARD_SELECTOR).is_some());
+
+        // Resolving the load (the fixture fails fast) clears the flag
+        // and unmounts the splash.
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(!model.read_with(cx, |model, _cx| model.is_loading()));
+        assert!(
+            cx.debug_bounds(SPLASH_CARD_SELECTOR).is_none(),
+            "a resolved load leaves no splash"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Issue #252 acceptance: an Open Project picker result from Home
@@ -3083,6 +3254,11 @@ mod tests {
         // Production init sequence first, as in the test above.
         cx.update(init_app);
         let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        // Pin the gate complete: ON-02 hides the strip while setup is
+        // mandatory, and this test exercises the ready-state chrome.
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx);
+        });
         cx.update(|window, cx| window.render_frame(cx));
 
         assert_eq!(
@@ -3311,6 +3487,66 @@ mod tests {
         );
     }
 
+    /// ON-02 / #348: while setup is mandatory the gate hosts the
+    /// wizard without the title-bar tab strip, matching the legacy
+    /// frame call that passed no title content (`src/app/view.rs:16-20`).
+    /// The title bar and its Settings control stay, and completing
+    /// setup brings the strip back.
+    #[gpui_kit::test]
+    fn onboarding_gate_hides_tab_strip_and_keeps_title_bar(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(false, cx)
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert_eq!(
+            shell.read_with(&vcx, |shell, _cx| shell.gated_active_view()),
+            ActiveView::Onboarding,
+            "the incomplete gate must host the wizard"
+        );
+        assert!(
+            vcx.debug_bounds(crate::features::onboarding::NEXT_SELECTOR).is_some(),
+            "the wizard is drawn"
+        );
+        assert!(
+            vcx.debug_bounds(super::title_bar::TITLE_BAR_CONTENT_SELECTOR).is_some(),
+            "the title bar stays visible while setup is mandatory"
+        );
+        assert!(
+            vcx.debug_bounds(super::title_bar::SETTINGS_BUTTON_SELECTOR).is_some(),
+            "the Settings control stays visible while setup is mandatory"
+        );
+        assert!(
+            vcx.debug_bounds(super::tab_bar::TAB_BAR_SELECTOR).is_none(),
+            "the tab strip is hidden while setup is mandatory"
+        );
+
+        // Finish-style completion flips the gate: the same chrome
+        // brings the ready-state strip back.
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx)
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            shell.read_with(&vcx, |shell, _cx| shell.gated_active_view()),
+            ActiveView::Home
+        );
+        assert!(
+            vcx.debug_bounds(super::tab_bar::TAB_BAR_SELECTOR).is_some(),
+            "the tab strip returns once setup is complete"
+        );
+        assert!(
+            vcx.debug_bounds(super::tab_bar::HOME_ENTRY_SELECTOR).is_some(),
+            "the Home entry is part of the restored strip"
+        );
+        assert!(
+            vcx.debug_bounds(super::title_bar::SETTINGS_BUTTON_SELECTOR).is_some(),
+            "the Settings control still renders with the strip"
+        );
+    }
+
     /// Bounds lookup for a formatted document tab selector:
     /// debug_bounds takes a static str while tab selectors are
     /// formatted from stable ids, so the (test-only, handful of)
@@ -3380,6 +3616,28 @@ mod tests {
             let _ = model.set_series(Some("Dirty Series".to_owned()), cx);
         });
         cx.run_until_parked();
+    }
+
+    /// Topmost non-transparent fill painted exactly over 'bounds'.
+    /// Kit buttons paint their variant background on the root quad,
+    /// and painted quads stay unclipped in scaled pixels, so a
+    /// dialog choice's fill can be asserted without rasterizing
+    /// the frame. The dialog scrim spans the window and never
+    /// matches an individual button's bounds.
+    fn painted_button_fill(
+        cx: &mut gpui_kit::VisualTestContext,
+        bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+    ) -> gpui_kit::Background {
+        cx.update(|window, _cx| {
+            let scaled = bounds.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.bounds == scaled && !quad.background.is_transparent())
+                .max_by_key(|quad| quad.order)
+                .map(|quad| quad.background)
+                .unwrap_or_else(|| panic!("a button fill is painted at {bounds:?}"))
+        })
     }
 
     /// Document tab close actions (P4-03, #122): the tab-bar
@@ -3549,6 +3807,12 @@ mod tests {
 
         cx.update(init_app);
         let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        // The strip under test is ready-state chrome (ON-02 hides it
+        // while setup is mandatory); pin the gate so the shared store
+        // cannot decide the assertion.
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx);
+        });
         cx.update(|window, cx| window.render_frame(cx));
         let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
 
@@ -4166,6 +4430,8 @@ mod tests {
     /// Discard deletes the backup and notes the tab.
     #[gpui_kit::test]
     fn autosave_prompt_load_recovers_and_discard_clears(cx: &mut TestAppContext) {
+        use gpui_kit::component::ActiveTheme as _;
+
         use super::tab_bar::DocumentTabId;
         use crate::features::project::autosave::{
             AutosaveFound, write_autosave_in_root,
@@ -4209,6 +4475,13 @@ mod tests {
         // DL-01: the autosave dialog's choices end on the body's
         // trailing edge (DialogFooter), not at its leading edge.
         crate::platform::errors::test_support::render_dialog(&mut vcx);
+        // DL-02: settle the dialog entrance so the painted bounds
+        // and fills are at rest before reading them.
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
         let body = vcx
             .debug_bounds(super::close_guard::AUTOSAVE_BODY_SELECTOR)
             .expect("autosave dialog body is drawn");
@@ -4225,6 +4498,24 @@ mod tests {
         assert!(
             later.left() - body.left() > body.right() - load.right(),
             "the footer group sits at the trailing edge: body {body:?}, Later {later:?}"
+        );
+
+        // DL-02: Discard keeps Iced's danger fill; Later stays
+        // neutral.
+        let discard = vcx
+            .debug_bounds(super::close_guard::AUTOSAVE_DISCARD_SELECTOR)
+            .expect("Discard button is drawn");
+        let danger_fill: gpui_kit::Background =
+            vcx.update(|_window, cx| cx.theme().tokens.button_danger.into());
+        assert_eq!(
+            painted_button_fill(&mut vcx, discard),
+            danger_fill,
+            "Discard paints the kit danger fill"
+        );
+        assert_ne!(
+            painted_button_fill(&mut vcx, later),
+            danger_fill,
+            "Later stays a neutral outline"
         );
 
         shell.update(cx, |shell, cx| shell.load_autosave(cx));
@@ -4357,6 +4648,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         use gpui_kit::AppContext as _;
+        use gpui_kit::component::ActiveTheme as _;
         use gpui_kit::{Modifiers, MouseButton, VisualTestContext, WindowOptions};
 
         fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
@@ -4405,6 +4697,13 @@ mod tests {
         vcx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
         vcx.update(|window, cx| window.render_frame(cx));
+        // DL-02: settle the dialog entrance so the painted bounds and
+        // fills are at rest before reading them.
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
 
         let body = vcx
             .debug_bounds(super::close_guard::CLOSE_BODY_SELECTOR)
@@ -4412,11 +4711,9 @@ mod tests {
         let save_all = vcx
             .debug_bounds(super::close_guard::CLOSE_SAVE_ALL_SELECTOR)
             .expect("Save All button is drawn");
-        assert!(
-            vcx.debug_bounds(super::close_guard::CLOSE_WITHOUT_SELECTOR)
-                .is_some(),
-            "Close Without Saving button is drawn"
-        );
+        let discard = vcx
+            .debug_bounds(super::close_guard::CLOSE_WITHOUT_SELECTOR)
+            .expect("Close Without Saving button is drawn");
         let cancel = vcx
             .debug_bounds(super::close_guard::CLOSE_CANCEL_SELECTOR)
             .expect("Cancel button is drawn");
@@ -4429,6 +4726,20 @@ mod tests {
         assert!(
             cancel.left() - body.left() > body.right() - save_all.right(),
             "the footer group sits at the trailing edge: body {body:?}, Cancel {cancel:?}"
+        );
+        // DL-02: Close Without Saving keeps Iced's danger fill;
+        // Cancel stays neutral.
+        let danger_fill: gpui_kit::Background =
+            vcx.update(|_window, cx| cx.theme().tokens.button_danger.into());
+        assert_eq!(
+            painted_button_fill(&mut vcx, discard),
+            danger_fill,
+            "Close Without Saving paints the kit danger fill"
+        );
+        assert_ne!(
+            painted_button_fill(&mut vcx, cancel),
+            danger_fill,
+            "Cancel stays a neutral outline"
         );
         vcx.simulate_mouse_down(cancel.center(), MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_up(cancel.center(), MouseButton::Left, Modifiers::default());
@@ -4697,6 +5008,15 @@ mod tests {
             2,
             "the folder intake must supply both pages"
         );
+
+        // NP-01: a save location is required before Create. Pick the
+        // temp folder's project file the way the Change picker does.
+        let destination = dir.join(format!("{name}.mmtl"));
+        vcx.update(|window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.set_destination(destination, window, cx);
+            });
+        });
 
         // Create: submit is the Create button's handler body.
         vcx.update(|window, cx| {

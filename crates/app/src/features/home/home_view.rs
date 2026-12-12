@@ -81,7 +81,7 @@ use super::rows::{
 use super::sidebar::HomeSidebar;
 use super::states::{HomeErrorState, HomeListState, HomeLoadingState};
 use crate::features::project::commands::OpenProject;
-use crate::shell::theme::{panel_bg, panel_text};
+use crate::shell::theme::{design_rems, panel_bg, panel_text};
 
 /// Max rows shown in the Recent view (legacy `.take(10)`; the store
 /// caps recents at the same bound).
@@ -1153,7 +1153,7 @@ impl HomeView {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .gap(px(2.))
+                .gap(design_rems(2.))
                 .overflow_y_scroll()
                 .track_scroll(&self.list_scroll)
                 .children(row_elements)
@@ -1165,14 +1165,14 @@ impl HomeView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .gap(px(16.))
-            .p(px(16.))
-            .rounded(px(12.))
+            .gap(design_rems(16.))
+            .p(design_rems(16.))
+            .rounded(design_rems(12.))
             .overflow_hidden()
             .bg(panel_bg())
             .child(
                 div()
-                    .text_size(px(22.))
+                    .text_size(design_rems(22.))
                     .text_color(panel_text())
                     .child(title),
             )
@@ -1182,7 +1182,7 @@ impl HomeView {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .gap(px(6.))
+                    .gap(design_rems(6.))
                     .child(ProjectListHeader::new(show_series))
                     .child(body),
             )
@@ -1246,8 +1246,8 @@ impl Render for HomeView {
             .flex()
             .items_stretch()
             .size_full()
-            .p(px(16.))
-            .gap(px(12.))
+            .p(design_rems(16.))
+            .gap(design_rems(12.))
             .child(HomeSidebar::new(
                 self.snapshot.recents().len(),
                 series_items,
@@ -1275,7 +1275,10 @@ mod tests {
     use easyscanlate_settings::RecentProject;
     use easyscanlate_settings::series::TrackedProject;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext, px};
+
+    use super::super::rows::HOME_LIST_HEADER_SELECTOR;
+    use super::super::sidebar::SIDEBAR_ID;
 
     fn recent(path: &str, last_opened: i64) -> RecentProject {
         RecentProject {
@@ -1467,6 +1470,44 @@ mod tests {
         cx.update(crate::bootstrap::init_app);
         let (_view, cx) = cx.add_window_view(|_window, cx| HomeView::with_snapshot(sample_snapshot(), cx));
         cx.update(|window, cx| window.render_frame(cx));
+    }
+
+    /// TH-01 zoom gate: the sidebar card and the table header are
+    /// rem-based, so a 24px base font doubles both instead of leaving
+    /// fixed columns/text beside rem row heights.
+    #[gpui_kit::test]
+    fn home_geometry_tracks_rem_zoom(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let (_view, vcx) =
+            cx.add_window_view(|_window, cx| HomeView::with_snapshot(sample_snapshot(), cx));
+        let measure = |vcx: &mut VisualTestContext, rem: f32| {
+            vcx.update(|window, _cx| window.set_rem_size(px(rem)));
+            vcx.update(|window, cx| window.render_frame(cx));
+            vcx.run_until_parked();
+            let sidebar = f32::from(
+                vcx.debug_bounds(SIDEBAR_ID)
+                    .expect("sidebar is drawn")
+                    .size
+                    .width,
+            );
+            let header = f32::from(
+                vcx.debug_bounds(HOME_LIST_HEADER_SELECTOR)
+                    .expect("list header is drawn")
+                    .size
+                    .height,
+            );
+            (sidebar, header)
+        };
+        let (narrow_sidebar, narrow_header) = measure(vcx, 12.0);
+        let (wide_sidebar, wide_header) = measure(vcx, 24.0);
+        assert!(
+            (wide_sidebar / narrow_sidebar - 2.0).abs() < 0.05,
+            "sidebar width should double: {wide_sidebar} vs {narrow_sidebar}"
+        );
+        assert!(
+            (wide_header / narrow_header - 2.0).abs() < 0.05,
+            "header height should double with its text: {wide_header} vs {narrow_header}"
+        );
     }
     /// Keyboard traversal (#105 acceptance): arrows walk the
     /// unified stops - Recent, the Series group header, each

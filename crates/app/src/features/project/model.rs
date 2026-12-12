@@ -26,10 +26,11 @@
 //!   `src/app/state.rs`, which set `dirty = true` for every
 //!   variant; keeping it in the wrapper means editors no longer
 //!   re-derive the flag from events.
-//! - Save-state changes are *not* `ModelEvent`s (no such variant
-//!   exists): [`ProjectModel::mark_saved`],
-//!   [`ProjectModel::replace_loaded_project`], and
-//!   [`ProjectModel::set_status`] only `notify()` observers.
+//! - Save/load-state changes are *not* `ModelEvent`s (no such
+//!   variant exists): [`ProjectModel::mark_saved`],
+//!   [`ProjectModel::replace_loaded_project`],
+//!   [`ProjectModel::begin_load`]/[`ProjectModel::finish_load`],
+//!   and [`ProjectModel::set_status`] only `notify()` observers.
 //! - The inner [`Project`] is private. There is deliberately no
 //!   `project_mut` escape hatch - bypassing the wrapper would
 //!   skip dirty tracking, notification, and events. Pure
@@ -65,6 +66,14 @@ pub(crate) struct ProjectModel {
     dirty: bool,
     mmtl_path: Option<PathBuf>,
     status: SharedString,
+    /// A `.mmtl` load is in flight for this model (the project-open
+    /// splash gate; set by the P4-02 loader and cleared when its
+    /// result lands).
+    loading: bool,
+    /// Monotonic load counter: the splash status animation keys on
+    /// it so every new open restarts the 6s cycle instead of
+    /// resuming the previous load's stage.
+    load_generation: u64,
     /// Retained extraction guard + inpaint files of the last
     /// loaded project (P4-02; see io::LoadedAssets). None
     /// for a fresh or test-ui fake model. Kept across saves:
@@ -83,6 +92,8 @@ impl ProjectModel {
             dirty: false,
             mmtl_path: None,
             status: SharedString::from(""),
+            loading: false,
+            load_generation: 0,
             loaded_assets: None,
         }
     }
@@ -129,6 +140,37 @@ impl ProjectModel {
         }
     }
 
+    /// Whether a `.mmtl` load is in flight for this model.
+    pub(crate) fn is_loading(&self) -> bool {
+        self.loading
+    }
+
+    /// Generation of the current (or last completed) load; the
+    /// project-open splash keys its status animation on it.
+    pub(crate) fn load_generation(&self) -> u64 {
+        self.load_generation
+    }
+
+    /// Mark an off-thread load in flight and set its status line
+    /// ("Loading <path>...", legacy placeholder wording). Load
+    /// state is construction-equivalent: no dirty change and no
+    /// `ModelEvent`, only an observer notification.
+    pub(crate) fn begin_load(&mut self, status: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.loading = true;
+        self.load_generation = self.load_generation.wrapping_add(1);
+        self.status = status.into();
+        cx.notify();
+    }
+
+    /// Clear the in-flight flag once the loader resolved (success
+    /// or failure). Observe-only, like `begin_load`.
+    pub(crate) fn finish_load(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            self.loading = false;
+            cx.notify();
+        }
+    }
+
     /// Record a successful save to `mmtl_path`: stores the path
     /// and clears the dirty flag. Observe-only - no `ModelEvent`
     /// variant describes a save.
@@ -158,6 +200,7 @@ impl ProjectModel {
         self.mmtl_path = Some(mmtl_path);
         self.loaded_assets = Some(assets);
         self.dirty = false;
+        self.loading = false;
         self.status = status;
         cx.notify();
     }
@@ -177,6 +220,7 @@ impl ProjectModel {
     ) {
         self.project = project;
         self.dirty = true;
+        self.loading = false;
         self.status = status;
         cx.notify();
     }
@@ -679,6 +723,50 @@ mod tests {
         let loaded = ProjectModel::with_mmtl_path(Project::new(), PathBuf::from("a.mmtl"));
         assert_eq!(loaded.mmtl_path(), Some(Path::new("a.mmtl")));
         assert!(!loaded.is_dirty());
+    }
+
+    /// Load state (SH-01, #323): the project-open splash gates on
+    /// `is_loading`; entering/leaving a load is construction-
+    /// equivalent (notifies only) and every open bumps the
+    /// generation the splash animation keys on.
+    #[gpui_kit::test]
+    fn load_state_tracks_in_flight_loads_without_dirtying(cx: &mut TestAppContext) {
+        let (model, recorder) = setup(cx);
+        assert!(!model.update(cx, |model, _cx| model.is_loading()));
+        assert_eq!(model.update(cx, |model, _cx| model.load_generation()), 0);
+
+        let generation = model.update(cx, |model, cx| {
+            model.begin_load("Loading chapter.mmtl...", cx);
+            model.load_generation()
+        });
+        cx.run_until_parked();
+        assert!(model.update(cx, |model, _cx| model.is_loading()));
+        assert_eq!(generation, 1);
+        assert_eq!(
+            model.update(cx, |model, _cx| model.status().as_str().to_owned()),
+            "Loading chapter.mmtl..."
+        );
+        assert!(!is_dirty(cx, &model), "a load never dirties the model");
+        assert!(events(cx, &recorder).is_empty());
+        assert_eq!(observed(cx, &recorder), 1);
+
+        model.update(cx, |model, cx| model.finish_load(cx));
+        cx.run_until_parked();
+        assert!(!model.update(cx, |model, _cx| model.is_loading()));
+        assert_eq!(observed(cx, &recorder), 2);
+
+        // Finishing an idle model is a no-op.
+        model.update(cx, |model, cx| model.finish_load(cx));
+        cx.run_until_parked();
+        assert_eq!(observed(cx, &recorder), 2);
+
+        // Every open bumps the generation so the splash restarts
+        // its status cycle.
+        let generation = model.update(cx, |model, cx| {
+            model.begin_load("Loading other.mmtl...", cx);
+            model.load_generation()
+        });
+        assert_eq!(generation, 2);
     }
 
     #[gpui_kit::test]

@@ -27,6 +27,8 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::*;
 
+use crate::shell::theme::design_rems;
+
 /// Tile side in pixels (legacy reduced 56pt square).
 const TILE_SIDE: f32 = 36.0;
 
@@ -183,7 +185,7 @@ impl RenderOnce for PresetsGrid {
             .gap_2()
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(design_rems(12.0))
                     .text_color(theme.muted_foreground)
                     .child("Presets"),
             )
