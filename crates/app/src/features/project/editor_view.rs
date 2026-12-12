@@ -4322,6 +4322,87 @@ mod tests {
         });
     }
 
+    /// Acceptance (#296): a viewer click reveals the clicked
+    /// entry's Results row. With more rows than the pane can
+    /// show, the row starts outside the virtual list's drawn
+    /// range and the Results list scrolls it into view, while
+    /// the editor selection and the Results highlight agree on
+    /// the same id.
+    #[gpui_kit::test]
+    fn viewer_click_reveals_off_screen_results_row(cx: &mut TestAppContext) {
+        use crate::features::project::panels::results::entry_row_selector;
+        use crate::features::project::viewer::interaction::move_resize::MoveResizeEvent;
+        use easyscanlate_model::{EntrySource, NewEntry, Quad};
+
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        // Overflow the Results pane so the last row is outside
+        // the drawn range before the click.
+        let extra: Vec<NewEntry> = (0..200)
+            .map(|i| NewEntry {
+                source: EntrySource::AutoOcr,
+                text: format!("overflow entry {i}"),
+                score: 0.9,
+                quad: Quad {
+                    points: [[10.0, 10.0], [110.0, 10.0], [110.0, 30.0], [10.0, 30.0]],
+                },
+            })
+            .collect();
+        let target = model
+            .update(cx, |model, cx| model.append_ocr_for_image(fake.image_id, extra, cx))
+            .expect("non-empty overflow batch")
+            .last()
+            .copied()
+            .expect("overflow batch has rows");
+
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.simulate_resize(size(px(1024.0), px(600.0)));
+        redraw(&mut vcx);
+        redraw(&mut vcx);
+
+        let row_selector: &'static str = Box::leak(entry_row_selector(target).into_boxed_str());
+        assert!(
+            vcx.debug_bounds(row_selector).is_none(),
+            "the target row starts outside the drawn range"
+        );
+
+        let viewer_state = editor.read_with(vcx, |editor, cx| {
+            editor.viewer_panel().read(cx).viewer_state().clone()
+        });
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |_state, cx| {
+                cx.emit(MoveResizeEvent::EntryClicked {
+                    page_index: 0,
+                    id: target,
+                });
+            });
+        });
+        vcx.run_until_parked();
+        redraw(&mut vcx);
+
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(editor.selected_entry(), Some((fake.image_id, target)));
+            assert_eq!(
+                editor.results_panel().read(cx).selected_entry(),
+                Some(target),
+                "Results highlights the viewer-selected entry"
+            );
+        });
+        let row = vcx
+            .debug_bounds(row_selector)
+            .expect("the revealed row is drawn");
+        let results = vcx
+            .debug_bounds(RESULTS_PANEL_SELECTOR)
+            .expect("results panel drawn");
+        assert!(
+            row.origin.y >= results.origin.y
+                && row.bottom_right().y <= results.bottom_right().y,
+            "the revealed row sits inside the Results pane: row {row:?}, panel {results:?}"
+        );
+    }
+
     /// Acceptance (#259): entering a manual mode and deleting
     /// the selected entry clear the viewer snapshot, the
     /// Results highlight, and the Styling binding together,
