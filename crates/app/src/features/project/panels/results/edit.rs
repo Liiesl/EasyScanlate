@@ -53,6 +53,7 @@
 
 use easyscanlate_model::EntryId;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::*;
 
@@ -260,6 +261,7 @@ pub(super) fn render_edit_row(
 mod tests {
     use easyscanlate_model::{EntryId, EntrySource, NewEntry, Project, Quad};
     use gpui_kit::component::input::TextareaState;
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Entity, Focusable, TestAppContext, VisualTestContext};
 
     use super::panel_edit_selector;

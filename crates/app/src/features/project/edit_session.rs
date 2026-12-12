@@ -63,7 +63,9 @@
 
 use easyscanlate_model::EntryId;
 use gpui_kit::component::input::TextareaState;
-use gpui_kit::{App, Entity, FocusHandle, Focusable as _, Subscription, Window};
+use gpui_kit::{
+    App, AppContext as _, Entity, FocusHandle, Focusable as _, Subscription, Window,
+};
 
 use crate::features::project::model::ProjectModel;
 
