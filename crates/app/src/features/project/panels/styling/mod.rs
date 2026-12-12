@@ -80,7 +80,7 @@ pub(crate) mod sections;
 
 use color_field::ColorPickerView;
 use font::FontComboboxState;
-use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, EDITOR_CARD_TOP};
+use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS};
 use sections::{
     ColorKind, ColorSection, FormatAlignRow, InpaintBackgroundControl, ShadowSection,
     TrailingNumber, TypographySection,
@@ -93,6 +93,10 @@ use sections::{
 pub(crate) const STYLING_PANEL_NAME: &str = "StylingPanel";
 /// Debug selector for the Styling panel body.
 pub(crate) const STYLING_PANEL_SELECTOR: &str = "project-editor-styling-panel";
+/// Debug selector for the Styling page card (the rounded PANEL_BG box
+/// inside the panel's 6px dock margin; ED-01 pins that it starts at the
+/// card row, with no actions-row inset above it).
+pub(crate) const STYLING_CARD_SELECTOR: &str = "project-editor-styling-card";
 /// Debug selector for the Auto Detect button (issue #292).
 pub(crate) const STYLING_AUTO_DETECT_SELECTOR: &str = "project-editor-styling-auto-detect";
 /// Empty-selection hint (legacy panel copy).
@@ -1207,6 +1211,7 @@ impl Render for StylingPanel {
             );
         }
         let card = div()
+            .debug_selector(|| STYLING_CARD_SELECTOR.to_string())
             .flex()
             .flex_col()
             .size_full()
@@ -1240,7 +1245,6 @@ impl Render for StylingPanel {
             .size_full()
             .min_h_0()
             .p(px(EDITOR_CARD_MARGIN))
-            .pt(px(EDITOR_CARD_TOP))
             .child(card)
     }
 }

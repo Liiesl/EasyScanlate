@@ -152,6 +152,20 @@ pub(crate) const DOCK_SCHEMA_VERSION: usize = 1;
 /// disk.
 const DOCK_LAYOUT_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
 
+/// Horizontal chrome the editor lays out left of the Dock (ED-01): the
+/// rail's 6px outer inset, its fixed 36px width and the 12px gutter
+/// before the right column (Iced `GAP`). The default layout resolves its
+/// ratios against the Dock space that remains.
+const DOCK_LEFT_CHROME: f32 = super::panels::EDITOR_CARD_MARGIN
+    + super::toolbar::TOOL_RAIL_WIDTH
+    + super::panels::EDITOR_GAP;
+
+/// Vertical chrome above the Dock (ED-01): the actions row's 6px top
+/// inset, its 30px height and the 6px gap to the first card row.
+const DOCK_TOP_CHROME: f32 = super::panels::EDITOR_CARD_MARGIN
+    + super::panels::ACTIONS_ROW_HEIGHT
+    + super::panels::EDITOR_CARD_MARGIN;
+
 /// Stable persisted name of the Viewer panel.
 pub(crate) const VIEWER_PANEL_NAME: &str = "ViewerPanel";
 
@@ -233,18 +247,6 @@ pub(crate) struct ViewerPanel {
     /// viewer handle on the next render.
     _menu_dismiss_subscription: Option<Subscription>,
     restore_focus_pending: bool,
-    /// Weak handle to the owning editor. The Iced centre column owns
-    /// its own tool rail and Start OCR row, so the Viewer panel draws
-    /// them here and reports intents back through this handle instead
-    /// of leaving the chrome as siblings of the whole dock. None in
-    /// direct panel tests and before the editor finishes construction.
-    editor: Option<WeakEntity<ProjectEditor>>,
-    /// Centre-column chrome snapshots, pushed by the editor at the top
-    /// of its render. The panel cannot read the editor entity during
-    /// its own render (the parent is already mutably borrowed), so the
-    /// editor hands the derived state down instead.
-    rail_snapshot: Option<ToolRailSnapshot>,
-    actions_snapshot: Option<ActionsBarSnapshot>,
 }
 
 impl ViewerPanel {
@@ -283,28 +285,7 @@ impl ViewerPanel {
             manual_selections: Rc::new(Vec::new()),
             selected_snapshot: None,
             edit_session: None,
-            editor: None,
-            rail_snapshot: None,
-            actions_snapshot: None,
         }
-    }
-
-    /// Bind the owning editor so the centre-column chrome can read its
-    /// snapshots and dispatch intents. Called once after construction
-    /// (and again when a dock restore rebuilds this panel).
-    pub(crate) fn set_editor_handle(&mut self, editor: WeakEntity<ProjectEditor>) {
-        self.editor = Some(editor);
-    }
-
-    /// Replace the editor-derived rail/actions snapshots. Called at the
-    /// top of the editor render, before the dock paints this panel.
-    pub(crate) fn set_chrome_snapshots(
-        &mut self,
-        rail: ToolRailSnapshot,
-        actions: ActionsBarSnapshot,
-    ) {
-        self.rail_snapshot = Some(rail);
-        self.actions_snapshot = Some(actions);
     }
 
     /// Forward the viewer element's last published
@@ -642,8 +623,9 @@ impl Panel for ViewerPanel {
         div().child("Viewer")
     }
 
-    /// Iced has no Viewer title bar: the tool rail, Start OCR row and
-    /// the page card are the whole centre column.
+    /// Iced has no Viewer title bar: the page card is the whole
+    /// centre column body (the rail and actions row are dock
+    /// siblings, not panel children).
     fn title_bar(&self, _cx: &App) -> bool {
         false
     }
@@ -806,8 +788,7 @@ impl Render for ViewerPanel {
         // root the dispatch path reaches from here.
         // Page card: the Iced main area is one rounded PANEL_BG card.
         // The overlay controls (mode pill, entry toolbar, save menu and
-        // inline editor) anchor to this card, not to the whole centre
-        // column, so the rail and actions strip stay on the aurora.
+        // inline editor) anchor to this card, not to the whole panel.
         let mut card = div()
             .relative()
             .flex_1()
@@ -1013,101 +994,10 @@ impl Render for ViewerPanel {
                     ),
             );
         }
-        // Centre-column chrome (Iced shell layout): the tool rail is
-        // left of the Start OCR row + page card, not a sibling of the
-        // whole dock. Everything reports back through the editor's
-        // weak handle; the rail starts at the page-card top, while the
-        // actions row sits above only the centre column.
-        let editor_weak = self.editor.clone();
-        if let (Some(editor), Some(rail_snapshot), Some(bar_snapshot)) = (
-            editor_weak.as_ref().and_then(|weak| weak.upgrade()),
-            self.rail_snapshot.clone(),
-            self.actions_snapshot.clone(),
-        ) {
-            let rail_editor = editor.clone();
-            let rail_editor_settings = editor.clone();
-            let rail = ToolRail::new(rail_snapshot)
-                .on_toggle_overlay_text(move |shown, _window, cx| {
-                    rail_editor.update(cx, |this, cx| {
-                        this.set_show_overlay_text(*shown, cx);
-                    });
-                })
-                .on_toggle_inpaint_layer({
-                    let editor = editor.clone();
-                    move |shown, _window, cx| {
-                        editor.update(cx, |this, cx| {
-                            this.set_show_inpaint_layer(*shown, cx);
-                        });
-                    }
-                })
-                .on_manual_mode_change({
-                    let editor = editor.clone();
-                    move |mode, _window, cx| {
-                        editor.update(cx, |this, cx| {
-                            this.set_manual_mode(*mode, cx);
-                        });
-                    }
-                })
-                .on_open_settings(move |_event, _window, cx| {
-                    rail_editor_settings.update(cx, |this, cx| this.open_settings(cx));
-                });
-            let bar_editor_start = editor.clone();
-            let bar_editor_stop = editor.clone();
-            let bar_editor_settings = editor.clone();
-            let bar = ActionsBar::new(bar_snapshot)
-                .on_start_ocr(move |_event, _window, cx| {
-                    bar_editor_start.update(cx, |this, cx| this.start_ocr(cx));
-                })
-                .on_stop_ocr(move |_event, _window, cx| {
-                    bar_editor_stop.update(cx, |this, cx| this.stop_ocr(cx));
-                })
-                .on_open_settings(move |_event, _window, cx| {
-                    bar_editor_settings.update(cx, |this, cx| this.open_settings(cx));
-                });
-            root = root.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
-                    .p(px(super::panels::EDITOR_CARD_MARGIN))
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex_none()
-                            .h_full()
-                            .pt(px(
-                                super::panels::ACTIONS_ROW_HEIGHT
-                                    + super::panels::EDITOR_CARD_MARGIN,
-                            ))
-                            .child(rail),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .child(
-                                div()
-                                    .h(px(super::panels::ACTIONS_ROW_HEIGHT))
-                                    .child(bar),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(super::panels::EDITOR_CARD_MARGIN))
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .child(card),
-                            ),
-                    ),
-            );
-        } else {
-            root = root.child(card);
-        }
+        // The page card fills the Viewer panel body; the rail and actions
+        // row are dock siblings now (ProjectEditor::render), so the card
+        // uses the whole 55% slot.
+        root = root.child(card);
         // Entry context menu (#146): right-click at
         // the pointer and Shift+F10 on the focused
         // panel open the same menu; dismissal (Escape,
@@ -1573,11 +1463,13 @@ fn install_default_layout(
     cx: &mut App,
 ) {
     let viewport = window.viewport_size();
-    // Resolve slots against the space the Dock actually gets: only
-    // the editor's 4px outer frame is outside it now (the rail and
-    // Start OCR row live inside the centre Viewer column).
-    let available_width = (f32::from(viewport.width) - 8.0).max(0.0);
-    let available_height = (f32::from(viewport.height) - 8.0).max(0.0);
+    // Resolve slots against the space the Dock actually gets: the 4px
+    // outer frame, the rail lane on the left and the actions row on top
+    // are outside it now that both are editor-level siblings (ED-01).
+    let available_width =
+        (f32::from(viewport.width) - 8.0 - DOCK_LEFT_CHROME).max(0.0);
+    let available_height =
+        (f32::from(viewport.height) - 8.0 - DOCK_TOP_CHROME).max(0.0);
     let sizes = DefaultLayoutSizes::at(available_width, available_height);
     let layout = layout::default_layout(
         panel_handle(results.clone()),
@@ -1838,14 +1730,6 @@ impl ProjectEditor {
         let results_panel = make_results_panel(window, &model, &session, cx);
         let layers_panel = make_layers_panel(&model, cx);
         let viewer_panel = make_viewer_panel(&model, cx);
-        // The viewer hosts the centre-column chrome (rail + Start OCR)
-        // now, so it needs the editor's weak handle for snapshots and
-        // intent dispatch. Weak: the editor owns the panel, not the
-        // other way around.
-        let editor_handle = cx.weak_entity();
-        viewer_panel.update(cx, |panel, _cx| {
-            panel.set_editor_handle(editor_handle.clone());
-        });
         let styling_panel = make_styling_panel(window, &model, cx);
 
         // Per-project layout persistence (#299): an editor
@@ -3239,12 +3123,6 @@ impl ProjectEditor {
         if let Some(panel) = created.styling {
             self.styling_panel = panel;
         }
-        // A load rebuilt the viewer: re-bind the centre-column chrome
-        // to this editor so its rail/Start OCR controls stay live.
-        let editor_handle = cx.weak_entity();
-        self.viewer_panel.update(cx, |panel, _cx| {
-            panel.set_editor_handle(editor_handle.clone());
-        });
         // A load rebuilt the panels: re-point the selection
         // forwarding at the rebuilt Results panel; the later
         // sync_selected_to_panels re-binds the rebuilt viewer/
@@ -3374,18 +3252,38 @@ impl Render for ProjectEditor {
         // Dock paints; the model observer only flags it because
         // it carries no Window.
         self.apply_pending_layout_restore(window, cx);
-        // The Iced shell is a padded card grid. The rail + Start OCR
-        // row belong to the centre Viewer column now, so the editor
-        // root is just the 4px outer frame (with the 6px card margins,
-        // the Iced 10px OUTER_PADDING) around the Dock. The root stays
-        // the ProjectEditor key-context region #124 binds Actions on.
-        // Push the chrome snapshots before the dock renders the viewer;
-        // the panel must not read this entity during its own render.
+        // The Iced shell is a padded card grid (ui/src/shell/mod.rs:
+        // 149-164): the tool rail is a fixed-width, full-height sibling
+        // of the whole right side and the Start OCR row sits above the
+        // viewer/styling grid. Both live here, around the Dock, so they
+        // survive a closed/inactive Viewer tab; only the 4px outer frame
+        // and the 6px card margins come from the editor root. The root
+        // stays the ProjectEditor key-context region #124 binds Actions
+        // on.
         let (rail_snapshot, bar_snapshot) = self.chrome_snapshots(cx);
-        let viewer_panel = self.viewer_panel.clone();
-        viewer_panel.update(cx, |panel, _cx| {
-            panel.set_chrome_snapshots(rail_snapshot, bar_snapshot);
-        });
+        let rail = ToolRail::new(rail_snapshot)
+            .on_toggle_overlay_text(cx.listener(|this, shown: &bool, _window, cx| {
+                this.set_show_overlay_text(*shown, cx);
+            }))
+            .on_toggle_inpaint_layer(cx.listener(|this, shown: &bool, _window, cx| {
+                this.set_show_inpaint_layer(*shown, cx);
+            }))
+            .on_manual_mode_change(cx.listener(|this, mode: &ManualToolMode, _window, cx| {
+                this.set_manual_mode(*mode, cx);
+            }))
+            .on_open_settings(cx.listener(|this, _event, _window, cx| {
+                this.open_settings(cx);
+            }));
+        let bar = ActionsBar::new(bar_snapshot)
+            .on_start_ocr(cx.listener(|this, _event, _window, cx| {
+                this.start_ocr(cx);
+            }))
+            .on_stop_ocr(cx.listener(|this, _event, _window, cx| {
+                this.stop_ocr(cx);
+            }))
+            .on_open_settings(cx.listener(|this, _event, _window, cx| {
+                this.open_settings(cx);
+            }));
         // Translation failures (#297): the results panel cannot
         // read the editor-owned run, so push the retained
         // per-entry failures and the bulk-busy gate down before
@@ -3447,10 +3345,49 @@ impl Render for ProjectEditor {
             .p(px(4.0))
             .child(
                 div()
+                    .flex()
+                    .flex_row()
+                    .h_full()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .child(self.dock_area.clone().into_any_element()),
+                    .gap(px(super::panels::EDITOR_GAP))
+                    .child(
+                        // Iced OUTER_PADDING: the rail's inset matches the
+                        // cards' 6px dock margins + the 4px root frame, so
+                        // it starts at the actions row's top and runs to
+                        // the card bottom (full height of the right side).
+                        div()
+                            .flex_none()
+                            .h_full()
+                            .pl(px(super::panels::EDITOR_CARD_MARGIN))
+                            .pt(px(super::panels::EDITOR_CARD_MARGIN))
+                            .pb(px(super::panels::EDITOR_CARD_MARGIN))
+                            .child(rail),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .pt(px(super::panels::EDITOR_CARD_MARGIN))
+                                    .pr(px(super::panels::EDITOR_CARD_MARGIN))
+                                    .child(bar),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .mt(px(super::panels::EDITOR_CARD_MARGIN))
+                                    .child(self.dock_area.clone().into_any_element()),
+                            ),
+                    ),
             )
     }
 }
@@ -3491,11 +3428,12 @@ mod tests {
         LAYERS_VISIBILITY_SELECTOR, layer_delete_selector, layer_repaint_selector,
         layer_row_selector,
     };
+    use crate::features::project::panels::styling::STYLING_CARD_SELECTOR;
     use crate::features::project::runs::export::ExportPageResult;
     use crate::features::project::toolbar::{
         ManualToolMode, TOOL_RAIL_INPAINT_LAYER_SELECTOR, TOOL_RAIL_MANUAL_GROUP_SELECTOR,
         TOOL_RAIL_MANUAL_OCR_SELECTOR, TOOL_RAIL_OVERLAY_TOGGLE_SELECTOR, TOOL_RAIL_SELECTOR,
-        TOOL_RAIL_SETTINGS_SELECTOR,
+        TOOL_RAIL_SETTINGS_SELECTOR, TOOL_RAIL_WIDTH,
     };
     use crate::features::project::viewer::PageView;
 
@@ -3737,6 +3675,148 @@ mod tests {
         assert!(
             (results_share - 0.70).abs() < 0.04,
             "results share of left column is 0.70, got {results_share}"
+        );
+    }
+
+    /// Acceptance (ED-01): the tool rail and Start OCR row are Dock
+    /// siblings, not Viewer-panel children (Iced shell/mod.rs:149-164).
+    /// The rail is the fixed 36px lane at the Iced OUTER_PADDING inset,
+    /// full height of the right side: it starts level with the actions
+    /// row and ends at the card bottom. The actions row spans the
+    /// viewer+styling region, the Styling card starts on the same card
+    /// row as the Viewer card (no 42px actions-row inset inside the
+    /// panel), and both chrome strips stay mounted while the Viewer tab
+    /// is inactive.
+    #[gpui_kit::test]
+    fn editor_chrome_is_a_full_height_dock_sibling(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let model = fake_model(cx);
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            ProjectEditor::new(window, model.clone(), cx)
+        });
+        cx.simulate_resize(size(px(1024.), px(600.)));
+        redraw(cx);
+        redraw(cx);
+
+        let editor_bounds = cx.debug_bounds(EDITOR_SELECTOR).expect("editor drawn");
+        let rail = cx.debug_bounds(TOOL_RAIL_SELECTOR).expect("rail drawn");
+        let actions = cx
+            .debug_bounds(ACTIONS_BAR_SELECTOR)
+            .expect("actions bar drawn");
+        let viewer = cx.debug_bounds(VIEWER_PANEL_SELECTOR).expect("viewer drawn");
+        let styling = cx
+            .debug_bounds(STYLING_PANEL_SELECTOR)
+            .expect("styling drawn");
+        let styling_card = cx
+            .debug_bounds(STYLING_CARD_SELECTOR)
+            .expect("styling card drawn");
+
+        let top = |b: &gpui_kit::Bounds<gpui_kit::Pixels>| f32::from(b.origin.y);
+        let bottom = |b: &gpui_kit::Bounds<gpui_kit::Pixels>| {
+            f32::from(b.origin.y) + f32::from(b.size.height)
+        };
+        let left = |b: &gpui_kit::Bounds<gpui_kit::Pixels>| f32::from(b.origin.x);
+        let right = |b: &gpui_kit::Bounds<gpui_kit::Pixels>| {
+            f32::from(b.origin.x) + f32::from(b.size.width)
+        };
+
+        // The rail is the fixed 36px lane and the full height of the
+        // right side: level with the actions row's top, ending at the
+        // cards' bottom edge (Iced OUTER_PADDING 10 both ways).
+        assert!(
+            (f32::from(rail.size.width) - TOOL_RAIL_WIDTH).abs() < 0.5,
+            "rail keeps the fixed Iced width, got {:?}",
+            rail.size.width
+        );
+        assert!(
+            (top(&rail) - top(&actions)).abs() < 1.0,
+            "rail starts level with the actions row: rail {rail:?}, actions {actions:?}"
+        );
+        assert!(
+            (bottom(&rail) - (bottom(&editor_bounds) - 10.0)).abs() < 1.0,
+            "rail runs to the card bottom: rail {rail:?}, editor {editor_bounds:?}"
+        );
+        // The rail is no longer inside the Viewer panel's slot; the
+        // page card uses the whole 55% column.
+        assert!(
+            right(&rail) <= left(&viewer) + 0.5,
+            "rail sits left of the Viewer slot: rail {rail:?}, viewer {viewer:?}"
+        );
+        // The actions row spans viewer+styling (Iced: above the grid,
+        // not above the centre card only).
+        assert!(
+            left(&actions) <= left(&viewer) + 0.5,
+            "actions row starts at the Viewer slot: actions {actions:?}, viewer {viewer:?}"
+        );
+        assert!(
+            right(&actions) >= right(&styling) - 0.5,
+            "actions row spans through the Styling column: actions {actions:?}, styling {styling:?}"
+        );
+        assert!(
+            bottom(&actions) <= top(&viewer) + 0.5,
+            "actions row sits above the viewer grid: actions {actions:?}, viewer {viewer:?}"
+        );
+        // Styling starts on the shared card row: only the 6px dock
+        // margin above its card, no panel-local 42px actions inset.
+        assert!(
+            (top(&styling_card) - top(&styling) - 6.0).abs() < 1.0,
+            "styling card sits at its dock margin: card {styling_card:?}, panel {styling:?}"
+        );
+        assert!(
+            (top(&styling_card) - (top(&viewer) + 6.0)).abs() < 1.0,
+            "styling card shares the viewer card row: card {styling_card:?}, viewer {viewer:?}"
+        );
+
+        // Inactive Viewer tab: the chrome stays (the panel no longer
+        // owns it). Moving Results into the Viewer group activates
+        // Results and leaves Viewer undrawn.
+        cx.update(|window, cx| {
+            let (results_id, viewer_node) = editor.update(cx, |editor, cx| {
+                let results_id = PanelId::from(editor.results_panel().entity_id());
+                let viewer_id = PanelId::from(editor.viewer_panel().entity_id());
+                let area = editor.dock_area().read(cx);
+                let tree = area.layout(DockPlacement::Center).expect("center tree");
+                let node = tree.find_panel_node(viewer_id).expect("viewer node");
+                (results_id, node)
+            });
+            editor.update(cx, |editor, cx| {
+                editor.dock_area().update(cx, |area, cx| {
+                    area.move_panel(
+                        results_id,
+                        InsertTarget::Tabs {
+                            node: viewer_node,
+                            ix: None,
+                            activate: true,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            });
+        });
+        cx.run_until_parked();
+        redraw(cx);
+        assert!(
+            cx.debug_bounds(VIEWER_PANEL_SELECTOR).is_none(),
+            "Viewer is an inactive tab"
+        );
+        let rail_after = cx
+            .debug_bounds(TOOL_RAIL_SELECTOR)
+            .expect("rail survives an inactive Viewer tab");
+        let actions_after = cx
+            .debug_bounds(ACTIONS_BAR_SELECTOR)
+            .expect("actions row survives an inactive Viewer tab");
+        assert_eq!(
+            (f32::from(rail_after.origin.x), f32::from(rail_after.origin.y)),
+            (f32::from(rail.origin.x), f32::from(rail.origin.y))
+        );
+        assert_eq!(
+            f32::from(rail_after.size.height),
+            f32::from(rail.size.height)
+        );
+        assert_eq!(
+            f32::from(actions_after.size.width),
+            f32::from(actions.size.width)
         );
     }
 
