@@ -69,7 +69,9 @@ use gpui_kit::component::dock::{
     BasePanel, DockArea, DockAreaState, DockEvent, DockSkin, Panel, PanelEvent, panel_handle,
     register_panel,
 };
-use gpui_kit::component::input::{InputEvent, TextareaState};
+use gpui_kit::component::input::InputEvent;
+#[cfg(test)]
+use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
 
 use easyscanlate_model::{EntryId, ImageId};
@@ -100,7 +102,9 @@ use super::runs::inpaint::InpaintRun;
 use super::runs::ocr::OcrRun;
 use super::runs::segment::SegmentRun;
 use super::runs::style::StyleRun;
-use super::runs::translate::{EntryFailure, TranslateRun};
+use super::runs::translate::TranslateRun;
+#[cfg(test)]
+use super::runs::translate::EntryFailure;
 use crate::services::engine_dispatch::EngineDispatch;
 use crate::settings_state::SettingsSnapshot;
 // The Styling panel owns its stable persisted name and

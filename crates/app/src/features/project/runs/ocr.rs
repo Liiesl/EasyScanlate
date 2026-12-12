@@ -533,6 +533,7 @@ impl OcrRun {
         let run_id = self.mint_run_id();
         let total = plan.plans.len();
         self.plan = Some(plan);
+        #[cfg(test)]
         self.failures.clear();
         self.staged.clear();
         self.next_commit = 0;

@@ -243,9 +243,10 @@ impl TranslateRun {
         let run_id = self.mint_run_id();
         let total = plan.jobs.len();
         #[cfg(test)]
-        self.target = Some(plan.target.clone());
-        #[cfg(test)]
-        self.failures.clear();
+        {
+            self.target = Some(plan.target.clone());
+            self.failures.clear();
+        }
         self.pending = Some(PendingRun::Batch(plan.clone()));
         self.status = TranslateRunStatus::Running { run_id, total };
         cx.notify();
@@ -290,9 +291,10 @@ impl TranslateRun {
         let run_id = self.mint_run_id();
         let total = 1;
         #[cfg(test)]
-        self.target = Some(plan.target.clone());
-        #[cfg(test)]
-        self.failures.clear();
+        {
+            self.target = Some(plan.target.clone());
+            self.failures.clear();
+        }
         self.pending = Some(PendingRun::Retranslate(plan.clone()));
         self.status = TranslateRunStatus::Running { run_id, total };
         cx.notify();

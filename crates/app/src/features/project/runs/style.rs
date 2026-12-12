@@ -561,13 +561,13 @@ impl StyleRun {
                     });
                 }
             }
-            Err(reason) => {
+            Err(_reason) => {
                 self.failed += 1;
                 #[cfg(test)]
                 self.failures.push(StyleFailure {
                     image_id: unit.image_id,
                     entry_id: unit.entry_id,
-                    reason,
+                    reason: _reason,
                 });
             }
         }
