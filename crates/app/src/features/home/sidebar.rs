@@ -49,6 +49,8 @@ pub(crate) const NEW_PROJECT_LABEL: &str = "New Project";
 pub(crate) const OPEN_PROJECT_BUTTON_ID: &str = "home-open-project";
 /// Open Project button label (legacy wording).
 pub(crate) const OPEN_PROJECT_LABEL: &str = "Open Project";
+/// Stable id of the footer settings (gear) button.
+pub(crate) const SETTINGS_BUTTON_ID: &str = "home-settings";
 
 /// Sidebar width / card geometry, matching the legacy Iced values
 /// (all `scale::s`, so rems: the card widens with `ui_font_size`
@@ -197,7 +199,10 @@ fn series_header(
 }
 
 /// Footer action: full-width panel button with an optional leading
-/// icon, matching the legacy panel button style.
+/// icon, matching the legacy panel button style. Iced's `button_style`
+/// rests on the panel PANEL_BG and only brightens on hover/press
+/// (`ui/src/panel/mod.rs:32-35`); painting the hover fill at rest left
+/// the whole CTA stack permanently lit (HM-02).
 fn footer_button(
     id: &'static str,
     label: SharedString,
@@ -216,10 +221,11 @@ fn footer_button(
         .px(design_rems(12.))
         .py(FOOTER_BUTTON_PADDING)
         .rounded(FOOTER_BUTTON_RADIUS)
-        .bg(panel_hover())
+        .bg(panel_bg())
         .text_size(NAV_TEXT_SIZE)
         .text_color(panel_text())
-        .hover(|style| style.bg(panel_pressed()))
+        .hover(|style| style.bg(panel_hover()))
+        .active(|style| style.bg(panel_pressed()))
         .on_click(move |event, window, cx| handler(event, window, cx));
     if let Some(handle) = focus_handle {
         button = button.track_focus(handle);
@@ -293,7 +299,8 @@ impl RenderOnce for HomeSidebar {
 
         let settings_handler = self.on_settings.clone();
         let settings = div()
-            .id("home-settings")
+            .id(SETTINGS_BUTTON_ID)
+            .debug_selector(|| SETTINGS_BUTTON_ID.to_string())
             .flex()
             .items_center()
             .justify_center()
@@ -301,9 +308,10 @@ impl RenderOnce for HomeSidebar {
             .h(GEAR_BUTTON_SIZE)
             .flex_shrink_0()
             .rounded(FOOTER_BUTTON_RADIUS)
-            .bg(panel_hover())
+            .bg(panel_bg())
             .text_color(panel_text())
-            .hover(|style| style.bg(panel_pressed()))
+            .hover(|style| style.bg(panel_hover()))
+            .active(|style| style.bg(panel_pressed()))
             .on_click(move |event, window, cx| settings_handler(event, window, cx))
             .child(Icon::new(IconName::Settings).with_size(px(16.)));
 
@@ -345,7 +353,8 @@ impl RenderOnce for HomeSidebar {
 mod tests {
     use super::{
         NEW_PROJECT_BUTTON_ID, NEW_PROJECT_LABEL, OPEN_PROJECT_BUTTON_ID, OPEN_PROJECT_LABEL,
-        RECENT_ITEM_ID, SIDEBAR_ID, SERIES_TOGGLE_ID, recent_label, series_item_id,
+        RECENT_ITEM_ID, SIDEBAR_ID, SERIES_TOGGLE_ID, SETTINGS_BUTTON_ID, recent_label,
+        series_item_id,
     };
 
     #[test]
@@ -373,5 +382,7 @@ mod tests {
         // Open Project keeps the id #269 introduced for the footer.
         assert_eq!(OPEN_PROJECT_BUTTON_ID, "home-open-project");
         assert_eq!(OPEN_PROJECT_LABEL, "Open Project");
+        // The gear keeps its original id.
+        assert_eq!(SETTINGS_BUTTON_ID, "home-settings");
     }
 }

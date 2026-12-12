@@ -79,10 +79,8 @@ use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    InteractiveElement,
-    IntoElement,
-    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement, Styled as _,
-    Subscription, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement as _, Render, Rems, SharedString,
+    StatefulInteractiveElement, Styled as _, Subscription, Window, div,
 };
 
 use easyscanlate_translation_session::TranslationSession;
@@ -91,6 +89,7 @@ use crate::features::project::model::ProjectModel;
 use crate::settings_state::SettingsState;
 use crate::platform::updater::UpdateFlow;
 use crate::shell::services::UpdaterHandle;
+use crate::shell::theme::design_rems;
 
 use super::manage_models::ManageModelsDialog;
 use super::navigation::{SettingsNavigation, SettingsTab};
@@ -101,17 +100,23 @@ use super::tabs::inpaint::InpaintTab;
 use super::tabs::project::ProjectTab;
 use super::tabs::translation::TranslationTab;
 
-/// Requested width of the settings dialog. The Dialog layer
-/// caps it at the viewport minus margins (dialog guide), so a
-/// small window sees a narrower dialog, never an overflowing
-/// one. The legacy modal occupied 80% of the window; the
-/// fixed request keeps the two-column shell (sidebar + body)
-/// readable at normal window sizes.
-pub(crate) const SETTINGS_DIALOG_WIDTH: Pixels = px(860.);
+/// Legacy settings-surface geometry (visual parity ST-03): the
+/// iced overlay stacked the modal in a 1-8-1 split of the window,
+/// so the surface occupied 80% of both axes centered
+/// (`ui/src/settings.rs:3710-3745`). The share is taken from the
+/// live viewport on every render, so a resize keeps the ratio;
+/// the Dialog layer still caps the surface at its window margin
+/// on small windows (dialog guide).
+pub(crate) const SETTINGS_DIALOG_FRACTION: f32 = 0.8;
 
-/// Requested height of the settings dialog (capped to the
-/// viewport by the Dialog layer; the body scrolls inside).
-pub(crate) const SETTINGS_DIALOG_HEIGHT: Pixels = px(600.);
+/// Legacy sidebar width (`ui/src/settings.rs` `TAB_WIDTH`, 170
+/// at the 12pt design base). Iced passed it through `scale::s`,
+/// so the column follows `ui_font_size`; the rem form resolves
+/// the same way through the root's rem size.
+pub(crate) const SETTINGS_SIDEBAR_WIDTH: Rems = design_rems(170.0);
+
+/// Debug selector of the sidebar column (ST-03 geometry test).
+pub(crate) const SETTINGS_SIDEBAR_SELECTOR: &str = "settings-sidebar";
 
 /// Debug selector for the tab body shell.
 pub(crate) const SETTINGS_BODY_SELECTOR: &str = "settings-tab-body";
@@ -317,7 +322,6 @@ impl SettingsView {
 
     /// Whether this shell's dialog is currently open on the
     /// Root layer.
-    #[cfg(test)]
     pub(crate) fn is_open(&self) -> bool {
         self.dialog_id.is_some()
     }
@@ -402,9 +406,12 @@ impl SettingsView {
                     .focus(window, cx);
             }
             let for_cancel = dialog_for_cancel.clone();
+            // ST-03: resize with the viewport instead of asking for
+            // a fixed 860x600 card (kit caps it at the window margin).
+            let viewport = window.viewport_size();
             dlg.title("Settings")
-                .w(SETTINGS_DIALOG_WIDTH)
-                .h(SETTINGS_DIALOG_HEIGHT)
+                .w(viewport.width * SETTINGS_DIALOG_FRACTION)
+                .h(viewport.height * SETTINGS_DIALOG_FRACTION)
                 .centered()
                 .child(dialog_for_builder.clone())
                 .on_ok(|_event, _window, _cx| false)
@@ -650,7 +657,8 @@ impl Render for SettingsView {
                     .flex_col()
                     .gap_1()
                     .p_3()
-                    .w(px(208.))
+                    .w(SETTINGS_SIDEBAR_WIDTH)
+                    .debug_selector(|| SETTINGS_SIDEBAR_SELECTOR.to_string())
                     .border_r_1()
                     .border_color(cx.theme().border)
                     .child(div().text_sm().text_color(muted).child("Search"))
@@ -695,7 +703,7 @@ mod tests {
     use gpui_kit::{
         AppContext as _, Context, Entity, FocusHandle, Modifiers, MouseButton,
         ParentElement as _, Render, Subscription, TestAppContext, VisualTestContext,
-        WindowOptions, div,
+        WindowOptions, div, px,
     };
 
     use crate::settings_state::SettingsState;
@@ -1279,6 +1287,110 @@ mod tests {
         cx.run_until_parked();
         let host_events = host.read_with(cx, |host, _cx| host.events.clone());
         assert_eq!(host_events, vec![SettingsViewEvent::Closed]);
+    }
+
+    /// Visual parity ST-03 (#357): the surface takes the legacy 80%
+    /// of the window in both axes (iced's 1-8-1 split) instead of a
+    /// fixed 860x600, and the sidebar keeps the legacy 170 design
+    /// width scaled by the UI font size instead of a fixed 208px.
+    #[gpui_kit::test]
+    fn root_dialog_takes_legacy_modal_fraction_and_sidebar_scale(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            crate::bootstrap::init_app(cx);
+            // Read the resting geometry: the default entrance slides
+            // the surface down from the window top.
+            cx.set_reduce_motion(true);
+        });
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| HostView::new(window, cx))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, host) = ready(opening).expect("host window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+
+        vcx.update(|window, cx| window.render_frame(cx));
+        click_selector(&mut vcx, "host-open-settings");
+        // The default SlideDown entrance scales the centered top
+        // offset by its progress; draw, park, and draw again so the
+        // presence animation settles before the geometry is read
+        // (same sequence as the New Project geometry test).
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let viewport = vcx.update(|window, _cx| window.viewport_size());
+        let surface = vcx
+            .debug_bounds("dialog-0")
+            .expect("the settings surface is painted");
+        // Layout rounds the painted surface to whole pixels.
+        let expected_width = f32::from(viewport.width) * SETTINGS_DIALOG_FRACTION;
+        let expected_height = f32::from(viewport.height) * SETTINGS_DIALOG_FRACTION;
+        assert!(
+            (f32::from(surface.size.width) - expected_width).abs() <= 1.0,
+            "the surface takes 80% of the window width: {:?} vs {expected_width}",
+            surface.size.width
+        );
+        assert!(
+            (f32::from(surface.size.height) - expected_height).abs() <= 1.0,
+            "the surface takes 80% of the window height: {:?} vs {expected_height}",
+            surface.size.height
+        );
+        let expected_x = (viewport.width - surface.size.width) * 0.5;
+        let expected_y = (viewport.height - surface.size.height) * 0.5;
+        assert!(
+            (f32::from(surface.origin.x) - f32::from(expected_x)).abs() <= 0.5,
+            "the surface is horizontally centered: {:?} vs {expected_x:?}",
+            surface.origin.x
+        );
+        assert!(
+            (f32::from(surface.origin.y) - f32::from(expected_y)).abs() <= 0.5,
+            "the surface is vertically centered: {:?} in {:?} for {:?} vs {expected_y:?}",
+            surface.origin.y,
+            viewport.height,
+            surface.size.height
+        );
+
+        // The sidebar is 170px at the 12pt design base and doubles
+        // with the UI font size, exactly like iced scale::s(170).
+        // The Root copies the theme's base font into the window rem
+        // size before each frame, so zoom goes through the theme.
+        let measure_sidebar = |vcx: &mut VisualTestContext, font_size: f32| {
+            vcx.update(|window, cx| {
+                gpui_kit::component::Theme::update(cx, |theme| {
+                    theme.font_size = px(font_size);
+                });
+                window.render_frame(cx);
+            });
+            vcx.run_until_parked();
+            f32::from(
+                vcx.debug_bounds(SETTINGS_SIDEBAR_SELECTOR)
+                    .expect("the settings sidebar is painted")
+                    .size
+                    .width,
+            )
+        };
+        let default_sidebar = measure_sidebar(&mut vcx, 12.0);
+        assert!(
+            (default_sidebar - 170.0).abs() <= 0.5,
+            "the sidebar keeps the legacy 170px at 12pt: {default_sidebar}"
+        );
+        let zoomed_sidebar = measure_sidebar(&mut vcx, 24.0);
+        assert!(
+            (zoomed_sidebar - 340.0).abs() <= 1.0,
+            "the sidebar doubles with the UI font size: {zoomed_sidebar}"
+        );
+        vcx.update(|window, cx| {
+            gpui_kit::component::Theme::update(cx, |theme| {
+                theme.font_size = px(12.);
+            });
+            window.render_frame(cx);
+        });
     }
 
     /// Nested lifecycle (#117): Manage Models opens above

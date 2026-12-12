@@ -1532,6 +1532,9 @@ fn subscribe_results_selection(
             ResultsPanelEvent::TranslationSettingsRequested => {
                 this.open_settings_on(Some(SettingsTab::Translation), cx);
             }
+            ResultsPanelEvent::ManageModelsRequested => {
+                cx.emit(super::commands::ProjectCommandEvent::ManageModelsRequested);
+            }
             ResultsPanelEvent::EntryActivated(_) => {}
         }
     })

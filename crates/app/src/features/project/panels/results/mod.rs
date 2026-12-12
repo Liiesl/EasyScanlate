@@ -212,6 +212,11 @@ pub(crate) enum ResultsPanelEvent {
     /// Settings dialog on the Translation tab, matching the
     /// legacy `SettingsOpenTab` jump.
     TranslationSettingsRequested,
+    /// The model dropdown's "Manage models..." footer was
+    /// pressed (RES-04, #449), the legacy `ManageModelsOpen`
+    /// intent. The panel owns no dialog handle; the editor
+    /// forwards it to the shell-owned Manage Models dialog.
+    ManageModelsRequested,
 }
 
 /// The Results panel entity: retained list state over the
@@ -1052,6 +1057,14 @@ impl ResultsPanel {
         cx.emit(ResultsPanelEvent::TranslationSettingsRequested);
     }
 
+    /// Report the model dropdown's "Manage models..." footer
+    /// press (RES-04): the editor asks the shell to open the
+    /// retained Manage Models dialog, matching the legacy
+    /// dropdown footer's `ManageModelsOpen` intent.
+    pub(crate) fn request_manage_models(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ResultsPanelEvent::ManageModelsRequested);
+    }
+
     /// Dispatch a single-entry retranslate for a visible
     /// entry. Unknown entries and a missing payload are
     /// silent no-ops, matching the row/selection guards.
@@ -1638,6 +1651,7 @@ impl Render for ResultsPanel {
         if self.mode == ResultsPanelMode::Translate {
             let bar_panel = panel_entity.clone();
             let settings_panel = panel_entity.clone();
+            let manage_panel = panel_entity.clone();
             root = root.child(TranslateBar::new(
                 connected,
                 self.model_combobox.clone(),
@@ -1648,6 +1662,9 @@ impl Render for ResultsPanel {
                 }),
                 Rc::new(move |_window, cx| {
                     settings_panel.update(cx, |this, cx| this.request_translation_settings(cx));
+                }),
+                Rc::new(move |_window, cx| {
+                    manage_panel.update(cx, |this, cx| this.request_manage_models(cx));
                 }),
             ));
         }
@@ -1687,7 +1704,8 @@ mod tests {
     use super::controls::ModelValue;
     use super::loading_bar::TRANSLATE_LOADING_BAR_SELECTOR;
     use super::translate_bar::{
-        TRANSLATE_BUTTON_SELECTOR, TRANSLATE_SETTINGS_BUTTON_SELECTOR, TranslatePayload,
+        TRANSLATE_BUTTON_SELECTOR, TRANSLATE_MANAGE_MODELS_SELECTOR,
+        TRANSLATE_MODEL_COMBOBOX_SELECTOR, TRANSLATE_SETTINGS_BUTTON_SELECTOR, TranslatePayload,
     };
     use super::{
         FAILURES_ROW_SELECTOR, NEW_PROFILE_SELECTOR, RESULTS_PANEL_SELECTOR,
@@ -2491,6 +2509,42 @@ mod tests {
         assert_eq!(
             recorder.update(cx, |recorder, _cx| recorder.events.clone()),
             vec![ResultsPanelEvent::TranslationSettingsRequested]
+        );
+    }
+
+    /// Acceptance (RES-04, #449): the model dropdown keeps the
+    /// Iced "Manage models..." footer. Opening the dropdown
+    /// draws it; pressing it reports the manage-models intent,
+    /// which the editor routes to the shell's retained dialog.
+    #[gpui_kit::test]
+    fn model_dropdown_footer_requests_manage_models(cx: &mut TestAppContext) {
+        let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let session = session_on(cx);
+        let (panel, mut vcx) = panel_with_session_on(cx, model, session);
+        panel.update(cx, |panel, cx| {
+            panel.set_mode(ResultsPanelMode::Translate, cx);
+        });
+        draw(&mut vcx);
+        let recorder = recorder_on(cx, &panel);
+
+        let trigger = vcx
+            .debug_bounds(TRANSLATE_MODEL_COMBOBOX_SELECTOR)
+            .expect("the connected bar draws the model combobox");
+        vcx.simulate_mouse_down(trigger.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(trigger.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        draw(&mut vcx);
+
+        let footer = vcx
+            .debug_bounds(TRANSLATE_MANAGE_MODELS_SELECTOR)
+            .expect("the open dropdown draws the Manage models footer");
+        vcx.simulate_mouse_down(footer.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(footer.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+
+        assert_eq!(
+            recorder.update(cx, |recorder, _cx| recorder.events.clone()),
+            vec![ResultsPanelEvent::ManageModelsRequested]
         );
     }
 

@@ -453,6 +453,11 @@ pub(crate) struct AppShell {
     /// translate bar's not-connected gear asks for Translation).
     /// None keeps the dialog's retained tab.
     pending_settings_tab: Option<SettingsTab>,
+    /// The translate bar's model-dropdown footer requested the
+    /// retained Manage Models dialog (RES-04, #449). Opened at
+    /// render-top above Settings, where the Root layer is
+    /// reachable.
+    pending_manage_models_open: bool,
     /// Series-tag persistence failures from the deferred background
     /// write (HM-01, #333), surfaced as notifications at render-top
     /// where the Root layer is reachable.
@@ -869,6 +874,7 @@ impl AppShell {
             pending_open_paths: Vec::new(),
             pending_settings_open: false,
             pending_settings_tab: None,
+            pending_manage_models_open: false,
             pending_series_notices: VecDeque::new(),
             file_drop_hovered: false,
             close_pending: None,
@@ -1014,10 +1020,12 @@ impl AppShell {
     /// request (#253) enters the same pending-open funnel as a
     /// Home open, so Ctrl+O opens a tab instead of replacing
     /// the requesting model; Settings opens the Root dialog.
-    /// Engine commands run inside the editor through its wiring
-    /// (#250), so no other event is staged here. The open funnel
-    /// is deferred to render because the subscription carries no
-    /// Window for building the tab editor.
+    /// RES-04's manage-models request opens that dialog with the
+    /// nested Manage Models dialog. Engine commands run inside
+    /// the editor through its wiring (#250), so no other event
+    /// is staged here. The open funnel is deferred to render
+    /// because the subscription carries no Window for building
+    /// the tab editor.
     fn on_project_command_event(&mut self, event: &ProjectCommandEvent, cx: &mut Context<Self>) {
         match event {
             ProjectCommandEvent::OpenProjectRequested { path } => {
@@ -1027,6 +1035,9 @@ impl AppShell {
             ProjectCommandEvent::OpenSettingsRequested { tab } => {
                 self.pending_settings_open = true;
                 self.pending_settings_tab = *tab;
+            }
+            ProjectCommandEvent::ManageModelsRequested => {
+                self.pending_manage_models_open = true;
             }
             _ => {}
         }
@@ -2367,7 +2378,10 @@ impl AppShell {
     }
 
     /// Open a settings request raised from Home (which has no Window)
-    /// at render-top, where the Root dialog layer is reachable.
+    /// at render-top, where the Root dialog layer is reachable. A
+    /// manage-models request (RES-04) raises Settings first when it
+    /// is closed, then opens the retained Manage Models dialog as
+    /// its nested dialog, matching the Settings sidebar action.
     fn process_pending_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending_settings_open {
             self.pending_settings_open = false;
@@ -2376,6 +2390,16 @@ impl AppShell {
                     .update(cx, |view, cx| view.select_tab(tab, cx));
             }
             self.open_settings(window, cx);
+        }
+        if self.pending_manage_models_open {
+            self.pending_manage_models_open = false;
+            if !self.settings_view.read(cx).is_open() {
+                self.open_settings(window, cx);
+            }
+            let settings_view = self.settings_view.clone();
+            settings_view.update(cx, |view, cx| {
+                view.open_manage_models(window, cx);
+            });
         }
     }
 
@@ -3810,6 +3834,75 @@ mod tests {
         );
     }
 
+    /// SH-03 / #440: the tab-bar overflow menu names document tabs
+    /// with their titles. The kit builds overflow entries from
+    /// `Tab.label`; the shell used to leave it unset and draw the
+    /// title only in a child, so every document entry read "Unnamed".
+    #[gpui_kit::test]
+    fn document_tab_overflow_menu_uses_the_document_title(cx: &mut TestAppContext) {
+        use gpui_kit::Modifiers;
+
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        // Ready-state chrome: the strip is hidden while setup is
+        // mandatory (ON-02).
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx);
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(cx, &shell_focus);
+        assert_eq!(
+            shell.read_with(cx, |shell, cx| shell
+                .document_tab_snapshots(cx)
+                .first()
+                .map(|tab| tab.title().to_string())),
+            Some("Untitled project".to_owned()),
+            "an untitled document tab carries the legacy placeholder title"
+        );
+
+        // The overflow drop-down is the label-less, tooltip-less
+        // Button inside the tab row: the New tab button beside it
+        // exposes its "New tab" tooltip as an accessibility
+        // description, and the tab entries carry their titles.
+        let tab_bar = cx
+            .debug_bounds(super::tab_bar::TAB_BAR_SELECTOR)
+            .expect("tab bar row is drawn");
+        let more = cx.update(|window, _cx| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|node| node.role() == Some(gpui_kit::Role::Button))
+                .filter(|node| node.label().is_none() && node.description().is_none())
+                .map(|node| node.bounds().center())
+                .filter(|center| tab_bar.contains(center))
+                .min_by(|a, b| f32::from(a.x).total_cmp(&f32::from(b.x)))
+                .expect("the overflow menu button is registered")
+        });
+        cx.simulate_click(more, Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+
+        // The kit names each overflow entry from Tab.label; before
+        // the fix only the aria label and a child carried the title,
+        // so an untitled document read "Unnamed" here.
+        let labels: Vec<String> = cx.update(|window, _cx| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|node| node.role() == Some(gpui_kit::Role::MenuItem))
+                .filter_map(|node| node.label().map(str::to_owned))
+                .collect()
+        });
+        assert!(
+            labels.iter().any(|label| label == "Untitled project"),
+            "the overflow entry names the document tab by its title, got {labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|label| label == "Unnamed"),
+            "no overflow entry falls back to the kit placeholder, got {labels:?}"
+        );
+    }
+
     /// ON-02 / #348: while setup is mandatory the gate hosts the
     /// wizard without the title-bar tab strip, matching the legacy
     /// frame call that passed no title content (`src/app/view.rs:16-20`).
@@ -4428,6 +4521,45 @@ mod tests {
             settings_view.read_with(&vcx, |view, _cx| view.active_tab()),
             SettingsTab::Translation,
             "the dialog lands on the Translation tab"
+        );
+    }
+
+    /// Acceptance (RES-04, #449): the translate bar's model
+    /// dropdown footer reports the manage-models intent; the
+    /// shell raises the retained Settings dialog below the
+    /// retained Manage Models dialog instead of dropping the
+    /// footer action.
+    #[gpui_kit::test]
+    fn manage_models_request_opens_settings_and_the_nested_dialog(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::features::project::panels::results::ResultsPanelEvent;
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(&vcx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(&mut vcx, &shell_focus);
+        let editor = shell.read_with(&vcx, |shell, _cx| shell.active_project_editor().clone());
+        let settings_view = shell.read_with(&vcx, |shell, _cx| shell.settings_view.clone());
+        let manage_models =
+            settings_view.read_with(&vcx, |view, _cx| view.manage_models().clone());
+        assert!(!settings_view.read_with(&vcx, |view, _cx| view.is_open()));
+
+        let results = editor.read_with(&vcx, |editor, _cx| editor.results_panel().clone());
+        results.update(&mut vcx, |_panel, cx| {
+            cx.emit(ResultsPanelEvent::ManageModelsRequested);
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert!(
+            settings_view.read_with(&vcx, |view, _cx| view.is_open()),
+            "the footer request raises Settings below the nested dialog"
+        );
+        assert!(
+            manage_models.read_with(&vcx, |dialog, _cx| dialog.is_open()),
+            "the footer request opens Manage Models"
         );
     }
 
