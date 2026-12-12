@@ -989,6 +989,22 @@ mod tests {
         (tab, session, settings, vcx)
     }
 
+    /// Enter a Tokio reactor for the rest of this test
+    /// thread (see connect.rs tests): successful submits
+    /// kick the session refresh task, whose reqwest fetch
+    /// panics outside a reactor under the test executor.
+    /// Entered and intentionally leaked; never driven, so
+    /// the refresh task stays pending in tests.
+    fn enter_test_reactor() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test reactor builds");
+        let guard = runtime.enter();
+        std::mem::forget(guard);
+        std::mem::forget(runtime);
+    }
+
     /// Acceptance: disconnect removes the connection from both
     /// stores and clears the persisted last provider; a second
     /// disconnect is a no-op; re-connecting through the dialog
@@ -996,6 +1012,7 @@ mod tests {
     #[gpui_kit::test]
     fn disconnect_then_reconnect_through_dialog(cx: &mut TestAppContext) {
         let (tab, session, settings, vcx) = mount_tab(cx, connected_settings());
+        enter_test_reactor();
 
         let removed = tab.update(vcx, |tab, cx| tab.disconnect_provider("deepseek", cx));
         assert!(removed);
@@ -1169,6 +1186,7 @@ mod tests {
             })
             .expect("kilo recommended focus handle");
 
+        enter_test_reactor();
         vcx.update(|window, cx| window.render_frame(cx));
         click_selector(&mut vcx, "host-open-settings");
         cx.run_until_parked();
