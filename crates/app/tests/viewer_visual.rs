@@ -797,16 +797,30 @@ fn light_dark_screenshots_are_deterministic_and_theme_sensitive() {
         }
         sum / count.max(1) as f64
     };
-    // The WGPU headless renderer round-trips sRGB values
-    // (CI run 48957245686: exact [200,30,90] misses), so
-    // count near-colours within +-16 per channel: a solid
-    // painted raster still proves itself by volume.
+    // The WGPU headless readback is linear-space relative
+    // to the sRGB source frames (CI runs 48957245686 /
+    // 48957828242: zero sRGB-near pixels, luminance and
+    // determinism fine). Count near-colours in EITHER
+    // space -- volume proof the raster painted -- and
+    // cross-check channel dominance at the tile centres.
+    let near = |p: &[u8; 4], rgb: [u8; 3]| -> bool {
+        (0..3).all(|c| (i32::from(p[c]) - i32::from(rgb[c])).abs() <= 16)
+    };
     let page_color_pixels = |img: &image::RgbaImage, rgb: [u8; 3]| -> u64 {
+        let linear: [u8; 3] = core::array::from_fn(|c| {
+            ((f64::from(rgb[c]) / 255.0).powf(2.2) * 255.0).round() as u8
+        });
         img.pixels()
-            .filter(|p| {
-                (0..3).all(|c| (i32::from(p[c]) - i32::from(rgb[c])).abs() <= 16)
-            })
+            .filter(|p| near(p, rgb) || near(p, linear))
             .count() as u64
+    };
+    // Device-pixel samples (scale factor 2): page 0 centre
+    // at logical (130,130); page 1 strip at logical
+    // (130,280) -- its tile top is logical y=260 at every
+    // rem in a 260-wide window, clipped by the 300 height.
+    let sample = |img: &image::RgbaImage, x: u32, y: u32| -> [u8; 3] {
+        let p = img.get_pixel(x, y);
+        [p[0], p[1], p[2]]
     };
 
     assert!(
@@ -825,6 +839,20 @@ fn light_dark_screenshots_are_deterministic_and_theme_sensitive() {
         assert!(
             blues > 100,
             "{name} frame paints the blue page raster ({blues} near-colour pixels)"
+        );
+        let red_centre = sample(img, 260, 260);
+        assert!(
+            i32::from(red_centre[0]) > 100
+                && i32::from(red_centre[0]) > i32::from(red_centre[1]) + 30
+                && i32::from(red_centre[0]) > i32::from(red_centre[2]) + 30,
+            "{name} page-0 centre is red-dominant: {red_centre:?}"
+        );
+        let blue_centre = sample(img, 260, 560);
+        assert!(
+            i32::from(blue_centre[2]) > 100
+                && i32::from(blue_centre[2]) > i32::from(blue_centre[0]) + 30
+                && i32::from(blue_centre[2]) > i32::from(blue_centre[1]) + 30,
+            "{name} page-1 strip centre is blue-dominant: {blue_centre:?}"
         );
     }
 
