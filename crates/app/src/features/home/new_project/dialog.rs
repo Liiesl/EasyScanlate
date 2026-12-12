@@ -1428,6 +1428,10 @@ mod tests {
     #[gpui_kit::test]
     fn save_to_row_and_change_control_are_drawn(cx: &mut TestAppContext) {
         let (dialog, _recorder, cx) = setup(cx);
+        // The Root plugin normally copies theme.font_size (12pt)
+        // into the window rem size; a standalone dialog test must
+        // match that base for the rem-based geometry below.
+        cx.update(|window, _cx| window.set_rem_size(px(12.)));
         dialog.update(cx, |dialog, cx| {
             dialog.set_image_paths(vec![PathBuf::from("pages/001.png")], cx);
         });
