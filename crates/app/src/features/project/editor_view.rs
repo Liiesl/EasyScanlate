@@ -231,6 +231,11 @@ pub(crate) struct ViewerPanel {
     /// the PageView list, never a second source).
     manual_mode: ManualToolMode,
     manual_selections: Rc<Vec<ManualSpan>>,
+    /// Editor-owned bulk-run gate for the manual banner
+    /// (VW-01, #407): pushed on every editor render like
+    /// the Results/Styling/Layers busy mirrors, so the
+    /// banner never reads another entity mid-render.
+    bulk_busy: bool,
     /// Selected-entry snapshot for the viewer element
     /// (#141): the editor-owned selection forwarded
     /// one-way (the manual snapshot pattern above);
@@ -286,6 +291,7 @@ impl ViewerPanel {
             _viewer_state_observation: viewer_state_observation,
             manual_mode: ManualToolMode::None,
             manual_selections: Rc::new(Vec::new()),
+            bulk_busy: false,
             selected_snapshot: None,
             edit_session: None,
         }
@@ -315,6 +321,14 @@ impl ViewerPanel {
     /// selections, both editor-owned). Called only from
     /// ProjectEditor::sync_manual_to_viewer, so the
     /// snapshot can never drift from the editor's lists.
+    /// Mirror the editor's bulk-busy predicate into the
+    /// panel (the set_bulk_busy pattern in Layers/Results/
+    /// Styling): a one-way render-time push, no notify
+    /// because the editor is already building this frame.
+    pub(crate) fn set_bulk_busy(&mut self, busy: bool) {
+        self.bulk_busy = busy;
+    }
+
     pub(crate) fn set_manual_snapshot(
         &mut self,
         mode: ManualToolMode,
@@ -882,10 +896,7 @@ impl Render for ViewerPanel {
                 // The legacy banner sits in an 8px padded
                 // container; the View|Compare pill stays flush.
                 overlay_host = overlay_host.pt(px(MANUAL_BANNER_INSET));
-                let busy = self
-                    .actions_snapshot
-                    .as_ref()
-                    .is_some_and(|snapshot| snapshot.bulk_busy);
+                let busy = self.bulk_busy;
                 let start_panel = panel.clone();
                 let reset_panel = panel.clone();
                 let cancel_panel = panel.clone();
@@ -3385,6 +3396,11 @@ impl Render for ProjectEditor {
         // failed-count row and reports Retry failed back here.
         let translation_failures = self.translate_run.read(cx).failures().to_vec();
         let results_busy = self.bulk_busy(cx);
+        // The viewer's manual banner (VW-01) reads the same
+        // editor-owned gate; ED-01 moved the actions bar out
+        // of ViewerPanel, so the panel takes it as a push.
+        let viewer_panel = self.viewer_panel.clone();
+        viewer_panel.update(cx, |panel, _cx| panel.set_bulk_busy(results_busy));
         let results_panel = self.results_panel.clone();
         results_panel.update(cx, |panel, cx| {
             panel.set_translation_failures(translation_failures, results_busy, cx);
