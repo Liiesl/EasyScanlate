@@ -115,6 +115,7 @@ pub(crate) mod tab_bar;
 pub(crate) mod test_ui;
 pub(crate) mod theme;
 pub(crate) mod title_bar;
+pub(crate) mod window_state;
 
 use std::path::{Path, PathBuf};
 
@@ -439,7 +440,14 @@ impl AppShell {
             let should_close = this
                 .update(app, |shell, cx| shell.on_should_close(cx))
                 .unwrap_or(true);
-            if !should_close {
+            if should_close {
+                // Window persistence (P7-05, #160): capture the
+                // restorable bounds while the window still exists -
+                // an allowed close removes it. A blocked close
+                // persists nothing; the confirmed-close path in
+                // process_dialogs captures before remove_window.
+                self::window_state::persist_window_bounds(window);
+            } else {
                 // Blocked: open the one confirm dialog now, while
                 // the callback still holds the Window (opening from
                 // render would need the Root layer - present in
@@ -1702,6 +1710,10 @@ impl AppShell {
                 window.close_dialog_by_id(id, cx);
             }
             if request.is_window() {
+                // Window persistence (P7-05, #160): remove_window
+                // bypasses the should-close guard, so capture the
+                // restorable bounds here, before removal.
+                self::window_state::persist_window_bounds(window);
                 window.remove_window();
             } else {
                 self.execute_tab_close(request, cx);
