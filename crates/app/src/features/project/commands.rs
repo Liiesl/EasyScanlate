@@ -1,0 +1,863 @@
+//! ProjectEditor commands: the GPUI Actions owned by the project
+//! feature (issue #124, plan section 5.2; guide: action.md,
+//! keybinding.md).
+//!
+//! One logical command is modelled once as a typed Action. The
+//! same value is dispatched by a key binding (registered in
+//! bind_keys under the ProjectEditor key context, before any
+//! menu is built), by a menu item (shell/menus.rs), and by
+//! toolbar/panel buttons (P4-11); the button/menu callbacks
+//! dispatch through the editor retained focus handle so they
+//! reach exactly this handler. Legacy parity: only the chords
+//! the Iced subscription actually had (Ctrl+S save, Ctrl+O open)
+//! are bound here; the remaining commands had toolbar/menu entry
+//! points only and stay unbound rather than inventing
+//! accelerators (keybinding.md: an unbound Action shows no
+//! shortcut hint).
+//!
+//! Handlers live close to the command owner: on ProjectEditor
+//! itself, in this module's inherent impl. Editor-local commands
+//! (view toggles/modes, manual-mode entry/exit, entry
+//! delete/revert/reorder against the model) mutate editor or
+//! model state here. Save/Open bind directly to the P4-02 io
+//! seam methods on the editor (save_project/open_project,
+//! which P4-02 left for this issue's actions), behind the same
+//! policy gate. The remaining commands, whose consumers are
+//! later siblings (engine/translation runs, export), emit a
+//! ProjectCommandEvent instead of growing a parallel design in
+//! this module; the shell subscribes and retains the latest
+//! request for its consumer, mirroring the opened_project_path
+//! seam from P4-01. No panel bodies and no run engines land here.
+//!
+//! Enabled state is derived once, in ProjectCommandPolicy: the
+//! same snapshot drives shortcut handling (a declined command
+//! propagates instead of acting), the native menus, and the
+//! future toolbar rail, so the entry points cannot disagree.
+//! The run-state fields of the snapshot are false today because
+//! no run entity exists yet; when runs land they gain exactly
+//! one new input here, not a second policy.
+
+use easyscanlate_model::{EntryId, ImageId};
+use gpui_kit::*;
+
+use super::editor_view::ProjectEditor;
+use super::toolbar::ManualToolMode;
+
+/// Key context carried by the focused editor region. Bindings
+/// registered for this context are eligible only while focus is
+/// inside the editor element tree; handlers are attached to the
+/// same region (editor_view.rs render), per action.md.
+pub(crate) const PROJECT_EDITOR_KEY_CONTEXT: &str = "ProjectEditor";
+
+/// Ctrl+S (legacy SaveProject subscription parity).
+pub(crate) const KEY_SAVE_PROJECT: &str = "ctrl-s";
+/// Ctrl+O (legacy open-project subscription parity).
+pub(crate) const KEY_OPEN_PROJECT: &str = "ctrl-o";
+
+actions!(
+    project_editor,
+    [
+        SaveProject,
+        OpenProject,
+        StartOcr,
+        StopOcr,
+        Translate,
+        RetranslateEntry,
+        ToggleOverlayText,
+        ToggleInpaintLayer,
+        EnterManualInpaint,
+        EnterManualOcr,
+        ManualStart,
+        ManualCancel,
+        ReorderEntries,
+        DeleteEntry,
+        RevertTransform,
+        ExportProject
+    ]
+);
+
+/// Main-area presentation mode (legacy MainAreaMode): single
+/// column with overlays, or original-vs-current compare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum EditorViewMode {
+    #[default]
+    View,
+    Compare,
+}
+
+/// Set the main-area presentation mode. Data-carrying Action:
+/// the caller supplies the target mode, the editor owns the
+/// current one. Not JSON-constructible: no user keymap payload
+/// names a mode, and the mode is typed UI state, not input.
+#[derive(Action, Clone, PartialEq, Debug)]
+#[action(namespace = project_editor, no_json)]
+pub(crate) struct SetViewMode {
+    pub(crate) mode: EditorViewMode,
+}
+
+/// A project command whose handling this editor cannot finish
+/// itself, reported to subscribers (the shell) as an event.
+/// Editor-local commands do not appear here: their handlers
+/// already changed the state their consumers read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ProjectCommandEvent {
+    /// Start the OCR run (run entities consume).
+    StartOcrRequested,
+    /// Stop the running OCR run (run entities consume).
+    StopOcrRequested,
+    /// Translate visible entries (translation run consumes).
+    TranslateRequested,
+    /// Retranslate the selected entry (translation run
+    /// consumes; carries the resolved selection).
+    RetranslateEntryRequested { entry: (ImageId, EntryId) },
+    /// Run the pending manual selections (viewer/run sibling
+    /// consumes). Legacy parity: the manual mode stays active
+    /// after a start; only ManualCancel exits it.
+    ManualStartRequested { mode: ManualToolMode },
+    /// Export the project (export run consumes).
+    ExportProjectRequested,
+}
+
+impl EventEmitter<ProjectCommandEvent> for ProjectEditor {}
+
+/// Every editor command, as a policy key. The Action list above
+/// is the dispatch surface; this enum is the single vocabulary
+/// the enabled-state derivation and the menus share, so a
+/// command cannot be dispatchable but have no policy entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProjectCommand {
+    SaveProject,
+    OpenProject,
+    StartOcr,
+    StopOcr,
+    Translate,
+    RetranslateEntry,
+    ToggleOverlayText,
+    ToggleInpaintLayer,
+    SetViewMode,
+    EnterManualInpaint,
+    EnterManualOcr,
+    ManualStart,
+    ManualCancel,
+    ReorderEntries,
+    DeleteEntry,
+    RevertTransform,
+    ExportProject,
+}
+
+/// Plain-data snapshot of everything the command policy reads.
+/// Built from the editor (and its model) in
+/// ProjectEditor::command_policy; supplied directly in tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProjectCommandSnapshot {
+    pub has_images: bool,
+    pub has_visible_entries: bool,
+    pub has_selection: bool,
+    pub selection_has_transform: bool,
+    pub manual_mode: ManualToolMode,
+    /// Run-state inputs. No run entity exists yet, so the
+    /// editor-derived snapshot always carries false here; the
+    /// fields (and the Stop-command rules they enable) are the
+    /// one seam run snapshots will feed when runs land.
+    pub ocr_running: bool,
+    pub translate_running: bool,
+    pub export_running: bool,
+    pub show_overlay_text: bool,
+    pub show_inpaint_layer: bool,
+    pub view_mode: EditorViewMode,
+}
+
+impl Default for ProjectCommandSnapshot {
+    fn default() -> Self {
+        Self {
+            has_images: false,
+            has_visible_entries: false,
+            has_selection: false,
+            selection_has_transform: false,
+            manual_mode: ManualToolMode::None,
+            ocr_running: false,
+            translate_running: false,
+            export_running: false,
+            show_overlay_text: true,
+            show_inpaint_layer: true,
+            view_mode: EditorViewMode::View,
+        }
+    }
+}
+
+/// The one enabled-state derivation for every project command,
+/// used identically by shortcut handling, native menus, and
+/// (from P4-11) the toolbar rail. Rules mirror the legacy
+/// guards: manual mode blocks view-mode switches and new runs,
+/// entry commands need a live selection, revert needs a
+/// transform override to revert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProjectCommandPolicy {
+    snapshot: ProjectCommandSnapshot,
+}
+
+impl ProjectCommandPolicy {
+    pub(crate) fn from_snapshot(snapshot: ProjectCommandSnapshot) -> Self {
+        Self { snapshot }
+    }
+
+    /// The snapshot this policy was derived from.
+    #[allow(dead_code)]
+    pub(crate) fn snapshot(&self) -> &ProjectCommandSnapshot {
+        &self.snapshot
+    }
+
+    pub(crate) fn show_overlay_text(&self) -> bool {
+        self.snapshot.show_overlay_text
+    }
+
+    pub(crate) fn show_inpaint_layer(&self) -> bool {
+        self.snapshot.show_inpaint_layer
+    }
+
+    pub(crate) fn view_mode(&self) -> EditorViewMode {
+        self.snapshot.view_mode
+    }
+
+    pub(crate) fn manual_mode(&self) -> ManualToolMode {
+        self.snapshot.manual_mode
+    }
+
+    /// Whether command may run in the snapshotted state.
+    pub(crate) fn is_enabled(&self, command: ProjectCommand) -> bool {
+        let s = &self.snapshot;
+        match command {
+            ProjectCommand::SaveProject => s.has_images,
+            ProjectCommand::OpenProject => true,
+            ProjectCommand::StartOcr => {
+                s.has_images && !s.ocr_running && s.manual_mode == ManualToolMode::None
+            }
+            ProjectCommand::StopOcr => s.ocr_running,
+            ProjectCommand::Translate => {
+                s.has_visible_entries && !s.translate_running && s.manual_mode == ManualToolMode::None
+            }
+            ProjectCommand::RetranslateEntry => s.has_selection && !s.translate_running,
+            ProjectCommand::ToggleOverlayText => s.has_images,
+            ProjectCommand::ToggleInpaintLayer => s.has_images,
+            ProjectCommand::SetViewMode => s.has_images && s.manual_mode == ManualToolMode::None,
+            ProjectCommand::EnterManualInpaint => {
+                s.has_images
+                    && s.manual_mode != ManualToolMode::Inpaint
+                    && !s.ocr_running
+                    && !s.translate_running
+            }
+            ProjectCommand::EnterManualOcr => {
+                s.has_images
+                    && s.manual_mode != ManualToolMode::Ocr
+                    && !s.ocr_running
+                    && !s.translate_running
+            }
+            ProjectCommand::ManualStart => s.manual_mode != ManualToolMode::None,
+            ProjectCommand::ManualCancel => s.manual_mode != ManualToolMode::None,
+            ProjectCommand::ReorderEntries => s.has_visible_entries,
+            ProjectCommand::DeleteEntry => s.has_selection,
+            ProjectCommand::RevertTransform => s.has_selection && s.selection_has_transform,
+            ProjectCommand::ExportProject => s.has_images && !s.export_running,
+        }
+    }
+}
+
+impl Default for ProjectCommandPolicy {
+    /// Baseline before any editor exists (bootstrap-time menu
+    /// install): an empty project - only OpenProject enabled.
+    fn default() -> Self {
+        Self::from_snapshot(ProjectCommandSnapshot::default())
+    }
+}
+
+/// Register the editor key bindings. Call during application
+/// setup, before any set_menus (menus bake the keymap
+/// shortcuts into their items at build time; keybinding.md).
+/// Production calls this once from AppShell::new, next to the
+/// pre-existing tab-bar bindings.
+pub(crate) fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new(KEY_SAVE_PROJECT, SaveProject, Some(PROJECT_EDITOR_KEY_CONTEXT)),
+        KeyBinding::new(KEY_OPEN_PROJECT, OpenProject, Some(PROJECT_EDITOR_KEY_CONTEXT)),
+    ]);
+}
+
+impl ProjectEditor {
+    /// The current command policy, derived once from this
+    /// editor and its model. Every entry point (shortcut
+    /// handler below, menus, future toolbar) reads enabled
+    /// state through this snapshot.
+    pub(crate) fn command_policy(&self, cx: &App) -> ProjectCommandPolicy {
+        let snapshot = {
+            let model = self.model().read(cx);
+            let project = model.project();
+            let selected = self.selected_entry();
+            ProjectCommandSnapshot {
+                has_images: project.image_count() > 0,
+                has_visible_entries: project.visible_entries().next().is_some(),
+                has_selection: selected
+                    .is_some_and(|(_, entry_id)| project.entry(entry_id).is_some()),
+                selection_has_transform: selected
+                    .is_some_and(|(_, entry_id)| project.has_view_quad(entry_id)),
+                manual_mode: self.manual_mode(),
+                // No run entities yet: see ProjectCommandSnapshot.
+                ocr_running: false,
+                translate_running: false,
+                export_running: false,
+                show_overlay_text: self.show_overlay_text(),
+                show_inpaint_layer: self.show_inpaint_layer(),
+                view_mode: self.view_mode(),
+            }
+        };
+        ProjectCommandPolicy::from_snapshot(snapshot)
+    }
+
+    /// Policy gate shared by the handlers below: a disabled
+    /// command declines the Action (propagates, per action.md)
+    /// so an ancestor/global handler may still claim it, and
+    /// nothing in this editor acts.
+    fn is_enabled(&self, command: ProjectCommand, cx: &App) -> bool {
+        self.command_policy(cx).is_enabled(command)
+    }
+
+    pub(crate) fn on_action_save_project(
+        &mut self,
+        _: &SaveProject,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_enabled(ProjectCommand::SaveProject, cx) {
+            cx.propagate();
+            return;
+        }
+        // P4-02 io seam: saves to the recorded path, falling
+        // through to the save-as picker when never saved.
+        self.save_project(cx);
+    }
+
+    pub(crate) fn on_action_open_project(
+        &mut self,
+        _: &OpenProject,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_enabled(ProjectCommand::OpenProject, cx) {
+            cx.propagate();
+            return;
+        }
+        // P4-02 io seam: pick a .mmtl and load it off-thread.
+        self.open_project(cx);
+    }
+
+    pub(crate) fn on_action_start_ocr(
+        &mut self,
+        _: &StartOcr,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Delegates to start_ocr, the seam the actions bar
+        // button also calls: one policy gate, one emit.
+        self.start_ocr(cx);
+    }
+
+    pub(crate) fn on_action_stop_ocr(
+        &mut self,
+        _: &StopOcr,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Delegates to stop_ocr, the seam the actions bar also
+        // calls: one policy gate, one emit.
+        self.stop_ocr(cx);
+    }
+
+    pub(crate) fn on_action_translate(
+        &mut self,
+        _: &Translate,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_enabled(ProjectCommand::Translate, cx) {
+            cx.propagate();
+            return;
+        }
+        cx.emit(ProjectCommandEvent::TranslateRequested);
+    }
+
+    pub(crate) fn on_action_retranslate_entry(
+        &mut self,
+        _: &RetranslateEntry,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_enabled(ProjectCommand::RetranslateEntry, cx) {
+            cx.propagate();
+            return;
+        }
+        // is_enabled implies a live selection (policy checks it
+        // against the model); carry the resolved target so the
+        // run consumer never re-derives it.
+        if let Some(entry) = self.selected_entry() {
+            cx.emit(ProjectCommandEvent::RetranslateEntryRequested { entry });
+        }
+    }
+
+    pub(crate) fn on_action_toggle_overlay_text(
+        &mut self,
+        _: &ToggleOverlayText,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_enabled(ProjectCommand::ToggleOverlayText, cx) {
+            cx.propagate();
+            return;
+        }
+        self.toggle_overlay_text();
+        cx.notify();
+    }
+
+    pub(crate) fn on_action_toggle_inpaint_layer(
+        &mut self,
+        _: &ToggleInpaintLayer,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_enabled(ProjectCommand::ToggleInpaintLayer, cx) {
+            cx.propagate();
+            return;
+        }
+        self.toggle_inpaint_layer();
+        cx.notify();
+    }
+
+    pub(crate) fn on_action_set_view_mode(
+        &mut self,
+        action: &SetViewMode,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_enabled(ProjectCommand::SetViewMode, cx) {
+            cx.propagate();
+            return;
+        }
+        if self.set_view_mode(action.mode) {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn on_action_enter_manual_inpaint(
+        &mut self,
+        _: &EnterManualInpaint,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_enabled(ProjectCommand::EnterManualInpaint, cx) {
+            cx.propagate();
+            return;
+        }
+        self.enter_manual_mode(ManualToolMode::Inpaint, cx);
+    }
+
+    pub(crate) fn on_action_enter_manual_ocr(
+        &mut self,
+        _: &EnterManualOcr,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_enabled(ProjectCommand::EnterManualOcr, cx) {
+            cx.propagate();
+            return;
+        }
+        self.enter_manual_mode(ManualToolMode::Ocr, cx);
+    }
+
+    pub(crate) fn on_action_manual_start(
+        &mut self,
+        _: &ManualStart,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_enabled(ProjectCommand::ManualStart, cx) {
+            cx.propagate();
+            return;
+        }
+        // Legacy parity: starting runs the pending selections
+        // but the mode stays active (the run consumer owns the
+        // selections; editor state does not change here).
+        let mode = self.manual_mode();
+        cx.emit(ProjectCommandEvent::ManualStartRequested { mode });
+    }
+
+    pub(crate) fn on_action_manual_cancel(
+        &mut self,
+        _: &ManualCancel,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_enabled(ProjectCommand::ManualCancel, cx) {
+            cx.propagate();
+            return;
+        }
+        self.exit_manual_mode(cx);
+    }
+
+    pub(crate) fn on_action_reorder_entries(
+        &mut self,
+        _: &ReorderEntries,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_enabled(ProjectCommand::ReorderEntries, cx) {
+            cx.propagate();
+            return;
+        }
+        // Legacy parity: reorder runs per image over the whole
+        // project. Image ids are collected first so the model
+        // read ends before the per-image updates borrow it.
+        let image_ids: Vec<ImageId> = {
+            let model = self.model().read(cx);
+            model
+                .project()
+                .images()
+                .iter()
+                .map(|image| image.id)
+                .collect()
+        };
+        for image_id in image_ids {
+            self.model()
+                .update(cx, |model, cx| model.reorder_entries_for_image(image_id, cx));
+        }
+    }
+
+    pub(crate) fn on_action_delete_entry(
+        &mut self,
+        _: &DeleteEntry,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_enabled(ProjectCommand::DeleteEntry, cx) {
+            cx.propagate();
+            return;
+        }
+        let Some((_, entry_id)) = self.selected_entry() else {
+            return;
+        };
+        let deleted = self
+            .model()
+            .update(cx, |model, cx| model.delete_entry(entry_id, cx));
+        if deleted {
+            // The selection pointed at a now-deleted entry;
+            // clear it here instead of leaving panels to
+            // re-derive a dangling selection.
+            self.set_selected_entry(None, cx);
+        }
+    }
+
+    pub(crate) fn on_action_revert_transform(
+        &mut self,
+        _: &RevertTransform,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_enabled(ProjectCommand::RevertTransform, cx) {
+            cx.propagate();
+            return;
+        }
+        let Some((_, entry_id)) = self.selected_entry() else {
+            return;
+        };
+        // The model emits EntryMoved and notifies observers
+        // when an override existed (the policy check above
+        // already required one); no editor notify needed.
+        self.model()
+            .update(cx, |model, cx| model.revert_transform(entry_id, cx));
+    }
+
+    pub(crate) fn on_action_export_project(
+        &mut self,
+        _: &ExportProject,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_enabled(ProjectCommand::ExportProject, cx) {
+            cx.propagate();
+            return;
+        }
+        cx.emit(ProjectCommandEvent::ExportProjectRequested);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use easyscanlate_model::Project;
+    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+    use gpui_kit::test::TestWindowExt as _;
+
+    use super::{
+        DeleteEntry, EditorViewMode, EnterManualInpaint, ManualCancel,
+        ProjectCommand, ProjectCommandPolicy, ProjectCommandSnapshot,
+        SetViewMode, ToggleOverlayText, bind_keys,
+    };
+    use crate::bootstrap::init_app;
+    use crate::features::project::editor_view::ProjectEditor;
+    use crate::features::project::fake::{FakeProject, populate_fake_project};
+    use crate::features::project::model::ProjectModel;
+    use crate::features::project::toolbar::ManualToolMode;
+
+    fn fake_model(cx: &mut TestAppContext) -> (Entity<ProjectModel>, FakeProject) {
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        (model, fake)
+    }
+
+    fn open_editor<'a>(
+        cx: &'a mut TestAppContext,
+        model: Entity<ProjectModel>,
+    ) -> (Entity<ProjectEditor>, &'a mut VisualTestContext) {
+        cx.add_window_view(|window, cx| ProjectEditor::new(window, model, cx))
+    }
+
+    fn focus_editor(cx: &mut VisualTestContext, editor: &Entity<ProjectEditor>) {
+        let handle = editor.read_with(cx, |editor, _cx| editor.focus_handle().clone());
+        cx.update(|window, cx| handle.focus(window, cx));
+    }
+
+    fn dispatch<A: gpui_kit::Action>(
+        cx: &mut VisualTestContext,
+        editor: &Entity<ProjectEditor>,
+        action: &A,
+    ) {
+        let handle = editor.read_with(cx, |editor, _cx| editor.focus_handle().clone());
+        cx.update(|window, cx| handle.dispatch_action(action, window, cx));
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn policy_derives_enabled_state_from_the_snapshot() {
+        let empty = ProjectCommandPolicy::default();
+        assert!(!empty.is_enabled(ProjectCommand::SaveProject));
+        assert!(empty.is_enabled(ProjectCommand::OpenProject));
+        assert!(!empty.is_enabled(ProjectCommand::StartOcr));
+        assert!(!empty.is_enabled(ProjectCommand::StopOcr));
+        assert!(!empty.is_enabled(ProjectCommand::Translate));
+        assert!(!empty.is_enabled(ProjectCommand::DeleteEntry));
+        assert!(!empty.is_enabled(ProjectCommand::RevertTransform));
+        assert!(!empty.is_enabled(ProjectCommand::ManualStart));
+        assert!(!empty.is_enabled(ProjectCommand::ExportProject));
+
+        let loaded = ProjectCommandPolicy::from_snapshot(ProjectCommandSnapshot {
+            has_images: true,
+            has_visible_entries: true,
+            ..ProjectCommandSnapshot::default()
+        });
+        assert!(loaded.is_enabled(ProjectCommand::SaveProject));
+        assert!(loaded.is_enabled(ProjectCommand::StartOcr));
+        assert!(loaded.is_enabled(ProjectCommand::Translate));
+        assert!(loaded.is_enabled(ProjectCommand::ReorderEntries));
+        assert!(loaded.is_enabled(ProjectCommand::ExportProject));
+        assert!(loaded.is_enabled(ProjectCommand::ToggleOverlayText));
+        assert!(!loaded.is_enabled(ProjectCommand::DeleteEntry));
+        assert!(!loaded.is_enabled(ProjectCommand::RetranslateEntry));
+
+        let selected_snapshot = ProjectCommandSnapshot {
+            has_selection: true,
+            ..ProjectCommandSnapshot {
+                has_images: true,
+                has_visible_entries: true,
+                ..ProjectCommandSnapshot::default()
+            }
+        };
+        let selected = ProjectCommandPolicy::from_snapshot(selected_snapshot);
+        assert!(selected.is_enabled(ProjectCommand::DeleteEntry));
+        assert!(selected.is_enabled(ProjectCommand::RetranslateEntry));
+        assert!(!selected.is_enabled(ProjectCommand::RevertTransform));
+
+        let transformed = ProjectCommandPolicy::from_snapshot(ProjectCommandSnapshot {
+            selection_has_transform: true,
+            ..selected_snapshot
+        });
+        assert!(transformed.is_enabled(ProjectCommand::RevertTransform));
+
+        let manual = ProjectCommandPolicy::from_snapshot(ProjectCommandSnapshot {
+            manual_mode: ManualToolMode::Inpaint,
+            ..ProjectCommandSnapshot {
+                has_images: true,
+                has_visible_entries: true,
+                ..ProjectCommandSnapshot::default()
+            }
+        });
+        assert!(!manual.is_enabled(ProjectCommand::StartOcr));
+        assert!(!manual.is_enabled(ProjectCommand::Translate));
+        assert!(!manual.is_enabled(ProjectCommand::SetViewMode));
+        assert!(!manual.is_enabled(ProjectCommand::EnterManualInpaint));
+        assert!(manual.is_enabled(ProjectCommand::EnterManualOcr));
+        assert!(manual.is_enabled(ProjectCommand::ManualStart));
+        assert!(manual.is_enabled(ProjectCommand::ManualCancel));
+
+        let running = ProjectCommandPolicy::from_snapshot(ProjectCommandSnapshot {
+            ocr_running: true,
+            translate_running: true,
+            export_running: true,
+            has_selection: true,
+            ..ProjectCommandSnapshot {
+                has_images: true,
+                has_visible_entries: true,
+                ..ProjectCommandSnapshot::default()
+            }
+        });
+        assert!(!running.is_enabled(ProjectCommand::StartOcr));
+        assert!(running.is_enabled(ProjectCommand::StopOcr));
+        assert!(!running.is_enabled(ProjectCommand::Translate));
+        assert!(!running.is_enabled(ProjectCommand::RetranslateEntry));
+        assert!(!running.is_enabled(ProjectCommand::ExportProject));
+    }
+
+    /// Acceptance: shortcuts work from the focused editor, through
+    /// the real focus path - Ctrl+S simulated as a keystroke with
+    /// the editor region focused reaches the SaveProject handler,
+    /// which binds to the P4-02 io seam and saves to the recorded
+    /// path (file written, dirty cleared by the save completion).
+    #[gpui_kit::test]
+    fn ctrl_s_from_focused_editor_saves_to_the_recorded_path(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        cx.update(bind_keys);
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-p405-save-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        // The .mmtl writer embeds page bytes, so the image must
+        // be a real file (io tests precedent).
+        let png = dir.join("page.png");
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 255, 255, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .save(&png)
+            .expect("write tiny png");
+        let dest = dir.join("chapter.mmtl");
+        let model = cx.new(|_| {
+            ProjectModel::with_mmtl_path(Project::new(), dest.clone())
+        });
+        model.update(cx, |model, cx| {
+            model.add_image(png.to_string_lossy().into_owned(), 2.0, 2.0, cx);
+        });
+        let (editor, cx) = open_editor(cx, model.clone());
+        cx.update(|window, cx| window.render_frame(cx));
+
+        focus_editor(cx, &editor);
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+
+        assert!(
+            dest.exists() && std::fs::metadata(&dest).map(|m| m.len() > 0).unwrap_or(false),
+            "Ctrl+S wrote the project to its recorded path"
+        );
+        assert_eq!(
+            model.read_with(cx, |model, _cx| model.is_dirty()),
+            false,
+            "the completed save cleared the dirty flag"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same shortcut on an empty project is declined by the
+    /// shared policy: the handler propagates and no save runs
+    /// (menus show Save disabled for the same snapshot).
+    #[gpui_kit::test]
+    fn ctrl_s_on_empty_project_is_declined(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        cx.update(bind_keys);
+        let dest = std::env::temp_dir().join(format!(
+            "easyscanlate-p405-declined-{}.mmtl",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&dest);
+        let model = cx.new(|_| {
+            ProjectModel::with_mmtl_path(Project::new(), dest.clone())
+        });
+        let (editor, cx) = open_editor(cx, model);
+        cx.update(|window, cx| window.render_frame(cx));
+
+        focus_editor(cx, &editor);
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+
+        assert!(!dest.exists(), "disabled Save must not write a file");
+    }
+    /// Unbound commands dispatch identically through the editor
+    /// focus handle (the toolbar/menu route): overlay toggle
+    /// flips editor state, manual entry stashes and forces the
+    /// View mode, and cancel restores it - the legacy
+    /// enter/cancel semantics, editor state only.
+    #[gpui_kit::test]
+    fn toggles_and_manual_modes_dispatch_through_the_editor_focus(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        cx.update(bind_keys);
+        let (model, _fake) = fake_model(cx);
+        let (editor, cx) = open_editor(cx, model);
+        cx.update(|window, cx| window.render_frame(cx));
+
+        assert!(editor.read_with(cx, |e, _cx| e.show_overlay_text()));
+        dispatch(cx, &editor, &ToggleOverlayText);
+        assert!(!editor.read_with(cx, |e, _cx| e.show_overlay_text()));
+
+        dispatch(
+            cx,
+            &editor,
+            &SetViewMode { mode: EditorViewMode::Compare },
+        );
+        assert_eq!(editor.read_with(cx, |e, _cx| e.view_mode()), EditorViewMode::Compare);
+
+        dispatch(cx, &editor, &EnterManualInpaint);
+        assert_eq!(editor.read_with(cx, |e, _cx| e.manual_mode()), ManualToolMode::Inpaint);
+        assert_eq!(
+            editor.read_with(cx, |e, _cx| e.view_mode()),
+            EditorViewMode::View,
+            "entering manual mode forces single-column view"
+        );
+
+        dispatch(
+            cx,
+            &editor,
+            &SetViewMode { mode: EditorViewMode::Compare },
+        );
+        assert_eq!(editor.read_with(cx, |e, _cx| e.view_mode()), EditorViewMode::View);
+
+        dispatch(cx, &editor, &ManualCancel);
+        assert_eq!(editor.read_with(cx, |e, _cx| e.manual_mode()), ManualToolMode::None);
+        assert_eq!(
+            editor.read_with(cx, |e, _cx| e.view_mode()),
+            EditorViewMode::Compare,
+            "cancelling manual mode restores the stashed view mode"
+        );
+    }
+
+    /// DeleteEntry is a real editor-local handler: dispatched
+    /// against the selected entry it soft-deletes through the
+    /// model and clears the editor selection.
+    #[gpui_kit::test]
+    fn delete_entry_dispatch_deletes_the_selected_entry(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        cx.update(bind_keys);
+        let (model, fake) = fake_model(cx);
+        let (editor, cx) = open_editor(cx, model.clone());
+        cx.update(|window, cx| window.render_frame(cx));
+
+        let entry_id = fake.entry_ids[0];
+        let image_id = fake.image_id;
+        editor.update(cx, |editor, cx| {
+            editor.set_selected_entry(Some((image_id, entry_id)), cx);
+        });
+        cx.run_until_parked();
+
+        dispatch(cx, &editor, &DeleteEntry);
+        cx.update(|window, cx| window.render_frame(cx));
+
+        assert_eq!(
+            model.read_with(cx, |model, _cx| model.project().entry(entry_id).is_none()),
+            true,
+            "the selected entry is deleted through the model"
+        );
+        assert_eq!(editor.read_with(cx, |e, _cx| e.selected_entry()), None);
+    }
+}

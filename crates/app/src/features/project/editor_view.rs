@@ -42,9 +42,16 @@
 //! The Viewer panel body is replaced in place by issue
 //! #132: it hosts the static PageList over the basic
 //! PageCache (the full viewer Element arrives in Phase 5).
-//! Out of scope here (later issues): the remaining real
-//! panel content, the viewer Element, project IO (landed
-//! in io.rs), and engine runs. Nothing in this module
+//!
+//! Commands (P4-05, #124): commands.rs owns the editor Actions,
+//! key bindings and the enabled-state policy; this entity owns
+//! the cross-cutting coordination state they mutate (focus
+//! handle, selection, view toggles/modes, manual mode) and
+//! wires the handlers onto its key_context region in render.
+//!
+//! Out of scope here (later issues): the remaining real panel
+//! content, the viewer Element, engine runs, and the rail
+//! Settings-button shell wiring. Nothing in this module
 //! touches the legacy Iced tree.
 
 use std::cell::RefCell;
@@ -57,8 +64,10 @@ use gpui_kit::component::dock::{
 };
 use gpui_kit::*;
 
+use easyscanlate_model::{EntryId, ImageId};
 use easyscanlate_translation_session::TranslationSession;
 
+use super::commands::{EditorViewMode, PROJECT_EDITOR_KEY_CONTEXT};
 use super::layout::{self, DefaultLayoutSizes};
 use super::model::ProjectModel;
 use super::page_list::PageList;
@@ -94,11 +103,6 @@ pub(crate) const VIEWER_PANEL_NAME: &str = "ViewerPanel";
 /// Debug selector for the whole editor surface.
 pub(crate) const EDITOR_SELECTOR: &str = "project-editor";
 
-/// Key context of the editor region (plan section 5.2).
-/// Issue #124 binds the project Actions under this context and
-/// puts their handlers on this focused region; tracked here
-/// from P4-11 (#130) so the rail/bar dispatch route exists.
-pub(crate) const PROJECT_EDITOR_KEY_CONTEXT: &str = "ProjectEditor";
 /// Debug selector for the Viewer placeholder panel body.
 pub(crate) const VIEWER_PANEL_SELECTOR: &str = "project-editor-viewer-panel";
 
@@ -440,14 +444,6 @@ fn install_default_layout(
 /// the four panel entities, and the last serialized
 /// DockAreaState snapshot.
 pub(crate) struct ProjectEditor {
-    focus_handle: FocusHandle,
-    /// Cross-cutting coordination state the editor owns
-    /// (plan section 4.2): overlay/inpaint visibility and the
-    /// exclusive manual mode, edited through the rail (#130).
-    /// Legacy defaults: both layers shown, no manual mode.
-    show_overlay_text: bool,
-    show_inpaint_layer: bool,
-    manual_mode: ManualToolMode,
     model: Entity<ProjectModel>,
     /// The shell-owned translation session handed to the
     /// results panel (None on the skeleton constructor);
@@ -460,6 +456,27 @@ pub(crate) struct ProjectEditor {
     layers_panel: Entity<LayersPanel>,
     viewer_panel: Entity<ViewerPanel>,
     styling_panel: Entity<StylingPanel>,
+    /// Tracked focus for the whole editor region: carries the
+    /// ProjectEditor key context and the command handlers in
+    /// render, and is the dispatch target panels/buttons use.
+    focus_handle: FocusHandle,
+    /// Selected entry (plan section 4.2 editor-owned selection,
+    /// stable ids not indices). P4-06 owns row selection events
+    /// and writes it through set_selected_entry; commands read it.
+    selected_entry: Option<(ImageId, EntryId)>,
+    /// Overlay text visibility (legacy show_overlay_text, default shown).
+    show_overlay_text: bool,
+    /// Applied-inpaint visibility (legacy show_inpaint, default shown).
+    show_inpaint_layer: bool,
+    /// Main-area presentation mode (legacy view_mode, default View).
+    view_mode: EditorViewMode,
+    /// Active manual-selection mode (legacy manual_mode):
+    /// ManualToolMode from the rail (#130), shared with the
+    /// commands in commands.rs (P4-05).
+    manual_mode: ManualToolMode,
+    /// View mode stashed on manual entry, restored on cancel
+    /// (legacy manual_prev_view_mode).
+    manual_prev_view_mode: Option<EditorViewMode>,
     /// Last serialized layout: dumped at construction and on
     /// every DockEvent::LayoutChanged (in-memory only; disk
     /// persistence debouncing lands with open/save).
@@ -573,11 +590,10 @@ impl ProjectEditor {
             });
         let results_selection = subscribe_results_selection(&results_panel, cx);
 
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
+
         Self {
-            focus_handle: cx.focus_handle(),
-            show_overlay_text: true,
-            show_inpaint_layer: true,
-            manual_mode: ManualToolMode::None,
             model,
             translation_session: session,
             dock_area,
@@ -586,6 +602,13 @@ impl ProjectEditor {
             layers_panel,
             viewer_panel,
             styling_panel,
+            focus_handle,
+            selected_entry: None,
+            show_overlay_text: true,
+            show_inpaint_layer: true,
+            view_mode: EditorViewMode::View,
+            manual_mode: ManualToolMode::None,
+            manual_prev_view_mode: None,
             dock_state,
             _model_observation: model_observation,
             _dock_subscription: dock_subscription,
@@ -605,9 +628,8 @@ impl ProjectEditor {
     }
 
     /// Open a project via the native file picker (P4-02,
-    /// io::pick_and_open). The consumer surface (actions in
-    /// #124, toolbar in #130) does not exist yet, hence the
-    /// allow - the methods are the seam those issues bind to.
+    /// io::pick_and_open), bound to the OpenProject action in
+    /// commands.rs (P4-05).
     #[allow(dead_code)]
     pub(crate) fn open_project(&self, cx: &mut App) {
         super::io::pick_and_open(self.model.clone(), cx);
@@ -627,14 +649,64 @@ impl ProjectEditor {
         super::io::pick_and_save_as(self.model.clone(), cx);
     }
 
-    /// Whether the text overlay layer is currently shown.
+    /// The editor region focus handle (key context and command
+    /// dispatch target; see commands.rs).
+    pub(crate) fn focus_handle(&self) -> &FocusHandle {
+        &self.focus_handle
+    }
+
+    /// The selected entry, if a panel has set one yet.
+    pub(crate) fn selected_entry(&self) -> Option<(ImageId, EntryId)> {
+        self.selected_entry
+    }
+
+    /// Set the selected entry (panel selection events write
+    /// here). Notifies once when the selection actually changes.
+    pub(crate) fn set_selected_entry(
+        &mut self,
+        selected: Option<(ImageId, EntryId)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_entry != selected {
+            self.selected_entry = selected;
+            cx.notify();
+        }
+    }
+
+    /// Whether overlay text is shown over the pages.
     pub(crate) fn show_overlay_text(&self) -> bool {
         self.show_overlay_text
     }
 
-    /// Whether the inpaint layer is currently shown.
+    /// Flip overlay-text visibility. The command handler owns
+    /// the policy check and the notify.
+    pub(crate) fn toggle_overlay_text(&mut self) {
+        self.show_overlay_text = !self.show_overlay_text;
+    }
+
+    /// Whether applied inpaint layers are shown over the pages.
     pub(crate) fn show_inpaint_layer(&self) -> bool {
         self.show_inpaint_layer
+    }
+
+    /// Flip inpaint-layer visibility. The command handler owns
+    /// the policy check and the notify.
+    pub(crate) fn toggle_inpaint_layer(&mut self) {
+        self.show_inpaint_layer = !self.show_inpaint_layer;
+    }
+
+    /// The current main-area presentation mode.
+    pub(crate) fn view_mode(&self) -> EditorViewMode {
+        self.view_mode
+    }
+
+    /// Set the presentation mode; returns whether it changed.
+    pub(crate) fn set_view_mode(&mut self, mode: EditorViewMode) -> bool {
+        if self.view_mode == mode {
+            return false;
+        }
+        self.view_mode = mode;
+        true
     }
 
     /// The active manual tool mode, if any.
@@ -668,20 +740,67 @@ impl ProjectEditor {
         }
     }
 
-    /// Placeholder dispatch seam for Start OCR (#130/#124):
-    /// the actions bar reports here today; issue #124 turns
-    /// this into the StartOcr Action handler and the run
-    /// issue starts the run and feeds its snapshot back.
-    /// Deliberately no fake run state until then.
-    pub(crate) fn start_ocr(&mut self, _cx: &mut Context<Self>) {}
+    /// Enter a manual mode from a command, legacy enter
+    /// semantics minus the viewer-owned selections: first
+    /// entry stashes the view mode and forces View, switching
+    /// modes keeps View, and the entry selection clears.
+    /// Notifies once on change. The rail ToggleGroup path
+    /// (set_manual_mode above) stays the plain setter.
+    pub(crate) fn enter_manual_mode(&mut self, mode: ManualToolMode, cx: &mut Context<Self>) {
+        if self.manual_mode == mode {
+            return;
+        }
+        if self.manual_mode == ManualToolMode::None {
+            self.manual_prev_view_mode = Some(self.view_mode);
+            self.view_mode = EditorViewMode::View;
+        }
+        self.manual_mode = mode;
+        self.selected_entry = None;
+        cx.notify();
+    }
 
-    /// Placeholder dispatch seam for Stop OCR; see start_ocr.
-    pub(crate) fn stop_ocr(&mut self, _cx: &mut Context<Self>) {}
+    /// Exit manual mode, restoring the stashed view mode
+    /// (legacy cancel semantics). Notifies once on change.
+    pub(crate) fn exit_manual_mode(&mut self, cx: &mut Context<Self>) {
+        if self.manual_mode == ManualToolMode::None {
+            return;
+        }
+        self.manual_mode = ManualToolMode::None;
+        if let Some(previous) = self.manual_prev_view_mode.take() {
+            self.view_mode = previous;
+        }
+        cx.notify();
+    }
+
+    /// Start OCR, bound by the StartOcr action handler and
+    /// the actions bar button (#130/#124): one policy-gated
+    /// emit for the run consumer. Deliberately no fake run
+    /// state until run entities feed their snapshot back.
+    pub(crate) fn start_ocr(&mut self, cx: &mut Context<Self>) {
+        if !self
+            .command_policy(cx)
+            .is_enabled(super::commands::ProjectCommand::StartOcr)
+        {
+            return;
+        }
+        cx.emit(super::commands::ProjectCommandEvent::StartOcrRequested);
+    }
+
+    /// Stop OCR, bound like start_ocr. See start_ocr.
+    pub(crate) fn stop_ocr(&mut self, cx: &mut Context<Self>) {
+        if !self
+            .command_policy(cx)
+            .is_enabled(super::commands::ProjectCommand::StopOcr)
+        {
+            return;
+        }
+        cx.emit(super::commands::ProjectCommandEvent::StopOcrRequested);
+    }
 
     /// Placeholder dispatch seam for the rail Settings
     /// button. The settings dialog itself is shell-owned
     /// (P3-06); the shell seam that replaces this placeholder
-    /// lands with #124's command surface.
+    /// lands with the shell command surface.
     pub(crate) fn open_settings(&mut self, _cx: &mut Context<Self>) {}
 
     /// Rail/bar snapshots for this frame (plan section 4.2:
@@ -821,6 +940,12 @@ impl ProjectEditor {
     }
 }
 
+impl Focusable for ProjectEditor {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle().clone()
+    }
+}
+
 impl Render for ProjectEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Chrome (#130): the vertical tool rail pinned left of
@@ -834,6 +959,23 @@ impl Render for ProjectEditor {
             .debug_selector(|| EDITOR_SELECTOR.to_string())
             .track_focus(&self.focus_handle)
             .key_context(PROJECT_EDITOR_KEY_CONTEXT)
+            .on_action(cx.listener(Self::on_action_save_project))
+            .on_action(cx.listener(Self::on_action_open_project))
+            .on_action(cx.listener(Self::on_action_start_ocr))
+            .on_action(cx.listener(Self::on_action_stop_ocr))
+            .on_action(cx.listener(Self::on_action_translate))
+            .on_action(cx.listener(Self::on_action_retranslate_entry))
+            .on_action(cx.listener(Self::on_action_toggle_overlay_text))
+            .on_action(cx.listener(Self::on_action_toggle_inpaint_layer))
+            .on_action(cx.listener(Self::on_action_set_view_mode))
+            .on_action(cx.listener(Self::on_action_enter_manual_inpaint))
+            .on_action(cx.listener(Self::on_action_enter_manual_ocr))
+            .on_action(cx.listener(Self::on_action_manual_start))
+            .on_action(cx.listener(Self::on_action_manual_cancel))
+            .on_action(cx.listener(Self::on_action_reorder_entries))
+            .on_action(cx.listener(Self::on_action_delete_entry))
+            .on_action(cx.listener(Self::on_action_revert_transform))
+            .on_action(cx.listener(Self::on_action_export_project))
             .flex()
             .flex_1()
             .size_full()
