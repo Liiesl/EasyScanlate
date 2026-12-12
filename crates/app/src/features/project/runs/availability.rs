@@ -230,8 +230,8 @@ pub(crate) fn first_unavailable(
 ) -> Option<&'static str> {
     matrix(set)
         .into_iter()
-        .find(|(subsystem, _)| subsystems.contains(subsystem))
-        .and_then(|(_, state)| state.message())
+        .filter(|(subsystem, _)| subsystems.contains(subsystem))
+        .find_map(|(_, state)| state.message())
 }
 
 #[cfg(test)]
