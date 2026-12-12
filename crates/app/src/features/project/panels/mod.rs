@@ -26,11 +26,6 @@ pub(crate) mod styling;
 /// 12px (the Iced `GAP`), and the editor's own 4px outer padding brings
 /// the outer frame to the Iced `OUTER_PADDING` of 10px.
 pub(crate) const EDITOR_CARD_MARGIN: f32 = 6.0;
-/// Legacy top inset of the Results card (ED-02): the 30px actions row +
-/// 6px gap + 6px card margin that the Iced left column never applied.
-/// The actions row is an editor-level dock sibling again (ED-01), so no
-/// panel sits below it; Results' inset is follow-up work.
-pub(crate) const EDITOR_CARD_TOP: f32 = 42.0;
 /// Iced `GAP`: the gutter between the editor chrome (rail, actions row)
 /// and the dock grid, and between dock cards (one margin each side).
 pub(crate) const EDITOR_GAP: f32 = 12.0;
