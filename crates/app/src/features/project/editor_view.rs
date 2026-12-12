@@ -101,6 +101,7 @@ use super::runs::ocr::OcrRun;
 use super::runs::segment::SegmentRun;
 use super::runs::style::StyleRun;
 use super::runs::translate::{EntryFailure, TranslateRun};
+use crate::platform::errors::{ErrorDialogSpec, show_error_dialog_on_active_window};
 use crate::services::engine_dispatch::EngineDispatch;
 use crate::settings_state::SettingsSnapshot;
 // The Styling panel owns its stable persisted name and
@@ -1650,9 +1651,12 @@ pub(crate) struct ProjectEditor {
     /// them, so the editor subscribes once here instead.
     _export_run_events: Subscription,
     /// Destination of a manually started export (#250), used for
-    /// the status subscription's terminal wording. None for a
-    /// pipeline-chained export, whose pipeline writes the same
-    /// folder line itself.
+    /// the status subscription's terminal wording and as the
+    /// manual-run marker that raises the total-failure dialog
+    /// (#310). None for a pipeline-chained export (its pipeline
+    /// writes the same folder line and raises its own dialog)
+    /// and for an empty manual plan, which keeps the legacy
+    /// status-only "Nothing to export." line.
     export_status_folder: Option<PathBuf>,
     /// Failed page count for the current export status line
     /// (legacy "(N failed)" wording); reset per start.
@@ -1885,8 +1889,25 @@ impl ProjectEditor {
                         })
                     }
                     ExportRunEvent::Failed { message, .. } => {
-                        this.export_status_folder = None;
+                        // Manual total failure interrupts with the
+                        // legacy "Couldn't export images" dialog
+                        // (#310) in addition to the status line.
+                        // The folder marker is only recorded for a
+                        // manual run that has pages, so pipeline
+                        // exports (dialogued by PipelineRun) and an
+                        // empty plan (legacy status-only "Nothing to
+                        // export.") do not duplicate it.
+                        let manual = this.export_status_folder.take().is_some();
                         this.export_failed = 0;
+                        if manual {
+                            show_error_dialog_on_active_window(
+                                cx,
+                                ErrorDialogSpec::new(
+                                    "Couldn't export images",
+                                    message.clone(),
+                                ),
+                            );
+                        }
                         Some(message.clone())
                     }
                     ExportRunEvent::Cancelled { .. } => {
@@ -2835,8 +2856,12 @@ impl ProjectEditor {
         match plan {
             Ok(plan) => {
                 // Recorded before run.start: the Started event
-                // reads it when the queued effect dispatches.
-                self.export_status_folder = Some(folder);
+                // reads it when the queued effect dispatches. An
+                // empty plan fails immediately with the legacy
+                // status-only "Nothing to export." line and has no
+                // terminal folder wording, so it leaves the marker
+                // unset and the failure stays dialog-free (#310).
+                self.export_status_folder = (plan.total() > 0).then_some(folder);
                 self.export_failed = 0;
                 self.export_run.update(cx, |run, cx| run.start(plan, cx))
             }
@@ -3152,6 +3177,7 @@ mod tests {
     use crate::features::project::panels::layers::{
         LAYERS_VISIBILITY_SELECTOR, layer_delete_selector, layer_row_selector,
     };
+    use crate::features::project::runs::export::ExportPageResult;
     use crate::features::project::toolbar::{
         ManualToolMode, TOOL_RAIL_INPAINT_LAYER_SELECTOR, TOOL_RAIL_MANUAL_GROUP_SELECTOR,
         TOOL_RAIL_MANUAL_OCR_SELECTOR, TOOL_RAIL_OVERLAY_TOGGLE_SELECTOR, TOOL_RAIL_SELECTOR,
@@ -3226,6 +3252,22 @@ mod tests {
     /// bounded by the rows each test creates).
     fn static_selector(selector: String) -> &'static str {
         Box::leak(selector.into_boxed_str())
+    }
+
+    /// Poll a completed task (open_window hands the view back
+    /// through one; the error-service fixture's pattern).
+    fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
+        use std::future::Future as _;
+        let mut task = std::pin::pin!(task);
+        match task
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        {
+            std::task::Poll::Ready(output) => output,
+            std::task::Poll::Pending => {
+                panic!("the task has not finished; run the executor first")
+            }
+        }
     }
 
     fn assert_all_panels_drawn(cx: &mut VisualTestContext) {
@@ -4410,5 +4452,139 @@ mod tests {
             assert_eq!(editor.results_panel().read(cx).selected_entry(), None);
             assert_eq!(editor.styling_panel().read(cx).bound_entry(), None);
         });
+    }
+
+    /// Acceptance (#310): a manual export whose every page fails
+    /// interrupts with the legacy "Couldn't export images" dialog
+    /// (Copy details + OK) in addition to the status line. Copy
+    /// details carries the joined page errors, OK dismisses the
+    /// dialog, and the status line keeps the same detail.
+    #[gpui_kit::test]
+    fn manual_export_total_failure_opens_error_dialog(cx: &mut TestAppContext) {
+        use gpui_kit::WindowOptions;
+
+        use crate::platform::errors::test_support::{click, render_dialog};
+        use crate::platform::errors::{
+            ERROR_COPY_SELECTOR, ERROR_MESSAGE_SELECTOR, ERROR_OK_SELECTOR,
+        };
+
+        cx.update(init_app);
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-editor-export-dialog-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        model.update(cx, |model, cx| {
+            // Missing sources fail per page at export time, so
+            // every planned page lands in the joined detail.
+            for name in ["missing-a.png", "missing-b.png"] {
+                model.add_image(dir.join(name).display().to_string(), 10.0, 10.0, cx);
+            }
+        });
+
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| ProjectEditor::new(window, model.clone(), cx))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, editor) = ready(opening).expect("editor window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        vcx.update(|window, _cx| window.activate_window());
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        let out = dir.join("out");
+        editor.update(cx, |editor, cx| {
+            let run_id = editor
+                .start_export(out.clone(), cx)
+                .expect("manual export starts");
+            let image_ids = editor
+                .model()
+                .read(cx)
+                .project()
+                .images()
+                .iter()
+                .map(|meta| meta.id)
+                .collect::<Vec<_>>();
+            assert_eq!(image_ids.len(), 2, "the plan covers both pages");
+            let out_paths = editor.export_run().read(cx).output_paths().to_vec();
+            for (idx, image_id) in image_ids.into_iter().enumerate() {
+                // Record the page outcomes on this thread: the
+                // real producer keeps running unpolled, and its
+                // results are stale once the run finalizes.
+                let accepted = editor.export_run().update(cx, |run, cx| {
+                    run.record_page_result(
+                        ExportPageResult {
+                            run_id,
+                            idx,
+                            image_id,
+                            out_path: out_paths[idx].clone(),
+                            result: Err(format!("page-{idx} failed")),
+                        },
+                        cx,
+                    )
+                });
+                assert!(accepted, "page {idx} result is accepted");
+            }
+            // Drop the producer's consumer before the executor
+            // runs; the run already finalized as Failed.
+            editor.export_run().update(cx, |run, cx| run.cancel(cx));
+        });
+
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_MESSAGE_SELECTOR).is_some(),
+            "total export failure draws the dialog body"
+        );
+        assert!(
+            vcx.debug_bounds(ERROR_COPY_SELECTOR).is_some(),
+            "total export failure draws Copy details"
+        );
+        assert!(
+            vcx.debug_bounds(ERROR_OK_SELECTOR).is_some(),
+            "total export failure draws OK"
+        );
+
+        let detail = "page-0 failed; page-1 failed";
+        model.read_with(&vcx, |model, _cx| {
+            assert_eq!(
+                model.status().as_str(),
+                detail,
+                "the status line keeps the joined detail"
+            );
+        });
+
+        click(&mut vcx, ERROR_COPY_SELECTOR);
+        render_dialog(&mut vcx);
+        let copied = vcx
+            .update(|_, cx| cx.read_from_clipboard())
+            .and_then(|item| item.text())
+            .expect("Copy details wrote the clipboard");
+        assert!(
+            copied.contains("Couldn't export images"),
+            "copy text carries the legacy title: {copied}"
+        );
+        assert!(
+            copied.contains(detail),
+            "copy text carries the joined page errors: {copied}"
+        );
+
+        click(&mut vcx, ERROR_OK_SELECTOR);
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_OK_SELECTOR).is_none(),
+            "OK dismisses the export dialog"
+        );
+        model.read_with(&vcx, |model, _cx| {
+            assert_eq!(
+                model.status().as_str(),
+                detail,
+                "OK leaves the status line intact"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
