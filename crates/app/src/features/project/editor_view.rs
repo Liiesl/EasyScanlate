@@ -470,6 +470,19 @@ impl ViewerPanel {
         cx.emit(ViewerPanelEvent::ViewModeRequested(mode));
     }
 
+    /// A selected-patch toolbar click (LY-02): report the
+    /// intent to the editor, which owns the model effect and
+    /// the run wiring. The panel never applies it locally, the
+    /// same contract as the mode pill and entry toolbar.
+    fn request_patch_action(
+        &mut self,
+        button: PatchToolbarButton,
+        id: InpaintId,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(ViewerPanelEvent::PatchActionRequested { button, id });
+    }
+
     /// A manual-banner Start click (#407): report the intent;
     /// the editor runs the pending spans through the same
     /// command path the Manual Start action uses.
@@ -672,6 +685,14 @@ pub(crate) enum ViewerPanelEvent {
     EntryActionRequested {
         button: EntryToolbarButton,
         id: EntryId,
+    },
+    /// The floating selected-patch toolbar requested an
+    /// action on an inpaint patch (LY-02): Delete removes it
+    /// through the Layers panel's stable-id path, Repaint
+    /// reports the same intent as the row action.
+    PatchActionRequested {
+        button: PatchToolbarButton,
+        id: InpaintId,
     },
 }
 
@@ -1091,17 +1112,14 @@ impl Render for ViewerPanel {
                 px(PATCH_TOOLBAR_HEIGHT_REM * rem),
             );
             let origin = toolbar_placement(rect, viewport_size, bar_size);
-            let mut toolbar = PatchToolbar::new(patch.id);
-            if let Some(editor) = self.editor.as_ref().and_then(|weak| weak.upgrade()) {
-                let focus_handle = self.focus_handle.clone();
-                toolbar = toolbar.on_action(move |button, window, cx| {
-                    editor.update(cx, |editor, cx| match button {
-                        PatchToolbarButton::Delete => editor.delete_inpaint_patch(patch.id, cx),
-                        PatchToolbarButton::Repaint => editor.repaint_patch_from_canvas(patch.id, cx),
-                    });
-                    restore_focus(&focus_handle, window, cx);
+            let panel = cx.entity();
+            let focus_handle = self.focus_handle.clone();
+            let toolbar = PatchToolbar::new(patch.id).on_action(move |button, window, cx| {
+                panel.update(cx, |this, cx| {
+                    this.request_patch_action(button, patch.id, cx);
                 });
-            }
+                restore_focus(&focus_handle, window, cx);
+            });
             card = card.child(
                 div()
                     .absolute()
@@ -1660,6 +1678,16 @@ fn subscribe_viewer_mode(
                             .map(|entry| (entry.image_id, id));
                         this.set_selected_entry(resolved, cx);
                     }
+                }
+            }
+            // Selected-patch toolbar intents (LY-02): the same
+            // stable-id panel paths as the row actions, so the
+            // canvas buttons can never diverge from the list.
+            ViewerPanelEvent::PatchActionRequested { button, id } => {
+                let (button, id) = (*button, *id);
+                match button {
+                    PatchToolbarButton::Delete => this.delete_inpaint_patch(id, cx),
+                    PatchToolbarButton::Repaint => this.repaint_patch_from_canvas(id, cx),
                 }
             }
         }
