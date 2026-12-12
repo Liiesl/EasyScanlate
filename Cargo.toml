@@ -38,6 +38,10 @@ path_helper = { version = "=0.1.9", features = ["auto_ext", "sanitize", "tokio"]
 tokio-util = "0.7"
 fontdb = "0.24"
 tiny-skia = "0.11"
+# Glyph shaping/rasterization for the GPUI raster exporter
+# (crates/app runs/export.rs, issue #153); same 0.15 line the
+# legacy Iced text stack already resolves.
+cosmic-text = "0.15"
 rayon = "1"
 open = "5"
 serde = { version = "1", features = ["derive"] }
