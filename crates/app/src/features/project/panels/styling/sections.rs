@@ -13,15 +13,16 @@
 //! their retained `InputState`s directly, so typing,
 //! stepping and focus survive every frame.
 //!
-//! Color rows are the interim hex seam for issue #128:
-//! solid hex text (plus, when the gradient toggle is on,
-//! start/end hex and an angle number) edits the same
-//! working-copy fields the custom `StyleColorField`
-//! will own. Swapping the row body for the #128 picker
-//! touches only `HexField`/`ColorSection` rendering, not
-//! panel state or commit logic. Color values round-trip
-//! through the pure model helpers (`parse_hex_rgba` /
-//! `format_hex_rgba`); no picker types live in the model.
+//! Color rows are `StyleColorField`s (issue #128): a
+//! swatch + value button opening the project-owned
+//! custom picker popover (solid/gradient, hex, library,
+//! recents, eyedropper; see `color_field.rs`). The
+//! popover edits the same retained hex/angle states and
+//! panel setters the interim hex rows used, so panel
+//! state and commit logic are unchanged. Color values
+//! round-trip through the pure model helpers
+//! (`parse_hex_rgba` / `format_hex_rgba`); no picker
+//! types live in the model.
 //!
 //! Legacy parity (`ui/src/panel/styling.rs`): bold/italic
 //! toggles, four-way alignment (Left/Center/Right/
@@ -43,12 +44,12 @@ use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState, NumberInput};
+use gpui_kit::component::input::{InputState, NumberInput};
 use gpui_kit::*;
 
 use super::StyleControls;
 use super::StylingPanel;
-use super::presets::rgba_to_hsla;
+use super::color_field::{ColorValue, StyleColorField, value_for_kind};
 
 /// Muted section caption ("Fill", "Stroke", ...).
 fn section_title(label: &'static str, cx: &App) -> impl IntoElement {
@@ -101,73 +102,6 @@ impl RenderOnce for NumberField {
                     .disabled(!self.enabled)
                     .accessibility_label(self.label.clone()),
             )
-    }
-}
-
-/// One hex color row: a swatch of the current value beside
-/// its retained text input. The interim color field for
-/// #128 (see module docs): typing a valid hex (or "None"
-/// for transparent) live-updates the working copy through
-/// the panel's subscription.
-#[derive(IntoElement)]
-pub(crate) struct HexField {
-    label: Option<SharedString>,
-    state: Entity<InputState>,
-    color: [u8; 4],
-    enabled: bool,
-}
-
-impl HexField {
-    pub(crate) fn new(
-        label: Option<SharedString>,
-        state: Entity<InputState>,
-        color: [u8; 4],
-        enabled: bool,
-    ) -> Self {
-        Self {
-            label,
-            state,
-            color,
-            enabled,
-        }
-    }
-}
-
-impl RenderOnce for HexField {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let mut row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .w(px(20.0))
-                    .h(px(20.0))
-                    .flex_none()
-                    .rounded(px(4.0))
-                    .bg(rgba_to_hsla(self.color)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&self.state).small().disabled(!self.enabled)),
-            );
-        if let Some(label) = self.label {
-            row = div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(label),
-                )
-                .child(row);
-        }
-        row
     }
 }
 
@@ -432,6 +366,7 @@ pub(crate) enum ColorKind {
     Fill,
     Stroke,
     Background,
+    Shadow,
 }
 
 impl ColorKind {
@@ -440,6 +375,7 @@ impl ColorKind {
             ColorKind::Fill => "Fill",
             ColorKind::Stroke => "Stroke",
             ColorKind::Background => "Background",
+            ColorKind::Shadow => "Shadow",
         }
     }
 
@@ -448,21 +384,20 @@ impl ColorKind {
             ColorKind::Fill => style.text_gradient,
             ColorKind::Stroke => style.stroke_gradient,
             ColorKind::Background => style.bg_gradient,
+            ColorKind::Shadow => false,
         }
     }
 
-    fn colors(self, style: &EntryStyle) -> ([u8; 4], [u8; 4], [u8; 4]) {
+    /// Stable index into the panel's per-kind picker
+    /// array and the color-field element ids.
+    pub(crate) fn ix(self) -> usize {
         match self {
-            ColorKind::Fill => (style.text_color, style.gradient_a, style.gradient_b),
-            ColorKind::Stroke => {
-                (style.stroke_color, style.stroke_gradient_a, style.stroke_gradient_b)
-            }
-            ColorKind::Background => {
-                (style.bg_color, style.bg_gradient_a, style.bg_gradient_b)
-            }
+            ColorKind::Fill => 0,
+            ColorKind::Stroke => 1,
+            ColorKind::Background => 2,
+            ColorKind::Shadow => 3,
         }
     }
-
 }
 
 /// A trailing number input beside the color row
@@ -472,10 +407,12 @@ pub(crate) struct TrailingNumber {
     pub(crate) state: Entity<InputState>,
 }
 
-/// Fill / Stroke / Background section: solid hex, or a
-/// gradient (start/end hex + angle) behind its toggle.
-/// Enabling the gradient seeds both stops from the solid
-/// color (legacy picker tab-change parity).
+/// Fill / Stroke / Background section: a
+/// `StyleColorField` (solid, or a two-stop gradient
+/// with angle when the toggle is on) beside its
+/// gradient checkbox. Enabling the gradient seeds both
+/// stops from the solid color (legacy picker
+/// tab-change parity, in the panel setter).
 #[derive(IntoElement)]
 pub(crate) struct ColorSection {
     kind: ColorKind,
@@ -505,44 +442,16 @@ impl ColorSection {
             trailing,
         }
     }
-
-    fn hex_states(&self) -> (Entity<InputState>, Entity<InputState>, Entity<InputState>) {
-        match self.kind {
-            ColorKind::Fill => (
-                self.controls.text_color.clone(),
-                self.controls.gradient_a.clone(),
-                self.controls.gradient_b.clone(),
-            ),
-            ColorKind::Stroke => (
-                self.controls.stroke_color.clone(),
-                self.controls.stroke_gradient_a.clone(),
-                self.controls.stroke_gradient_b.clone(),
-            ),
-            ColorKind::Background => (
-                self.controls.bg_color.clone(),
-                self.controls.bg_gradient_a.clone(),
-                self.controls.bg_gradient_b.clone(),
-            ),
-        }
-    }
-
-    fn angle_state(&self) -> Entity<InputState> {
-        match self.kind {
-            ColorKind::Fill => self.controls.gradient_angle.clone(),
-            ColorKind::Stroke => self.controls.stroke_gradient_angle.clone(),
-            ColorKind::Background => self.controls.bg_gradient_angle.clone(),
-        }
-    }
 }
 
 impl RenderOnce for ColorSection {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (solid, grad_a, grad_b) = self.kind.colors(&self.style);
         let gradient = self.kind.gradient_enabled(&self.style);
-        let (solid_state, a_state, b_state) = self.hex_states();
         let kind = self.kind;
         let panel = self.panel.clone();
-        let mut color_area = div()
+        let value = value_for_kind(kind, &self.style);
+        let picker = panel.read(cx).color_picker(kind);
+        let color_area = div()
             .flex()
             .flex_col()
             .gap_2()
@@ -557,6 +466,7 @@ impl RenderOnce for ColorSection {
                             ColorKind::Fill => "styling-fill-gradient",
                             ColorKind::Stroke => "styling-stroke-gradient",
                             ColorKind::Background => "styling-bg-gradient",
+                            ColorKind::Shadow => "styling-shadow-gradient",
                         })
                         .label("Gradient")
                         .checked(gradient)
@@ -566,45 +476,20 @@ impl RenderOnce for ColorSection {
                                 ColorKind::Fill => this.set_fill_gradient(*checked, cx),
                                 ColorKind::Stroke => this.set_stroke_gradient(*checked, cx),
                                 ColorKind::Background => this.set_bg_gradient(*checked, cx),
+                                ColorKind::Shadow => {}
                             });
                         }),
                     ),
-            );
-        if gradient {
-            color_area = color_area
-                .child(
-                    div().flex_1().min_w_0().child(HexField::new(
-                        Some(SharedString::from("Start")),
-                        a_state,
-                        grad_a,
-                        self.enabled,
-                    )),
-                )
-                .child(
-                    div().flex_1().min_w_0().child(HexField::new(
-                        Some(SharedString::from("End")),
-                        b_state,
-                        grad_b,
-                        self.enabled,
-                    )),
-                )
-                .child(
-                    div().flex_1().min_w_0().child(NumberField::new(
-                        "Angle",
-                        self.angle_state(),
-                        self.enabled,
-                    )),
-                );
-        } else {
-            color_area = color_area.child(
-                div().flex_1().min_w_0().child(HexField::new(
+            )
+            .child(
+                div().flex_1().min_w_0().child(StyleColorField::new(
+                    kind,
                     None,
-                    solid_state,
-                    solid,
+                    value,
                     self.enabled,
+                    picker,
                 )),
             );
-        }
         let mut body_row = div()
             .flex()
             .flex_row()
@@ -673,11 +558,12 @@ impl RenderOnce for ShadowSection {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(HexField::new(
+                    .child(div().flex_1().min_w_0().child(StyleColorField::new(
+                        ColorKind::Shadow,
                         None,
-                        self.controls.shadow_color.clone(),
-                        self.style.shadow_color,
+                        ColorValue::Solid(self.style.shadow_color),
                         self.enabled,
+                        panel.read(cx).color_picker(ColorKind::Shadow),
                     )))
                     .child(
                         Checkbox::new("styling-shadow-enabled")

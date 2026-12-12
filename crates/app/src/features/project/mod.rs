@@ -43,6 +43,7 @@
 //! cache) and runs/translate.rs (the editor-owned
 //! TranslateRun entity).
 
+pub(crate) mod color_library;
 pub(crate) mod commands;
 pub(crate) mod decode_scheduler;
 pub(crate) mod editor_view;
