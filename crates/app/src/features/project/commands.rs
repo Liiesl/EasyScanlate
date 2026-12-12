@@ -300,9 +300,10 @@ impl ProjectEditor {
                 selection_has_transform: selected
                     .is_some_and(|(_, entry_id)| project.has_view_quad(entry_id)),
                 manual_mode: self.manual_mode(),
-                // No run entities yet: see ProjectCommandSnapshot.
+                // OCR/export runs have no entity yet; the
+                // translation run does (issue #133).
                 ocr_running: false,
-                translate_running: false,
+                translate_running: self.translate_running(cx),
                 export_running: false,
                 show_overlay_text: self.show_overlay_text(),
                 show_inpaint_layer: self.show_inpaint_layer(),
@@ -382,6 +383,10 @@ impl ProjectEditor {
             return;
         }
         cx.emit(ProjectCommandEvent::TranslateRequested);
+        // The translation run consumes the same dispatch
+        // here (issue #133): the panel payload snapshot
+        // starts the editor-owned TranslateRun.
+        self.start_translation(cx);
     }
 
     pub(crate) fn on_action_retranslate_entry(
@@ -399,6 +404,9 @@ impl ProjectEditor {
         // run consumer never re-derives it.
         if let Some(entry) = self.selected_entry() {
             cx.emit(ProjectCommandEvent::RetranslateEntryRequested { entry });
+            // Start the single-entry run for the resolved
+            // (ImageId, EntryId) pair (issue #133).
+            self.start_retranslate(entry, cx);
         }
     }
 

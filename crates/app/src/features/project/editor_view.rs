@@ -58,6 +58,7 @@
 //! touches the legacy Iced tree.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
@@ -68,7 +69,7 @@ use gpui_kit::component::dock::{
 use gpui_kit::*;
 
 use easyscanlate_model::{EntryId, ImageId};
-use easyscanlate_translation_session::TranslationSession;
+use easyscanlate_translation_session::{TranslationSession, TranslationSessionEvent};
 
 use super::commands::{EditorViewMode, PROJECT_EDITOR_KEY_CONTEXT};
 use super::layout::{self, DefaultLayoutSizes};
@@ -83,6 +84,7 @@ use super::panels::results::{ResultsPanel, ResultsPanelEvent};
 pub(crate) use super::panels::layers::{LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR};
 pub(crate) use super::panels::results::{RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR};
 use super::panels::styling::StylingPanel;
+use super::runs::translate::{EntryFailure, TranslateRun};
 // The Styling panel owns its stable persisted name and
 // selector (P4-08); re-exported here so the factory seam
 // and this module's tests keep citing them unchanged.
@@ -451,22 +453,69 @@ fn register_panel_factories(
     });
 }
 
-/// Forward the Results panel's selection to the Styling
-/// panel (plan section 4.2: the editor reads the styling
-/// panel via its handle only to commit on selection
-/// change). Lives on the editor because both panel
-/// entities are rebuilt by Dock loads; restore
-/// re-subscribes to the rebuilt Results panel.
+/// Forward the Results panel's events (plan section 4.2:
+/// the editor is the cross-cutting coordinator):
+/// selection to the Styling panel (commit its working copy
+/// on change) and onto the editor's own stable selection
+/// for the commands, and Translate / Retranslate payloads
+/// (issue #126) to the translation runs (issue #133).
+/// Lives on the editor because both panel entities are
+/// rebuilt by Dock loads; restore re-subscribes to the
+/// rebuilt Results panel.
 fn subscribe_results_selection(
     results: &Entity<ResultsPanel>,
     cx: &mut Context<ProjectEditor>,
 ) -> Subscription {
     cx.subscribe(results, |this, _panel, event: &ResultsPanelEvent, cx| {
-        if let ResultsPanelEvent::SelectionChanged(entry) = event {
-            let styling = this.styling_panel.clone();
-            styling.update(cx, |panel, cx| {
-                panel.on_selection_changed(*entry, cx);
-            });
+        match event {
+            ResultsPanelEvent::SelectionChanged(entry) => {
+                let resolved = entry.and_then(|id| {
+                    let model = this.model.read(cx);
+                    model.project().entry(id).map(|e| (e.image_id, id))
+                });
+                this.set_selected_entry(resolved, cx);
+                let styling = this.styling_panel.clone();
+                styling.update(cx, |panel, cx| {
+                    panel.on_selection_changed(*entry, cx);
+                });
+            }
+            ResultsPanelEvent::TranslateRequested(payload) => {
+                let payload = payload.clone();
+                super::translation::start_batch_from_payload(
+                    &this.model,
+                    &this.translation_session,
+                    &this.translate_run,
+                    &payload,
+                    cx,
+                );
+            }
+            ResultsPanelEvent::RetranslateRequested { entry, payload } => {
+                let resolved = {
+                    let model = this.model.read(cx);
+                    super::translation::resolve_entry_image(model.project(), *entry)
+                };
+                match resolved {
+                    Some((image_id, entry_id)) => {
+                        let payload = payload.clone();
+                        super::translation::start_retranslate_from_payload(
+                            &this.model,
+                            &this.translation_session,
+                            &this.translate_run,
+                            image_id,
+                            entry_id,
+                            &payload,
+                            cx,
+                        );
+                    }
+                    None => super::translation::fail_dispatch(
+                        &this.model,
+                        &this.translate_run,
+                        "That result no longer exists.".to_string(),
+                        cx,
+                    ),
+                }
+            }
+            ResultsPanelEvent::EntryActivated(_) => {}
         }
     })
 }
@@ -554,6 +603,20 @@ pub(crate) struct ProjectEditor {
     /// on selection change. Re-created in
     /// restore_dock_state when a load rebuilds the panels.
     _results_selection: Subscription,
+    /// The editor-owned translation run entity (issue
+    /// #133): one batch/single run at a time, fed by the
+    /// results payload events and the Translate actions.
+    translate_run: Entity<TranslateRun>,
+    _translate_run_observation: Subscription,
+    /// Translation-session subscription persisting fresh
+    /// provider listings to the offline cache on refresh
+    /// (None without a session).
+    _translation_session_subscription: Option<Subscription>,
+    /// Offline provider-listing cache load spawned at
+    /// build (disk reads only, no network).
+    _offline_cache_task: Option<Task<()>>,
+    /// Latest cache-save task spawned by a refresh.
+    _translation_save_task: Option<Task<()>>,
 }
 
 impl ProjectEditor {
@@ -655,6 +718,41 @@ impl ProjectEditor {
             });
         let results_selection = subscribe_results_selection(&results_panel, cx);
 
+        // Translation runs (issue #133): the editor-owned
+        // run entity, observed so the command policy and
+        // chrome refresh when a run starts/finishes. With a
+        // session, also spawn the offline listing-cache load
+        // (disk only) and subscribe to refresh completions
+        // to persist fresh listings back to that cache.
+        let translate_run = cx.new(|_| TranslateRun::new());
+        let translate_run_observation =
+            cx.observe(&translate_run, |_this, _run, cx| cx.notify());
+        let (translation_session_subscription, offline_cache_task) = match &session {
+            Some(session_entity) => {
+                let session_for_save = session_entity.clone();
+                let subscription =
+                    cx.subscribe(session_entity, |this, _session, event: &TranslationSessionEvent, cx| {
+                        if matches!(event, TranslationSessionEvent::ModelsRefreshed)
+                            && let Some(provider) =
+                                session_for_save.read(cx).selected_provider()
+                        {
+                            let providers =
+                                HashMap::from([(provider.id.clone(), provider)]);
+                            this._translation_save_task = Some(cx.spawn(async move |_this, cx| {
+                                cx.background_spawn(async move {
+                                    super::translation::save_provider_listings(&providers);
+                                })
+                                .await;
+                            }));
+                        }
+                    });
+                let task =
+                    super::translation::spawn_offline_cache_load(session_entity.clone(), cx);
+                (Some(subscription), Some(task))
+            }
+            None => (None, None),
+        };
+
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
@@ -678,6 +776,11 @@ impl ProjectEditor {
             _model_observation: model_observation,
             _dock_subscription: dock_subscription,
             _results_selection: results_selection,
+            translate_run,
+            _translate_run_observation: translate_run_observation,
+            _translation_session_subscription: translation_session_subscription,
+            _offline_cache_task: offline_cache_task,
+            _translation_save_task: None,
         }
     }
 
@@ -690,6 +793,91 @@ impl ProjectEditor {
     /// when the editor was built with one.
     pub(crate) fn translation_session(&self) -> &Option<Entity<TranslationSession>> {
         &self.translation_session
+    }
+
+    /// The editor-owned translation run entity (issue #133).
+    pub(crate) fn translate_run(&self) -> &Entity<TranslateRun> {
+        &self.translate_run
+    }
+
+    /// Whether a translation run is currently in flight
+    /// (feeds the command policy snapshot in commands.rs).
+    pub(crate) fn translate_running(&self, cx: &App) -> bool {
+        self.translate_run.read(cx).is_running()
+    }
+
+    /// Per-entry failures of the last translation run,
+    /// retained for display and retry. The actions bar /
+    /// results UI renders these; the run entity owns them.
+    #[allow(dead_code)]
+    pub(crate) fn translation_failures(&self, cx: &App) -> Vec<EntryFailure> {
+        self.translate_run.read(cx).failures().to_vec()
+    }
+
+    /// Start a batch translation from the results panel's
+    /// current payload snapshot (the Translate action in
+    /// commands.rs; the panel button reaches the same glue
+    /// through its TranslateRequested event). Policy gating
+    /// stays with the caller; this method reports refusals
+    /// (not connected, no entries, busy) on the status line.
+    pub(crate) fn start_translation(&mut self, cx: &mut Context<Self>) {
+        match self.results_panel.read(cx).translate_payload(cx) {
+            Some(payload) => super::translation::start_batch_from_payload(
+                &self.model,
+                &self.translation_session,
+                &self.translate_run,
+                &payload,
+                cx,
+            ),
+            None => super::translation::fail_dispatch(
+                &self.model,
+                &self.translate_run,
+                "Translation service is not connected.".to_string(),
+                cx,
+            ),
+        }
+    }
+
+    /// Start a single-entry retranslate for the resolved
+    /// (ImageId, EntryId) selection (the RetranslateEntry
+    /// action; the panel row button carries its own entry).
+    pub(crate) fn start_retranslate(
+        &mut self,
+        entry: (ImageId, EntryId),
+        cx: &mut Context<Self>,
+    ) {
+        match self.results_panel.read(cx).translate_payload(cx) {
+            Some(payload) => super::translation::start_retranslate_from_payload(
+                &self.model,
+                &self.translation_session,
+                &self.translate_run,
+                entry.0,
+                entry.1,
+                &payload,
+                cx,
+            ),
+            None => super::translation::fail_dispatch(
+                &self.model,
+                &self.translate_run,
+                "Translation service is not connected.".to_string(),
+                cx,
+            ),
+        }
+    }
+
+    /// Retry exactly the last run's per-entry failures
+    /// under its retained target snapshot, leaving every
+    /// successful entry untouched. Seam for the results /
+    /// actions UI; the row Retranslate button retries one
+    /// entry through start_retranslate today.
+    #[allow(dead_code)]
+    pub(crate) fn retry_translation_failures(&mut self, cx: &mut Context<Self>) {
+        super::translation::retry_failed_from_run(
+            &self.model,
+            &self.translation_session,
+            &self.translate_run,
+            cx,
+        );
     }
 
     /// Open a project via the native file picker (P4-02,

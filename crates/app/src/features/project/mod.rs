@@ -35,7 +35,11 @@
 //! P4-11 (#130) adds toolbar.rs (the vertical tool rail) and
 //! panels/actions.rs (the actions bar) as RenderOnce surfaces
 //! the editor mounts around the dock and feeds from snapshots;
-//! see those modules.
+//! see those modules. P4-14 (#133) adds translation.rs (the
+//! project translation glue: batch/retranslate planning,
+//! provider snapshots, coherent apply, offline listing
+//! cache) and runs/translate.rs (the editor-owned
+//! TranslateRun entity).
 
 pub(crate) mod commands;
 pub(crate) mod decode_scheduler;
@@ -48,7 +52,9 @@ pub(crate) mod page_cache;
 pub(crate) mod page_list;
 pub(crate) mod panels;
 pub(crate) mod project_settings;
+pub(crate) mod runs;
 pub(crate) mod toolbar;
+pub(crate) mod translation;
 pub(crate) mod viewer;
 
 // Re-exported as the feature boundary for the editor
