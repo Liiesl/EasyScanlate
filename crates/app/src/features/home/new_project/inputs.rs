@@ -115,6 +115,7 @@ impl NewProjectInputs {
 pub(crate) enum NewProjectField {
     Name,
     Path,
+    Destination,
     Series,
     Language,
     Images,
@@ -128,6 +129,7 @@ pub(crate) enum NewProjectField {
 pub(crate) struct NewProjectFieldErrors {
     pub(crate) name: Option<SharedString>,
     pub(crate) path: Option<SharedString>,
+    pub(crate) destination: Option<SharedString>,
     pub(crate) series: Option<SharedString>,
     pub(crate) language: Option<SharedString>,
     pub(crate) images: Option<SharedString>,
@@ -138,6 +140,7 @@ impl NewProjectFieldErrors {
     pub(crate) fn is_valid(&self) -> bool {
         self.name.is_none()
             && self.path.is_none()
+            && self.destination.is_none()
             && self.series.is_none()
             && self.language.is_none()
             && self.images.is_none()
@@ -148,6 +151,7 @@ impl NewProjectFieldErrors {
         match field {
             NewProjectField::Name => self.name.as_ref(),
             NewProjectField::Path => self.path.as_ref(),
+            NewProjectField::Destination => self.destination.as_ref(),
             NewProjectField::Series => self.series.as_ref(),
             NewProjectField::Language => self.language.as_ref(),
             NewProjectField::Images => self.images.as_ref(),
@@ -160,6 +164,7 @@ impl NewProjectFieldErrors {
         let slot = match field {
             NewProjectField::Name => &mut self.name,
             NewProjectField::Path => &mut self.path,
+            NewProjectField::Destination => &mut self.destination,
             NewProjectField::Series => &mut self.series,
             NewProjectField::Language => &mut self.language,
             NewProjectField::Images => &mut self.images,
@@ -173,6 +178,7 @@ impl NewProjectFieldErrors {
         let slot = match field {
             NewProjectField::Name => &mut self.name,
             NewProjectField::Path => &mut self.path,
+            NewProjectField::Destination => &mut self.destination,
             NewProjectField::Series => &mut self.series,
             NewProjectField::Language => &mut self.language,
             NewProjectField::Images => &mut self.images,
@@ -188,6 +194,7 @@ impl NewProjectFieldErrors {
         [
             NewProjectField::Name,
             NewProjectField::Path,
+            NewProjectField::Destination,
             NewProjectField::Series,
             NewProjectField::Language,
             NewProjectField::Images,
@@ -229,6 +236,8 @@ pub(crate) fn is_supported_image_path(path: &Path) -> bool {
 /// - path: a typed source path is required unless candidate
 ///   images were supplied by intake (#107 pickers fill
 ///   image_paths without typing a path).
+/// - destination: a chosen .mmtl save path is required (NP-01:
+///   Iced gated Create until "Save to" had a location).
 /// - language: required and one of SUPPORTED_LANGUAGES.
 /// - images: every candidate image must have a supported
 ///   extension; the first offender is named.
@@ -239,6 +248,7 @@ pub(crate) fn is_supported_image_path(path: &Path) -> bool {
 pub(crate) fn validate_new_project(
     name: &str,
     path: &str,
+    destination: Option<&Path>,
     language: &str,
     image_paths: &[PathBuf],
     existing_names: &[SharedString],
@@ -260,6 +270,12 @@ pub(crate) fn validate_new_project(
     if path.trim().is_empty() && image_paths.is_empty() {
         errors.path = Some(SharedString::from(
             "Enter an image or folder path, or add images.",
+        ));
+    }
+
+    if destination.is_none() {
+        errors.destination = Some(SharedString::from(
+            "Choose where to save the project.",
         ));
     }
 
@@ -302,6 +318,7 @@ mod tests {
         validate_new_project(
             name,
             path,
+            Some(Path::new("out/project.mmtl")),
             language,
             &images.iter().map(|path| PathBuf::from(*path)).collect::<Vec<_>>(),
             &existing
@@ -353,6 +370,20 @@ mod tests {
         let with_images = validate("Chapter 1", "", "Korean", &["a.png"], &[]);
         assert!(with_images.path.is_none(), "picked images count as a path");
         assert!(with_images.is_valid());
+    }
+
+    #[test]
+    fn missing_destination_is_a_destination_field_error() {
+        let errors =
+            validate_new_project("Chapter 1", "pages/", None, "Korean", &[], &[]);
+        assert_eq!(
+            errors.destination.as_deref(),
+            Some("Choose where to save the project."),
+            "Create must stay gated until a save location exists"
+        );
+        assert!(!errors.is_valid());
+        assert!(errors.set(NewProjectField::Destination, None));
+        assert!(errors.is_valid(), "a chosen destination unblocks the form");
     }
 
     #[test]
