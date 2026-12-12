@@ -2,6 +2,7 @@
 
 mod bootstrap;
 mod features;
+mod platform;
 mod preflight;
 // GPUI-owned settings entity (P2-07, settings_state.rs): its
 // persisting mutator is consumed by the settings UI in a later

@@ -24,6 +24,12 @@
 //!   legacy modal-open routing.
 //! - Anything else sets a Path field error.
 //!
+//! Drops outside this form belong to the app-level shell
+//! routing (`crate::platform::file_drop`, #157), which shares
+//! the project-path test below and opens dropped .mmtl files
+//! through the document-tab funnel. This module keeps the
+//! dialog-form routing unchanged (#107).
+//!
 //! Classification is pure apart from is_dir probes on the
 //! dropped paths themselves, so routing is unit-testable
 //! without a platform drag session.
@@ -54,11 +60,12 @@ pub(crate) enum DroppedClassification {
 }
 
 /// Whether a path names an EasyScanlate project file
-/// (case-insensitive .mmtl extension, legacy parity).
+/// (case-insensitive .mmtl extension, legacy parity). The
+/// canonical implementation lives in `crate::platform::
+/// file_drop` (#157) so the dialog and the app-level shell
+/// routing share one project-path test.
 pub(crate) fn is_project_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("mmtl"))
+    crate::platform::file_drop::is_project_path(path)
 }
 
 /// Classify dropped paths without touching their contents:
