@@ -19,27 +19,12 @@
 //! - Arc<RenderImage> strong counts (a frame snapshot clone
 //!   allocates vec metadata and handles, never pixels).
 //!
-//! Seam: same #[path] mirror of the binary module tree as
-//! viewer_visual.rs (binary crate, pub(crate) surface, no lib
-//! target); see that file's header. No production file changes.
+//! Seam: src/lib.rs exposes the binary module tree as a
+//! library target (see viewer_visual.rs header); this crate
+//! links it built without cfg(test), so inner unit suites
+//! run once in the bin harness, as on main.
 //! CI-only verification: never run cargo locally.
 
-#[path = "../src/bootstrap.rs"]
-mod bootstrap;
-#[path = "../src/crash.rs"]
-mod crash;
-#[path = "../src/features/mod.rs"]
-mod features;
-#[path = "../src/platform/mod.rs"]
-mod platform;
-#[path = "../src/preflight.rs"]
-mod preflight;
-#[path = "../src/services/mod.rs"]
-mod services;
-#[path = "../src/settings_state.rs"]
-mod settings_state;
-#[path = "../src/shell/mod.rs"]
-mod shell;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -48,12 +33,12 @@ use easyscanlate_model::{EntryId, EntryStyle, ImageId, Quad};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Bounds, Pixels, RenderImage, point, px, size};
 
-use crate::bootstrap::init_app;
-use crate::features::project::toolbar::ManualToolMode;
-use crate::features::project::viewer::element::{PageView, ViewerElement};
-use crate::features::project::viewer::state::ViewerState;
-use crate::features::project::viewer::text::EntryTextData;
-use crate::features::project::viewer::text_cache::{
+use easyscanlate_gpui::bootstrap::init_app;
+use easyscanlate_gpui::features::project::toolbar::ManualToolMode;
+use easyscanlate_gpui::features::project::viewer::element::{PageView, ViewerElement};
+use easyscanlate_gpui::features::project::viewer::state::ViewerState;
+use easyscanlate_gpui::features::project::viewer::text::EntryTextData;
+use easyscanlate_gpui::features::project::viewer::text_cache::{
     CachedText, TextCache, TextCacheKey, MAX_CACHED_TEXTS,
 };
 

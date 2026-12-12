@@ -82,7 +82,7 @@ actions!(
 /// Main-area presentation mode (legacy MainAreaMode): single
 /// column with overlays, or original-vs-current compare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum EditorViewMode {
+pub enum EditorViewMode {
     #[default]
     View,
     Compare,

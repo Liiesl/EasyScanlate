@@ -51,7 +51,7 @@
 
 pub(crate) mod autosave;
 pub(crate) mod color_library;
-pub(crate) mod commands;
+pub mod commands;
 pub(crate) mod decode_scheduler;
 pub(crate) mod edit_session;
 pub(crate) mod editor_view;
@@ -64,9 +64,9 @@ pub(crate) mod page_list;
 pub(crate) mod panels;
 pub(crate) mod project_settings;
 pub(crate) mod runs;
-pub(crate) mod toolbar;
+pub mod toolbar;
 pub(crate) mod translation;
-pub(crate) mod viewer;
+pub mod viewer;
 
 // Re-exported as the feature boundary for the editor
 // consumer arriving in later Phase 2/3 issues.

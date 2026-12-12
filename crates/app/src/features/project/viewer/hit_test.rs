@@ -36,39 +36,39 @@ use super::scroll;
 /// HANDLE_SIZE). Physical chrome, not rem-scaled, as in
 /// the legacy viewer (there scaled by the UI factor;
 /// GPUI Pixels are already logical/DPI-folded).
-pub(crate) const HANDLE_SIZE: f32 = 8.0;
+pub const HANDLE_SIZE: f32 = 8.0;
 /// Selection-toolbar height in px (legacy
 /// TOOLBAR_HEIGHT).
-pub(crate) const TOOLBAR_HEIGHT: f32 = 22.0;
+pub const TOOLBAR_HEIGHT: f32 = 22.0;
 /// Gap between the selected entry and its toolbar
 /// (legacy TOOLBAR_GAP).
-pub(crate) const TOOLBAR_GAP: f32 = 5.0;
+pub const TOOLBAR_GAP: f32 = 5.0;
 /// Width of one icon-only toolbar button: the legacy
 /// fixed square (toolbar height plus 6px padding).
-pub(crate) const TOOLBAR_BUTTON_WIDTH: f32 = TOOLBAR_HEIGHT + 6.0;
+pub const TOOLBAR_BUTTON_WIDTH: f32 = TOOLBAR_HEIGHT + 6.0;
 /// Number of selection-toolbar buttons (legacy Rename
 /// and Delete). The pure hit-test returns a button
 /// index; mapping indices to actions belongs to the
 /// editor that owns the toolbar (#141 and later).
-pub(crate) const TOOLBAR_BUTTON_COUNT: usize = 2;
+pub const TOOLBAR_BUTTON_COUNT: usize = 2;
 /// Diameter of the circular quick-action overlay
 /// buttons (legacy OVERLAY_CIRCLE_DIAMETER).
-pub(crate) const OVERLAY_CIRCLE_DIAMETER: f32 = 36.0;
+pub const OVERLAY_CIRCLE_DIAMETER: f32 = 36.0;
 /// Size of the rectangular overlay Save button
 /// (legacy OVERLAY_SAVE_WIDTH/HEIGHT).
-pub(crate) const OVERLAY_SAVE_WIDTH: f32 = 84.0;
-pub(crate) const OVERLAY_SAVE_HEIGHT: f32 = 32.0;
+pub const OVERLAY_SAVE_WIDTH: f32 = 84.0;
+pub const OVERLAY_SAVE_HEIGHT: f32 = 32.0;
 /// Gap between stacked overlay buttons and their
 /// inset from the viewport corner (legacy
 /// OVERLAY_BTN_GAP/MARGIN).
-pub(crate) const OVERLAY_BTN_GAP: f32 = 8.0;
-pub(crate) const OVERLAY_BTN_MARGIN: f32 = 12.0;
+pub const OVERLAY_BTN_GAP: f32 = 8.0;
+pub const OVERLAY_BTN_MARGIN: f32 = 12.0;
 
 /// Window-space pointer position relative to a bounds
 /// origin (legacy local_point): the conversion every
 /// viewport-local legacy test needed, kept explicit so
 /// window and local points are never compared directly.
-pub(crate) fn local_point(
+pub fn local_point(
     position: Point<Pixels>,
     bounds: Bounds<Pixels>,
 ) -> Point<Pixels> {
@@ -89,7 +89,7 @@ fn finite(value: f32) -> f32 {
 /// edges skipped so boundary points count as inside.
 /// Non-finite coordinates never hit (the legacy walk
 /// would read NaN signums inconsistently).
-pub(crate) fn point_in_quad(point: Point<Pixels>, quad: [Point<Pixels>; 4]) -> bool {
+pub fn point_in_quad(point: Point<Pixels>, quad: [Point<Pixels>; 4]) -> bool {
     let p = [f32::from(point.x), f32::from(point.y)];
     if p.iter().any(|v| !v.is_finite()) {
         return false;
@@ -123,16 +123,16 @@ pub(crate) fn point_in_quad(point: Point<Pixels>, quad: [Point<Pixels>; 4]) -> b
 /// hit-test owns no element types).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[allow(dead_code)] // content-space parity seam; see hit_tile
-pub(crate) struct TileHitSpan {
-    pub(crate) top: Pixels,
-    pub(crate) height: Pixels,
+pub struct TileHitSpan {
+    pub top: Pixels,
+    pub height: Pixels,
 }
 
 /// Page index under a content-space y (legacy hit_tile):
 /// the first span with top <= y < top + height. Padding
 /// and inter-page spacing belong to no tile.
 #[allow(dead_code)] // span-based parity with legacy hit_tile; the resolver's primary tile test is the window-space rect (hitbox-exact)
-pub(crate) fn hit_tile(spans: &[TileHitSpan], content_y: Pixels) -> Option<usize> {
+pub fn hit_tile(spans: &[TileHitSpan], content_y: Pixels) -> Option<usize> {
     let y = f32::from(content_y);
     if !y.is_finite() {
         return None;
@@ -148,11 +148,11 @@ pub(crate) fn hit_tile(spans: &[TileHitSpan], content_y: Pixels) -> Option<usize
 /// ordered quad (the exact test), both derived from the
 /// image-space model quad at the current tile rect.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct EntryHitRegion {
-    pub(crate) page_index: usize,
-    pub(crate) id: EntryId,
-    pub(crate) bounds: Bounds<Pixels>,
-    pub(crate) quad: [Point<Pixels>; 4],
+pub struct EntryHitRegion {
+    pub page_index: usize,
+    pub id: EntryId,
+    pub bounds: Bounds<Pixels>,
+    pub quad: [Point<Pixels>; 4],
 }
 
 /// Resolve an image-space model quad into a window-space
@@ -163,7 +163,7 @@ pub(crate) struct EntryHitRegion {
 /// choke point the legacy viewer also used. Returns None
 /// for an unusable source width or tile.
 #[allow(dead_code)] // prepaint seam for #140: entries do not paint in the viewer yet
-pub(crate) fn resolve_entry_region(
+pub fn resolve_entry_region(
     page_index: usize,
     id: EntryId,
     quad: Quad,
@@ -204,7 +204,7 @@ pub(crate) fn resolve_entry_region(
 /// corners). Iterating in order with the last hit
 /// winning mirrors the legacy overwrite loop, so later
 /// regions (painted on top) claim overlapping points.
-pub(crate) fn hit_entry(
+pub fn hit_entry(
     regions: &[EntryHitRegion],
     position: Point<Pixels>,
 ) -> Option<(usize, EntryId)> {
@@ -224,7 +224,7 @@ pub(crate) fn hit_entry(
 /// (legacy ResizeHandle flags, as an enum): four corners
 /// and four edge midpoints of the ordered quad.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ResizeHandle {
+pub enum ResizeHandle {
     NW,
     N,
     NE,
@@ -240,7 +240,7 @@ impl ResizeHandle {
     #[allow(dead_code)]
     /// Corner index in TL/TR/BR/BL order (legacy
     /// corner()), for corner handles only.
-    pub(crate) fn corner(self) -> Option<usize> {
+    pub fn corner(self) -> Option<usize> {
         match self {
             Self::NW => Some(0),
             Self::NE => Some(1),
@@ -252,7 +252,7 @@ impl ResizeHandle {
 
     /// Edge index (legacy edge(): N=0, E=1, S=2, W=3),
     /// for side handles only.
-    pub(crate) fn edge(self) -> Option<usize> {
+    pub fn edge(self) -> Option<usize> {
         match self {
             Self::N => Some(0),
             Self::E => Some(1),
@@ -265,7 +265,7 @@ impl ResizeHandle {
     /// Hover cursor per handle orientation (legacy
     /// ResizeHandle::cursor): diagonals run NW-SE or
     /// NE-SW, pure sides run vertical/horizontal.
-    pub(crate) fn cursor(self) -> CursorStyle {
+    pub fn cursor(self) -> CursorStyle {
         match self {
             Self::NW | Self::SE => CursorStyle::ResizeUpLeftDownRight,
             Self::NE | Self::SW => CursorStyle::ResizeUpRightDownLeft,
@@ -280,7 +280,7 @@ impl ResizeHandle {
 /// edge midpoints between consecutive corners. The
 /// caller passes Quad::ordered points, as the legacy
 /// selected_quad_view + handle_anchors chain did.
-pub(crate) fn handle_anchors(
+pub fn handle_anchors(
     quad: [Point<Pixels>; 4],
 ) -> [(ResizeHandle, Point<Pixels>); 8] {
     let midpoint = |a: Point<Pixels>, b: Point<Pixels>| {
@@ -305,7 +305,7 @@ pub(crate) fn handle_anchors(
 /// handle_rect): HANDLE_SIZE on a side, anchor at the
 /// centre. Bounds::contains semantics apply (top/left
 /// inclusive, bottom/right exclusive).
-pub(crate) fn handle_rect(anchor: Point<Pixels>) -> Bounds<Pixels> {
+pub fn handle_rect(anchor: Point<Pixels>) -> Bounds<Pixels> {
     let half = HANDLE_SIZE / 2.0;
     Bounds {
         origin: point(anchor.x - px(half), anchor.y - px(half)),
@@ -316,7 +316,7 @@ pub(crate) fn handle_rect(anchor: Point<Pixels>) -> Bounds<Pixels> {
 /// Transform handle under a window-space point (legacy
 /// hit_handle over the selected entry quad): anchors in
 /// NW,N,NE,E,SE,S,SW,W order, first hit square wins.
-pub(crate) fn hit_handle(
+pub fn hit_handle(
     position: Point<Pixels>,
     ordered_quad: [Point<Pixels>; 4],
 ) -> Option<ResizeHandle> {
@@ -331,7 +331,7 @@ pub(crate) fn hit_handle(
 /// it fits there, above it otherwise. Computed in
 /// viewport-local space and offset back to window space,
 /// matching the legacy local-space call chain.
-pub(crate) fn toolbar_rect(
+pub fn toolbar_rect(
     entry_bounds: Bounds<Pixels>,
     viewport_bounds: Bounds<Pixels>,
 ) -> Bounds<Pixels> {
@@ -366,7 +366,7 @@ pub(crate) fn toolbar_rect(
 /// buttons): walks the fixed-width buttons left to
 /// right. None outside the toolbar or past its last
 /// button.
-pub(crate) fn hit_toolbar_button(
+pub fn hit_toolbar_button(
     toolbar: Bounds<Pixels>,
     position: Point<Pixels>,
 ) -> Option<usize> {
@@ -388,7 +388,7 @@ pub(crate) fn hit_toolbar_button(
 /// circle, Save rectangle, GoBottom circle, in that
 /// column order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OverlayButton {
+pub enum OverlayButton {
     GoTop,
     Save,
     GoBottom,
@@ -397,7 +397,7 @@ pub(crate) enum OverlayButton {
 /// Overlay button rects in window space (legacy
 /// overlay_button_rects in viewport-local space, offset
 /// by the viewport origin).
-pub(crate) fn overlay_button_rects(
+pub fn overlay_button_rects(
     viewport_bounds: Bounds<Pixels>,
     origin: Point<Pixels>,
 ) -> [Bounds<Pixels>; 3] {
@@ -430,7 +430,7 @@ pub(crate) fn overlay_button_rects(
 /// Overlay button under a point (legacy
 /// hit_overlay_button): circles test by centre distance,
 /// the Save rect by containment.
-pub(crate) fn hit_overlay_button(
+pub fn hit_overlay_button(
     viewport_bounds: Bounds<Pixels>,
     position: Point<Pixels>,
 ) -> Option<OverlayButton> {
@@ -464,7 +464,7 @@ pub(crate) fn hit_overlay_button(
 /// (legacy ScrollerGrabbed::grab_offset): pointer y
 /// minus thumb top, so a press below the thumb centre
 /// does not jump the thumb to the pointer.
-pub(crate) fn scrollbar_grab_offset(
+pub fn scrollbar_grab_offset(
     pointer_y: Pixels,
     thumb: Bounds<Pixels>,
 ) -> Pixels {
@@ -478,7 +478,7 @@ pub(crate) fn scrollbar_grab_offset(
 /// thumb come from the pure scroll geometry at the
 /// current offset, so the inverse mapping round-trips
 /// scroll::scrollbar_thumb.
-pub(crate) fn scrollbar_offset_for_pointer(
+pub fn scrollbar_offset_for_pointer(
     pointer_y: Pixels,
     track: Bounds<Pixels>,
     thumb: Bounds<Pixels>,

@@ -21,11 +21,11 @@ use gpui_kit::{Bounds, Point, Pixels, point, px, size};
 /// Smallest accepted marquee edge in image pixels
 /// (legacy MIN_INPAINT_EDGE / MIN_OCR_EDGE, both 4.0;
 /// app/manual.rs re-checks the same bound on intake).
-pub(crate) const MIN_MARQUEE_EDGE: f32 = 4.0;
+pub const MIN_MARQUEE_EDGE: f32 = 4.0;
 
 /// One selected rect in a page's image (source) pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct PageRect {
+pub struct PageRect {
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -35,7 +35,7 @@ pub(crate) struct PageRect {
 impl PageRect {
     /// Whether either edge is below the accepted minimum
     /// (legacy handle_selection intake check).
-    pub(crate) fn is_too_small(&self) -> bool {
+    pub fn is_too_small(&self) -> bool {
         self.width < MIN_MARQUEE_EDGE || self.height < MIN_MARQUEE_EDGE
     }
 }
@@ -45,7 +45,7 @@ impl PageRect {
 /// crossing a page seam yields one span per intersected
 /// page, sorted by page index (legacy span parity).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct ManualSpan {
+pub struct ManualSpan {
     pub page_index: usize,
     pub rect: PageRect,
 }
@@ -54,7 +54,7 @@ pub(crate) struct ManualSpan {
 /// content-space top and display height plus the source
 /// width the display scale derives from.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct MarqueeTile {
+pub struct MarqueeTile {
     pub page_index: usize,
     /// Content-space y of the tile top (padding included).
     pub top: Pixels,
@@ -70,7 +70,7 @@ pub(crate) struct MarqueeTile {
 /// centred on the start point (with Shift the larger
 /// axis wins both ways). Applied in any translated
 /// space unchanged, so the element feeds window points.
-pub(crate) fn adjust_points(
+pub fn adjust_points(
     start: Point<Pixels>,
     current: Point<Pixels>,
     square: bool,
@@ -99,7 +99,7 @@ pub(crate) fn adjust_points(
 
 /// Axis-aligned bounds between two points, regardless of
 /// drag direction (the painted rubber band).
-pub(crate) fn normalized_bounds(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels> {
+pub fn normalized_bounds(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels> {
     let left = f32::from(a.x).min(f32::from(b.x));
     let top = f32::from(a.y).min(f32::from(b.y));
     let right = f32::from(a.x).max(f32::from(b.x));
@@ -115,7 +115,7 @@ pub(crate) fn normalized_bounds(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pi
 /// loses the viewport origin and regains the scroll
 /// offset, so the result is independent of where the
 /// viewport sits in the window and how far it scrolled.
-pub(crate) fn content_bounds(
+pub fn content_bounds(
     window_rect: Bounds<Pixels>,
     viewport_origin: Point<Pixels>,
     padding: Pixels,
@@ -143,7 +143,7 @@ fn finite(value: f32) -> bool {
 /// selects nothing, as in legacy. Non-finite inputs and
 /// unusable tiles (no source width, non-positive scale)
 /// yield no span for that tile.
-pub(crate) fn spans_for_content_bounds(
+pub fn spans_for_content_bounds(
     tiles: &[MarqueeTile],
     content_width: Pixels,
     rect: Bounds<Pixels>,
@@ -203,7 +203,7 @@ pub(crate) fn spans_for_content_bounds(
 /// tile_width / source_width from the tile origin. None
 /// for an unusable tile or non-finite geometry; the
 /// caller intersects with tile and viewport bounds.
-pub(crate) fn window_rect_for_span(
+pub fn window_rect_for_span(
     span: &ManualSpan,
     tile_bounds: Bounds<Pixels>,
     source_width: f32,
@@ -232,7 +232,7 @@ pub(crate) fn window_rect_for_span(
 /// Sort spans by (page, y, x) and drop exact duplicates
 /// (legacy handle_selection normalisation, so re-drags
 /// of the same area do not accumulate copies).
-pub(crate) fn normalize_spans(spans: &mut Vec<ManualSpan>) {
+pub fn normalize_spans(spans: &mut Vec<ManualSpan>) {
     spans.sort_by(|a, b| {
         a.page_index
             .cmp(&b.page_index)

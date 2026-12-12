@@ -96,16 +96,16 @@ use crate::shell::theme::hsla;
 /// (editor_view.rs) alongside PageView; owned Strings so
 /// the snapshot is 'static per frame.
 #[derive(Debug, Clone)]
-pub(crate) struct EntryTextData {
-    pub(crate) id: EntryId,
-    pub(crate) text: String,
+pub struct EntryTextData {
+    pub id: EntryId,
+    pub text: String,
     /// Image-space quad (may be rotated/skewed/distorted).
-    pub(crate) quad: Quad,
-    pub(crate) style: EntryStyle,
+    pub quad: Quad,
+    pub style: EntryStyle,
     /// True while this entry is being edited inline: the
     /// floating editor owns the box (#145 sets this; the
     /// canvas bg/text hide underneath it, legacy parity).
-    pub(crate) hide_text: bool,
+    pub hide_text: bool,
 }
 
 // ---------------------------------------------------------------------
@@ -117,17 +117,17 @@ pub(crate) struct EntryTextData {
 /// [m10, m11]] (row-major, matching the legacy
 /// fit_affine tuple order).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Affine2 {
-    pub(crate) m00: f32,
-    pub(crate) m01: f32,
-    pub(crate) m10: f32,
-    pub(crate) m11: f32,
-    pub(crate) tx: f32,
-    pub(crate) ty: f32,
+pub struct Affine2 {
+    pub m00: f32,
+    pub m01: f32,
+    pub m10: f32,
+    pub m11: f32,
+    pub tx: f32,
+    pub ty: f32,
 }
 
 impl Affine2 {
-    pub(crate) fn apply(&self, p: [f32; 2]) -> [f32; 2] {
+    pub fn apply(&self, p: [f32; 2]) -> [f32; 2] {
         [
             self.m00 * p[0] + self.m01 * p[1] + self.tx,
             self.m10 * p[0] + self.m11 * p[1] + self.ty,
@@ -135,7 +135,7 @@ impl Affine2 {
     }
 
     /// Linear part only (deltas, shadow/stroke offsets).
-    pub(crate) fn apply_delta(&self, d: [f32; 2]) -> [f32; 2] {
+    pub fn apply_delta(&self, d: [f32; 2]) -> [f32; 2] {
         [
             self.m00 * d[0] + self.m01 * d[1],
             self.m10 * d[0] + self.m11 * d[1],
@@ -146,7 +146,7 @@ impl Affine2 {
 /// Least-squares affine 2x2 mapping rect corners onto
 /// quad (legacy fit_affine). Returns the linear part
 /// only; callers add the centre translation.
-pub(crate) fn fit_affine(
+pub fn fit_affine(
     quad: [[f32; 2]; 4],
     width: f32,
     height: f32,
@@ -179,7 +179,7 @@ pub(crate) fn fit_affine(
 }
 
 /// SVD of 2x2: A = R(beta) * S * R(-alpha). Legacy svd2.
-pub(crate) fn svd2(m00: f32, m01: f32, m10: f32, m11: f32) -> (f32, f32, f32, f32) {
+pub fn svd2(m00: f32, m01: f32, m10: f32, m11: f32) -> (f32, f32, f32, f32) {
     let a = m00 * m00 + m10 * m10;
     let b = m00 * m01 + m10 * m11;
     let c = m01 * m01 + m11 * m11;
@@ -205,18 +205,18 @@ pub(crate) fn svd2(m00: f32, m01: f32, m10: f32, m11: f32) -> (f32, f32, f32, f3
 /// Affine map M = R(angle2) * S * R(angle1) that maps an
 /// axis-aligned rect onto a quad (legacy QuadTransform).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct QuadTransform {
-    pub(crate) angle1: f32,
-    pub(crate) scale_x: f32,
-    pub(crate) scale_y: f32,
-    pub(crate) angle2: f32,
+pub struct QuadTransform {
+    pub angle1: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub angle2: f32,
 }
 
 /// Affine table for (w, h) onto quad (legacy
 /// quad_transform, including the 1.0005 stretch the
 /// legacy frame relied on to keep transformed edges
 /// pixel-covered, and the identity/degenerate rejects).
-pub(crate) fn quad_transform(
+pub fn quad_transform(
     quad: [[f32; 2]; 4],
     width: f32,
     height: f32,
@@ -253,7 +253,7 @@ fn rotation_matrix(angle: f32) -> (f32, f32, f32, f32) {
 /// the layout rect [pos, pos + (w, h)], matching legacy
 /// apply_quad_transform: translate(center), rotate
 /// (angle2), scale, rotate(angle1), translate(-center).
-pub(crate) fn layout_affine(
+pub fn layout_affine(
     transform: &QuadTransform,
     pos: [f32; 2],
     width: f32,
@@ -279,7 +279,7 @@ pub(crate) fn layout_affine(
 
 /// The quad's local rect when it is a rotated rectangle:
 /// (tl, w, h, angle). Legacy rotated_rect_geometry.
-pub(crate) fn rotated_rect_geometry(
+pub fn rotated_rect_geometry(
     quad: [[f32; 2]; 4],
 ) -> Option<([f32; 2], f32, f32, f32)> {
     let top = [quad[1][0] - quad[0][0], quad[1][1] - quad[0][1]];
@@ -309,7 +309,7 @@ pub(crate) fn rotated_rect_geometry(
 
 /// Max corner error of the fitted affine rect vs the
 /// quad, in the quad's own units (legacy affine_error).
-pub(crate) fn affine_error(quad: [[f32; 2]; 4], width: f32, height: f32) -> f32 {
+pub fn affine_error(quad: [[f32; 2]; 4], width: f32, height: f32) -> f32 {
     let Some((m00, m01, m10, m11)) = fit_affine(quad, width, height) else {
         return f32::INFINITY;
     };
@@ -341,12 +341,12 @@ pub(crate) fn affine_error(quad: [[f32; 2]; 4], width: f32, height: f32) -> f32 
 /// WARP_THRESHOLD_PX): affine errors above this (scaled
 /// to window px by the tile scale) paint per glyph
 /// through the perspective map instead.
-pub(crate) const WARP_THRESHOLD_PX: f32 = 0.5;
+pub const WARP_THRESHOLD_PX: f32 = 0.5;
 
 /// Perspective map from box_rect ([x, y, w, h]) onto
 /// quad; identical to legacy geometry/warp
 /// perspective_map.
-pub(crate) fn perspective_map(
+pub fn perspective_map(
     quad: [[f32; 2]; 4],
     box_rect: [f32; 4],
     p: [f32; 2],
@@ -389,18 +389,18 @@ pub(crate) fn perspective_map(
 /// rotated rect; everything else fits by averaged edges
 /// + SVD affine; strongly non-affine quads warp.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct LayoutPlan {
+pub struct LayoutPlan {
     /// Layout rect top-left in window coordinates.
-    pub(crate) pos: [f32; 2],
-    pub(crate) width: f32,
-    pub(crate) height: f32,
+    pub pos: [f32; 2],
+    pub width: f32,
+    pub height: f32,
     /// None for an identity (upright) quad.
-    pub(crate) transform: Option<QuadTransform>,
+    pub transform: Option<QuadTransform>,
     /// True when per-glyph perspective painting applies.
-    pub(crate) warp: bool,
+    pub warp: bool,
 }
 
-pub(crate) fn plan_layout(quad: [[f32; 2]; 4], scale: f32) -> LayoutPlan {
+pub fn plan_layout(quad: [[f32; 2]; 4], scale: f32) -> LayoutPlan {
     let rotated = rotated_rect_geometry(quad).and_then(|(tl, w, h, angle)| {
         let upright = angle.rem_euclid(2.0 * std::f32::consts::PI);
         let is_upright =
@@ -464,7 +464,7 @@ pub(crate) fn plan_layout(quad: [[f32; 2]; 4], scale: f32) -> LayoutPlan {
 // ---------------------------------------------------------------------
 
 /// Two-stop RGBA lerp (legacy lerp_color).
-pub(crate) fn lerp_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
+pub fn lerp_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
     let t = t.clamp(0.0, 1.0);
     [
         (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t).round() as u8,
@@ -478,14 +478,14 @@ pub(crate) fn lerp_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
 /// convention (0 = bottom->top, 90 = left->right):
 /// (angle - 90deg) gives the (cos, sin) stop direction,
 /// y growing downward. Legacy gradient_flow.
-pub(crate) fn gradient_flow(angle_deg: f32) -> [f32; 2] {
+pub fn gradient_flow(angle_deg: f32) -> [f32; 2] {
     let internal = angle_deg.to_radians() - std::f32::consts::FRAC_PI_2;
     [internal.cos(), internal.sin()]
 }
 
 /// Gradient endpoints in box coords for an angle
 /// (legacy gradient_start_end_angle).
-pub(crate) fn gradient_start_end_angle(
+pub fn gradient_start_end_angle(
     angle_deg: f32,
     box_xywh: [f32; 4],
 ) -> ([f32; 2], [f32; 2]) {
@@ -504,7 +504,7 @@ pub(crate) fn gradient_start_end_angle(
 /// Normalized 0..=1 position of p along an angle
 /// gradient over box ([x, y, w, h]). Legacy
 /// gradient_t_angle.
-pub(crate) fn gradient_t_angle(
+pub fn gradient_t_angle(
     angle_deg: f32,
     box_xywh: [f32; 4],
     p: [f32; 2],
@@ -523,10 +523,10 @@ pub(crate) fn gradient_t_angle(
 /// Resolved drop shadow in frame px (legacy
 /// ShadowPaint): base colour/offset plus feather radius.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct ShadowPaint {
-    pub(crate) color: [u8; 4],
-    pub(crate) offset: [f32; 2],
-    pub(crate) blur: f32,
+pub struct ShadowPaint {
+    pub color: [u8; 4],
+    pub offset: [f32; 2],
+    pub blur: f32,
 }
 
 impl ShadowPaint {
@@ -534,7 +534,7 @@ impl ShadowPaint {
     /// distance and feather are zero (a feathered
     /// zero-distance shadow still glows: Photoshop
     /// distance-0 behaviour).
-    pub(crate) fn for_style(style: &EntryStyle, scale: f32) -> Option<Self> {
+    pub fn for_style(style: &EntryStyle, scale: f32) -> Option<Self> {
         if !style.shadow_enabled {
             return None;
         }
@@ -558,7 +558,7 @@ impl ShadowPaint {
     /// blur 0, otherwise the base pass plus concentric
     /// 8-tap rings of falling, alpha-normalized weight
     /// (legacy passes()).
-    pub(crate) fn passes(&self) -> Vec<([f32; 2], [u8; 4])> {
+    pub fn passes(&self) -> Vec<([f32; 2], [u8; 4])> {
         if self.blur <= 0.0 {
             return vec![(self.offset, self.color)];
         }
@@ -595,7 +595,7 @@ impl ShadowPaint {
 /// Text stroke paint: solid, or a two-stop gradient
 /// sampled per glyph (legacy StrokePaint).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum StrokePaint {
+pub enum StrokePaint {
     Solid([u8; 4]),
     Gradient {
         angle: f32,
@@ -607,7 +607,7 @@ pub(crate) enum StrokePaint {
 impl StrokePaint {
     /// None when the (frame-px) stroke width is not
     /// positive.
-    pub(crate) fn for_style(style: &EntryStyle, width_frame_px: f32) -> Option<(Self, f32)> {
+    pub fn for_style(style: &EntryStyle, width_frame_px: f32) -> Option<(Self, f32)> {
         if width_frame_px <= 0.0 {
             return None;
         }
@@ -626,7 +626,7 @@ impl StrokePaint {
     }
 
     /// Solid stroke colour at point p in box coords.
-    pub(crate) fn color_at(&self, box_xywh: [f32; 4], p: [f32; 2]) -> [u8; 4] {
+    pub fn color_at(&self, box_xywh: [f32; 4], p: [f32; 2]) -> [u8; 4] {
         match *self {
             Self::Solid(c) => c,
             Self::Gradient { angle, a, b } => {
@@ -645,7 +645,7 @@ impl StrokePaint {
 /// Effective line width with letter spacing: legacy
 /// spaced_buffer corrected width (tracking adds an
 /// advance between glyphs only, never trailing).
-pub(crate) fn effective_width(width_no_ls: f32, glyphs: usize, ls_img: f32) -> f32 {
+pub fn effective_width(width_no_ls: f32, glyphs: usize, ls_img: f32) -> f32 {
     width_no_ls + ls_img * glyphs.saturating_sub(1) as f32
 }
 
@@ -653,15 +653,15 @@ pub(crate) fn effective_width(width_no_ls: f32, glyphs: usize, ls_img: f32) -> f
 /// CircleLine): content, its y offset in image px, and
 /// its ellipse chord width in image px.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct CircleLine {
-    pub(crate) content: String,
-    pub(crate) y: f32,
-    pub(crate) chord: f32,
+pub struct CircleLine {
+    pub content: String,
+    pub y: f32,
+    pub chord: f32,
 }
 
 /// Ellipse chord width at centre-relative y (legacy
 /// chord_at).
-pub(crate) fn chord_at(rx: f32, ry: f32, yc: f32) -> f32 {
+pub fn chord_at(rx: f32, ry: f32, yc: f32) -> f32 {
     if ry <= 0.0 {
         return 0.0;
     }
@@ -691,7 +691,7 @@ fn line_fits(
 /// hard-newline paragraph. Whitespace runs collapse to
 /// single joining spaces (bubble text never relies on
 /// them). Pure given the measure closure.
-pub(crate) fn wrap_text(
+pub fn wrap_text(
     text: &str,
     wrap_width: f32,
     ls_img: f32,
@@ -749,7 +749,7 @@ pub(crate) fn wrap_text(
 /// Circular bubble layout at a fixed size (legacy
 /// layout_circle_lines): try 1..=max_lines chord
 /// assignments, first that fits every token wins.
-pub(crate) fn layout_circle_lines(
+pub fn layout_circle_lines(
     text: &str,
     bounds: [f32; 2],
     size: f32,
@@ -901,7 +901,7 @@ fn fit_search(bounds: [f32; 2], fits: &dyn Fn(f32) -> bool) -> f32 {
 /// bold/italic like legacy styled_font_for_text: CJK
 /// fallback faces ship Normal-only, so a Bold/Italic
 /// request would miss the glyph entirely.
-pub(crate) fn contains_cjk(text: &str) -> bool {
+pub fn contains_cjk(text: &str) -> bool {
     text.chars().any(is_cjk)
 }
 
@@ -930,7 +930,7 @@ fn is_cjk(c: char) -> bool {
 /// CJK text (legacy degradation above). GPUI font
 /// resolution falls back per glyph when a face part is
 /// missing, so no nearest-weight scan is needed here.
-pub(crate) fn gpui_font_for(style: &EntryStyle, display: &str) -> Font {
+pub fn gpui_font_for(style: &EntryStyle, display: &str) -> Font {
     let family = style
         .font_family
         .as_deref()
@@ -951,7 +951,7 @@ pub(crate) fn gpui_font_for(style: &EntryStyle, display: &str) -> Font {
 /// height, letter spacing, alignment, the image-px box,
 /// and the tile scale. Paint-only colours are excluded
 /// by design (see text_cache docs).
-pub(crate) fn style_fingerprint(
+pub fn style_fingerprint(
     display: &str,
     style: &EntryStyle,
     box_img: [f32; 2],
@@ -1009,7 +1009,7 @@ fn glyph_count(line: &ShapedLine) -> usize {
 /// cached shaped lines (cloned handles on a hit — no
 /// per-frame shaping for unchanged entries). None for
 /// hidden/empty text or an unusable scale/box.
-pub(crate) fn shape_entry_text(
+pub fn shape_entry_text(
     cache: &mut TextCache,
     entry: &EntryTextData,
     box_img: [f32; 2],
@@ -1175,34 +1175,34 @@ pub(crate) fn shape_entry_text(
 /// shaped lines to paint.
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // quad/bounds/entry_id are the #138/#145 seams
-pub(crate) struct EntryPlacement {
-    pub(crate) entry_id: EntryId,
+pub struct EntryPlacement {
+    pub entry_id: EntryId,
     /// Window-space ordered quad (TL, TR, BR, BL).
-    pub(crate) quad: [Point<Pixels>; 4],
+    pub quad: [Point<Pixels>; 4],
     /// Window-space quad corners as f32 pairs.
-    pub(crate) quad_xy: [[f32; 2]; 4],
+    pub quad_xy: [[f32; 2]; 4],
     /// Window-space AABB of the quad.
-    pub(crate) bounds: Bounds<Pixels>,
-    pub(crate) plan: LayoutPlan,
+    pub bounds: Bounds<Pixels>,
+    pub plan: LayoutPlan,
     /// Layout box [x, y, w, h] in window px (gradient and
     /// perspective reference rect).
-    pub(crate) box_rect: [f32; 4],
+    pub box_rect: [f32; 4],
     /// Affine layout->window map; None when the plan is
     /// identity (upright) or warp (perspective per
     /// glyph). See plan.warp.
-    pub(crate) affine: Option<Affine2>,
+    pub affine: Option<Affine2>,
     /// Text block top in layout window coords (layout pos
     /// y + vertical centring offset).
-    pub(crate) block_top: f32,
+    pub block_top: f32,
     /// Tile scale (tile_width / source_width).
-    pub(crate) scale: f32,
-    pub(crate) style: EntryStyle,
-    pub(crate) cached: CachedText,
+    pub scale: f32,
+    pub style: EntryStyle,
+    pub cached: CachedText,
 }
 
 impl EntryPlacement {
     /// Map a layout-space point to window space.
-    pub(crate) fn map_point(&self, p: [f32; 2]) -> [f32; 2] {
+    pub fn map_point(&self, p: [f32; 2]) -> [f32; 2] {
         if self.plan.warp {
             perspective_map(self.quad_xy, self.box_rect, p)
         } else if let Some(affine) = &self.affine {
@@ -1214,7 +1214,7 @@ impl EntryPlacement {
 
     /// Map a layout-space delta (shadow/stroke offset)
     /// to window space.
-    pub(crate) fn map_delta(&self, d: [f32; 2], at: [f32; 2]) -> [f32; 2] {
+    pub fn map_delta(&self, d: [f32; 2], at: [f32; 2]) -> [f32; 2] {
         if self.plan.warp {
             let a = self.map_point(at);
             let b = self.map_point([at[0] + d[0], at[1] + d[1]]);
@@ -1232,7 +1232,7 @@ impl EntryPlacement {
 /// the same quad/tile (ordered quad + bounds, one choke
 /// point); None when the tile/scale is unusable or the
 /// text shapes to nothing.
-pub(crate) fn build_placement(
+pub fn build_placement(
     entry: &EntryTextData,
     region: &EntryHitRegion,
     scale: f32,
@@ -1500,7 +1500,7 @@ fn paint_glyph_at(
 /// tile-intersect-viewport mask the caller supplies
 /// (the same mask paint_pages paints the page under, so
 /// text can never bleed into a neighbouring tile).
-pub(crate) fn paint_placement(
+pub fn paint_placement(
     window: &mut Window,
     placement: &EntryPlacement,
     mask: Bounds<Pixels>,

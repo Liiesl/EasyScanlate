@@ -21,18 +21,18 @@ use gpui_kit::{Bounds, Pixels, point, px, size};
 
 /// Scrollbar track width in px (legacy SCROLLBAR_WIDTH).
 /// Physical chrome, not rem-scaled, as in the legacy viewer.
-pub(crate) const SCROLLBAR_WIDTH: f32 = 8.0;
+pub const SCROLLBAR_WIDTH: f32 = 8.0;
 /// Inset between the viewport edge and the scrollbar track
 /// on every side (legacy SCROLLBAR_MARGIN).
-pub(crate) const SCROLLBAR_MARGIN: f32 = 2.0;
+pub const SCROLLBAR_MARGIN: f32 = 2.0;
 /// Smallest thumb height in px (legacy MIN_THUMB_HEIGHT):
 /// keeps the thumb grabbable on very long projects.
-pub(crate) const SCROLLBAR_MIN_THUMB_HEIGHT: f32 = 20.0;
+pub const SCROLLBAR_MIN_THUMB_HEIGHT: f32 = 20.0;
 /// Content must exceed the viewport by more than this for
 /// the scrollbar to appear. Mirrors the legacy draw gate
 /// (content_height > viewport + 1.0), so a one-pixel
 /// rounding overflow does not flash a scrollbar.
-pub(crate) const SCROLLBAR_VISIBILITY_SLACK: f32 = 1.0;
+pub const SCROLLBAR_VISIBILITY_SLACK: f32 = 1.0;
 
 /// f32 view of a Pixels value, with non-finite inputs
 /// reading as zero so a NaN geometry frame can never poison
@@ -48,13 +48,13 @@ fn finite(value: Pixels) -> f32 {
 
 /// Largest legal scroll offset: zero when the content fits
 /// the viewport, otherwise content minus viewport.
-pub(crate) fn max_offset(content_height: Pixels, viewport_height: Pixels) -> Pixels {
+pub fn max_offset(content_height: Pixels, viewport_height: Pixels) -> Pixels {
     px((finite(content_height) - finite(viewport_height)).max(0.0))
 }
 
 /// Clamp an offset into the legal range for the given
 /// geometry. Non-finite offsets read as zero.
-pub(crate) fn clamp_offset(
+pub fn clamp_offset(
     offset: Pixels,
     content_height: Pixels,
     viewport_height: Pixels,
@@ -70,7 +70,7 @@ pub(crate) fn clamp_offset(
 /// meaningful anchor and reads as 0.0; callers that must
 /// preserve a position across degenerate frames keep their
 /// last valid anchor instead (see ViewerState).
-pub(crate) fn normalized_center_anchor(
+pub fn normalized_center_anchor(
     offset: Pixels,
     content_height: Pixels,
     viewport_height: Pixels,
@@ -87,7 +87,7 @@ pub(crate) fn normalized_center_anchor(
 /// offset_from_anchor): the offset that puts the anchor at
 /// the viewport centre for the given geometry, clamped to
 /// the legal range. A non-finite anchor reads as 0.0.
-pub(crate) fn offset_from_normalized_anchor(
+pub fn offset_from_normalized_anchor(
     anchor: f32,
     content_height: Pixels,
     viewport_height: Pixels,
@@ -108,7 +108,7 @@ pub(crate) fn offset_from_normalized_anchor(
 
 /// Offset after a relative scroll delta, clamped to the
 /// legal range (legacy scroll_by).
-pub(crate) fn scrolled_offset_by(
+pub fn scrolled_offset_by(
     current_offset: Pixels,
     delta: Pixels,
     content_height: Pixels,
@@ -128,7 +128,7 @@ pub(crate) fn scrolled_offset_by(
 /// Returns None when the rect is already fully visible, the
 /// viewport has no height, or centring would not move the
 /// offset, so callers apply the result only when Some.
-pub(crate) fn reveal_offset(
+pub fn reveal_offset(
     current_offset: Pixels,
     target_top: Pixels,
     target_height: Pixels,
@@ -156,14 +156,14 @@ pub(crate) fn reveal_offset(
 }
 
 /// Whether the scrollbar should be drawn for this geometry.
-pub(crate) fn scrollbar_visible(content_height: Pixels, viewport_height: Pixels) -> bool {
+pub fn scrollbar_visible(content_height: Pixels, viewport_height: Pixels) -> bool {
     finite(content_height) > finite(viewport_height) + SCROLLBAR_VISIBILITY_SLACK
 }
 
 /// Scrollbar track rect in window coordinates for a
 /// viewport (legacy track_rect): a narrow strip inset by
 /// SCROLLBAR_MARGIN from the right and top/bottom edges.
-pub(crate) fn scrollbar_track(viewport_bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+pub fn scrollbar_track(viewport_bounds: Bounds<Pixels>) -> Bounds<Pixels> {
     let width = f32::from(viewport_bounds.size.width);
     let height = f32::from(viewport_bounds.size.height);
     Bounds {
@@ -184,7 +184,7 @@ pub(crate) fn scrollbar_track(viewport_bounds: Bounds<Pixels>) -> Bounds<Pixels>
 /// SCROLLBAR_MIN_THUMB_HEIGHT and to the track; the thumb
 /// travels the remaining track span in proportion to
 /// offset / max_offset.
-pub(crate) fn scrollbar_thumb(
+pub fn scrollbar_thumb(
     viewport_bounds: Bounds<Pixels>,
     scroll_offset_y: Pixels,
     content_height: Pixels,
@@ -221,14 +221,14 @@ pub(crate) fn scrollbar_thumb(
 /// thumb in window coordinates. None when the content fits
 /// the viewport (with slack) or the track has no room.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct ScrollbarGeometry {
-    pub(crate) track: Bounds<Pixels>,
-    pub(crate) thumb: Bounds<Pixels>,
+pub struct ScrollbarGeometry {
+    pub track: Bounds<Pixels>,
+    pub thumb: Bounds<Pixels>,
 }
 
 /// Track plus thumb for the current scroll position, or
 /// None when no scrollbar should be drawn.
-pub(crate) fn scrollbar_geometry(
+pub fn scrollbar_geometry(
     viewport_bounds: Bounds<Pixels>,
     scroll_offset_y: Pixels,
     content_height: Pixels,

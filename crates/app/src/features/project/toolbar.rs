@@ -71,7 +71,7 @@ pub(crate) const TOOL_RAIL_WIDTH_REM: f32 = 5.0;
 /// Mirrors the legacy ManualMode (without its Reset/Start
 /// steps, which belong to the viewer).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum ManualToolMode {
+pub enum ManualToolMode {
     #[default]
     None,
     Ocr,

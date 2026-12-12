@@ -7,17 +7,13 @@
 //! inline_editor,focus,toolbar,context_menu,handles,
 //! interaction/*}.rs).
 //!
-//! Seam: this package is a binary crate with no lib target, and
-//! the viewer surface is pub(crate), so an integration test in
-//! tests/ cannot import it as a library. Instead this file
-//! mirrors the binary's module tree (main.rs) via #[path] at
-//! the test-crate root: the production modules compile into this
-//! test crate itself, crate::features::... paths resolve
-//! exactly as in the binary, and pub(crate) items are reachable
-//! in-crate. No production file is changed. Accepted cost: the
-//! modules' own cfg(test) suites also compile and run in
-//! this binary (cfg(test) is crate-wide for test crates); the
-//! tests below target the gaps those suites do not cover:
+//! Seam: src/lib.rs exposes the binary's module tree as a
+//! library target (additive pub visibility in the viewer
+//! subtree only; see lib.rs). This integration crate links
+//! that lib built without cfg(test), so the modules' inner
+//! unit suites run exactly once in the bin harness, as on
+//! main, and the tests below target only the gaps they do
+//! not cover:
 //! the 14/18/24 px zoom matrix (padding/layout, scroll anchor +
 //! layout revision, shaping-cache invalidation, editor rect),
 //! cross-feature mounted sequences (reveal-then-click on a later
@@ -27,22 +23,6 @@
 //!
 //! CI-only verification (issue rule): never run cargo locally.
 
-#[path = "../src/bootstrap.rs"]
-mod bootstrap;
-#[path = "../src/crash.rs"]
-mod crash;
-#[path = "../src/features/mod.rs"]
-mod features;
-#[path = "../src/platform/mod.rs"]
-mod platform;
-#[path = "../src/preflight.rs"]
-mod preflight;
-#[path = "../src/services/mod.rs"]
-mod services;
-#[path = "../src/settings_state.rs"]
-mod settings_state;
-#[path = "../src/shell/mod.rs"]
-mod shell;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -51,20 +31,20 @@ use easyscanlate_model::{EntryId, EntryStyle, ImageId, Quad};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Bounds, Pixels, point, px, size};
 
-use crate::bootstrap::init_app;
-use crate::features::project::commands::EditorViewMode;
-use crate::features::project::toolbar::ManualToolMode;
-use crate::features::project::viewer::compare::CompareConfig;
-use crate::features::project::viewer::element::{PageView, ViewerElement, layout_tiles};
-use crate::features::project::viewer::inline_editor::editing_rect;
-use crate::features::project::viewer::interaction::manual::ManualEvent;
-use crate::features::project::viewer::interaction::move_resize::MoveResizeEvent;
-use crate::features::project::viewer::marquee::{ManualSpan, PageRect};
-use crate::features::project::viewer::scroll;
-use crate::features::project::viewer::state::ViewerState;
-use crate::features::project::viewer::text::{EntryTextData, shape_entry_text};
-use crate::features::project::viewer::text_cache::TextCache;
-use crate::features::project::viewer::{viewer_page_padding, viewer_page_spacing};
+use easyscanlate_gpui::bootstrap::init_app;
+use easyscanlate_gpui::features::project::commands::EditorViewMode;
+use easyscanlate_gpui::features::project::toolbar::ManualToolMode;
+use easyscanlate_gpui::features::project::viewer::compare::CompareConfig;
+use easyscanlate_gpui::features::project::viewer::element::{PageView, ViewerElement, layout_tiles};
+use easyscanlate_gpui::features::project::viewer::inline_editor::editing_rect;
+use easyscanlate_gpui::features::project::viewer::interaction::manual::ManualEvent;
+use easyscanlate_gpui::features::project::viewer::interaction::move_resize::MoveResizeEvent;
+use easyscanlate_gpui::features::project::viewer::marquee::{ManualSpan, PageRect};
+use easyscanlate_gpui::features::project::viewer::scroll;
+use easyscanlate_gpui::features::project::viewer::state::ViewerState;
+use easyscanlate_gpui::features::project::viewer::text::{EntryTextData, shape_entry_text};
+use easyscanlate_gpui::features::project::viewer::text_cache::TextCache;
+use easyscanlate_gpui::features::project::viewer::{viewer_page_padding, viewer_page_spacing};
 
 /// The three base sizes from the issue zoom matrix (settings
 /// ui_font_size values, which become the window rem size).

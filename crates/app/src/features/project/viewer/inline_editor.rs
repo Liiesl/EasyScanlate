@@ -79,7 +79,7 @@ use super::viewer_page_padding;
 /// of an entry, derived from its EntryId like the panel
 /// edit selector: the same entry keeps the same
 /// selector across frames, scrolls, and resizes.
-pub(crate) fn inline_editor_selector(entry: EntryId) -> String {
+pub fn inline_editor_selector(entry: EntryId) -> String {
     format!("viewer-inline-editor-{}", entry.0)
 }
 
@@ -103,7 +103,7 @@ pub(crate) fn inline_editor_selector(entry: EntryId) -> String {
 /// because the offset and rem are read this render;
 /// only a window resize lags one frame, until prepaint
 /// publishes the new bounds.
-pub(crate) fn editing_rect(
+pub fn editing_rect(
     pages: &[PageView],
     viewport_bounds: Option<Bounds<Pixels>>,
     scroll_offset_y: Pixels,
@@ -156,7 +156,7 @@ pub(crate) fn editing_rect(
 /// The theme background and accent border keep the
 /// box legible over arbitrary page art (legacy parity:
 /// the entry background fill with an accent border).
-pub(crate) fn render_overlay(
+pub fn render_overlay(
     state: Entity<TextareaState>,
     entry: EntryId,
     rect: Bounds<Pixels>,

@@ -40,7 +40,7 @@ use super::super::state::ViewerState;
 /// px (legacy MIN_BOX_EDGE). Converted to image px
 /// through the tile scale at resize time, so the floor
 /// is the same physical size at every zoom.
-pub(crate) const MIN_BOX_EDGE: f32 = 6.0;
+pub const MIN_BOX_EDGE: f32 = 6.0;
 
 /// Semantic events emitted by ViewerState for entry
 /// selection and finished move/resize drags (plan 7.4:
@@ -49,7 +49,7 @@ pub(crate) const MIN_BOX_EDGE: f32 = 6.0;
 /// commit). EntryMoved/EntryResized fire exactly once
 /// per finished drag, never per move frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum MoveResizeEvent {
+pub enum MoveResizeEvent {
     EntryClicked {
         page_index: usize,
         id: EntryId,
@@ -71,7 +71,7 @@ impl EventEmitter<MoveResizeEvent> for ViewerState {}
 
 /// Which gesture an active drag belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MoveResizeKind {
+pub enum MoveResizeKind {
     Move,
     Resize(ResizeHandle),
 }
@@ -84,12 +84,12 @@ pub(crate) enum MoveResizeKind {
 /// this seed is the drag's fixed frame of reference,
 /// so a scroll mid-drag cannot shift the grab point.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct MoveResizeSeed {
-    pub(crate) page_index: usize,
-    pub(crate) id: EntryId,
-    pub(crate) quad: Quad,
-    pub(crate) tile_bounds: Bounds<Pixels>,
-    pub(crate) source_width: f32,
+pub struct MoveResizeSeed {
+    pub page_index: usize,
+    pub id: EntryId,
+    pub quad: Quad,
+    pub tile_bounds: Bounds<Pixels>,
+    pub source_width: f32,
 }
 
 /// One in-flight move/resize drag in window coordinates
@@ -98,7 +98,7 @@ pub(crate) struct MoveResizeSeed {
 /// the element paints and hit-tests mid-drag; it is
 /// committed to the model only by finishing.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct ActiveMoveResize {
+pub struct ActiveMoveResize {
     page_index: usize,
     id: EntryId,
     kind: MoveResizeKind,
@@ -112,28 +112,28 @@ pub(crate) struct ActiveMoveResize {
 
 impl ActiveMoveResize {
     #[allow(dead_code)] // test/diagnostic reads
-    pub(crate) fn page_index(&self) -> usize {
+    pub fn page_index(&self) -> usize {
         self.page_index
     }
 
-    pub(crate) fn id(&self) -> EntryId {
+    pub fn id(&self) -> EntryId {
         self.id
     }
 
     #[allow(dead_code)] // test/diagnostic reads
-    pub(crate) fn kind(&self) -> MoveResizeKind {
+    pub fn kind(&self) -> MoveResizeKind {
         self.kind
     }
 
     /// Live preview quad (image space): the committed
     /// quad until the threshold crosses, the drag
     /// result after.
-    pub(crate) fn current_quad(&self) -> Quad {
+    pub fn current_quad(&self) -> Quad {
         self.current
     }
 
     #[allow(dead_code)] // test/diagnostic reads
-    pub(crate) fn is_started(&self) -> bool {
+    pub fn is_started(&self) -> bool {
         self.started
     }
 }
@@ -143,7 +143,7 @@ impl ActiveMoveResize {
 /// MoveResizeEvent; a finished drag whose quad never
 /// changed hands out None instead (no model write).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum MoveResizeOutcome {
+pub enum MoveResizeOutcome {
     Click {
         page_index: usize,
         id: EntryId,
@@ -162,7 +162,7 @@ pub(crate) enum MoveResizeOutcome {
 }
 
 impl MoveResizeOutcome {
-    pub(crate) fn event(self) -> MoveResizeEvent {
+    pub fn event(self) -> MoveResizeEvent {
         match self {
             Self::Click { page_index, id } => {
                 MoveResizeEvent::EntryClicked { page_index, id }
@@ -188,7 +188,7 @@ impl MoveResizeOutcome {
 /// Uniform tile scale (window px per image px) for one
 /// tile rect, or None for an unusable source width or
 /// tile (the resolve_entry_region guard, hit_test.rs).
-pub(crate) fn tile_scale(
+pub fn tile_scale(
     tile_bounds: Bounds<Pixels>,
     source_width: f32,
 ) -> Option<f32> {
@@ -203,7 +203,7 @@ pub(crate) fn tile_scale(
 /// rect (legacy drag_grab/drag_quad conversion): tile
 /// origin removed, divided by the uniform scale. The
 /// inverse of hit_test::resolve_entry_region placement.
-pub(crate) fn window_to_image(
+pub fn window_to_image(
     position: Point<Pixels>,
     tile_bounds: Bounds<Pixels>,
     source_width: f32,
@@ -221,7 +221,7 @@ pub(crate) fn window_to_image(
 /// the dominant window-space axis measured from the
 /// press point (horizontal travel keeps the press row,
 /// vertical keeps the press column), as legacy.
-pub(crate) fn moved_quad(
+pub fn moved_quad(
     original: Quad,
     press_image: [f32; 2],
     current_image: [f32; 2],
@@ -280,7 +280,7 @@ fn rotated_rect_angle(ordered: [[f32; 2]; 4]) -> Option<f32> {
 /// press aspect ratio, both as legacy. Computed from
 /// the press-time quad on every call: repeated moves
 /// never accumulate error.
-pub(crate) fn resized_quad(
+pub fn resized_quad(
     original: Quad,
     handle: ResizeHandle,
     cursor_image: [f32; 2],
@@ -493,19 +493,19 @@ pub(crate) fn resized_quad(
 /// machine pattern); the element applies outcomes
 /// (notify, emit). One gesture at a time, as legacy.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct MoveResizeInput {
+pub struct MoveResizeInput {
     active: Option<ActiveMoveResize>,
 }
 
 impl MoveResizeInput {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
     /// The drag in flight, if any. The element paints
     /// its preview quad and substitutes it for the
     /// snapshot quad while resolving regions.
-    pub(crate) fn active(&self) -> Option<ActiveMoveResize> {
+    pub fn active(&self) -> Option<ActiveMoveResize> {
         self.active
     }
 
@@ -534,13 +534,13 @@ impl MoveResizeInput {
 
     /// Entry-body press: a pending move. Ignored while
     /// a drag is already in flight.
-    pub(crate) fn begin_move(&mut self, seed: MoveResizeSeed, position: Point<Pixels>) -> bool {
+    pub fn begin_move(&mut self, seed: MoveResizeSeed, position: Point<Pixels>) -> bool {
         self.begin(seed, MoveResizeKind::Move, position)
     }
 
     /// Selected-entry handle press: a pending resize
     /// of that handle. Ignored while a drag is in flight.
-    pub(crate) fn begin_resize(
+    pub fn begin_resize(
         &mut self,
         seed: MoveResizeSeed,
         handle: ResizeHandle,
@@ -556,7 +556,7 @@ impl MoveResizeInput {
     /// start transition or a new preview quad), so
     /// sub-threshold travel stays silent and nothing
     /// here ever touches the model.
-    pub(crate) fn update(
+    pub fn update(
         &mut self,
         position: Point<Pixels>,
         modifiers: Modifiers,
@@ -618,7 +618,7 @@ impl MoveResizeInput {
     /// Unstarted presses are clicks; started drags
     /// whose quad never changed (clamped back to the
     /// original) commit nothing.
-    pub(crate) fn finish(&mut self) -> Option<MoveResizeOutcome> {
+    pub fn finish(&mut self) -> Option<MoveResizeOutcome> {
         let active = self.active.take()?;
         if !active.started {
             return Some(MoveResizeOutcome::Click {
@@ -648,7 +648,7 @@ impl MoveResizeInput {
     /// (the keyboard/escape twin of a release; the
     /// keyboard wiring itself is #146).
     #[allow(dead_code)]
-    pub(crate) fn cancel(&mut self) -> bool {
+    pub fn cancel(&mut self) -> bool {
         self.active.take().is_some()
     }
 }

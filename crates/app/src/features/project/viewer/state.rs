@@ -59,7 +59,7 @@ struct PendingReveal {
 /// Retained viewer state: scroll offset, last prepaint
 /// measurement, last valid centre anchor, and the geometry
 /// revision future layout caches key on.
-pub(crate) struct ViewerState {
+pub struct ViewerState {
     scroll_offset_y: Pixels,
     viewport_bounds: Option<Bounds<Pixels>>,
     visible_range: Option<Range<usize>>,
@@ -104,7 +104,7 @@ fn geometry_valid(content_height: Pixels, viewport_height: Pixels) -> bool {
 }
 
 impl ViewerState {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             scroll_offset_y: px(0.0),
             viewport_bounds: None,
@@ -127,7 +127,7 @@ impl ViewerState {
 
     /// Vertical scroll offset in content coordinates: the
     /// content y shown at the viewport top edge.
-    pub(crate) fn scroll_offset_y(&self) -> Pixels {
+    pub fn scroll_offset_y(&self) -> Pixels {
         self.scroll_offset_y
     }
 
@@ -181,7 +181,7 @@ impl ViewerState {
     /// Move the scroll offset (clamped against the measured
     /// content and viewport when known). Notifies so the
     /// hosting panel repaints.
-    pub(crate) fn set_scroll_offset_y(&mut self, offset: Pixels, cx: &mut Context<Self>) {
+    pub fn set_scroll_offset_y(&mut self, offset: Pixels, cx: &mut Context<Self>) {
         let clamped = self.clamp_to_measured(offset);
         if self.apply_offset(clamped) {
             cx.notify();
@@ -190,7 +190,7 @@ impl ViewerState {
 
     /// Scroll by a relative delta, clamped at both ends.
     /// Returns whether the offset moved.
-    pub(crate) fn scroll_by(&mut self, delta: Pixels, cx: &mut Context<Self>) -> bool {
+    pub fn scroll_by(&mut self, delta: Pixels, cx: &mut Context<Self>) -> bool {
         let next = if f32::from(self.content_height) > 0.0 {
             scroll::scrolled_offset_by(
                 self.scroll_offset_y,
@@ -211,7 +211,7 @@ impl ViewerState {
     /// Current normalised centre anchor: computed from the
     /// last measurement when its geometry is valid, else
     /// the last valid anchor (or 0.0 before any measurement).
-    pub(crate) fn anchor(&self) -> f32 {
+    pub fn anchor(&self) -> f32 {
         if geometry_valid(self.content_height, self.viewport_height()) {
             scroll::normalized_center_anchor(
                 self.scroll_offset_y,
@@ -229,7 +229,7 @@ impl ViewerState {
     /// pending for the next valid measurement, so a
     /// degenerate frame cannot clobber a good position.
     /// Returns whether the offset moved now.
-    pub(crate) fn scroll_to_anchor(&mut self, anchor: f32, cx: &mut Context<Self>) -> bool {
+    pub fn scroll_to_anchor(&mut self, anchor: f32, cx: &mut Context<Self>) -> bool {
         if !anchor.is_finite() {
             return false;
         }
@@ -257,7 +257,7 @@ impl ViewerState {
     /// no valid geometry has been measured yet the rect is
     /// held pending for the next valid measurement.
     /// Returns whether the offset moved now.
-    pub(crate) fn reveal_content_rect(
+    pub fn reveal_content_rect(
         &mut self,
         top: Pixels,
         height: Pixels,
@@ -289,31 +289,31 @@ impl ViewerState {
     }
 
     /// Resolved viewport bounds from the last prepaint.
-    pub(crate) fn viewport_bounds(&self) -> Option<Bounds<Pixels>> {
+    pub fn viewport_bounds(&self) -> Option<Bounds<Pixels>> {
         self.viewport_bounds
     }
 
     /// Page-index range intersecting the viewport at the
     /// last prepaint, in current display order.
-    pub(crate) fn visible_range(&self) -> Option<Range<usize>> {
+    pub fn visible_range(&self) -> Option<Range<usize>> {
         self.visible_range.clone()
     }
 
     /// Total stacked content height (padding included) at
     /// the last measured width.
-    pub(crate) fn content_height(&self) -> Pixels {
+    pub fn content_height(&self) -> Pixels {
         self.content_height
     }
 
     /// Scrollbar geometry for the current offset and
     /// measurement, or None when the content fits the
     /// viewport. The element paints exactly this.
-    pub(crate) fn scrollbar(&self) -> Option<ScrollbarGeometry> {
+    pub fn scrollbar(&self) -> Option<ScrollbarGeometry> {
         self.scrollbar
     }
 
     /// Rem size seen at the last measurement, if any.
-    pub(crate) fn last_rem_size(&self) -> Option<Pixels> {
+    pub fn last_rem_size(&self) -> Option<Pixels> {
         self.last_rem_size
     }
 
@@ -322,7 +322,7 @@ impl ViewerState {
     /// Cache keys for anything derived from resolved layout
     /// must include this (or the rem size itself), so an
     /// application zoom invalidates them.
-    pub(crate) fn layout_revision(&self) -> u64 {
+    pub fn layout_revision(&self) -> u64 {
         self.layout_revision
     }
 
@@ -334,7 +334,7 @@ impl ViewerState {
     /// events via cx.emit); paint reads it for the
     /// active-press cursor. Scroll resolution in
     /// prepaint never touches it.
-    pub(crate) fn pointer(&self) -> &PointerInput {
+    pub fn pointer(&self) -> &PointerInput {
         &self.pointer
     }
 
@@ -342,7 +342,7 @@ impl ViewerState {
     /// (#138). The input.rs transitions own all gesture
     /// invariants; this accessor is the only mutation
     /// path.
-    pub(crate) fn pointer_mut(&mut self) -> &mut PointerInput {
+    pub fn pointer_mut(&mut self) -> &mut PointerInput {
         &mut self.pointer
     }
 
@@ -355,7 +355,7 @@ impl ViewerState {
     /// stored here: ProjectEditor owns the accumulated
     /// list (plan 7.3 drops the legacy snapshot mirror)
     /// and hands the element a render snapshot to paint.
-    pub(crate) fn manual(&self) -> &ManualInput {
+    pub fn manual(&self) -> &ManualInput {
         &self.manual
     }
 
@@ -363,7 +363,7 @@ impl ViewerState {
     /// listeners (#143). The manual.rs transitions own
     /// the mode-switch and finish-once invariants; this
     /// accessor is the only mutation path.
-    pub(crate) fn manual_mut(&mut self) -> &mut ManualInput {
+    pub fn manual_mut(&mut self) -> &mut ManualInput {
         &mut self.manual
     }
 
@@ -377,7 +377,7 @@ impl ViewerState {
     /// grabbing cursor. Committed quads themselves are
     /// NOT stored here: ProjectModel owns them and the
     /// element snapshot carries them per frame.
-    pub(crate) fn move_resize(&self) -> &MoveResizeInput {
+    pub fn move_resize(&self) -> &MoveResizeInput {
         &self.move_resize
     }
 
@@ -385,7 +385,7 @@ impl ViewerState {
     /// listeners (#141). The move_resize.rs transitions
     /// own the threshold and finish-once invariants;
     /// this accessor is the only mutation path.
-    pub(crate) fn move_resize_mut(&mut self) -> &mut MoveResizeInput {
+    pub fn move_resize_mut(&mut self) -> &mut MoveResizeInput {
         &mut self.move_resize
     }
 
@@ -398,7 +398,7 @@ impl ViewerState {
     /// preview substitution. Committed quads and
     /// angles themselves are NOT stored here:
     /// ProjectModel owns them.
-    pub(crate) fn transform(&self) -> &TransformInput {
+    pub fn transform(&self) -> &TransformInput {
         &self.transform
     }
 
@@ -407,7 +407,7 @@ impl ViewerState {
     /// own the threshold, topology-guard, and
     /// finish-once invariants; this accessor is the
     /// only mutation path.
-    pub(crate) fn transform_mut(&mut self) -> &mut TransformInput {
+    pub fn transform_mut(&mut self) -> &mut TransformInput {
         &mut self.transform
     }
 
@@ -417,13 +417,13 @@ impl ViewerState {
     /// Window) and restores it before paint; read access
     /// serves tests/diagnostics.
     #[allow(dead_code)] // test/diagnostic reads
-    pub(crate) fn text_cache(&self) -> &TextCache {
+    pub fn text_cache(&self) -> &TextCache {
         &self.text_cache
     }
 
     /// Mutable shaped-text cache (#140). The take/put-back
     /// dance in prepaint is the only caller today.
-    pub(crate) fn text_cache_mut(&mut self) -> &mut TextCache {
+    pub fn text_cache_mut(&mut self) -> &mut TextCache {
         &mut self.text_cache
     }
 
@@ -442,7 +442,7 @@ impl ViewerState {
     /// Degenerate geometry (zero-height viewport) keeps the
     /// current offset and every pending request. Does not
     /// notify: this runs inside prepaint.
-    pub(crate) fn resolve_offset_for_measurement(
+    pub fn resolve_offset_for_measurement(
         &mut self,
         current_offset: Pixels,
         bounds: Bounds<Pixels>,
@@ -539,7 +539,7 @@ impl ViewerState {
     /// Panel-relative bounds of the selected entry
     /// from the last prepaint (#146), or None when
     /// nothing is selected (or nothing has painted).
-    pub(crate) fn selected_entry_bounds(&self) -> Option<Bounds<Pixels>> {
+    pub fn selected_entry_bounds(&self) -> Option<Bounds<Pixels>> {
         self.selected_entry_bounds
     }
 
@@ -548,7 +548,7 @@ impl ViewerState {
     /// prepaint; does not notify, like
     /// publish_visible_range). Returns whether it
     /// changed.
-    pub(crate) fn publish_selected_entry_bounds(
+    pub fn publish_selected_entry_bounds(
         &mut self,
         bounds: Option<Bounds<Pixels>>,
     ) -> bool {
@@ -557,7 +557,7 @@ impl ViewerState {
         changed
     }
 
-    pub(crate) fn publish_visible_range(&mut self, visible_range: Range<usize>) -> bool {
+    pub fn publish_visible_range(&mut self, visible_range: Range<usize>) -> bool {
         let changed = self.visible_range.as_ref() != Some(&visible_range);
         self.visible_range = Some(visible_range);
         changed

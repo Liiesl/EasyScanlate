@@ -17,7 +17,7 @@ use crate::shell::AppShell;
 
 /// Run the GPUI application. startup is the P1-02 preflight outcome;
 /// ownership moves into the shell view for the process lifetime.
-pub(crate) fn run(startup: PreflightOutcome) {
+pub fn run(startup: PreflightOutcome) {
     application().with_assets(Assets).run(move |cx| {
         init_app(cx);
         open_shell_window(cx, startup).detach_and_log_err(cx);
@@ -27,7 +27,7 @@ pub(crate) fn run(startup: PreflightOutcome) {
 /// One-time app initialization, before any component-backed view exists:
 /// GPUI Kit layers first, then the settings store, then theme sync from
 /// settings so the first frame already uses the configured base font.
-pub(crate) fn init_app(cx: &mut App) {
+pub fn init_app(cx: &mut App) {
     gpui_kit::init(cx);
     easyscanlate_settings::init();
     crate::shell::theme::sync_theme_from_settings(cx);
@@ -41,7 +41,7 @@ pub(crate) fn init_app(cx: &mut App) {
 /// Open the application's one window. gpui_kit::open_window wraps the
 /// returned AppShell in the window's single Root (kit source:
 /// base::Root::new(view, window, cx)); do not wrap again here.
-pub(crate) fn open_shell_window(
+pub fn open_shell_window(
     cx: &mut App,
     startup: PreflightOutcome,
 ) -> Task<Result<(AnyWindowHandle, Entity<AppShell>)>> {
