@@ -7,17 +7,24 @@
 //!   from the retained ViewerState into ViewerLayout,
 //!   which flows to both later phases (element.md).
 //! - prepaint is the first phase with resolved bounds, so
-//!   it computes the content width, the stacked tile
-//!   rects, and the visible range, and keeps only the
-//!   visible tiles for painting. It publishes that
-//!   measurement (bounds, range, content height) into
+//!   it computes the content width (rem-derived padding),
+//!   the stacked tile rects, and the visible range, and
+//!   keeps only the visible tiles for painting. Before the
+//!   range it resolves the scroll offset for this frame
+//!   geometry through ViewerState (#137: centre-anchor
+//!   preservation across resize/zoom, pending anchor and
+//!   reveal requests, rem invalidation revision), so the
+//!   tiles already use the corrected offset. It publishes
+//!   that measurement (bounds, range, content height) into
 //!   ViewerState and performs no business operation: it
 //!   never touches the PageCache (the host panel forwards
 //!   the published range from its observer path).
 //! - paint submits window.paint_image for each visible
 //!   tile that has a decoded tier, clipped to the element
-//!   bounds. No hitboxes, input listeners, overlays, or
-//!   text: those are #138/#139/#140.
+//!   bounds, then the scrollbar track and thumb quads from
+//!   the resolved geometry (#137; interaction with them is
+//!   pointer input, #138). No hitboxes, input listeners,
+//!   overlays, or text: those are #138/#139/#140.
 //!
 //! Geometry mirrors the legacy tile maths
 //! (ui/src/main_area/viewer/layout.rs + scroll.rs):
@@ -33,13 +40,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use easyscanlate_model::ImageId;
+use gpui_kit::component::Theme;
 use gpui_kit::{
     App, Bounds, Corners, Element, ElementId, Entity, GlobalElementId, InspectorElementId,
-    LayoutId, Pixels, RenderImage, Style, Window, point, px, relative, size,
+    LayoutId, Pixels, RenderImage, Style, Window, fill, point, px, relative, size,
 };
 
 use super::super::page_cache::PageEntry;
-use super::{VIEWER_PAGE_PADDING, VIEWER_PAGE_SPACING, ViewerState};
+use super::scroll::{ScrollbarGeometry, scrollbar_geometry};
+use super::{ViewerState, viewer_page_padding, viewer_page_spacing};
 
 /// One page as the viewer needs it for one frame: stable
 /// identity, source geometry for the tile rect, and the
@@ -83,20 +92,25 @@ struct ViewerTile {
 }
 
 /// Carried from prepaint into paint: only the visible
-/// tiles, plus the frame's range and content height for
-/// the phases and tests that read measurements back.
+/// tiles, the scrollbar geometry when the content
+/// overflows the viewport, plus the frame range and
+/// content height for the phases and tests that read
+/// measurements back.
 #[allow(dead_code)]
 pub(crate) struct ViewerPrepaint {
     tiles: Vec<ViewerTile>,
     visible_range: Range<usize>,
     content_height: Pixels,
+    scrollbar: Option<ScrollbarGeometry>,
 }
 
 /// Width available to page tiles inside the viewport:
-/// the current page-list padding on both sides (#132
-/// p_3), clamped at zero.
-fn content_width(viewport_width: Pixels) -> Pixels {
-    let width = f32::from(viewport_width) - 2.0 * VIEWER_PAGE_PADDING;
+/// the rem-derived page padding on both sides (#132 p_3),
+/// clamped at zero. Keyed by rem_size so an application
+/// zoom re-derives the width (coding-guides: cached layout
+/// must include window.rem_size() in its key).
+fn content_width(viewport_width: Pixels, rem_size: Pixels) -> Pixels {
+    let width = f32::from(viewport_width) - 2.0 * f32::from(viewer_page_padding(rem_size));
     px(width.max(0.0))
 }
 
@@ -107,22 +121,25 @@ struct TileSpan {
     height: Pixels,
 }
 
-/// Stack the pages at the given viewport width and
-/// return the spans, the total content height (padding
-/// included; 0 for an empty project), and the content
-/// width the heights were derived from. A page with no
-/// usable source width lays out at height 0, as in the
-/// legacy tile_layout.
+/// Stack the pages at the given viewport width and rem
+/// size and return the spans, the total content height
+/// (padding included; 0 for an empty project), and the
+/// content width the heights were derived from. A page
+/// with no usable source width lays out at height 0, as
+/// in the legacy tile_layout.
 fn layout_tiles(
     pages: &[PageView],
     viewport_width: Pixels,
+    rem_size: Pixels,
 ) -> (Vec<TileSpan>, Pixels, Pixels) {
-    let width = content_width(viewport_width);
+    let width = content_width(viewport_width, rem_size);
+    let padding = viewer_page_padding(rem_size);
+    let spacing = viewer_page_spacing(rem_size);
     let mut spans = Vec::with_capacity(pages.len());
-    let mut y = px(VIEWER_PAGE_PADDING);
+    let mut y = padding;
     for (index, page) in pages.iter().enumerate() {
         if index > 0 {
-            y = y + px(VIEWER_PAGE_SPACING);
+            y = y + spacing;
         }
         let height = if f32::from(width) > 0.0 && page.width > 0.0 {
             px(f32::from(width) * page.height / page.width)
@@ -135,7 +152,7 @@ fn layout_tiles(
     let content_height = if pages.is_empty() {
         px(0.0)
     } else {
-        y + px(VIEWER_PAGE_PADDING)
+        y + padding
     };
     (spans, content_height, width)
 }
@@ -229,38 +246,62 @@ impl Element for ViewerElement {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         layout: &mut Self::RequestLayoutState,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let (spans, content_height, width) = layout_tiles(&self.pages, bounds.size.width);
-        let range = visible_range(&spans, layout.scroll_offset_y, bounds.size.height);
+        // Rem size is read here, in the first phase with a
+        // resolved window: padding, content width, and the
+        // state layout revision all key on it, so an
+        // application zoom re-derives the geometry instead
+        // of painting the old zoom layout.
+        let rem_size = window.rem_size();
+        let padding = viewer_page_padding(rem_size);
+        let (spans, content_height, width) =
+            layout_tiles(&self.pages, bounds.size.width, rem_size);
+        // Scroll resolution (#137): the offset captured at
+        // request_layout is resolved against this frame
+        // geometry (anchor preservation, pending anchor /
+        // reveal, clamping, rem revision) before the range
+        // and tiles are computed, so they use the corrected
+        // offset in this same frame. Measurement resolution
+        // only: no cache calls, no notify from prepaint.
+        let effective_offset = self.viewer_state.update(cx, |state, _cx| {
+            state.resolve_offset_for_measurement(
+                layout.scroll_offset_y,
+                bounds,
+                content_height,
+                rem_size,
+            )
+        });
+        let range = visible_range(&spans, effective_offset, bounds.size.height);
         let mut tiles = Vec::with_capacity(range.end - range.start);
         for index in range.clone() {
             let span = &spans[index];
             tiles.push(ViewerTile {
                 bounds: Bounds {
                     origin: point(
-                        bounds.origin.x + px(VIEWER_PAGE_PADDING),
-                        bounds.origin.y + span.y - layout.scroll_offset_y,
+                        bounds.origin.x + padding,
+                        bounds.origin.y + span.y - effective_offset,
                     ),
                     size: size(width, span.height),
                 },
                 image: self.pages[index].image.clone(),
             });
         }
-        // Measurement publication only (plan 7.2): record
-        // what this frame resolved so the host panel and
-        // later phases (#137 scroll clamping, the editor's
-        // inline-edit rect) can read current geometry
-        // without re-deriving it. No cache calls, no
-        // notify from inside prepaint.
+        // Publication only (plan 7.2): record the range this
+        // frame resolved so the host panel (which forwards
+        // it to the PageCache from its observer path) and
+        // later phases (the editor inline-edit rect) can
+        // read current geometry without re-deriving it.
+        let scrollbar = scrollbar_geometry(bounds, effective_offset, content_height);
         let _ = self.viewer_state.update(cx, |state, _cx| {
-            state.publish_measurement(bounds, range.clone(), content_height)
+            state.publish_visible_range(range.clone())
         });
         ViewerPrepaint {
             tiles,
             visible_range: range,
             content_height,
+            scrollbar,
         }
     }
 
@@ -272,7 +313,7 @@ impl Element for ViewerElement {
         _: &mut Self::RequestLayoutState,
         prepaint: &mut Self::PrepaintState,
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) {
         // Only visible tiles are in the prepaint state, so
         // a 100-page project paints its on-screen pages
@@ -292,6 +333,17 @@ impl Element for ViewerElement {
                     false,
                 );
             }
+        }
+        // Scrollbar (#137): theme-derived track and thumb
+        // quads over the painted pages. Geometry comes from
+        // the pure scroll maths resolved in prepaint; thumb
+        // interaction is pointer input (#138). No raw color
+        // literals: both tones derive from the semantic
+        // muted-foreground token at different opacities.
+        if let Some(scrollbar) = &prepaint.scrollbar {
+            let muted = Theme::global(cx).muted_foreground;
+            window.paint_quad(fill(scrollbar.track, muted.opacity(0.12)));
+            window.paint_quad(fill(scrollbar.thumb, muted.opacity(0.38)));
         }
     }
 }
@@ -326,16 +378,22 @@ mod tests {
     }
 
     /// Acceptance: content width and page spacing match
-    /// the current layout constants (page_list p_3/gap_3:
-    /// 12px padding each side, 12px between pages).
+    /// the rem-derived layout constants (page_list
+    /// p_3/gap_3 = 0.75rem: at a 16px rem that is the 12px
+    /// padding each side, 12px between pages the skeleton
+    /// pinned; at a 32px rem the same classes derive 24px).
     #[test]
     fn content_width_and_stacking_match_current_constants() {
-        assert_eq!(content_width(px(412.0)), px(388.0));
-        assert_eq!(content_width(px(24.0)), px(0.0));
-        assert_eq!(content_width(px(10.0)), px(0.0));
+        let rem = px(16.0);
+        assert_eq!(content_width(px(412.0), rem), px(388.0));
+        assert_eq!(content_width(px(24.0), rem), px(0.0));
+        assert_eq!(content_width(px(10.0), rem), px(0.0));
+        // Rem invalidation: zooming the base font to 32px
+        // re-derives the padding instead of reusing 12px.
+        assert_eq!(content_width(px(124.0), px(32.0)), px(76.0));
 
         let pages = vec![page(0, 100.0, 100.0), page(1, 100.0, 50.0), page(2, 50.0, 100.0)];
-        let (spans, content_height, width) = layout_tiles(&pages, px(124.0));
+        let (spans, content_height, width) = layout_tiles(&pages, px(124.0), rem);
         assert_eq!(width, px(100.0));
         assert_eq!(spans[0].y, px(12.0));
         assert_eq!(spans[0].height, px(100.0));
@@ -352,7 +410,7 @@ mod tests {
     #[test]
     fn visible_range_covers_first_and_last_of_100_pages() {
         let pages = hundred_pages();
-        let (spans, content_height, _width) = layout_tiles(&pages, px(124.0));
+        let (spans, content_height, _width) = layout_tiles(&pages, px(124.0), px(16.0));
         assert_eq!(content_height, px(11212.0));
 
         let at_top = visible_range(&spans, px(0.0), px(224.0));
@@ -373,12 +431,12 @@ mod tests {
     /// an empty range instead of a bogus page.
     #[test]
     fn visible_range_is_empty_without_pages_or_past_the_end() {
-        let (empty_spans, empty_height, _w) = layout_tiles(&[], px(124.0));
+        let (empty_spans, empty_height, _w) = layout_tiles(&[], px(124.0), px(16.0));
         assert_eq!(empty_height, px(0.0));
         assert_eq!(visible_range(&empty_spans, px(0.0), px(224.0)), 0..0);
 
         let pages = hundred_pages();
-        let (spans, _h, _w) = layout_tiles(&pages, px(124.0));
+        let (spans, _h, _w) = layout_tiles(&pages, px(124.0), px(16.0));
         assert_eq!(visible_range(&spans, px(99999.0), px(224.0)), 100..100);
     }
 
@@ -433,22 +491,51 @@ mod tests {
         assert_eq!(f32::from(bounds.size.width), 124.0);
         assert_eq!(f32::from(bounds.size.height), 224.0);
 
+        // Rem-derived stacking (#137): expected content
+        // height from the window rem size the frame
+        // actually resolved (0.75rem padding and spacing).
+        let rem = f32::from(cx.update(|window, _cx| window.rem_size()));
+        let padding = 0.75 * rem;
+        let page_height = (124.0 - 2.0 * padding).max(0.0);
+        let expected_content = padding + 100.0 * page_height + 99.0 * padding + padding;
+        let content_height = state.read_with(cx, |state, _cx| state.content_height());
+        assert!(
+            (f32::from(content_height) - expected_content).abs() <= 0.01,
+            "100 pages stack to the rem-derived height: {content_height:?} vs {expected_content}"
+        );
+        let rem_seen = state.read_with(cx, |state, _cx| state.last_rem_size());
+        assert_eq!(rem_seen, Some(px(rem)), "prepaint records the frame rem size");
+
+        // At scroll 0 the scrollbar thumb sits at the
+        // track top (#137 geometry published on the state).
+        let scrollbar = state.read_with(cx, |state, _cx| state.scrollbar());
+        let scrollbar = scrollbar.expect("scrollbar published while content overflows");
+        assert_eq!(scrollbar.thumb.origin.y, scrollbar.track.origin.y);
+
         // Scroll to the very bottom through the retained
         // state (the #137 seam), then repaint.
+        let bottom = px(f32::from(content_height) - 224.0);
         cx.update(|_window, cx| {
             state.update(cx, |state, cx| {
-                state.set_scroll_offset_y(px(10988.0), cx);
+                state.set_scroll_offset_y(bottom, cx);
             });
         });
         cx.update(|window, cx| window.render_frame(cx));
 
-        let content_height = state.read_with(cx, |state, _cx| state.content_height());
-        assert_eq!(content_height, px(11212.0), "100 pages stack to the pinned height");
         let at_bottom = state.read_with(cx, |state, _cx| state.visible_range());
-        assert_eq!(
-            at_bottom,
-            Some(98..100),
-            "range ends at the last page when scrolled to the bottom"
+        let at_bottom = at_bottom.expect("range published at the bottom");
+        assert_eq!(at_bottom.end, 100, "range ends at the last page at the bottom");
+        assert!(at_bottom.contains(&99), "last page is visible at the bottom");
+
+        // At max offset the thumb bottom reaches the track
+        // bottom: the scrollbar reflects the bottom.
+        let scrollbar = state.read_with(cx, |state, _cx| state.scrollbar());
+        let scrollbar = scrollbar.expect("scrollbar still published at the bottom");
+        let thumb_bottom = f32::from(scrollbar.thumb.origin.y + scrollbar.thumb.size.height);
+        let track_bottom = f32::from(scrollbar.track.origin.y + scrollbar.track.size.height);
+        assert!(
+            (thumb_bottom - track_bottom).abs() <= 0.01,
+            "thumb reaches track bottom at max offset: {thumb_bottom} vs {track_bottom}"
         );
     }
 }
