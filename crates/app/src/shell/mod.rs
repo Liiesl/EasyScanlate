@@ -30,12 +30,26 @@
 //! renders those layers; features reach them through the window
 //! (`window.open_dialog`, `window.push_notification`).
 //!
-//! Project editor (P4-01, #120): the shell owns the one
-//! ProjectEditor entity and hosts it for the Editor view;
-//! HomeView's OpenProject event switches to it, records the
-//! path, and hands it to the P4-02 loader
+//! Project editor (P4-01, #120): the shell owns the boot
+//! ProjectEditor entity and hosts it for the Editor view
+//! before any document opens; HomeView's OpenProject event
+//! switches to the editor and records the path.
+//!
+//! Document tabs (P4-03, #122): the shell owns the open
+//! document list - one DocumentTab per open project, each
+//! with a stable id, its ProjectModel and its ProjectEditor
+//! - plus the retained active index. Opening a path dedups
+//! against that list (plan section 4.2: dedup stays a shell
+//! method), activates the existing tab instead of reloading,
+//! and otherwise creates a tab (the first adopts the clean
+//! boot editor) and hands the path to the P4-02 loader
 //! (features::project::io::open_path), which loads off-thread
-//! into the editor's model (and dedups re-opens).
+//! into the tab model. Tab titles and dirty dots are read
+//! live from the tab models at render; clean tabs close
+//! immediately, dirty closes block into pending_close_tab
+//! for the P4-04 (#123) confirm dialog. Home subscription
+//! events carry no Window, so their opens are deferred to
+//! the top of the next render, where editors can be built.
 //!
 //! Commands and menus (P4-05, #124): shell/commands.rs owns
 //! the document-tab Actions and their handlers on the shell
@@ -96,16 +110,14 @@ use crate::features::onboarding::OnboardingPlaceholder;
 use crate::features::project::commands::{ProjectCommandEvent, ProjectCommandPolicy};
 use crate::features::project::editor_view::ProjectEditor;
 use crate::features::project::model::ProjectModel;
+use crate::features::project::project_settings::project_title;
 use crate::features::settings_ui::SettingsView;
 use crate::preflight::{IpcListener, PreflightOutcome};
 use self::aurora::{AuroraBackdrop, AuroraCache, logical_size};
-use self::commands::{ShellTabPolicy, ShellTabRequest};
+use self::commands::ShellTabPolicy;
 use self::services::ShellServices;
 use self::settings_observer::SettingsObserver;
-use self::tab_bar::{
-    SelectFirstPlaceholderTab, SelectHomeTab, SelectSecondPlaceholderTab, ShellTabBar,
-    ShellTabSelection,
-};
+use self::tab_bar::{DocumentTabId, DocumentTabSnapshot, ShellTabBar, ShellTabSelection};
 use self::test_ui::TestUiView;
 use self::theme::AuroraSettings;
 use self::title_bar::ShellTitleBar;
@@ -142,6 +154,50 @@ fn gated_view(active: ActiveView, onboarding_completed: bool) -> ActiveView {
     match active {
         ActiveView::Onboarding => ActiveView::Home,
         other => other,
+    }
+}
+
+/// One open document: the shell-owned tab record (P4-03, #122,
+/// plan section 4.3). Each tab owns the model and editor handles
+/// for its project; the shell keeps the list in display order
+/// and the retained active index. Subscriptions observe the
+/// model and editor for the tab's whole lifetime so dirty dots,
+/// titles, and menu policies re-render when they change, and
+/// record editor command events like the boot editor does.
+struct DocumentTab {
+    id: DocumentTabId,
+    model: Entity<ProjectModel>,
+    editor: Entity<ProjectEditor>,
+    /// Normalized path requested at open time, retained until
+    /// the model records its own path (load completion or
+    /// save-as); the dedup key before then. The model path
+    /// always wins once present (see effective_path).
+    open_path: Option<PathBuf>,
+    _model_subscription: Subscription,
+    _editor_subscription: Subscription,
+    _command_subscription: Subscription,
+}
+
+impl DocumentTab {
+    /// Normalized path this tab is deduped by: the model path
+    /// once set, else the requested open path.
+    fn effective_path(&self, cx: &App) -> Option<PathBuf> {
+        self.model
+            .read(cx)
+            .mmtl_path()
+            .map(Path::to_path_buf)
+            .or_else(|| self.open_path.clone())
+    }
+
+    /// Display title: the .mmtl file stem of the model path
+    /// (or the requested path while loading), derived through
+    /// the one project_title helper (#121 legacy parity).
+    fn title(&self, cx: &App) -> SharedString {
+        project_title(self.model.read(cx).mmtl_path().or(self.open_path.as_deref()))
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.model.read(cx).is_dirty()
     }
 }
 
@@ -201,20 +257,40 @@ pub(crate) struct AppShell {
     /// the gated view to the editor. Declared after home_view
     /// so it drops (unsubscribes) before home_view.
     _home_subscription: Subscription,
-    /// The one ProjectEditor entity (P4-01, #120): the
+    /// The boot ProjectEditor entity (P4-01, #120): the
     /// three-pane Dock skeleton, constructed once here
     /// (its DockArea needs the window). It hosts whenever
-    /// the gated active view is Editor; loading real
-    /// projects into its model is P4-02.
+    /// the gated active view is Editor and no document tab
+    /// is active, and backs the first document tab while
+    /// its model is clean and pathless (document_tabs
+    /// adoption, P4-03 #122).
     project_editor: Entity<ProjectEditor>,
     /// Last project path Home asked to open
     /// (HomeEvent::OpenProject), retained as the record of
     /// the last open request; the switch to Editor and the
     /// P4-02 load (io::open_path) happen now.
     opened_project_path: Option<SharedString>,
-    /// Latest tab command the placeholder-era shell recorded
-    /// instead of executing (P4-05 seam for P4-03/P4-04).
-    pending_tab_command: Option<ShellTabRequest>,
+    /// Open document tabs in display order (P4-03, #122):
+    /// one per open project. See DocumentTab above.
+    document_tabs: Vec<DocumentTab>,
+    /// Retained active document tab index: set whenever a
+    /// document tab is selected, kept while Home is hosted so
+    /// cycling resumes at the same tab. None before the first
+    /// document opens.
+    active_document_ix: Option<usize>,
+    /// Next stable DocumentTabId to assign (starts at 1, never
+    /// reused within the shell lifetime).
+    next_document_tab_id: u64,
+    /// Open paths handed over by the HomeEvent subscription,
+    /// which carries no Window; processed into document tabs
+    /// at the top of the next render, where editors can be
+    /// built (P4-03).
+    pending_open_paths: Vec<PathBuf>,
+    /// Document whose close was blocked by unsaved changes
+    /// (legacy pending_close): the seam P4-04 (#123) consumes
+    /// to show its confirm dialog. Cleared when that tab is
+    /// removed or a newer blocked close replaces it.
+    pending_close_tab: Option<DocumentTabId>,
     /// Latest project command event from the editor, retained
     /// for its consumer (run entities / export), mirroring
     /// opened_project_path above.
@@ -234,25 +310,22 @@ pub(crate) struct AppShell {
     /// a SharedString handle into the frame-local bar (coding guides:
     /// persistent UI text is SharedString state, not rebuilt per render).
     app_title: SharedString,
-    /// Focus handle tracked on the shell root. It carries the tab-bar
-    /// key context so Ctrl+1 (Home) and Ctrl+2/Ctrl+3 (placeholder
-    /// tabs) dispatch while any chrome control - or nothing - has
-    /// focus; focused in new() and never re-requested from render.
+    /// Focus handle tracked on the shell root. It carries the
+    /// tab-bar key context so Ctrl+1 (Home) and Ctrl+2..9
+    /// (document tabs, via SelectTab in commands.rs) dispatch
+    /// while any chrome control - or nothing - has focus;
+    /// focused in new() and never re-requested from render.
     shell_focus: FocusHandle,
     /// Scroll handle retained for the document tab bar: owned here so
     /// tab-bar scrolling (overflow) has one lifecycle owner.
     tab_bar_scroll: ScrollHandle,
-    /// Selected placeholder document tab index (chrome only). Real
-    /// document tab state is P4-03; this index only highlights which
-    /// placeholder tab the folder bar shows selected while the editor
-    /// placeholder is hosted.
-    placeholder_tab_ix: usize,
     /// Fake project tab view (issue #94, test_ui.rs): retained
     /// only when constructed with the test-ui flag. While set,
     /// render dispatch hosts it instead of the gated views; the
-    /// raw active view stays Editor on the fake placeholder tab
-    /// so the chrome selection lines up when onboarding is
-    /// complete.
+    /// raw active view stays Editor and the construction tail
+    /// creates the fake project as the single document tab so
+    /// the chrome selection lines up when onboarding is
+    /// complete (P4-03).
     test_ui_view: Option<Entity<TestUiView>>,
 }
 
@@ -282,9 +355,10 @@ impl AppShell {
         // window is available in the open_window builder. The callback
         // captures this entity weakly (guide: no strong back-reference);
         // a released shell cannot block the close, so it allows it. The
-        // stub always returns true today - no project tabs exist yet; the
-        // dirty-tab AlertDialog flow replaces it without moving the
-        // registration site.
+        // stub always returns true today: dirty-tab confirmation is
+        // P4-04 (#123), which replaces this stub (consuming the
+        // pending_close_tab seam the P4-03 close methods record)
+        // without moving the registration site.
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |_window, app| {
             this.update(app, |shell, _cx| shell.should_close())
@@ -330,7 +404,6 @@ impl AppShell {
             Some(view) => view.read(cx).model().clone(),
             None => cx.new(|_| ProjectModel::new(Project::new())),
         };
-        let editor_model_for_initial = editor_model.clone();
         let editor_translation_session = services.translation_session().clone();
         let project_editor = cx.new(|cx| {
             ProjectEditor::new_with_session(
@@ -341,18 +414,15 @@ impl AppShell {
             )
         });
         // Initial .mmtl path from the CLI / file association
-        // (issue #121): hand it to the P4-02 loader now that
-        // the editor (and its model) exists. Skipped under
-        // test-ui, whose fake model must stay fake.
-        if !test_ui_enabled {
-            if let Some(path) = &startup.initial_mmtl_path {
-                crate::features::project::io::open_path(
-                    editor_model_for_initial,
-                    path.clone(),
-                    cx,
-                );
-            }
-        }
+        // (issue #121): opened as the first document tab at the
+        // construction tail below, once the shell fields exist
+        // (P4-03 #122). Skipped under test-ui, whose fake model
+        // must stay fake.
+        let initial_mmtl_path = if test_ui_enabled {
+            None
+        } else {
+            startup.initial_mmtl_path.clone()
+        };
         // Project command seam (P4-05): editor command events
         // are recorded for their consumer (P4-02/runs), and
         // editor changes refresh the native menu policies.
@@ -381,29 +451,13 @@ impl AppShell {
             cx.new(|cx| SettingsView::new(window, cx, settings, translation_session))
         };
         let settings_focus = cx.focus_handle().tab_stop(true);
-        // Tab-bar keyboard chrome (issue #90, plan section 4.3): Ctrl+1
-        // is Home, Ctrl+2/Ctrl+3 are the placeholder document tabs. The
-        // bindings are scoped to the shell key context tracked on the
-        // root below, so they cannot fire from feature views that set
-        // their own context. Bound here, while the shell is built,
-        // before the first frame can dispatch.
-        cx.bind_keys([
-            KeyBinding::new(
-                tab_bar::KEY_SELECT_HOME,
-                SelectHomeTab,
-                Some(tab_bar::TAB_BAR_KEY_CONTEXT),
-            ),
-            KeyBinding::new(
-                tab_bar::KEY_SELECT_FIRST_PLACEHOLDER_TAB,
-                SelectFirstPlaceholderTab,
-                Some(tab_bar::TAB_BAR_KEY_CONTEXT),
-            ),
-            KeyBinding::new(
-                tab_bar::KEY_SELECT_SECOND_PLACEHOLDER_TAB,
-                SelectSecondPlaceholderTab,
-                Some(tab_bar::TAB_BAR_KEY_CONTEXT),
-            ),
-        ]);
+        // Tab-bar keyboard chrome (issue #90, plan section 4.3):
+        // Ctrl+1 is Home and Ctrl+2..9 are document tabs 1..8,
+        // bound as the one SelectTab action by
+        // shell/commands.rs bind_keys below (both the shell
+        // chrome context tracked on the root and the editor
+        // context, P4-03 #122; the #90 placeholder-only actions
+        // are consolidated into TabSelect per plan section 5.2).
         // Project-editor and shell tab commands (P4-05, #124):
         // registered here, before the first menus install in
         // refresh_menus at construction tail (menus bake the
@@ -431,7 +485,11 @@ impl AppShell {
             _home_subscription: home_subscription,
             project_editor,
             opened_project_path: None,
-            pending_tab_command: None,
+            document_tabs: Vec::new(),
+            active_document_ix: None,
+            next_document_tab_id: 1,
+            pending_open_paths: Vec::new(),
+            pending_close_tab: None,
             pending_project_command: None,
             installed_menu_policy: None,
             _project_command_subscription: project_command_subscription,
@@ -439,9 +497,28 @@ impl AppShell {
             app_title: SharedString::from("EasyScanlate"),
             shell_focus,
             tab_bar_scroll: ScrollHandle::new(),
-            placeholder_tab_ix: if test_ui_enabled { 1 } else { 0 },
             test_ui_view,
         };
+        // Initial .mmtl document tab (issues #121/#122): the
+        // window is available at construction, so the tab and
+        // its editor are built now; the load itself runs
+        // off-thread through the P4-02 loader.
+        if let Some(path) = initial_mmtl_path {
+            shell.open_document_path(window, path, cx);
+        }
+        if test_ui_enabled {
+            // The fake project is presented as the single document
+            // tab in test-ui mode (#94): the retained fake view
+            // still hosts the content, this tab only keeps the
+            // chrome (label + selection) aligned. Its model is
+            // never adopted or opened (fake.rs parity).
+            let ix = shell.add_document_tab(
+                window,
+                cx,
+                Some(PathBuf::from("test-ui fake project.mmtl")),
+            );
+            shell.select_document_tab(ix, cx);
+        }
         // First native-menus install, after every binding
         // above is registered (P4-05).
         shell.refresh_menus(cx);
@@ -471,9 +548,21 @@ impl AppShell {
         self.test_ui_view.as_ref()
     }
 
-    /// The retained ProjectEditor entity (P4-01).
+    /// The ProjectEditor entity to host and read policy from:
+    /// the active document tab editor, or the boot editor when
+    /// no document tab is active (the P4-01 fallback retained
+    /// for the gated Editor view before any document opens).
     pub(crate) fn project_editor(&self) -> &Entity<ProjectEditor> {
-        &self.project_editor
+        self.active_project_editor()
+    }
+
+    /// Active document editor, else the boot editor. See
+    /// project_editor above.
+    pub(crate) fn active_project_editor(&self) -> &Entity<ProjectEditor> {
+        self.active_document_ix
+            .and_then(|ix| self.document_tabs.get(ix))
+            .map(|tab| &tab.editor)
+            .unwrap_or(&self.project_editor)
     }
 
     /// Last project path Home asked to open, awaiting the
@@ -482,11 +571,45 @@ impl AppShell {
         self.opened_project_path.as_ref()
     }
 
-    /// Latest recorded tab command awaiting its consumer
-    /// (P4-05 seam; see ShellTabRequest).
+    /// Number of open document tabs (P4-03, #122).
+    pub(crate) fn document_tab_count(&self) -> usize {
+        self.document_tabs.len()
+    }
+
+    /// Retained active document tab index, if any (P4-03).
+    pub(crate) fn active_document_ix(&self) -> Option<usize> {
+        self.active_document_ix
+    }
+
+    /// Stable id of the document tab at index, if any (P4-03).
+    pub(crate) fn document_tab_id(&self, ix: usize) -> Option<DocumentTabId> {
+        self.document_tabs.get(ix).map(|tab| tab.id)
+    }
+
+    /// Model of the document tab at index, if any (tests and
+    /// dirty inspection read through here; the editor is the
+    /// usual door).
     #[allow(dead_code)]
-    pub(crate) fn pending_tab_command(&self) -> Option<&ShellTabRequest> {
-        self.pending_tab_command.as_ref()
+    pub(crate) fn document_tab_model(&self, ix: usize) -> Option<Entity<ProjectModel>> {
+        self.document_tabs.get(ix).map(|tab| tab.model.clone())
+    }
+
+    /// Render snapshots for the tab bar, taken live from each
+    /// tab model (title + dirty) so the chrome never carries a
+    /// second copy of document state (P4-03).
+    pub(crate) fn document_tab_snapshots(&self, cx: &App) -> Vec<DocumentTabSnapshot> {
+        self.document_tabs
+            .iter()
+            .map(|tab| DocumentTabSnapshot::new(tab.id, tab.title(cx), tab.is_dirty(cx)))
+            .collect()
+    }
+
+    /// Document whose close is blocked by unsaved changes,
+    /// awaiting the P4-04 (#123) confirm dialog (P4-03 seam;
+    /// legacy pending_close parity).
+    #[allow(dead_code)]
+    pub(crate) fn pending_close_tab(&self) -> Option<DocumentTabId> {
+        self.pending_close_tab
     }
 
     /// Latest recorded project command event from the editor,
@@ -497,20 +620,17 @@ impl AppShell {
     }
 
     /// Home semantic events (P4-01): opening a project
-    /// records its path, hosts the editor, and hands the
-    /// path to the P4-02 loader (dedup + off-thread load
-    /// into the editor's model live in io.rs).
+    /// records its path and hosts the editor (P4-03: the
+    /// subscription carries no Window, so the document tab -
+    /// dedup, editor build, P4-02 off-thread load - is
+    /// deferred to process_pending_open_paths at the top of
+    /// the next render).
     fn on_home_event(&mut self, event: &HomeEvent, cx: &mut Context<Self>) {
         match event {
             HomeEvent::OpenProject(path) => {
                 self.opened_project_path = Some(path.clone());
+                self.pending_open_paths.push(PathBuf::from(path.as_ref()));
                 self.set_active_view(ActiveView::Editor, cx);
-                let model = self.project_editor.read(cx).model().clone();
-                crate::features::project::io::open_path(
-                    model,
-                    PathBuf::from(path.as_ref()),
-                    cx,
-                );
             }
         }
     }
@@ -546,19 +666,18 @@ impl AppShell {
         }
     }
 
-    /// Current chrome selection (Home entry vs placeholder document
-    /// tab), derived from the gated active view (P1-08: the tab bar
-    /// reads the same view the dispatch hosts, so incomplete
-    /// onboarding selects no entry) plus the retained placeholder
-    /// index. This is the value the tab bar renders controlled.
+    /// Current chrome selection (Home entry vs active document
+    /// tab), derived from the gated active view (P1-08: the tab
+    /// bar reads the same view the dispatch hosts, so incomplete
+    /// onboarding selects no entry) plus the retained active
+    /// document index. This is the value the tab bar renders
+    /// controlled (P4-03, #122).
     pub(crate) fn tab_selection(&self) -> ShellTabSelection {
-        ShellTabSelection::for_active_view(self.gated_active_view(), self.placeholder_tab_ix)
-    }
-
-    /// Selected placeholder document tab index (chrome only; real
-    /// document tab state is P4-03).
-    pub(crate) fn placeholder_tab_ix(&self) -> usize {
-        self.placeholder_tab_ix
+        ShellTabSelection::for_active_view(
+            self.gated_active_view(),
+            self.active_document_ix
+                .filter(|ix| *ix < self.document_tabs.len()),
+        )
     }
 
     /// Select the Home entry: hosts the Home placeholder view. A
@@ -567,54 +686,278 @@ impl AppShell {
         self.set_active_view(ActiveView::Home, cx);
     }
 
-    /// Select a placeholder document tab by tab-bar index: hosts the
-    /// editor placeholder and highlights that tab. Notifies exactly
-    /// once when either the view or the highlighted tab changes; an
-    /// unknown index or a repeat selection notifies zero times.
-    pub(crate) fn select_placeholder_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let ShellTabSelection::Placeholder(pix) =
-            ShellTabSelection::placeholder_for_tab_index(ix).unwrap_or(ShellTabSelection::None)
+    /// Select a document tab by tab-bar index: hosts its editor
+    /// and highlights that tab. Notifies (and refreshes menus,
+    /// whose project policy follows the active editor) exactly
+    /// once when either the view or the tab changes; an unknown
+    /// index or a repeat selection notifies zero times.
+    pub(crate) fn select_document_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let ShellTabSelection::Project(ix) =
+            ShellTabSelection::project_for_tab_index(ix, self.document_tabs.len())
+                .unwrap_or(ShellTabSelection::None)
         else {
             return;
         };
         let view_changed = self.state.set_active_view(ActiveView::Editor);
-        let tab_changed = self.placeholder_tab_ix != pix;
-        self.placeholder_tab_ix = pix;
+        let tab_changed = self.active_document_ix != Some(ix);
+        self.active_document_ix = Some(ix);
         if view_changed || tab_changed {
+            self.refresh_menus(cx);
             cx.notify();
         }
     }
 
-    fn on_select_home_tab(
+    /// Open path as a document tab and select it (P4-03):
+    /// dedup-activate the tab already holding that path when
+    /// one exists (legacy dedup_activate stayed a shell method,
+    /// plan section 4.2; the single-model dedup in io.rs only
+    /// sees the model it is handed), otherwise create a new
+    /// tab and hand the path to the P4-02 loader. Returns the
+    /// activated tab index.
+    pub(crate) fn open_document_path(
         &mut self,
-        _action: &SelectHomeTab,
-        _window: &mut Window,
+        window: &mut Window,
+        path: PathBuf,
         cx: &mut Context<Self>,
-    ) {
-        self.select_home(cx);
+    ) -> usize {
+        let normalized = crate::features::project::io::normalize_mmtl_path(&path);
+        if let Some(ix) = self.document_tabs.iter().position(|tab| {
+            tab.effective_path(cx).as_deref() == Some(normalized.as_path())
+        }) {
+            // Mirror the io dedup side effects (status wording
+            // and recents bump) on the existing tab model.
+            let model = self.document_tabs[ix].model.clone();
+            let title = project_title(Some(&normalized));
+            model.update(cx, |model, cx| {
+                model.set_status(format!("Already open: {}", &*title), cx);
+            });
+            crate::features::project::io::bump_opened(&normalized);
+            self.select_document_tab(ix, cx);
+            return ix;
+        }
+        let ix = self.add_document_tab(window, cx, Some(normalized));
+        let model = self.document_tabs[ix].model.clone();
+        crate::features::project::io::open_path(model, path, cx);
+        self.select_document_tab(ix, cx);
+        ix
     }
 
-    fn on_select_first_placeholder_tab(
+    /// Create a fresh untitled document tab and select it
+    /// (Ctrl+T / NewTab, legacy parity): an empty clean project
+    /// titled by its future save path.
+    pub(crate) fn new_document_tab(
         &mut self,
-        _action: &SelectFirstPlaceholderTab,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        self.select_placeholder_tab(0, cx);
+    ) -> usize {
+        let ix = self.add_document_tab(window, cx, None);
+        self.select_document_tab(ix, cx);
+        ix
     }
 
-    fn on_select_second_placeholder_tab(
+    /// Append one document tab (model + editor) and return its
+    /// index. The first tab adopts the boot editor while its
+    /// model is still clean and pathless (the P4-01 retained
+    /// editor contract: the first open hosts the editor built
+    /// at startup and discards nothing); every later tab builds
+    /// a fresh editor over a fresh model. Subscriptions keep
+    /// the shell (dirty dots, titles, menu policies) in step
+    /// with each tab model and editor for its whole lifetime.
+    fn add_document_tab(
         &mut self,
-        _action: &SelectSecondPlaceholderTab,
-        _window: &mut Window,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        open_path: Option<PathBuf>,
+    ) -> usize {
+        let adopt_boot = self.document_tabs.is_empty()
+            && !self.is_test_ui()
+            && {
+                let boot_model = self.project_editor.read(cx).model().clone();
+                let boot = boot_model.read(cx);
+                boot.mmtl_path().is_none() && !boot.is_dirty()
+            };
+        let (model, editor) = if adopt_boot {
+            let editor = self.project_editor.clone();
+            let model = editor.read(cx).model().clone();
+            (model, editor)
+        } else {
+            let model = cx.new(|_| ProjectModel::new(Project::new()));
+            let session = self.services.translation_session().clone();
+            let model_for_editor = model.clone();
+            let editor = cx.new(|cx| {
+                ProjectEditor::new_with_session(window, model_for_editor, session, cx)
+            });
+            (model, editor)
+        };
+        let model_subscription = cx.observe(&model, |this, _model, cx| {
+            this.refresh_menus(cx);
+            cx.notify();
+        });
+        let editor_subscription = cx.observe(&editor, |this, _editor, cx| {
+            this.refresh_menus(cx);
+            cx.notify();
+        });
+        let command_subscription =
+            cx.subscribe(&editor, |this, _editor, event: &ProjectCommandEvent, cx| {
+                this.pending_project_command = Some(event.clone());
+                cx.notify();
+            });
+        let id = DocumentTabId(self.next_document_tab_id);
+        self.next_document_tab_id += 1;
+        self.document_tabs.push(DocumentTab {
+            id,
+            model,
+            editor,
+            open_path,
+            _model_subscription: model_subscription,
+            _editor_subscription: editor_subscription,
+            _command_subscription: command_subscription,
+        });
+        self.document_tabs.len() - 1
+    }
+
+    /// Close the document tab with this stable id (tab-bar close
+    /// button, context menu Close, Ctrl+W): a clean tab is
+    /// removed immediately and selection falls to the tab that
+    /// took its place (or the previous tab, or Home when none
+    /// remain). A dirty tab is never silently dropped (plan
+    /// section 3.3): the close is blocked and recorded in
+    /// pending_close_tab for the P4-04 (#123) confirm dialog,
+    /// mirroring the legacy pending_close gate. Save/close
+    /// execution itself is P4-04, out of scope here.
+    pub(crate) fn close_document_tab(&mut self, id: DocumentTabId, cx: &mut Context<Self>) {
+        let Some(ix) = self.document_tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        if self.document_tabs[ix].is_dirty(cx) {
+            self.pending_close_tab = Some(id);
+            cx.notify();
+            return;
+        }
+        let active_before = self.active_document_id();
+        self.document_tabs.remove(ix);
+        self.resolve_active_after_removal(active_before, ix, cx);
+        self.refresh_menus(cx);
+        cx.notify();
+    }
+
+    /// Close every document tab except the kept one (context
+    /// menu Close Others): legacy parity - if any other tab is
+    /// dirty, nothing closes and the first dirty other is
+    /// recorded in pending_close_tab for P4-04 (#123);
+    /// otherwise all others are removed and the kept tab
+    /// becomes the retained active tab.
+    pub(crate) fn close_other_document_tabs(
+        &mut self,
+        keep: DocumentTabId,
         cx: &mut Context<Self>,
     ) {
-        self.select_placeholder_tab(1, cx);
+        if !self.document_tabs.iter().any(|tab| tab.id == keep) {
+            return;
+        }
+        if let Some(dirty) = self
+            .document_tabs
+            .iter()
+            .filter(|tab| tab.id != keep)
+            .find(|tab| tab.is_dirty(cx))
+            .map(|tab| tab.id)
+        {
+            self.pending_close_tab = Some(dirty);
+            cx.notify();
+            return;
+        }
+        self.document_tabs.retain(|tab| tab.id == keep);
+        self.active_document_ix = Some(0);
+        self.clear_pending_close_if_gone();
+        self.refresh_menus(cx);
+        cx.notify();
+    }
+
+    /// Close all document tabs (context menu Close All,
+    /// Ctrl+Shift+W): legacy parity - if any tab is dirty,
+    /// nothing closes and the first dirty tab is recorded in
+    /// pending_close_tab for P4-04 (#123); otherwise every tab
+    /// is removed and Home becomes the hosted view.
+    pub(crate) fn close_all_document_tabs(&mut self, cx: &mut Context<Self>) {
+        if let Some(dirty) = self
+            .document_tabs
+            .iter()
+            .find(|tab| tab.is_dirty(cx))
+            .map(|tab| tab.id)
+        {
+            self.pending_close_tab = Some(dirty);
+            cx.notify();
+            return;
+        }
+        self.document_tabs.clear();
+        self.active_document_ix = None;
+        self.pending_close_tab = None;
+        self.set_active_view(ActiveView::Home, cx);
+        self.refresh_menus(cx);
+        cx.notify();
+    }
+
+    fn active_document_id(&self) -> Option<DocumentTabId> {
+        self.active_document_ix
+            .and_then(|ix| self.document_tabs.get(ix))
+            .map(|tab| tab.id)
+    }
+
+    fn clear_pending_close_if_gone(&mut self) {
+        if self
+            .pending_close_tab
+            .is_some_and(|id| !self.document_tabs.iter().any(|tab| tab.id == id))
+        {
+            self.pending_close_tab = None;
+        }
+    }
+
+    /// Re-resolve the retained active index after a removal:
+    /// the previously active tab keeps selection at its shifted
+    /// position; if it was removed, the tab that took its place
+    /// (or the new last tab) takes over; with no tabs left the
+    /// hosted view falls back to Home.
+    fn resolve_active_after_removal(
+        &mut self,
+        active_before: Option<DocumentTabId>,
+        removed_ix: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_pending_close_if_gone();
+        if self.document_tabs.is_empty() {
+            self.active_document_ix = None;
+            self.set_active_view(ActiveView::Home, cx);
+            return;
+        }
+        if let Some(id) = active_before {
+            if let Some(ix) = self.document_tabs.iter().position(|tab| tab.id == id) {
+                self.active_document_ix = Some(ix);
+                return;
+            }
+        }
+        let ix = removed_ix.min(self.document_tabs.len() - 1);
+        self.active_document_ix = Some(ix);
+    }
+
+    /// Process HomeEvent open requests deferred from the
+    /// subscription (which carries no Window): called at the
+    /// top of render, where editors can be built (P4-03).
+    fn process_pending_open_paths(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_open_paths.is_empty() {
+            return;
+        }
+        let paths: Vec<PathBuf> = std::mem::take(&mut self.pending_open_paths);
+        for path in paths {
+            self.open_document_path(window, path, cx);
+        }
     }
 
     /// Close guard stub: invoked by the `on_window_should_close` callback
-    /// for every platform close request. Always allows the close until
-    /// dirty project tabs exist to confirm against (plan section 3.3).
+    /// for every platform close request. Always allows the close:
+    /// dirty-tab confirmation (including the pending_close_tab
+    /// seam recorded by the close methods above) is P4-04
+    /// (#123, plan section 3.3), which replaces this stub
+    /// without moving the registration site.
     pub(crate) fn should_close(&mut self) -> bool {
         true
     }
@@ -647,17 +990,29 @@ impl AppShell {
     }
 
     /// Document tab bar chrome (tab_bar.rs): a distinct Home entry
-    /// plus folder placeholder tabs with overflow handling. Controlled:
-    /// the shell passes its selection in and applies click requests
-    /// through select_home / select_placeholder_tab. No document tab
-    /// state beyond the selected placeholder index lives here.
+    /// plus folder document tabs with overflow handling (P4-03).
+    /// Controlled: the shell passes live tab snapshots (title +
+    /// dirty from each tab model) and its selection in, and
+    /// applies click and close requests through
+    /// select_document_tab / close_document_tab /
+    /// close_other_document_tabs / close_all_document_tabs.
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         ShellTabBar::new(self.tab_selection(), self.tab_bar_scroll.clone())
+            .tabs(self.document_tab_snapshots(cx))
             .on_home_click(cx.listener(|this, _event, _window, cx| {
                 this.select_home(cx);
             }))
             .on_tab_click(cx.listener(|this, index, _window, cx| {
-                this.select_placeholder_tab(*index, cx);
+                this.select_document_tab(*index, cx);
+            }))
+            .on_close_tab(cx.listener(|this, id, _window, cx| {
+                this.close_document_tab(*id, cx);
+            }))
+            .on_close_others(cx.listener(|this, id, _window, cx| {
+                this.close_other_document_tabs(*id, cx);
+            }))
+            .on_close_all(cx.listener(|this, _event, _window, cx| {
+                this.close_all_document_tabs(cx);
             }))
     }
 
@@ -665,8 +1020,10 @@ impl AppShell {
     /// beyond composition lives here. Onboarding/Editor dispatch goes
     /// through the onboarding gate (see module docs): Home mounts
     /// the retained HomeView entity (P3-01), Onboarding the P1-08
-    /// placeholder, and Editor mounts the retained ProjectEditor
-    /// (P4-01). Arms unify as AnyElement because each hosted view
+    /// placeholder, and Editor mounts the active document tab
+    /// editor (P4-03), falling back to the boot ProjectEditor
+    /// (P4-01) before any document opens. Arms unify as
+    /// AnyElement because each hosted view
     /// is a distinct type.
     fn render_active_view(&self, _cx: &mut Context<Self>) -> AnyElement {
         // test-ui (#94): the fake tab bypasses the onboarding
@@ -677,7 +1034,7 @@ impl AppShell {
         match self.gated_active_view() {
             ActiveView::Onboarding => OnboardingPlaceholder::new().into_any_element(),
             ActiveView::Home => self.home_view.clone().into_any_element(),
-            ActiveView::Editor => self.project_editor.clone().into_any_element(),
+            ActiveView::Editor => self.active_project_editor().clone().into_any_element(),
         }
     }
 }
@@ -689,6 +1046,10 @@ impl Render for AppShell {
         // path) before this frame reads theme tokens. Unchanged
         // snapshots are a pure comparison, so this converges.
         self.settings_observer.poll(cx);
+        // Deferred HomeEvent opens (P4-03): build their document
+        // tabs now that the window is at hand, before either
+        // the tab bar or the hosted editor renders.
+        self.process_pending_open_paths(window, cx);
         // Aurora backdrop (P1-07): cached raster behind content,
         // resolved from theme tokens + the settings snapshot scalars.
         // The observer just synced the theme from the same snapshot,
@@ -708,14 +1069,11 @@ impl Render for AppShell {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            // Tab-bar keyboard context (issue #90): the tracked shell
-            // focus keeps Ctrl+1/Ctrl+2/Ctrl+3 dispatchable from any
+            // Tab-bar keyboard context (issues #90/#122): the tracked
+            // shell focus keeps Ctrl+1..9 dispatchable from any
             // chrome control, and the actions land on this root.
             .track_focus(&self.shell_focus)
             .key_context(tab_bar::TAB_BAR_KEY_CONTEXT)
-            .on_action(cx.listener(Self::on_select_home_tab))
-            .on_action(cx.listener(Self::on_select_first_placeholder_tab))
-            .on_action(cx.listener(Self::on_select_second_placeholder_tab))
             .on_action(cx.listener(Self::on_action_new_tab))
             .on_action(cx.listener(Self::on_action_close_tab))
             .on_action(cx.listener(Self::on_action_close_all_tabs))
@@ -951,20 +1309,24 @@ mod tests {
         );
     }
 
-    /// Visual/interaction test for the shell chrome (issue #90): the
-    /// custom title bar content is drawn at the top, the tab row below
-    /// it renders the Home entry plus both placeholder tabs, clicking
-    /// a placeholder tab selects it, clicking Home selects Home, the
-    /// Ctrl-key actions dispatch through the shell focus path, and at
-    /// a narrow window width the Home entry stays in the window while
-    /// tab widths stay capped (overflow handling). Tab selection is
-    /// asserted through the onboarding gate (P1-08: selection derives
-    /// from the gated view, and tests never write the shared settings
-    /// store), alongside the store-independent raw view and retained
-    /// placeholder index the clicks actually move. Caption-button
-    /// behavior itself is the kit TitleBar's own tested contract.
+    /// Visual/interaction test for the shell chrome (issues
+    /// #90/#122): the custom title bar content is drawn at the
+    /// top, the tab row below it renders the Home entry plus one
+    /// folder tab per open document, clicking a document tab
+    /// selects it, clicking Home selects Home, the close button
+    /// removes a clean tab, a dirty model edit shows the dirty
+    /// dot, the Ctrl-key actions dispatch through the shell
+    /// focus path, and at a narrow window width the Home entry
+    /// stays in the window while tab widths stay capped
+    /// (overflow handling). Tab selection is asserted through
+    /// the onboarding gate (P1-08: selection derives from the
+    /// gated view, and tests never write the shared settings
+    /// store), alongside the store-independent raw view and
+    /// retained active document index the clicks actually move.
+    /// Caption-button behavior itself is the kit TitleBar own
+    /// tested contract.
     #[gpui_kit::test]
-    fn chrome_renders_and_selects_home_and_placeholder_tabs(cx: &mut TestAppContext) {
+    fn chrome_renders_and_selects_home_and_document_tabs(cx: &mut TestAppContext) {
         use gpui_kit::component::TITLE_BAR_HEIGHT;
         use gpui_kit::{Modifiers, MouseButton, px, size};
 
@@ -977,7 +1339,7 @@ mod tests {
             shell.read_with(cx, |shell, _cx| shell.tab_selection()),
             shell.read_with(cx, |shell, _cx| ShellTabSelection::for_active_view(
                 shell.gated_active_view(),
-                shell.placeholder_tab_ix()
+                shell.active_document_ix()
             )),
             "tab selection derives from the gated view, not the raw view"
         );
@@ -1011,15 +1373,47 @@ mod tests {
             "Home entry has non-zero width"
         );
         assert!(
-            cx.debug_bounds("shell-placeholder-tab-0").is_some(),
-            "first placeholder tab is drawn"
+            cx.debug_bounds(super::tab_bar::document_tab_selector(
+                super::tab_bar::DocumentTabId(1)
+            ))
+            .is_none(),
+            "no document tabs are drawn before any document opens"
         );
 
-        // Click the second placeholder tab: editor placeholder hosts
-        // and that tab becomes the selection.
+        // Open two documents through the NewTab action (the
+        // Ctrl+T path): each renders one folder tab under a
+        // stable id, and the newest becomes the selection.
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                shell_focus.dispatch_action(&super::commands::NewTab, window, cx)
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.render_frame(cx));
+        }
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            2
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_document_ix()),
+            Some(1)
+        );
+        assert!(
+            cx.debug_bounds(super::tab_bar::document_tab_selector(
+                super::tab_bar::DocumentTabId(1)
+            ))
+            .is_some(),
+            "first document tab is drawn"
+        );
+
+        // Click the first document tab: its editor hosts and
+        // that tab becomes the selection.
         let tab = cx
-            .debug_bounds("shell-placeholder-tab-1")
-            .expect("second placeholder tab is drawn");
+            .debug_bounds(super::tab_bar::document_tab_selector(
+                super::tab_bar::DocumentTabId(1),
+            ))
+            .expect("first document tab is drawn");
         cx.simulate_mouse_down(tab.center(), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(tab.center(), MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
@@ -1027,12 +1421,15 @@ mod tests {
             shell.read_with(cx, |shell, _cx| shell.active_view()),
             ActiveView::Editor
         );
-        assert_eq!(shell.read_with(cx, |shell, _cx| shell.placeholder_tab_ix()), 1);
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_document_ix()),
+            Some(0)
+        );
         assert_eq!(
             shell.read_with(cx, |shell, _cx| shell.tab_selection()),
             shell.read_with(cx, |shell, _cx| ShellTabSelection::for_active_view(
                 shell.gated_active_view(),
-                shell.placeholder_tab_ix()
+                shell.active_document_ix()
             )),
             "tab selection derives from the gated view, not the raw view"
         );
@@ -1054,24 +1451,89 @@ mod tests {
             shell.read_with(cx, |shell, _cx| shell.tab_selection()),
             shell.read_with(cx, |shell, _cx| ShellTabSelection::for_active_view(
                 shell.gated_active_view(),
-                shell.placeholder_tab_ix()
+                shell.active_document_ix()
             )),
             "tab selection derives from the gated view, not the raw view"
         );
 
-        // Keyboard path: dispatching the Ctrl+2 action through the
-        // shell focus handle selects the first placeholder tab,
-        // distinct from the Ctrl+1 Home action.
-        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+        // Keyboard path: dispatching SelectTab{Project(0)} (the
+        // Ctrl+2 action) through the shell focus handle selects
+        // the first document tab, distinct from Ctrl+1 Home.
         cx.update(|window, cx| {
-            shell_focus.dispatch_action(&super::tab_bar::SelectFirstPlaceholderTab, window, cx)
+            shell_focus.dispatch_action(
+                &super::commands::SelectTab {
+                    selection: super::commands::TabSelect::Project(0),
+                },
+                window,
+                cx,
+            )
         });
         cx.run_until_parked();
         assert_eq!(
             shell.read_with(cx, |shell, _cx| shell.active_view()),
             ActiveView::Editor
         );
-        assert_eq!(shell.read_with(cx, |shell, _cx| shell.placeholder_tab_ix()), 0);
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_document_ix()),
+            Some(0)
+        );
+
+        // Close button: clicking the second tab close button
+        // removes that (clean) tab without selecting it first.
+        cx.update(|window, cx| window.render_frame(cx));
+        let close = cx
+            .debug_bounds(super::tab_bar::document_tab_close_selector(
+                super::tab_bar::DocumentTabId(2),
+            ))
+            .expect("second document tab close button is drawn");
+        cx.simulate_mouse_down(close.center(), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(close.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            1,
+            "close button removed its clean tab"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_document_ix()),
+            Some(0)
+        );
+
+        // Dirty dot: the remaining tab is clean (no dot), then a
+        // model edit (dirty) renders its dot and its snapshot
+        // reports the dirty state live from the model.
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            cx.debug_bounds(super::tab_bar::document_tab_dirty_selector(
+                super::tab_bar::DocumentTabId(1)
+            ))
+            .is_none(),
+            "clean tab shows no dirty dot"
+        );
+        let model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("active document model exists");
+        model.update(cx, |model, cx| {
+            let _ = model.set_series(Some("Dirty Series".to_owned()), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            cx.debug_bounds(super::tab_bar::document_tab_dirty_selector(
+                super::tab_bar::DocumentTabId(1)
+            ))
+            .is_some(),
+            "dirty tab shows its dirty dot"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, cx| shell
+                .document_tab_snapshots(cx)
+                .iter()
+                .map(|tab| tab.is_dirty())
+                .collect::<Vec<_>>()),
+            vec![true],
+            "tab snapshot reflects the model dirty state"
+        );
 
         // Narrow window: the Home entry and the first tab stay inside
         // the window and the tab width remains capped (the overflow
@@ -1087,11 +1549,241 @@ mod tests {
             "Home entry fits a narrow window"
         );
         let tab = cx
-            .debug_bounds("shell-placeholder-tab-0")
-            .expect("first placeholder tab is drawn at narrow width");
+            .debug_bounds(super::tab_bar::document_tab_selector(
+                super::tab_bar::DocumentTabId(1),
+            ))
+            .expect("first document tab is drawn at narrow width");
         assert!(
             f32::from(tab.size.width) <= f32::from(super::tab_bar::MAX_TAB_WIDTH),
-            "placeholder tab width stays capped at narrow width"
+            "document tab width stays capped at narrow width"
+        );
+    }
+
+    /// Create one document tab through the NewTab action (the
+    /// Ctrl+T path), rendering afterwards so its editor mounts.
+    fn create_document_tab(
+        cx: &mut gpui_kit::VisualTestContext,
+        shell_focus: &gpui_kit::FocusHandle,
+    ) {
+        cx.update(|window, cx| {
+            shell_focus.dispatch_action(&super::commands::NewTab, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+    }
+
+    /// Mark a tab model dirty through the one wrapper path that
+    /// flips the dirty flag on a model event (set_series).
+    fn mark_document_dirty(
+        model: &gpui_kit::Entity<crate::features::project::model::ProjectModel>,
+        cx: &mut gpui_kit::VisualTestContext,
+    ) {
+        model.update(cx, |model, cx| {
+            let _ = model.set_series(Some("Dirty Series".to_owned()), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// Document tab close actions (P4-03, #122): the tab-bar
+    /// close button, context menu, and keyboard actions land on
+    /// the shell close methods - clean tabs remove immediately
+    /// with selection falling to the tab that took their place,
+    /// Close Others keeps only its tab, and any dirty target
+    /// blocks the whole operation into pending_close_tab (the
+    /// P4-04 #123 seam) instead of dropping unsaved work.
+    #[gpui_kit::test]
+    fn document_tab_close_actions_dispatch_shell_methods(cx: &mut TestAppContext) {
+        use std::path::PathBuf;
+
+        use super::tab_bar::DocumentTabId;
+
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        cx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+
+        for _ in 0..3 {
+            create_document_tab(cx, &shell_focus);
+        }
+        assert_eq!(
+            shell.read_with(cx, |shell, cx| shell
+                .document_tab_snapshots(cx)
+                .iter()
+                .map(|tab| tab.id())
+                .collect::<Vec<_>>()),
+            vec![DocumentTabId(1), DocumentTabId(2), DocumentTabId(3)]
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_document_ix()),
+            Some(2)
+        );
+
+        // Clean close of the middle tab: it removes, and the
+        // active tab (id 3) keeps selection at its shifted index.
+        shell.update(cx, |shell, cx| shell.close_document_tab(DocumentTabId(2), cx));
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            2
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_document_ix()),
+            Some(1)
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_id(1)),
+            Some(DocumentTabId(3)),
+            "active selection followed its tab to the shifted index"
+        );
+
+        // Close Others keeps only the named tab and activates it.
+        shell.update(cx, |shell, cx| {
+            shell.close_other_document_tabs(DocumentTabId(1), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            1
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_document_ix()),
+            Some(0)
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_id(0)),
+            Some(DocumentTabId(1))
+        );
+
+        // Two more documents (ids 4 and 5); id 4 goes dirty.
+        for _ in 0..2 {
+            create_document_tab(cx, &shell_focus);
+        }
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            3
+        );
+        let dirty_model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(1))
+            .expect("second tab model exists");
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_id(1)),
+            Some(DocumentTabId(4))
+        );
+        mark_document_dirty(&dirty_model, cx);
+
+        // Close All with a dirty tab blocks entirely: nothing
+        // closes and the first dirty tab is the pending close.
+        shell.update(cx, |shell, cx| shell.close_all_document_tabs(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            3,
+            "dirty tab blocks Close All"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.pending_close_tab()),
+            Some(DocumentTabId(4))
+        );
+
+        // A direct dirty close blocks the same way.
+        shell.update(cx, |shell, cx| shell.close_document_tab(DocumentTabId(4), cx));
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            3,
+            "dirty tab blocks its own close"
+        );
+
+        // Close Others against a dirty other blocks too, naming
+        // that dirty tab.
+        shell.update(cx, |shell, cx| {
+            shell.close_other_document_tabs(DocumentTabId(5), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            3,
+            "dirty other blocks Close Others"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.pending_close_tab()),
+            Some(DocumentTabId(4))
+        );
+
+        // Saving the dirty tab (the model path the P4-04 dialog
+        // will drive) unblocks Close All: every tab removes,
+        // Home hosts, and no pending close remains.
+        dirty_model.update(cx, |model, cx| {
+            model.mark_saved(PathBuf::from("saved.mmtl"), cx);
+        });
+        cx.run_until_parked();
+        shell.update(cx, |shell, cx| shell.close_all_document_tabs(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            0
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_document_ix()),
+            None
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_view()),
+            ActiveView::Home
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.pending_close_tab()),
+            None
+        );
+    }
+
+    /// Overflow with many tabs (P4-03 acceptance): at the
+    /// default width every created tab is drawn under its
+    /// stable id; at a narrow width the folder bar caps tab
+    /// widths (the overflow menu and truncation configured in
+    /// tab_bar.rs) instead of clipping tabs at the window
+    /// edge, and the Home entry stays inside the window.
+    #[gpui_kit::test]
+    fn many_document_tabs_render_and_cap_at_narrow_width(cx: &mut TestAppContext) {
+        use gpui_kit::{px, size};
+
+        use super::tab_bar::DocumentTabId;
+
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        cx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+
+        for _ in 0..6 {
+            create_document_tab(cx, &shell_focus);
+        }
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            6
+        );
+        for raw in 1..=6u64 {
+            assert!(
+                cx.debug_bounds(super::tab_bar::document_tab_selector(DocumentTabId(raw)))
+                    .is_some(),
+                "document tab {raw} is drawn at default width"
+            );
+        }
+
+        cx.simulate_resize(size(px(220.), px(600.)));
+        cx.update(|window, cx| window.render_frame(cx));
+        let home = cx
+            .debug_bounds(super::tab_bar::HOME_ENTRY_SELECTOR)
+            .expect("Home entry is drawn at narrow width");
+        assert!(
+            f32::from(home.origin.x) + f32::from(home.size.width) <= 220.0,
+            "Home entry fits a narrow window with many tabs"
+        );
+        let first = cx
+            .debug_bounds(super::tab_bar::document_tab_selector(DocumentTabId(1)))
+            .expect("first document tab is drawn at narrow width");
+        assert!(
+            f32::from(first.size.width) <= f32::from(super::tab_bar::MAX_TAB_WIDTH),
+            "document tab width stays capped at narrow width"
         );
     }
 

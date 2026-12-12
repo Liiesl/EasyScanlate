@@ -1,35 +1,37 @@
-//! Shell document-tab commands (issue #124, plan sections 4.3
-//! and 5.2; guide: action.md, keybinding.md).
+//! Shell document-tab commands (issues #124/#122, plan
+//! sections 4.3 and 5.2; guide: action.md, keybinding.md).
 //!
 //! The tab commands are shell-owned: the shell owns the
 //! document tab list and the active selection (plan section
 //! 4.3), so NewTab / CloseTab / CloseAllTabs / NextTab /
 //! PrevTab / SelectTab are defined here and handled on the
-//! shell root region, next to the pre-existing placeholder
-//! tab-bar actions (#90). One Action per command: tab-bar
+//! shell root region. One Action per command: tab-bar
 //! buttons, context menus, native menus and key bindings all
 //! dispatch the same typed value.
 //!
 //! SelectTab carries a TabSelect payload instead of a bare
-//! index so the Ctrl+1 mapping cannot shift when Home stops
-//! being a pseudo-tab: ctrl+1 is Home, ctrl+2..9 are project
-//! tabs 1..8 (plan section 4.3 explicit mapping).
+//! index so the Ctrl+1 mapping cannot shift: ctrl+1 is Home,
+//! ctrl+2..9 are project tabs 1..8 (plan section 4.3 explicit
+//! mapping), bound in both the editor and shell chrome key
+//! contexts since P4-03 consolidated the #90 placeholder
+//! actions into this one action.
 //!
-//! Real document tabs are P4-03 and close/save semantics are
-//! P4-04; until they land, SelectTab / NextTab / PrevTab apply
-//! to the placeholder tab state the shell already owns
-//! (select_home / select_placeholder_tab), while NewTab /
-//! CloseTab / CloseAllTabs are recorded as ShellTabRequest
-//! for that consumer - the same retained-request seam shape
-//! as opened_project_path (P4-01). The handlers live here in
-//! an inherent AppShell impl; shell/mod.rs only declares the
-//! retained fields, subscribes, and wires the listeners.
+//! P4-03 (#122) lands the real document tabs behind these
+//! actions: Select/Next/Prev move across the shell document
+//! list, NewTab creates an untitled tab, and CloseTab /
+//! CloseAllTabs run the shell close methods (clean tabs
+//! remove; dirty closes block into the pending_close_tab
+//! seam for the P4-04 (#123) confirm dialog - save/close
+//! execution stays there). The #124 ShellTabRequest recording
+//! seam is retired by that landing. The handlers live here
+//! in an inherent AppShell impl; shell/mod.rs owns the tab
+//! state and methods, and wires the listeners.
 
 use gpui_kit::*;
 
 use super::AppShell;
 use super::state::ActiveView;
-use super::tab_bar::{PLACEHOLDER_TABS, TAB_BAR_KEY_CONTEXT};
+use super::tab_bar::TAB_BAR_KEY_CONTEXT;
 use crate::features::project::commands::{PROJECT_EDITOR_KEY_CONTEXT, ProjectCommandPolicy};
 
 /// Ctrl+T (legacy new-tab parity).
@@ -78,16 +80,6 @@ pub(crate) struct SelectTab {
     pub(crate) selection: TabSelect,
 }
 
-/// A tab command the placeholder-era shell cannot execute yet,
-/// retained for the P4-03/P4-04 consumer. Select/Next/Prev are
-/// not recorded: they already apply to placeholder state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ShellTabRequest {
-    NewTab,
-    CloseTab,
-    CloseAllTabs,
-}
-
 /// Enabled state for the tab commands, derived once from the
 /// shell (the tab-side half of the one command policy; the
 /// project half is ProjectCommandPolicy). Menus read both.
@@ -114,17 +106,19 @@ impl Default for ShellTabPolicy {
 }
 
 impl ShellTabPolicy {
-    /// Derive from the shell placeholder-era tab state: the
-    /// gated active view decides closability and the static
-    /// placeholder list decides the selectable project count.
-    /// P4-03 replaces the count source with real document tabs
-    /// without changing this policy shape.
+    /// Derive from the shell document tab state (P4-03): the
+    /// gated active view plus a selected document decides
+    /// closability for Ctrl+W, and the open document count
+    /// decides the selectable project slots (Ctrl+2..9 and
+    /// the Window menu). The #124 policy shape is unchanged;
+    /// only the count source moved from placeholders to the
+    /// real document list.
     pub(crate) fn from_shell(shell: &AppShell) -> Self {
-        let can_close = matches!(shell.gated_active_view(), ActiveView::Editor);
+        let editing = matches!(shell.gated_active_view(), ActiveView::Editor);
         Self {
-            can_close_tab: can_close,
-            can_close_all_tabs: can_close,
-            project_tab_count: PLACEHOLDER_TABS.len(),
+            can_close_tab: editing && shell.active_document_ix().is_some(),
+            can_close_all_tabs: shell.document_tab_count() > 0,
+            project_tab_count: shell.document_tab_count(),
         }
     }
 
@@ -135,14 +129,16 @@ impl ShellTabPolicy {
 }
 
 /// Register the shell tab-command key bindings. Tab management
-/// chords bind in both the ProjectEditor context (the focused
-/// editor) and the ShellTabBar context (shell chrome, legacy
-/// global-shortcut parity); SelectTab numbers bind only in the
-/// editor context, because the chrome context already owns
-/// ctrl+1..3 for the placeholder actions (#90) and the deeper
-/// editor context wins precedence while the editor is focused.
-/// Call before any set_menus (keybinding.md). Production calls
-/// this once from AppShell::new.
+/// chords and the SelectTab numbers bind in both the
+/// ProjectEditor context (the focused editor) and the
+/// ShellTabBar context (shell chrome, legacy global-shortcut
+/// parity): since P4-03 the chrome context no longer owns
+/// separate placeholder actions for ctrl+1..3, so the one
+/// SelectTab mapping (ctrl+1 Home, ctrl+2..9 projects 1..8)
+/// works from either focus path, with identical payloads
+/// where both contexts match. Call before any set_menus
+/// (keybinding.md). Production calls this once from
+/// AppShell::new.
 pub(crate) fn bind_keys(cx: &mut App) {
     for context in [PROJECT_EDITOR_KEY_CONTEXT, TAB_BAR_KEY_CONTEXT] {
         cx.bind_keys([
@@ -156,23 +152,25 @@ pub(crate) fn bind_keys(cx: &mut App) {
     // The number-to-selection mapping lives in
     // tab_select_for_number; the chord strings stay literal
     // statics here (KeyBinding::new requires them reviewable).
-    for (number, key) in [
-        (1, "ctrl-1"),
-        (2, "ctrl-2"),
-        (3, "ctrl-3"),
-        (4, "ctrl-4"),
-        (5, "ctrl-5"),
-        (6, "ctrl-6"),
-        (7, "ctrl-7"),
-        (8, "ctrl-8"),
-        (9, "ctrl-9"),
-    ] {
-        if let Some(selection) = tab_select_for_number(number) {
-            cx.bind_keys([KeyBinding::new(
-                key,
-                SelectTab { selection },
-                Some(PROJECT_EDITOR_KEY_CONTEXT),
-            )]);
+    for context in [PROJECT_EDITOR_KEY_CONTEXT, TAB_BAR_KEY_CONTEXT] {
+        for (number, key) in [
+            (1, "ctrl-1"),
+            (2, "ctrl-2"),
+            (3, "ctrl-3"),
+            (4, "ctrl-4"),
+            (5, "ctrl-5"),
+            (6, "ctrl-6"),
+            (7, "ctrl-7"),
+            (8, "ctrl-8"),
+            (9, "ctrl-9"),
+        ] {
+            if let Some(selection) = tab_select_for_number(number) {
+                cx.bind_keys([KeyBinding::new(
+                    key,
+                    SelectTab { selection },
+                    Some(context),
+                )]);
+            }
         }
     }
 }
@@ -184,7 +182,8 @@ impl AppShell {
     /// switches, so menu disabled/checked state always comes
     /// from the same derivations the shortcuts consult.
     pub(crate) fn refresh_menus(&mut self, cx: &mut Context<Self>) {
-        let project: ProjectCommandPolicy = self.project_editor.read(cx).command_policy(cx);
+        let project: ProjectCommandPolicy =
+            self.active_project_editor().read(cx).command_policy(cx);
         let tabs = ShellTabPolicy::from_shell(self);
         let policies = (project, tabs);
         if self.installed_menu_policy != Some(policies) {
@@ -196,11 +195,10 @@ impl AppShell {
     pub(crate) fn on_action_new_tab(
         &mut self,
         _: &NewTab,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pending_tab_command = Some(ShellTabRequest::NewTab);
-        cx.notify();
+        self.new_document_tab(window, cx);
     }
 
     pub(crate) fn on_action_close_tab(
@@ -213,8 +211,9 @@ impl AppShell {
             cx.propagate();
             return;
         }
-        self.pending_tab_command = Some(ShellTabRequest::CloseTab);
-        cx.notify();
+        if let Some(id) = self.active_document_ix().and_then(|ix| self.document_tab_id(ix)) {
+            self.close_document_tab(id, cx);
+        }
     }
 
     pub(crate) fn on_action_close_all_tabs(
@@ -227,8 +226,7 @@ impl AppShell {
             cx.propagate();
             return;
         }
-        self.pending_tab_command = Some(ShellTabRequest::CloseAllTabs);
-        cx.notify();
+        self.close_all_document_tabs(cx);
     }
 
     pub(crate) fn on_action_next_tab(
@@ -257,19 +255,24 @@ impl AppShell {
     ) {
         match action.selection {
             TabSelect::Home => self.select_home(cx),
-            TabSelect::Project(ix) => self.select_placeholder_tab(ix, cx),
+            TabSelect::Project(ix) => self.select_document_tab(ix, cx),
         }
     }
 
-    /// Cycle Home -> placeholder projects in display order,
+    /// Cycle Home -> document projects in display order,
     /// computed from the raw active view and retained index
     /// (not the onboarding-gated selection, so cycling is
-    /// deterministic pre-onboarding too). P4-03 replaces the
-    /// virtual list with real document tabs.
+    /// deterministic pre-onboarding too). With no documents
+    /// open, Home is the only entry and cycling stays there.
     fn cycle_tab_selection(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let total = 1 + PLACEHOLDER_TABS.len();
+        let count = self.document_tab_count();
+        if count == 0 {
+            self.select_home(cx);
+            return;
+        }
+        let total = 1 + count;
         let position = match self.active_view() {
-            ActiveView::Editor => 1 + self.placeholder_tab_ix(),
+            ActiveView::Editor => 1 + self.active_document_ix().unwrap_or(0),
             _ => 0,
         };
         let next = if forward {
@@ -280,7 +283,7 @@ impl AppShell {
         if next == 0 {
             self.select_home(cx);
         } else {
-            self.select_placeholder_tab(next - 1, cx);
+            self.select_document_tab(next - 1, cx);
         }
     }
 }
@@ -292,8 +295,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
 
     use super::{
-        AppShell, NextTab, SelectTab, ShellTabPolicy, ShellTabRequest, TabSelect,
-        tab_select_for_number,
+        AppShell, NewTab, NextTab, SelectTab, ShellTabPolicy, TabSelect, tab_select_for_number,
     };
     use crate::bootstrap::init_app;
     use crate::preflight::PreflightOutcome;
@@ -323,10 +325,26 @@ mod tests {
         assert!(!policy.can_open_project_tab(7));
     }
 
+    /// Open count real document tabs through the NewTab action
+    /// (the Ctrl+T path), rendering between creations so each
+    /// editor mounts before the next is built.
+    fn create_document_tabs(
+        cx: &mut gpui_kit::VisualTestContext,
+        shell_focus: &gpui_kit::FocusHandle,
+        count: usize,
+    ) {
+        for _ in 0..count {
+            cx.update(|window, cx| shell_focus.dispatch_action(&NewTab, window, cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.render_frame(cx));
+        }
+    }
+
     /// Dispatch SelectTab through the shell focus handle - the
     /// same route a key binding takes when the editor region is
     /// focused (the handler is this shell root) - and assert the
-    /// placeholder selection moves for Project and Home alike.
+    /// selection moves across the real document tabs for Project
+    /// and Home alike (P4-03, #122).
     #[gpui_kit::test]
     fn select_tab_dispatch_moves_the_shell_selection(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -334,47 +352,58 @@ mod tests {
         cx.update(|window, cx| window.render_frame(cx));
         let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
 
+        create_document_tabs(cx, &shell_focus, 2);
+        assert_eq!(shell.read_with(cx, |s, _cx| s.document_tab_count()), 2);
+        // The newest tab is active after creation.
+        assert_eq!(shell.read_with(cx, |s, _cx| s.active_document_ix()), Some(1));
+
         cx.update(|window, cx| {
-            shell_focus.dispatch_action(&SelectTab { selection: TabSelect::Project(1) }, window, cx);
+            shell_focus.dispatch_action(&SelectTab { selection: TabSelect::Project(0) }, window, cx);
         });
         cx.run_until_parked();
         assert_eq!(shell.read_with(cx, |s, _cx| s.active_view()), ActiveView::Editor);
-        assert_eq!(shell.read_with(cx, |s, _cx| s.placeholder_tab_ix()), 1);
+        assert_eq!(shell.read_with(cx, |s, _cx| s.active_document_ix()), Some(0));
 
         cx.update(|window, cx| {
             shell_focus.dispatch_action(&SelectTab { selection: TabSelect::Home }, window, cx);
         });
         cx.run_until_parked();
         assert_eq!(shell.read_with(cx, |s, _cx| s.active_view()), ActiveView::Home);
+        // The retained document selection survives the Home detour.
+        assert_eq!(shell.read_with(cx, |s, _cx| s.active_document_ix()), Some(0));
     }
 
     /// NextTab cycles Home -> project 1 -> project 2 -> Home over
-    /// the placeholder-era virtual tab list.
+    /// the real document tab list (P4-03). Creation leaves the
+    /// newest tab (project 2) active, so the cycle continues
+    /// Home -> project 1 -> project 2 from there.
     #[gpui_kit::test]
-    fn next_tab_cycles_through_home_and_placeholder_tabs(cx: &mut TestAppContext) {
+    fn next_tab_cycles_through_home_and_document_tabs(cx: &mut TestAppContext) {
         cx.update(init_app);
         let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
         cx.update(|window, cx| window.render_frame(cx));
         let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tabs(cx, &shell_focus, 2);
 
         for expected in [
-            (ActiveView::Editor, 0),
-            (ActiveView::Editor, 1),
-            (ActiveView::Home, 1),
+            (ActiveView::Home, Some(1)),
+            (ActiveView::Editor, Some(0)),
+            (ActiveView::Editor, Some(1)),
         ] {
             cx.update(|window, cx| shell_focus.dispatch_action(&NextTab, window, cx));
             cx.run_until_parked();
             assert_eq!(shell.read_with(cx, |s, _cx| s.active_view()), expected.0);
-            assert_eq!(shell.read_with(cx, |s, _cx| s.placeholder_tab_ix()), expected.1);
+            assert_eq!(shell.read_with(cx, |s, _cx| s.active_document_ix()), expected.1);
         }
     }
 
     /// Acceptance: shortcuts work from the chrome focus path too -
     /// Ctrl+T simulated as a keystroke with the shell root focused
-    /// reaches the NewTab handler, which records the request for
-    /// the P4-03 consumer.
+    /// reaches the NewTab handler (bound in the ShellTabBar
+    /// context) and creates the first real document tab, selected
+    /// in the editor (P4-03, #122).
     #[gpui_kit::test]
-    fn ctrl_t_from_shell_focus_records_new_tab_request(cx: &mut TestAppContext) {
+    fn ctrl_t_from_shell_focus_creates_document_tab(cx: &mut TestAppContext) {
         cx.update(init_app);
         let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
         cx.update(|window, cx| window.render_frame(cx));
@@ -383,10 +412,10 @@ mod tests {
 
         cx.simulate_keystrokes("ctrl-t");
         cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
 
-        assert_eq!(
-            shell.read_with(cx, |s, _cx| s.pending_tab_command().copied()),
-            Some(ShellTabRequest::NewTab)
-        );
+        assert_eq!(shell.read_with(cx, |s, _cx| s.document_tab_count()), 1);
+        assert_eq!(shell.read_with(cx, |s, _cx| s.active_document_ix()), Some(0));
+        assert_eq!(shell.read_with(cx, |s, _cx| s.active_view()), ActiveView::Editor);
     }
 }
