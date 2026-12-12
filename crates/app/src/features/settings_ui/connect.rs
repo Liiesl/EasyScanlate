@@ -421,6 +421,15 @@ impl ConnectDialog {
             s.connections.insert(stored_id.clone(), stored_connection);
             s.last_provider = Some(stored_id);
         });
+        // Skipped in unit tests: the deterministic GPUI test
+        // scheduler polls tasks on the test thread, where
+        // hyper's DNS spawn_blocking has no Tokio reactor
+        // (and an entered reactor wakes the task from a
+        // worker thread, which the scheduler rejects as
+        // nondeterministic). The session crate's tests cover
+        // refresh generation handling without a real fetch;
+        // production builds always kick the refresh here.
+        #[cfg(not(test))]
         self.session
             .update(cx, |session, cx| session.refresh_models(cx));
         self.api_key_input
@@ -734,26 +743,6 @@ mod tests {
         vcx.update(|window, cx| dialog.update(cx, |dialog, cx| dialog.submit(window, cx)))
     }
 
-    /// Enter a Tokio reactor for the rest of this test
-    /// thread: a successful submit starts the session's
-    /// refresh task, whose reqwest fetch needs a reactor
-    /// for hyper's blocking DNS (the GPUI test executor
-    /// polls tasks without one and hyper panics). The
-    /// runtime is entered and intentionally leaked (guard
-    /// + runtime forgotten): it is never driven, so the
-    /// refresh task simply stays pending in the test
-    /// executor, and the test thread's exit reclaims the
-    /// thread-local handle.
-    fn enter_test_reactor() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test reactor builds");
-        let guard = runtime.enter();
-        std::mem::forget(guard);
-        std::mem::forget(runtime);
-    }
-
     fn input_value(
         vcx: &VisualTestContext,
         input: &Entity<InputState>,
@@ -840,7 +829,6 @@ mod tests {
     fn valid_submit_connects_persists_and_clears_key(cx: &mut TestAppContext) {
         let (dialog, session, settings, vcx) =
             mount_dialog(cx, easyscanlate_settings::Settings::default());
-        enter_test_reactor();
         prepare(vcx, &dialog, "deepseek");
         let api_key = dialog.read_with(vcx, |d, _cx| d.api_key_input().clone());
         set_field(vcx, &api_key, "  sk-live-9876  ");
@@ -914,7 +902,6 @@ mod tests {
     fn local_submit_needs_base_url_and_stores_id_key(cx: &mut TestAppContext) {
         let (dialog, session, settings, vcx) =
             mount_dialog(cx, easyscanlate_settings::Settings::default());
-        enter_test_reactor();
         prepare(vcx, &dialog, "ollama");
         assert!(!submit(vcx, &dialog));
         assert_eq!(

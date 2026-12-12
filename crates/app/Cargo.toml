@@ -72,11 +72,3 @@ winres = "0.1"
 # through gpui-kit's test support; the feature unifies with the normal
 # gpui-kit dependency for test builds only.
 gpui-kit = { workspace = true, features = ["test-support"] }
-# Connect-dialog submit tests (#115): a successful submit kicks the
-# session-owned model refresh, which fetches via reqwest; the GPUI
-# test executor polls that task without a Tokio reactor, and
-# hyper's DNS resolver panics on spawn_blocking outside one. Tests
-# enter a current-thread runtime instead (see the test helpers in
-# settings_ui/connect.rs). Test-only; production code never
-# references tokio directly.
-tokio = { workspace = true }
