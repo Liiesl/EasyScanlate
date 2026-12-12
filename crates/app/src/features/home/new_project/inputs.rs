@@ -1,12 +1,14 @@
 //! Retained text inputs and pure validation for the New Project
 //! dialog (issue #106, plan section 8.4).
 //!
-//! The three InputState entities are created exactly once, in
-//! NewProjectInputs::new, and owned by
+//! The two InputState entities (name and source path) are created
+//! exactly once, in NewProjectInputs::new, and owned by
 //! super::dialog::NewProjectDialog for its whole lifetime. The
 //! dialog's Render only reads those handles, so re-renders never
 //! reset typed text (the legacy stringly-typed intents collapsed
-//! into this one retained shape; plan section 8.4).
+//! into this one retained shape; plan section 8.4). The original
+//! language is not a text input: NP-05 restores the legacy pill row
+//! in super::language, selected on the dialog entity.
 //!
 //! Validation lives here as a pure function over the field values
 //! plus the two caller-supplied lists (existing project names for
@@ -37,11 +39,11 @@ use gpui_kit::{App, AppContext as _, Entity, SharedString, Window};
 
 /// Original languages offered by the legacy dialog
 /// (ui/src/new_project.rs: the Korean/Japanese/Chinese pills,
-/// default Korean). The GPUI dialog keeps them as validated
-/// values of the language input instead of pill buttons.
+/// default Korean). NP-05 renders them as the legacy pill row
+/// (super::language) and stores the selected one on the dialog.
 pub(crate) const SUPPORTED_LANGUAGES: [&str; 3] = ["Korean", "Japanese", "Chinese"];
 
-/// Default value of the language input (legacy default).
+/// Default selected language (legacy default).
 pub(crate) const DEFAULT_LANGUAGE: &str = "Korean";
 
 /// Supported source-image extensions, lower-case without the dot.
@@ -52,28 +54,23 @@ pub(crate) const SUPPORTED_IMAGE_EXTENSIONS: [&str; 8] = [
     "png", "jpg", "jpeg", "gif", "bmp", "webp", "tiff", "avif",
 ];
 
-/// The three retained inputs of the New Project dialog, created
-/// once in NewProjectInputs::new. (Series assignment is the
-/// picker entity in super::series, issue #108.)
+/// The retained text inputs of the New Project dialog, created
+/// once in NewProjectInputs::new. (The original language is the
+/// pill row in super::language; series assignment is the picker
+/// entity in super::series, issue #108.)
 pub(crate) struct NewProjectInputs {
     name: Entity<InputState>,
     path: Entity<InputState>,
-    language: Entity<InputState>,
 }
 
 impl NewProjectInputs {
-    /// Create the three input states once. Callers retain this
+    /// Create the two input states once. Callers retain this
     /// struct on the dialog entity; rendering must never call
     /// this again.
     pub(crate) fn new(window: &mut Window, cx: &mut App) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Project name..."));
         let path = cx.new(|cx| InputState::new(window, cx).placeholder("Image or folder path"));
-        let language = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Korean")
-                .default_value(DEFAULT_LANGUAGE)
-        });
-        Self { name, path, language }
+        Self { name, path }
     }
 
     /// Project-name input handle.
@@ -87,11 +84,6 @@ impl NewProjectInputs {
         &self.path
     }
 
-    /// Original-language input handle.
-    pub(crate) fn language(&self) -> &Entity<InputState> {
-        &self.language
-    }
-
     /// Current project-name text (untrimmed; validation and
     /// request building trim it).
     pub(crate) fn name_value(&self, cx: &App) -> SharedString {
@@ -101,11 +93,6 @@ impl NewProjectInputs {
     /// Current typed source-path text.
     pub(crate) fn path_value(&self, cx: &App) -> SharedString {
         self.path.read(cx).value()
-    }
-
-    /// Current language text.
-    pub(crate) fn language_value(&self, cx: &App) -> SharedString {
-        self.language.read(cx).value()
     }
 }
 

@@ -134,6 +134,25 @@ pub(crate) fn summary_bg() -> Hsla {
     hsla(SUMMARY_BG_RGBA)
 }
 
+/// Iced `INPUT_BG`: #141419, the unfilled input/segmented surface
+/// (ui/src/segmented.rs:19). The Original language pills sit on it
+/// until selected (NP-05).
+const INPUT_BG_RGBA: [u8; 4] = [20, 20, 25, 255];
+/// Iced active language pill: rgba(90, 60, 160, 0.25). The legacy
+/// pills tint toward a fixed purple accent rather than the aurora
+/// brand, so the active fill is a token of its own (NP-05).
+const LANGUAGE_PILL_ACTIVE_RGBA: [u8; 4] = [90, 60, 160, 64];
+
+/// Unfilled input/segmented fill.
+pub(crate) fn input_bg() -> Hsla {
+    hsla(INPUT_BG_RGBA)
+}
+
+/// Active Original language pill fill (Iced lang_pill, NP-05).
+pub(crate) fn language_pill_active_bg() -> Hsla {
+    hsla(LANGUAGE_PILL_ACTIVE_RGBA)
+}
+
 /// Raised button fill (legacy `button_style` hover/active family).
 pub(crate) fn panel_hover() -> Hsla {
     hsla(PANEL_HOVER_RGBA)
