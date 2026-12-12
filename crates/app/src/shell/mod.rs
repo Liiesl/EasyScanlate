@@ -3499,7 +3499,10 @@ mod tests {
         std::fs::write(&file, b"x").expect("temp project file");
 
         // Malformed-only forward: stages focus, opens nothing,
-        // and the render-top activation consumes the flag.
+        // and the render-top activation consumes the flag (the
+        // staging assert runs inside the update: the test
+        // context flushes a render on update return, which
+        // would already consume it).
         shell.update(cx, |shell, cx| {
             shell.apply_ipc_forward(
                 crate::platform::single_instance::parse_forwarded(&[
@@ -3507,8 +3510,8 @@ mod tests {
                 ]),
                 cx,
             );
+            assert!(shell.ipc_focus_requested, "apply must stage activation");
         });
-        assert!(shell.read_with(cx, |shell, _cx| shell.ipc_focus_requested));
         cx.update(|window, cx| window.render_frame(cx));
         assert!(!shell.read_with(cx, |shell, _cx| shell.ipc_focus_requested));
         assert_eq!(
@@ -3524,8 +3527,8 @@ mod tests {
                 crate::platform::single_instance::parse_forwarded(&[String::new()]),
                 cx,
             );
+            assert!(shell.ipc_focus_requested, "apply must stage activation");
         });
-        assert!(shell.read_with(cx, |shell, _cx| shell.ipc_focus_requested));
         cx.update(|window, cx| window.render_frame(cx));
         assert!(!shell.read_with(cx, |shell, _cx| shell.ipc_focus_requested));
         assert_eq!(
