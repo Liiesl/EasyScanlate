@@ -59,10 +59,13 @@ use gpui_kit::*;
 use super::layout::{self, DefaultLayoutSizes};
 use super::model::ProjectModel;
 use super::page_list::PageList;
+use super::panels::layers::LayersPanel;
 use super::panels::results::ResultsPanel;
-// The Results panel owns its stable persisted name and
-// selector (P4-06); re-exported here so the factory seam
-// and this module's tests keep citing them unchanged.
+// The Results and Layers panels own their stable persisted
+// names and selectors (P4-06/P4-10); re-exported here so
+// the factory seam and this module's tests keep citing
+// them unchanged.
+pub(crate) use super::panels::layers::{LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR};
 pub(crate) use super::panels::results::{RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR};
 use super::panels::actions::{ACTIONS_BAR_HEIGHT_REM, ActionsBar, ActionsBarSnapshot};
 use super::toolbar::{TOOL_RAIL_WIDTH_REM, ManualToolMode, ToolRail, ToolRailSnapshot};
@@ -77,8 +80,6 @@ pub(crate) const DOCK_AREA_ID: &str = "project-editor-dock";
 /// installs the default arrangement instead.
 pub(crate) const DOCK_SCHEMA_VERSION: usize = 1;
 
-/// Stable persisted name of the Layers placeholder panel.
-pub(crate) const LAYERS_PANEL_NAME: &str = "LayersPanel";
 /// Stable persisted name of the Viewer placeholder panel.
 pub(crate) const VIEWER_PANEL_NAME: &str = "ViewerPanel";
 /// Stable persisted name of the Styling placeholder panel.
@@ -92,8 +93,6 @@ pub(crate) const EDITOR_SELECTOR: &str = "project-editor";
 /// puts their handlers on this focused region; tracked here
 /// from P4-11 (#130) so the rail/bar dispatch route exists.
 pub(crate) const PROJECT_EDITOR_KEY_CONTEXT: &str = "ProjectEditor";
-/// Debug selector for the Layers placeholder panel body.
-pub(crate) const LAYERS_PANEL_SELECTOR: &str = "project-editor-layers-panel";
 /// Debug selector for the Viewer placeholder panel body.
 pub(crate) const VIEWER_PANEL_SELECTOR: &str = "project-editor-viewer-panel";
 /// Debug selector for the Styling placeholder panel body.
@@ -199,11 +198,11 @@ macro_rules! placeholder_panel {
 // its body owns retained list/selection state the
 // placeholder shape cannot express. Same entity role and
 // persisted name as the placeholder it replaces.
-placeholder_panel!(
-    /// Layers placeholder panel (its real issue replaces the body).
-    LayersPanel, LAYERS_PANEL_NAME, "Layers", LAYERS_PANEL_SELECTOR,
-    "Inpaint layers arrive in a later issue."
-);
+// LayersPanel is the real panel entity
+// (super::panels::layers, P4-10), not macro-built here:
+// its body owns retained list/selection/visibility state
+// the placeholder shape cannot express. Same entity role
+// and persisted name as the placeholder it replaces.
 /// Viewer panel entity (issue #132; the Phase 5 custom
 /// viewer Element replaces this body in place, keeping the
 /// entity type and panel_name). Today it hosts the static

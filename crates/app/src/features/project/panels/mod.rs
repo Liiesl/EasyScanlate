@@ -3,15 +3,20 @@
 //! ProjectModel, registered with the Dock under a stable
 //! persisted name from editor_view.rs.
 //!
-//! P4-06 (#125) lands the first real panel body here:
-//! results (the virtualized entry list). Layers, Viewer,
-//! and Styling remain placeholder entities in editor_view.rs
-//! until their own issues replace their bodies in place.
-//! P4-11 (#130) adds the RenderOnce actions bar (actions.rs)
-//! the editor mounts above the dock.
+//! P4-06 (#125) lands the results body here (the
+//! virtualized entry list), P4-10 (#129) the layers body
+//! (the virtualized inpaint patch list keyed by stable
+//! InpaintId), and P4-11 (#130) the RenderOnce actions bar
+//! (actions.rs) the editor mounts above the dock. Viewer
+//! and Styling remain placeholder entities in
+//! editor_view.rs until their own issues replace their
+//! bodies in place.
 
 pub(crate) mod actions;
+pub(crate) mod layers;
 pub(crate) mod results;
 
+#[allow(unused_imports)]
+pub(crate) use layers::LayersPanel;
 #[allow(unused_imports)]
 pub(crate) use results::ResultsPanel;

@@ -1,0 +1,1009 @@
+//! LayersPanel: the retained entity behind the Layers Dock
+//! panel (issue #129, plan section 8.1; ADR-0001 D4).
+//!
+//! This replaces the #120 placeholder body in place: same
+//! entity role and same stable persisted panel name
+//! (LAYERS_PANEL_NAME, "LayersPanel"), so layouts saved by
+//! the skeleton restore into this real panel. Panel-local
+//! state stays here (plan section 4.2 anti-god-entity
+//! guardrail): the ProjectModel handle, the virtual-list
+//! scroll handle, the row snapshot, the selection, the
+//! show/hide toggle, and the item-size cache. The editor
+//! keeps only its cross-cutting handles and learns about
+//! this panel through its events.
+//!
+//! InpaintId stability rules (issue #129 acceptance, guide:
+//! Stable identity):
+//! - The single source of patches is
+//!   Project::inpaint_patches (chapter-wide, stable InpaintId
+//!   per patch; the legacy (image_idx, patch_idx) pairs are
+//!   gone). Every row's element id, debug selector, delete
+//!   button id, and the panel selection key on the InpaintId
+//!   alone - never on a list index, a per-image ordinal, or
+//!   the title text.
+//! - The snapshot keeps model order (insertion order of the
+//!   pure list). The pure model has no patch reorder mutator;
+//!   the reorder-like edits that do occur - deleting a
+//!   sibling shifts later patches' indices, appending adds at
+//!   the end - therefore renumber display ordinals while ids,
+//!   selectors, and the selection stay put. Tests pin exactly
+//!   that.
+//! - Deleting the selected patch clears the selection (legacy
+//!   parity: ui/src/panel/inpaint.rs selected delete ->
+//!   None, unlike the Results panel's advance-to-successor),
+//!   and reports SelectionChanged(None) once. Deleting any
+//!   other patch leaves the selection on its id.
+//!
+//! Observation (coding-guides: retained panel entity):
+//! - observe(ProjectModel) redraws on every notification and
+//!   rebuilds the snapshot when it drifted from the model
+//!   (a wholesale load swaps the inner project with no
+//!   ModelEvent - io::replace_loaded_project - so event-only
+//!   rebuilds would show stale patches after open).
+//! - subscribe(ProjectModel, ModelEvent) rebuilds the row
+//!   snapshot from committed model state on every model
+//!   event, in delivery order, so InpaintAdded /
+//!   InpaintRemoved land in the same coherent snapshot.
+//! Subscriptions are retained on the panel for its lifetime;
+//! dropping the panel unsubscribes.
+//!
+//! Virtualization (gpui-guide/base/virtual-list.md): a
+//! v_virtual_list with uniform row heights and its own
+//! VirtualListScrollHandle, held on the entity. The size
+//! table is rebuilt only when the row count or the window
+//! rem size changes (the coding-guides invalidation key for
+//! cached layout), never per frame. Only the visible range
+//! is rendered; row elements are RenderOnce values keyed by
+//! ("layer-row", InpaintId) - no index-based ids and no
+//! per-row entities. There is no custom scroll-measurement
+//! operation: scrolling to a patch goes through the scroll
+//! handle's scroll_to_item, whose offsets come from the size
+//! table. Rows form one flat chapter-wide list (the model
+//! list), each carrying its image file name in the subtitle;
+//! the legacy per-image group headers are not reproduced as
+//! separate virtual rows (the subtitle keeps the grouping
+//! information, and headers would spend virtual-list slots
+//! on non-patch content).
+//!
+//! Visibility: the legacy toggle is one panel-global
+//! show/hide (the old tab's show_inpaint, default shown),
+//! not a per-patch flag - the pure model carries no
+//! visibility field and this issue must not invent one
+//! there. The header Switch is the controlled value
+//! (coding-guides: controlled toggles): checked is the
+//! panel's show_inpaint, a change writes it here and emits
+//! VisibilityChanged for the editor/viewer to sync (the
+//! cross-cutting owner in plan section 4.2; the toolbar
+//! twin #130 reads it via the panel handle). Rows dim while
+//! hidden (legacy eye-off parity) but stay listed.
+//!
+//! Out of scope here (issue #129): inpaint execution (the
+//! legacy Repaint action), viewer layer painting and
+//! thumbnails from runtime pixels (Phase 5 PageCache), and
+//! busy-state gating of row actions until the run entities
+//! land. Delete is the one row action, exactly as the
+//! legacy selected row offers it first.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use easyscanlate_model::{ImageId, InpaintId, ModelEvent};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
+use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
+use gpui_kit::*;
+
+use crate::features::project::model::ProjectModel;
+
+mod row;
+
+#[allow(unused_imports)]
+pub(crate) use row::{LayerRow, LayerRowData, layer_delete_selector, layer_row_selector};
+use row::{LayerDeleteHandler, LayerMouseDownHandler, row_height};
+
+/// Stable persisted name of the Layers panel. Once chosen,
+/// never change it: saved Dock layouts key on it (owned by
+/// the panel now; editor_view re-exports it for its seam).
+pub(crate) const LAYERS_PANEL_NAME: &str = "LayersPanel";
+/// Debug selector for the Layers panel body.
+pub(crate) const LAYERS_PANEL_SELECTOR: &str = "project-editor-layers-panel";
+/// Debug selector for the header visibility toggle wrapper.
+pub(crate) const LAYERS_VISIBILITY_SELECTOR: &str = "layers-show-toggle";
+/// Stable id of the virtualized patch list element.
+const LAYERS_LIST_ID: &str = "layers-patches";
+/// Stable id of the header show/hide Switch.
+const SHOW_INPAINT_SWITCH_ID: &str = "layers-show-inpaint";
+/// Empty-list copy when the project has no images (legacy).
+const EMPTY_NO_IMAGES: (&str, &str) = (
+    "No images loaded.",
+    "Open images to see inpaint layers here.",
+);
+/// Empty-list copy when images exist but no patches (legacy).
+const EMPTY_NO_PATCHES: (&str, &str) = (
+    "No inpaint layers yet.",
+    "Drag on the image in Inpaint mode to create a patch.",
+);
+
+/// Semantic events the panel reports to its owner (the
+/// editor). Selection and deletion are reported by stable
+/// InpaintId, never by index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LayersPanelEvent {
+    /// The selected patch changed (None when the selection
+    /// cleared because its patch left the model).
+    SelectionChanged(Option<InpaintId>),
+    /// The panel-global inpaint visibility changed.
+    VisibilityChanged(bool),
+    /// A patch was deleted through the panel (the model also
+    /// emitted its own InpaintRemoved for observers).
+    PatchDeleted(InpaintId),
+}
+
+/// File name of an image path, the legacy subtitle source.
+fn file_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+/// The Layers panel entity: retained list state over the
+/// shared ProjectModel.
+pub(crate) struct LayersPanel {
+    model: Entity<ProjectModel>,
+    focus_handle: FocusHandle,
+    scroll_handle: VirtualListScrollHandle,
+    /// Patch snapshot in model order, rebuilt on model
+    /// events and on observed snapshot drift. The virtual
+    /// list indexes into this.
+    rows: Vec<LayerRowData>,
+    /// Whether the project has any image (empty-state copy).
+    has_images: bool,
+    /// Selected patch by stable id (never an index).
+    selected: Option<InpaintId>,
+    /// Panel-global layer visibility (legacy tab default:
+    /// shown). The controlled header Switch renders this.
+    show_inpaint: bool,
+    /// Cached VirtualList size table keyed by (row count,
+    /// rem size): rebuilt only when either changes.
+    cached_sizes: Option<(usize, Pixels, Rc<Vec<Size<Pixels>>>)>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl LayersPanel {
+    pub(crate) fn new(model: Entity<ProjectModel>, cx: &mut Context<Self>) -> Self {
+        let (rows, has_images) = Self::build_rows(&model, cx);
+        let observed = cx.observe(&model, |this, _model, cx| {
+            this.rebuild_if_stale(cx);
+            cx.notify();
+        });
+        let subscribed = cx.subscribe(&model, |this, _model, _event: &ModelEvent, cx| {
+            this.rebuild(cx);
+            cx.notify();
+        });
+        Self {
+            model,
+            focus_handle: cx.focus_handle().tab_stop(true),
+            scroll_handle: VirtualListScrollHandle::new(),
+            rows,
+            has_images,
+            selected: None,
+            show_inpaint: true,
+            cached_sizes: None,
+            _subscriptions: vec![observed, subscribed],
+        }
+    }
+
+    /// The shared project model this panel renders from.
+    pub(crate) fn model(&self) -> &Entity<ProjectModel> {
+        &self.model
+    }
+
+    /// The retained patch snapshot, in model order.
+    pub(crate) fn rows(&self) -> &[LayerRowData] {
+        &self.rows
+    }
+
+    /// Number of patches in the snapshot.
+    pub(crate) fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The selected patch, by stable id. None until the user
+    /// (or a caller on the user's behalf) selects one, or
+    /// when the selected patch left the model.
+    pub(crate) fn selected_patch(&self) -> Option<InpaintId> {
+        self.selected
+            .filter(|id| self.rows.iter().any(|row| row.id == *id))
+    }
+
+    /// Whether the panel-global inpaint layer is shown.
+    pub(crate) fn show_inpaint(&self) -> bool {
+        self.show_inpaint
+    }
+
+    /// Snapshot position of a patch, if present. Positions
+    /// are display coordinates only; identity is the
+    /// InpaintId.
+    fn row_ix(&self, id: InpaintId) -> Option<usize> {
+        self.rows.iter().position(|row| row.id == id)
+    }
+
+    /// Snapshot rows from committed model state: every patch
+    /// in model order, titled by its per-image ordinal and
+    /// subtitled with its image file name and bounds.
+    fn build_rows(model: &Entity<ProjectModel>, cx: &App) -> (Vec<LayerRowData>, bool) {
+        let model = model.read(cx);
+        let project = model.project();
+        let mut ordinals: HashMap<ImageId, usize> = HashMap::new();
+        let rows = project
+            .inpaint_patches()
+            .iter()
+            .map(|patch| {
+                let ordinal = {
+                    let count = ordinals.entry(patch.image_id).or_insert(0);
+                    *count += 1;
+                    *count
+                };
+                let image_name = project
+                    .image(patch.image_id)
+                    .map(|meta| file_name(&meta.path).to_string())
+                    .unwrap_or_default();
+                LayerRowData::new(patch.id, ordinal, image_name, patch.bounds)
+            })
+            .collect();
+        (rows, project.image_count() > 0)
+    }
+
+    /// Whether the snapshot drifted from the model without a
+    /// model event (a wholesale load likewise carries no
+    /// InpaintAdded/InpaintRemoved). Compared by patch id
+    /// sequence and image presence only: bounds are immutable
+    /// through ProjectModel (there is no patch-edit mutator),
+    /// so ids + count fully determine the snapshot.
+    fn snapshot_stale(&self, cx: &App) -> bool {
+        let model = self.model.read(cx);
+        let project = model.project();
+        (project.image_count() > 0) != self.has_images
+            || project.inpaint_patches().len() != self.rows.len()
+            || project
+                .inpaint_patches()
+                .iter()
+                .zip(self.rows.iter())
+                .any(|(patch, row)| patch.id != row.id)
+    }
+
+    /// Rebuild only when the observed model drifted from the
+    /// snapshot (the load-swap path above).
+    fn rebuild_if_stale(&mut self, cx: &mut Context<Self>) {
+        if self.snapshot_stale(cx) {
+            self.rebuild(cx);
+        }
+    }
+
+    /// Rebuild the snapshot from the model and reconcile the
+    /// selection: a surviving selected id keeps the selection
+    /// wherever it moved (stable across index shifts); a
+    /// selected id that left the model clears the selection
+    /// and reports SelectionChanged(None) once (legacy
+    /// delete-selected parity).
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let (new_rows, has_images) = Self::build_rows(&self.model, cx);
+        if let Some(selected) = self.selected {
+            if !new_rows.iter().any(|row| row.id == selected) {
+                self.selected = None;
+                cx.emit(LayersPanelEvent::SelectionChanged(None));
+            }
+        }
+        self.rows = new_rows;
+        self.has_images = has_images;
+        self.cached_sizes = None;
+    }
+
+    /// The VirtualList size table for the current snapshot,
+    /// cached behind Rc and keyed by (row count, rem size)
+    /// so ordinary frames clone the handle only. Row height
+    /// is uniform (row.rs), so the count and the rem size are
+    /// the whole key. A changed rem size (application zoom)
+    /// rebuilds the table.
+    fn item_sizes(&mut self, rem: Pixels) -> Rc<Vec<Size<Pixels>>> {
+        if let Some((count, cached_rem, sizes)) = &self.cached_sizes {
+            if *count == self.rows.len() && *cached_rem == rem {
+                return sizes.clone();
+            }
+        }
+        let width = px(f32::from(rem) * 20.0);
+        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+            self.rows
+                .iter()
+                .map(|_| size(width, row_height(rem)))
+                .collect(),
+        );
+        self.cached_sizes = Some((self.rows.len(), rem, sizes.clone()));
+        sizes
+    }
+
+    /// Select a patch by stable id, emitting
+    /// SelectionChanged when the selection actually changes.
+    /// Ids outside the snapshot are ignored: the selection
+    /// can never point at a patch that is not rendered.
+    pub(crate) fn select_patch(&mut self, id: InpaintId, cx: &mut Context<Self>) {
+        if self.row_ix(id).is_none() {
+            return;
+        }
+        if self.selected != Some(id) {
+            self.selected = Some(id);
+            cx.emit(LayersPanelEvent::SelectionChanged(Some(id)));
+            cx.notify();
+        }
+    }
+
+    /// Clear the selection, emitting SelectionChanged(None)
+    /// when one was set.
+    pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selected.is_some() {
+            self.selected = None;
+            cx.emit(LayersPanelEvent::SelectionChanged(None));
+            cx.notify();
+        }
+    }
+
+    /// Set the panel-global inpaint visibility (the header
+    /// Switch's controlled value), emitting
+    /// VisibilityChanged only on an actual change.
+    pub(crate) fn set_show_inpaint(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.show_inpaint != show {
+            self.show_inpaint = show;
+            cx.emit(LayersPanelEvent::VisibilityChanged(show));
+            cx.notify();
+        }
+    }
+
+    /// Flip the panel-global inpaint visibility (the toolbar
+    /// twin in #130 binds here through the panel handle).
+    pub(crate) fn toggle_show_inpaint(&mut self, cx: &mut Context<Self>) {
+        let show = !self.show_inpaint;
+        self.set_show_inpaint(show, cx);
+    }
+
+    /// Delete a patch by stable id through the model,
+    /// emitting PatchDeleted (and SelectionChanged(None)
+    /// first when the deleted patch was selected). Unknown
+    /// ids are silent no-ops: false, no event, no model
+    /// change. The snapshot itself rebuilds from the model's
+    /// InpaintRemoved delivery like every other mutation.
+    pub(crate) fn delete_patch(&mut self, id: InpaintId, cx: &mut Context<Self>) -> bool {
+        let removed = self
+            .model
+            .update(cx, |model, cx| model.remove_inpaint_patch(id, cx));
+        if !removed {
+            return false;
+        }
+        if self.selected == Some(id) {
+            self.selected = None;
+            cx.emit(LayersPanelEvent::SelectionChanged(None));
+        }
+        cx.emit(LayersPanelEvent::PatchDeleted(id));
+        cx.notify();
+        true
+    }
+
+    /// Scroll a patch into the viewport through the scroll
+    /// handle (offsets come from the size table; no custom
+    /// measurement). Unknown ids are silent no-ops.
+    pub(crate) fn scroll_to_patch(&self, id: InpaintId) {
+        if let Some(ix) = self.row_ix(id) {
+            self.scroll_handle.scroll_to_item(ix, ScrollStrategy::Top);
+        }
+    }
+
+    /// Row press reported by LayerRow: left press selects.
+    fn handle_row_mouse_down(&mut self, id: InpaintId, cx: &mut Context<Self>) {
+        self.select_patch(id, cx);
+    }
+
+    /// Select the snapshot row at `ix` (clamped) and scroll
+    /// it to the top of the viewport.
+    fn select_ix(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(ix) else {
+            return;
+        };
+        let id = row.id;
+        self.select_patch(id, cx);
+        self.scroll_handle.scroll_to_item(ix, ScrollStrategy::Top);
+    }
+
+    /// Move the selection by `delta` rows (clamped at both
+    /// ends; with no selection, forward starts at the first
+    /// row and backward at the last).
+    fn move_selection(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let current = self.selected_patch().and_then(|id| self.row_ix(id));
+        let next = match current {
+            Some(ix) => (ix as i32 + delta).clamp(0, self.rows.len() as i32 - 1) as usize,
+            None if delta < 0 => self.rows.len() - 1,
+            None => 0,
+        };
+        self.select_ix(next, cx);
+    }
+
+    /// Keyboard contract for the focused panel: arrows and
+    /// Home/End/Page keys move the selection (scrolling with
+    /// it), Delete/Backspace deletes the selected patch.
+    /// The panel is a Tab stop; rows themselves are not
+    /// focus targets.
+    fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "down" => self.move_selection(1, cx),
+            "up" => self.move_selection(-1, cx),
+            "page-down" => self.move_selection(10, cx),
+            "page-up" => self.move_selection(-10, cx),
+            "home" => self.select_ix(0, cx),
+            "end" => self.select_ix(self.rows.len().saturating_sub(1), cx),
+            "delete" | "backspace" => {
+                if let Some(id) = self.selected_patch() {
+                    self.delete_patch(id, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl EventEmitter<LayersPanelEvent> for LayersPanel {}
+
+impl EventEmitter<PanelEvent> for LayersPanel {}
+
+impl Focusable for LayersPanel {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl BasePanel for LayersPanel {
+    fn panel_name(&self) -> &'static str {
+        LAYERS_PANEL_NAME
+    }
+}
+
+impl Panel for LayersPanel {
+    fn tab_name(&self, _cx: &App) -> Option<SharedString> {
+        Some(SharedString::from("Layers"))
+    }
+
+    fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().child("Layers")
+    }
+}
+
+impl Render for LayersPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rem = window.rem_size();
+        let muted = cx.theme().muted_foreground;
+        // Legacy header: LAYERS caption + patch count, with
+        // the global show/hide toggle at the right edge. The
+        // Switch is controlled (checked = show_inpaint); its
+        // change writes the panel field and emits
+        // VisibilityChanged - no second hidden source.
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().text_sm().text_color(muted).child("LAYERS"))
+            .child(
+                div()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .px_2()
+                    .text_xs()
+                    .child(SharedString::from(format!("{}", self.rows.len()))),
+            )
+            .child(div().flex_1())
+            .child(div().text_sm().child("Show inpaint layers"))
+            .child(
+                div()
+                    .debug_selector(|| LAYERS_VISIBILITY_SELECTOR.to_string())
+                    .child(
+                        Switch::new(SHOW_INPAINT_SWITCH_ID)
+                            .checked(self.show_inpaint)
+                            .accessibility_label("Show inpaint layers")
+                            .on_change(cx.listener(|this, checked, _window, cx| {
+                                this.set_show_inpaint(*checked, cx);
+                            })),
+                    ),
+            );
+        let root = div()
+            .id(LAYERS_PANEL_SELECTOR)
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event, _window, cx| {
+                this.on_key_down(event, cx);
+            }))
+            .debug_selector(|| LAYERS_PANEL_SELECTOR.to_string())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .size_full()
+            .min_h_0()
+            .gap_2()
+            .p_3()
+            .child(header);
+        if self.rows.is_empty() {
+            let (primary, secondary) = if self.has_images {
+                EMPTY_NO_PATCHES
+            } else {
+                EMPTY_NO_IMAGES
+            };
+            return root.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_sm().child(primary))
+                    .child(div().text_xs().text_color(muted).child(secondary)),
+            );
+        }
+        let sizes = self.item_sizes(rem);
+        let panel = cx.entity();
+        let list_panel = panel.clone();
+        let list = v_virtual_list(panel, LAYERS_LIST_ID, sizes, move |this, range, window, _cx| {
+            range
+                .map(|ix| {
+                    let data = this.rows[ix].clone();
+                    let selected = this.selected == Some(data.id);
+                    let visible = this.show_inpaint;
+                    let height = row_height(window.rem_size());
+                    let entity = list_panel.clone();
+                    let id = data.id;
+                    let handler: LayerMouseDownHandler =
+                        Rc::new(move |_event: &MouseDownEvent, _window, cx| {
+                            entity.update(cx, |this, cx| {
+                                this.handle_row_mouse_down(id, cx);
+                            });
+                        });
+                    let entity = list_panel.clone();
+                    let on_delete: LayerDeleteHandler =
+                        Rc::new(move |_event: &ClickEvent, _window, cx| {
+                            entity.update(cx, |this, cx| {
+                                this.delete_patch(id, cx);
+                            });
+                        });
+                    LayerRow::new(data, selected, visible, height, handler, on_delete)
+                })
+                .collect()
+        })
+        .track_scroll(&self.scroll_handle)
+        .size_full();
+        // The container owns the viewport edge for the
+        // scrollbar (base guide: relative parent, scrollbar as
+        // an overlay child); the list itself draws no chrome.
+        root.child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .size_full()
+                .child(list)
+                .child(Scrollbar::vertical(&self.scroll_handle)),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use easyscanlate_model::{ImageId, InpaintId, Project};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+
+    use super::{
+        LAYERS_PANEL_SELECTOR, LAYERS_VISIBILITY_SELECTOR, LayersPanel, LayersPanelEvent,
+        layer_delete_selector, layer_row_selector,
+    };
+    use crate::bootstrap::init_app;
+    use crate::features::project::model::ProjectModel;
+
+    /// Test observer for the panel's semantic events.
+    struct Recorder {
+        events: Vec<LayersPanelEvent>,
+        _subscriptions: Vec<gpui_kit::Subscription>,
+    }
+
+    impl Recorder {
+        fn new(panel: &Entity<LayersPanel>, cx: &mut gpui_kit::Context<Self>) -> Self {
+            let subscribed =
+                cx.subscribe(panel, |this, _panel, event: &LayersPanelEvent, _cx| {
+                    this.events.push(*event);
+                });
+            Self {
+                events: Vec::new(),
+                _subscriptions: vec![subscribed],
+            }
+        }
+    }
+
+    /// A model with two images holding three patches: p1/p2 on
+    /// the first image, p3 on the second. Subpaths in the
+    /// image paths exercise the legacy file-name subtitle.
+    fn model_with_patches(
+        cx: &mut TestAppContext,
+    ) -> (Entity<ProjectModel>, ImageId, ImageId, Vec<InpaintId>) {
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let image1 = model.update(cx, |model, cx| {
+            model.add_image("pages/page-01.png", 900.0, 1200.0, cx)
+        });
+        let image2 = model.update(cx, |model, cx| {
+            model.add_image("pages/page-02.png", 900.0, 1200.0, cx)
+        });
+        let p1 = model.update(cx, |model, cx| {
+            model.add_inpaint_patch(image1, [10.0, 20.0, 30.0, 40.0], cx)
+        });
+        let p2 = model.update(cx, |model, cx| {
+            model.add_inpaint_patch(image1, [50.0, 60.0, 70.0, 80.0], cx)
+        });
+        let p3 = model.update(cx, |model, cx| {
+            model.add_inpaint_patch(image2, [100.0, 110.0, 120.0, 130.0], cx)
+        });
+        (model, image1, image2, vec![p1, p2, p3])
+    }
+
+    fn panel_on(
+        cx: &mut TestAppContext,
+        model: Entity<ProjectModel>,
+    ) -> (Entity<LayersPanel>, VisualTestContext) {
+        cx.update(init_app);
+        let (panel, vcx) = cx.add_window_view(|_window, cx| LayersPanel::new(model, cx));
+        (panel, vcx.clone())
+    }
+
+    fn draw(vcx: &mut VisualTestContext) {
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+    }
+
+    fn recorder_on(
+        cx: &mut TestAppContext,
+        panel: &Entity<LayersPanel>,
+    ) -> Entity<Recorder> {
+        let panel = panel.clone();
+        cx.new(move |cx| Recorder::new(&panel, cx))
+    }
+
+    fn events(cx: &mut TestAppContext, recorder: &Entity<Recorder>) -> Vec<LayersPanelEvent> {
+        recorder.update(cx, |recorder, _cx| recorder.events.clone())
+    }
+
+    fn row_ids(cx: &mut TestAppContext, panel: &Entity<LayersPanel>) -> Vec<InpaintId> {
+        panel.update(cx, |panel, _cx| {
+            panel.rows().iter().map(|row| row.id).collect()
+        })
+    }
+
+    fn model_patch_ids(cx: &mut TestAppContext, model: &Entity<ProjectModel>) -> Vec<InpaintId> {
+        model.update(cx, |model, _cx| {
+            model
+                .project()
+                .inpaint_patches()
+                .iter()
+                .map(|patch| patch.id)
+                .collect()
+        })
+    }
+
+    /// `debug_bounds` requires a `'static` selector; row and
+    /// delete selectors are runtime strings, so tests leak
+    /// one per row assertion (test-only, bounded by the row
+    /// count each test creates; the ResultsPanel precedent).
+    fn row_selector_static(id: InpaintId) -> &'static str {
+        Box::leak(layer_row_selector(id).into_boxed_str())
+    }
+
+    fn delete_selector_static(id: InpaintId) -> &'static str {
+        Box::leak(layer_delete_selector(id).into_boxed_str())
+    }
+
+    fn row_drawn(vcx: &mut VisualTestContext, id: InpaintId) -> bool {
+        vcx.debug_bounds(row_selector_static(id)).is_some()
+    }
+
+    fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = vcx
+            .debug_bounds(selector)
+            .expect("selector is drawn");
+        vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+    }
+
+    fn click_row(vcx: &mut VisualTestContext, id: InpaintId) {
+        click_selector(vcx, row_selector_static(id));
+    }
+
+    /// Acceptance: rows render from ProjectModel and update
+    /// on model events (InpaintAdded appends, InpaintRemoved
+    /// drops; titles renumber by per-image ordinal while the
+    /// surviving patches keep their ids and selectors).
+    #[gpui_kit::test]
+    fn rows_render_from_model_and_update_on_model_events(cx: &mut TestAppContext) {
+        let (model, _image1, image2, ids) = model_with_patches(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+
+        assert!(vcx.debug_bounds(LAYERS_PANEL_SELECTOR).is_some());
+        assert!(row_drawn(&mut vcx, ids[0]));
+        panel.update(cx, |panel, _cx| {
+            let rows = panel.rows();
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0].title.as_str(), "Inpaint  1");
+            assert_eq!(
+                rows[0].subtitle.as_str(),
+                "page-01.png  \u{2022}  30\u{d7}40  @ 10,20"
+            );
+            assert_eq!(rows[1].title.as_str(), "Inpaint  2");
+            assert_eq!(rows[2].title.as_str(), "Inpaint  1");
+            assert_eq!(
+                rows[2].subtitle.as_str(),
+                "page-02.png  \u{2022}  120\u{d7}130  @ 100,110"
+            );
+            assert!(panel.has_images);
+        });
+
+        // InpaintAdded through the model lands in the snapshot.
+        let p4 = model.update(cx, |model, cx| {
+            model.add_inpaint_patch(image2, [1.0, 2.0, 3.0, 4.0], cx)
+        });
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert_eq!(row_ids(cx, &panel), vec![ids[0], ids[1], ids[2], p4]);
+        assert!(row_drawn(&mut vcx, p4), "appended row drawn");
+        panel.update(cx, |panel, _cx| {
+            assert_eq!(panel.rows()[3].title.as_str(), "Inpaint  2");
+        });
+
+        // InpaintRemoved through the model drops the row; the
+        // survivor's title renumbers (display only) while its
+        // selector - the stable key - is unchanged.
+        let p2_selector_before = layer_row_selector(ids[1]);
+        model.update(cx, |model, cx| {
+            model.remove_inpaint_patch(ids[0], cx);
+        });
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert_eq!(row_ids(cx, &panel), vec![ids[1], ids[2], p4]);
+        panel.update(cx, |panel, _cx| {
+            assert_eq!(panel.rows()[0].title.as_str(), "Inpaint  1");
+            assert_eq!(panel.rows()[0].id, ids[1]);
+        });
+        assert_eq!(layer_row_selector(ids[1]), p2_selector_before);
+        assert!(row_drawn(&mut vcx, ids[1]));
+    }
+
+    /// Acceptance: rows keep identity across reorder-like
+    /// edits. The pure model has no patch reorder mutator, so
+    /// the index-shifting edits are sibling deletes/appends:
+    /// the selection (an InpaintId) follows its patch through
+    /// them, and deleting the selected patch clears it
+    /// (legacy parity) with one SelectionChanged(None).
+    #[gpui_kit::test]
+    fn selection_and_identity_are_stable_across_sibling_deletes(cx: &mut TestAppContext) {
+        let (model, _image1, _image2, ids) = model_with_patches(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        let recorder = recorder_on(cx, &panel);
+        draw(&mut vcx);
+
+        panel.update(cx, |panel, cx| panel.select_patch(ids[1], cx));
+        cx.run_until_parked();
+        let selected = panel.update(cx, |panel, _cx| panel.selected_patch());
+        assert_eq!(selected, Some(ids[1]));
+
+        // Delete the sibling before the selection: its index
+        // shifts 1 -> 0, the id and selection do not move.
+        model.update(cx, |model, cx| {
+            model.remove_inpaint_patch(ids[0], cx);
+        });
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert_eq!(row_ids(cx, &panel), vec![ids[1], ids[2]]);
+        panel.update(cx, |panel, _cx| {
+            assert_eq!(panel.rows()[0].id, ids[1], "selection sits at index 0 now");
+            assert_eq!(panel.selected_patch(), Some(ids[1]));
+        });
+        assert_eq!(
+            events(cx, &recorder),
+            vec![LayersPanelEvent::SelectionChanged(Some(ids[1]))],
+            "sibling delete does not touch the selection"
+        );
+
+        // Delete the selected patch itself (externally): the
+        // selection clears and reports once.
+        model.update(cx, |model, cx| {
+            model.remove_inpaint_patch(ids[1], cx);
+        });
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert_eq!(row_ids(cx, &panel), vec![ids[2]]);
+        let selected = panel.update(cx, |panel, _cx| panel.selected_patch());
+        assert_eq!(selected, None, "deleted selection clears (legacy parity)");
+        assert_eq!(
+            events(cx, &recorder).last(),
+            Some(&LayersPanelEvent::SelectionChanged(None))
+        );
+        // The survivor kept its identity throughout.
+        assert!(row_drawn(&mut vcx, ids[2]));
+        assert_eq!(layer_row_selector(ids[2]), format!("layer-row-{}", ids[2].0));
+    }
+
+    /// Acceptance: toggle/delete update the model correctly.
+    /// A row press selects (SelectionChanged once); the
+    /// selected row's Delete button removes that patch from
+    /// the model by InpaintId, clears the selection, and
+    /// emits PatchDeleted. Unknown ids are no-ops.
+    #[gpui_kit::test]
+    fn click_selects_and_delete_button_updates_the_model(cx: &mut TestAppContext) {
+        let (model, _image1, _image2, ids) = model_with_patches(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        let recorder = recorder_on(cx, &panel);
+        draw(&mut vcx);
+
+        click_row(&mut vcx, ids[1]);
+        cx.run_until_parked();
+        draw(&mut vcx);
+        let selected = panel.update(cx, |panel, _cx| panel.selected_patch());
+        assert_eq!(selected, Some(ids[1]));
+        assert_eq!(
+            events(cx, &recorder),
+            vec![LayersPanelEvent::SelectionChanged(Some(ids[1]))]
+        );
+
+        // The Delete button exists only on the selected row.
+        assert!(
+            vcx.debug_bounds(delete_selector_static(ids[1])).is_some(),
+            "delete drawn on the selected row"
+        );
+        click_selector(&mut vcx, delete_selector_static(ids[1]));
+        cx.run_until_parked();
+        draw(&mut vcx);
+
+        assert_eq!(
+            model_patch_ids(cx, &model),
+            vec![ids[0], ids[2]],
+            "model lost exactly the deleted patch"
+        );
+        assert_eq!(row_ids(cx, &panel), vec![ids[0], ids[2]]);
+        let selected = panel.update(cx, |panel, _cx| panel.selected_patch());
+        assert_eq!(selected, None);
+        assert_eq!(
+            events(cx, &recorder),
+            vec![
+                LayersPanelEvent::SelectionChanged(Some(ids[1])),
+                LayersPanelEvent::SelectionChanged(None),
+                LayersPanelEvent::PatchDeleted(ids[1]),
+            ]
+        );
+
+        // Unknown id: false, no event, model untouched.
+        let removed = panel.update(cx, |panel, cx| panel.delete_patch(InpaintId(999), cx));
+        assert!(!removed);
+        cx.run_until_parked();
+        assert_eq!(model_patch_ids(cx, &model), vec![ids[0], ids[2]]);
+        assert_eq!(events(cx, &recorder).len(), 3);
+    }
+
+    /// The header visibility toggle is a controlled panel-
+    /// global switch: default shown (legacy), changes emit
+    /// VisibilityChanged once, redundant sets emit nothing,
+    /// and hiding dims but never unlists the rows.
+    #[gpui_kit::test]
+    fn visibility_toggle_is_controlled_and_emits(cx: &mut TestAppContext) {
+        let (model, _image1, _image2, ids) = model_with_patches(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        let recorder = recorder_on(cx, &panel);
+        draw(&mut vcx);
+
+        let shown = panel.update(cx, |panel, _cx| panel.show_inpaint());
+        assert!(shown, "legacy default: inpaint layer shown");
+
+        panel.update(cx, |panel, cx| panel.set_show_inpaint(false, cx));
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert!(!panel.update(cx, |panel, _cx| panel.show_inpaint()));
+        assert_eq!(
+            events(cx, &recorder),
+            vec![LayersPanelEvent::VisibilityChanged(false)]
+        );
+        assert!(row_drawn(&mut vcx, ids[0]), "hidden rows stay listed");
+
+        // Redundant set: no second event.
+        panel.update(cx, |panel, cx| panel.set_show_inpaint(false, cx));
+        cx.run_until_parked();
+        assert_eq!(events(cx, &recorder).len(), 1);
+
+        panel.update(cx, |panel, cx| panel.toggle_show_inpaint(cx));
+        cx.run_until_parked();
+        assert!(panel.update(cx, |panel, _cx| panel.show_inpaint()));
+        assert_eq!(
+            events(cx, &recorder).last(),
+            Some(&LayersPanelEvent::VisibilityChanged(true))
+        );
+
+        // The header Switch drives the same controlled value.
+        click_selector(&mut vcx, LAYERS_VISIBILITY_SELECTOR);
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert!(!panel.update(cx, |panel, _cx| panel.show_inpaint()));
+        assert_eq!(
+            events(cx, &recorder).last(),
+            Some(&LayersPanelEvent::VisibilityChanged(false))
+        );
+    }
+
+    /// Empty states follow the legacy copy split: no images
+    /// vs images without patches (asserted through the
+    /// snapshot's image presence; the texts are the legacy
+    /// constants rendered by the empty branch).
+    #[gpui_kit::test]
+    fn empty_states_track_image_presence(cx: &mut TestAppContext) {
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds(LAYERS_PANEL_SELECTOR).is_some());
+        panel.update(cx, |panel, _cx| {
+            assert_eq!(panel.row_count(), 0);
+            assert!(!panel.has_images, "no-images empty copy");
+        });
+
+        let image = model.update(cx, |model, cx| {
+            model.add_image("page.png", 100.0, 100.0, cx)
+        });
+        cx.run_until_parked();
+        draw(&mut vcx);
+        panel.update(cx, |panel, _cx| {
+            assert_eq!(panel.row_count(), 0);
+            assert!(panel.has_images, "no-patches empty copy");
+        });
+
+        let patch = model.update(cx, |model, cx| {
+            model.add_inpaint_patch(image, [0.0, 0.0, 10.0, 10.0], cx)
+        });
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert_eq!(row_ids(cx, &panel), vec![patch]);
+        assert!(row_drawn(&mut vcx, patch));
+    }
+
+    /// Acceptance: 1,000 patches stay virtualized - only the
+    /// visible range draws - and scroll_to_patch reaches a
+    /// never-rendered row through the size table.
+    #[gpui_kit::test]
+    fn thousand_rows_virtualize_and_scroll(cx: &mut TestAppContext) {
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let image = model.update(cx, |model, cx| {
+            model.add_image("page.png", 900.0, 1200.0, cx)
+        });
+        let mut ids = Vec::new();
+        for i in 0..1000 {
+            let y = i as f32 * 10.0;
+            ids.push(model.update(cx, |model, cx| {
+                model.add_inpaint_patch(image, [0.0, y, 10.0, 10.0], cx)
+            }));
+        }
+        let (panel, mut vcx) = panel_on(cx, model);
+        draw(&mut vcx);
+
+        let count = panel.update(cx, |panel, _cx| panel.row_count());
+        assert_eq!(count, 1000);
+        assert!(row_drawn(&mut vcx, ids[0]), "first row drawn");
+        assert!(
+            !row_drawn(&mut vcx, ids[999]),
+            "last row not drawn before scrolling (virtualized)"
+        );
+
+        panel.update(cx, |panel, _cx| panel.scroll_to_patch(ids[999]));
+        for _ in 0..4 {
+            draw(&mut vcx);
+        }
+        assert!(
+            row_drawn(&mut vcx, ids[999]),
+            "last row drawn after scroll_to_patch"
+        );
+    }
+}
