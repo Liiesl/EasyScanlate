@@ -59,7 +59,7 @@ use crate::settings_state::SettingsState;
 use crate::shell::theme::{MAX_FONT_SIZE, MIN_FONT_SIZE, clamped_font_size, parse_hex_color};
 
 use super::super::navigation::SettingsTab;
-use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation, FieldValue};
+use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
 use super::super::write::{SettingsWriteOutcome, write_settings};
 
 /// Autosave interval bounds (legacy \`autosave_interval_number\`:
@@ -114,50 +114,11 @@ pub(crate) fn normalized_aurora_color(text: &str) -> Option<String> {
     parse_hex_color(trimmed).map(|_| trimmed.to_string())
 }
 
-fn auto_style_detect_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Bool(s.auto_style_detect)
-}
-
-fn auto_sfx_filter_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Bool(s.auto_sfx_filter)
-}
-
-fn auto_inpaint_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Bool(s.auto_inpaint)
-}
-
-fn autosave_enabled_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Bool(s.autosave_enabled)
-}
-
-fn autosave_interval_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Number(s.autosave_interval_secs as f64)
-}
-
-fn aurora_is_dark_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Choice(if s.aurora_is_dark { "Dark" } else { "Light" }.to_string())
-}
-
-fn ui_font_size_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Number(f64::from(s.ui_font_size))
-}
-
-fn aurora_color_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Text(s.aurora_color.clone())
-}
-
-fn aurora_blob_count_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Number(f64::from(s.aurora_blob_count))
-}
-
-fn aurora_schema_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Choice(aurora_schema_label(s.aurora_schema).to_string())
-}
-
 /// Field descriptors owned by this tab (General first, then
-/// Appearance, each in legacy card order). Static data only --
-/// accessors read a settings snapshot; the entity below renders
-/// the matching controlled components.
+/// Appearance, each in legacy card order). Static search/render
+/// metadata only (#302); the entity below reads the shell
+/// settings snapshot and renders the matching controlled
+/// components.
 pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
     FieldDescriptor {
         id: "auto_style_detect",
@@ -166,7 +127,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["automation", "auto", "detect", "style", "classify", "onnx", "styling"],
         control_kind: ControlKind::Checkbox,
         validation: FieldValidation::None,
-        value_accessor: auto_style_detect_value,
     },
     FieldDescriptor {
         id: "auto_sfx_filter",
@@ -175,7 +135,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["automation", "auto", "sfx", "filter", "balloon", "segment", "manga"],
         control_kind: ControlKind::Checkbox,
         validation: FieldValidation::None,
-        value_accessor: auto_sfx_filter_value,
     },
     FieldDescriptor {
         id: "auto_inpaint",
@@ -184,7 +143,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["automation", "auto", "inpaint", "background", "bg-aware"],
         control_kind: ControlKind::Switch,
         validation: FieldValidation::None,
-        value_accessor: auto_inpaint_value,
     },
     FieldDescriptor {
         id: "autosave_enabled",
@@ -193,7 +151,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["autosave", "auto", "save", "backup", "recovery", "crash"],
         control_kind: ControlKind::Checkbox,
         validation: FieldValidation::None,
-        value_accessor: autosave_enabled_value,
     },
     FieldDescriptor {
         id: "autosave_interval_secs",
@@ -205,7 +162,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
             min: AUTOSAVE_MIN_SECS as f64,
             max: AUTOSAVE_MAX_SECS as f64,
         },
-        value_accessor: autosave_interval_value,
     },
     FieldDescriptor {
         id: "aurora_is_dark",
@@ -214,7 +170,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["appearance", "theme", "mode", "light", "dark", "aurora", "background"],
         control_kind: ControlKind::RadioGroup,
         validation: FieldValidation::None,
-        value_accessor: aurora_is_dark_value,
     },
     FieldDescriptor {
         id: "ui_font_size",
@@ -226,7 +181,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
             min: MIN_FONT_SIZE as f64,
             max: MAX_FONT_SIZE as f64,
         },
-        value_accessor: ui_font_size_value,
     },
     FieldDescriptor {
         id: "aurora_color",
@@ -235,7 +189,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["appearance", "palette", "color", "primary", "hex", "aurora", "background"],
         control_kind: ControlKind::TextInput,
         validation: FieldValidation::NonEmpty,
-        value_accessor: aurora_color_value,
     },
     FieldDescriptor {
         id: "aurora_blob_count",
@@ -244,7 +197,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["appearance", "density", "blob", "count", "solid", "aurora"],
         control_kind: ControlKind::RadioGroup,
         validation: FieldValidation::Range { min: 1.0, max: 5.0 },
-        value_accessor: aurora_blob_count_value,
     },
     FieldDescriptor {
         id: "aurora_schema",
@@ -262,7 +214,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         ],
         control_kind: ControlKind::RadioGroup,
         validation: FieldValidation::None,
-        value_accessor: aurora_schema_value,
     },
 ];
 
@@ -1130,46 +1081,37 @@ mod tests {
             assert_eq!(descriptor.tab, SettingsTab::Appearance, "{}", descriptor.id);
         }
 
-        let settings = sample_settings();
+        // #302: descriptors are metadata only; the declared
+        // bounds must match what the renderers and commit
+        // handlers enforce (font slider, autosave parser,
+        // aurora blob picker).
         let by_id = |id: &str| DESCRIPTORS.iter().find(|d| d.id == id).unwrap();
         // #303: the three General booleans are independent
         // choices, so they declare the legacy checkbox kind.
         assert_eq!(by_id("auto_style_detect").control_kind, ControlKind::Checkbox);
         assert_eq!(by_id("auto_sfx_filter").control_kind, ControlKind::Checkbox);
         assert_eq!(by_id("autosave_enabled").control_kind, ControlKind::Checkbox);
-        assert_eq!(by_id("auto_style_detect").value(&settings), FieldValue::Bool(false));
-        assert_eq!(by_id("autosave_enabled").value(&settings), FieldValue::Bool(false));
-        assert_eq!(
-            by_id("autosave_interval_secs").value(&settings),
-            FieldValue::Number(120.0)
-        );
-        assert_eq!(
-            by_id("aurora_is_dark").value(&settings),
-            FieldValue::Choice("Light".to_string())
-        );
-        assert_eq!(by_id("ui_font_size").value(&settings), FieldValue::Number(18.0));
-        assert_eq!(
-            by_id("aurora_color").value(&settings),
-            FieldValue::Text("#112233".to_string())
-        );
-        assert_eq!(by_id("aurora_blob_count").value(&settings), FieldValue::Number(4.0));
-        assert_eq!(
-            by_id("aurora_schema").value(&settings),
-            FieldValue::Choice("Contrast".to_string())
-        );
-
         let font = by_id("ui_font_size");
-        assert!(font.validation.permits(&FieldValue::Number(8.0)));
-        assert!(font.validation.permits(&FieldValue::Number(30.0)));
-        assert!(!font.validation.permits(&FieldValue::Number(7.0)));
-        assert!(!font.validation.permits(&FieldValue::Number(31.0)));
+        assert_eq!(
+            font.validation,
+            FieldValidation::Range {
+                min: MIN_FONT_SIZE as f64,
+                max: MAX_FONT_SIZE as f64,
+            }
+        );
         let autosave = by_id("autosave_interval_secs");
-        assert!(autosave.validation.permits(&FieldValue::Number(15.0)));
-        assert!(!autosave.validation.permits(&FieldValue::Number(14.0)));
-        assert!(!autosave.validation.permits(&FieldValue::Number(601.0)));
+        assert_eq!(
+            autosave.validation,
+            FieldValidation::Range {
+                min: AUTOSAVE_MIN_SECS as f64,
+                max: AUTOSAVE_MAX_SECS as f64,
+            }
+        );
         let blobs = by_id("aurora_blob_count");
-        assert!(blobs.validation.permits(&FieldValue::Number(1.0)));
-        assert!(!blobs.validation.permits(&FieldValue::Number(6.0)));
+        assert_eq!(
+            blobs.validation,
+            FieldValidation::Range { min: 1.0, max: 5.0 }
+        );
     }
 
     #[test]
