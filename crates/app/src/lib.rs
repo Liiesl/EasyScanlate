@@ -21,6 +21,7 @@ pub mod bootstrap;
 pub(crate) mod bgra;
 pub mod crash;
 pub mod features;
+pub mod fonts;
 pub mod platform;
 pub mod preflight;
 #[allow(dead_code)]
