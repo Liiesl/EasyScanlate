@@ -68,6 +68,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::*;
 
 use easyscanlate_settings::RecentProject;
@@ -113,6 +114,12 @@ const HOME_PADDING: Rems = design_rems(26.);
 /// (HM-01, #333).
 const SERIES_EDITOR_ID: &str = "home-series-editor";
 pub(crate) const SERIES_EDITOR_SELECTOR: &str = "home-series-editor";
+
+/// Stable debug selectors of the project list's scroll viewport and its
+/// scrollbar overlay (HM-05, #338): Iced wrapped the list in an embedded
+/// scrollable, so the viewport kept a visible bar.
+pub(crate) const HOME_LIST_SCROLL_SELECTOR: &str = "home-project-list";
+pub(crate) const HOME_LIST_SCROLLBAR_SELECTOR: &str = "home-project-list-scrollbar";
 
 /// The Open Project picker, returning the chosen `.mmtl` path.
 /// Production awaits the native dialog; tests inject a scripted
@@ -1580,16 +1587,39 @@ impl HomeView {
                     row_elements.push(self.render_series_editor(window, cx));
                 }
             }
+            // Visual parity HM-05 (#338): Iced kept an embedded
+            // scrollbar on the project list, so the viewport always
+            // showed its scroll affordance. Overlay the kit's
+            // vertical scrollbar on the retained handle in the
+            // non-scrolling container (Results/Layers/Styling
+            // precedent), pinned to the viewport while rows scroll
+            // beneath it.
             div()
-                .id("home-project-list")
+                .relative()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .gap(design_rems(2.))
-                .overflow_y_scroll()
-                .track_scroll(&self.list_scroll)
-                .children(row_elements)
+                .child(
+                    div()
+                        .id("home-project-list")
+                        .debug_selector(|| HOME_LIST_SCROLL_SELECTOR.to_string())
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .gap(design_rems(2.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.list_scroll)
+                        .children(row_elements),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .debug_selector(|| HOME_LIST_SCROLLBAR_SELECTOR.to_string())
+                        .child(Scrollbar::vertical(&self.list_scroll)),
+                )
                 .into_any_element()
         };
         div()
@@ -1707,13 +1737,15 @@ mod tests {
     use crate::features::home::series_cell::CREATE_SERIES_SELECTOR;
     use super::{
         FocusMove, HomeEvent, HomeFocusTarget, HomeListState, HomeSelection, HomeSnapshot,
-        HomeView, RECENT_LIMIT, SERIES_EDITOR_SELECTOR, SERIES_LIMIT,
+        HomeView, HOME_LIST_SCROLLBAR_SELECTOR, HOME_LIST_SCROLL_SELECTOR, RECENT_LIMIT,
+        SERIES_EDITOR_SELECTOR, SERIES_LIMIT,
     };
     use easyscanlate_settings::RecentProject;
     use easyscanlate_settings::series::TrackedProject;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, MouseButton, Modifiers, TestAppContext, VisualTestContext, px,
+        AppContext as _, MouseButton, Modifiers, ScrollDelta, ScrollEvent, TestAppContext,
+        VisualTestContext, point, px,
     };
 
     use super::super::rows::{
@@ -1722,7 +1754,7 @@ mod tests {
     use super::super::sidebar::{
         NEW_PROJECT_BUTTON_ID, OPEN_PROJECT_BUTTON_ID, RECENT_ITEM_ID, RECENT_LABEL_SELECTOR,
         SERIES_HEADER_CONTENT_SELECTOR, SERIES_ITEM_SELECTOR, SERIES_TOGGLE_ID, SETTINGS_BUTTON_ID,
-        SIDEBAR_ID,
+        SIDEBAR_ID, SIDEBAR_NAV_SELECTOR, SIDEBAR_SCROLLBAR_SELECTOR,
     };
     use crate::shell::theme::{panel_bg, panel_hover, panel_pressed};
 
@@ -1778,6 +1810,22 @@ mod tests {
                 "{name} {side} padding is {value}px, expected {expected}px"
             );
         }
+    }
+
+    /// Assert a scrollbar overlay covers its scroll viewport exactly
+    /// (the HM-05 visual gate).
+    fn assert_scrollbar_overlays(
+        viewport: gpui_kit::Bounds<gpui_kit::Pixels>,
+        bar: gpui_kit::Bounds<gpui_kit::Pixels>,
+        name: &str,
+    ) {
+        assert!(
+            (f32::from(bar.origin.x) - f32::from(viewport.origin.x)).abs() <= 0.51
+                && (f32::from(bar.origin.y) - f32::from(viewport.origin.y)).abs() <= 0.51
+                && (f32::from(bar.size.width) - f32::from(viewport.size.width)).abs() <= 0.51
+                && (f32::from(bar.size.height) - f32::from(viewport.size.height)).abs() <= 0.51,
+            "{name}: the scrollbar must cover the scroll viewport: {bar:?} vs {viewport:?}"
+        );
     }
 
     fn recent(path: &str, last_opened: i64) -> RecentProject {
@@ -2165,6 +2213,94 @@ mod tests {
             pressed,
             "a pressed nav row paints the Iced pressed fill"
         );
+    }
+
+    /// HM-05 visual gate: the project list and the sidebar nav keep a
+    /// visible scrollbar. Iced wrapped both in an embedded scrollable
+    /// (`ui/src/home.rs:455,552`; `ui/src/scroll.rs:13-25`), so a
+    /// scrolling column always showed its bar; the port left bare
+    /// `overflow_y_scroll` viewports. Each retained handle now carries
+    /// a kit scrollbar overlay pinned to its viewport, and the wheel
+    /// still scrolls the content beneath it while the bar stays put.
+    #[gpui_kit::test]
+    fn home_list_and_sidebar_overlay_vertical_scrollbars(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        // Ten recents and ten distinct series overflow both columns in
+        // a short window at the design rem.
+        let recents: Vec<RecentProject> = (0..RECENT_LIMIT)
+            .map(|ix| recent(&format!("C:/books/p{ix}.mmtl"), ix as i64))
+            .collect();
+        let items: Vec<TrackedProject> = (0..RECENT_LIMIT)
+            .map(|ix| {
+                tracked(
+                    &format!("C:/books/p{ix}.mmtl"),
+                    Some(&format!("Series {ix}")),
+                    ix as i64,
+                )
+            })
+            .collect();
+        let snapshot = HomeSnapshot::new(recents, items);
+        let (view, mut vcx) =
+            cx.add_window_view(|_window, cx| HomeView::with_snapshot(snapshot, cx));
+        vcx.simulate_resize(gpui_kit::size(px(1024.), px(400.)));
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        assert!(
+            view.read_with(&*vcx, |home, _cx| home.list_scroll.max_offset().y) > px(0.),
+            "the project list must overflow the short test window"
+        );
+        assert!(
+            view.read_with(&*vcx, |home, _cx| home.sidebar_scroll.max_offset().y) > px(0.),
+            "the sidebar nav must overflow the short test window"
+        );
+
+        let list = vcx
+            .debug_bounds(HOME_LIST_SCROLL_SELECTOR)
+            .expect("the list scroll viewport is drawn");
+        let list_bar = vcx
+            .debug_bounds(HOME_LIST_SCROLLBAR_SELECTOR)
+            .expect("the list paints a scrollbar overlay");
+        assert_scrollbar_overlays(list, list_bar, "project list");
+
+        let nav = vcx
+            .debug_bounds(SIDEBAR_NAV_SELECTOR)
+            .expect("the sidebar nav viewport is drawn");
+        let nav_bar = vcx
+            .debug_bounds(SIDEBAR_SCROLLBAR_SELECTOR)
+            .expect("the sidebar nav paints a scrollbar overlay");
+        assert_scrollbar_overlays(nav, nav_bar, "sidebar nav");
+
+        // The wheel reaches the retained handle beneath the overlay;
+        // the bar stays pinned to the viewport while the rows move.
+        let scroll = |vcx: &mut VisualTestContext, position: gpui_kit::Point<gpui_kit::Pixels>| {
+            vcx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.0), px(-2_000.0))),
+                ..Default::default()
+            });
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.render_frame(cx));
+        };
+        scroll(&mut vcx, list.center());
+        assert!(
+            view.read_with(&*vcx, |home, _cx| home.list_scroll.offset().y) < px(0.),
+            "the wheel must scroll the retained list handle"
+        );
+        let list_bar_after = vcx
+            .debug_bounds(HOME_LIST_SCROLLBAR_SELECTOR)
+            .expect("the list scrollbar stays painted while scrolling");
+        assert_scrollbar_overlays(list, list_bar_after, "project list while scrolling");
+
+        scroll(&mut vcx, nav.center());
+        assert!(
+            view.read_with(&*vcx, |home, _cx| home.sidebar_scroll.offset().y) < px(0.),
+            "the wheel must scroll the retained sidebar handle"
+        );
+        let nav_bar_after = vcx
+            .debug_bounds(SIDEBAR_SCROLLBAR_SELECTOR)
+            .expect("the sidebar scrollbar stays painted while scrolling");
+        assert_scrollbar_overlays(nav, nav_bar_after, "sidebar nav while scrolling");
     }
 
     /// TH-01 zoom gate: the sidebar card and the table header are

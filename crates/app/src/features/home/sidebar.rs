@@ -24,6 +24,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::*;
 
@@ -35,6 +36,11 @@ use crate::shell::theme::{
 
 /// Stable id of the sidebar card.
 pub(crate) const SIDEBAR_ID: &str = "home-sidebar";
+/// Stable visual-gate selectors for the nav scroll viewport and its
+/// scrollbar overlay (HM-05, #338). Iced wrapped the nav in an
+/// embedded scrollable, so the column kept a visible bar.
+pub(crate) const SIDEBAR_NAV_SELECTOR: &str = "home-sidebar-nav";
+pub(crate) const SIDEBAR_SCROLLBAR_SELECTOR: &str = "home-sidebar-scrollbar";
 /// Stable id of the Recent filter item.
 pub(crate) const RECENT_ITEM_ID: &str = "home-nav-recent";
 /// Stable id of the Series group toggle row.
@@ -288,7 +294,8 @@ impl RenderOnce for HomeSidebar {
         let scroll_handle = self.scroll_handle.clone();
 
         let mut nav = div()
-            .id("home-sidebar-nav")
+            .id(SIDEBAR_NAV_SELECTOR)
+            .debug_selector(|| SIDEBAR_NAV_SELECTOR.to_string())
             .flex()
             .flex_col()
             .flex_1()
@@ -328,6 +335,26 @@ impl RenderOnce for HomeSidebar {
                 }
             }
         }
+
+        // Visual parity HM-05 (#338): iced wrapped the nav in an
+        // embedded scrollable, so the column kept a visible bar.
+        // Overlay the kit's vertical scrollbar on the retained
+        // handle in the non-scrolling container, pinned to the nav
+        // viewport while the items scroll beneath it.
+        let nav = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(nav)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .debug_selector(|| SIDEBAR_SCROLLBAR_SELECTOR.to_string())
+                    .child(Scrollbar::vertical(&scroll_handle)),
+            );
 
         let new_project_handler = self.on_new_project.clone();
         let new_project = footer_button(
