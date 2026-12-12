@@ -2518,9 +2518,7 @@ mod tests {
         );
         let expected = crate::features::project::io::normalize_mmtl_path(&picked);
         assert_eq!(
-            shell.read_with(&vcx, |shell, cx| {
-                shell.document_tabs[1].effective_path(cx)
-            }),
+            shell.read_with(&vcx, |shell, cx| shell.document_tabs[1].effective_path(cx)),
             Some(expected),
             "the picked path lands in the new tab"
         );

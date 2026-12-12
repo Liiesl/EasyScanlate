@@ -1552,7 +1552,7 @@ mod tests {
 
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = events.clone();
-        let _subscription = cx.update(|app| {
+        let _subscription = cx.update(|_window, app| {
             app.subscribe(&view, move |_entity, event, _app| {
                 if let HomeEvent::OpenProject(opened) = event {
                     seen.borrow_mut().push(opened.clone());
