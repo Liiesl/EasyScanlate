@@ -108,6 +108,7 @@ impl LayerRowData {
     /// Build one snapshot row from the patch's stable id, its
     /// 1-based ordinal within its image, the image file name,
     /// and its pixel bounds [x, y, w, h].
+    #[cfg(test)]
     pub(crate) fn new(
         id: InpaintId,
         ordinal: usize,

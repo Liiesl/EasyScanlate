@@ -55,6 +55,7 @@ pub(crate) struct TestUiView {
     /// Number of `ModelEvent`s delivered since construction.
     /// Populate-at-construction events predate the subscription,
     /// so this counts only post-construction mutations.
+    #[cfg(test)]
     events_received: usize,
 }
 
@@ -73,14 +74,18 @@ impl TestUiView {
         model.update(cx, |model, cx| {
             populate_fake_project(model, cx);
         });
-        let event_subscription = cx.subscribe(&model, |this, _model, _event: &ModelEvent, _cx| {
-            this.events_received += 1;
+        let event_subscription = cx.subscribe(&model, |_this, _model, _event: &ModelEvent, _cx| {
+            #[cfg(test)]
+            {
+                _this.events_received += 1;
+            }
         });
         let observation = cx.observe(&model, |_this, _model, cx| cx.notify());
         Self {
             model,
             _event_subscription: event_subscription,
             _observation: observation,
+            #[cfg(test)]
             events_received: 0,
         }
     }
@@ -93,6 +98,7 @@ impl TestUiView {
     /// `ModelEvent`s delivered since construction (0 right after
     /// `new`; the construction-time populate predates the
     /// subscription by design, see `new`).
+    #[cfg(test)]
     pub(crate) fn events_received(&self) -> usize {
         self.events_received
     }

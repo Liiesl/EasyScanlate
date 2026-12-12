@@ -95,6 +95,7 @@ impl SettingsTab {
     }
 
     /// Tab at a display-order index, or None out of range.
+    #[cfg(test)]
     pub(crate) fn from_index(ix: usize) -> Option<Self> {
         Self::ALL.get(ix).copied()
     }

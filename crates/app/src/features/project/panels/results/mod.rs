@@ -460,6 +460,7 @@ impl ResultsPanel {
     }
 
     /// The shared project model this panel renders from.
+    #[cfg(test)]
     pub(crate) fn model(&self) -> &Entity<ProjectModel> {
         &self.model
     }
@@ -471,16 +472,19 @@ impl ResultsPanel {
     }
 
     /// Current panel mode (Edit/Translate).
+    #[cfg(test)]
     pub(crate) fn mode(&self) -> ResultsPanelMode {
         self.mode
     }
 
     /// Retained target language for translate dispatches.
+    #[cfg(test)]
     pub(crate) fn translate_lang(&self) -> &SharedString {
         &self.translate_lang
     }
 
     /// The retained Edit-mode profile picker state.
+    #[cfg(test)]
     pub(crate) fn profile_select(&self) -> &Entity<ProfileSelectState> {
         &self.profile_select
     }
@@ -501,6 +505,7 @@ impl ResultsPanel {
     }
 
     /// The retained merged model combobox state.
+    #[cfg(test)]
     pub(crate) fn model_combobox(&self) -> &Entity<ModelComboboxState> {
         &self.model_combobox
     }
@@ -528,11 +533,13 @@ impl ResultsPanel {
     }
 
     /// The retained visible-entry snapshot, in model order.
+    #[cfg(test)]
     pub(crate) fn rows(&self) -> &[EntryRowData] {
         &self.rows
     }
 
     /// Number of visible entries in the snapshot.
+    #[cfg(test)]
     pub(crate) fn row_count(&self) -> usize {
         self.rows.len()
     }

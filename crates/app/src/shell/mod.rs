@@ -898,6 +898,7 @@ impl AppShell {
     /// individual handles from here (settings entity, translation
     /// session, engine pool, updater) instead of constructing
     /// their own or reading a Global.
+    #[cfg(test)]
     pub(crate) fn services(&self) -> &ShellServices {
         &self.services
     }
@@ -918,6 +919,7 @@ impl AppShell {
     }
 
     /// The retained fake project tab view, when test-ui is on.
+    #[cfg(test)]
     pub(crate) fn test_ui_view(&self) -> Option<&Entity<TestUiView>> {
         self.test_ui_view.as_ref()
     }
@@ -926,6 +928,7 @@ impl AppShell {
     /// the active document tab editor, or the boot editor when
     /// no document tab is active (the P4-01 fallback retained
     /// for the gated Editor view before any document opens).
+    #[cfg(test)]
     pub(crate) fn project_editor(&self) -> &Entity<ProjectEditor> {
         self.active_project_editor()
     }
@@ -963,6 +966,7 @@ impl AppShell {
     /// Model of the document tab at index, if any (tests and
     /// dirty inspection read through here; the editor is the
     /// usual door).
+    #[cfg(test)]
     pub(crate) fn document_tab_model(&self, ix: usize) -> Option<Entity<ProjectModel>> {
         self.document_tabs.get(ix).map(|tab| tab.model.clone())
     }
@@ -980,6 +984,7 @@ impl AppShell {
     /// First dirty tab blocking the pending close (legacy
     /// 'pending_close' parity; the dialog state itself is
     /// 'close_pending' in close_guard.rs).
+    #[cfg(test)]
     pub(crate) fn pending_close_tab(&self) -> Option<DocumentTabId> {
         self.close_pending
             .as_ref()

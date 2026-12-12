@@ -559,6 +559,8 @@ pub(crate) fn start_retranslate_from_payload(
 /// Retry exactly the retained per-entry failures under the
 /// failed run's target snapshot. Successful entries are not
 /// part of the new plan and keep their stored results.
+/// Test-only until #297 wires the retry chain.
+#[cfg(test)]
 pub(crate) fn retry_failed_from_run(
     model: &Entity<ProjectModel>,
     session: &Option<Entity<TranslationSession>>,

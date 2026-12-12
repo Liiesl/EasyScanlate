@@ -340,21 +340,25 @@ impl TranslationTab {
     }
 
     /// The shell-owned settings entity this tab mirrors into.
+    #[cfg(test)]
     pub(crate) fn settings(&self) -> &Entity<SettingsState> {
         &self.settings
     }
 
     /// The shared translation-session entity this tab reads.
+    #[cfg(test)]
     pub(crate) fn session(&self) -> &Entity<TranslationSession> {
         &self.session
     }
 
     /// The retained Connect dialog entity (#115).
+    #[cfg(test)]
     pub(crate) fn connect_dialog(&self) -> &Entity<ConnectDialog> {
         &self.connect_dialog
     }
 
     /// The tracked focus handle for a row-button selector key.
+    #[cfg(test)]
     pub(crate) fn focus_handle_for(&self, key: &str) -> Option<FocusHandle> {
         self.focus_handles.get(key).cloned()
     }

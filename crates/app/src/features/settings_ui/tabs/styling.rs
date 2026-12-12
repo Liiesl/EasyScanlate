@@ -1025,21 +1025,25 @@ impl StylingTab {
 
     /// The shell-owned settings entity this section
     /// commits through.
+    #[cfg(test)]
     pub(crate) fn settings(&self) -> &Entity<SettingsState> {
         &self.settings
     }
 
     /// The tab-local working copy of the selected slot.
+    #[cfg(test)]
     pub(crate) fn working_style(&self) -> &EntryStyle {
         &self.working
     }
 
     /// The selected preset slot index.
+    #[cfg(test)]
     pub(crate) fn selected_preset(&self) -> usize {
         self.selected_preset
     }
 
     /// The retained font select state handle.
+    #[cfg(test)]
     pub(crate) fn font_state(&self) -> &Entity<SelectState<SearchableVec<FontOption>>> {
         &self.font_select
     }

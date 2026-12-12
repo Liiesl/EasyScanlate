@@ -94,6 +94,8 @@ impl DefaultLayoutSizes {
     }
 
     /// The acceptance-reference arrangement at 1024x600.
+    /// Test-only.
+    #[cfg(test)]
     pub(crate) fn at_reference() -> Self {
         Self::at(REFERENCE_WIDTH, REFERENCE_HEIGHT)
     }

@@ -184,6 +184,7 @@ impl PageList {
     /// re-reporting the visible range: after a cancel this
     /// re-arms the settle (when it never landed) and
     /// relaunches the decode loop.
+    #[cfg(test)]
     fn restart_decode(&mut self, cx: &mut Context<Self>) {
         self.forward_sync(cx);
         cx.notify();
@@ -194,6 +195,7 @@ impl PageList {
     /// rejected on arrival and the pages keep their current
     /// tiers (or placeholders). A later model change or an
     /// explicit restart decodes again from the cache plan.
+    #[cfg(test)]
     pub(crate) fn cancel_decode(&mut self, cx: &mut Context<Self>) {
         self.cache.update(cx, |cache, cx| cache.cancel_decode(cx));
         cx.notify();

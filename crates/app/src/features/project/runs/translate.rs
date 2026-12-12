@@ -114,6 +114,9 @@ pub(crate) enum TranslateRunStatus {
         run_id: u64,
         message: String,
     },
+    /// Test-only: no production path cancels a translation run
+    /// (the retry/close flows drop the task instead).
+    #[cfg(test)]
     Cancelled {
         run_id: u64,
     },
@@ -136,6 +139,7 @@ pub(crate) enum TranslateRunEvent {
         run_id: u64,
         message: String,
     },
+    #[cfg(test)]
     Cancelled {
         run_id: u64,
     },
@@ -154,7 +158,9 @@ enum PendingRun {
 pub(crate) struct TranslateRun {
     run_id: u64,
     status: TranslateRunStatus,
+    #[cfg(test)]
     target: Option<TranslateTargetSnapshot>,
+    #[cfg(test)]
     failures: Vec<EntryFailure>,
     pending: Option<PendingRun>,
     task: Option<Task<()>>,
@@ -171,7 +177,9 @@ impl TranslateRun {
         Self {
             run_id: 0,
             status: TranslateRunStatus::Idle,
+            #[cfg(test)]
             target: None,
+            #[cfg(test)]
             failures: Vec::new(),
             pending: None,
             task: None,
@@ -180,23 +188,29 @@ impl TranslateRun {
 
     /// The current (or last) run id. Zero before the first
     /// dispatch; a completion is current only while the run
-    /// is Running under this id.
+    /// is Running under this id. Test-only reader.
+    #[cfg(test)]
     pub(crate) fn run_id(&self) -> u64 {
         self.run_id
     }
 
+    #[cfg(test)]
     pub(crate) fn status(&self) -> &TranslateRunStatus {
         &self.status
     }
 
     /// The target snapshot of the current/last dispatch.
+    /// Test-only reader; the retry chain (#297) will re-gate it.
+    #[cfg(test)]
     pub(crate) fn target(&self) -> Option<&TranslateTargetSnapshot> {
         self.target.as_ref()
     }
 
     /// Per-entry failures of the current/last dispatch:
     /// visible through the editor, retryable via a retry
-    /// dispatch over exactly these entries.
+    /// dispatch over exactly these entries. Test-only reader;
+    /// the retry chain (#297) will re-gate it.
+    #[cfg(test)]
     pub(crate) fn failures(&self) -> &[EntryFailure] {
         &self.failures
     }
@@ -228,7 +242,9 @@ impl TranslateRun {
         }
         let run_id = self.mint_run_id();
         let total = plan.jobs.len();
+        #[cfg(test)]
         self.target = Some(plan.target.clone());
+        #[cfg(test)]
         self.failures.clear();
         self.pending = Some(PendingRun::Batch(plan.clone()));
         self.status = TranslateRunStatus::Running { run_id, total };
@@ -273,7 +289,9 @@ impl TranslateRun {
         }
         let run_id = self.mint_run_id();
         let total = 1;
+        #[cfg(test)]
         self.target = Some(plan.target.clone());
+        #[cfg(test)]
         self.failures.clear();
         self.pending = Some(PendingRun::Retranslate(plan.clone()));
         self.status = TranslateRunStatus::Running { run_id, total };
@@ -311,7 +329,8 @@ impl TranslateRun {
     /// handle cancels the work and clearing the pending plan
     /// makes any late completion stale. A no-op status-wise
     /// when idle/completed (the completed task handle is
-    /// dropped either way).
+    /// dropped either way). Test-only: no production caller.
+    #[cfg(test)]
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         self.task = None;
         if let TranslateRunStatus::Running { run_id, .. } = self.status {
@@ -331,6 +350,7 @@ impl TranslateRun {
             return;
         }
         let run_id = self.run_id;
+        #[cfg(test)]
         self.failures.clear();
         self.status = TranslateRunStatus::Failed {
             run_id,
@@ -384,15 +404,18 @@ impl TranslateRun {
         let total = plan.jobs.len();
         match result {
             Err(error) => {
-                self.failures = plan
-                    .jobs
-                    .iter()
-                    .map(|job| EntryFailure {
-                        image_id: job.image_id,
-                        entry_id: job.entry_id,
-                        reason: error.clone(),
-                    })
-                    .collect();
+                #[cfg(test)]
+                {
+                    self.failures = plan
+                        .jobs
+                        .iter()
+                        .map(|job| EntryFailure {
+                            image_id: job.image_id,
+                            entry_id: job.entry_id,
+                            reason: error.clone(),
+                        })
+                        .collect();
+                }
                 self.status = TranslateRunStatus::Failed {
                     run_id,
                     message: error.clone(),
@@ -405,12 +428,15 @@ impl TranslateRun {
                 });
             }
             Ok(translations) => {
-                let (saved, failures) = model.update(cx, |model, cx| {
+                let (saved, _failures) = model.update(cx, |model, cx| {
                     let outcome = apply_batch_results(model, &plan, &translations, cx);
                     model.set_status(super::super::translation::batch_status(&plan, &outcome), cx);
                     (outcome.saved, outcome.failures)
                 });
-                self.failures = failures;
+                #[cfg(test)]
+                {
+                    self.failures = _failures;
+                }
                 self.status = TranslateRunStatus::Completed {
                     run_id,
                     saved,
@@ -443,11 +469,14 @@ impl TranslateRun {
         };
         match result {
             Err(error) => {
-                self.failures = vec![EntryFailure {
-                    image_id: plan.job.image_id,
-                    entry_id: plan.job.entry_id,
-                    reason: error.clone(),
-                }];
+                #[cfg(test)]
+                {
+                    self.failures = vec![EntryFailure {
+                        image_id: plan.job.image_id,
+                        entry_id: plan.job.entry_id,
+                        reason: error.clone(),
+                    }];
+                }
                 self.status = TranslateRunStatus::Failed {
                     run_id,
                     message: error.clone(),
@@ -466,10 +495,13 @@ impl TranslateRun {
                     model.set_status(retranslate_status(&plan, &outcome), cx);
                     outcome
                 });
-                self.failures = outcome
-                    .failure
-                    .map(|failure| vec![failure])
-                    .unwrap_or_default();
+                #[cfg(test)]
+                {
+                    self.failures = outcome
+                        .failure
+                        .map(|failure| vec![failure])
+                        .unwrap_or_default();
+                }
                 self.status = TranslateRunStatus::Completed {
                     run_id,
                     saved: usize::from(outcome.saved),

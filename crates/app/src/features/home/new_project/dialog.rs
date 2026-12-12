@@ -190,12 +190,14 @@ impl NewProjectDialog {
 
     /// The retained series picker entity (combobox selection
     /// plus inline create flow, #108).
+    #[cfg(test)]
     pub(crate) fn series_picker(&self) -> &Entity<SeriesPicker> {
         &self.series_picker
     }
 
     /// Current field-specific validation errors (empty until the
     /// first submit attempt).
+    #[cfg(test)]
     pub(crate) fn errors(&self) -> &NewProjectFieldErrors {
         &self.errors
     }

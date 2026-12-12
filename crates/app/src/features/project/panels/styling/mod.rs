@@ -465,6 +465,7 @@ impl StylingPanel {
     }
 
     /// The shared project model this panel edits.
+    #[cfg(test)]
     pub(crate) fn model(&self) -> &Entity<ProjectModel> {
         &self.model
     }
@@ -568,6 +569,7 @@ impl StylingPanel {
 
     /// Whether the working copy differs from the bound
     /// entry's committed style.
+    #[cfg(test)]
     pub(crate) fn has_uncommitted_edits(&self) -> bool {
         self.bound_entry.is_some() && self.working != self.committed
     }

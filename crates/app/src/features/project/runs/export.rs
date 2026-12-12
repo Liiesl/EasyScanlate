@@ -1165,6 +1165,8 @@ impl ExportRun {
 
     /// Per-page failure messages of the current/last
     /// dispatch, in arrival order (legacy export_errors).
+    /// Test-only reader; the status lines use the field.
+    #[cfg(test)]
     pub(crate) fn errors(&self) -> &[String] {
         &self.errors
     }

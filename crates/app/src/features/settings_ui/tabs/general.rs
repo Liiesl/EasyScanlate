@@ -392,6 +392,7 @@ impl GeneralTab {
     }
 
     /// Section currently shown.
+    #[cfg(test)]
     pub(crate) fn section(&self) -> SettingsTab {
         self.section
     }
@@ -402,11 +403,13 @@ impl GeneralTab {
     }
 
     /// Retained aurora hex input state.
+    #[cfg(test)]
     pub(crate) fn aurora_color_input(&self) -> &Entity<InputState> {
         &self.aurora_color_input
     }
 
     /// Retained autosave-interval input state.
+    #[cfg(test)]
     pub(crate) fn autosave_input(&self) -> &Entity<InputState> {
         &self.autosave_input
     }

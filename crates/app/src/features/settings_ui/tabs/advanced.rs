@@ -119,10 +119,12 @@ use gpui_kit::*;
 use easyscanlate_model::{ProfileId, Project};
 
 use crate::features::project::io::translation_io::{
+    pick_and_export_translation, pick_and_import_translation, resolve_export_profile,
+};
+#[cfg(test)]
+use crate::features::project::io::translation_io::{
     export_translation_to as export_translation_to_path,
     import_translation_from as import_translation_from_path,
-    pick_and_export_translation, pick_and_import_translation,
-    resolve_export_profile,
 };
 use crate::features::project::model::ProjectModel;
 use crate::platform::updater::{FailurePhase, UpdateFlow, UpdatePhase};
@@ -714,30 +716,35 @@ impl AdvancedTab {
     }
 
     /// The shell-owned settings entity this tab edits.
+    #[cfg(test)]
     pub(crate) fn settings(&self) -> &Entity<SettingsState> {
         &self.settings
     }
 
     /// The navigation section currently rendered
     /// (Advanced or Updates).
+    #[cfg(test)]
     pub(crate) fn section(&self) -> SettingsTab {
         self.section
     }
 
     /// The reflected file-association state (preflight
     /// assoc seam), as last read or toggled.
+    #[cfg(test)]
     pub(crate) fn assoc_registered(&self) -> bool {
         self.assoc_registered
     }
 
     /// The active project model handed in by the shell, if any.
     // Read by the transfer-card tests.
+    #[cfg(test)]
     pub(crate) fn project(&self) -> Option<&Entity<ProjectModel>> {
         self.project.as_ref()
     }
 
     /// The retained new-profile-name field (tests set its text).
     // Read by the transfer-card tests.
+    #[cfg(test)]
     pub(crate) fn import_name_input(&self) -> &Entity<InputState> {
         &self.import_name
     }
@@ -851,6 +858,7 @@ impl AdvancedTab {
 
     /// Picker-free export continuation (the seam the Export
     /// action uses after the dialog; CI calls it directly).
+    #[cfg(test)]
     pub(crate) fn export_translation_to(&mut self, dest: PathBuf, cx: &mut Context<Self>) {
         let Some(project) = self.project.clone() else {
             return;
@@ -861,6 +869,7 @@ impl AdvancedTab {
 
     /// Picker-free import continuation (the seam the Import
     /// action uses after the dialog; CI calls it directly).
+    #[cfg(test)]
     pub(crate) fn import_translation_from(&mut self, src: PathBuf, cx: &mut Context<Self>) {
         let Some(project) = self.project.clone() else {
             return;

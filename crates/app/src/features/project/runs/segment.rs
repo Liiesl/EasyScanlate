@@ -226,11 +226,13 @@ impl SegmentRun {
 
     /// The current (or last) run id. Zero before the first
     /// dispatch; a result is current only while the run is
-    /// Running under this id.
+    /// Running under this id. Test-only reader.
+    #[cfg(test)]
     pub(crate) fn run_id(&self) -> u64 {
         self.run_id
     }
 
+    #[cfg(test)]
     pub(crate) fn status(&self) -> &SegmentRunStatus {
         &self.status
     }
@@ -254,15 +256,19 @@ impl SegmentRun {
         self.pending
     }
 
+    #[cfg(test)]
     pub(crate) fn removed(&self) -> usize {
         self.removed
     }
 
+    #[cfg(test)]
     pub(crate) fn failed(&self) -> usize {
         self.failed
     }
 
     /// The most recent grid error of the current/last run.
+    /// Test-only reader; production puts it in the status line.
+    #[cfg(test)]
     pub(crate) fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
     }

@@ -395,6 +395,7 @@ impl HomeView {
     /// proves refresh/reconcile behavior without touching the store.
     /// Takes the app only to create the retained focus handle
     /// alongside the list state; the snapshot arrives `Ready`.
+    #[cfg(test)]
     pub(crate) fn with_snapshot(snapshot: HomeSnapshot, cx: &App) -> Self {
         Self {
             snapshot,
@@ -436,14 +437,17 @@ impl HomeView {
         self.request_open_project(cx);
     }
 
+    #[cfg(test)]
     pub(crate) fn snapshot(&self) -> &HomeSnapshot {
         &self.snapshot
     }
 
+    #[cfg(test)]
     pub(crate) fn selection(&self) -> &HomeSelection {
         &self.selection
     }
 
+    #[cfg(test)]
     pub(crate) fn selected_path(&self) -> Option<&SharedString> {
         self.selected_path.as_ref()
     }
@@ -452,6 +456,7 @@ impl HomeView {
         self.series_collapsed
     }
 
+    #[cfg(test)]
     pub(crate) fn focus_target(&self) -> Option<&HomeFocusTarget> {
         self.focus_target.as_ref()
     }
@@ -462,6 +467,7 @@ impl HomeView {
         &self.new_project_focus
     }
 
+    #[cfg(test)]
     pub(crate) fn list_state(&self) -> &HomeListState {
         &self.list_state
     }

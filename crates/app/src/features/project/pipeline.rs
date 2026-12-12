@@ -221,7 +221,8 @@ pub(crate) struct PipelineProducers {
 
 impl PipelineProducers {
     /// Explicit producers (tests, and callers that already
-    /// hold closures for their own reasons).
+    /// hold closures for their own reasons). Test-only.
+    #[cfg(test)]
     pub(crate) fn new(
         ocr: Option<PipelineOcrProducer>,
         style_classifier: Option<StyleClassifier>,
@@ -363,7 +364,9 @@ impl PipelineRun {
         }
     }
 
-    /// The current (or last) pipeline status.
+    /// The current (or last) pipeline status. Test-only reader;
+    /// production reads the status field through `is_running`.
+    #[cfg(test)]
     pub(crate) fn status(&self) -> &PipelineStatus {
         &self.status
     }
