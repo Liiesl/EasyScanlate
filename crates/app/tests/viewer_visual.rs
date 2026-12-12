@@ -213,6 +213,7 @@ fn pages_stack_flush_with_scrollbar_gutter(cx: &mut gpui_kit::TestAppContext) {
         manual_mode: ManualToolMode::Ocr,
         compare: CompareConfig::default(),
         selected: None,
+        overlay_text_hidden: false,
     });
     vcx.update(|window, cx| window.render_frame(cx));
 
@@ -580,16 +581,16 @@ fn patch_selection_hides_entry_overlays_and_hits(cx: &mut gpui_kit::TestAppConte
     });
     vcx.update(|window, cx| window.render_frame(cx));
 
-    let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
-    let pad = 0.75 * rem;
-    let (spans, _content, column_width) = layout_tiles(&pages, px(124.0), px(rem));
+    // VW-02: flush pages; only the 10px scrollbar gutter
+    // narrows the tile column.
+    let (spans, _content, column_width) = layout_tiles(&pages, px(124.0));
     let viewport = state
         .read_with(vcx, |state, _cx| state.viewport_bounds())
         .expect("viewport published");
     let offset = state.read_with(vcx, |state, _cx| state.scroll_offset_y());
     let scale = f32::from(column_width) / 100.0;
     let centre = point(
-        viewport.origin.x + px(pad + 50.0 * scale),
+        viewport.origin.x + px(50.0 * scale),
         viewport.origin.y + px(f32::from(spans[0].y) - f32::from(offset) + 50.0 * scale),
     );
     let click = |cx: &mut gpui_kit::VisualTestContext| {
