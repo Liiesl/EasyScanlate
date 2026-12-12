@@ -86,10 +86,10 @@ pub(crate) fn resolve_tier(
 
 /// The image handle for resolve_tier, when a tier is
 /// ready: the full handle if present, else the thumb.
-pub(crate) fn resolve_tier_image(
-    thumb: &Option<Arc<RenderImage>>,
-    full: &Option<Arc<RenderImage>>,
-) -> Option<&Arc<RenderImage>> {
+pub(crate) fn resolve_tier_image<'a>(
+    thumb: &'a Option<Arc<RenderImage>>,
+    full: &'a Option<Arc<RenderImage>>,
+) -> Option<&'a Arc<RenderImage>> {
     full.as_ref().or_else(|| thumb.as_ref())
 }
 
