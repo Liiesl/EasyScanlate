@@ -591,7 +591,7 @@ impl UpdateFlow {
                 cx.notify();
             }
             return false;
-        }
+        };
         // Dropping any previous handle cancels its consumer;
         // begin_check only succeeds from a non-busy phase, so
         // the previous operation already landed.
