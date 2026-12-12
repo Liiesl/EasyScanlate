@@ -239,12 +239,6 @@ pub(crate) struct ViewerPanel {
     /// the PageView list, never a second source).
     manual_mode: ManualToolMode,
     manual_selections: Rc<Vec<ManualSpan>>,
-    /// Editor-owned bulk-run gate forwarded for the manual
-    /// banner (#407/#381): Start stays disabled while any
-    /// run owns the project, matching Iced's
-    /// `is_bulk_busy()`. One-way push like the manual
-    /// snapshot above; the panel never reads the runs.
-    bulk_busy: bool,
     /// Selected-entry snapshot for the viewer element
     /// (#141): the editor-owned selection forwarded
     /// one-way (the manual snapshot pattern above);
@@ -301,20 +295,8 @@ impl ViewerPanel {
             _viewer_state_observation: viewer_state_observation,
             manual_mode: ManualToolMode::None,
             manual_selections: Rc::new(Vec::new()),
-            bulk_busy: false,
             selected_snapshot: None,
             edit_session: None,
-        }
-    }
-
-    /// Replace the editor-derived bulk-run gate used by the
-    /// manual banner (#407). Called at the top of the editor
-    /// render, before the dock paints this panel; an unchanged
-    /// gate is write-free.
-    pub(crate) fn set_bulk_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
-        if self.bulk_busy != busy {
-            self.bulk_busy = busy;
-            cx.notify();
         }
     }
 
@@ -3390,13 +3372,6 @@ impl Render for ProjectEditor {
         // stays the ProjectEditor key-context region #124 binds Actions
         // on.
         let (rail_snapshot, bar_snapshot) = self.chrome_snapshots(cx);
-        // The manual banner's Start gate (#407): the editor owns
-        // every run, so push the bulk-busy flag into the viewer
-        // before the dock paints it (ED-01 moved the rail and
-        // actions row out of the panel, but the banner stayed).
-        let viewer_busy = self.bulk_busy(cx);
-        let viewer_panel = self.viewer_panel.clone();
-        viewer_panel.update(cx, |panel, cx| panel.set_bulk_busy(viewer_busy, cx));
         let rail = ToolRail::new(rail_snapshot)
             .on_toggle_overlay_text(cx.listener(|this, shown: &bool, _window, cx| {
                 this.set_show_overlay_text(*shown, cx);
