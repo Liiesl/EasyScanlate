@@ -970,23 +970,29 @@ impl StylingPanel {
         }
     }
 
-    /// Closed-field hex change: parse the shared model
-    /// helper, then keep the field's current alpha for
-    /// RGB-only input (3/6 digits) because the pill owns
-    /// alpha in its separate percent field. An explicit
-    /// 4/8-digit alpha or the `"None"` sentinel wins.
+    /// Closed-field hex change: accept the legacy pill's
+    /// RGB forms (3/6 digits, or `"None"`) and keep the
+    /// field's current alpha, because the pill owns alpha
+    /// in its separate percent field. Four/eight-digit
+    /// input is an in-progress RGB entry, not an alpha
+    /// edit, so it is ignored until a valid length is
+    /// typed (Iced's parser accepts 3 or 6 only).
     pub(crate) fn apply_inline_hex_input(
         &mut self,
         field: HexField,
         text: &str,
         cx: &mut Context<Self>,
     ) -> bool {
+        let trimmed = text.trim();
+        let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
+        let transparent = trimmed.eq_ignore_ascii_case("none");
+        if !transparent && !matches!(digits.len(), 3 | 6) {
+            return false;
+        }
         let Some(mut rgba) = parse_hex_rgba(text) else {
             return false;
         };
-        let trimmed = text.trim();
-        let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
-        if !trimmed.eq_ignore_ascii_case("none") && matches!(digits.len(), 3 | 6) {
+        if !transparent {
             rgba[3] = hex_field_color(self.working_style(), field)[3];
         }
         self.mutate_working(
