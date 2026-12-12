@@ -1186,6 +1186,18 @@ impl ExportRun {
         }
     }
 
+    /// Test-only hold (SH-02 overlay test): drop the consumer task
+    /// and the producer flag without changing the Running status, so
+    /// a test can render and cancel the shell card deterministically
+    /// instead of racing the producer's page results. Dropping the
+    /// task closes the bridge receiver, which stops the producer at
+    /// its next send.
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(&mut self) {
+        self.task = None;
+        self.cancel = None;
+    }
+
     fn mint_run_id(&mut self) -> u64 {
         self.run_id = self.run_id.wrapping_add(1);
         if self.run_id == 0 {

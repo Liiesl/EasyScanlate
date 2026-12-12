@@ -3075,8 +3075,8 @@ mod tests {
         let editor = shell.read_with(&*vcx, |shell, _cx| shell.project_editor().clone());
         let model = editor.read_with(&*vcx, |editor, cx| editor.model().clone());
         model.update(&mut vcx, |model, cx| {
-            // Missing sources fail per page at export time, so the
-            // run stays in flight until the test cancels it.
+            // Missing sources fail per page at export time; the run
+            // is held below so those results never finalize it.
             for name in ["missing-a.png", "missing-b.png"] {
                 model.add_image(dir.join(name).display().to_string(), 10.0, 10.0, cx);
             }
@@ -3088,6 +3088,10 @@ mod tests {
             editor
                 .start_export(out.clone(), cx)
                 .expect("manual export starts");
+            // Hold the in-flight state: drop the consumer task so the
+            // producer's page results cannot finalize the run before
+            // the Cancel click, keeping the interaction deterministic.
+            editor.export_run().update(cx, |run, _cx| run.hold_for_test());
         });
         vcx.update(|window, cx| window.render_frame(cx));
 
