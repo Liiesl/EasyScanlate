@@ -647,6 +647,7 @@ impl OcrTab {
             .flex()
             .flex_col()
             .gap_1()
+            .id("ocr-language")
             .debug_selector(|| "ocr-language".to_string())
             .child(
                 div()
@@ -711,6 +712,7 @@ impl OcrTab {
             .flex()
             .flex_col()
             .gap_1()
+            .id(selector)
             .debug_selector(move || selector.to_string())
             .child(
                 div()
