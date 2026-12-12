@@ -4666,6 +4666,15 @@ mod tests {
             "the folder intake must supply both pages"
         );
 
+        // NP-01: a save location is required before Create. Pick the
+        // temp folder's project file the way the Change picker does.
+        let destination = dir.join(format!("{name}.mmtl"));
+        vcx.update(|window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.set_destination(destination, window, cx);
+            });
+        });
+
         // Create: submit is the Create button's handler body.
         vcx.update(|window, cx| {
             dialog.update(cx, |dialog, cx| {
