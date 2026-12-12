@@ -71,6 +71,7 @@ use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches, matches_query,
 };
 use super::super::write::{SettingsWriteOutcome, write_settings};
+use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
 /// Autosave interval bounds (legacy \`autosave_interval_number\`:
 /// 15..=600 seconds, stepping 15).
@@ -659,7 +660,7 @@ impl GeneralTab {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(help.to_string()),
             )
@@ -701,7 +702,7 @@ impl GeneralTab {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(help.to_string()),
             )
@@ -718,7 +719,7 @@ impl GeneralTab {
             .child(div().child(title))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().muted_foreground)
                     .child(subtitle),
             )
@@ -788,11 +789,11 @@ impl GeneralTab {
                             .items_center()
                             .gap_2()
                             .child(div().w_40().child(NumberInput::new(&self.autosave_input)))
-                            .child(div().text_sm().text_color(muted).child("seconds")),
+                            .child(div().text_size(TEXT_LABEL).text_color(muted).child("seconds")),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child(
                                 "How often we save, in seconds (15-600). Projects without changes are skipped.",
@@ -817,12 +818,12 @@ impl GeneralTab {
             body = body.child(self.render_help_card(cx));
         }
         if let Some(error) = &self.autosave_error {
-            body = body.child(div().text_sm().child(error.clone()));
+            body = body.child(div().text_size(TEXT_LABEL).child(error.clone()));
         }
         if let Some(error) = &self.write_error {
             body = body.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child(SharedString::from(format!(
                         "Could not save settings: {error}"
@@ -853,7 +854,7 @@ impl GeneralTab {
                     .child(title)
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(TEXT_LABEL)
                             .text_color(cx.theme().muted_foreground)
                             .child(detail),
                     ),
@@ -934,7 +935,7 @@ impl GeneralTab {
                     .gap_2()
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(TEXT_LABEL)
                             .text_color(muted)
                             .w_16()
                             .child(format!("{font_size_shown}")),
@@ -949,7 +950,7 @@ impl GeneralTab {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child(format!("Between {MIN_FONT_SIZE} and {MAX_FONT_SIZE}")),
                     ),
@@ -1012,7 +1013,7 @@ impl GeneralTab {
                     .flex_col()
                     .items_center()
                     .gap_2()
-                    .child(div().text_sm().text_color(muted).child("Primary Color"))
+                    .child(div().text_size(TEXT_LABEL).text_color(muted).child("Primary Color"))
                     .child(
                         div()
                             .flex_none()
@@ -1035,7 +1036,7 @@ impl GeneralTab {
                             .justify_center()
                             .gap_2()
                             .child(div().w_40().child(Input::new(&self.aurora_color_input)))
-                            .child(div().text_sm().text_color(muted).child("Hex, e.g. #3b0600")),
+                            .child(div().text_size(TEXT_LABEL).text_color(muted).child("Hex, e.g. #3b0600")),
                     ),
             )
             .child(
@@ -1047,7 +1048,7 @@ impl GeneralTab {
                     .child(blob_group)
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child(aurora_blob_label(blob_count_raw, schema_raw)),
                     ),
@@ -1061,7 +1062,7 @@ impl GeneralTab {
                     .child(schema_group)
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child(
                                 if blob_count == 1 {
@@ -1089,12 +1090,12 @@ impl GeneralTab {
             body = body.child(aurora_card);
         }
         if let Some(error) = &self.hex_error {
-            body = body.child(div().text_sm().child(error.clone()));
+            body = body.child(div().text_size(TEXT_LABEL).child(error.clone()));
         }
         if let Some(error) = &self.write_error {
             body = body.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child(SharedString::from(format!(
                         "Could not save settings: {error}"

@@ -95,6 +95,8 @@ const PANEL_PRESSED_RGBA: [u8; 4] = [55, 57, 72, 222];
 const SELECTED_BG_RGBA: [u8; 4] = [52, 58, 76, 230];
 /// Iced table header: rgba(60, 60, 65, 0.90).
 const HEADER_BG_RGBA: [u8; 4] = [60, 60, 65, 230];
+/// Iced New Project summary card: rgba(52, 54, 68, 0.55).
+const SUMMARY_BG_RGBA: [u8; 4] = [52, 54, 68, 140];
 /// Iced `TEXT_MAIN`: #f3f4f6.
 const PANEL_TEXT_RGBA: [u8; 4] = [243, 244, 246, 255];
 /// Iced `MUTED_FG`: #999999.
@@ -108,14 +110,28 @@ const TAB_INACTIVE_RGBA: [u8; 4] = [220, 220, 225, 255];
 const TAB_INACTIVE_LIGHT_RGBA: [u8; 4] = [40, 40, 45, 255];
 /// Iced hover fill for transparent rows: 8% white.
 const ROW_HOVER_RGBA: [u8; 4] = [255, 255, 255, 20];
+/// Iced 4% white inset fill (update-card notes well).
+const WELL_BG_RGBA: [u8; 4] = [255, 255, 255, 10];
 /// Iced manual-mode banner border: rgba(80, 85, 110, 0.6).
 const MANUAL_BANNER_BORDER_RGBA: [u8; 4] = [80, 85, 110, 153];
 /// Iced manual-mode banner instruction text: rgb(160, 165, 180).
 const MANUAL_BANNER_MUTED_RGBA: [u8; 4] = [160, 165, 180, 255];
+/// Legacy viewer resize-handle fill (Iced `HANDLE_FILL`): solid white,
+/// so a handle reads over any page art; only its frame takes the brand
+/// accent.
+const HANDLE_FILL_RGBA: [u8; 4] = [255, 255, 255, 255];
+/// Legacy manual OCR marquee (Iced `OCR_STROKE`, its `OCR_FILL` the same
+/// bytes at 16%). Inpaint instead follows the aurora brand accent.
+const OCR_MARQUEE_RGBA: [u8; 4] = [120, 220, 120, 255];
 
 /// Card/sidebar surface over the aurora backdrop.
 pub(crate) fn panel_bg() -> Hsla {
     hsla(PANEL_BG_RGBA)
+}
+
+/// New Project source summary card surface.
+pub(crate) fn summary_bg() -> Hsla {
+    hsla(SUMMARY_BG_RGBA)
 }
 
 /// Raised button fill (legacy `button_style` hover/active family).
@@ -196,9 +212,28 @@ pub(crate) fn manual_banner_muted() -> Hsla {
     hsla(MANUAL_BANNER_MUTED_RGBA)
 }
 
+/// Selected-entry resize handle centre (legacy viewer `HANDLE_FILL`).
+/// The frame around it is the semantic `primary` brand accent, never the
+/// `accent` row-hover wash (VW-03).
+pub(crate) fn handle_fill() -> Hsla {
+    hsla(HANDLE_FILL_RGBA)
+}
+
+/// Manual OCR marquee colour (legacy `OCR_STROKE`; the fill paints the
+/// same colour at 16%). Inpaint uses the brand accent instead, keeping
+/// the legacy blue/green mode coding.
+pub(crate) fn ocr_marquee() -> Hsla {
+    hsla(OCR_MARQUEE_RGBA)
+}
+
 /// Transparent row hover fill.
 pub(crate) fn row_hover() -> Hsla {
     hsla(ROW_HOVER_RGBA)
+}
+
+/// Inset well over a card (Iced 4% white fill).
+pub(crate) fn notes_well_bg() -> Hsla {
+    hsla(WELL_BG_RGBA)
 }
 
 /// Iced inner card fill: 6% white (ui/src/onboarding.rs:20,
@@ -281,6 +316,18 @@ pub(crate) fn clamped_font_size(value: u32) -> u32 {
 pub(crate) const fn design_rems(base: f32) -> Rems {
     rems(base / DEFAULT_FONT_SIZE as f32)
 }
+
+/// Iced's 11px label/helper role (`scale::s(11)`). The kit's
+/// `text_sm()` is Tailwind's 0.875rem, which resolves to 10.5px at the
+/// port's 12pt base - below the 11-13px Iced used for labels. Ported
+/// UI uses this role instead of the kit helper.
+pub(crate) const TEXT_LABEL: Rems = design_rems(11.0);
+
+/// Iced's 10px small/caption role (`scale::s(10)`). The kit's
+/// `text_xs()` is Tailwind's 0.75rem, which resolves to 9px at the
+/// port's 12pt base - below Iced's small text. Ported UI uses this
+/// role instead of the kit helper.
+pub(crate) const TEXT_SMALL: Rems = design_rems(10.0);
 
 /// Aurora color-theory schema (legacy `background.rs` `AuroraSchema`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -691,6 +738,9 @@ pub(crate) fn apply_aurora_theme(theme: &mut Theme, settings: &AuroraSettings) {
     theme.selection = selected_bg();
 
     // Neutral hover/selected roles now read as the Iced slate fills.
+    // This is the 8% row-hover wash, not the brand accent: viewer chrome
+    // (selection outline, handles, rotate decor, gradient hover, inline
+    // editor, inpaint marquee) reads `primary` (VW-03).
     theme.accent = row_hover();
     theme.accent_foreground = panel_text();
 
@@ -804,16 +854,19 @@ mod tests {
     // Explicit imports only: the parent module's gpui_kit glob would
     // bring GPUI's `test` macro into scope and shadow Rust's #[test],
     // recursing during expansion (kit lib.rs test-support note).
-    use gpui_kit::TestAppContext;
     use gpui_kit::component::Theme;
-    use gpui_kit::px;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        InteractiveElement as _, ParentElement as _, Styled as _, TestAppContext,
+        VisualTestContext, div, px,
+    };
 
     use crate::shell::theme::{
         FALLBACK_ACCENT_DARK, FALLBACK_ACCENT_LIGHT, INNER_CARD_BG_RGBA, INNER_CARD_BORDER_RGBA,
-        TAB_INACTIVE_LIGHT_RGBA, TAB_INACTIVE_RGBA, AuroraSchema, AuroraSettings,
-        aurora_accent_color, aurora_accent_hover_color, aurora_base_color, aurora_label_color,
-        clamped_font_size, color_to_hsv, design_rems, generate_aurora_palette, hsla,
-        hsv_to_color, parse_hex_color, sync_theme,
+        TAB_INACTIVE_LIGHT_RGBA, TAB_INACTIVE_RGBA, TEXT_LABEL, TEXT_SMALL, AuroraSchema,
+        AuroraSettings, aurora_accent_color, aurora_accent_hover_color, aurora_base_color,
+        aurora_label_color, clamped_font_size, color_to_hsv, design_rems,
+        generate_aurora_palette, hsla, hsv_to_color, parse_hex_color, row_hover, sync_theme,
     };
 
     fn luminance(color: [u8; 4]) -> f32 {
@@ -885,6 +938,69 @@ mod tests {
             }
             assert_eq!(design_rems(12.0).0, 1.0);
         }
+    }
+
+    /// TH-03: the app's label/small roles are Iced's design sizes,
+    /// not the kit's Tailwind ratios. At the 12pt base they are 11px
+    /// and 10px; the kit helpers would be 10.5px and 9px.
+    #[test]
+    fn iced_type_roles_match_legacy_label_and_small_sizes() {
+        for rem in [12.0f32, 14.0, 18.0, 24.0] {
+            let label = TEXT_LABEL.0 * rem;
+            let small = TEXT_SMALL.0 * rem;
+            assert!(
+                (label - 11.0 * rem / 12.0).abs() < 1e-4,
+                "label at rem {rem}: {label}"
+            );
+            assert!(
+                (small - 10.0 * rem / 12.0).abs() < 1e-4,
+                "small at rem {rem}: {small}"
+            );
+        }
+    }
+
+    struct TypeRoleProbe;
+
+    impl gpui_kit::Render for TypeRoleProbe {
+        fn render(
+            &mut self,
+            _window: &mut gpui_kit::Window,
+            _cx: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            div().child(
+                div()
+                    .debug_selector(|| "th03-type-label".to_string())
+                    .text_size(TEXT_LABEL)
+                    .child("Section label"),
+            )
+        }
+    }
+
+    /// TH-03 interaction gate: a label painted with the Iced role has a
+    /// line box at the 12pt base and doubles with the 24pt zoom, proving
+    /// the role stays on the rem anchor rather than a literal px.
+    #[gpui_kit::test]
+    fn iced_type_role_renders_at_default_and_tracks_zoom(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let (_view, vcx) = cx.add_window_view(|_window, _cx| TypeRoleProbe);
+        let height_at = |vcx: &mut VisualTestContext, rem: f32| {
+            vcx.update(|window, _cx| window.set_rem_size(px(rem)));
+            vcx.update(|window, cx| window.render_frame(cx));
+            vcx.run_until_parked();
+            f32::from(
+                vcx.debug_bounds("th03-type-label")
+                    .expect("type-role label is drawn")
+                    .size
+                    .height,
+            )
+        };
+        let base = height_at(vcx, 12.0);
+        let zoomed = height_at(vcx, 24.0);
+        assert!(base > 0.0, "label has a line box: {base}");
+        assert!(
+            (zoomed / base - 2.0).abs() < 0.05,
+            "24px base font should double the label box: {zoomed} vs {base}"
+        );
     }
 
     #[test]
@@ -1042,6 +1158,16 @@ mod tests {
                 let accent = hsla(aurora_accent_color(settings.color, is_dark));
                 assert_eq!(theme.primary, accent);
                 assert_eq!(theme.progress_bar, accent);
+                // VW-03: `accent` is the 8% row-hover wash, not the
+                // brand accent, so viewer chrome (selection outline,
+                // handles, rotate decor, gradient hover, inline
+                // editor, inpaint marquee) reads `primary`. The two
+                // roles must stay distinct.
+                assert_eq!(theme.accent, row_hover());
+                assert_ne!(
+                    theme.accent, accent,
+                    "the hover wash must never stand in for the brand accent"
+                );
                 assert_eq!(
                     theme.muted_foreground,
                     hsla(aurora_label_color(is_dark))

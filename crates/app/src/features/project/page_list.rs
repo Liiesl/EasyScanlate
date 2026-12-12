@@ -39,6 +39,7 @@ use gpui_kit::{
 
 use super::model::ProjectModel;
 use super::page_cache::PageCache;
+use crate::shell::theme::TEXT_LABEL;
 
 /// Debug selector for the whole page list surface.
 pub(crate) const PAGE_LIST_SELECTOR: &str = "project-page-list";
@@ -259,7 +260,7 @@ impl Render for PageList {
                     .border_1()
                     .border_color(border)
                     .child(
-                        div().p_3().text_sm().text_color(muted).child(
+                        div().p_3().text_size(TEXT_LABEL).text_color(muted).child(
                             if thumb_failed {
                                 "Page failed to load"
                             } else {

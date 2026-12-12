@@ -30,6 +30,7 @@ use gpui_kit::{
 use easyscanlate_page_decode::DecodedPage;
 
 use super::dialog::NewProjectDialog;
+use crate::shell::theme::TEXT_LABEL;
 
 /// Cover-decode size for strip thumbnails (legacy: 96x128).
 pub(crate) const THUMB_DECODE_WIDTH: u32 = 96;
@@ -161,7 +162,7 @@ impl ThumbnailStrip {
         if self.hidden_count() > 0 {
             row = row.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(theme.muted_foreground)
                     .child(format!("+{}", self.hidden_count())),
             );

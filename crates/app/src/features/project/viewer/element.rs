@@ -112,6 +112,7 @@ use super::scroll::{
     SCROLLBAR_MARGIN, SCROLLBAR_WIDTH, ScrollbarGeometry, scrollbar_geometry,
 };
 use super::ViewerState;
+use crate::shell::theme::{handle_fill, ocr_marquee};
 
 /// One page as the viewer needs it for one frame: stable
 /// identity, source geometry for the tile rect, and the
@@ -882,14 +883,16 @@ impl Element for ViewerElement {
         // element; ProjectEditor owns the list) and the
         // in-flight rubber band, each clipped to its tile
         // and the viewport, under the scrollbar (front-most,
-        // as in legacy). Colours are semantic theme tokens
-        // standing in for the legacy accent-blue (inpaint)
-        // and green (OCR) strokes - no raw literals (guide).
+        // as in legacy). Colours keep the legacy mode coding:
+        // inpaint follows the aurora brand accent (`primary`,
+        // the legacy accent()/accent_translucent(0.16)), OCR
+        // keeps its fixed green. Neither reads `accent`, which
+        // this theme defines as the 8% row-hover wash (VW-03).
         {
             let theme = Theme::global(cx);
             let marquee_color = match self.manual_mode {
-                ManualToolMode::Inpaint => theme.accent,
-                ManualToolMode::Ocr => theme.primary,
+                ManualToolMode::Inpaint => theme.primary,
+                ManualToolMode::Ocr => ocr_marquee(),
                 ManualToolMode::None => theme.muted_foreground,
             };
             for span in self.manual_selections.iter() {
@@ -926,9 +929,11 @@ impl Element for ViewerElement {
 
         // Selection handles (#141, legacy draw order:
         // over the text, under the scrollbar): the
-        // selected quad stroked 1px in the accent token
-        // plus the eight handle squares (accent border,
-        // background centre) at the #138 anchors.
+        // selected quad stroked 1px in the brand accent
+        // (`primary`, the legacy selected_color) plus the
+        // eight handle squares (white centre, brand-accent
+        // frame, the legacy HANDLE_FILL/handle_border pair)
+        // at the #138 anchors.
         // Geometry is the prepaint SelectedHit - the live
         // preview quad mid-drag - so painting and
         // hit-testing cannot drift apart. The selection
@@ -946,16 +951,16 @@ impl Element for ViewerElement {
             }
             outline.close();
             if let Ok(path) = outline.build() {
-                window.paint_path(path, theme.accent);
+                window.paint_path(path, theme.primary);
             }
             for (_handle, anchor) in handle_anchors(selected.quad) {
                 let rect = handle_rect(anchor);
-                window.paint_quad(fill(rect, theme.accent));
+                window.paint_quad(fill(rect, theme.primary));
                 let inset = Bounds {
                     origin: point(rect.origin.x + px(1.0), rect.origin.y + px(1.0)),
                     size: size(rect.size.width - px(2.0), rect.size.height - px(2.0)),
                 };
-                window.paint_quad(fill(inset, theme.background));
+                window.paint_quad(fill(inset, handle_fill()));
             }
         }
 
@@ -968,11 +973,11 @@ impl Element for ViewerElement {
         // square sticks to the cursor mid-drag.
         if let Some(rotate) = prepaint.rotate_handle {
             let theme = Theme::global(cx);
-            paint_rotate_handle(window, rotate, theme.accent, theme.background);
+            paint_rotate_handle(window, rotate, theme.primary, handle_fill());
         }
         if let Some(gradient) = &prepaint.gradient_handles {
             let theme = Theme::global(cx);
-            paint_gradient_handles(window, gradient, theme.accent);
+            paint_gradient_handles(window, gradient, theme.primary);
         }
 
         // Scrollbar (#137): theme-derived track and thumb

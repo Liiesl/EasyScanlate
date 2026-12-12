@@ -47,6 +47,7 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _,
     Render, SharedString, Styled as _, Subscription, Window, div,
 };
+use crate::shell::theme::TEXT_LABEL;
 
 /// Label of the standalone dropdown option (legacy `SeriesOption`
 /// display for `None`).
@@ -403,7 +404,7 @@ impl Render for SeriesPicker {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_sm().child(SharedString::from("Series (optional)")))
+            .child(div().text_size(TEXT_LABEL).child(SharedString::from("Series (optional)")))
             .child(
                 Combobox::new(&self.combobox)
                     .placeholder(NO_SERIES_LABEL)
@@ -447,7 +448,7 @@ impl Render for SeriesPicker {
         if let Some(error) = self.error.clone() {
             picker = picker.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().danger)
                     .child(error),
             );

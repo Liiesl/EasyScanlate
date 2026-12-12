@@ -34,28 +34,41 @@
 //! when slot 0 is empty), the slot the factory ships as the
 //! default style.
 //!
-//! Fields ported (legacy panel sections, minus gradients):
-//! font, alignment, case, auto-size, bold/italic, size,
-//! line height, letter spacing, fill (text) color, stroke
-//! color + width, background color + corner radius, and
-//! shadow enabled/color/direction/distance/feather.
-//! Commit clamps match the legacy handlers in
+//! Fields ported (legacy panel sections): font, alignment,
+//! case, auto-size, bold/italic, size, line height, letter
+//! spacing, fill (text) color or gradient, stroke color or
+//! gradient + width, background color or gradient + corner
+//! radius, and shadow enabled/color/direction/distance/
+//! feather. Commit clamps match the legacy handlers in
 //! src/app/styling.rs and the legacy panel ranges.
 //!
+//! Control parity with the Iced editor panel (ST-18):
+//! - Every color is a swatch + full picker (kit ColorPicker
+//!   popover) plus the validated hex entry.
+//! - Fill, stroke and background have a Gradient switch and
+//!   start/end picker fields with the angle, so a gradient
+//!   preset edits and displays its gradient instead of the
+//!   unused solid colour. Solid values round-trip untouched
+//!   while the gradient is on, and the Shadow stays
+//!   solid-only (legacy parity).
+//! - The font picker lists Featured bundled families and all
+//!   installed system families, previewing every family row
+//!   in its own face; a stored family missing from the live
+//!   list stays selectable.
+//! - Bold/Italic are gated on the bundled family's faces
+//!   (cosmic-text's database, the face inventory the
+//!   renderer uses) and act as an exclusive switcher when
+//!   the family has Bold + Italic but no BoldItalic face.
+//!   System families report full support optimistically:
+//!   GPUI's text system exposes family names but no face
+//!   inventory, so their missing faces cannot be detected
+//!   (recorded as an accepted deviation in the P8 audit).
+//! - Alignment and case are four- and two-way segmented
+//!   buttons; presets render as swatch tiles (solid or
+//!   gradient bubble with the preset's "Aa") instead of a
+//!   dropdown.
+//!
 //! Boundaries (not this tab):
-//! - Gradient editing (text/stroke/background gradient
-//!   stops, directions and angles) belongs to the shared
-//!   custom color field / editor styling panel (#128,
-//!   ADR-0001 D2/D5). This tab edits solid colors as
-//!   validated hex text (the #111 aurora precedent) through
-//!   the domain 'parse_hex_rgba'/'format_hex_rgba' types;
-//!   stored gradient values on a preset are preserved
-//!   untouched. No second StylingPanel is built here.
-//! - System-font enumeration for the font picker is the
-//!   editor panel's job (plan section 8.1/#128 family);
-//!   this tab offers the bundled families plus any custom
-//!   family already stored in the preset, so a legacy
-//!   system-font preset round-trips its selection.
 //! - Per-entry styling (applying a style to a selected
 //!   entry) is the editor panel, out of scope here.
 //! - Presets have no name in the domain type ('EntryStyle'
@@ -77,21 +90,33 @@
 //! therefore 'SettingsTab::Appearance'. No sidebar entry
 //! is invented and no Appearance field is duplicated.
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::IndexPath;
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::color_picker::{
+    ColorPicker, ColorPickerEvent, ColorPickerState, ColorSelect,
+};
 use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Background, Context, Entity, Focusable as _, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Rgba, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, linear_color_stop,
+    linear_gradient, px,
 };
 
 use easyscanlate_model::{
-    BUNDLED_FONTS, DEFAULT_FONT_FAMILY, EntryStyle, TextAlign, format_hex_rgba, parse_hex_rgba,
+    ALL_FONTS_LABEL, BUNDLED_FONTS, CapsMode, DEFAULT_FONT_FAMILY, EntryStyle,
+    FEATURED_FONTS_LABEL, TextAlign, format_hex_rgba, parse_hex_rgba, partition_featured_fonts,
 };
 
 use crate::settings_state::{SettingsState, SettingsStateEvent};
@@ -101,6 +126,7 @@ use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
 };
 use super::super::write::{SettingsWriteOutcome, write_settings};
+use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
 /// Section heading.
 pub(crate) const TAB_TITLE: &str = "Styling";
@@ -122,8 +148,11 @@ pub(crate) enum NumberField {
     FontSize,
     LineHeight,
     LetterSpacing,
+    TextGradientAngle,
     StrokeWidth,
+    StrokeGradientAngle,
     BgRadius,
+    BgGradientAngle,
     ShadowAngle,
     ShadowDistance,
     ShadowBlur,
@@ -131,12 +160,15 @@ pub(crate) enum NumberField {
 
 impl NumberField {
     /// Every numeric field, in render order.
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 11] = [
         Self::FontSize,
         Self::LineHeight,
         Self::LetterSpacing,
+        Self::TextGradientAngle,
         Self::StrokeWidth,
+        Self::StrokeGradientAngle,
         Self::BgRadius,
+        Self::BgGradientAngle,
         Self::ShadowAngle,
         Self::ShadowDistance,
         Self::ShadowBlur,
@@ -146,7 +178,12 @@ impl NumberField {
     /// ui/src/panel/styling.rs ranges).
     fn step(self) -> f64 {
         match self {
-            Self::FontSize | Self::BgRadius | Self::ShadowAngle => 1.0,
+            Self::FontSize
+            | Self::BgRadius
+            | Self::ShadowAngle
+            | Self::TextGradientAngle
+            | Self::StrokeGradientAngle
+            | Self::BgGradientAngle => 1.0,
             Self::LineHeight => 0.1,
             Self::LetterSpacing | Self::StrokeWidth | Self::ShadowDistance | Self::ShadowBlur => {
                 0.5
@@ -164,6 +201,9 @@ impl NumberField {
             Self::FontSize => (1.0, 500.0),
             Self::LineHeight => (0.5, 3.0),
             Self::LetterSpacing => (0.0, 20.0),
+            Self::TextGradientAngle | Self::StrokeGradientAngle | Self::BgGradientAngle => {
+                (0.0, 360.0)
+            }
             Self::StrokeWidth => (0.0, 50.0),
             Self::BgRadius => (0.0, 100.0),
             Self::ShadowAngle => (0.0, 360.0),
@@ -178,8 +218,11 @@ impl NumberField {
             Self::FontSize => style.font_size,
             Self::LineHeight => style.line_height,
             Self::LetterSpacing => style.letter_spacing,
+            Self::TextGradientAngle => style.gradient_angle,
             Self::StrokeWidth => style.stroke_width,
+            Self::StrokeGradientAngle => style.stroke_gradient_angle,
             Self::BgRadius => style.bg_radius,
+            Self::BgGradientAngle => style.bg_gradient_angle,
             Self::ShadowAngle => style.shadow_angle,
             Self::ShadowDistance => style.shadow_distance,
             Self::ShadowBlur => style.shadow_blur,
@@ -192,8 +235,11 @@ impl NumberField {
             Self::FontSize => style.font_size = value,
             Self::LineHeight => style.line_height = value,
             Self::LetterSpacing => style.letter_spacing = value,
+            Self::TextGradientAngle => style.gradient_angle = value,
             Self::StrokeWidth => style.stroke_width = value,
+            Self::StrokeGradientAngle => style.stroke_gradient_angle = value,
             Self::BgRadius => style.bg_radius = value,
+            Self::BgGradientAngle => style.bg_gradient_angle = value,
             Self::ShadowAngle => style.shadow_angle = value,
             Self::ShadowDistance => style.shadow_distance = value,
             Self::ShadowBlur => style.shadow_blur = value,
@@ -207,8 +253,8 @@ impl NumberField {
     }
 }
 
-/// The four solid color fields edited as validated hex
-/// text until the shared custom color field (#128) lands.
+/// The four color fields. Text, stroke and background carry a
+/// two-stop gradient mode; shadows are solid-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ColorField {
     Text,
@@ -220,6 +266,25 @@ pub(crate) enum ColorField {
 impl ColorField {
     /// Every color field, in render order.
     const ALL: [Self; 4] = [Self::Text, Self::Stroke, Self::Bg, Self::Shadow];
+
+    /// The gradient-capable fields, in render order
+    /// (shadows are solid-only, legacy parity).
+    const GRADIENT: [Self; 3] = [Self::Text, Self::Stroke, Self::Bg];
+
+    /// Stable id fragment for debug selectors and control ids.
+    fn id(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Stroke => "stroke",
+            Self::Bg => "bg",
+            Self::Shadow => "shadow",
+        }
+    }
+
+    /// Whether this field has a stored gradient mode.
+    fn gradient_capable(self) -> bool {
+        !matches!(self, Self::Shadow)
+    }
 
     /// The field's RGBA bytes in a style.
     fn value(self, style: &EntryStyle) -> [u8; 4] {
@@ -240,6 +305,132 @@ impl ColorField {
             Self::Shadow => style.shadow_color = value,
         }
     }
+
+    /// Whether the style draws this field as a gradient.
+    fn gradient(self, style: &EntryStyle) -> bool {
+        match self {
+            Self::Text => style.text_gradient,
+            Self::Stroke => style.stroke_gradient,
+            Self::Bg => style.bg_gradient,
+            Self::Shadow => false,
+        }
+    }
+
+    /// Toggle the gradient mode (shadows ignore it).
+    fn set_gradient(self, style: &mut EntryStyle, enabled: bool) {
+        match self {
+            Self::Text => style.text_gradient = enabled,
+            Self::Stroke => style.stroke_gradient = enabled,
+            Self::Bg => style.bg_gradient = enabled,
+            Self::Shadow => {}
+        }
+    }
+
+    /// One gradient stop's RGBA bytes.
+    fn gradient_stop(self, style: &EntryStyle, stop: GradientStop) -> [u8; 4] {
+        match (self, stop) {
+            (Self::Text, GradientStop::Start) => style.gradient_a,
+            (Self::Text, GradientStop::End) => style.gradient_b,
+            (Self::Stroke, GradientStop::Start) => style.stroke_gradient_a,
+            (Self::Stroke, GradientStop::End) => style.stroke_gradient_b,
+            (Self::Bg, GradientStop::Start) => style.bg_gradient_a,
+            (Self::Bg, GradientStop::End) => style.bg_gradient_b,
+            (Self::Shadow, _) => self.value(style),
+        }
+    }
+
+    /// Replace one gradient stop's RGBA bytes.
+    fn set_gradient_stop(self, style: &mut EntryStyle, stop: GradientStop, value: [u8; 4]) {
+        match (self, stop) {
+            (Self::Text, GradientStop::Start) => style.gradient_a = value,
+            (Self::Text, GradientStop::End) => style.gradient_b = value,
+            (Self::Stroke, GradientStop::Start) => style.stroke_gradient_a = value,
+            (Self::Stroke, GradientStop::End) => style.stroke_gradient_b = value,
+            (Self::Bg, GradientStop::Start) => style.bg_gradient_a = value,
+            (Self::Bg, GradientStop::End) => style.bg_gradient_b = value,
+            (Self::Shadow, _) => {}
+        }
+    }
+
+    /// The gradient angle in degrees.
+    fn gradient_angle(self, style: &EntryStyle) -> f32 {
+        match self {
+            Self::Text => style.gradient_angle,
+            Self::Stroke => style.stroke_gradient_angle,
+            Self::Bg => style.bg_gradient_angle,
+            Self::Shadow => 0.0,
+        }
+    }
+
+    /// The numeric field editing this field's gradient angle.
+    fn gradient_angle_field(self) -> Option<NumberField> {
+        match self {
+            Self::Text => Some(NumberField::TextGradientAngle),
+            Self::Stroke => Some(NumberField::StrokeGradientAngle),
+            Self::Bg => Some(NumberField::BgGradientAngle),
+            Self::Shadow => None,
+        }
+    }
+
+}
+
+/// One end of a two-stop gradient.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GradientStop {
+    Start,
+    End,
+}
+
+impl GradientStop {
+    const ALL: [Self; 2] = [Self::Start, Self::End];
+}
+
+/// The value a retained color picker edits: a solid field
+/// or one gradient stop of a gradient-capable field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PickerTarget {
+    Solid(ColorField),
+    Gradient(ColorField, GradientStop),
+}
+
+impl PickerTarget {
+    fn value(self, style: &EntryStyle) -> [u8; 4] {
+        match self {
+            Self::Solid(field) => field.value(style),
+            Self::Gradient(field, stop) => field.gradient_stop(style, stop),
+        }
+    }
+
+    fn set(self, style: &mut EntryStyle, value: [u8; 4]) {
+        match self {
+            Self::Solid(field) => field.set(style, value),
+            Self::Gradient(field, stop) => field.set_gradient_stop(style, stop, value),
+        }
+    }
+
+}
+
+/// Convert domain RGBA bytes to a GPUI color at the UI boundary.
+fn rgba_to_hsla([r, g, b, a]: [u8; 4]) -> Hsla {
+    Rgba {
+        r: f32::from(r) / 255.0,
+        g: f32::from(g) / 255.0,
+        b: f32::from(b) / 255.0,
+        a: f32::from(a) / 255.0,
+    }
+    .into()
+}
+
+/// Convert a picked GPUI color back to domain RGBA bytes.
+fn hsla_to_rgba(color: Hsla) -> [u8; 4] {
+    let rgba: Rgba = color.into();
+    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [
+        channel(rgba.r),
+        channel(rgba.g),
+        channel(rgba.b),
+        channel(rgba.a),
+    ]
 }
 
 /// Canonical display text for a style number: integers
@@ -261,7 +452,13 @@ fn canonical_number(field: NumberField, raw: &str) -> Option<f32> {
     if !parsed.is_finite() {
         return None;
     }
-    if field == NumberField::ShadowAngle {
+    if matches!(
+        field,
+        NumberField::ShadowAngle
+            | NumberField::TextGradientAngle
+            | NumberField::StrokeGradientAngle
+            | NumberField::BgGradientAngle
+    ) {
         return Some(parsed.rem_euclid(360.0));
     }
     let (min, max) = field.bounds();
@@ -286,21 +483,62 @@ fn effective_caps(caps: easyscanlate_model::CapsMode) -> easyscanlate_model::Cap
     }
 }
 
-/// Font families offered by the picker: the bundled
-/// families in model order, plus the preset's own family
-/// when it is a custom (system) font not in that list, so
-/// a legacy preset's selection round-trips.
-fn font_options_for(family: Option<&str>) -> Vec<String> {
-    let mut options: Vec<String> = BUNDLED_FONTS.iter().map(|family| family.to_string()).collect();
-    if let Some(family) = family {
-        let family = family.trim();
-        if !family.is_empty()
-            && !options.iter().any(|option| option.eq_ignore_ascii_case(family))
+/// All font families the text system can resolve, with the
+/// bundled families guaranteed present (they are registered
+/// before the first window).
+fn installed_font_families(cx: &App) -> Vec<String> {
+    let mut families = cx.text_system().all_font_names();
+    for bundled in BUNDLED_FONTS {
+        if !families
+            .iter()
+            .any(|family| family.eq_ignore_ascii_case(bundled))
         {
-            options.push(family.to_string());
+            families.push((*bundled).to_string());
         }
     }
-    options
+    families.sort_unstable();
+    families.dedup();
+    families
+}
+
+/// Picker items: the Featured group in bundled order, then
+/// All fonts deduped against it. A stored family missing
+/// from the live list (not yet loaded, or removed from the
+/// system) stays selectable in All fonts. Group headers are
+/// non-interactive rows; every family row previews in its
+/// own face through the item trait's row renderer.
+fn font_items(installed: &[String], current: Option<&str>) -> Vec<FontOption> {
+    let (featured_ix, rest_ix) = partition_featured_fonts(installed);
+    let mut featured: Vec<String> = featured_ix
+        .iter()
+        .map(|&index| installed[index].clone())
+        .collect();
+    let mut rest: Vec<String> = rest_ix
+        .iter()
+        .map(|&index| installed[index].clone())
+        .collect();
+    if let Some(current) = current.map(str::trim)
+        && !current.is_empty()
+        && !installed
+            .iter()
+            .any(|family| family.eq_ignore_ascii_case(current))
+        && !featured
+            .iter()
+            .any(|family| family.eq_ignore_ascii_case(current))
+        && !rest
+            .iter()
+            .any(|family| family.eq_ignore_ascii_case(current))
+    {
+        rest.push(current.to_string());
+    }
+    featured.dedup();
+
+    let mut items = Vec::with_capacity(2 + featured.len() + rest.len());
+    items.push(FontOption::header(FEATURED_FONTS_LABEL));
+    items.extend(featured.into_iter().map(FontOption::family));
+    items.push(FontOption::header(ALL_FONTS_LABEL));
+    items.extend(rest.into_iter().map(FontOption::family));
+    items
 }
 
 /// The family the picker displays for a style: the stored
@@ -313,6 +551,13 @@ fn display_font_family(style: &EntryStyle) -> String {
     }
 }
 
+/// Face availability for the family the style actually renders in
+/// (an unset family resolves to the model default).
+fn style_font_support(style: &EntryStyle) -> FontSupport {
+    let family = display_font_family(style);
+    font_support(Some(family.as_str()))
+}
+
 /// Derived slot label. Presets are unnamed in the domain
 /// type, so the slot number is the name.
 fn preset_label(index: usize, filled: bool) -> String {
@@ -323,29 +568,43 @@ fn preset_label(index: usize, filled: bool) -> String {
     }
 }
 
-/// One preset dropdown option (slot index + derived label).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PresetOption {
-    index: usize,
-    label: String,
-}
-
-fn preset_options_for(slots: &[Option<EntryStyle>]) -> Vec<PresetOption> {
-    slots
-        .iter()
-        .enumerate()
-        .map(|(index, slot)| PresetOption {
-            index,
-            label: preset_label(index, slot.is_some()),
-        })
-        .collect()
-}
-
-/// One font dropdown option. Local wrapper for the kit
-/// item trait (orphan rules; OCR-tab precedent).
+/// One font dropdown row: a non-selectable group header or
+/// a family whose row previews in its own face.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FontOption {
     family: String,
+    header: bool,
+}
+
+impl FontOption {
+    fn header(label: &str) -> Self {
+        Self {
+            family: label.to_string(),
+            header: true,
+        }
+    }
+
+    fn family(family: String) -> Self {
+        Self {
+            family,
+            header: false,
+        }
+    }
+
+    /// The dropdown row: a muted group header, or the family name
+    /// previewed in its own face.
+    fn row(&self, cx: &App) -> gpui_kit::Div {
+        if self.header {
+            div()
+                .text_size(TEXT_SMALL)
+                .text_color(cx.theme().muted_foreground)
+                .child(self.title())
+        } else {
+            div()
+                .font_family(SharedString::from(self.family.clone()))
+                .child(self.title())
+        }
+    }
 }
 
 impl SearchableListItem for FontOption {
@@ -358,71 +617,101 @@ impl SearchableListItem for FontOption {
     fn value(&self) -> &String {
         &self.family
     }
+
+    fn disabled(&self) -> bool {
+        self.header
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        if self.header {
+            query.trim().is_empty()
+        } else {
+            self.family
+                .to_lowercase()
+                .contains(&query.to_lowercase())
+        }
+    }
+
+    fn render(&self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.row(cx)
+    }
+
+    fn render_highlighted(
+        &self,
+        _query: &str,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
+        self.row(cx)
+    }
 }
 
-/// One alignment dropdown option.
+/// Per-family Bold/Italic face availability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct AlignOption(TextAlign);
+struct FontSupport {
+    has_bold: bool,
+    has_italic: bool,
+    has_bold_italic: bool,
+}
 
-impl SearchableListItem for AlignOption {
-    type Value = TextAlign;
-
-    fn title(&self) -> SharedString {
-        SharedString::from(self.0.label())
+impl FontSupport {
+    fn full() -> Self {
+        Self {
+            has_bold: true,
+            has_italic: true,
+            has_bold_italic: true,
+        }
     }
 
-    fn value(&self) -> &TextAlign {
-        &self.0
+    /// True when Bold and Italic exist separately but no combined
+    /// BoldItalic face exists: the two toggles act as an exclusive
+    /// switcher (enabling one clears the other), legacy parity.
+    fn is_exclusive(self) -> bool {
+        self.has_bold && self.has_italic && !self.has_bold_italic
     }
 }
 
-/// Alignment options in the model's label order.
-fn align_options() -> Vec<AlignOption> {
-    TextAlign::LABELS
-        .iter()
-        .map(|label| AlignOption(TextAlign::from_label(label)))
-        .collect()
+/// Bold/Italic availability for a family. The bundled faces are
+/// scanned once with cosmic-text's font database (the same data the
+/// renderer uses). System families have no face inventory exposed by
+/// GPUI's text system, so they report full support optimistically
+/// (legacy behavior for not-yet-loaded families).
+fn font_support(family: Option<&str>) -> FontSupport {
+    let Some(family) = family.map(str::trim).filter(|family| !family.is_empty()) else {
+        return FontSupport::full();
+    };
+    bundled_font_support(family).unwrap_or_else(FontSupport::full)
 }
 
-/// One caps dropdown option.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CapsOption(easyscanlate_model::CapsMode);
+fn bundled_font_support(family: &str) -> Option<FontSupport> {
+    use cosmic_text::fontdb::{Database, Style};
 
-impl SearchableListItem for CapsOption {
-    type Value = easyscanlate_model::CapsMode;
-
-    fn title(&self) -> SharedString {
-        SharedString::from(self.0.label())
-    }
-
-    fn value(&self) -> &easyscanlate_model::CapsMode {
-        &self.0
-    }
-}
-
-/// Caps modes offered by the picker, in legacy order.
-/// 'SmallCaps' is a legacy loaded value only (see
-/// 'effective_caps'); the model does not offer it in new
-/// picks.
-fn caps_options() -> Vec<CapsOption> {
-    use easyscanlate_model::CapsMode;
-    [CapsMode::None, CapsMode::AllCaps, CapsMode::TitleCase]
-        .into_iter()
-        .map(CapsOption)
-        .collect()
-}
-
-/// One preset dropdown option extracted for the kit trait.
-impl SearchableListItem for PresetOption {
-    type Value = usize;
-
-    fn title(&self) -> SharedString {
-        SharedString::from(self.label.clone())
-    }
-
-    fn value(&self) -> &usize {
-        &self.index
-    }
+    static SUPPORT: OnceLock<HashMap<String, FontSupport>> = OnceLock::new();
+    let support = SUPPORT.get_or_init(|| {
+        let mut database = Database::new();
+        for bytes in crate::fonts::BUNDLED_FONT_FACES {
+            database.load_font_data(bytes.to_vec());
+        }
+        let mut support: HashMap<String, FontSupport> = HashMap::new();
+        for face in database.faces() {
+            let bold = face.weight.0 >= 600;
+            let italic = matches!(face.style, Style::Italic | Style::Oblique);
+            for (name, _) in &face.families {
+                let entry = support
+                    .entry(name.to_lowercase())
+                    .or_insert(FontSupport {
+                        has_bold: false,
+                        has_italic: false,
+                        has_bold_italic: false,
+                    });
+                entry.has_bold |= bold;
+                entry.has_italic |= italic;
+                entry.has_bold_italic |= bold && italic;
+            }
+        }
+        support
+    });
+    support.get(&family.to_lowercase()).copied()
 }
 
 /// Field descriptors owned by this tab, in render order
@@ -443,7 +732,7 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         label: "Alignment",
         tab: SettingsTab::Appearance,
         keywords: &["styling", "style", "align", "alignment", "circular", "center", "left", "right"],
-        control_kind: ControlKind::Select,
+        control_kind: ControlKind::RadioGroup,
         validation: FieldValidation::None,
     },
     FieldDescriptor {
@@ -451,7 +740,7 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         label: "Case",
         tab: SettingsTab::Appearance,
         keywords: &["styling", "style", "caps", "case", "uppercase", "allcaps", "titlecase"],
-        control_kind: ControlKind::Select,
+        control_kind: ControlKind::RadioGroup,
         validation: FieldValidation::None,
     },
     FieldDescriptor {
@@ -503,12 +792,52 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         validation: FieldValidation::Range { min: 0.0, max: 20.0 },
     },
     FieldDescriptor {
+        id: "style_text_gradient",
+        label: "Fill gradient",
+        tab: SettingsTab::Appearance,
+        keywords: &["styling", "style", "fill", "text", "gradient", "two", "color"],
+        control_kind: ControlKind::Switch,
+        validation: FieldValidation::None,
+    },
+    FieldDescriptor {
         id: "style_text_color",
         label: "Fill color",
         tab: SettingsTab::Appearance,
         keywords: &["styling", "style", "fill", "text", "color", "hex"],
         control_kind: ControlKind::ColorField,
         validation: FieldValidation::NonEmpty,
+    },
+    FieldDescriptor {
+        id: "style_text_gradient_a",
+        label: "Fill gradient start",
+        tab: SettingsTab::Appearance,
+        keywords: &["styling", "style", "fill", "text", "gradient", "start", "color"],
+        control_kind: ControlKind::ColorField,
+        validation: FieldValidation::NonEmpty,
+    },
+    FieldDescriptor {
+        id: "style_text_gradient_b",
+        label: "Fill gradient end",
+        tab: SettingsTab::Appearance,
+        keywords: &["styling", "style", "fill", "text", "gradient", "end", "color"],
+        control_kind: ControlKind::ColorField,
+        validation: FieldValidation::NonEmpty,
+    },
+    FieldDescriptor {
+        id: "style_text_gradient_angle",
+        label: "Fill gradient angle",
+        tab: SettingsTab::Appearance,
+        keywords: &["styling", "style", "fill", "text", "gradient", "angle", "direction"],
+        control_kind: ControlKind::NumberInput,
+        validation: FieldValidation::Range { min: 0.0, max: 360.0 },
+    },
+    FieldDescriptor {
+        id: "style_stroke_gradient",
+        label: "Stroke gradient",
+        tab: SettingsTab::Appearance,
+        keywords: &["styling", "style", "stroke", "outline", "gradient", "two", "color"],
+        control_kind: ControlKind::Switch,
+        validation: FieldValidation::None,
     },
     FieldDescriptor {
         id: "style_stroke_color",
@@ -519,6 +848,30 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         validation: FieldValidation::NonEmpty,
     },
     FieldDescriptor {
+        id: "style_stroke_gradient_a",
+        label: "Stroke gradient start",
+        tab: SettingsTab::Appearance,
+        keywords: &["styling", "style", "stroke", "outline", "gradient", "start", "color"],
+        control_kind: ControlKind::ColorField,
+        validation: FieldValidation::NonEmpty,
+    },
+    FieldDescriptor {
+        id: "style_stroke_gradient_b",
+        label: "Stroke gradient end",
+        tab: SettingsTab::Appearance,
+        keywords: &["styling", "style", "stroke", "outline", "gradient", "end", "color"],
+        control_kind: ControlKind::ColorField,
+        validation: FieldValidation::NonEmpty,
+    },
+    FieldDescriptor {
+        id: "style_stroke_gradient_angle",
+        label: "Stroke gradient angle",
+        tab: SettingsTab::Appearance,
+        keywords: &["styling", "style", "stroke", "outline", "gradient", "angle", "direction"],
+        control_kind: ControlKind::NumberInput,
+        validation: FieldValidation::Range { min: 0.0, max: 360.0 },
+    },
+    FieldDescriptor {
         id: "style_stroke_width",
         label: "Stroke width",
         tab: SettingsTab::Appearance,
@@ -527,12 +880,44 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         validation: FieldValidation::Range { min: 0.0, max: 50.0 },
     },
     FieldDescriptor {
+        id: "style_bg_gradient",
+        label: "Background gradient",
+        tab: SettingsTab::Appearance,
+        keywords: &["styling", "style", "background", "bg", "bubble", "gradient", "two", "color"],
+        control_kind: ControlKind::Switch,
+        validation: FieldValidation::None,
+    },
+    FieldDescriptor {
         id: "style_bg_color",
         label: "Background color",
         tab: SettingsTab::Appearance,
         keywords: &["styling", "style", "background", "bg", "color", "hex", "bubble"],
         control_kind: ControlKind::ColorField,
         validation: FieldValidation::NonEmpty,
+    },
+    FieldDescriptor {
+        id: "style_bg_gradient_a",
+        label: "Background gradient start",
+        tab: SettingsTab::Appearance,
+        keywords: &["styling", "style", "background", "bg", "bubble", "gradient", "start", "color"],
+        control_kind: ControlKind::ColorField,
+        validation: FieldValidation::NonEmpty,
+    },
+    FieldDescriptor {
+        id: "style_bg_gradient_b",
+        label: "Background gradient end",
+        tab: SettingsTab::Appearance,
+        keywords: &["styling", "style", "background", "bg", "bubble", "gradient", "end", "color"],
+        control_kind: ControlKind::ColorField,
+        validation: FieldValidation::NonEmpty,
+    },
+    FieldDescriptor {
+        id: "style_bg_gradient_angle",
+        label: "Background gradient angle",
+        tab: SettingsTab::Appearance,
+        keywords: &["styling", "style", "background", "bg", "bubble", "gradient", "angle", "direction"],
+        control_kind: ControlKind::NumberInput,
+        validation: FieldValidation::Range { min: 0.0, max: 360.0 },
     },
     FieldDescriptor {
         id: "style_bg_radius",
@@ -587,7 +972,7 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         label: "Preset",
         tab: SettingsTab::Appearance,
         keywords: &["styling", "style", "preset", "slot", "saved"],
-        control_kind: ControlKind::Select,
+        control_kind: ControlKind::RadioGroup,
         validation: FieldValidation::None,
     },
     FieldDescriptor {
@@ -643,6 +1028,18 @@ fn color_input(
     })
 }
 
+/// Create one retained color picker for a solid field or gradient
+/// stop, seeded with the working copy's current bytes.
+fn color_picker(
+    window: &mut Window,
+    cx: &mut Context<StylingTab>,
+    target: PickerTarget,
+    style: &EntryStyle,
+) -> Entity<ColorPickerState> {
+    let value = rgba_to_hsla(target.value(style));
+    cx.new(|cx| ColorPickerState::new(window, cx).default_value(value))
+}
+
 fn input_is_focused(input: &Entity<InputState>, window: &mut Window, cx: &App) -> bool {
     input.read(cx).focus_handle(cx).is_focused(window)
 }
@@ -664,14 +1061,16 @@ pub(crate) struct StylingTab {
     /// section, `Some(query)` only the matching cards.
     search_filter: Option<String>,
     font_select: Entity<SelectState<SearchableVec<FontOption>>>,
-    align_select: Entity<SelectState<Vec<AlignOption>>>,
-    caps_select: Entity<SelectState<Vec<CapsOption>>>,
-    preset_select: Entity<SelectState<Vec<PresetOption>>>,
+    /// Retained pickers for every solid color and gradient stop.
+    pickers: Vec<(PickerTarget, Entity<ColorPickerState>)>,
     font_size_input: Entity<InputState>,
     line_height_input: Entity<InputState>,
     letter_spacing_input: Entity<InputState>,
+    text_gradient_angle_input: Entity<InputState>,
     stroke_width_input: Entity<InputState>,
+    stroke_gradient_angle_input: Entity<InputState>,
     bg_radius_input: Entity<InputState>,
+    bg_gradient_angle_input: Entity<InputState>,
     shadow_angle_input: Entity<InputState>,
     shadow_distance_input: Entity<InputState>,
     shadow_blur_input: Entity<InputState>,
@@ -681,10 +1080,7 @@ pub(crate) struct StylingTab {
     shadow_color_input: Entity<InputState>,
     /// Font families currently loaded into the select
     /// (rebuilt when a custom family appears).
-    font_options: Vec<String>,
-    /// Preset options currently loaded into the select
-    /// (rebuilt when slots change shape).
-    preset_options: Vec<PresetOption>,
+    installed_fonts: Vec<String>,
     write_error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -707,52 +1103,17 @@ impl StylingTab {
             .unwrap_or_default();
         let selected_preset = 0usize;
 
-        let font_options = font_options_for(working.font_family.as_deref());
+        let installed_fonts = installed_font_families(cx);
         let display_family = display_font_family(&working);
-        let font_row = font_options
+        let items = font_items(&installed_fonts, Some(display_family.as_str()));
+        let font_row = items
             .iter()
-            .position(|family| family == &display_family)
+            .position(|item| !item.header && item.family == display_family)
             .unwrap_or(0);
         let font_select = cx.new(|cx| {
             SelectState::new(
-                SearchableVec::new(
-                    font_options
-                        .iter()
-                        .map(|family| FontOption {
-                            family: family.clone(),
-                        })
-                        .collect::<Vec<FontOption>>(),
-                ),
+                SearchableVec::new(items),
                 Some(IndexPath::new(font_row)),
-                window,
-                cx,
-            )
-        });
-
-        let align_opts = align_options();
-        let align_row = align_opts
-            .iter()
-            .position(|option| option.0 == working.text_align)
-            .unwrap_or(0);
-        let align_select = cx.new(|cx| {
-            SelectState::new(align_opts, Some(IndexPath::new(align_row)), window, cx)
-        });
-
-        let caps_opts = caps_options();
-        let effective = effective_caps(working.caps);
-        let caps_row = caps_opts
-            .iter()
-            .position(|option| option.0 == effective)
-            .unwrap_or(0);
-        let caps_select =
-            cx.new(|cx| SelectState::new(caps_opts, Some(IndexPath::new(caps_row)), window, cx));
-
-        let preset_options = preset_options_for(&slots);
-        let preset_row = (!preset_options.is_empty()).then_some(selected_preset);
-        let preset_select = cx.new(|cx| {
-            SelectState::new(
-                preset_options.clone(),
-                preset_row.map(IndexPath::new),
                 window,
                 cx,
             )
@@ -767,9 +1128,27 @@ impl StylingTab {
             NumberField::LetterSpacing,
             working.letter_spacing,
         );
+        let text_gradient_angle_input = number_input(
+            window,
+            cx,
+            NumberField::TextGradientAngle,
+            working.gradient_angle,
+        );
         let stroke_width_input =
             number_input(window, cx, NumberField::StrokeWidth, working.stroke_width);
+        let stroke_gradient_angle_input = number_input(
+            window,
+            cx,
+            NumberField::StrokeGradientAngle,
+            working.stroke_gradient_angle,
+        );
         let bg_radius_input = number_input(window, cx, NumberField::BgRadius, working.bg_radius);
+        let bg_gradient_angle_input = number_input(
+            window,
+            cx,
+            NumberField::BgGradientAngle,
+            working.bg_gradient_angle,
+        );
         let shadow_angle_input =
             number_input(window, cx, NumberField::ShadowAngle, working.shadow_angle);
         let shadow_distance_input =
@@ -782,7 +1161,19 @@ impl StylingTab {
         let shadow_color_input =
             color_input(window, cx, ColorField::Shadow, working.shadow_color);
 
-        let mut subscriptions = Vec::with_capacity(17);
+        let mut pickers = Vec::with_capacity(10);
+        for field in ColorField::ALL {
+            let target = PickerTarget::Solid(field);
+            pickers.push((target, color_picker(window, cx, target, &working)));
+            if ColorField::GRADIENT.contains(&field) {
+                for stop in GradientStop::ALL {
+                    let target = PickerTarget::Gradient(field, stop);
+                    pickers.push((target, color_picker(window, cx, target, &working)));
+                }
+            }
+        }
+
+        let mut subscriptions = Vec::with_capacity(27);
         subscriptions.push(cx.subscribe_in(
             &font_select,
             window,
@@ -793,43 +1184,16 @@ impl StylingTab {
                 }
             },
         ));
-        subscriptions.push(cx.subscribe_in(
-            &align_select,
-            window,
-            |this, _state, event: &SelectEvent<Vec<AlignOption>>, window, cx| {
-                if let SelectEvent::Confirm(Some(align)) = event {
-                    let align = *align;
-                    this.select_text_align(align, window, cx);
-                }
-            },
-        ));
-        subscriptions.push(cx.subscribe_in(
-            &caps_select,
-            window,
-            |this, _state, event: &SelectEvent<Vec<CapsOption>>, window, cx| {
-                if let SelectEvent::Confirm(Some(caps)) = event {
-                    let caps = *caps;
-                    this.select_caps(caps, window, cx);
-                }
-            },
-        ));
-        subscriptions.push(cx.subscribe_in(
-            &preset_select,
-            window,
-            |this, _state, event: &SelectEvent<Vec<PresetOption>>, window, cx| {
-                if let SelectEvent::Confirm(Some(index)) = event {
-                    let index = *index;
-                    this.select_preset(index, window, cx);
-                }
-            },
-        ));
         for field in NumberField::ALL {
             let input = match field {
                 NumberField::FontSize => font_size_input.clone(),
                 NumberField::LineHeight => line_height_input.clone(),
                 NumberField::LetterSpacing => letter_spacing_input.clone(),
+                NumberField::TextGradientAngle => text_gradient_angle_input.clone(),
                 NumberField::StrokeWidth => stroke_width_input.clone(),
+                NumberField::StrokeGradientAngle => stroke_gradient_angle_input.clone(),
                 NumberField::BgRadius => bg_radius_input.clone(),
+                NumberField::BgGradientAngle => bg_gradient_angle_input.clone(),
                 NumberField::ShadowAngle => shadow_angle_input.clone(),
                 NumberField::ShadowDistance => shadow_distance_input.clone(),
                 NumberField::ShadowBlur => shadow_blur_input.clone(),
@@ -840,6 +1204,18 @@ impl StylingTab {
                 move |this, _state, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
                         this.commit_number(field, window, cx);
+                    }
+                },
+            ));
+        }
+        for (target, picker) in &pickers {
+            let target = *target;
+            subscriptions.push(cx.subscribe_in(
+                picker,
+                window,
+                move |this, _state, event: &ColorPickerEvent, window, cx| {
+                    if let ColorPickerEvent::Change(Some(color)) = event {
+                        this.apply_picker_color(target, *color, window, cx);
                     }
                 },
             ));
@@ -877,14 +1253,15 @@ impl StylingTab {
             selected_preset,
             search_filter: None,
             font_select,
-            align_select,
-            caps_select,
-            preset_select,
+            pickers,
             font_size_input,
             line_height_input,
             letter_spacing_input,
+            text_gradient_angle_input,
             stroke_width_input,
+            stroke_gradient_angle_input,
             bg_radius_input,
+            bg_gradient_angle_input,
             shadow_angle_input,
             shadow_distance_input,
             shadow_blur_input,
@@ -892,8 +1269,7 @@ impl StylingTab {
             stroke_color_input,
             bg_color_input,
             shadow_color_input,
-            font_options,
-            preset_options,
+            installed_fonts,
             write_error: None,
             _subscriptions: subscriptions,
         }
@@ -946,8 +1322,11 @@ impl StylingTab {
             NumberField::FontSize => &self.font_size_input,
             NumberField::LineHeight => &self.line_height_input,
             NumberField::LetterSpacing => &self.letter_spacing_input,
+            NumberField::TextGradientAngle => &self.text_gradient_angle_input,
             NumberField::StrokeWidth => &self.stroke_width_input,
+            NumberField::StrokeGradientAngle => &self.stroke_gradient_angle_input,
             NumberField::BgRadius => &self.bg_radius_input,
+            NumberField::BgGradientAngle => &self.bg_gradient_angle_input,
             NumberField::ShadowAngle => &self.shadow_angle_input,
             NumberField::ShadowDistance => &self.shadow_distance_input,
             NumberField::ShadowBlur => &self.shadow_blur_input,
@@ -1029,39 +1408,42 @@ impl StylingTab {
     /// among them (a custom family from a stored preset),
     /// so the selection can always be shown truthfully.
     fn ensure_font_options(&mut self, window: &mut Window, cx: &mut Context<Self>, family: &str) {
-        if self.font_options.iter().any(|option| option == family) {
+        if self
+            .installed_fonts
+            .iter()
+            .any(|option| option.eq_ignore_ascii_case(family))
+        {
             return;
         }
-        let options = font_options_for(Some(family));
-        self.font_options.clone_from(&options);
-        let items: Vec<FontOption> = options
-            .into_iter()
-            .map(|family| FontOption { family })
-            .collect();
+        self.installed_fonts.push(family.to_string());
+        self.installed_fonts.sort_unstable();
+        self.installed_fonts.dedup();
+        let items = font_items(&self.installed_fonts, Some(family));
         self.font_select.update(cx, |state, cx| {
             state.set_items(SearchableVec::new(items), window, cx);
         });
     }
 
-    /// Rebuild the preset select items when the slot
-    /// shape changed, keeping the selection on the
-    /// selected slot.
-    fn refresh_preset_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let options = {
-            let slots = self.settings.read(cx).settings().style_presets.as_slice();
-            preset_options_for(slots)
-        };
-        if options != self.preset_options {
-            self.preset_options.clone_from(&options);
-            self.preset_select.update(cx, |state, cx| {
-                state.set_items(options, window, cx);
-            });
-        }
-        let selected = self.selected_preset;
-        if self.preset_select.read(cx).selected_value().copied() != Some(selected) {
-            self.preset_select.update(cx, |state, cx| {
-                state.set_selected_value(&selected, window, cx);
-            });
+    /// The retained picker for 'target'.
+    fn picker_for(&self, target: PickerTarget) -> &Entity<ColorPickerState> {
+        &self
+            .pickers
+            .iter()
+            .find(|(candidate, _)| *candidate == target)
+            .expect("every color target has a retained picker")
+            .1
+    }
+
+    /// Reseed every retained picker from the working copy.
+    fn seed_pickers(&self, window: &mut Window, cx: &mut Context<Self>) {
+        for (target, picker) in &self.pickers {
+            let bytes = target.value(&self.working);
+            let current = picker.read(cx).value().map(hsla_to_rgba);
+            if current != Some(bytes) {
+                picker.update(cx, |state, cx| {
+                    state.set_value(rgba_to_hsla(bytes), window, cx);
+                });
+            }
         }
     }
 
@@ -1071,30 +1453,20 @@ impl StylingTab {
     /// input keeps its in-progress draft (the settings
     /// sync path; blur commits the draft afterwards).
     fn seed_controls(&mut self, window: &mut Window, cx: &mut Context<Self>, force: bool) {
-        let selected = self.selected_preset;
-        if self.preset_select.read(cx).selected_value().copied() != Some(selected) {
-            self.preset_select.update(cx, |state, cx| {
-                state.set_selected_value(&selected, window, cx);
-            });
-        }
         let display_family = display_font_family(&self.working);
         self.ensure_font_options(window, cx, &display_family);
-        if self.font_select.read(cx).selected_value().cloned() != Some(display_family.clone()) {
-            let family = display_family.clone();
+        // Use the installed family's canonical casing so a stored
+        // case-variant still selects its row.
+        let selected_family = self
+            .installed_fonts
+            .iter()
+            .find(|family| family.eq_ignore_ascii_case(&display_family))
+            .cloned()
+            .unwrap_or(display_family);
+        if self.font_select.read(cx).selected_value().cloned() != Some(selected_family.clone()) {
+            let family = selected_family;
             self.font_select.update(cx, |state, cx| {
                 state.set_selected_value(&family, window, cx);
-            });
-        }
-        let align = self.working.text_align;
-        if self.align_select.read(cx).selected_value().copied() != Some(align) {
-            self.align_select.update(cx, |state, cx| {
-                state.set_selected_value(&align, window, cx);
-            });
-        }
-        let caps = effective_caps(self.working.caps);
-        if self.caps_select.read(cx).selected_value().copied() != Some(caps) {
-            self.caps_select.update(cx, |state, cx| {
-                state.set_selected_value(&caps, window, cx);
             });
         }
         for field in NumberField::ALL {
@@ -1117,6 +1489,7 @@ impl StylingTab {
                 self.set_input_text(&input, text, window, cx);
             }
         }
+        self.seed_pickers(window, cx);
     }
 
     /// Reload the working copy and controls from the
@@ -1145,13 +1518,6 @@ impl StylingTab {
                 .cloned()
                 .flatten()
                 .unwrap_or_default();
-        }
-        let options = preset_options_for(&slots);
-        if options != self.preset_options {
-            self.preset_options.clone_from(&options);
-            self.preset_select.update(cx, |state, cx| {
-                state.set_items(options, window, cx);
-            });
         }
         self.seed_controls(window, cx, false);
         cx.notify();
@@ -1197,7 +1563,6 @@ impl StylingTab {
             SettingsWriteOutcome::Written { .. } | SettingsWriteOutcome::Unchanged => {
                 self.selected_preset = target;
                 self.write_error = None;
-                self.refresh_preset_options(window, cx);
                 self.seed_controls(window, cx, true);
                 cx.notify();
                 true
@@ -1232,7 +1597,6 @@ impl StylingTab {
             SettingsWriteOutcome::Written { .. } | SettingsWriteOutcome::Unchanged => {
                 self.working = EntryStyle::default();
                 self.write_error = None;
-                self.refresh_preset_options(window, cx);
                 self.seed_controls(window, cx, true);
                 cx.notify();
                 true
@@ -1267,40 +1631,26 @@ impl StylingTab {
         ok
     }
 
-    /// Alignment select handler (see 'select_font').
+    /// Alignment segmented handler (see 'select_font').
     pub(crate) fn select_text_align(
         &mut self,
         align: TextAlign,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let ok = self.apply_working(cx, |style| style.text_align = align);
-        if !ok {
-            let stored = self.working.text_align;
-            self.align_select.update(cx, |state, cx| {
-                state.set_selected_value(&stored, window, cx);
-            });
-        }
-        ok
+        self.apply_working(cx, |style| style.text_align = align)
     }
 
-    /// Case select handler (see 'select_font'). The
+    /// Case segmented handler (see 'select_font'). The
     /// legacy stored 'SmallCaps' re-commits as 'AllCaps'
     /// when the user picks a case (see 'effective_caps').
     pub(crate) fn select_caps(
         &mut self,
-        caps: easyscanlate_model::CapsMode,
-        window: &mut Window,
+        caps: CapsMode,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let ok = self.apply_working(cx, |style| style.caps = caps);
-        if !ok {
-            let stored = effective_caps(self.working.caps);
-            self.caps_select.update(cx, |state, cx| {
-                state.set_selected_value(&stored, window, cx);
-            });
-        }
-        ok
+        self.apply_working(cx, |style| style.caps = caps)
     }
 
     /// Auto-size switch handler.
@@ -1308,14 +1658,63 @@ impl StylingTab {
         self.apply_working(cx, |style| style.auto_size = value)
     }
 
-    /// Bold switch handler.
+    /// Bold switch handler. Families with Bold + Italic but no
+    /// combined BoldItalic face act as an exclusive switcher.
     pub(crate) fn set_bold(&mut self, value: bool, cx: &mut Context<Self>) -> bool {
-        self.apply_working(cx, |style| style.bold = value)
+        let clear_italic = value && style_font_support(&self.working).is_exclusive();
+        self.apply_working(cx, |style| {
+            style.bold = value;
+            if clear_italic {
+                style.italic = false;
+            }
+        })
     }
 
-    /// Italic switch handler.
+    /// Italic switch handler (see 'set_bold').
     pub(crate) fn set_italic(&mut self, value: bool, cx: &mut Context<Self>) -> bool {
-        self.apply_working(cx, |style| style.italic = value)
+        let clear_bold = value && style_font_support(&self.working).is_exclusive();
+        self.apply_working(cx, |style| {
+            style.italic = value;
+            if clear_bold {
+                style.bold = false;
+            }
+        })
+    }
+
+    /// Gradient-mode switch handler (solid-only Shadow ignores it).
+    pub(crate) fn set_gradient(
+        &mut self,
+        field: ColorField,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.apply_working(cx, |style| field.set_gradient(style, enabled))
+    }
+
+    /// Apply a picked color to a solid field or gradient stop and
+    /// persist it once. A failed write resets the picker to the
+    /// stored value so the control never claims the change.
+    fn apply_picker_color(
+        &mut self,
+        target: PickerTarget,
+        color: Hsla,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let previous = self.working.clone();
+        let value = hsla_to_rgba(color);
+        let ok = self.apply_working(cx, |style| target.set(style, value));
+        if let PickerTarget::Solid(field) = target {
+            let stored = field.value(&self.working);
+            let input = self.color_input_for(field).clone();
+            self.set_input_text(&input, format_hex_rgba(stored), window, cx);
+        }
+        if !ok {
+            let picker = self.picker_for(target).clone();
+            let stored = rgba_to_hsla(target.value(&previous));
+            picker.update(cx, |state, cx| state.set_value(stored, window, cx));
+        }
+        ok
     }
 
     /// Shadow switch handler.
@@ -1383,6 +1782,7 @@ impl StylingTab {
                 field.set(&mut self.working, value);
                 if self.persist_working(cx) {
                     self.set_input_text(&input, format_hex_rgba(value), window, cx);
+                    self.seed_pickers(window, cx);
                 } else {
                     self.working = previous;
                     self.set_input_text(&input, format_hex_rgba(current), window, cx);
@@ -1414,7 +1814,7 @@ impl StylingTab {
             .child(div().child(title))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().muted_foreground)
                     .child(subtitle),
             )
@@ -1425,13 +1825,15 @@ impl StylingTab {
         cx: &mut Context<Self>,
         id: &'static str,
         label: &'static str,
-        help: &'static str,
+        help: impl Into<SharedString>,
         checked: bool,
+        enabled: bool,
         apply: F,
     ) -> impl IntoElement
     where
         F: Fn(&mut Self, bool, &mut Context<Self>) -> bool + 'static,
     {
+        let help: SharedString = help.into();
         div()
             .flex()
             .flex_col()
@@ -1444,6 +1846,7 @@ impl StylingTab {
                     .child(
                         Switch::new(id)
                             .checked(checked)
+                            .disabled(!enabled)
                             .label(label)
                             .on_change(cx.listener(move |this, next, _window, cx| {
                                 apply(this, *next, cx);
@@ -1452,10 +1855,91 @@ impl StylingTab {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
-                    .child(help.to_string()),
+                    .child(help),
             )
+    }
+
+    /// Muted caption above a paired control.
+    fn caption(&self, label: &'static str, cx: &App) -> impl IntoElement {
+        div()
+            .text_size(TEXT_SMALL)
+            .text_color(cx.theme().muted_foreground)
+            .child(label)
+    }
+
+    /// One row of visible choice segments with a label and helper.
+    fn choice_row(
+        &self,
+        cx: &mut Context<Self>,
+        label: &'static str,
+        helper: &'static str,
+        control: impl IntoElement,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .items_center()
+                    .child(div().flex_1().child(label))
+                    .child(div().w(CONTROL_WIDTH).child(control)),
+            )
+            .child(
+                div()
+                    .text_size(TEXT_SMALL)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(helper),
+            )
+    }
+
+    fn align_button(
+        &self,
+        cx: &mut Context<Self>,
+        id: &'static str,
+        icon: IconName,
+        tooltip: &'static str,
+        align: TextAlign,
+    ) -> Button {
+        Button::new(id)
+            .small()
+            .icon(icon)
+            .tooltip(tooltip)
+            .accessibility_label(tooltip)
+            .selected(self.working.text_align == align)
+            .flex_1()
+            .on_click(cx.listener(move |this, _event, window, cx| {
+                this.select_text_align(align, window, cx);
+            }))
+    }
+
+    fn caps_button(
+        &self,
+        cx: &mut Context<Self>,
+        id: &'static str,
+        label: &'static str,
+        tooltip: &'static str,
+        caps: CapsMode,
+    ) -> Button {
+        Button::new(id)
+            .small()
+            .label(label)
+            .tooltip(tooltip)
+            .accessibility_label(tooltip)
+            .selected(effective_caps(self.working.caps) == caps)
+            .flex_1()
+            .on_click(cx.listener(move |this, _event, window, cx| {
+                let next = if effective_caps(this.working.caps) == caps {
+                    CapsMode::None
+                } else {
+                    caps
+                };
+                this.select_caps(next, window, cx);
+            }))
     }
 
     /// One select row: label + helper with the select on
@@ -1481,7 +1965,7 @@ impl StylingTab {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(helper.to_string()),
             )
@@ -1502,13 +1986,25 @@ impl StylingTab {
                 "Letter spacing",
                 "Extra space between glyphs in image pixels (0-20).",
             ),
+            NumberField::TextGradientAngle => (
+                "Fill gradient angle",
+                "Gradient direction in degrees (0-360; 90 is left to right).",
+            ),
             NumberField::StrokeWidth => (
                 "Stroke width",
                 "Stroke thickness in image pixels (0-50; 0 disables the stroke).",
             ),
+            NumberField::StrokeGradientAngle => (
+                "Stroke gradient angle",
+                "Gradient direction in degrees (0-360; 90 is left to right).",
+            ),
             NumberField::BgRadius => (
                 "Corner radius",
                 "Background corner radius in image pixels (0-100).",
+            ),
+            NumberField::BgGradientAngle => (
+                "Background gradient angle",
+                "Gradient direction in degrees (0-360; 90 is left to right).",
             ),
             NumberField::ShadowAngle => {
                 ("Shadow direction", "Direction in degrees (0-360).")
@@ -1541,16 +2037,18 @@ impl StylingTab {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(helper.to_string()),
             )
     }
 
-    /// One hex color row: label + helper with the hex
-    /// input on the right. The visual picker is the
-    /// shared custom color field (#128); until it lands
-    /// these rows edit the domain hex form directly.
+    /// One color row: label + helper, a swatch picker with the
+    /// editable hex field (or the gradient preview while a gradient
+    /// is on), and, for gradient-capable fields, the Gradient switch
+    /// plus the stop/angle editor. The solid value is preserved and
+    /// hidden while the gradient is active, so a gradient preset no
+    /// longer displays its unused solid colour.
     fn color_row(&self, field: ColorField, cx: &mut Context<Self>) -> impl IntoElement {
         let (label, helper) = match field {
             ColorField::Text => ("Fill color", "Solid text fill as hex (e.g. #000000) or None."),
@@ -1565,42 +2063,306 @@ impl StylingTab {
                 "Shadow color as hex with alpha (e.g. #000000BF) or None.",
             ),
         };
-        div()
+        let gradient = field.gradient(&self.working);
+        let control: AnyElement = if gradient {
+            let selector = format!("styling-{}-gradient-preview", field.id());
+            div()
+                .debug_selector(move || selector.clone())
+                .child(self.gradient_swatch(field, cx))
+                .into_any_element()
+        } else {
+            let selector = format!("styling-{}-swatch", field.id());
+            div()
+                .debug_selector(move || selector.clone())
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    ColorPicker::new(self.picker_for(PickerTarget::Solid(field)))
+                        .small()
+                        .accessibility_label(label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(self.color_input_for(field)).small()),
+                )
+                .into_any_element()
+        };
+
+        let mut root = div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_2()
             .child(
                 div()
                     .flex()
                     .gap_3()
                     .items_center()
                     .child(div().flex_1().child(label))
-                    .child(div().w(CONTROL_WIDTH).child(Input::new(self.color_input_for(field)))),
+                    .child(div().w(CONTROL_WIDTH).child(control)),
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(helper.to_string()),
+            );
+        if field.gradient_capable() {
+            let switch_id = SharedString::from(format!("styling-{}-gradient", field.id()));
+            let hint = if gradient {
+                "Two-stop gradient. Switch off to edit the solid colour."
+            } else {
+                "Switch on to edit a two-stop gradient."
+            };
+            root = root.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Switch::new(switch_id)
+                            .checked(gradient)
+                            .label("Gradient")
+                            .on_change(cx.listener(move |this, next, _window, cx| {
+                                this.set_gradient(field, *next, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(TEXT_SMALL)
+                            .text_color(cx.theme().muted_foreground)
+                            .child(hint),
+                    ),
+            );
+            if gradient {
+                root = root.child(self.gradient_editor(field, cx));
+            }
+        }
+        root
+    }
+
+    /// The two-stop gradient preview strip (start -> end at the
+    /// stored angle).
+    fn gradient_swatch(&self, field: ColorField, cx: &App) -> impl IntoElement {
+        let start = field.gradient_stop(&self.working, GradientStop::Start);
+        let end = field.gradient_stop(&self.working, GradientStop::End);
+        let angle = field.gradient_angle(&self.working);
+        div()
+            .h(px(24.0))
+            .w_full()
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(linear_gradient(
+                angle,
+                linear_color_stop(rgba_to_hsla(start), 0.0),
+                linear_color_stop(rgba_to_hsla(end), 1.0),
+            ))
+    }
+
+    /// Start/end picker fields plus the gradient angle.
+    fn gradient_editor(&self, field: ColorField, cx: &mut Context<Self>) -> impl IntoElement {
+        let field_id = field.id();
+        let start_target = PickerTarget::Gradient(field, GradientStop::Start);
+        let end_target = PickerTarget::Gradient(field, GradientStop::End);
+        let angle_field = field
+            .gradient_angle_field()
+            .expect("gradient-capable field has an angle");
+        let start_selector = format!("styling-{field_id}-gradient-start");
+        let end_selector = format!("styling-{field_id}-gradient-end");
+        let angle_selector = format!("styling-{field_id}-gradient-angle");
+        div()
+            .flex()
+            .flex_row()
+            .gap_3()
+            .items_end()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .debug_selector(move || start_selector.clone())
+                    .child(self.caption("Start", cx))
+                    .child(
+                        ColorSelect::new(self.picker_for(start_target))
+                            .small()
+                            .accessibility_label(format!("{field_id} gradient start")),
+                    ),
             )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .debug_selector(move || end_selector.clone())
+                    .child(self.caption("End", cx))
+                    .child(
+                        ColorSelect::new(self.picker_for(end_target))
+                            .small()
+                            .accessibility_label(format!("{field_id} gradient end")),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(88.0))
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .debug_selector(move || angle_selector.clone())
+                    .child(self.caption("Angle", cx))
+                    .child(
+                        NumberInput::new(self.input_for(angle_field))
+                            .small()
+                            .accessibility_label("Gradient angle"),
+                    ),
+            )
+    }
+
+    /// One preset swatch: the slot's bubble (solid or gradient) with
+    /// "Aa" in its text colour, outlined when selected. Clicking
+    /// selects the slot for editing (it does not apply it to entries).
+    fn preset_tile(
+        &self,
+        index: usize,
+        slot: &Option<EntryStyle>,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let filled = slot.is_some();
+        let style = slot.clone().unwrap_or_default();
+        let background: Background = if filled && style.bg_gradient {
+            linear_gradient(
+                style.bg_gradient_angle,
+                linear_color_stop(rgba_to_hsla(style.bg_gradient_a), 0.0),
+                linear_color_stop(rgba_to_hsla(style.bg_gradient_b), 1.0),
+            )
+        } else if filled {
+            rgba_to_hsla(style.bg_color).into()
+        } else {
+            cx.theme().muted.into()
+        };
+        let glyph_color = if filled {
+            rgba_to_hsla(if style.text_gradient {
+                style.gradient_a
+            } else {
+                style.text_color
+            })
+        } else {
+            cx.theme().muted_foreground
+        };
+        let border = if selected {
+            cx.theme().primary
+        } else {
+            cx.theme().border
+        };
+        let family = crate::fonts::entry_font_family(&style).to_string();
+        let glyph = if filled { "Aa" } else { "\u{00B7}" };
+        div()
+            .id(("styling-preset-tile", index))
+            .debug_selector(move || format!("styling-preset-tile-{index}"))
+            .w(px(44.0))
+            .h(px(44.0))
+            .flex_none()
+            .rounded(px(6.0))
+            .bg(background)
+            .border_2()
+            .border_color(border)
+            .text_color(glyph_color)
+            .font_family(SharedString::from(family))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(move |this, _event, window, cx| {
+                this.select_preset(index, window, cx);
+            }))
+            .child(div().text_size(TEXT_LABEL).child(glyph))
     }
 
     fn render_presets_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        let add_bg = cx.theme().muted;
+        let slots = self
+            .settings
+            .read(cx)
+            .settings()
+            .style_presets
+            .as_slice()
+            .to_vec();
+        let selected = self.selected_preset;
+        let mut tiles: Vec<AnyElement> = Vec::with_capacity(slots.len() + 1);
+        for (index, slot) in slots.iter().enumerate() {
+            tiles.push(
+                self.preset_tile(index, slot, selected == index, cx)
+                    .into_any_element(),
+            );
+        }
+        tiles.push(
+            div()
+                .id("styling-preset-add-tile")
+                .debug_selector(|| "styling-preset-add-tile".to_string())
+                .w(px(44.0))
+                .h(px(44.0))
+                .flex_none()
+                .rounded(px(6.0))
+                .bg(add_bg)
+                .text_color(muted)
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_click(cx.listener(|this, _event, window, cx| {
+                    this.add_preset(window, cx);
+                }))
+                .child(div().text_size(TEXT_LABEL).child("+"))
+                .into_any_element(),
+        );
+        // Two rows of columns, matching the editor's preset strip.
+        let mut columns: Vec<AnyElement> = Vec::with_capacity(tiles.len().div_ceil(2));
+        while !tiles.is_empty() {
+            let top = tiles.remove(0);
+            let bottom = if tiles.is_empty() {
+                div().w(px(44.0)).h(px(44.0)).into_any_element()
+            } else {
+                tiles.remove(0)
+            };
+            columns.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(px(4.0))
+                    .child(top)
+                    .child(bottom)
+                    .into_any_element(),
+            );
+        }
+        let selected_label = preset_label(
+            selected,
+            slots
+                .get(selected)
+                .is_some_and(|slot| slot.is_some()),
+        );
         self.card(cx, "Presets", "Saved styles you can apply from the editor")
             .child(
                 div()
                     .flex()
-                    .gap_3()
-                    .items_center()
-                    .child(div().flex_1().child("Preset"))
-                    .child(
-                        div().w(CONTROL_WIDTH).child(
-                            Select::new(&self.preset_select)
-                                .small()
-                                .accessibility_label("Preset"),
-                        ),
-                    ),
+                    .flex_row()
+                    .gap(px(4.0))
+                    .children(columns),
+            )
+            .child(
+                div()
+                    .text_size(TEXT_SMALL)
+                    .text_color(muted)
+                    .child(format!("Editing {selected_label}")),
             )
             .child(
                 div()
@@ -1633,10 +2395,10 @@ impl StylingTab {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child(
-                        "Edits save to the selected slot; editing an empty slot fills it. \
+                        "Click a swatch to edit that slot; editing an empty slot fills it. \
                          Preset 1 starts as the app default style. Presets are unnamed \
                          slots, so the slot number is the name.",
                     ),
@@ -1647,30 +2409,88 @@ impl StylingTab {
         let auto_size = self.working.auto_size;
         let bold = self.working.bold;
         let italic = self.working.italic;
+        let support = style_font_support(&self.working);
+        let family = display_font_family(&self.working);
+        let bold_help = if support.has_bold {
+            "Draw the text bold.".to_string()
+        } else {
+            format!("{family} has no bold face; the stored value is kept.")
+        };
+        let italic_help = if support.has_italic {
+            "Draw the text italic.".to_string()
+        } else {
+            format!("{family} has no italic face; the stored value is kept.")
+        };
+        let align_buttons = div()
+            .flex()
+            .flex_row()
+            .gap_1()
+            .child(self.align_button(
+                cx,
+                "styling-align-left",
+                IconName::TextAlignStart,
+                "Left",
+                TextAlign::Left,
+            ))
+            .child(self.align_button(
+                cx,
+                "styling-align-center",
+                IconName::TextAlignCenter,
+                "Center",
+                TextAlign::Center,
+            ))
+            .child(self.align_button(
+                cx,
+                "styling-align-right",
+                IconName::TextAlignEnd,
+                "Right",
+                TextAlign::Right,
+            ))
+            .child(self.align_button(
+                cx,
+                "styling-align-circular",
+                IconName::Circle,
+                "Circular",
+                TextAlign::Circular,
+            ));
+        let caps_buttons = div()
+            .flex()
+            .flex_row()
+            .gap_1()
+            .child(self.caps_button(
+                cx,
+                "styling-caps-all",
+                "AA",
+                "All caps",
+                CapsMode::AllCaps,
+            ))
+            .child(self.caps_button(
+                cx,
+                "styling-caps-title",
+                "Aa",
+                "Title case",
+                CapsMode::TitleCase,
+            ));
         self.card(cx, "Typography", "Font, alignment, case and spacing")
             .child(self.select_row(
                 cx,
                 "Font",
-                "Bundled families, plus any custom family already stored in this preset.",
+                "Featured bundled families and all installed system fonts, previewed in their own face.",
                 Select::new(&self.font_select)
                     .small()
                     .accessibility_label("Font"),
             ))
-            .child(self.select_row(
+            .child(self.choice_row(
                 cx,
                 "Alignment",
                 "Circular lays text along the bubble's ellipse; Left, Center and Right align straight.",
-                Select::new(&self.align_select)
-                    .small()
-                    .accessibility_label("Alignment"),
+                align_buttons,
             ))
-            .child(self.select_row(
+            .child(self.choice_row(
                 cx,
                 "Case",
-                "Transforms the text before layout.",
-                Select::new(&self.caps_select)
-                    .small()
-                    .accessibility_label("Case"),
+                "Transforms the text before layout; click the active mode again to clear it.",
+                caps_buttons,
             ))
             .child(self.switch_row(
                 cx,
@@ -1678,22 +2498,25 @@ impl StylingTab {
                 "Auto size",
                 "Fit the text to its box automatically. The fixed Size below is used only while this is off.",
                 auto_size,
+                true,
                 Self::set_auto_size,
             ))
             .child(self.switch_row(
                 cx,
                 "styling-bold",
                 "Bold",
-                "Draw the text bold.",
+                bold_help,
                 bold,
+                support.has_bold,
                 Self::set_bold,
             ))
             .child(self.switch_row(
                 cx,
                 "styling-italic",
                 "Italic",
-                "Draw the text italic.",
+                italic_help,
                 italic,
+                support.has_italic,
                 Self::set_italic,
             ))
             .child(self.number_row(NumberField::FontSize, cx))
@@ -1714,11 +2537,11 @@ impl StylingTab {
             .child(self.number_row(NumberField::BgRadius, cx))
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(
-                        "Gradient backgrounds are edited from the editor's styling panel; \
-                         colors saved here keep any gradient settings untouched.",
+                        "Gradients are edited here; a preset with a gradient keeps its \
+                         solid colour untouched while the gradient is on.",
                     ),
             )
     }
@@ -1732,6 +2555,7 @@ impl StylingTab {
                 "Enabled",
                 "Draw a drop shadow behind the text.",
                 enabled,
+                true,
                 Self::set_shadow_enabled,
             ))
             .child(self.color_row(ColorField::Shadow, cx))
@@ -1753,7 +2577,7 @@ impl Render for StylingTab {
                     .flex_col()
                     .gap_1()
                     .child(div().text_xl().child(TAB_TITLE))
-                    .child(div().text_sm().text_color(muted).child(TAB_SUBTITLE)),
+                    .child(div().text_size(TEXT_LABEL).text_color(muted).child(TAB_SUBTITLE)),
             );
         }
         if self.search_matches(&["style_preset", "style_preset_add", "style_preset_remove"]) {
@@ -1773,13 +2597,28 @@ impl Render for StylingTab {
             body = body.child(self.render_typography_card(cx));
         }
         if self.search_matches(&[
+            "style_text_gradient",
             "style_text_color",
+            "style_text_gradient_a",
+            "style_text_gradient_b",
+            "style_text_gradient_angle",
+            "style_stroke_gradient",
             "style_stroke_color",
+            "style_stroke_gradient_a",
+            "style_stroke_gradient_b",
+            "style_stroke_gradient_angle",
             "style_stroke_width",
         ]) {
             body = body.child(self.render_fill_stroke_card(cx));
         }
-        if self.search_matches(&["style_bg_color", "style_bg_radius"]) {
+        if self.search_matches(&[
+            "style_bg_gradient",
+            "style_bg_color",
+            "style_bg_gradient_a",
+            "style_bg_gradient_b",
+            "style_bg_gradient_angle",
+            "style_bg_radius",
+        ]) {
             body = body.child(self.render_background_card(cx));
         }
         if self.search_matches(&[
@@ -1794,7 +2633,7 @@ impl Render for StylingTab {
         if let Some(error) = &self.write_error {
             body = body.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child(SharedString::from(format!(
                         "Could not save settings: {error}"
@@ -1834,10 +2673,22 @@ mod tests {
                 "style_font_size",
                 "style_line_height",
                 "style_letter_spacing",
+                "style_text_gradient",
                 "style_text_color",
+                "style_text_gradient_a",
+                "style_text_gradient_b",
+                "style_text_gradient_angle",
+                "style_stroke_gradient",
                 "style_stroke_color",
+                "style_stroke_gradient_a",
+                "style_stroke_gradient_b",
+                "style_stroke_gradient_angle",
                 "style_stroke_width",
+                "style_bg_gradient",
                 "style_bg_color",
+                "style_bg_gradient_a",
+                "style_bg_gradient_b",
+                "style_bg_gradient_angle",
                 "style_bg_radius",
                 "style_shadow_enabled",
                 "style_shadow_color",
@@ -1853,24 +2704,40 @@ mod tests {
             DESCRIPTORS.iter().all(|field| field.tab == SettingsTab::Appearance),
             "every styling descriptor homes on Appearance"
         );
-        assert_eq!(DESCRIPTORS[0].control_kind, ControlKind::Select);
-        assert_eq!(DESCRIPTORS[3].control_kind, ControlKind::Switch);
-        assert_eq!(DESCRIPTORS[6].control_kind, ControlKind::NumberInput);
-        assert_eq!(DESCRIPTORS[9].control_kind, ControlKind::ColorField);
-        assert_eq!(DESCRIPTORS[20].control_kind, ControlKind::Action);
+        let descriptor = |id: &str| {
+            DESCRIPTORS
+                .iter()
+                .find(|field| field.id == id)
+                .unwrap_or_else(|| panic!("missing descriptor {id}"))
+        };
+        assert_eq!(descriptor("style_font_family").control_kind, ControlKind::Select);
+        assert_eq!(descriptor("style_text_align").control_kind, ControlKind::RadioGroup);
+        assert_eq!(descriptor("style_caps").control_kind, ControlKind::RadioGroup);
+        assert_eq!(descriptor("style_auto_size").control_kind, ControlKind::Switch);
+        assert_eq!(descriptor("style_text_gradient").control_kind, ControlKind::Switch);
+        assert_eq!(descriptor("style_text_color").control_kind, ControlKind::ColorField);
         assert_eq!(
-            DESCRIPTORS[6].validation,
+            descriptor("style_text_gradient_angle").control_kind,
+            ControlKind::NumberInput
+        );
+        assert_eq!(descriptor("style_preset").control_kind, ControlKind::RadioGroup);
+        assert_eq!(descriptor("style_preset_add").control_kind, ControlKind::Action);
+        assert_eq!(
+            descriptor("style_font_size").validation,
             FieldValidation::Range { min: 1.0, max: 500.0 }
         );
         assert_eq!(
-            DESCRIPTORS[7].validation,
+            descriptor("style_line_height").validation,
             FieldValidation::Range { min: 0.5, max: 3.0 }
         );
         assert_eq!(
-            DESCRIPTORS[16].validation,
+            descriptor("style_bg_gradient_angle").validation,
             FieldValidation::Range { min: 0.0, max: 360.0 }
         );
-        assert_eq!(DESCRIPTORS[9].validation, FieldValidation::NonEmpty);
+        assert_eq!(
+            descriptor("style_text_color").validation,
+            FieldValidation::NonEmpty
+        );
     }
 
     #[test]
@@ -1902,6 +2769,11 @@ mod tests {
         assert_eq!(found("corner"), ["style_bg_radius"]);
         assert_eq!(found("stroke width"), ["style_stroke_width"]);
         assert_eq!(found("caps"), ["style_caps"]);
+        assert_eq!(
+            found("gradient angle").len(),
+            3,
+            "each gradient-capable kind exposes its angle"
+        );
         assert_eq!(
             found("preset"),
             ["style_preset", "style_preset_add", "style_preset_remove"]
@@ -1955,13 +2827,35 @@ mod tests {
     fn preset_labels_font_options_and_caps_display() {
         assert_eq!(preset_label(0, true), "Preset 1");
         assert_eq!(preset_label(5, false), "Preset 6 (empty)");
-        let bundled = font_options_for(None);
-        assert_eq!(bundled.len(), BUNDLED_FONTS.len());
-        assert_eq!(bundled[0], easyscanlate_model::DEFAULT_FONT_FAMILY);
-        let with_custom = font_options_for(Some("Arial"));
-        assert_eq!(with_custom.last().map(String::as_str), Some("Arial"));
-        let with_bundled = font_options_for(Some("anime ace"));
-        assert_eq!(with_bundled.len(), BUNDLED_FONTS.len());
+        let mut installed: Vec<String> = BUNDLED_FONTS
+            .iter()
+            .map(|family| (*family).to_string())
+            .collect();
+        installed.push("Arial".to_string());
+        let items = font_items(&installed, None);
+        assert!(items[0].header, "Featured header first");
+        assert_eq!(items[0].family, FEATURED_FONTS_LABEL);
+        assert!(!items[1].header, "featured family follows its header");
+        assert_eq!(items[1].family, easyscanlate_model::DEFAULT_FONT_FAMILY);
+        let all = items
+            .iter()
+            .position(|item| item.header && item.family == ALL_FONTS_LABEL)
+            .expect("All fonts header");
+        assert_eq!(items[all + 1].family, "Arial");
+        assert!(items[all + 1].family != items[1].family);
+        let with_custom = font_items(&installed, Some("Komika Custom"));
+        assert_eq!(
+            with_custom.last().map(|item| item.family.as_str()),
+            Some("Komika Custom"),
+            "an unlisted stored family stays selectable"
+        );
+        let with_bundled = font_items(&installed, Some("anime ace"));
+        assert!(
+            !with_bundled
+                .iter()
+                .any(|item| item.family == "anime ace" && !item.header),
+            "case variant of a listed family is not duplicated"
+        );
         let unset = EntryStyle {
             font_family: None,
             ..EntryStyle::default()
@@ -1969,6 +2863,54 @@ mod tests {
         assert_eq!(display_font_family(&unset), "Anime Ace");
         assert_eq!(effective_caps(CapsMode::SmallCaps), CapsMode::AllCaps);
         assert_eq!(effective_caps(CapsMode::TitleCase), CapsMode::TitleCase);
+    }
+
+    #[test]
+    fn bundled_faces_gate_bold_and_italic_support() {
+        let anime = bundled_font_support("Anime Ace").expect("bundled Anime Ace");
+        assert!(anime.has_bold && anime.has_italic);
+        assert!(
+            anime.is_exclusive(),
+            "Anime Ace has no combined BoldItalic face"
+        );
+        let augie = bundled_font_support("augie").expect("bundled augie");
+        assert!(!augie.has_bold && !augie.has_italic);
+        let boo = bundled_font_support("Komika Boo").expect("bundled Komika Boo");
+        assert!(!boo.has_bold && !boo.has_italic);
+        let fuzzy = bundled_font_support("Fuzzy Bubbles").expect("bundled Fuzzy Bubbles");
+        assert!(fuzzy.has_bold && !fuzzy.has_italic);
+        let hand = bundled_font_support("Komika Hand").expect("bundled Komika Hand");
+        assert!(hand.has_bold && hand.has_italic && hand.has_bold_italic);
+        assert!(!hand.is_exclusive());
+        assert_eq!(font_support(Some("Arial")), FontSupport::full());
+    }
+
+    #[test]
+    fn gradient_stop_helpers_round_trip_and_angles_normalize() {
+        let mut style = EntryStyle::default();
+        for field in ColorField::GRADIENT {
+            assert!(!field.gradient(&style));
+            field.set_gradient(&mut style, true);
+            assert!(field.gradient(&style));
+            for stop in GradientStop::ALL {
+                let bytes = [10 + stop as u8, 20, 30, 255];
+                field.set_gradient_stop(&mut style, stop, bytes);
+                assert_eq!(field.gradient_stop(&style, stop), bytes);
+            }
+            field.set_gradient(&mut style, false);
+        }
+        assert_eq!(
+            canonical_number(NumberField::TextGradientAngle, "370"),
+            Some(10.0)
+        );
+        assert_eq!(
+            canonical_number(NumberField::StrokeGradientAngle, "-90"),
+            Some(270.0)
+        );
+        assert_eq!(
+            canonical_number(NumberField::BgGradientAngle, "45"),
+            Some(45.0)
+        );
     }
 
     fn setup<'a>(
@@ -2300,6 +3242,141 @@ mod tests {
             22.0
         );
         assert_eq!(number_text(vcx, &tab, NumberField::FontSize), "22");
+        restore_store(vcx, &settings, Settings::default());
+    }
+
+    #[gpui_kit::test]
+    fn gradient_mode_stops_and_angle_persist_one_write_each(cx: &mut TestAppContext) {
+        let (tab, settings, vcx) = setup(cx, Settings::default());
+        vcx.update(|_window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.set_gradient(ColorField::Text, true, cx);
+            });
+        });
+        assert_eq!(
+            persisted(vcx, &settings)
+                .style_presets
+                .get(0)
+                .map(|style| style.text_gradient),
+            Some(true)
+        );
+        assert_eq!(revision(vcx, &settings), 1);
+        let picked = rgba_to_hsla([10, 20, 30, 255]);
+        let expected = hsla_to_rgba(picked);
+        vcx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.apply_picker_color(
+                    PickerTarget::Gradient(ColorField::Text, GradientStop::Start),
+                    picked,
+                    window,
+                    cx,
+                );
+            });
+        });
+        let stored = persisted(vcx, &settings);
+        let stored = stored.style_presets.get(0).expect("slot 0");
+        assert_eq!(stored.gradient_a, expected);
+        assert_eq!(stored.text_color, [0, 0, 0, 255], "solid value untouched");
+        assert_eq!(revision(vcx, &settings), 2);
+        set_number_text(vcx, &tab, NumberField::TextGradientAngle, "90");
+        commit_number(vcx, &tab, NumberField::TextGradientAngle);
+        assert_eq!(
+            persisted(vcx, &settings)
+                .style_presets
+                .get(0)
+                .map(|style| style.gradient_angle),
+            Some(90.0)
+        );
+        assert_eq!(revision(vcx, &settings), 3);
+        vcx.update(|_window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.set_gradient(ColorField::Text, false, cx);
+            });
+        });
+        assert_eq!(
+            persisted(vcx, &settings)
+                .style_presets
+                .get(0)
+                .map(|style| style.text_gradient),
+            Some(false)
+        );
+        assert_eq!(revision(vcx, &settings), 4);
+        restore_store(vcx, &settings, Settings::default());
+    }
+
+    #[gpui_kit::test]
+    fn bundled_only_families_disable_missing_faces_and_exclusive_toggles(cx: &mut TestAppContext) {
+        let mut styled = EntryStyle::default();
+        styled.font_family = Some("Anime Ace".to_string());
+        let mut presets = StylePresets::default_presets();
+        presets.replace(0, styled);
+        let seed = Settings {
+            style_presets: presets,
+            ..Settings::default()
+        };
+        let (tab, settings, vcx) = setup(cx, seed);
+        vcx.update(|_window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.set_italic(true, cx);
+            });
+        });
+        assert!(tab.read_with(vcx, |tab, _cx| tab.working_style().italic));
+        vcx.update(|_window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.set_bold(true, cx);
+            });
+        });
+        let stored = tab.read_with(vcx, |tab, _cx| tab.working_style().clone());
+        assert!(stored.bold);
+        assert!(
+            !stored.italic,
+            "Anime Ace's exclusive Bold/Italic switcher clears Italic"
+        );
+        vcx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.select_font("augie".to_string(), window, cx);
+            });
+        });
+        assert!(!font_support(Some("augie")).has_bold);
+        restore_store(vcx, &settings, Settings::default());
+    }
+
+    #[gpui_kit::test]
+    fn swatches_gradient_editor_and_preset_tiles_draw(cx: &mut TestAppContext) {
+        let (tab, settings, vcx) = setup(cx, Settings::default());
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds("styling-preset-tile-0").is_some(),
+            "presets render as selectable swatches, not a dropdown"
+        );
+        vcx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.set_search_filter(Some("fill".to_string()));
+                cx.notify();
+            });
+            window.render_frame(cx);
+        });
+        assert!(
+            vcx.debug_bounds("styling-text-swatch").is_some(),
+            "the solid field pairs its hex entry with a picker swatch"
+        );
+        assert!(
+            vcx.debug_bounds("styling-text-gradient-preview").is_none()
+        );
+        vcx.update(|_window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.set_gradient(ColorField::Text, true, cx);
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(vcx.debug_bounds("styling-text-swatch").is_none());
+        assert!(
+            vcx.debug_bounds("styling-text-gradient-preview").is_some(),
+            "a gradient preset shows its gradient, not the unused solid colour"
+        );
+        assert!(vcx.debug_bounds("styling-text-gradient-start").is_some());
+        assert!(vcx.debug_bounds("styling-text-gradient-end").is_some());
+        assert!(vcx.debug_bounds("styling-text-gradient-angle").is_some());
         restore_store(vcx, &settings, Settings::default());
     }
 
