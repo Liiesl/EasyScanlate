@@ -855,6 +855,10 @@ mod tests {
     #[gpui_kit::test]
     fn empty_state_and_control_swap(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
+        // Create the model before add_window_view: the returned
+        // VisualTestContext keeps its mutable borrow of the test
+        // context for its own lifetime.
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
         let (tab, vcx) = cx.add_window_view(|window, cx| ProjectTab::new(window, cx));
         vcx.update(|window, cx| window.render_frame(cx));
         assert!(
@@ -866,7 +870,6 @@ mod tests {
             "no model draws no series control"
         );
 
-        let model = cx.new(|_| ProjectModel::new(Project::new()));
         vcx.update(|window, cx| {
             tab.update(cx, |tab, cx| tab.set_project(Some(model), window, cx));
         });

@@ -833,6 +833,14 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.update(crate::bootstrap::init_app);
+        // Build the model before add_window_view: the returned
+        // VisualTestContext keeps its mutable borrow of the test
+        // context for its own lifetime.
+        let model = cx.new(|_| {
+            crate::features::project::model::ProjectModel::new(
+                easyscanlate_model::Project::new(),
+            )
+        });
         let (view, vcx) = cx.add_window_view(|window, cx| {
             let settings = default_settings(cx);
             let translation_session = default_translation_session(cx);
@@ -847,11 +855,6 @@ mod tests {
             "no active project draws the empty state"
         );
 
-        let model = cx.new(|_| {
-            crate::features::project::model::ProjectModel::new(
-                easyscanlate_model::Project::new(),
-            )
-        });
         vcx.update(|window, cx| {
             view.update(cx, |view, cx| view.set_project(Some(model), window, cx));
         });
