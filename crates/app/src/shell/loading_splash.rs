@@ -26,7 +26,13 @@
 use std::time::Duration;
 
 use gpui_kit::component::TITLE_BAR_HEIGHT;
-use gpui_kit::*;
+// Explicit imports only (no `gpui_kit::*` glob): the glob brings
+// gpui's `test` attribute macro into scope, which shadows the builtin
+// `#[test]` on the pure tests below (platform/errors.rs precedent).
+use gpui_kit::{
+    Animation, AnimationExt as _, AnyElement, App, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Window, div,
+};
 
 use super::theme::{
     panel_bg, panel_border, panel_text, splash_dim, splash_status_text, splash_warning,
@@ -95,6 +101,7 @@ pub(crate) fn splash_creating(status: &str) -> bool {
 /// The blocking project-open splash for one tab load. Value-like:
 /// the shell builds it from the active model's status + load
 /// generation each frame and only while that model is loading.
+#[derive(IntoElement)]
 pub(crate) struct OpenSplash {
     status: SharedString,
     /// Keys the status animation so every new open restarts the
