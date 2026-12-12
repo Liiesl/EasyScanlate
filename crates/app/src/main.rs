@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bootstrap;
+mod crash;
 mod features;
 // Platform services (#157 file drop, P7-03 #158 updater flow).
 mod platform;
