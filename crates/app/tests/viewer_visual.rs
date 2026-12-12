@@ -823,6 +823,35 @@ fn light_dark_screenshots_are_deterministic_and_theme_sensitive() {
         [p[0], p[1], p[2]]
     };
 
+    // Diagnostic (CI runs 48957245686..48958443437: zero
+    // near-colour pixels in both spaces): show the actual
+    // palette so the transform stops being a guess.
+    {
+        let mut counts: std::collections::HashMap<[u8; 3], u64> =
+            std::collections::HashMap::new();
+        for p in light.pixels() {
+            *counts.entry([p[0], p[1], p[2]]).or_default() += 1;
+        }
+        let mut top: Vec<([u8; 3], u64)> = counts.into_iter().collect();
+        top.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        let shown = top.len().min(8);
+        eprintln!("light top colours: {:?}", &top[..shown]);
+        eprintln!(
+            "light samples: red-centre(260,260)={:?} blue-centre(260,560)={:?}",
+            sample(&light, 260, 260),
+            sample(&light, 260, 560)
+        );
+        let mut dark_counts: std::collections::HashMap<[u8; 3], u64> =
+            std::collections::HashMap::new();
+        for p in dark.pixels() {
+            *dark_counts.entry([p[0], p[1], p[2]]).or_default() += 1;
+        }
+        let mut dark_top: Vec<([u8; 3], u64)> = dark_counts.into_iter().collect();
+        dark_top.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        let shown_dark = dark_top.len().min(3);
+        eprintln!("dark top colours: {:?}", &dark_top[..shown_dark]);
+    }
+
     assert!(
         mean_luma(&light) > mean_luma(&dark),
         "light theme frame is brighter than dark over the same scene ({} vs {})",
