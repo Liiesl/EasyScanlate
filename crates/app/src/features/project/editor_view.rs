@@ -78,7 +78,7 @@ use gpui_kit::*;
 use easyscanlate_model::{EntryId, ImageId};
 use easyscanlate_translation_session::{TranslationSession, TranslationSessionEvent};
 
-use super::commands::{EditorViewMode, PROJECT_EDITOR_KEY_CONTEXT};
+use super::commands::{EditorViewMode, PROJECT_EDITOR_KEY_CONTEXT, ProjectCommandEvent};
 use super::edit_session::PanelEditSession;
 use super::layout::{self, DefaultLayoutSizes};
 use super::model::ProjectModel;
@@ -2220,12 +2220,44 @@ impl ProjectEditor {
         );
     }
 
-    /// Open a project via the native file picker (P4-02,
-    /// io::pick_and_open), bound to the OpenProject action in
-    /// commands.rs (P4-05).
-    #[allow(dead_code)]
-    pub(crate) fn open_project(&self, cx: &mut App) {
-        super::io::pick_and_open(self.model.clone(), cx);
+    /// Open a project through the native picker, bound to the
+    /// OpenProject action in commands.rs (P4-05). Picking does
+    /// not load into this editor: the choice is reported to the
+    /// shell as OpenProjectRequested, and the shell opens it as
+    /// its own document tab (#253), so a second project never
+    /// replaces this tab or its unsaved work. Cancelling reports
+    /// in the status line (legacy parity).
+    pub(crate) fn open_project(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |editor, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .add_filter("Manga Translation (.mmtl)", &["mmtl"])
+                .pick_file()
+                .await;
+            let _ = editor.update(cx, |editor, cx| match picked {
+                Some(file) => editor.request_open_project_path(file.path().to_path_buf(), cx),
+                None => editor
+                    .model
+                    .update(cx, |model, cx| model.set_status("Open cancelled.", cx)),
+            });
+        })
+        .detach();
+    }
+
+    /// Request the shell open `path` as a document tab: the
+    /// picker continuation above, window-free so tests can drive
+    /// it without a native dialog (Home's open_project_path
+    /// precedent). Existence is checked here so a vanished path
+    /// reports and drops instead of creating a dead tab; the
+    /// same-path dedup stays in the shell (open_document_path).
+    pub(crate) fn request_open_project_path(&self, path: PathBuf, cx: &mut Context<Self>) {
+        if !path.exists() {
+            self.model.update(cx, |model, cx| {
+                model.set_status(format!("Missing: {}", path.display()), cx);
+            });
+            super::io::drop_missing(&path);
+            return;
+        }
+        cx.emit(ProjectCommandEvent::OpenProjectRequested { path });
     }
 
     /// Save the project to its recorded path, falling through
