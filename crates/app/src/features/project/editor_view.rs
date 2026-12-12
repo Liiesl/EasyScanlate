@@ -231,6 +231,11 @@ pub(crate) struct ViewerPanel {
     /// the PageView list, never a second source).
     manual_mode: ManualToolMode,
     manual_selections: Rc<Vec<ManualSpan>>,
+    /// Bulk-busy gate for the manual banner (#407): pushed down by
+    /// ProjectEditor::render before the dock paints. The actions
+    /// snapshot that used to carry it moved out of this panel with
+    /// the ED-01 actions-row hoist, so the one flag travels alone.
+    bulk_busy: bool,
     /// Selected-entry snapshot for the viewer element
     /// (#141): the editor-owned selection forwarded
     /// one-way (the manual snapshot pattern above);
@@ -286,6 +291,7 @@ impl ViewerPanel {
             _viewer_state_observation: viewer_state_observation,
             manual_mode: ManualToolMode::None,
             manual_selections: Rc::new(Vec::new()),
+            bulk_busy: false,
             selected_snapshot: None,
             edit_session: None,
         }
@@ -324,6 +330,16 @@ impl ViewerPanel {
         if self.manual_mode != mode || self.manual_selections != selections {
             self.manual_mode = mode;
             self.manual_selections = selections;
+            cx.notify();
+        }
+    }
+
+    /// Replace the manual banner's busy gate (#407), pushed by
+    /// ProjectEditor::render before the dock paints. Notifies only
+    /// on an actual change.
+    pub(crate) fn set_bulk_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        if self.bulk_busy != busy {
+            self.bulk_busy = busy;
             cx.notify();
         }
     }
@@ -882,10 +898,7 @@ impl Render for ViewerPanel {
                 // The legacy banner sits in an 8px padded
                 // container; the View|Compare pill stays flush.
                 overlay_host = overlay_host.pt(px(MANUAL_BANNER_INSET));
-                let busy = self
-                    .actions_snapshot
-                    .as_ref()
-                    .is_some_and(|snapshot| snapshot.bulk_busy);
+                let busy = self.bulk_busy;
                 let start_panel = panel.clone();
                 let reset_panel = panel.clone();
                 let cancel_panel = panel.clone();
@@ -3410,6 +3423,13 @@ impl Render for ProjectEditor {
         let layers_panel = self.layers_panel.clone();
         layers_panel.update(cx, |panel, _cx| {
             panel.set_bulk_busy(styling_busy);
+        });
+        // Manual banner (#407): mirror the same bulk-busy gate into
+        // the viewer panel; the banner's Start disables while any run
+        // is in flight (the legacy enabled state).
+        let viewer_panel = self.viewer_panel.clone();
+        viewer_panel.update(cx, |panel, cx| {
+            panel.set_bulk_busy(styling_busy, cx);
         });
         div()
             .debug_selector(|| EDITOR_SELECTOR.to_string())
