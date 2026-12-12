@@ -46,15 +46,15 @@ use super::super::commands::EditorViewMode;
 use super::compare::CompareConfig;
 
 /// Debug selector for the pill surface.
-pub(crate) const MODE_PILL_SELECTOR: &str = "viewer-mode-pill";
+pub const MODE_PILL_SELECTOR: &str = "viewer-mode-pill";
 
 /// Pill width in px (legacy scale::s(180) container).
-pub(crate) const MODE_PILL_WIDTH: f32 = 180.0;
+pub const MODE_PILL_WIDTH: f32 = 180.0;
 /// Pill container padding in px (legacy padding 6).
-pub(crate) const MODE_PILL_PADDING: f32 = 6.0;
+pub const MODE_PILL_PADDING: f32 = 6.0;
 
 /// TabBar index of a mode in the segmented pill.
-pub(crate) fn mode_index(mode: EditorViewMode) -> usize {
+pub fn mode_index(mode: EditorViewMode) -> usize {
     match mode {
         EditorViewMode::View => 0,
         EditorViewMode::Compare => 1,
@@ -62,7 +62,7 @@ pub(crate) fn mode_index(mode: EditorViewMode) -> usize {
 }
 
 /// The mode named by a pill tab index, if valid.
-pub(crate) fn mode_for_index(ix: usize) -> Option<EditorViewMode> {
+pub fn mode_for_index(ix: usize) -> Option<EditorViewMode> {
     match ix {
         0 => Some(EditorViewMode::View),
         1 => Some(EditorViewMode::Compare),
@@ -74,13 +74,13 @@ pub(crate) fn mode_for_index(ix: usize) -> Option<EditorViewMode> {
 /// RenderOnce built from the current config each frame.
 /// Clicks report the requested mode to the owner.
 #[derive(IntoElement)]
-pub(crate) struct ModePill {
+pub struct ModePill {
     config: CompareConfig,
     on_mode_change: Rc<dyn Fn(EditorViewMode, &mut Window, &mut App) + 'static>,
 }
 
 impl ModePill {
-    pub(crate) fn new(
+    pub fn new(
         config: CompareConfig,
         on_mode_change: Rc<dyn Fn(EditorViewMode, &mut Window, &mut App) + 'static>,
     ) -> Self {
