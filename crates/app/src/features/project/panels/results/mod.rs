@@ -940,8 +940,17 @@ impl ResultsPanel {
         // While an edit session is open the textarea owns
         // the keyboard (caret keys, Enter commit, Escape
         // cancel - see edit.rs); panel navigation stands
-        // down so arrows never move selection mid-edit.
+        // down so arrows never move selection mid-edit. The
+        // exception is focus resting on this panel root
+        // itself (clicked panel chrome): Enter/Escape at
+        // panel level still commit/cancel the open draft
+        // instead of landing on a dead keyboard.
         if self.edit_session.is_some() {
+            match event.keystroke.key.as_str() {
+                "escape" => self.cancel_edit_session_deferred(cx),
+                "enter" | "return" => self.commit_edit_session_deferred(cx),
+                _ => {}
+            }
             return;
         }
         match event.keystroke.key.as_str() {

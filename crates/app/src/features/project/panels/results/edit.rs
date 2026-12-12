@@ -34,13 +34,17 @@
 //! - Escape cancels: the draft is dropped with the
 //!   session, the model is untouched, focus returns to
 //!   the panel handle.
-//! - Blur commits: focus leaving the textarea (the kit
-//!   InputEvent::Blur plus a direct on_blur guard on the
-//!   textarea handle, take()-deduped; clicking a picker,
-//!   another row, or panel chrome) commits like
+//! - Blur commits: focus leaving the textarea for a
+//!   sibling control (the kit InputEvent::Blur plus a
+//!   direct on_blur guard on the textarea handle,
+//!   take()-deduped; clicking a picker commits like
 //!   Enter, matching the settings inputs and the legacy
 //!   behaviour where clicked-away edits were already in
-//!   the model. Selecting or opening a different entry
+//!   the model. Focusing the panel root itself (clicked
+//!   panel chrome) delivers no blur callbacks for the
+//!   descendant textarea, so Enter/Escape at panel level
+//!   commit/cancel the deferred draft instead (see the
+//!   guard in mod.rs). Selecting or opening a different entry
 //!   commits the open session first (windowless path: the
 //!   triggering interaction owns focus after that point).
 //! - Switching to Translate mode commits the open session
@@ -174,6 +178,13 @@ impl super::ResultsPanel {
         self.close_edit_session(None, cx, true);
     }
 
+    /// Windowless cancel for the panel-level Escape path:
+    /// focus is already on the panel (the textarea is not
+    /// focused), so there is nothing to restore.
+    pub(crate) fn cancel_edit_session_deferred(&mut self, cx: &mut Context<Self>) {
+        self.close_edit_session(None, cx, false);
+    }
+
     /// The one close path: take the session out first (so
     /// every later signal is a no-op), optionally restore
     /// focus, then commit or drop.
@@ -277,11 +288,11 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Entity, Focusable, Modifiers, MouseButton, TestAppContext,
-        VisualTestContext, point, px,
+        VisualTestContext,
     };
 
     use super::panel_edit_selector;
-    use super::super::{RESULTS_PANEL_SELECTOR, ResultsPanel, ResultsPanelMode};
+    use super::super::{PROFILE_PICKER_SELECTOR, ResultsPanel, ResultsPanelMode};
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
 
@@ -440,7 +451,7 @@ mod tests {
     }
 
     /// Blur commits (the settings-input precedent): moving
-    /// focus back to the panel handle writes the draft.
+    /// focus to a sibling control writes the draft.
     #[gpui_kit::test]
     fn blur_commits_the_draft(cx: &mut TestAppContext) {
         let (model, ids) = model_with_entries(cx, &[("alpha", 0.0)]);
@@ -452,21 +463,21 @@ mod tests {
         assert!(editor_focused(&mut vcx, &state), "editor focused before blur");
         set_draft(&mut vcx, &state, "blurred write");
 
-        // Click panel chrome (root padding, outside the
-        // textarea): focus transfers to the panel root and
-        // the textarea blurs - the realistic click-away path.
+        // Click away to a sibling control (the Edit-mode
+        // profile picker): focus leaves the textarea for a
+        // sibling subtree and the draft commits on blur -
+        // the realistic click-away-to-a-control path.
         let bounds = vcx
-            .debug_bounds(RESULTS_PANEL_SELECTOR)
-            .expect("panel drawn");
-        let corner = bounds.origin + point(px(4.0), px(4.0));
-        vcx.simulate_mouse_down(corner, MouseButton::Left, Modifiers::default());
-        vcx.simulate_mouse_up(corner, MouseButton::Left, Modifiers::default());
+            .debug_bounds(PROFILE_PICKER_SELECTOR)
+            .expect("profile picker drawn");
+        vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
         vcx.run_until_parked();
         draw(&mut vcx);
         vcx.run_until_parked();
         draw(&mut vcx);
 
-        assert!(panel_focused(&mut vcx, &panel), "click moved focus to the panel");
+        assert!(!editor_focused(&mut vcx, &state), "click moved focus out of the editor");
         assert_eq!(display_text(cx, &model, ids[0]), "blurred write");
         assert_eq!(editing(cx, &panel), None, "session closed on blur");
     }
