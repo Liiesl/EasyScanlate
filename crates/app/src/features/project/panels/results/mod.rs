@@ -2539,6 +2539,16 @@ mod tests {
         });
         assert_eq!(model_status(&model, cx), "Target: Target");
 
+        // The Select commits its own value before it reports
+        // the confirm (a picker click shows the rejected
+        // profile while the panel refuses it).
+        let base_select = panel.update(cx, |panel, _cx| panel.base_select().clone());
+        vcx.update(|window, cx| {
+            base_select.update(cx, |state, cx| {
+                state.set_selected_value(&target, window, cx);
+            });
+        });
+
         // Picking the current target as base is refused, not
         // silently accepted with the target rewritten.
         panel.update(cx, |panel, cx| panel.apply_base_pick(target, cx));
@@ -2552,14 +2562,8 @@ mod tests {
             "the refused base pick never rewrites the target"
         );
 
-        // The base picker already shows the rejected profile;
-        // the next frame re-aligns it to the committed base.
-        let base_select = panel.update(cx, |panel, _cx| panel.base_select().clone());
-        vcx.update(|window, cx| {
-            base_select.update(cx, |state, cx| {
-                state.set_selected_value(&target, window, cx);
-            });
-        });
+        // The next frame re-aligns the base picker to the
+        // committed base.
         draw(&mut vcx);
         let shown = base_select.update(cx, |state, _cx| state.selected_value().copied());
         assert_eq!(shown, Some(base), "the base picker snaps back");
