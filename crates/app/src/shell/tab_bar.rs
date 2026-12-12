@@ -2,25 +2,28 @@
 //! 4.3/8.2).
 //!
 //! Home is not a document tab (plan section 4.3): it is a distinct
-//! entry beside the folder tab bar - a button before the tabs,
-//! visually separate (selected style when active, never a folder
-//! tab) and keyboard-distinct (Ctrl+1, while Ctrl+2..9 select
+//! entry beside the document chip strip - a button before the tabs,
+//! visually separate (selected style when active, never a document
+//! chip) and keyboard-distinct (Ctrl+1, while Ctrl+2..9 select
 //! document tabs 1..8 through the one SelectTab action in
 //! shell/commands.rs, bound in both the shell and editor key
 //! contexts by #124/#122).
 //!
-//! Document tabs are folder tabs with overflow handled three
-//! ways: the overflow menu button (.menu(true)), a maximum tab
-//! width with label truncation, and the tracked scroll handle
-//! the shell retains so keyboard selection can be revealed.
+//! Document tabs are the legacy 160x24 chips (SH-04): a
+//! transparent inactive fill, a 0.70 panel fill when active, a
+//! top-only 6px radius and 12px labels over the aurora, with
+//! overflow handled three ways: the overflow menu button that
+//! lists every tab, a fixed chip width with label truncation,
+//! and the tracked scroll handle the shell retains so a clicked
+//! tab can be revealed.
 //! One tab renders per open document the shell owns (see
 //! shell/mod.rs DocumentTab): the title is the project file
-//! stem, a dot prefix marks the dirty state, a suffix close
-//! button (stopping propagation so the click does not also
-//! select the tab, per the kit tabs guide) and a right-click
-//! context menu (Close / Close Others / Close All) dispatch
-//! stable-id requests to the shell, which owns removal and
-//! the dirty pending-close seam for P4-04 (#123).
+//! stem, a dirty dot sits before the close button, the close
+//! button stops propagation so the click does not also select
+//! the tab (per the kit tabs guide), and a right-click context
+//! menu (Close / Close Others / Close All) dispatches stable-id
+//! requests to the shell, which owns removal and the dirty
+//! pending-close seam for P4-04 (#123).
 //!
 //! This module is chrome only: it holds no document state.
 //! The shell passes render snapshots (stable id, title, dirty)
@@ -29,32 +32,114 @@
 
 use std::rc::Rc;
 
+use gpui_kit::base::{Tab, Tabs};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::*;
 
 use super::state::ActiveView;
+use crate::shell::theme::{design_rems, hsla, panel_bg, panel_hover, panel_pressed};
 
 /// Keyboard context of the shell chrome region that owns the tab actions.
 pub(crate) const TAB_BAR_KEY_CONTEXT: &str = "ShellTabBar";
 
-/// Maximum width of one document tab; longer labels truncate with an
-/// ellipsis (kit TabBar behavior for label-bearing tabs) and the overflow
-/// menu keeps the full label. A physical tab-width boundary, following
-/// the kit tabs guide example for the max-width cap.
-pub(crate) const MAX_TAB_WIDTH: Pixels = px(160.);
+/// Fixed width of one chip. The legacy strip gave every tab the
+/// same 160px width rather than sizing it to its label (SH-04).
+pub(crate) const TAB_CHIP_WIDTH: Pixels = px(160.);
+/// Fixed chip height (legacy 24px).
+pub(crate) const TAB_CHIP_HEIGHT: Pixels = px(24.);
+/// Top-only chip radius (legacy 6px; the bottom stays square).
+const TAB_CHIP_RADIUS: Pixels = px(6.);
+/// Gap between chips (legacy row spacing 4).
+const TAB_CHIP_GAP: Pixels = px(4.);
+/// Horizontal chip padding (legacy button padding 6).
+const TAB_CHIP_PADDING_X: Pixels = px(6.);
+/// Chip label size at the 12pt base (legacy `text(...).size(12)`).
+const TAB_CHIP_TEXT_SIZE: Rems = design_rems(12.0);
+
+/// Iced inactive hover fill: 8% white in dark mode (row hover).
+const TAB_CHIP_HOVER_DARK_RGBA: [u8; 4] = [255, 255, 255, 20];
+/// Iced inactive hover fill: 6% black in light mode.
+const TAB_CHIP_HOVER_LIGHT_RGBA: [u8; 4] = [0, 0, 0, 15];
+/// Iced inactive pressed fill: 12% white in dark mode.
+const TAB_CHIP_PRESSED_DARK_RGBA: [u8; 4] = [255, 255, 255, 31];
+/// Iced inactive pressed fill: 10% black in light mode.
+const TAB_CHIP_PRESSED_LIGHT_RGBA: [u8; 4] = [0, 0, 0, 26];
 
 /// Label of the pinned Home tab, matching the Iced title strip's
 /// lowercase app tab.
 const HOME_TAB_LABEL: &str = "easyscanlate";
-/// Width of the pinned Home tab (legacy chip width).
-const HOME_TAB_WIDTH: Pixels = px(160.);
 /// Stable id of the New Tab button beside the document tabs.
 const NEW_TAB_BUTTON_ID: &str = "shell-new-tab";
+/// Stable id of the overflow menu button beside the document tabs.
+const TAB_MENU_BUTTON_ID: &str = "shell-document-tabs-more";
+/// Stable id of the chip scroll container (tabs are its children).
+const TAB_SCROLL_ID: &str = "shell-document-tab-scroll";
+
+/// Fill of a chip under the pointer: an active chip keeps the
+/// legacy panel hover shade, an inactive chip takes the legacy
+/// 8% white (dark) / 6% black (light) wash.
+fn chip_hover_fill(active: bool, is_dark: bool) -> Hsla {
+    if active {
+        panel_hover()
+    } else if is_dark {
+        hsla(TAB_CHIP_HOVER_DARK_RGBA)
+    } else {
+        hsla(TAB_CHIP_HOVER_LIGHT_RGBA)
+    }
+}
+
+/// Fill of a pressed chip (legacy pressed shades).
+fn chip_pressed_fill(active: bool, is_dark: bool) -> Hsla {
+    if active {
+        panel_pressed()
+    } else if is_dark {
+        hsla(TAB_CHIP_PRESSED_DARK_RGBA)
+    } else {
+        hsla(TAB_CHIP_PRESSED_LIGHT_RGBA)
+    }
+}
+
+/// One legacy chip: fixed 160x24, top-only 6px radius, transparent
+/// while inactive and the 0.70 panel fill while active. Hover and
+/// pressed shades are the Iced button states; the label size is
+/// the legacy 12px design role so it zooms with `ui_font_size`.
+fn chip(
+    id: impl Into<ElementId>,
+    active: bool,
+    is_dark: bool,
+    text_color: Hsla,
+    active_text_color: Hsla,
+    ring_color: Hsla,
+) -> Tab {
+    Tab::new(id)
+        .selected(active)
+        .flex_shrink_0()
+        .w(TAB_CHIP_WIDTH)
+        .h(TAB_CHIP_HEIGHT)
+        .px(TAB_CHIP_PADDING_X)
+        .rounded_tl(TAB_CHIP_RADIUS)
+        .rounded_tr(TAB_CHIP_RADIUS)
+        .text_size(TAB_CHIP_TEXT_SIZE)
+        .text_color(if active { active_text_color } else { text_color })
+        .bg(if active { panel_bg() } else { transparent_white() })
+        .hover(move |style| style.bg(chip_hover_fill(active, is_dark)))
+        .active(move |style| style.bg(chip_pressed_fill(active, is_dark)))
+        // Keyboard focus (the list roves it with the arrow keys) gets
+        // the theme ring, inset so the chip neither shifts nor clips.
+        .focus_visible(move |style| {
+            style.shadow(vec![BoxShadow {
+                color: ring_color,
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(1.),
+                inset: true,
+            }])
+        })
+}
 
 /// Debug selector for the whole chrome row (Home entry plus tab bar).
 pub(crate) const TAB_BAR_SELECTOR: &str = "shell-tab-bar";
@@ -156,8 +241,8 @@ impl ShellTabSelection {
         }
     }
 
-    /// Tab-bar index of this selection, for TabBar selected_index.
-    /// Home and None select no document tab.
+    /// Tab index of this selection. Home and None select no
+    /// document tab.
     pub(crate) fn tab_index(self) -> Option<usize> {
         match self {
             Self::Project(ix) => Some(ix),
@@ -174,8 +259,7 @@ type HomeClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>
 type TabClickHandler = Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>;
 type CloseTabHandler = Rc<dyn Fn(&DocumentTabId, &mut Window, &mut App) + 'static>;
 
-/// The shell chrome row: Home entry plus the folder document tab
-/// bar.
+/// The shell chrome row: Home chip plus the document chip strip.
 ///
 /// Value-like (RenderOnce): controlled selection and tab snapshots
 /// in from the shell, click and close requests out through the
@@ -273,70 +357,114 @@ impl ShellTabBar {
         self
     }
 
-    /// The pinned Home tab: the Iced title strip's leftmost
-    /// `easyscanlate` chip, with the app mark and no close button.
-    fn render_home_tab(&self) -> Tab {
-        let mut tab = Tab::new()
-            .aria_label("Home (Ctrl+1)")
-            .label(HOME_TAB_LABEL)
-            .prefix(
-                div()
-                    .debug_selector(|| HOME_ENTRY_SELECTOR.to_string())
-                    .child(Icon::new(IconName::FileText).with_size(px(14.))),
-            )
-            .w(HOME_TAB_WIDTH);
+    /// The pinned Home chip: the Iced title strip's leftmost
+    /// `easyscanlate` entry, with the app mark and no close button.
+    fn render_home_chip(&self, is_dark: bool, cx: &App) -> Tab {
+        let mut home = chip(
+            "shell-home-tab",
+            self.selection.is_home(),
+            is_dark,
+            cx.theme().tab_foreground,
+            cx.theme().tab_active_foreground,
+            cx.theme().ring,
+        )
+        .accessibility_label("Home (Ctrl+1)")
+        .debug_selector(|| HOME_ENTRY_SELECTOR.to_string())
+        .gap(px(6.))
+        .justify_start()
+        .child(Icon::new(IconName::FileText).with_size(px(14.)))
+        .child(div().min_w_0().truncate().child(HOME_TAB_LABEL));
         if let Some(handler) = self.on_home_click.clone() {
-            tab = tab.on_click(move |event, window, cx| handler(event, window, cx));
+            let scroll_handle = self.scroll_handle.clone();
+            home = home.on_click(move |event, window, cx| {
+                scroll_handle.scroll_to_item(0);
+                handler(event, window, cx);
+            });
         }
-        tab
+        home
     }
 
-    fn render_document_tabs(&self, dirty_dot_color: Hsla) -> impl IntoElement {
-        let mut bar = TabBar::new("shell-document-tabs")
-            .folder()
-            .small()
-            .menu(true)
-            .max_width(MAX_TAB_WIDTH)
-            .track_scroll(&self.scroll_handle);
-        // TabBar indices include the pinned Home tab: Home is 0 and
-        // document i is i + 1.
-        let selected_index = if self.selection.is_home() {
-            Some(0)
-        } else {
-            self.selection.tab_index().map(|ix| ix + 1)
-        };
-        if let Some(ix) = selected_index {
-            bar = bar.selected_index(ix);
+    /// One document chip: fixed legacy geometry, the dirty dot just
+    /// before the close button (the legacy title-then-dot ordering),
+    /// the title as the SH-03 accessibility/overflow label, and the
+    /// close-others/close-all context menu.
+    fn render_document_chip(
+        &self,
+        ix: usize,
+        snapshot: &DocumentTabSnapshot,
+        is_dark: bool,
+        cx: &App,
+    ) -> AnyElement {
+        let id = snapshot.id();
+        let title = snapshot.title().clone();
+        let selected = self.selection.tab_index() == Some(ix);
+        let mut tab = chip(
+            document_tab_selector(id),
+            selected,
+            is_dark,
+            cx.theme().tab_foreground,
+            cx.theme().tab_active_foreground,
+            cx.theme().ring,
+        )
+        .accessibility_label(title.clone())
+        .debug_selector(move || document_tab_selector(id))
+        .gap(px(4.))
+        .justify_start()
+        .child(div().flex_1().min_w_0().truncate().child(title));
+
+        if snapshot.is_dirty() {
+            tab = tab.child(
+                div()
+                    .debug_selector(move || document_tab_dirty_selector(id))
+                    .flex_shrink_0()
+                    .w(px(8.))
+                    .h(px(8.))
+                    .rounded_full()
+                    .bg(cx.theme().primary),
+            );
         }
-        // Context menu (Close / Close Others / Close All): built
-        // for the tab under the pointer by index, then mapped to
-        // that tab stable id at render time so the request
-        // cannot land on a shifted tab. The Home tab has no close
-        // actions, so index 0 returns the menu untouched.
+        if let Some(handler) = self.on_close_tab.clone() {
+            let close_selector = document_tab_close_selector(id);
+            tab = tab.child(
+                div()
+                    .debug_selector(move || close_selector)
+                    .flex_shrink_0()
+                    .child(
+                        Button::new(format!("shell-document-tab-close-{}", id.0))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .tooltip("Close tab")
+                            .on_click(move |_event, window, cx| {
+                                // Keep the click from also selecting
+                                // the tab being closed (kit tabs guide).
+                                cx.stop_propagation();
+                                handler(&id, window, cx);
+                            }),
+                    ),
+            );
+        }
+        if let Some(handler) = self.on_tab_click.clone() {
+            let scroll_handle = self.scroll_handle.clone();
+            let scroll_ix = ix + 1;
+            tab = tab.on_click(move |event, window, cx| {
+                scroll_handle.scroll_to_item(scroll_ix);
+                handler(&ix, window, cx);
+            });
+        }
         if self.on_close_tab.is_some()
             || self.on_close_others.is_some()
             || self.on_close_all.is_some()
         {
-            let ids: Vec<DocumentTabId> =
-                self.document_tabs.iter().map(|snapshot| snapshot.id()).collect();
+            let tab_count = self.document_tabs.len();
             let on_close_tab = self.on_close_tab.clone();
             let on_close_others = self.on_close_others.clone();
             let on_close_all = self.on_close_all.clone();
-            let tab_count = self.document_tabs.len();
-            bar = bar.context_menu(move |ix, menu, _window, _cx| {
-                let mut menu = menu;
-                if ix == 0 {
-                    return menu;
-                }
-                let Some(id) = ids.get(ix - 1).copied() else {
-                    return menu;
-                };
+            tab.context_menu(move |mut menu, _window, _cx| {
                 if let Some(handler) = on_close_tab.clone() {
-                    menu = menu.item(
-                        PopupMenuItem::new("Close").on_click(
-                            move |_event, window, cx| handler(&id, window, cx),
-                        ),
-                    );
+                    menu = menu.item(PopupMenuItem::new("Close").on_click(
+                        move |_event, window, cx| handler(&id, window, cx),
+                    ));
                 }
                 if let Some(handler) = on_close_others.clone() {
                     menu = menu.item(
@@ -349,73 +477,92 @@ impl ShellTabBar {
                     menu = menu.item(
                         PopupMenuItem::new("Close All")
                             .disabled(tab_count == 0)
-                            .on_click(move |event, window, cx| handler(event, window, cx)),
+                            .on_click(move |event, window, cx| {
+                                handler(event, window, cx)
+                            }),
                     );
                 }
                 menu
-            });
+            })
+            .into_any_element()
+        } else {
+            tab.into_any_element()
         }
-        let on_close_tab = self.on_close_tab.clone();
-        let on_tab_click = self.on_tab_click.clone();
-        let mut tabs: Vec<Tab> = Vec::with_capacity(self.document_tabs.len() + 1);
-        tabs.push(self.render_home_tab());
+    }
+
+    /// The tab strip body: the Home chip, one chip per document, and
+    /// the horizontal scroll container the shell's handle tracks.
+    /// `Tabs` supplies the ARIA tab-list semantics and roving
+    /// keyboard focus; the chips are the visual presentation.
+    fn render_document_tabs(&self, cx: &App) -> impl IntoElement {
+        let is_dark = cx.theme().mode.is_dark();
+        let mut chips: Vec<AnyElement> = Vec::with_capacity(self.document_tabs.len() + 1);
+        chips.push(self.render_home_chip(is_dark, cx).into_any_element());
         for (ix, snapshot) in self.document_tabs.iter().enumerate() {
-            let id = snapshot.id();
-            let title = snapshot.title().clone();
-            // Carry the title as the tab label, not only as a child:
-            // the kit overflow menu reads Tab.label and renders
-            // "Unnamed" for label-less tabs (SH-03 / #440). With a
-            // capped width the kit ellipsizes the label itself, so the
-            // old truncating child stays gone and the debug selector
-            // moves to the tab root.
-            let mut tab = Tab::new()
-                .aria_label(title.clone())
-                .label(title)
-                .w(MAX_TAB_WIDTH)
-                .debug_selector(move || document_tab_selector(id));
-            if let Some(handler) = on_tab_click.clone() {
-                tab = tab.on_click(move |_event, window, cx| handler(&ix, window, cx));
-            }
-            if snapshot.is_dirty() {
-                tab = tab.prefix(
-                    div()
-                        .debug_selector(move || document_tab_dirty_selector(id))
-                        .w(px(8.))
-                        .h(px(8.))
-                        .rounded(px(4.))
-                        .bg(dirty_dot_color),
-                );
-            }
-            if let Some(handler) = on_close_tab.clone() {
-                let close_selector = document_tab_close_selector(id);
-                tab = tab.suffix(
-                    div()
-                        .debug_selector(move || close_selector)
-                        .child(
-                            Button::new(format!("shell-document-tab-close-{}", id.0))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Close)
-                                .tooltip("Close tab")
-                                .on_click(move |_event, window, cx| {
-                                    // Keep the click from also
-                                    // selecting the tab being
-                                    // closed (kit tabs guide).
-                                    cx.stop_propagation();
-                                    handler(&id, window, cx);
-                                }),
-                        ),
-                );
-            }
-            tabs.push(tab);
+            chips.push(self.render_document_chip(ix, snapshot, is_dark, cx));
         }
-        bar.children(tabs)
+        Tabs::new("shell-document-tabs")
+            .flex()
+            .items_center()
+            .h_full()
+            .min_w_0()
+            .child(
+                div()
+                    .id(TAB_SCROLL_ID)
+                    .flex()
+                    .items_center()
+                    .gap(TAB_CHIP_GAP)
+                    .h_full()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .children(chips),
+            )
+    }
+
+    /// The overflow menu listing every entry, named from the tab
+    /// titles (SH-03 / #440) and checked on the current selection.
+    fn render_overflow_menu(&self) -> impl IntoElement {
+        let snapshots = self.document_tabs.clone();
+        let selection = self.selection;
+        let scroll_handle = self.scroll_handle.clone();
+        let home_handler = self.on_home_click.clone();
+        let tab_handler = self.on_tab_click.clone();
+        Button::new(TAB_MENU_BUTTON_ID)
+            .xsmall()
+            .ghost()
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _window, _cx| {
+                menu = menu.scrollable(true);
+                let mut home_item =
+                    PopupMenuItem::new(HOME_TAB_LABEL).checked(selection.is_home());
+                if let Some(handler) = home_handler.clone() {
+                    let scroll_handle = scroll_handle.clone();
+                    home_item = home_item.on_click(move |event, window, cx| {
+                        scroll_handle.scroll_to_item(0);
+                        handler(event, window, cx);
+                    });
+                }
+                menu = menu.item(home_item);
+                for (ix, snapshot) in snapshots.iter().enumerate() {
+                    let mut item = PopupMenuItem::new(snapshot.title().clone())
+                        .checked(selection == ShellTabSelection::Project(ix));
+                    if let Some(handler) = tab_handler.clone() {
+                        let scroll_handle = scroll_handle.clone();
+                        item = item.on_click(move |_event, window, cx| {
+                            scroll_handle.scroll_to_item(ix + 1);
+                            handler(&ix, window, cx);
+                        });
+                    }
+                    menu = menu.item(item);
+                }
+                menu
+            })
     }
 }
 
 impl RenderOnce for ShellTabBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let dirty_dot_color = cx.theme().primary;
         let mut plus = Button::new(NEW_TAB_BUTTON_ID)
             .ghost()
             .xsmall()
@@ -424,6 +571,7 @@ impl RenderOnce for ShellTabBar {
         if let Some(handler) = self.on_new_tab.clone() {
             plus = plus.on_click(move |event, window, cx| handler(event, window, cx));
         }
+        let more = self.render_overflow_menu();
         div()
             .flex()
             .items_center()
@@ -433,7 +581,8 @@ impl RenderOnce for ShellTabBar {
             .min_w_0()
             .overflow_hidden()
             .debug_selector(|| TAB_BAR_SELECTOR.to_string())
-            .child(self.render_document_tabs(dirty_dot_color))
+            .child(self.render_document_tabs(cx))
+            .child(div().flex_shrink_0().child(more))
             .child(div().flex_shrink_0().child(plus))
     }
 }
