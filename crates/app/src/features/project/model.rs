@@ -190,6 +190,26 @@ impl ProjectModel {
         }
     }
 
+    /// Forget the retained inpaint PNG of a patch that left the
+    /// model (issue #255). Save packages `loaded_inpaint_files`,
+    /// so dropping the model patch alone would let a later save
+    /// write its pixels back as an orphan and resurrect the
+    /// patch on reload. Returns whether a file was removed.
+    ///
+    /// Called from the same delete flow whose `InpaintRemoved`
+    /// already marked the model dirty and notified observers;
+    /// this is save-state housekeeping, so it queues neither.
+    pub(crate) fn forget_retained_inpaint_file(
+        &mut self,
+        image_id: ImageId,
+        bounds: [f32; 4],
+    ) -> bool {
+        match &mut self.loaded_assets {
+            Some(assets) => assets.forget_inpaint_file(image_id, bounds),
+            None => false,
+        }
+    }
+
     /// Set the project series (None = standalone), normalized
     /// with the settings store's one series normalization. No
     /// ModelEvent variant exists for series, so this is a
