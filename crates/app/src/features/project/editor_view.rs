@@ -97,7 +97,9 @@ use super::panels::results::{ResultsPanel, ResultsPanelEvent};
 // P4-08); re-exported here so the factory seam and
 // this module's tests keep citing them unchanged.
 pub(crate) use super::panels::layers::{LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR};
-pub(crate) use super::panels::results::{RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR};
+pub(crate) use super::panels::results::{
+    RESULTS_CARD_SELECTOR, RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR,
+};
 use super::panels::styling::{StylingPanel, StylingPanelEvent};
 use super::pipeline::{PipelineProducers, PipelineRun};
 use super::runs::availability::{
@@ -3506,8 +3508,9 @@ mod tests {
 
     use super::{
         DOCK_SCHEMA_VERSION, EDITOR_SELECTOR, LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR,
-        ProjectEditor, RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR, STYLING_PANEL_NAME,
-        STYLING_PANEL_SELECTOR, VIEWER_PANEL_NAME, VIEWER_PANEL_SELECTOR, ViewerPanelEvent,
+        ProjectEditor, RESULTS_CARD_SELECTOR, RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR,
+        STYLING_PANEL_NAME, STYLING_PANEL_SELECTOR, VIEWER_PANEL_NAME, VIEWER_PANEL_SELECTOR,
+        ViewerPanelEvent,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::dock_layout::{DockLayoutStore, layout_file_in_root};
@@ -3782,10 +3785,10 @@ mod tests {
     /// The rail is the fixed 36px lane at the Iced OUTER_PADDING inset,
     /// full height of the right side: it starts level with the actions
     /// row and ends at the card bottom. The actions row spans the
-    /// viewer+styling region, the Styling card starts on the same card
-    /// row as the Viewer card (no 42px actions-row inset inside the
-    /// panel), and both chrome strips stay mounted while the Viewer tab
-    /// is inactive.
+    /// viewer+styling region, the Results and Styling cards start on the
+    /// same card row as the Viewer card (no panel-local actions inset),
+    /// and both chrome strips stay mounted while the Viewer tab is
+    /// inactive.
     #[gpui_kit::test]
     fn editor_chrome_is_a_full_height_dock_sibling(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -3803,6 +3806,12 @@ mod tests {
             .debug_bounds(ACTIONS_BAR_SELECTOR)
             .expect("actions bar drawn");
         let viewer = cx.debug_bounds(VIEWER_PANEL_SELECTOR).expect("viewer drawn");
+        let results = cx
+            .debug_bounds(RESULTS_PANEL_SELECTOR)
+            .expect("results drawn");
+        let results_card = cx
+            .debug_bounds(RESULTS_CARD_SELECTOR)
+            .expect("results card drawn");
         let styling = cx
             .debug_bounds(STYLING_PANEL_SELECTOR)
             .expect("styling drawn");
@@ -3855,8 +3864,26 @@ mod tests {
             bottom(&actions) <= top(&viewer) + 0.5,
             "actions row sits above the viewer grid: actions {actions:?}, viewer {viewer:?}"
         );
-        // Styling starts on the shared card row: only the 6px dock
-        // margin above its card, no panel-local 42px actions inset.
+        // Results and Styling start on the shared card row: only the
+        // 6px dock margin above each card, no panel-local actions inset
+        // (ED-02). Iced's left column starts at the 10px outer padding
+        // and its panel bodies are symmetric with the right side.
+        assert!(
+            (top(&results_card) - top(&results) - 6.0).abs() < 1.0,
+            "results card sits at its dock margin: card {results_card:?}, panel {results:?}"
+        );
+        assert!(
+            (top(&results_card) - (top(&viewer) + 6.0)).abs() < 1.0,
+            "results card shares the viewer card row: card {results_card:?}, viewer {viewer:?}"
+        );
+        assert!(
+            (top(&results_card) - top(&styling_card)).abs() < 1.0,
+            "results and styling cards share the top row: results {results_card:?}, styling {styling_card:?}"
+        );
+        assert!(
+            (left(&results_card) - left(&results) - 6.0).abs() < 1.0,
+            "results card keeps the symmetric 6px side inset: card {results_card:?}, panel {results:?}"
+        );
         assert!(
             (top(&styling_card) - top(&styling) - 6.0).abs() < 1.0,
             "styling card sits at its dock margin: card {styling_card:?}, panel {styling:?}"

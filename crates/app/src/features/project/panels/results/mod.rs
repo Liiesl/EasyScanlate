@@ -135,7 +135,7 @@ use modes::{
 };
 use row::{EntryDeleteHandler, EntryMouseDownHandler, EntryRetranslateHandler, row_height};
 use translate_bar::{TranslateBar, build_payload};
-use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, EDITOR_CARD_TOP, PANEL_LABEL_SIZE};
+use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, PANEL_LABEL_SIZE};
 
 /// Stable persisted name of the Results panel. Once chosen,
 /// never change it: saved Dock layouts key on it (owned by
@@ -143,6 +143,8 @@ use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, EDITOR_CARD_TOP, PANEL_LABEL
 pub(crate) const RESULTS_PANEL_NAME: &str = "ResultsPanel";
 /// Debug selector for the Results panel body.
 pub(crate) const RESULTS_PANEL_SELECTOR: &str = "project-editor-results-panel";
+/// Debug selector for the Results card inside the dock slot.
+pub(crate) const RESULTS_CARD_SELECTOR: &str = "project-editor-results-card";
 /// Stable id of the virtualized entry list element.
 const RESULTS_LIST_ID: &str = "results-entries";
 /// Empty-list copy when the project has no visible entries.
@@ -1585,6 +1587,7 @@ impl Render for ResultsPanel {
         // gutter. The focus/key handlers stay on the inner root so
         // row presses and the panel session keep working unchanged.
         let card = root
+            .debug_selector(|| RESULTS_CARD_SELECTOR.to_string())
             .rounded(px(EDITOR_CARD_RADIUS))
             .bg(crate::shell::theme::panel_bg());
         div()
@@ -1592,7 +1595,6 @@ impl Render for ResultsPanel {
             .flex_col()
             .size_full()
             .p(px(EDITOR_CARD_MARGIN))
-            .pt(px(EDITOR_CARD_TOP))
             .child(card)
     }
 }
