@@ -1455,7 +1455,7 @@ mod tests {
     use super::super::page_cache::PageCache;
     use super::super::runs::export::{ExportRun, ExportRunStatus};
     use super::super::runs::inpaint::{InpaintRun, InpaintRunStatus};
-    use super::super::runs::ocr::{OcrRun, OcrRunItem, OcrRunStatus, OcrUnit};
+    use super::super::runs::ocr::{OcrLineData, OcrRun, OcrRunItem, OcrRunStatus, OcrUnit};
     use super::super::runs::segment::{SegmentRun, SegmentRunStatus};
     use super::super::runs::style::{StyleJob, StyleRun, StyleRunStatus};
     use super::*;
@@ -1652,7 +1652,7 @@ mod tests {
     /// Drive the single-unit OCR run to completion
     /// synchronously (one 120x160 page plans exactly one run).
     fn drive_ocr(cx: &mut TestAppContext, setup: &Setup) {
-        let ocr_id = setup.ocr_run.read(cx).run_id();
+        let ocr_id = setup.ocr_run.read_with(cx, |run, _cx| run.run_id());
         let accepted = setup.ocr_run.update(cx, |run, cx| {
             run.on_item(ocr_id, ocr_unit(0), &setup.model, cx)
         });
@@ -1720,7 +1720,7 @@ mod tests {
 
         // Segment stream failure chains forward (documented
         // deviation rule), driven synchronously.
-        let segment_id = setup.segment_run.read(cx).run_id();
+        let segment_id = setup.segment_run.read_with(cx, |run, _cx| run.run_id());
         let settled = setup.segment_run.update(cx, |run, cx| {
             run.fail_stream(segment_id, "boom".to_string(), &setup.model, cx)
         });
@@ -1812,11 +1812,11 @@ mod tests {
         });
         assert_eq!(texts, vec!["fake line".to_string()]);
         assert!(matches!(
-            setup.style_run.read(cx).status(),
+            setup.style_run.read_with(cx, |run, _cx| run.status().clone()),
             StyleRunStatus::Completed { applied: 1, .. }
         ));
         assert!(matches!(
-            setup.export_run.read(cx).status(),
+            setup.export_run.read_with(cx, |run, _cx| run.status().clone()),
             ExportRunStatus::Completed { saved: 1, .. }
         ));
         // Release the parked OCR producer so its thread exits.
@@ -1867,7 +1867,7 @@ mod tests {
             "disabled segment/style stages stay silent"
         );
         assert!(matches!(
-            setup.inpaint_run.read(cx).status(),
+            setup.inpaint_run.read_with(cx, |run, _cx| run.status().clone()),
             InpaintRunStatus::Completed { applied: 1, .. }
         ));
         let patches = setup.model.update(cx, |model, _cx| {
@@ -1904,8 +1904,8 @@ mod tests {
         started_rx
             .recv_timeout(Duration::from_secs(15))
             .expect("ocr producer invoked");
-        let ocr_run_id = setup.ocr_run.read(cx).run_id();
-        assert!(setup.ocr_run.read(cx).is_running());
+        let ocr_run_id = setup.ocr_run.read_with(cx, |run, _cx| run.run_id());
+        assert!(setup.ocr_run.read_with(cx, |run, _cx| run.is_running()));
 
         setup
             .pipeline
@@ -1918,7 +1918,7 @@ mod tests {
             PipelineStatus::Cancelled { pipeline_id }
         );
         assert_eq!(
-            setup.ocr_run.read(cx).status().clone(),
+            setup.ocr_run.read_with(cx, |run, _cx| run.status().clone()),
             OcrRunStatus::Cancelled {
                 run_id: ocr_run_id
             }
@@ -1937,19 +1937,19 @@ mod tests {
         cx.run_until_parked();
         // Nothing downstream ever started.
         assert!(matches!(
-            setup.segment_run.read(cx).status(),
+            setup.segment_run.read_with(cx, |run, _cx| run.status().clone()),
             SegmentRunStatus::Idle
         ));
         assert!(matches!(
-            setup.style_run.read(cx).status(),
+            setup.style_run.read_with(cx, |run, _cx| run.status().clone()),
             StyleRunStatus::Idle
         ));
         assert!(matches!(
-            setup.inpaint_run.read(cx).status(),
+            setup.inpaint_run.read_with(cx, |run, _cx| run.status().clone()),
             InpaintRunStatus::Idle
         ));
         assert!(matches!(
-            setup.export_run.read(cx).status(),
+            setup.export_run.read_with(cx, |run, _cx| run.status().clone()),
             ExportRunStatus::Idle
         ));
         assert_eq!(started_stages(cx, &setup), vec![PipelineStage::Ocr]);
@@ -2010,7 +2010,7 @@ mod tests {
         let pipeline_id = started.expect("pipeline started (queued)");
         // The run entity began (Running) but its producer
         // thread must not have been spawned while queued.
-        assert!(setup.ocr_run.read(cx).is_running());
+        assert!(setup.ocr_run.read_with(cx, |run, _cx| run.is_running()));
         std::thread::sleep(Duration::from_millis(200));
         assert!(
             invoked_rx.try_recv().is_err(),
@@ -2066,11 +2066,11 @@ mod tests {
         let ocr_release = Arc::new(AtomicBool::new(false));
         let producers =
             PipelineProducers::new(Some(parked_ocr_producer(ocr_release.clone())), None);
-        let started = editor.update(&mut vcx, |editor, cx| {
+        let started = editor.update(&mut *vcx, |editor, cx| {
             editor.start_pipeline(&dispatch, &snapshot, producers, None, cx)
         });
         assert!(started.is_some(), "editor pipeline started");
-        let (running, ocr_running, progress) = editor.read_with(&vcx, |editor, cx| {
+        let (running, ocr_running, progress) = editor.read_with(&*vcx, |editor, cx| {
             (
                 editor.pipeline_running(cx),
                 editor.ocr_running(cx),
@@ -2081,8 +2081,8 @@ mod tests {
         assert!(ocr_running, "ocr run feeding the editor policy");
         assert_eq!(progress, Some(0.0));
 
-        editor.update(&mut vcx, |editor, cx| editor.cancel_pipeline(cx));
-        let (running, progress) = editor.read_with(&vcx, |editor, cx| {
+        editor.update(&mut *vcx, |editor, cx| editor.cancel_pipeline(cx));
+        let (running, progress) = editor.read_with(&*vcx, |editor, cx| {
             (editor.pipeline_running(cx), editor.pipeline_progress(cx))
         });
         assert!(!running, "cancel_pipeline stopped the chain");
