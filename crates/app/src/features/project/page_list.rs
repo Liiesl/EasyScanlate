@@ -33,7 +33,7 @@ use easyscanlate_model::{ImageId, ImageMeta};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement as _, Render,
+    ParentElement as _, Render, StatefulInteractiveElement,
     Styled as _, StyledImage as _, Subscription, Task, Window, div, img,
 };
 
@@ -315,9 +315,17 @@ mod tests {
             }
         });
 
+        // debug_bounds takes a &'static str selector; this
+        // fixture's fresh model assigns ids 0, 1, 2 in order.
         for id in &ids {
+            let selector = match id.0 {
+                0 => "project-page-list-page-0",
+                1 => "project-page-list-page-1",
+                2 => "project-page-list-page-2",
+                other => panic!("unexpected fixture page id {other}"),
+            };
             let bounds = cx
-                .debug_bounds(&page_selector(*id))
+                .debug_bounds(selector)
                 .unwrap_or_else(|| panic!("page {} is drawn", id.0));
             assert!(
                 f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0,
