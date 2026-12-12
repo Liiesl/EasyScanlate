@@ -71,6 +71,7 @@ use super::inputs::{
     validate_new_project,
 };
 use super::series::SeriesPicker;
+use super::summary;
 
 /// Semantic events emitted by the dialog entity. Subscribers
 /// retain their Subscription for their own lifetime (guide:
@@ -107,6 +108,14 @@ pub(crate) const NEW_PROJECT_EMPTY_ACTIONS_SELECTOR: &str = "new-project-empty-a
 pub(crate) const NEW_PROJECT_EMPTY_PATH_SELECTOR: &str = "new-project-empty-path";
 /// Debug selector of the filled form body (NP-03).
 pub(crate) const NEW_PROJECT_FORM_SELECTOR: &str = "new-project-form";
+/// Debug selector of the filled form's source summary card (NP-04).
+pub(crate) const NEW_PROJECT_SOURCE_SUMMARY_SELECTOR: &str = "new-project-source-summary";
+/// Debug selector of the summary card's folder·count title (NP-04).
+pub(crate) const NEW_PROJECT_SUMMARY_TITLE_SELECTOR: &str = "new-project-summary-title";
+/// Debug selector of the summary card's pages·size·path line (NP-04).
+pub(crate) const NEW_PROJECT_SUMMARY_SUBTITLE_SELECTOR: &str = "new-project-summary-subtitle";
+/// Debug selector of the Change control that re-picks the source folder (NP-04).
+pub(crate) const NEW_PROJECT_CHANGE_SOURCE_SELECTOR: &str = "new-project-change-source";
 
 /// Requested card width (NP-02): Iced draws the modal at a fixed
 /// 640x520 (ui/src/new_project.rs:19-20,624-626). The Dialog
@@ -154,6 +163,11 @@ pub(crate) struct NewProjectDialog {
     attempted: bool,
     existing_project_names: Vec<SharedString>,
     image_paths: Vec<PathBuf>,
+    /// Source summary metadata (NP-04, legacy refresh_source_meta):
+    /// summed page size and the folder shown in the summary card.
+    /// Recomputed only when the candidate list changes.
+    source_total_bytes: u64,
+    source_dir: Option<PathBuf>,
     /// Chosen .mmtl save path (NP-01, legacy project_location).
     /// None leaves Create gated and fails submit validation.
     destination: Option<PathBuf>,
@@ -217,6 +231,8 @@ impl NewProjectDialog {
             attempted: false,
             existing_project_names,
             image_paths: Vec::new(),
+            source_total_bytes: 0,
+            source_dir: None,
             destination: None,
             destination_focus: cx.focus_handle(),
             intake: NewProjectIntake::default(),
@@ -342,6 +358,10 @@ impl NewProjectDialog {
     pub(crate) fn set_image_paths(&mut self, images: Vec<PathBuf>, cx: &mut Context<Self>) {
         if images != self.image_paths {
             self.image_paths = images;
+            // NP-04: the summary card's folder and size follow the
+            // candidate list exactly like legacy refresh_source_meta.
+            self.source_total_bytes = summary::total_bytes(&self.image_paths);
+            self.source_dir = summary::source_dir(&self.image_paths);
             self.errors.clear(NewProjectField::Images);
             self.errors.clear(NewProjectField::Path);
             super::thumbnails::spawn_decode(self, cx);
@@ -682,6 +702,69 @@ impl NewProjectDialog {
         field
     }
 
+    /// Filled-state source summary card (NP-04): Iced wraps the
+    /// candidate strip in a card with the first folder's name and
+    /// page count, the `N pages · size · full path` line, and a
+    /// Change control that picks a new folder
+    /// (ui/src/new_project.rs:302-388). The port had only the bare
+    /// strip. Legacy card: 12px padding, 8px gap, radius 8, 1px
+    /// border, and the 55% slate fill.
+    fn render_source_summary(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = self.image_paths.len();
+        let folder = summary::folder_name(self.source_dir.as_deref());
+        let title = summary::summary_title(folder, count);
+        let subtitle =
+            summary::summary_subtitle(count, self.source_total_bytes, self.source_dir.as_deref());
+        div()
+            .id("new-project-source-summary")
+            .debug_selector(|| NEW_PROJECT_SOURCE_SUMMARY_SELECTOR.to_string())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .p_3()
+            .bg(crate::shell::theme::summary_bg())
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("new-project-summary-title")
+                            .debug_selector(|| NEW_PROJECT_SUMMARY_TITLE_SELECTOR.to_string())
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.))
+                            .text_color(cx.theme().foreground)
+                            .child(title),
+                    )
+                    .child(
+                        Button::new("new-project-change-source")
+                            .debug_selector(|| NEW_PROJECT_CHANGE_SOURCE_SELECTOR.to_string())
+                            .ghost()
+                            .small()
+                            .label("Change")
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                super::intake::pick_folder(this, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("new-project-summary-subtitle")
+                    .debug_selector(|| NEW_PROJECT_SUMMARY_SUBTITLE_SELECTOR.to_string())
+                    .text_size(px(11.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(subtitle),
+            )
+            .child(self.intake.thumbnails.render(cx))
+    }
+
     /// Empty-state drop zone (NP-03): until intake produced candidate
     /// pages, Iced shows the drop prompt instead of the form -- a
     /// dashed 1.5px rounded outline (muted, accent while an Explorer
@@ -857,7 +940,7 @@ impl NewProjectDialog {
                             })),
                     ),
             )
-            .child(self.intake.thumbnails.render(cx))
+            .child(self.render_source_summary(cx))
             .child(Self::render_text_field(
                 "Original language",
                 self.inputs.language(),
@@ -1748,6 +1831,132 @@ mod tests {
         assert!(
             vcx.debug_bounds("new-project-thumb-0").is_some(),
             "the candidate thumbnail keeps the strip painted"
+        );
+    }
+
+    /// NP-04 parity: Iced dresses the candidate strip in a source
+    /// summary card -- `folder · count`, `N pages · size · full
+    /// path`, and a Change control that re-picks the source folder
+    /// (ui/src/new_project.rs:302-388). The port drew only the bare
+    /// strip. Open through the real Root layer so the card paints.
+    #[gpui_kit::test]
+    fn source_summary_card_wraps_the_thumbnail_strip(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::bootstrap::init_app(cx);
+            // The card must rest at its centered position before the
+            // geometry assertions; the entrance slides down.
+            cx.set_reduce_motion(true);
+        });
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| HostView::new(window, cx))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, host) = ready(opening).expect("host window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let dialog = host.read_with(cx, |host, _cx| host.dialog.clone());
+
+        vcx.update(|window, cx| {
+            NewProjectDialog::open(&dialog, None, window, cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds(NEW_PROJECT_SOURCE_SUMMARY_SELECTOR).is_none(),
+            "the empty state has no source summary card"
+        );
+
+        dialog.update(cx, |dialog, cx| {
+            dialog.set_image_paths(
+                (0..3)
+                    .map(|index| PathBuf::from(format!("pages/vol1/{index:03}.png")))
+                    .collect(),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let form = vcx
+            .debug_bounds(NEW_PROJECT_FORM_SELECTOR)
+            .expect("the filled form is painted");
+        let card = vcx
+            .debug_bounds(NEW_PROJECT_SOURCE_SUMMARY_SELECTOR)
+            .expect("the source summary card is painted");
+        let title = vcx
+            .debug_bounds(NEW_PROJECT_SUMMARY_TITLE_SELECTOR)
+            .expect("the folder·count title is painted");
+        let subtitle = vcx
+            .debug_bounds(NEW_PROJECT_SUMMARY_SUBTITLE_SELECTOR)
+            .expect("the pages·size·path line is painted");
+        let change = vcx
+            .debug_bounds(NEW_PROJECT_CHANGE_SOURCE_SELECTOR)
+            .expect("the Change control is painted");
+        let first = vcx
+            .debug_bounds("new-project-thumb-0")
+            .expect("the first strip cell is painted");
+        let last = vcx
+            .debug_bounds("new-project-thumb-2")
+            .expect("the last candidate cell is painted");
+
+        // The card spans the form width and starts the filled form,
+        // matching Iced's FillLength summary above the fields.
+        assert_eq!(card.left(), form.left(), "the card spans the form width");
+        assert_eq!(card.right(), form.right(), "the card spans the form width");
+        assert!(
+            card.top() >= form.top() && card.top() <= form.top() + px(1.),
+            "the card leads the filled form: {card:?} vs {form:?}"
+        );
+        assert!(card.bottom() <= form.bottom());
+
+        // Title row: padded 12px, Change on the trailing edge and
+        // centered on the title line.
+        assert!(
+            title.top() >= card.top() + px(12.) && title.top() <= card.top() + px(14.),
+            "the title keeps the 12px top padding: {title:?} vs {card:?}"
+        );
+        assert!(
+            title.left() >= card.left() + px(12.) && title.left() <= card.left() + px(14.),
+            "the title keeps the 12px side padding: {title:?} vs {card:?}"
+        );
+        assert!(
+            change.left() >= title.right(),
+            "Change trails the title on its row: {change:?} vs {title:?}"
+        );
+        assert!(
+            change.right() <= card.right() - px(12.),
+            "Change keeps the 12px trailing padding: {change:?} vs {card:?}"
+        );
+        assert!(
+            (change.center().y - title.center().y).abs() <= px(2.),
+            "Change centers on the title line: {change:?} vs {title:?}"
+        );
+
+        // Subtitle sits under the title row; the strip follows it
+        // inside the same card (Iced's summary column).
+        assert!(
+            subtitle.top() > title.bottom(),
+            "the pages line follows the title: {subtitle:?} vs {title:?}"
+        );
+        assert!(
+            first.top() > subtitle.bottom(),
+            "the strip follows the pages line: {first:?} vs {subtitle:?}"
+        );
+        let strip_left = first.left() - card.left();
+        assert!(
+            strip_left >= px(12.) && strip_left <= px(14.),
+            "the strip keeps the 12px side padding: {first:?} vs {card:?}"
+        );
+        let strip_bottom = card.bottom() - first.bottom();
+        assert!(
+            strip_bottom >= px(12.) && strip_bottom <= px(14.),
+            "the strip keeps the 12px bottom padding: {first:?} vs {card:?}"
+        );
+        assert!(
+            last.right() <= card.right() - px(12.),
+            "the strip stays inside the card: {last:?} vs {card:?}"
         );
     }
 }
