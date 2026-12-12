@@ -1061,7 +1061,7 @@ mod tests {
         let seen_events = Rc::new(RefCell::new(Vec::new()));
         let seen = seen_events.clone();
         let _subscription = cx.update(|app| {
-            app.subscribe(&state, move |_entity, event, _app| {
+            app.subscribe(&state, move |_entity, event: &ViewerEvent, _app| {
                 seen.borrow_mut().push(*event);
             })
         });
