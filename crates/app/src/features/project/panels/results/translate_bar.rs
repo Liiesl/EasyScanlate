@@ -29,6 +29,7 @@
 //! retained states show.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use easyscanlate_model::ProfileId;
 use gpui_kit::component::ActiveTheme as _;
@@ -46,6 +47,8 @@ use super::modes::TargetProfileSelection;
 pub(crate) const TRANSLATE_BAR_SELECTOR: &str = "results-translate-bar";
 /// Debug selector wrapping the Translate button.
 pub(crate) const TRANSLATE_BUTTON_SELECTOR: &str = "results-translate-button";
+/// Debug selector for the translating progress bar above the bar.
+pub(crate) const TRANSLATE_LOADING_SELECTOR: &str = "results-translate-loading";
 
 /// One translate dispatch, snapshotted at click time: the
 /// session's selected provider/model wire ids, the panel's
@@ -83,6 +86,49 @@ pub(crate) fn build_payload(
         base,
         target,
     })
+}
+
+/// The legacy animated 4px LoadingBar (ui/src/loading_bar.rs):
+/// a transparent track with an accent gradient segment panning
+/// left to right while a translation run is in flight. The
+/// animation repeats and honours reduced motion (GPUI renders a
+/// repeating animation at its start, so the bar still marks the
+/// busy state as a static accent segment).
+#[derive(IntoElement)]
+pub(crate) struct TranslateLoadingBar;
+
+impl RenderOnce for TranslateLoadingBar {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let accent = cx.theme().primary;
+        let edge = accent.opacity(0.0);
+        div()
+            .debug_selector(|| TRANSLATE_LOADING_SELECTOR.to_string())
+            .h(px(4.0))
+            .w_full()
+            .relative()
+            .overflow_hidden()
+            .rounded(px(2.0))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .with_animation(
+                        "results-translate-loading-bar",
+                        Animation::new(Duration::from_secs(2)).repeat(),
+                        move |bar, progress| {
+                            bar.left(relative(progress * 0.65))
+                                .w(relative(0.35))
+                                .rounded(px(2.0))
+                                .bg(linear_gradient(
+                                    90.0,
+                                    linear_color_stop(edge, 0.0),
+                                    linear_color_stop(accent, 1.0),
+                                ))
+                        },
+                    ),
+            )
+    }
 }
 
 /// The translate bar: value-like (`RenderOnce`), built from

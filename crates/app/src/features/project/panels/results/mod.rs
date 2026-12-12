@@ -131,7 +131,7 @@ use modes::{
     resolve_base, resolve_target,
 };
 use row::{EntryDeleteHandler, EntryMouseDownHandler, EntryRetranslateHandler, row_height};
-use translate_bar::{TranslateBar, build_payload};
+use translate_bar::{TranslateBar, TranslateLoadingBar, build_payload};
 use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, EDITOR_CARD_TOP, PANEL_LABEL_SIZE};
 
 /// Stable persisted name of the Results panel. Once chosen,
@@ -250,11 +250,16 @@ pub(crate) struct ResultsPanel {
     /// run is editor-owned; the panel never reads it). Drives
     /// the compact failed-count row and its retry action.
     failures: Vec<EntryFailure>,
-    /// Whole-project bulk-busy gate for the retry action,
-    /// pushed alongside the failures: true while any OCR,
-    /// pipeline, translate, segment, style, inpaint, or
-    /// export run owns the project (legacy bulk-action gate).
+    /// Whole-project bulk-busy gate for the retry and
+    /// translate actions, pushed alongside the failures: true
+    /// while any OCR, pipeline, translate, segment, style,
+    /// inpaint, or export run owns the project (legacy
+    /// bulk-action gate).
     bulk_busy: bool,
+    /// Whether a translation run is currently in flight,
+    /// pushed by the editor before painting: shows the legacy
+    /// animated LoadingBar above the translate bar.
+    translating: bool,
     /// Open panel edit session, if any (#131): the single
     /// draft buffer for this panel, created on open and
     /// taken out on close (see edit.rs). Never created in
@@ -488,6 +493,7 @@ impl ResultsPanel {
             selected: None,
             failures: Vec::new(),
             bulk_busy: false,
+            translating: false,
             edit_session: None,
             snapshot_version: 0,
             cached_sizes: None,
@@ -947,10 +953,34 @@ impl ResultsPanel {
         &self.failures
     }
 
+    /// Whether a translation run is in flight (drives the
+    /// legacy LoadingBar).
+    #[cfg(test)]
+    pub(crate) fn translating(&self) -> bool {
+        self.translating
+    }
+
+    /// Replace the editor's translating-run flag. Notifies only
+    /// on an actual change; the editor calls this every frame,
+    /// so an idle panel stays write-free.
+    pub(crate) fn set_translating(&mut self, translating: bool, cx: &mut Context<Self>) {
+        if self.translating != translating {
+            self.translating = translating;
+            cx.notify();
+        }
+    }
+
     /// The Retry failed action is available while the run has
     /// retained failures and no bulk run owns the project.
     pub(crate) fn retry_failed_enabled(&self) -> bool {
         !self.failures.is_empty() && !self.bulk_busy
+    }
+
+    /// Whether Translate/Retranslate may dispatch right now:
+    /// visible entries, no bulk run owning the project (legacy
+    /// `is_bulk_busy` gate), and a complete payload.
+    pub(crate) fn translate_enabled(&self, cx: &App) -> bool {
+        !self.rows.is_empty() && !self.bulk_busy && self.translate_payload(cx).is_some()
     }
 
     /// Dispatch the Retry failed intent through the panel event
@@ -1244,7 +1274,7 @@ impl Render for ResultsPanel {
         let muted = cx.theme().muted_foreground;
         let has_images = self.model.read(cx).project().image_count() > 0;
         let connected = !self.session.read(cx).connected_ids().is_empty();
-        let can_translate = !self.rows.is_empty() && self.translate_payload(cx).is_some();
+        let can_translate = self.translate_enabled(cx);
         let panel_entity = cx.entity();
         let mut root = div()
             .id(RESULTS_PANEL_SELECTOR)
@@ -1478,6 +1508,9 @@ impl Render for ResultsPanel {
                 .child(Scrollbar::vertical(&self.scroll_handle)),
         );
         }
+        if self.translating {
+            root = root.child(TranslateLoadingBar);
+        }
         if self.mode == ResultsPanelMode::Translate {
             let bar_panel = panel_entity.clone();
             root = root.child(TranslateBar::new(
@@ -1515,7 +1548,9 @@ mod tests {
     };
 
     use super::controls::ModelValue;
-    use super::translate_bar::{TRANSLATE_BUTTON_SELECTOR, TranslatePayload};
+    use super::translate_bar::{
+        TRANSLATE_BUTTON_SELECTOR, TRANSLATE_LOADING_SELECTOR, TranslatePayload,
+    };
     use super::{
         FAILURES_ROW_SELECTOR, NEW_PROFILE_SELECTOR, RESULTS_PANEL_SELECTOR,
         RETRY_FAILED_BUTTON_SELECTOR, ResultsPanel, ResultsPanelEvent, ResultsPanelMode,
@@ -2125,6 +2160,92 @@ mod tests {
                 base: Some(ProfileId(0)),
                 target: TargetProfileSelection::AutoPlaceholder("Korean(auto)".to_string()),
             })]
+        );
+    }
+
+    /// Acceptance (RES-02, #381): a translation run shows the
+    /// legacy 4px animated LoadingBar and gates Translate/
+    /// Retranslate on the bulk-busy flag, not just on payload
+    /// availability.
+    #[gpui_kit::test]
+    fn busy_state_disables_translate_and_draws_the_loading_bar(cx: &mut TestAppContext) {
+        let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let session = session_on(cx);
+        let (panel, mut vcx) = panel_with_session_on(cx, model, session);
+        panel.update(cx, |panel, cx| {
+            panel.set_translate_lang("Korean", cx);
+            panel.set_mode(ResultsPanelMode::Translate, cx);
+        });
+        draw(&mut vcx);
+        let recorder = recorder_on(cx, &panel);
+
+        assert!(panel.update(cx, |panel, cx| panel.translate_enabled(cx)));
+        assert!(
+            vcx.debug_bounds(TRANSLATE_LOADING_SELECTOR).is_none(),
+            "an idle panel draws no loading bar"
+        );
+
+        panel.update(cx, |panel, cx| panel.set_translating(true, cx));
+        draw(&mut vcx);
+        assert!(panel.update(cx, |panel, _cx| panel.translating()));
+        let loading = vcx
+            .debug_bounds(TRANSLATE_LOADING_SELECTOR)
+            .expect("a translating run draws the 4px bar");
+        assert!(
+            (f32::from(loading.size.height) - 4.0).abs() <= 0.5,
+            "the legacy LoadingBar is 4px tall: {}",
+            f32::from(loading.size.height)
+        );
+        let bounds = vcx
+            .debug_bounds(TRANSLATE_BUTTON_SELECTOR)
+            .expect("translate button drawn");
+        vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            recorder.update(cx, |recorder, _cx| recorder.events.clone()).is_empty(),
+            "Translate is disabled while the run is in flight"
+        );
+
+        // Any other bulk run keeps the action disabled even after
+        // translating ends (legacy is_bulk_busy gate); the bar is
+        // tied to the run itself and goes away.
+        panel.update(cx, |panel, cx| {
+            panel.set_translating(false, cx);
+            panel.set_translation_failures(Vec::new(), true, cx);
+        });
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds(TRANSLATE_LOADING_SELECTOR).is_none(),
+            "the loading bar follows the translation run"
+        );
+        assert!(!panel.update(cx, |panel, cx| panel.translate_enabled(cx)));
+        let bounds = vcx
+            .debug_bounds(TRANSLATE_BUTTON_SELECTOR)
+            .expect("translate button drawn");
+        vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            recorder.update(cx, |recorder, _cx| recorder.events.clone()).is_empty(),
+            "a bulk run keeps Translate disabled"
+        );
+
+        panel.update(cx, |panel, cx| {
+            panel.set_translation_failures(Vec::new(), false, cx);
+        });
+        draw(&mut vcx);
+        assert!(panel.update(cx, |panel, cx| panel.translate_enabled(cx)));
+        let bounds = vcx
+            .debug_bounds(TRANSLATE_BUTTON_SELECTOR)
+            .expect("translate button drawn");
+        vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            recorder.update(cx, |recorder, _cx| recorder.events.clone()).len(),
+            1,
+            "the idle translate action dispatches"
         );
     }
 

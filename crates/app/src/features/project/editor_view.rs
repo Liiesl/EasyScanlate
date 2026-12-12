@@ -3393,9 +3393,11 @@ impl Render for ProjectEditor {
         // failed-count row and reports Retry failed back here.
         let translation_failures = self.translate_run.read(cx).failures().to_vec();
         let results_busy = self.bulk_busy(cx);
+        let results_translating = self.translate_run.read(cx).is_running();
         let results_panel = self.results_panel.clone();
         results_panel.update(cx, |panel, cx| {
             panel.set_translation_failures(translation_failures, results_busy, cx);
+            panel.set_translating(results_translating, cx);
         });
         // Styling inpaint control (#263): the panel cannot read
         // this entity during its own render, so push the default
