@@ -193,7 +193,7 @@ pub(crate) fn show_update_dialog(
                         .p(px(6.))
                         .rounded(px(6.))
                         .bg(rgba(0xffffff0a))
-                        .overflow_y_scrollbar()
+                        .overflow_y_scroll()
                         .text_sm()
                         .text_color(muted)
                         .child(body),
