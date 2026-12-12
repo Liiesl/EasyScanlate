@@ -73,6 +73,8 @@ use super::inputs::{
 use super::series::SeriesPicker;
 use super::summary;
 
+use crate::shell::theme::TEXT_LABEL;
+
 /// Semantic events emitted by the dialog entity. Subscribers
 /// retain their Subscription for their own lifetime (guide:
 /// entity.md); payloads are snapshots taken at emit time.
@@ -631,12 +633,12 @@ impl NewProjectDialog {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_sm().child(SharedString::from(label)))
+            .child(div().text_size(TEXT_LABEL).child(SharedString::from(label)))
             .child(Input::new(input));
         if let Some(error) = error {
             field = field.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().danger)
                     .child(error.clone()),
             );
@@ -664,7 +666,7 @@ impl NewProjectDialog {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_sm().child("Save to"))
+            .child(div().text_size(TEXT_LABEL).child("Save to"))
             .child(
                 div()
                     .id("new-project-destination")
@@ -683,7 +685,7 @@ impl NewProjectDialog {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_sm()
+                            .text_size(TEXT_LABEL)
                             .text_color(color)
                             .child(label),
                     )
@@ -703,7 +705,7 @@ impl NewProjectDialog {
         if let Some(error) = self.errors.destination.as_ref() {
             field = field.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().danger)
                     .child(error.clone()),
             );
@@ -880,7 +882,7 @@ impl NewProjectDialog {
         if let Some(error) = self.errors.path.as_ref() {
             zone = zone.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(danger)
                     .child(error.clone()),
             );
@@ -961,7 +963,7 @@ impl NewProjectDialog {
         if let Some(images_error) = self.errors.images.clone() {
             fields = fields.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().danger)
                     .child(images_error),
             );

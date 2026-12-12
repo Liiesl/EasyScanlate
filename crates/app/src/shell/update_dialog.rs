@@ -44,6 +44,7 @@ use gpui_kit::*;
 use crate::platform::updater::{
     FailurePhase, UpdateDescriptor, UpdateFlow, UpdateMachine, UpdatePhase,
 };
+use crate::shell::theme::TEXT_LABEL;
 
 /// Debug selector wrapping the Download button.
 pub(crate) const UPDATE_DOWNLOAD_SELECTOR: &str = "shell-update-download";
@@ -230,7 +231,7 @@ pub(crate) fn show_update_dialog(
                         .rounded(px(6.))
                         .bg(crate::shell::theme::notes_well_bg())
                         .overflow_y_scrollbar()
-                        .text_sm()
+                        .text_size(TEXT_LABEL)
                         .text_color(muted)
                         .child(body),
                 );
@@ -257,7 +258,7 @@ pub(crate) fn show_update_dialog(
                             .child(
                                 div()
                                     .w(px(42.))
-                                    .text_sm()
+                                    .text_size(TEXT_LABEL)
                                     .text_color(muted)
                                     .child(format!("{progress}%")),
                             ),
@@ -266,7 +267,7 @@ pub(crate) fn show_update_dialog(
             UpdatePhase::Failed { .. } => {
                 content = content.child(
                     div()
-                        .text_sm()
+                        .text_size(TEXT_LABEL)
                         .text_color(danger)
                         .child(UpdateMachine::status_text_for(&snap.phase, snap.enabled)),
                 );
@@ -287,7 +288,7 @@ pub(crate) fn show_update_dialog(
             content = content.child(
                 div()
                     .debug_selector(|| UPDATE_FOOTNOTE_SELECTOR.to_string())
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child("Downloaded via Velopack from GitHub releases (per-user, no admin)."),
             );

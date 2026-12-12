@@ -26,6 +26,12 @@
 //! remembered hue while saturation/value reach zero (iced
 //! never re-derives it there).
 //!
+//! Iced parity (SP-03): the library tab bar keeps iced's set
+//! management — a trailing "+" opens an inline name prompt
+//! (Add/Cancel, Enter submits), and every tab carries a close
+//! "x" while more than one set exists; the last set cannot be
+//! closed (iced `swatch_remove_index`).
+//!
 //! Ownership: one `ColorPickerView` entity per field,
 //! created once by the Styling panel alongside its
 //! retained control states. The view holds only a
@@ -60,7 +66,7 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState, NumberInput};
+use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
@@ -72,6 +78,7 @@ use super::presets::rgba_to_hsla;
 use super::sections::ColorKind;
 use crate::features::project::color_library::{ColorLibrary, PickedColor};
 use crate::shell::theme::design_rems;
+use crate::shell::theme::TEXT_SMALL;
 
 /// Iced parity (SP-02): the 149px saturation/value square
 /// (`color_picker/overlay.rs` `SQUARE_DIM`).
@@ -377,7 +384,7 @@ fn set_gradient_mode(
 /// "Recents").
 fn picker_title(label: &'static str, cx: &App) -> impl IntoElement {
     div()
-        .text_xs()
+        .text_size(TEXT_SMALL)
         .text_color(cx.theme().muted_foreground)
         .child(label)
 }
@@ -448,7 +455,7 @@ fn colored_track_row(
             div()
                 .w(px(72.0))
                 .flex_none()
-                .text_xs()
+                .text_size(TEXT_SMALL)
                 .text_color(muted)
                 .child(label),
         )
@@ -495,7 +502,7 @@ fn colored_track_row(
             div()
                 .w(px(28.0))
                 .flex_none()
-                .text_xs()
+                .text_size(TEXT_SMALL)
                 .child(shown),
         )
 }
@@ -529,6 +536,10 @@ pub(crate) struct ColorPickerView {
     sv_bounds: Option<Bounds<Pixels>>,
     /// Whether a square drag is in progress.
     sv_dragging: bool,
+    /// Retained "new swatch set" name input (iced's inline
+    /// name prompt) and whether that prompt is open.
+    new_set_name: Entity<InputState>,
+    naming_new_set: bool,
     /// Eyedropper picking loop state (Windows).
     picking: bool,
     /// True once the arming click has been released, so
@@ -545,6 +556,7 @@ impl ColorPickerView {
     /// subscriptions wired to the panel setters.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
+        window: &mut Window,
         cx: &mut Context<Self>,
         panel: WeakEntity<StylingPanel>,
         kind: ColorKind,
@@ -566,6 +578,9 @@ impl ColorPickerView {
         let alpha = cx.new(|_| {
             SliderState::new().min(0.0).max(255.0).step(1.0).default_value(255.0)
         });
+        let new_set_name = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Set name\u{2026}")
+        });
         let mut subscriptions = Vec::new();
         for slider in [&hue, &saturation, &brightness, &alpha] {
             subscriptions.push(cx.subscribe(slider, |this, _state, event: &SliderEvent, cx| {
@@ -575,6 +590,21 @@ impl ColorPickerView {
                 }
             }));
         }
+        // Every picker's library section follows the one
+        // shared library, including changes made in another
+        // field or tab.
+        subscriptions.push(cx.observe(&library, |_this, _library, cx| cx.notify()));
+        // Enter in the name prompt commits the set, matching
+        // iced's text-input submit.
+        subscriptions.push(cx.subscribe_in(
+            &new_set_name,
+            window,
+            |this, _input, event, _window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.commit_new_set(cx);
+                }
+            },
+        ));
         Self {
             panel,
             kind,
@@ -583,6 +613,8 @@ impl ColorPickerView {
             gradient_a_hex,
             gradient_b_hex,
             angle_state,
+            new_set_name,
+            naming_new_set: false,
             hue,
             saturation,
             brightness,
@@ -619,6 +651,45 @@ impl ColorPickerView {
                 cx.notify();
             }
         });
+    }
+
+    /// Open the inline "new swatch set" name prompt
+    /// (iced's "+" tab): clear and focus the retained input.
+    fn begin_new_set(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.naming_new_set = true;
+        let input = self.new_set_name.clone();
+        input.update(cx, |state, cx| state.set_value("", window, cx));
+        let focus = input.read(cx).focus_handle(cx).clone();
+        cx.defer_in(window, move |_this, window, cx| {
+            focus.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Create + select the named set. A blank name keeps the
+    /// prompt open (iced ignored the submission instead of
+    /// adding an unnamed tab).
+    fn commit_new_set(&mut self, cx: &mut Context<Self>) {
+        let name = self.new_set_name.read(cx).value().to_string();
+        let added = self.library.update(cx, |library, cx| {
+            if library.add_set(&name) {
+                library.persist();
+                cx.notify();
+                true
+            } else {
+                false
+            }
+        });
+        if added {
+            self.naming_new_set = false;
+        }
+        cx.notify();
+    }
+
+    /// Close the name prompt without creating a set.
+    fn cancel_new_set(&mut self, cx: &mut Context<Self>) {
+        self.naming_new_set = false;
+        cx.notify();
     }
 
     /// The rgba currently targeted by sliders/hex: the
@@ -896,6 +967,7 @@ impl ColorPickerView {
         }
         cx.notify();
     }
+
 }
 
 impl Render for ColorPickerView {
@@ -1001,12 +1073,12 @@ impl Render for ColorPickerView {
                             .border_color(border)
                             .bg(sample_bg),
                     )
-                    .child(div().text_xs().child(sample_text))
+                    .child(div().text_size(TEXT_SMALL).child(sample_text))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child("Click anywhere to pick the pixel under the cursor."),
                     ),
@@ -1089,7 +1161,7 @@ impl Render for ColorPickerView {
                     .flex_row()
                     .justify_center()
                     .gap_3()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child(format!("S {}%", saturation_value.round() as i32))
                     .child(format!("V {}%", brightness_value.round() as i32)),
@@ -1198,7 +1270,7 @@ impl Render for ColorPickerView {
         hex_row = hex_row
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child(hex_label),
             )
@@ -1238,7 +1310,7 @@ impl Render for ColorPickerView {
                             div()
                                 .w(px(72.0))
                                 .flex_none()
-                                .text_xs()
+                                .text_size(TEXT_SMALL)
                                 .text_color(muted)
                                 .child("Angle"),
                         )
@@ -1252,94 +1324,195 @@ impl Render for ColorPickerView {
             }
         }
 
-        // Shared library: set tabs + swatch grid + add.
+        // Shared library: set tabs (iced's tabs carry a close
+        // "x" once another set exists) plus the "+" name prompt,
+        // then the active set's swatch grid and the add-current
+        // button.
         let stored = self.library.read(cx).stored().clone();
         let active = stored
             .active_tab
             .min(stored.sets.len().saturating_sub(1));
+        let closable = stored.sets.len() > 1;
         body = body.child(picker_title("Library", cx));
-        let mut set_row = div().flex().flex_row().flex_wrap().gap_1();
+        let mut set_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_1();
         for (set_ix, set) in stored.sets.iter().enumerate() {
             let library = self.library.clone();
+            let switch_this = this.clone();
+            let tab = Button::new(("color-picker-set", set_ix))
+                .small()
+                .label(SharedString::from(set.name.clone()))
+                .selected(set_ix == active)
+                .disabled(!enabled)
+                .on_click(move |_event, _window, cx| {
+                    library.update(cx, |library, cx| {
+                        if library.set_active_tab(set_ix) {
+                            library.persist();
+                            cx.notify();
+                        }
+                    });
+                    switch_this.update(cx, |_this, cx| cx.notify());
+                });
+            if closable {
+                let close_library = self.library.clone();
+                let close_this = this.clone();
+                set_row = set_row.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .child(tab)
+                        .child(
+                            Button::new(("color-picker-set-close", set_ix))
+                                .xsmall()
+                                .ghost()
+                                .label("x")
+                                .tooltip("Remove set")
+                                .debug_selector(move || {
+                                    format!("color-picker-set-close-{set_ix}")
+                                })
+                                .disabled(!enabled)
+                                .on_click(move |_event, _window, cx| {
+                                    close_library.update(cx, |library, cx| {
+                                        if library.remove_set(set_ix) {
+                                            library.persist();
+                                            cx.notify();
+                                        }
+                                    });
+                                    close_this.update(cx, |_this, cx| cx.notify());
+                                }),
+                        ),
+                );
+            } else {
+                set_row = set_row.child(tab);
+            }
+        }
+        {
+            let add_this = this.clone();
             set_row = set_row.child(
-                Button::new(("color-picker-set", set_ix))
+                Button::new(("color-picker-set-add", ix))
                     .small()
-                    .label(SharedString::from(set.name.clone()))
-                    .selected(set_ix == active)
+                    .ghost()
+                    .label("+")
+                    .tooltip("New set")
+                    .debug_selector(move || format!("color-picker-set-add-{ix}"))
                     .disabled(!enabled)
-                    .on_click(move |_event, _window, cx| {
-                        library.update(cx, |library, cx| {
-                            if library.set_active_tab(set_ix) {
-                                library.persist();
-                                cx.notify();
-                            }
-                        });
+                    .on_click(move |_event, window, cx| {
+                        add_this.update(cx, |this, cx| this.begin_new_set(window, cx));
                     }),
             );
         }
         body = body.child(set_row);
-        let mut library_grid = div()
-            .id("color-picker-library-grid")
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap_1();
-        let active_colors: Vec<PickedColor> = stored
-            .sets
-            .get(active)
-            .map(|set| {
-                set.colors
-                    .iter()
-                    .filter_map(PickedColor::from_stored)
-                    .collect()
-            })
-            .unwrap_or_default();
-        if active_colors.is_empty() {
-            library_grid = library_grid.child(
+
+        if self.naming_new_set {
+            // Iced's "+" opens an inline name prompt (input +
+            // Add + Cancel) in place of the swatch page.
+            let input = self.new_set_name.clone();
+            let commit_this = this.clone();
+            let cancel_this = this.clone();
+            body = body.child(
                 div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child("No swatches in this set yet."),
+                    .debug_selector(move || format!("color-picker-set-prompt-{ix}"))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(div().flex_1().min_w_0().child(Input::new(&input).small()))
+                    .child(
+                        Button::new(("color-picker-set-add-confirm", ix))
+                            .small()
+                            .label("Add")
+                            .debug_selector(move || {
+                                format!("color-picker-set-add-confirm-{ix}")
+                            })
+                            .disabled(!enabled)
+                            .on_click(move |_event, _window, cx| {
+                                commit_this.update(cx, |this, cx| this.commit_new_set(cx));
+                            }),
+                    )
+                    .child(
+                        Button::new(("color-picker-set-add-cancel", ix))
+                            .small()
+                            .outline()
+                            .label("Cancel")
+                            .debug_selector(move || {
+                                format!("color-picker-set-add-cancel-{ix}")
+                            })
+                            .on_click(move |_event, _window, cx| {
+                                cancel_this.update(cx, |this, cx| this.cancel_new_set(cx));
+                            }),
+                    ),
             );
+        } else {
+            let mut library_grid = div()
+                .id("color-picker-library-grid")
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap_1();
+            let active_colors: Vec<PickedColor> = stored
+                .sets
+                .get(active)
+                .map(|set| {
+                    set.colors
+                        .iter()
+                        .filter_map(PickedColor::from_stored)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if active_colors.is_empty() {
+                library_grid = library_grid.child(
+                    div()
+                        .text_size(TEXT_SMALL)
+                        .text_color(muted)
+                        .child("No swatches in this set yet."),
+                );
+            }
+            for (swatch_ix, picked) in active_colors.iter().enumerate() {
+                let picked = *picked;
+                let picker = this.clone();
+                library_grid = library_grid.child(swatch(
+                    "color-picker-library-swatch",
+                    swatch_ix,
+                    picked,
+                    border,
+                    move |_window, cx| {
+                        picker.update(cx, |this, cx| this.apply_picked_color(picked, cx));
+                    },
+                ));
+            }
+            body = body
+                .child(
+                    div()
+                        .debug_selector({
+                            let ix = self.kind.ix();
+                            move || format!("color-picker-library-{ix}")
+                        })
+                        .child(library_grid),
+                )
+                .child({
+                    let library = self.library.clone();
+                    let add_current_this = this.clone();
+                    let current = value.picked();
+                    Button::new(("color-picker-add-current", ix))
+                        .small()
+                        .label("Add current to library")
+                        .disabled(!enabled)
+                        .on_click(move |_event, _window, cx| {
+                            library.update(cx, |library, cx| {
+                                if library.add_to_active_set(current) {
+                                    library.persist();
+                                    cx.notify();
+                                }
+                            });
+                            add_current_this.update(cx, |_this, cx| cx.notify());
+                        })
+                });
         }
-        for (swatch_ix, picked) in active_colors.iter().enumerate() {
-            let picked = *picked;
-            let picker = this.clone();
-            library_grid = library_grid.child(swatch(
-                "color-picker-library-swatch",
-                swatch_ix,
-                picked,
-                border,
-                move |_window, cx| {
-                    picker.update(cx, |this, cx| this.apply_picked_color(picked, cx));
-                },
-            ));
-        }
-        body = body
-            .child(
-                div()
-                    .debug_selector({
-                        let ix = self.kind.ix();
-                        move || format!("color-picker-library-{ix}")
-                    })
-                    .child(library_grid),
-            )
-            .child({
-                let library = self.library.clone();
-                let current = value.picked();
-                Button::new(("color-picker-add-current", ix))
-                    .small()
-                    .label("Add current to library")
-                    .disabled(!enabled)
-                    .on_click(move |_event, _window, cx| {
-                        library.update(cx, |library, cx| {
-                            if library.add_to_active_set(current) {
-                                library.persist();
-                                cx.notify();
-                            }
-                        });
-                    })
-            });
 
         // Recents (newest first), click to re-apply.
         body = body.child(picker_title("Recents", cx));
@@ -1357,7 +1530,7 @@ impl Render for ColorPickerView {
         if recents.is_empty() {
             recents_grid = recents_grid.child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child("No recent colors yet."),
             );
@@ -1650,7 +1823,7 @@ impl RenderOnce for StyleColorField {
                             .stepper(false)
                             .appearance(false)
                             .accessibility_label("Color alpha percent")
-                            .suffix(div().text_xs().text_color(muted).child("%"))
+                            .suffix(div().text_size(TEXT_SMALL).text_color(muted).child("%"))
                             .disabled(!enabled),
                     ),
             )
@@ -1687,7 +1860,7 @@ impl RenderOnce for StyleColorField {
                             .appearance(false)
                             .accessibility_label("Gradient angle")
                             .prefix(div().text_color(muted).child(IconName::Compass))
-                            .suffix(div().text_xs().text_color(muted).child("°"))
+                            .suffix(div().text_size(TEXT_SMALL).text_color(muted).child("°"))
                             .disabled(!enabled),
                     )
             })
@@ -1730,7 +1903,12 @@ impl RenderOnce for StyleColorField {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().text_xs().text_color(muted).child(label))
+                .child(
+                    div()
+                        .text_size(TEXT_SMALL)
+                        .text_color(muted)
+                        .child(label),
+                )
                 .child(pill)
                 .into_any_element()
         } else {
@@ -1742,6 +1920,7 @@ impl RenderOnce for StyleColorField {
 #[cfg(test)]
 mod tests {
     use easyscanlate_model::{EntrySource, ImageId, NewEntry, Project, Quad};
+    use easyscanlate_settings::color_library::StoredLibrary;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext,
@@ -1752,7 +1931,7 @@ mod tests {
         ColorValue, colorref_to_rgba, eyedropper_available, hsv_to_rgba, lerp_rgba, rgba_to_hsv,
     };
     use crate::bootstrap::init_app;
-    use crate::features::project::color_library::PickedColor;
+    use crate::features::project::color_library::{ColorLibrary, PickedColor};
     use crate::features::project::model::ProjectModel;
     use crate::features::project::panels::styling::StylingPanel;
     use crate::features::project::panels::styling::sections::ColorKind;
@@ -1970,6 +2149,98 @@ mod tests {
         assert!(
             vcx.debug_bounds("color-picker-recents-0").is_some(),
             "picker popover shows the recents section"
+        );
+    }
+
+    /// Acceptance (SP-03): the library's set tabs manage named
+    /// sets as iced did — "+" opens an inline name prompt that
+    /// creates and selects the set, every tab carries a close
+    /// mark once another set exists, and the last set cannot be
+    /// removed.
+    #[gpui_kit::test]
+    fn library_tabs_add_and_remove_named_sets(cx: &mut TestAppContext) {
+        let (model, entry) = model_with_one_entry(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(entry), cx));
+        draw(&mut vcx);
+
+        // Isolate the test from the developer's persisted
+        // library: the fill picker reads a fresh one-set
+        // library on a throwaway path.
+        let picker = panel.update(cx, |panel, _cx| panel.color_picker(ColorKind::Fill));
+        let library = cx.new(|_| {
+            ColorLibrary::with_stored(
+                StoredLibrary::default(),
+                std::env::temp_dir().join(format!(
+                    "sp-03-color-library-test-{}.json",
+                    std::process::id()
+                )),
+            )
+        });
+        picker.update(cx, |picker, _cx| picker.library = library);
+
+        let swatch = vcx
+            .debug_bounds("style-color-swatch-0")
+            .expect("fill color swatch is drawn");
+        vcx.simulate_click(swatch.center(), Modifiers::default());
+        draw(&mut vcx);
+
+        // One set: the close marks are hidden, the "+" tab is
+        // present and opens the inline name prompt.
+        assert!(
+            vcx.debug_bounds("color-picker-set-close-0").is_none(),
+            "the last real set has no close mark"
+        );
+        let plus = vcx
+            .debug_bounds("color-picker-set-add-0")
+            .expect("the tab bar has a + tab");
+        vcx.simulate_click(plus.center(), Modifiers::default());
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds("color-picker-set-prompt-0").is_some(),
+            "the + tab opens the name prompt"
+        );
+
+        // Typing a name and pressing Enter creates and selects
+        // the set (iced's text-input submit).
+        vcx.simulate_input("Ink");
+        vcx.simulate_keystrokes("enter");
+        draw(&mut vcx);
+        let (names, active) = picker.update(cx, |picker, cx| {
+            let stored = picker.library.read(cx).stored();
+            (
+                stored.sets.iter().map(|set| set.name.clone()).collect::<Vec<_>>(),
+                stored.active_tab,
+            )
+        });
+        assert_eq!(names, vec!["Default".to_string(), "Ink".to_string()]);
+        assert_eq!(active, 1, "the new set becomes the active tab");
+        assert!(
+            vcx.debug_bounds("color-picker-set-prompt-0").is_none(),
+            "a successful add closes the prompt"
+        );
+
+        // With two sets every tab carries a close mark; closing
+        // one removes it and leaves the other selected.
+        let close = vcx
+            .debug_bounds("color-picker-set-close-0")
+            .expect("a set close mark is drawn once another set exists");
+        assert!(vcx.debug_bounds("color-picker-set-close-1").is_some());
+        vcx.simulate_click(close.center(), Modifiers::default());
+        draw(&mut vcx);
+        let (names, active) = picker.update(cx, |picker, cx| {
+            let stored = picker.library.read(cx).stored();
+            (
+                stored.sets.iter().map(|set| set.name.clone()).collect::<Vec<_>>(),
+                stored.active_tab,
+            )
+        });
+        assert_eq!(names, vec!["Ink".to_string()]);
+        assert_eq!(active, 0);
+        assert!(
+            vcx.debug_bounds("color-picker-set-close-0").is_none(),
+            "the last remaining set cannot be closed"
         );
     }
 

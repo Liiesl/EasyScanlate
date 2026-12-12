@@ -39,6 +39,7 @@ use crate::shell::theme::{design_rems, inner_card_bg, inner_card_border};
 use super::OnboardingView;
 use super::downloads::DownloadStatus;
 use super::state::{AutoPreference, MAX_FONT_SIZE, MIN_FONT_SIZE, OnboardingStep};
+use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
 /// Debug selector / element id of the inline Connect submit.
 pub(crate) const CONNECT_SUBMIT_SELECTOR: &str = "onboarding-connect-submit";
@@ -203,7 +204,7 @@ fn welcome_benefit(
         .items_center()
         .gap_2()
         .child(debug_icon(selector.to_string(), accent_icon(icon, 14.0, cx)))
-        .child(div().text_sm().child(text))
+        .child(div().text_size(TEXT_LABEL).child(text))
 }
 
 /// Provider ids partitioned for the translation step, in
@@ -296,7 +297,7 @@ impl OnboardingView {
             .child(div().text_xl().child("Welcome to EasyScanlate"))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child("EasyScanlate \u{2014} manga / manhwa OCR, translation and inpainting."),
             )
@@ -310,6 +311,7 @@ impl OnboardingView {
                     .p(design_rems(12.0))
                     .gap_2()
                     .child(
+
                         div()
                             .flex()
                             .flex_col()
@@ -336,11 +338,12 @@ impl OnboardingView {
                                 "Connect a translation service (optional \u{2014} you can skip this)",
                                 cx,
                             )),
+
                     ),
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child("Required models are needed for full features \u{2014} setup stays on the models step until every download finishes."),
             )
@@ -390,7 +393,7 @@ impl OnboardingView {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(div().w(px(80.)).text_sm().child("Theme"))
+                    .child(div().w(px(80.)).text_size(TEXT_LABEL).child("Theme"))
                     .child(
                         div()
                             .debug_selector(|| "onboarding-theme-toggle".to_string())
@@ -402,7 +405,7 @@ impl OnboardingView {
                                     })),
                             ),
                     )
-                    .child(div().w(px(80.)).text_sm().child("Font size"))
+                    .child(div().w(px(80.)).text_size(TEXT_LABEL).child("Font size"))
                     .child(
                         div()
                             .debug_selector(|| "onboarding-font-dec".to_string())
@@ -415,7 +418,7 @@ impl OnboardingView {
                                     })),
                             ),
                     )
-                    .child(div().text_sm().child(font_size.to_string()))
+                    .child(div().text_size(TEXT_LABEL).child(font_size.to_string()))
                     .child(
                         div()
                             .debug_selector(|| "onboarding-font-inc".to_string())
@@ -431,7 +434,7 @@ impl OnboardingView {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child("Changes apply instantly \u{2014} you can fine-tune everything later in Settings."),
             );
@@ -472,10 +475,10 @@ impl OnboardingView {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_sm().child(preference.label()))
+                            .child(div().text_size(TEXT_LABEL).child(preference.label()))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(TEXT_SMALL)
                                     .text_color(muted)
                                     .child(preference.helper()),
                             ),
@@ -496,7 +499,7 @@ impl OnboardingView {
         }
         automation_content = automation_content.child(
             div()
-                .text_xs()
+                .text_size(TEXT_SMALL)
                 .text_color(muted)
                 .child("You can change these anytime in Settings."),
         );
@@ -535,7 +538,7 @@ impl OnboardingView {
             .child(div().text_base().child("Download models"))
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child("All models are required. Interrupted downloads pick up where they left off."),
             )
@@ -546,7 +549,7 @@ impl OnboardingView {
                     .gap_3()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child(SharedString::from(format!(
                                 "Overall {}%",
@@ -626,18 +629,18 @@ impl OnboardingView {
                             .flex()
                             .items_center()
                             .gap_3()
-                            .child(div().w(px(110.)).text_sm().child(row.id.clone()))
+                            .child(div().w(px(110.)).text_size(TEXT_LABEL).child(row.id.clone()))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_xs()
+                                    .text_size(TEXT_SMALL)
                                     .text_color(muted)
                                     .child(row.description.clone()),
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(TEXT_SMALL)
                                     .text_color(if is_failed { danger } else { muted })
                                     .child(status_label),
                             )
@@ -663,7 +666,7 @@ impl OnboardingView {
                     MODELS_READY_ICON_SELECTOR.to_string(),
                     accent_icon(IconName::Check, 14.0, cx),
                 ))
-                .child(div().text_sm().child("All models ready"))
+                .child(div().text_size(TEXT_LABEL).child("All models ready"))
         } else {
             let label = if has_failure {
                 "Retry failed downloads"
@@ -708,7 +711,7 @@ impl OnboardingView {
                         ))
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(TEXT_SMALL)
                                 .text_color(muted)
                                 .child("Downloading\u{2026} progress is saved if a download stops"),
                         )
@@ -800,8 +803,8 @@ impl OnboardingView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_sm().child(row.name.clone()))
-                    .child(div().text_xs().text_color(muted).child(row.status.clone())),
+                    .child(div().text_size(TEXT_LABEL).child(row.name.clone()))
+                    .child(div().text_size(TEXT_SMALL).text_color(muted).child(row.status.clone())),
             )
             .child(
                 div()
@@ -870,7 +873,7 @@ impl OnboardingView {
                     .child(div().text_base().child("Translation Service"))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child("Connect a translation service to machine-translate your text \u{2014} optional, and you can skip it. You can also connect later from Settings \u{2192} Translation."),
                     ),
@@ -891,7 +894,7 @@ impl OnboardingView {
         if connected_rows.is_empty() {
             connected_card = connected_card.child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child("Nothing connected yet \u{2014} pick a provider below."),
             );
@@ -948,8 +951,8 @@ impl OnboardingView {
                                     .flex()
                                     .flex_col()
                                     .gap_1()
-                                    .child(div().text_sm().child(provider.name.clone()))
-                                    .child(div().text_xs().text_color(muted).child(info.description))
+                                    .child(div().text_size(TEXT_LABEL).child(provider.name.clone()))
+                                    .child(div().text_size(TEXT_SMALL).text_color(muted).child(info.description))
                                     // Legacy status line carries a
                                     // muted 12px Info icon (ON-05,
                                     // #352; ui/src/onboarding.rs:474).
@@ -964,7 +967,7 @@ impl OnboardingView {
                                             ))
                                             .child(
                                                 div()
-                                                    .text_xs()
+                                                    .text_size(TEXT_SMALL)
                                                     .text_color(muted)
                                                     .child("Not connected yet"),
                                             ),
@@ -1029,7 +1032,7 @@ impl OnboardingView {
         if available_rows.is_empty() {
             available_card = available_card.child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child("You\u{2019}ve connected every available provider."),
             );
@@ -1047,10 +1050,10 @@ impl OnboardingView {
                 .debug_selector(|| TIP_CARD_SELECTOR.to_string())
                 .p(design_rems(10.0))
                 .gap_1()
-                .child(div().text_sm().child("Tip"))
+                .child(div().text_size(TEXT_LABEL).child("Tip"))
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(TEXT_SMALL)
                         .text_color(muted)
                         .child("Cloud providers need an API key. Local providers (Ollama, vLLM) only need a Base URL \u{2014} for example http://localhost:11434 \u{2014} and no key at all."),
                 ),
@@ -1075,7 +1078,7 @@ impl OnboardingView {
             .child(div().text_xl().child("You\u{2019}re all set!"))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child("Your models are ready and your preferences are saved. You can run this setup again anytime from Settings \u{2192} General."),
             )
@@ -1092,16 +1095,16 @@ impl OnboardingView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_sm().child("Next steps"))
+                    .child(div().text_size(TEXT_LABEL).child("Next steps"))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child("\u{2022} Create a new project or open an existing one"),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child("\u{2022} Fine-tune anything in Settings \u{2014} appearance, OCR, inpaint"),
                     ),
@@ -1138,10 +1141,10 @@ fn section_heading(
             .child(debug_icon(section_icon_selector(title), icon))
             .child(div().text_base().child(title))
             .child(div().flex_1())
-            .child(div().text_xs().text_color(muted).child(count)),
+            .child(div().text_size(TEXT_SMALL).text_color(muted).child(count)),
     );
     if let Some(description) = description {
-        heading = heading.child(div().text_xs().text_color(muted).child(description));
+        heading = heading.child(div().text_size(TEXT_SMALL).text_color(muted).child(description));
     }
     heading.child(section_rule().debug_selector(move || section_rule_selector(title)))
 }

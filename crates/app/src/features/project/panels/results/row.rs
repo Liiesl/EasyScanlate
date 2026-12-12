@@ -30,14 +30,18 @@
 //! reporting. Profile/model pickers and the translation bar
 //! live in the panel, not here.
 //!
-//! Heights are variable: the panel's VirtualList needs every
-//! row height up front (gpui-guide/base/virtual-list.md), so
-//! the snapshot estimates wrapped lines from the tallest text
-//! column (the display text in Edit, base/target in Translate)
-//! and the panel converts the estimate to pixels against the
-//! window rem size. The estimate is deliberately conservative
-//! (few characters per line) so wrapped text fits; the row
-//! clips any remainder inside its declared height.
+//! Heights are content-driven: the panel's VirtualList needs
+//! every row height up front (gpui-guide/base/virtual-list.md),
+//! so each row is measured against the same text system the
+//! row is laid out with - the wrapped line count at the row's
+//! real pixel width and the line heights of the row's own text
+//! styles (issue #377). No character-count estimate remains:
+//! CJK text, a zoomed rem size, and a narrow Dock width all
+//! wrap exactly where the measured layout wraps, so a row is
+//! as tall as its content and long text can never clip into
+//! the next row. The list spaces rows by LIST_GAP (Iced's 8px
+//! results list spacing); the panel reads row_height and
+//! row_gap when it builds the size table.
 
 use std::rc::Rc;
 
@@ -51,17 +55,35 @@ use gpui_kit::*;
 
 use crate::shell::theme::design_rems;
 
-/// Conservative characters-per-line estimate for wrapped row
-/// heights. Panel widths vary with the Dock layout, so the
-/// estimate assumes a narrow panel: real text wraps sooner in
-/// the estimate than on screen, never later.
-const CHARS_PER_LINE: usize = 26;
+// Row layout metrics, in the Iced design coordinate system
+// (12px = 1 rem; see design_rems). The render code and the
+// height measurement below both read these, so a styling
+// change cannot desynchronise the size table from the row.
 
-/// Translate-mode rows split the content width between the
-/// base and target columns, so each column wraps sooner than
-/// a full-width Edit row. Half the full-row estimate keeps
-/// wrapped text inside the declared height.
-const COLUMN_CHARS_PER_LINE: usize = CHARS_PER_LINE / 2;
+/// Horizontal padding inside the row card (Iced
+/// ROW_PADDING left/right).
+const ROW_PAD_X: f32 = 16.0;
+/// Vertical padding inside the row card (Iced
+/// ROW_PADDING top/bottom).
+const ROW_PAD_Y: f32 = 14.0;
+/// Gap between a row's text content and its action buttons.
+const CONTENT_GAP: f32 = 8.0;
+/// Gap between the profile label and its shaded text box.
+const COLUMN_GAP: f32 = 4.0;
+/// Padding inside the shaded text box.
+const BOX_PAD: f32 = 6.0;
+/// Profile label font size.
+const LABEL_SIZE: f32 = 10.0;
+/// Entry text font size.
+const TEXT_SIZE: f32 = 12.0;
+/// Side of one square row action button.
+const BUTTON_SIZE: f32 = 24.0;
+/// Gap between the two row action buttons.
+const BUTTON_GAP: f32 = 4.0;
+/// Gap between Translate mode's base and target columns.
+const TRANSLATE_COLUMN_GAP: f32 = 8.0;
+/// Gap between list rows (Iced results list spacing, 8px).
+pub(crate) const LIST_GAP: f32 = 8.0;
 
 /// Press report contract: the panel supplies one handler per
 /// row (capturing the row's EntryId and the panel entity)
@@ -99,39 +121,163 @@ pub(crate) fn entry_target_column_selector(id: EntryId) -> String {
     format!("entry-target-{}", id.0)
 }
 
-/// Estimated wrapped line count of `text` at
-/// CHARS_PER_LINE characters per line. Explicit newlines
-/// always start a new line; empty text is one (empty) line.
-pub(crate) fn estimated_text_lines(text: &str) -> usize {
-    estimated_lines(text, CHARS_PER_LINE)
+/// Stable debug selector for a row's text content (the Edit
+/// column, or the base/target row in Translate mode). The
+/// content is laid out at its natural height inside the row's
+/// declared height, so a test can assert it never overflows.
+pub(crate) fn entry_content_selector(id: EntryId) -> String {
+    format!("entry-content-{}", id.0)
 }
 
-/// Estimated wrapped line count of one Translate-mode column,
-/// which is about half the row width.
-fn estimated_column_lines(text: &str) -> usize {
-    estimated_lines(text, COLUMN_CHARS_PER_LINE)
+/// A design size in pixels at the window's current rem size.
+pub(super) fn design_px(base: f32, rem: Pixels) -> Pixels {
+    design_rems(base).to_pixels(rem)
 }
 
-fn estimated_lines(text: &str, chars_per_line: usize) -> usize {
-    text.split('\n')
-        .map(|segment| {
-            let chars = segment.chars().count().max(1);
-            chars.div_ceil(chars_per_line)
+/// The gap the list leaves between rows at `rem`.
+pub(crate) fn row_gap(rem: Pixels) -> Pixels {
+    design_px(LIST_GAP, rem)
+}
+
+/// Line height GPUI gives text at `font_size`, converted exactly
+/// like the text element's measurement (gpui `TextMeasure`):
+/// the style's line height against the font size, pixel-snapped
+/// against the window scale factor.
+pub(super) fn text_line_height(
+    style: &TextStyle,
+    font_size: Pixels,
+    window: &Window,
+) -> Pixels {
+    window.pixel_snap(
+        style
+            .line_height
+            .to_pixels(font_size.into(), window.rem_size()),
+    )
+}
+
+/// Wrapped line count of `text` at `font_size`, wrapping at
+/// `width` exactly like the row's text element (normal white
+/// space). Explicit newlines always start a new line; empty
+/// text is one (empty) line. Shaping failures fall back to the
+/// explicit newline count, which never overflows a row.
+pub(super) fn wrapped_line_count(
+    window: &mut Window,
+    text: &str,
+    font_size: Pixels,
+    width: Pixels,
+) -> usize {
+    let style = window.text_style();
+    let run = style.to_run(text.len());
+    window
+        .text_system()
+        .shape_text(SharedString::from(text), font_size, &[run], Some(width), None)
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries().len() + 1)
+                .sum::<usize>()
+                .max(1)
         })
-        .sum()
+        .unwrap_or_else(|_| text.split('\n').count().max(1))
 }
 
-/// Row height for `lines` estimated text lines at the given
-/// rem size. The Iced row is an outer 12px-radius card with 14px
-/// vertical padding around a label plus a 6px-padded inner text box;
-/// at the 12px base font that fixed chrome is 4.5rem, and each text
-/// line adds 1.25rem. Keyed by `rem` so application zoom re-measures
-/// instead of clipping (coding-guides: cached layout must include
-/// window.rem_size() in its key).
-pub(crate) fn row_height(lines: usize, rem: Pixels) -> Pixels {
-    let rem = f32::from(rem);
-    let lines = lines.max(1) as f32;
-    px(rem * (4.5 + lines * 1.25))
+/// Width of the text area shared by the row's content column and
+/// its action buttons: the list width minus the row's own
+/// paddings, the two buttons, and the gaps between them.
+fn content_width(list_width: Pixels, rem: Pixels) -> Pixels {
+    let chrome = ROW_PAD_X * 2.0 + BUTTON_SIZE * 2.0 + BUTTON_GAP + CONTENT_GAP;
+    (list_width - design_px(chrome, rem)).max(px(0.0))
+}
+
+/// Inner (wrapping) width of the Edit-mode text box.
+fn edit_column_width(list_width: Pixels, rem: Pixels) -> Pixels {
+    content_width(list_width, rem)
+}
+
+/// Inner width of one Translate-mode column: the content area
+/// split in two, minus the gap between them.
+fn translate_column_width(list_width: Pixels, rem: Pixels) -> Pixels {
+    let columns = content_width(list_width, rem) - design_px(TRANSLATE_COLUMN_GAP, rem);
+    (columns * 0.5).max(px(1.0))
+}
+
+/// Height of one labelled text column: the profile label's
+/// wrapped lines, the label-to-box gap, and the shaded box's
+/// padding around the wrapped text lines.
+#[allow(clippy::too_many_arguments)]
+fn column_height(
+    window: &mut Window,
+    label_size: Pixels,
+    label_line_height: Pixels,
+    text_size: Pixels,
+    text_line_height: Pixels,
+    label: &str,
+    text: &str,
+    column_width: Pixels,
+    rem: Pixels,
+) -> Pixels {
+    let box_pad = design_px(BOX_PAD, rem);
+    let text_width = (column_width - box_pad * 2.0).max(px(1.0));
+    let label_lines = wrapped_line_count(window, label, label_size, column_width.max(px(1.0)));
+    let text_lines = wrapped_line_count(window, text, text_size, text_width);
+    label_line_height * label_lines as f32
+        + design_px(COLUMN_GAP, rem)
+        + box_pad * 2.0
+        + text_line_height * text_lines as f32
+}
+
+/// Exact laid-out height of one row at `list_width`: the row's
+/// vertical padding plus the tallest column (the two Translate
+/// columns share the row), measured from the row's own text
+/// styles and the wrapped line counts at the real widths
+/// (issue #377, replacing the 26-characters-per-line estimate).
+pub(crate) fn row_height(window: &mut Window, data: &EntryRowData, list_width: Pixels) -> Pixels {
+    let rem = window.rem_size();
+    let style = window.text_style();
+    let label_size = design_px(LABEL_SIZE, rem);
+    let text_size = design_px(TEXT_SIZE, rem);
+    let label_lh = text_line_height(&style, label_size, window);
+    let text_lh = text_line_height(&style, text_size, window);
+    let content_height = match &data.content {
+        EntryRowContent::Edit { profile_name, text } => column_height(
+            window,
+            label_size,
+            label_lh,
+            text_size,
+            text_lh,
+            profile_name,
+            text,
+            edit_column_width(list_width, rem),
+            rem,
+        ),
+        EntryRowContent::Translate { base, target } => {
+            let width = translate_column_width(list_width, rem);
+            let base = column_height(
+                window,
+                label_size,
+                label_lh,
+                text_size,
+                text_lh,
+                &base.name,
+                &base.text,
+                width,
+                rem,
+            );
+            let target = column_height(
+                window,
+                label_size,
+                label_lh,
+                text_size,
+                text_lh,
+                &target.name,
+                &target.text,
+                width,
+                rem,
+            );
+            base.max(target)
+        }
+    };
+    design_px(ROW_PAD_Y, rem) * 2.0 + content_height.max(design_px(BUTTON_SIZE, rem))
 }
 
 /// One labelled text column of a Translate-mode row: the
@@ -180,9 +326,6 @@ pub(crate) struct EntryRowData {
     pub(crate) id: EntryId,
     /// Mode-specific content; see `EntryRowContent`.
     pub(crate) content: EntryRowContent,
-    /// Estimated wrapped lines of the tallest text column
-    /// (see module docs).
-    pub(crate) lines: usize,
 }
 
 impl EntryRowData {
@@ -191,22 +334,19 @@ impl EntryRowData {
         profile_name: SharedString,
         text: impl Into<SharedString>,
     ) -> Self {
-        let text: SharedString = text.into();
-        let lines = estimated_text_lines(text.as_str());
         Self {
             id,
-            content: EntryRowContent::Edit { profile_name, text },
-            lines,
+            content: EntryRowContent::Edit {
+                profile_name,
+                text: text.into(),
+            },
         }
     }
 
     pub(crate) fn translate(id: EntryId, base: EntryRowColumn, target: EntryRowColumn) -> Self {
-        let lines = estimated_column_lines(base.text.as_str())
-            .max(estimated_column_lines(target.text.as_str()));
         Self {
             id,
             content: EntryRowContent::Translate { base, target },
-            lines,
         }
     }
 
@@ -302,8 +442,8 @@ impl RenderOnce for EntryRow {
             .tooltip("Retranslate")
             .accessibility_label("Retranslate entry")
             .disabled(!self.retranslate_enabled)
-            .w(design_rems(24.0))
-            .h(design_rems(24.0));
+            .w(design_rems(BUTTON_SIZE))
+            .h(design_rems(BUTTON_SIZE));
         retranslate = retranslate.on_click(move |event, window, cx| {
             on_retranslate(event, window, cx);
         });
@@ -315,14 +455,14 @@ impl RenderOnce for EntryRow {
             .on_click(move |event, window, cx| {
                 on_delete(event, window, cx);
             })
-            .w(design_rems(24.0))
-            .h(design_rems(24.0));
+            .w(design_rems(BUTTON_SIZE))
+            .h(design_rems(BUTTON_SIZE));
         let text_box = |text: SharedString| {
             div()
                 .bg(crate::shell::theme::panel_field_bg())
                 .rounded(design_rems(4.0))
-                .p(design_rems(6.0))
-                .text_size(design_rems(12.0))
+                .p(design_rems(BOX_PAD))
+                .text_size(design_rems(TEXT_SIZE))
                 .text_color(text_color)
                 .min_w_0()
                 .overflow_hidden()
@@ -334,10 +474,10 @@ impl RenderOnce for EntryRow {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(design_rems(4.0))
+                .gap(design_rems(COLUMN_GAP))
                 .child(
                     div()
-                        .text_size(design_rems(10.0))
+                        .text_size(design_rems(LABEL_SIZE))
                         .text_color(label_color)
                         .child(name),
                 )
@@ -345,17 +485,21 @@ impl RenderOnce for EntryRow {
         };
         let content = match &self.data.content {
             EntryRowContent::Edit { profile_name, text } => {
+                let content_selector = entry_content_selector(id);
                 column(profile_name.clone(), text.clone())
+                    .debug_selector(move || content_selector.clone())
             }
             EntryRowContent::Translate { base, target } => {
                 let base_selector = entry_base_column_selector(id);
                 let target_selector = entry_target_column_selector(id);
+                let row_selector = entry_content_selector(id);
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_row()
-                    .gap(design_rems(8.0))
+                    .gap(design_rems(TRANSLATE_COLUMN_GAP))
+                    .debug_selector(move || row_selector.clone())
                     .child(
                         column(base.name.clone(), base.text.clone())
                             .debug_selector(move || base_selector.clone()),
@@ -371,14 +515,14 @@ impl RenderOnce for EntryRow {
             .debug_selector(move || selector.clone())
             .h(self.height)
             .w_full()
-            .px(design_rems(16.0))
-            .py(design_rems(14.0))
+            .px(design_rems(ROW_PAD_X))
+            .py(design_rems(ROW_PAD_Y))
             .rounded(design_rems(12.0))
             .bg(background)
             .flex()
             .flex_row()
             .items_center()
-            .gap(design_rems(8.0))
+            .gap(design_rems(CONTENT_GAP))
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 on_mouse_down(event, window, cx)
             })
@@ -389,7 +533,7 @@ impl RenderOnce for EntryRow {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(design_rems(4.0))
+                    .gap(design_rems(BUTTON_GAP))
                     .child(retranslate)
                     .child(delete),
             );
@@ -403,49 +547,89 @@ impl RenderOnce for EntryRow {
 #[cfg(test)]
 mod tests {
     use easyscanlate_model::EntryId;
+    use gpui_kit::{
+        Context, IntoElement, Render, TestAppContext, VisualTestContext, Window, div, px,
+    };
 
     use super::{
-        EntryRowColumn, EntryRowData, estimated_text_lines, entry_row_selector, row_height,
+        EntryRowColumn, EntryRowData, entry_content_selector, entry_row_selector, row_height,
+        wrapped_line_count,
     };
-    use gpui_kit::{Pixels, px};
 
-    #[test]
-    fn line_estimate_counts_wrapping_and_newlines() {
-        assert_eq!(estimated_text_lines(""), 1);
-        assert_eq!(estimated_text_lines("short"), 1);
-        assert_eq!(estimated_text_lines("a\nb"), 2);
-        assert_eq!(estimated_text_lines("a\n\nb"), 3);
-        // 27 chars at 26 per line wraps to two lines.
-        assert_eq!(estimated_text_lines(&"x".repeat(27)), 2);
-        assert_eq!(estimated_text_lines(&"x".repeat(52)), 2);
-        assert_eq!(estimated_text_lines(&"x".repeat(53)), 3);
+    /// Minimal host so a test owns a real window (text system and
+    /// rem size); the row measurement is window-scoped.
+    struct Host;
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
     }
 
-    #[test]
-    fn translate_row_lines_cover_the_taller_column() {
-        // Each Translate-mode column is about half a row wide,
-        // so the estimate wraps at 13 characters.
-        let base = EntryRowColumn::new("Default", "x".repeat(14));
-        let target = EntryRowColumn::new("Target", "short");
-        let data = EntryRowData::translate(EntryId(3), base, target);
-        assert_eq!(data.lines, 2, "the base column wraps to two lines");
-        assert!(data.translate_columns().is_some());
-        assert!(data.edit_text().is_none());
+    fn host(cx: &mut TestAppContext) -> VisualTestContext {
+        let (_host, vcx) = cx.add_window_view(|_, _| Host);
+        vcx.clone()
     }
 
-    #[test]
-    fn row_height_grows_with_lines_and_rem() {
-        let rem = px(16.);
-        let one: Pixels = row_height(1, rem);
-        let two: Pixels = row_height(2, rem);
-        assert!(f32::from(two) > f32::from(one), "more lines, taller row");
-        // One extra text line is 1.25 rem.
-        assert!((f32::from(two) - f32::from(one) - 20.0).abs() < 0.01);
-        let zoomed: Pixels = row_height(1, px(20.));
-        assert!(
-            f32::from(zoomed) > f32::from(one),
-            "zoomed rem re-measures taller"
-        );
+    /// Issue #377: wrapping is measured by the text system at the
+    /// real width, not guessed from a character count, and explicit
+    /// newlines always break.
+    #[gpui_kit::test]
+    fn wrapped_line_count_measures_wrapping_and_newlines(cx: &mut TestAppContext) {
+        let mut vcx = host(cx);
+        vcx.update(|window, _cx| {
+            window.set_rem_size(px(12.0));
+            let size = px(12.0);
+            let wide = px(600.0);
+            assert_eq!(wrapped_line_count(window, "", size, wide), 1);
+            assert_eq!(wrapped_line_count(window, "short", size, wide), 1);
+            assert_eq!(wrapped_line_count(window, "a\nb", size, wide), 2);
+            assert_eq!(wrapped_line_count(window, "a\n\nb", size, wide), 3);
+            let narrow = px(40.0);
+            assert!(
+                wrapped_line_count(window, "wrapping text", size, narrow)
+                    > wrapped_line_count(window, "wrapping text", size, wide),
+                "narrow rows wrap sooner"
+            );
+        });
+    }
+
+    /// Issue #377: a row is as tall as its measured content, so a
+    /// wrapped entry is taller than a one-line entry, the taller
+    /// Translate column sets the row, and zoom re-measures.
+    #[gpui_kit::test]
+    fn row_height_follows_measured_content_and_rem(cx: &mut TestAppContext) {
+        let mut vcx = host(cx);
+        vcx.update(|window, _cx| {
+            window.set_rem_size(px(12.0));
+            let width = px(320.0);
+            let short = EntryRowData::edit(EntryId(1), "Default".into(), "short");
+            let long = EntryRowData::edit(EntryId(2), "Default".into(), "x".repeat(400));
+            let short_height = row_height(window, &short, width);
+            let long_height = row_height(window, &long, width);
+            assert!(
+                f32::from(long_height) > f32::from(short_height) + 1.0,
+                "the wrapped row is taller: {long_height} vs {short_height}"
+            );
+
+            let base = EntryRowColumn::new("Default", "x".repeat(200));
+            let target = EntryRowColumn::new("Target", "short");
+            let translate = EntryRowData::translate(EntryId(3), base, target);
+            let translate_height = row_height(window, &translate, width);
+            assert!(
+                f32::from(translate_height) > f32::from(short_height),
+                "the taller Translate column sets the row"
+            );
+            assert!(translate.translate_columns().is_some());
+            assert!(translate.edit_text().is_none());
+
+            window.set_rem_size(px(24.0));
+            let zoomed = row_height(window, &short, width);
+            assert!(
+                f32::from(zoomed) > f32::from(short_height),
+                "zoomed rem re-measures taller"
+            );
+        });
     }
 
     #[test]
@@ -456,5 +640,14 @@ mod tests {
         assert_eq!(entry_row_selector(EntryId(7)), "entry-row-7");
         assert_eq!(entry_row_selector(EntryId(7)), entry_row_selector(EntryId(7)));
         assert_ne!(entry_row_selector(EntryId(7)), entry_row_selector(EntryId(8)));
+    }
+
+    #[test]
+    fn content_selector_is_stable_per_entry() {
+        assert_eq!(entry_content_selector(EntryId(7)), "entry-content-7");
+        assert_ne!(
+            entry_content_selector(EntryId(7)),
+            entry_content_selector(EntryId(8))
+        );
     }
 }

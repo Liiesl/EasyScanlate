@@ -16,6 +16,7 @@
 //! the search input, and these scroll handles here.
 
 use gpui_kit::ScrollHandle;
+use gpui_kit::assets::IconName;
 
 /// One settings tab. Order is display order (legacy parity) and
 /// also TabBar/index order; identity is the variant, never a
@@ -67,6 +68,47 @@ const TAB_ELEMENT_IDS: [&str; 8] = [
     "settings-tab-updates",
 ];
 
+/// Legacy tab icons, in display order (`ui/src/settings.rs:3653-3665`):
+/// Settings, Folder, Palette, ScanSearch, Brush, Languages, Wrench,
+/// Download.
+const TAB_ICONS: [IconName; 8] = [
+    IconName::Settings,
+    IconName::Folder,
+    IconName::Palette,
+    IconName::ScanSearch,
+    IconName::Brush,
+    IconName::Languages,
+    IconName::Wrench,
+    IconName::Download,
+];
+
+/// Debug selectors of the leading icon wrappers, in display order
+/// (visual parity ST-04 geometry test).
+const TAB_ICON_SELECTORS: [&str; 8] = [
+    "settings-tab-general-icon",
+    "settings-tab-project-icon",
+    "settings-tab-appearance-icon",
+    "settings-tab-ocr-icon",
+    "settings-tab-inpaint-icon",
+    "settings-tab-translation-icon",
+    "settings-tab-advanced-icon",
+    "settings-tab-updates-icon",
+];
+
+/// Debug selectors of the 3x18 accent bars, in display order. Only the
+/// selected tab attaches its selector, so a test can follow the marker
+/// from tab to tab (visual parity ST-04).
+const TAB_ACCENT_SELECTORS: [&str; 8] = [
+    "settings-tab-general-accent",
+    "settings-tab-project-accent",
+    "settings-tab-appearance-accent",
+    "settings-tab-ocr-accent",
+    "settings-tab-inpaint-accent",
+    "settings-tab-translation-accent",
+    "settings-tab-advanced-accent",
+    "settings-tab-updates-accent",
+];
+
 impl SettingsTab {
     /// Every tab in display order.
     pub(crate) const ALL: [SettingsTab; 8] = [
@@ -108,6 +150,22 @@ impl SettingsTab {
     /// Stable element id / debug selector for this tab's button.
     pub(crate) fn element_id(self) -> &'static str {
         TAB_ELEMENT_IDS[self.index()]
+    }
+
+    /// Legacy leading icon for this tab (ST-04).
+    pub(crate) fn icon(self) -> IconName {
+        TAB_ICONS[self.index()]
+    }
+
+    /// Debug selector of this tab's leading icon wrapper.
+    pub(crate) fn icon_selector(self) -> &'static str {
+        TAB_ICON_SELECTORS[self.index()]
+    }
+
+    /// Debug selector of this tab's accent bar; the bar is only
+    /// tagged while the tab is selected.
+    pub(crate) fn accent_selector(self) -> &'static str {
+        TAB_ACCENT_SELECTORS[self.index()]
     }
 }
 
@@ -165,6 +223,8 @@ impl SettingsNavigation {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::assets::IconName;
+
     use super::{SettingsNavigation, SettingsTab};
 
     #[test]
@@ -187,6 +247,41 @@ mod tests {
             ]
         );
         assert_eq!(SettingsTab::default(), SettingsTab::General);
+    }
+
+    #[test]
+    fn legacy_tab_icons_and_selectors_are_pinned_in_display_order() {
+        // ST-04: the port keeps the legacy Lucide icon per tab, in the
+        // legacy order (`ui/src/settings.rs:3653-3665`).
+        let icons: Vec<IconName> = SettingsTab::ALL.iter().map(|tab| tab.icon()).collect();
+        assert_eq!(
+            icons,
+            [
+                IconName::Settings,
+                IconName::Folder,
+                IconName::Palette,
+                IconName::ScanSearch,
+                IconName::Brush,
+                IconName::Languages,
+                IconName::Wrench,
+                IconName::Download,
+            ]
+        );
+        // Every tab owns a distinct icon wrapper / accent-bar selector.
+        let mut icon_selectors: Vec<&str> = SettingsTab::ALL
+            .iter()
+            .map(|tab| tab.icon_selector())
+            .collect();
+        icon_selectors.sort_unstable();
+        icon_selectors.dedup();
+        assert_eq!(icon_selectors.len(), SettingsTab::ALL.len());
+        let mut accent_selectors: Vec<&str> = SettingsTab::ALL
+            .iter()
+            .map(|tab| tab.accent_selector())
+            .collect();
+        accent_selectors.sort_unstable();
+        accent_selectors.dedup();
+        assert_eq!(accent_selectors.len(), SettingsTab::ALL.len());
     }
 
     #[test]

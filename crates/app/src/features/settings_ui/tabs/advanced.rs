@@ -28,6 +28,12 @@
 //!   (#158, set_update_flow) and this card then delegates
 //!   check/download/apply to that one flow and mirrors its
 //!   machine status (including offline failures). Yes.
+//!   The live block mirrors the rest of the legacy card:
+//!   "Update available: vX → vY", the scrollable
+//!   release-notes inset, the download progress bar, and
+//!   Download / Dismiss or Restart & Update / Later rows.
+//!   Download downloads in place; Dismiss/Later hide a
+//!   showing popup first, then clear the offer (ST-12).
 //! - Update channel -- no backing: 'Settings' has no
 //!   channel field and the services updater's GitHub
 //!   source is a single fixed release feed with no channel
@@ -111,10 +117,12 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::InteractiveElement as _;
+use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::*;
 
 use easyscanlate_model::{ProfileId, Project};
@@ -122,6 +130,7 @@ use easyscanlate_model::{ProfileId, Project};
 use crate::features::project::io::translation_io::{
     pick_and_export_translation, pick_and_import_translation, resolve_export_profile,
 };
+use crate::shell::theme::TEXT_LABEL;
 #[cfg(test)]
 use crate::features::project::io::translation_io::{
     export_translation_to as export_translation_to_path,
@@ -182,6 +191,15 @@ const STATUS_UP_TO_DATE: &str = "You're up to date.";
 const STATUS_AVAILABLE: &str = "An update is available.";
 /// Status line in stub builds (no Velopack linked).
 const STATUS_DISABLED: &str = "Updates are not available in this build.";
+/// Retry label after a successful check found nothing (legacy
+/// Updates card wording).
+const CHECK_AGAIN_LABEL: &str = "Check again";
+/// Download helper (legacy Updates card wording).
+const DOWNLOAD_HELPER: &str =
+    "We only download what's changed when we can, so it's quick.";
+/// Ready helper (legacy Updates card wording).
+const READY_HELPER: &str =
+    "The app will restart and install the update \u{2014} no admin rights needed.";
 
 /// Debug selector for the models-folder path row.
 pub(crate) const MODELS_PATH_SELECTOR: &str = "advanced-models-path";
@@ -201,6 +219,18 @@ pub(crate) const RESTART_UPDATE_SELECTOR: &str = "advanced-restart-update";
 pub(crate) const CANCEL_UPDATE_SELECTOR: &str = "advanced-cancel-update";
 /// Debug selector for the flow Retry action (Updates card).
 pub(crate) const RETRY_UPDATE_SELECTOR: &str = "advanced-retry-update";
+/// Debug selector wrapping the Updates live-state block.
+pub(crate) const UPDATE_LIVE_SELECTOR: &str = "advanced-update-live";
+/// Debug selector for the update version/status line.
+pub(crate) const UPDATE_VERSION_SELECTOR: &str = "advanced-update-version";
+/// Debug selector for the scrollable release-notes box.
+pub(crate) const UPDATE_NOTES_SELECTOR: &str = "advanced-update-notes";
+/// Debug selector for the download progress bar.
+pub(crate) const UPDATE_PROGRESS_SELECTOR: &str = "advanced-update-progress";
+/// Debug selector for the card Dismiss action.
+pub(crate) const DISMISS_UPDATE_SELECTOR: &str = "advanced-dismiss-update";
+/// Debug selector for the ready-state Later action.
+pub(crate) const LATER_UPDATE_SELECTOR: &str = "advanced-later-update";
 /// Debug selector for the Advanced (paths) section.
 pub(crate) const ADVANCED_SECTION_SELECTOR: &str = "advanced-paths-section";
 /// Debug selector for the translation transfer card.
@@ -390,6 +420,58 @@ fn update_status_text(enabled: bool, status: UpdateCheckStatus) -> &'static str 
         UpdateCheckStatus::UpToDate => STATUS_UP_TO_DATE,
         UpdateCheckStatus::Available => STATUS_AVAILABLE,
     }
+}
+
+/// The available-state live line on the Updates card
+/// (legacy "Update available: vX → vY").
+fn update_available_line(current: &str, target: &str) -> String {
+    if target.is_empty() {
+        return STATUS_AVAILABLE.to_string();
+    }
+    if current.is_empty() {
+        format!("Update available: v{target}")
+    } else {
+        format!("Update available: v{current} \u{2192} v{target}")
+    }
+}
+
+/// The ready-state version line (legacy "Ready: vX → vY").
+fn update_ready_line(current: &str, target: &str) -> String {
+    if current.is_empty() {
+        format!("Ready: v{target}")
+    } else {
+        format!("Ready: v{current} \u{2192} v{target}")
+    }
+}
+
+/// The 72px scrollable release-notes inset (legacy Updates
+/// card and popup parity; the 800-char cap is applied when the
+/// descriptor is extracted, see platform::updater::short_notes).
+fn update_notes_box(notes: SharedString, muted: Hsla, background: Hsla) -> impl IntoElement {
+    div()
+        .id(UPDATE_NOTES_SELECTOR)
+        .debug_selector(|| UPDATE_NOTES_SELECTOR.to_string())
+        .w_full()
+        .h(px(72.))
+        .p(px(6.))
+        .rounded(px(6.))
+        .bg(background)
+        .overflow_y_scroll()
+        .child(div().text_size(TEXT_LABEL).text_color(muted).child(notes))
+}
+
+/// Card Dismiss/Later (legacy handle_dismiss): while the popup
+/// is showing, only hide it and keep the offer; otherwise clear
+/// the offer so the card returns to its idle one-line status.
+fn dismiss_update_offer(flow: &Entity<UpdateFlow>, cx: &mut App) {
+    let popup_showing = flow.read(cx).popup_requested();
+    let _ = flow.downgrade().update(cx, |flow, cx| {
+        if popup_showing {
+            flow.dismiss_popup(cx);
+        } else {
+            flow.dismiss_available(cx);
+        }
+    });
 }
 
 /// Bug-report text copied by the Diagnostics action: the
@@ -1016,7 +1098,7 @@ impl AdvancedTab {
             .child(div().text_base().child(title))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().muted_foreground)
                     .child(subtitle),
             )
@@ -1047,16 +1129,16 @@ impl AdvancedTab {
             .flex_col()
             .gap_1()
             .debug_selector(move || selector.to_string())
-            .child(div().text_sm().child(label))
+            .child(div().text_size(TEXT_LABEL).child(label))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child(SharedString::from(path.display().to_string())),
             )
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(validation_color)
                     .child(validation_message(validation, expect)),
             )
@@ -1111,7 +1193,7 @@ impl AdvancedTab {
             ));
         if let Some(error) = &self.open_error {
             paths_card =
-                paths_card.child(div().text_sm().text_color(danger).child(error.clone()));
+                paths_card.child(div().text_size(TEXT_LABEL).text_color(danger).child(error.clone()));
         }
 
         let mut assoc_card = div()
@@ -1131,10 +1213,10 @@ impl AdvancedTab {
                         this.set_association(*checked, cx);
                     })),
             )
-            .child(div().text_sm().text_color(muted).child(ASSOC_HELPER));
+            .child(div().text_size(TEXT_LABEL).text_color(muted).child(ASSOC_HELPER));
         if let Some(error) = &self.assoc_error {
             assoc_card =
-                assoc_card.child(div().text_sm().text_color(danger).child(error.clone()));
+                assoc_card.child(div().text_size(TEXT_LABEL).text_color(danger).child(error.clone()));
         }
 
         let mut diagnostics_card = div()
@@ -1158,7 +1240,7 @@ impl AdvancedTab {
         if self.diagnostics_copied {
             diagnostics_card = diagnostics_card.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child("Diagnostics copied to the clipboard."),
             );
@@ -1208,7 +1290,7 @@ impl AdvancedTab {
             ));
         let Some(project) = &self.project else {
             return card
-                .child(div().text_sm().text_color(muted).child(TRANSFER_NO_PROJECT));
+                .child(div().text_size(TEXT_LABEL).text_color(muted).child(TRANSFER_NO_PROJECT));
         };
         let (profile_name, total, translated, status) = {
             let state = project.read(cx);
@@ -1233,7 +1315,7 @@ impl AdvancedTab {
         let has_target = self.import_select.read(cx).selected_value().is_some();
         let can_import = !typed_name.trim().is_empty() || has_target;
         card = card
-            .child(div().text_sm().child(EXPORT_PROFILE_LABEL))
+            .child(div().text_size(TEXT_LABEL).child(EXPORT_PROFILE_LABEL))
             .child(
                 div()
                     .w_full()
@@ -1245,7 +1327,7 @@ impl AdvancedTab {
                             .w_full(),
                     ),
             )
-            .child(div().text_sm().text_color(muted).child(description))
+            .child(div().text_size(TEXT_LABEL).text_color(muted).child(description))
             .child(
                 div().flex().justify_end().child(
                     Button::new(EXPORT_TRANSLATION_SELECTOR)
@@ -1258,7 +1340,7 @@ impl AdvancedTab {
                 ),
             )
             .child(div().h(px(1.)).w_full().bg(border))
-            .child(div().text_sm().child(IMPORT_TARGET_LABEL))
+            .child(div().text_size(TEXT_LABEL).child(IMPORT_TARGET_LABEL))
             .child(
                 div()
                     .w_full()
@@ -1277,10 +1359,10 @@ impl AdvancedTab {
                     .debug_selector(|| IMPORT_NAME_SELECTOR.to_string())
                     .child(Input::new(&self.import_name)),
             )
-            .child(div().text_sm().text_color(muted).child(IMPORT_HELPER))
+            .child(div().text_size(TEXT_LABEL).text_color(muted).child(IMPORT_HELPER))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child(IMPORT_OVERWRITE_HELPER),
             )
@@ -1304,7 +1386,7 @@ impl AdvancedTab {
             card = card.child(
                 div()
                     .debug_selector(|| TRANSFER_STATUS_SELECTOR.to_string())
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(color)
                     .child(SharedString::from(line.to_string())),
             );
@@ -1316,130 +1398,14 @@ impl AdvancedTab {
         let searching = self.search_filter.is_some();
         let auto_check = self.settings.read(cx).settings().auto_check_updates;
         let muted = cx.theme().muted_foreground;
+        let accent = cx.theme().primary;
+        let foreground = cx.theme().foreground;
+        let danger = cx.theme().danger;
+        let border = cx.theme().border;
+        let notes_bg = cx.theme().muted;
         let enabled = self.updater.is_enabled();
         let checking = self.update_status == UpdateCheckStatus::Checking;
-
-        // P7-03 (#158): with a wired flow, the status line and
-        // actions come from the one shell-owned UpdateFlow
-        // (the same entity behind the startup check and the
-        // popup, machine wording included); without one, the
-        // #116 local check and its button are unchanged.
-        let mut actions = div().flex().gap_2();
-        let status_line: String = if let Some(flow) = &self.update_flow {
-            let flow = flow.clone();
-            let phase = flow.read(cx).machine().phase().clone();
-            let line = flow.read(cx).machine().status_text(enabled);
-            match &phase {
-                UpdatePhase::Available => {
-                    let download_flow = flow.clone();
-                    actions = actions.child(
-                        Button::new("advanced-download-update")
-                            .debug_selector(|| DOWNLOAD_UPDATE_SELECTOR.to_string())
-                            .primary()
-                            .label("Download")
-                            // DL-06: the card starts the download in
-                            // place (legacy settings card parity).
-                            // The update popup is suppressed while
-                            // Settings is open, so only requesting
-                            // it here would leave the card inert.
-                            .on_click(cx.listener(move |_this, _event, _window, cx| {
-                                let _ = download_flow.downgrade().update(cx, |flow, cx| {
-                                    flow.start_download(cx);
-                                });
-                            })),
-                    );
-                }
-                UpdatePhase::Downloading { .. } => {
-                    let cancel_flow = flow.clone();
-                    actions = actions.child(
-                        Button::new("advanced-cancel-update")
-                            .debug_selector(|| CANCEL_UPDATE_SELECTOR.to_string())
-                            .outline()
-                            .label("Cancel download")
-                            .on_click(cx.listener(move |_this, _event, _window, cx| {
-                                let _ = cancel_flow.downgrade().update(cx, |flow, cx| {
-                                    flow.cancel_download(cx);
-                                });
-                            })),
-                    );
-                }
-                UpdatePhase::ReadyToRestart => {
-                    let apply_flow = flow.clone();
-                    actions = actions.child(
-                        Button::new("advanced-restart-update")
-                            .debug_selector(|| RESTART_UPDATE_SELECTOR.to_string())
-                            .primary()
-                            .label("Restart & Update")
-                            .on_click(cx.listener(move |_this, _event, _window, cx| {
-                                let _ = apply_flow.downgrade().update(cx, |flow, cx| {
-                                    flow.start_apply(cx);
-                                });
-                            })),
-                    );
-                }
-                UpdatePhase::Failed {
-                    phase: FailurePhase::Download,
-                    ..
-                } => {
-                    let retry_flow = flow.clone();
-                    actions = actions.child(
-                        Button::new("advanced-retry-update")
-                            .debug_selector(|| RETRY_UPDATE_SELECTOR.to_string())
-                            .primary()
-                            .label("Retry download")
-                            .on_click(cx.listener(move |_this, _event, _window, cx| {
-                                let _ = retry_flow.downgrade().update(cx, |flow, cx| {
-                                    flow.retry(cx);
-                                });
-                            })),
-                    );
-                }
-                UpdatePhase::Failed {
-                    phase: FailurePhase::Apply,
-                    ..
-                } => {
-                    let retry_flow = flow.clone();
-                    actions = actions.child(
-                        Button::new("advanced-restart-update")
-                            .debug_selector(|| RESTART_UPDATE_SELECTOR.to_string())
-                            .primary()
-                            .label("Restart & Update")
-                            .on_click(cx.listener(move |_this, _event, _window, cx| {
-                                let _ = retry_flow.downgrade().update(cx, |flow, cx| {
-                                    flow.retry(cx);
-                                });
-                            })),
-                    );
-                }
-                _ => {
-                    // Idle / Checking / UpToDate / Failed-check:
-                    // the manual check (delegates to the flow).
-                    let check_flow = flow.clone();
-                    let busy = matches!(phase, UpdatePhase::Checking);
-                    actions = actions.child(
-                        Button::new("advanced-check-updates")
-                            .label(CHECK_LABEL)
-                            .disabled(!enabled || busy)
-                            .on_click(cx.listener(move |_this, _event, _window, cx| {
-                                let _ = check_flow.downgrade().update(cx, |flow, cx| {
-                                    flow.start_check(cx);
-                                });
-                            })),
-                    );
-                }
-            }
-            line
-        } else {
-            actions = actions.child(
-                Button::new("advanced-check-updates")
-                    .label(CHECK_LABEL)
-                    .disabled(!enabled || checking)
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.start_update_check(cx);
-                    })),
-            );
-            update_status_text(enabled, self.update_status).to_string()
-        };
+        let current = self.current_version.clone();
 
         let mut body = div()
             .flex()
@@ -1449,47 +1415,362 @@ impl AdvancedTab {
         if !searching {
             body = body.child(div().text_xl().child(UPDATES_TITLE));
         }
-        body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(TEXT_LABEL)
+                        .text_color(muted)
+                        .child("Get the latest version of EasyScanlate"),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| AUTO_CHECK_SELECTOR.to_string())
+                        .child(
+                            Checkbox::new("advanced-auto-check-updates")
+                                .label(AUTO_CHECK_LABEL)
+                                .checked(auto_check)
+                                .on_change(cx.listener(|this, checked, _window, cx| {
+                                    this.set_auto_check_updates(*checked, cx);
+                                })),
+                        ),
+                )
+                .child(div().text_size(TEXT_LABEL).text_color(muted).child(AUTO_CHECK_HELPER))
+                .child(
+                    div()
+                        .text_size(TEXT_LABEL)
+                        .text_color(muted)
+                        .child(SharedString::from(format!(
+                            "Current version: {current}"
+                        ))),
+                ),
+        );
+
+        // P7-03 (#158): a wired flow owns the live block (version
+        // line, release notes, progress, and actions) so the card
+        // mirrors the legacy Updates card; without one, the #116
+        // local check and its one-line status are unchanged.
+        let mut live = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .debug_selector(|| UPDATE_LIVE_SELECTOR.to_string());
+        if let Some(flow) = self.update_flow.clone() {
+            let phase = flow.read(cx).machine().phase().clone();
+            let line = flow.read(cx).machine().status_text(enabled);
+            let descriptor = flow.read(cx).descriptor().cloned();
+            let target = descriptor
+                .as_ref()
+                .map(|descriptor| descriptor.version.clone())
+                .unwrap_or_default();
+            let notes = descriptor
+                .as_ref()
+                .and_then(|descriptor| descriptor.notes.clone())
+                .filter(|notes| !notes.trim().is_empty());
+
+            live = live.child(div().h(px(1.)).w_full().bg(border));
+            match &phase {
+                UpdatePhase::Available => {
+                    live = live.child(
                         div()
-                            .text_sm()
-                            .text_color(muted)
-                            .child("Get the latest version of EasyScanlate"),
-                    )
-                    .child(
+                            .debug_selector(|| UPDATE_VERSION_SELECTOR.to_string())
+                            .text_color(accent)
+                            .child(SharedString::from(update_available_line(
+                                &current, &target,
+                            ))),
+                    );
+                    if let Some(notes) = notes.clone() {
+                        live = live.child(update_notes_box(
+                            SharedString::from(notes),
+                            muted,
+                            notes_bg,
+                        ));
+                    }
+                    let download_flow = flow.clone();
+                    let dismiss_flow = flow.clone();
+                    live = live.child(
                         div()
-                            .debug_selector(|| AUTO_CHECK_SELECTOR.to_string())
+                            .flex()
+                            .gap_2()
                             .child(
-                                Checkbox::new("advanced-auto-check-updates")
-                                    .label(AUTO_CHECK_LABEL)
-                                    .checked(auto_check)
-                                    .on_change(cx.listener(|this, checked, _window, cx| {
-                                        this.set_auto_check_updates(*checked, cx);
-                                    })),
+                                Button::new("advanced-download-update")
+                                    .debug_selector(|| DOWNLOAD_UPDATE_SELECTOR.to_string())
+                                    .primary()
+                                    .label("Download")
+                                    .on_click(cx.listener(
+                                        move |_this, _event, _window, cx| {
+                                            let _ = download_flow
+                                                .downgrade()
+                                                .update(cx, |flow, cx| {
+                                                    flow.start_download(cx);
+                                                });
+                                        },
+                                    )),
+                            )
+                            .child(
+                                Button::new("advanced-dismiss-update")
+                                    .debug_selector(|| DISMISS_UPDATE_SELECTOR.to_string())
+                                    .outline()
+                                    .label("Dismiss")
+                                    .on_click(cx.listener(
+                                        move |_this, _event, _window, cx| {
+                                            dismiss_update_offer(&dismiss_flow, cx);
+                                        },
+                                    )),
                             ),
-                    )
-                    .child(div().text_sm().text_color(muted).child(AUTO_CHECK_HELPER))
-                    .child(
+                    );
+                    live = live.child(
                         div()
-                            .text_sm()
+                            .text_size(TEXT_LABEL)
+                            .text_color(muted)
+                            .child(DOWNLOAD_HELPER),
+                    );
+                }
+                UpdatePhase::Downloading { progress } => {
+                    live = live.child(
+                        div()
+                            .debug_selector(|| UPDATE_VERSION_SELECTOR.to_string())
+                            .text_color(accent)
+                            .child(SharedString::from(format!(
+                                "Downloading update \u{2014} {progress}%. Please keep the app open."
+                            ))),
+                    );
+                    live = live.child(
+                        div()
+                            .w_full()
+                            .debug_selector(|| UPDATE_PROGRESS_SELECTOR.to_string())
+                            .child(
+                                Progress::new("advanced-update-progress")
+                                    .value(*progress as f32)
+                                    .h(px(6.))
+                                    .rounded(px(3.)),
+                            ),
+                    );
+                    live = live.child(
+                        div()
+                            .text_size(TEXT_LABEL)
                             .text_color(muted)
                             .child(SharedString::from(format!(
-                                "Current version: {}",
-                                self.current_version
+                                "{progress}% \u{2014} the app will restart when it's finished."
                             ))),
-                    )
-                    .child(
+                    );
+                    let cancel_flow = flow.clone();
+                    live = live.child(
+                        div().flex().gap_2().child(
+                            Button::new("advanced-cancel-update")
+                                .debug_selector(|| CANCEL_UPDATE_SELECTOR.to_string())
+                                .outline()
+                                .label("Cancel download")
+                                .on_click(cx.listener(
+                                    move |_this, _event, _window, cx| {
+                                        let _ = cancel_flow
+                                            .downgrade()
+                                            .update(cx, |flow, cx| {
+                                                flow.cancel_download(cx);
+                                            });
+                                    },
+                                )),
+                        ),
+                    );
+                }
+                UpdatePhase::ReadyToRestart => {
+                    live = live.child(
                         div()
-                            .text_sm()
+                            .debug_selector(|| UPDATE_VERSION_SELECTOR.to_string())
+                            .text_color(accent)
+                            .child("Update ready \u{2014} restart to apply."),
+                    );
+                    if !target.is_empty() {
+                        live = live.child(
+                            div()
+                                .text_size(TEXT_LABEL)
+                                .text_color(muted)
+                                .child(SharedString::from(update_ready_line(
+                                    &current, &target,
+                                ))),
+                        );
+                    }
+                    if let Some(notes) = notes.clone() {
+                        live = live.child(update_notes_box(
+                            SharedString::from(notes),
+                            muted,
+                            notes_bg,
+                        ));
+                    }
+                    let apply_flow = flow.clone();
+                    let later_flow = flow.clone();
+                    live = live.child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                Button::new("advanced-restart-update")
+                                    .debug_selector(|| RESTART_UPDATE_SELECTOR.to_string())
+                                    .primary()
+                                    .label("Restart & Update")
+                                    .on_click(cx.listener(
+                                        move |_this, _event, _window, cx| {
+                                            let _ = apply_flow
+                                                .downgrade()
+                                                .update(cx, |flow, cx| {
+                                                    flow.start_apply(cx);
+                                                });
+                                        },
+                                    )),
+                            )
+                            .child(
+                                Button::new("advanced-later-update")
+                                    .debug_selector(|| LATER_UPDATE_SELECTOR.to_string())
+                                    .outline()
+                                    .label("Later")
+                                    .on_click(cx.listener(
+                                        move |_this, _event, _window, cx| {
+                                            dismiss_update_offer(&later_flow, cx);
+                                        },
+                                    )),
+                            ),
+                    );
+                    live = live.child(
+                        div()
+                            .text_size(TEXT_LABEL)
                             .text_color(muted)
-                            .child(SharedString::from(status_line)),
-                    )
-                    .child(actions),
-            )
+                            .child(READY_HELPER),
+                    );
+                }
+                UpdatePhase::Failed { phase, .. } => {
+                    live = live.child(
+                        div()
+                            .debug_selector(|| UPDATE_VERSION_SELECTOR.to_string())
+                            .text_color(danger)
+                            .child(SharedString::from(line.clone())),
+                    );
+                    let (label, id, selector, apply) = match phase {
+                        FailurePhase::Check => {
+                            (CHECK_AGAIN_LABEL, "advanced-check-updates", None, false)
+                        }
+                        FailurePhase::Download => (
+                            "Retry download",
+                            "advanced-retry-update",
+                            Some(RETRY_UPDATE_SELECTOR),
+                            false,
+                        ),
+                        FailurePhase::Apply => (
+                            "Restart & Update",
+                            "advanced-restart-update",
+                            Some(RESTART_UPDATE_SELECTOR),
+                            true,
+                        ),
+                    };
+                    let retry_flow = flow.clone();
+                    let mut button = Button::new(id).primary().label(label);
+                    if let Some(selector) = selector {
+                        button = button.debug_selector(move || selector.to_string());
+                    }
+                    live = live.child(div().flex().gap_2().child(
+                        button.on_click(cx.listener(
+                            move |_this, _event, _window, cx| {
+                                let _ = retry_flow.downgrade().update(cx, |flow, cx| {
+                                    if apply {
+                                        flow.start_apply(cx);
+                                    } else {
+                                        flow.retry(cx);
+                                    }
+                                });
+                            },
+                        )),
+                    ));
+                }
+                UpdatePhase::UpToDate => {
+                    live = live.child(
+                        div()
+                            .debug_selector(|| UPDATE_VERSION_SELECTOR.to_string())
+                            .text_color(foreground)
+                            .child("You're up to date."),
+                    );
+                    live = live.child(
+                        div()
+                            .text_size(TEXT_LABEL)
+                            .text_color(muted)
+                            .child(SharedString::from(format!("Current: v{current}"))),
+                    );
+                    live = live.child(self.check_button(CHECK_AGAIN_LABEL, !enabled, cx));
+                    live = live.child(div().text_size(TEXT_LABEL).text_color(muted).child(STATUS_IDLE));
+                }
+                UpdatePhase::Idle => {
+                    live = live.child(
+                        div()
+                            .debug_selector(|| UPDATE_VERSION_SELECTOR.to_string())
+                            .text_size(TEXT_LABEL)
+                            .text_color(muted)
+                            .child(STATUS_IDLE),
+                    );
+                    live = live.child(self.check_button(CHECK_LABEL, !enabled, cx));
+                }
+                UpdatePhase::Checking => {
+                    live = live.child(
+                        div()
+                            .debug_selector(|| UPDATE_VERSION_SELECTOR.to_string())
+                            .text_color(accent)
+                            .child(STATUS_CHECKING),
+                    );
+                    live = live.child(self.check_button(CHECK_LABEL, true, cx));
+                }
+                UpdatePhase::Restarting => {
+                    live = live.child(
+                        div()
+                            .debug_selector(|| UPDATE_VERSION_SELECTOR.to_string())
+                            .text_size(TEXT_LABEL)
+                            .text_color(muted)
+                            .child(SharedString::from("Restarting\u{2026}")),
+                    );
+                }
+                UpdatePhase::Disabled => {
+                    live = live.child(
+                        div()
+                            .debug_selector(|| UPDATE_VERSION_SELECTOR.to_string())
+                            .text_size(TEXT_LABEL)
+                            .text_color(muted)
+                            .child(STATUS_DISABLED),
+                    );
+                }
+            }
+        } else {
+            live = live.child(
+                div()
+                    .debug_selector(|| UPDATE_VERSION_SELECTOR.to_string())
+                    .text_size(TEXT_LABEL)
+                    .text_color(muted)
+                    .child(SharedString::from(update_status_text(
+                        enabled,
+                        self.update_status,
+                    ))),
+            );
+            live = live.child(self.check_button(
+                CHECK_LABEL,
+                !enabled || checking,
+                cx,
+            ));
+        }
+        body.child(live)
+    }
+
+    /// The Updates-card manual check button (shared by the
+    /// flow-delegated and local paths).
+    fn check_button(
+        &self,
+        label: &'static str,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        Button::new("advanced-check-updates")
+            .label(label)
+            .disabled(disabled)
+            .on_click(cx.listener(|this, _event, _window, cx| {
+                this.start_update_check(cx);
+            }))
     }
 }
 
@@ -1551,7 +1832,7 @@ impl RenderOnce for AdvancedTabStub {
             .child(div().text_xl().child(STUB_TITLE))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().muted_foreground)
                     .child(STUB_DETAIL),
             )
@@ -1578,13 +1859,15 @@ mod tests {
 
     use super::{
         ADVANCED_SECTION_SELECTOR, AUTOSAVE_PATH_SELECTOR, CONFIG_PATH_SELECTOR, DESCRIPTORS,
-        EXPORT_PROFILE_SELECTOR, EXPORT_TRANSLATION_SELECTOR, IMPORT_NAME_SELECTOR,
-        IMPORT_TARGET_SELECTOR, IMPORT_TRANSLATION_SELECTOR, MODELS_PATH_SELECTOR,
-        PathExpectation, PathValidation, STUB_DETAIL, STUB_TITLE, TRANSFER_CARD_SELECTOR,
-        CANCEL_UPDATE_SELECTOR, DOWNLOAD_UPDATE_SELECTOR, TRANSFER_STATUS_SELECTOR,
-        UPDATES_CARD_SELECTOR,
-        UpdateCheckStatus, AdvancedTab, diagnostics_text, transfer_status_is_error,
-        transfer_status_line, update_status_text, validate_path, validation_message,
+        DISMISS_UPDATE_SELECTOR, DOWNLOAD_UPDATE_SELECTOR, EXPORT_PROFILE_SELECTOR,
+        EXPORT_TRANSLATION_SELECTOR, IMPORT_NAME_SELECTOR, IMPORT_TARGET_SELECTOR,
+        IMPORT_TRANSLATION_SELECTOR, LATER_UPDATE_SELECTOR, MODELS_PATH_SELECTOR,
+        PathExpectation, PathValidation, RESTART_UPDATE_SELECTOR, STUB_DETAIL, STUB_TITLE,
+        TRANSFER_CARD_SELECTOR, TRANSFER_STATUS_SELECTOR, UPDATE_LIVE_SELECTOR,
+        UPDATE_NOTES_SELECTOR, UPDATE_PROGRESS_SELECTOR, UPDATE_VERSION_SELECTOR,
+        UPDATES_CARD_SELECTOR, UpdateCheckStatus, AdvancedTab, diagnostics_text,
+        transfer_status_is_error, transfer_status_line, update_available_line, update_ready_line,
+        update_status_text, validate_path, validation_message,
     };
     use super::super::super::registry::{ControlKind, FieldValidation};
 
@@ -1656,6 +1939,22 @@ mod tests {
             });
             (tab, settings, vcx)
         }};
+    }
+
+    /// Debug bounds click (settings view precedent): the button
+    /// selector must already be drawn this frame.
+    fn click_selector(cx: &mut gpui_kit::VisualTestContext, selector: &'static str) {
+        let bounds = cx.debug_bounds(selector).expect("click target is drawn");
+        cx.simulate_mouse_down(
+            bounds.center(),
+            gpui_kit::MouseButton::Left,
+            gpui_kit::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            bounds.center(),
+            gpui_kit::MouseButton::Left,
+            gpui_kit::Modifiers::default(),
+        );
     }
 
     #[test]
@@ -1837,6 +2136,27 @@ mod tests {
     }
 
     #[test]
+    fn update_live_copy_matches_the_legacy_card() {
+        assert_eq!(
+            update_available_line("1.0.0", "1.1.0"),
+            "Update available: v1.0.0 → v1.1.0"
+        );
+        assert_eq!(
+            update_available_line("", "1.1.0"),
+            "Update available: v1.1.0"
+        );
+        assert_eq!(
+            update_available_line("1.0.0", ""),
+            "An update is available."
+        );
+        assert_eq!(
+            update_ready_line("1.0.0", "1.1.0"),
+            "Ready: v1.0.0 → v1.1.0"
+        );
+        assert_eq!(update_ready_line("", "1.1.0"), "Ready: v1.1.0");
+    }
+
+    #[test]
     fn stub_copy_is_stable_for_by_id_dispatch() {
         assert_eq!(STUB_TITLE, "Advanced");
         assert_eq!(STUB_DETAIL, "Advanced settings are edited on the Advanced tab.");
@@ -1959,9 +2279,10 @@ mod tests {
         });
     }
 
-    /// P7-03 (#158): a tab wired with the shell update flow
-    /// delegates its check to the flow and shows the flow's
-    /// actions (seeded Available here; no network).
+    /// P7-03 (#158) + ST-12 (#367): a tab wired with the shell
+    /// update flow shows the legacy live block (version line,
+    /// notes, actions), and Download downloads in place instead
+    /// of only reopening the popup (seeded here; no network).
     #[gpui_kit::test]
     fn wired_flow_drives_the_updates_card(cx: &mut TestAppContext) {
         let (tab, _settings, vcx) = mount_tab!(cx, true);
@@ -1982,15 +2303,46 @@ mod tests {
             flow.update(cx, |flow, _cx| {
                 flow.seed_available_for_test(UpdateDescriptor {
                     version: "9.9.9".to_string(),
-                    notes: None,
+                    notes: Some("Fixed everything.".to_string()),
                 });
             });
         });
         vcx.update(|window, cx| window.render_frame(cx));
-        assert!(
-            vcx.debug_bounds(DOWNLOAD_UPDATE_SELECTOR).is_some(),
-            "Download action drawn for the seeded update"
+        for selector in [
+            UPDATE_LIVE_SELECTOR,
+            UPDATE_VERSION_SELECTOR,
+            UPDATE_NOTES_SELECTOR,
+            DOWNLOAD_UPDATE_SELECTOR,
+            DISMISS_UPDATE_SELECTOR,
+        ] {
+            assert!(
+                vcx.debug_bounds(selector).is_some(),
+                "{selector} must draw for the seeded update"
+            );
+        }
+
+        // Download starts the flow's download (legacy
+        // UpdateDownload), it does not merely request the popup.
+        click_selector(vcx, DOWNLOAD_UPDATE_SELECTOR);
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            flow.read_with(vcx, |flow, _cx| flow.phase().clone()),
+            UpdatePhase::Downloading { progress: 0 },
+            "Download entered the downloading phase"
         );
+        assert!(
+            vcx.debug_bounds(UPDATE_PROGRESS_SELECTOR).is_some(),
+            "the 6px progress bar draws while downloading"
+        );
+        assert!(
+            vcx.debug_bounds(DOWNLOAD_UPDATE_SELECTOR).is_none(),
+            "the Download action is gone while downloading"
+        );
+        assert!(
+            vcx.debug_bounds(UPDATE_NOTES_SELECTOR).is_none(),
+            "notes render only while offering or ready"
+        );
+
         // The tab's check delegates to the flow (stub builds
         // refuse and land Disabled, as the #116 lifecycle test
         // pins for the local path).
@@ -2006,17 +2358,13 @@ mod tests {
         }
     }
 
-    /// DL-06 (#431): the Updates card starts the download in
-    /// place (legacy settings card parity) instead of only asking
-    /// the shell for the update popup, which is suppressed while
-    /// Settings is open.
+    /// ST-12 (#367): Dismiss/Later follow the legacy rule — a
+    /// requested popup is only hidden; without one the offer is
+    /// cleared, so the card returns to its check row.
     #[gpui_kit::test]
-    fn wired_flow_download_action_starts_the_download_in_place(cx: &mut TestAppContext) {
-        use gpui_kit::{Modifiers, MouseButton};
-
+    fn updates_dismiss_and_later_follow_the_legacy_popup_rule(cx: &mut TestAppContext) {
         let (tab, _settings, vcx) = mount_tab!(cx, true);
-        let flow =
-            vcx.update(|_window, cx| cx.new(|_| UpdateFlow::new(UpdaterHandle::new())));
+        let flow = vcx.update(|_window, cx| cx.new(|_| UpdateFlow::new(UpdaterHandle::new())));
         vcx.update(|_window, cx| {
             tab.update(cx, |tab, cx| {
                 tab.set_update_flow(flow.clone(), cx);
@@ -2030,25 +2378,58 @@ mod tests {
             });
         });
         vcx.update(|window, cx| window.render_frame(cx));
-        let download = vcx
-            .debug_bounds(DOWNLOAD_UPDATE_SELECTOR)
-            .expect("Download action drawn for the seeded update");
-        vcx.simulate_mouse_down(download.center(), MouseButton::Left, Modifiers::default());
-        vcx.simulate_mouse_up(download.center(), MouseButton::Left, Modifiers::default());
-        vcx.run_until_parked();
-        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            flow.read_with(vcx, |flow, _cx| flow.popup_requested()),
+            "the seeded offer requests the popup"
+        );
 
+        // First Dismiss: hide the popup, keep the offer.
+        click_selector(vcx, DISMISS_UPDATE_SELECTOR);
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(!flow.read_with(vcx, |flow, _cx| flow.popup_requested()));
         assert!(
-            matches!(
-                flow.read_with(vcx, |flow, _cx| flow.phase().clone()),
-                UpdatePhase::Downloading { .. }
-            ),
-            "the card starts the download instead of only requesting the popup"
+            vcx.debug_bounds(DOWNLOAD_UPDATE_SELECTOR).is_some(),
+            "the offer survives while its popup is hidden"
         );
-        assert!(
-            vcx.debug_bounds(CANCEL_UPDATE_SELECTOR).is_some(),
-            "the in-place download exposes its Cancel action in the card"
+
+        // Second Dismiss: no popup showing, so clear the offer.
+        click_selector(vcx, DISMISS_UPDATE_SELECTOR);
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            flow.read_with(vcx, |flow, _cx| flow.phase().clone()),
+            UpdatePhase::Idle
         );
+        assert!(vcx.debug_bounds(DOWNLOAD_UPDATE_SELECTOR).is_none());
+        assert!(vcx.debug_bounds(DISMISS_UPDATE_SELECTOR).is_none());
+
+        // ReadyToRestart offers Restart & Update and Later; Later
+        // without a popup clears the ready offer (legacy parity).
+        vcx.update(|_window, cx| {
+            flow.update(cx, |flow, cx| {
+                flow.seed_available_for_test(UpdateDescriptor {
+                    version: "9.9.9".to_string(),
+                    notes: Some("Ready notes.".to_string()),
+                });
+                flow.seed_ready_for_test();
+                flow.dismiss_popup(cx);
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        for selector in [
+            UPDATE_VERSION_SELECTOR,
+            UPDATE_NOTES_SELECTOR,
+            RESTART_UPDATE_SELECTOR,
+            LATER_UPDATE_SELECTOR,
+        ] {
+            assert!(vcx.debug_bounds(selector).is_some(), "{selector} must draw");
+        }
+        click_selector(vcx, LATER_UPDATE_SELECTOR);
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            flow.read_with(vcx, |flow, _cx| flow.phase().clone()),
+            UpdatePhase::Idle
+        );
+        assert!(vcx.debug_bounds(LATER_UPDATE_SELECTOR).is_none());
     }
 
     #[gpui_kit::test]

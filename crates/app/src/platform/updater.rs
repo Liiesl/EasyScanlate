@@ -328,8 +328,8 @@ impl UpdateMachine {
 
     /// Land a finished check if it belongs to the current
     /// generation's in-flight check. Auto-check successes
-    /// request the popup; manual successes surface in the Updates
-    /// card only (its Download starts the download in place).
+    /// request the popup; manual successes wait for an explicit
+    /// request (the Updates card shows availability first).
     /// A failed re-check retains any pending descriptor so the
     /// earlier update stays downloadable.
     pub(crate) fn finish_check(&mut self, generation: u64, outcome: CheckOutcome) -> bool {
@@ -472,6 +472,45 @@ impl UpdateMachine {
     /// the update stays offered in Settings).
     pub(crate) fn dismiss_popup(&mut self) {
         self.popup_requested = false;
+    }
+
+    /// Clear the offered update from the Settings card (legacy
+    /// handle_dismiss when no popup is showing): back to Idle
+    /// with no descriptor, so a later Download cannot start
+    /// without a fresh check. Available and ReadyToRestart both
+    /// qualify, matching the legacy card's Dismiss/Later pair.
+    pub(crate) fn dismiss_available(&mut self) -> bool {
+        if !matches!(
+            self.phase,
+            UpdatePhase::Available | UpdatePhase::ReadyToRestart
+        ) {
+            return false;
+        }
+        self.descriptor = None;
+        self.popup_requested = false;
+        self.phase = UpdatePhase::Idle;
+        true
+    }
+
+    /// Ask the shell to host the popup (Updates card Download
+    /// button). Only phases with something to show qualify.
+    pub(crate) fn request_popup(&mut self) -> bool {
+        let qualifies = matches!(
+            self.phase,
+            UpdatePhase::Available
+                | UpdatePhase::Downloading { .. }
+                | UpdatePhase::ReadyToRestart
+        ) || matches!(
+            &self.phase,
+            UpdatePhase::Failed {
+                phase: FailurePhase::Download | FailurePhase::Apply,
+                ..
+            }
+        );
+        if qualifies {
+            self.popup_requested = true;
+        }
+        qualifies
     }
 }
 
@@ -765,6 +804,28 @@ impl UpdateFlow {
         cx.notify();
     }
 
+    /// Settings card Dismiss/Later without a popup showing:
+    /// clear the offer and its Velopack payload (legacy
+    /// handle_dismiss parity). Returns whether anything was
+    /// cleared.
+    pub(crate) fn dismiss_available(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.machine.dismiss_available() {
+            return false;
+        }
+        self.pending_info = None;
+        cx.notify();
+        true
+    }
+
+    /// Ask the shell to host the popup (see machine).
+    pub(crate) fn request_popup(&mut self, cx: &mut Context<Self>) -> bool {
+        let requested = self.machine.request_popup();
+        if requested {
+            cx.notify();
+        }
+        requested
+    }
+
     /// Seed an Available state for dialog/flow tests (no
     /// network, no Velopack info on real builds). The pending
     /// info exists only where the stub UpdateInfo can be
@@ -858,10 +919,14 @@ mod tests {
     }
 
     #[test]
-    fn manual_check_success_waits_in_the_card() {
+    fn manual_check_success_waits_for_a_popup_request() {
         let machine = available_machine(CheckSource::Manual);
         assert_eq!(*machine.phase(), UpdatePhase::Available);
         assert!(!machine.popup_requested(), "manual finds wait in the card");
+
+        let mut machine = machine;
+        assert!(machine.request_popup());
+        assert!(machine.popup_requested());
     }
 
     #[test]
@@ -991,6 +1056,30 @@ mod tests {
         machine.dismiss_popup();
         assert!(!machine.popup_requested());
         assert_eq!(machine.descriptor().map(|d| d.version.as_str()), Some("1.2.0"));
+        assert!(machine.request_popup(), "the card can re-open it");
+    }
+
+    #[test]
+    fn settings_dismiss_clears_the_offer_and_ready_state() {
+        // Available: Dismiss clears the descriptor so no stale
+        // Download can start without a fresh check.
+        let mut machine = available_machine(CheckSource::Manual);
+        assert!(machine.dismiss_available());
+        assert_eq!(*machine.phase(), UpdatePhase::Idle);
+        assert_eq!(machine.descriptor(), None);
+        assert!(!machine.popup_requested());
+        assert_eq!(machine.begin_download(), None, "nothing left to download");
+        assert!(!machine.dismiss_available(), "nothing left to dismiss");
+
+        // ReadyToRestart: Later without a popup also clears the
+        // offer (legacy handle_dismiss parity).
+        let mut machine = available_machine(CheckSource::Manual);
+        let generation = machine.begin_download().expect("download begins");
+        assert!(machine.finish_download(generation, true));
+        assert_eq!(*machine.phase(), UpdatePhase::ReadyToRestart);
+        assert!(machine.dismiss_available());
+        assert_eq!(*machine.phase(), UpdatePhase::Idle);
+        assert_eq!(machine.descriptor(), None);
     }
 
     #[test]
@@ -1086,5 +1175,24 @@ mod tests {
             flow.read_with(cx, |f, _cx| f.phase().clone()),
             UpdatePhase::Restarting
         );
+    }
+
+    #[gpui_kit::test]
+    fn flow_dismiss_available_clears_the_pending_info(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let flow = cx.new(|_cx| {
+            let mut flow = UpdateFlow::new(UpdaterHandle::new());
+            flow.seed_available_for_test(descriptor());
+            flow
+        });
+        let dismissed = flow.update(cx, |flow, cx| flow.dismiss_available(cx));
+        assert!(dismissed);
+        assert_eq!(
+            flow.read_with(cx, |f, _cx| f.phase().clone()),
+            UpdatePhase::Idle
+        );
+        assert!(flow.read_with(cx, |f, _cx| f.descriptor().is_none()));
+        // The seed's payload is gone too, so no download starts.
+        assert!(!flow.update(cx, |flow, cx| flow.start_download(cx)));
     }
 }
