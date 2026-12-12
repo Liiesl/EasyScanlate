@@ -3950,6 +3950,11 @@ mod tests {
             shell.set_onboarding_completed_override(true, cx)
         });
         vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.gated_active_view()),
+            ActiveView::Home,
+            "the test gate override must host Home"
+        );
 
         // Click the real Home sidebar button.
         let button = vcx
@@ -4077,6 +4082,11 @@ mod tests {
             shell.set_onboarding_completed_override(true, cx)
         });
         vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.gated_active_view()),
+            ActiveView::Home,
+            "the test gate override must host Home"
+        );
 
         let new_project_focus = shell.read_with(cx, |shell, cx| {
             shell.home_view.read(cx).new_project_focus().clone()
