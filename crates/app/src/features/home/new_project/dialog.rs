@@ -443,7 +443,19 @@ impl NewProjectDialog {
                 .w(NEW_PROJECT_DIALOG_WIDTH)
                 .h(NEW_PROJECT_DIALOG_HEIGHT)
                 .centered()
-                .child(dialog_for_builder.clone())
+                // The kit body is a scroll container; a flex-filling
+                // wrapper gives the dialog's h_full root a definite
+                // height so the form scrolls instead of stretching the
+                // card (NP-04 keeps the pinned action row inside 520).
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(dialog_for_builder.clone()),
+                )
                 .on_ok(move |_event, window, cx| {
                     for_ok.update(cx, |this, cx| this.submit(window, cx))
                 })
@@ -894,6 +906,7 @@ impl NewProjectDialog {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .child(self.render_source_summary(cx))
             .child(Self::render_text_field(
                 "Project name",
                 self.inputs.name(),
@@ -940,7 +953,6 @@ impl NewProjectDialog {
                             })),
                     ),
             )
-            .child(self.render_source_summary(cx))
             .child(Self::render_text_field(
                 "Original language",
                 self.inputs.language(),

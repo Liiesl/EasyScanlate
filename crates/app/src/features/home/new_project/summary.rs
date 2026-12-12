@@ -100,7 +100,7 @@ mod tests {
         assert_eq!(folder_name(Some(Path::new("C:/books/vol1"))), "vol1");
         assert_eq!(folder_name(Some(Path::new("pages"))), "pages");
         assert_eq!(folder_name(None), FALLBACK_FOLDER_NAME);
-        assert_eq!(folder_name(Some(Path::new("C:/"))), FALLBACK_FOLDER_NAME);
+        assert_eq!(folder_name(Some(Path::new(""))), FALLBACK_FOLDER_NAME);
     }
 
     #[test]
