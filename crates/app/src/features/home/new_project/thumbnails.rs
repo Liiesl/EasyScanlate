@@ -42,12 +42,11 @@ pub(crate) const THUMB_DISPLAY_HEIGHT: f32 = 64.0;
 /// How many candidate images get a decoded thumbnail.
 pub(crate) const MAX_THUMBS_SHOWN: usize = 8;
 
-/// One strip entry: its source path plus the decode outcome.
-/// image is None while pending or after a failed decode; the
-/// failed flag distinguishes the two for tests/diagnostics.
+/// One strip entry: the decode outcome. image is None while
+/// pending or after a failed decode; the failed flag
+/// distinguishes the two for tests/diagnostics.
 #[derive(Clone)]
 pub(crate) struct ThumbnailEntry {
-    pub(crate) path: PathBuf,
     pub(crate) image: Option<Arc<RenderImage>>,
     pub(crate) failed: bool,
 }
@@ -71,8 +70,7 @@ impl ThumbnailStrip {
         self.entries = paths
             .iter()
             .take(MAX_THUMBS_SHOWN)
-            .map(|path| ThumbnailEntry {
-                path: path.clone(),
+            .map(|_| ThumbnailEntry {
                 image: None,
                 failed: false,
             })

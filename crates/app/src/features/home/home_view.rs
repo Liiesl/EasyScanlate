@@ -452,10 +452,6 @@ impl HomeView {
         self.selected_path.as_ref()
     }
 
-    pub(crate) fn is_series_collapsed(&self) -> bool {
-        self.series_collapsed
-    }
-
     #[cfg(test)]
     pub(crate) fn focus_target(&self) -> Option<&HomeFocusTarget> {
         self.focus_target.as_ref()

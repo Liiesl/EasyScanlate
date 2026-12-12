@@ -72,7 +72,7 @@ pub fn open_shell_window(
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use gpui_kit::base::Root;
     use gpui_kit::component::Theme;
@@ -124,12 +124,10 @@ mod tests {
         assert_eq!(cx.windows().len(), 1);
         assert!(handle.downcast::<Root>().is_some());
 
-        // The mounted view is the production AppShell owning the outcome.
+        // The mounted view is the production AppShell, not the
+        // test-ui fake host.
         cx.update(|cx| {
-            assert_eq!(
-                shell.read(cx).initial_mmtl_path().map(Path::to_path_buf),
-                Some(PathBuf::from("project.mmtl"))
-            );
+            assert!(!shell.read(cx).is_test_ui());
         });
     }
 }

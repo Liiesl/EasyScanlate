@@ -82,14 +82,6 @@ impl ColorValue {
         }
     }
 
-    /// Representative color for the closed swatch.
-    pub(crate) fn primary(self) -> [u8; 4] {
-        match self {
-            ColorValue::Solid(rgba) => rgba,
-            ColorValue::Gradient { a, .. } => a,
-        }
-    }
-
     /// Closed-field button label: the canonical hex
     /// (model formatting, `"None"` for transparent), or
     /// `start -> end` for a gradient.

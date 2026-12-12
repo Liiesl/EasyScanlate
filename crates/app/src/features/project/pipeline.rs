@@ -371,12 +371,6 @@ impl PipelineRun {
         &self.status
     }
 
-    /// The current (or last) pipeline id. Zero before the
-    /// first start.
-    pub(crate) fn pipeline_id(&self) -> u64 {
-        self.pipeline_id
-    }
-
     pub(crate) fn is_running(&self) -> bool {
         matches!(self.status, PipelineStatus::Running { .. })
     }
@@ -1848,22 +1842,18 @@ mod tests {
         // entity finalizes and the pipeline completes. The
         // real export producer rasterizes concurrently into
         // the same plan with its consumer never polled.
-        let export_id = setup.export_run.read_with(cx, |run, _cx| run.run_id());
-        assert!(
-            setup.export_run.read_with(cx, |run, _cx| run.is_running()),
-            "export running"
-        );
-        let out_path = setup
-            .export_run
-            .read_with(cx, |run, _cx| run.output_paths()[0].clone());
+        let export_id = match setup.export_run.read_with(cx, |run, _cx| run.status().clone()) {
+            ExportRunStatus::Running { run_id, .. } => run_id,
+            other => panic!("export running, got {other:?}"),
+        };
+        let out_path = std::env::temp_dir().join("pipeline-export.png");
         let accepted = setup.export_run.update(cx, |run, cx| {
             run.record_page_result(
                 ExportPageResult {
                     run_id: export_id,
                     idx: 0,
                     image_id: setup.image_id,
-                    out_path: out_path.clone(),
-                    result: Ok(out_path),
+                    result: Ok(out_path.clone()),
                 },
                 cx,
             )

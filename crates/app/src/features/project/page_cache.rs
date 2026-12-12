@@ -470,25 +470,6 @@ impl PageCache {
         true
     }
 
-    /// Remove the layer at per-page ordinal (legacy patch-index
-    /// delete parity, issue #152). Notifies once when removed.
-    pub fn remove_inpaint_layer(
-        &mut self,
-        image_id: ImageId,
-        ordinal: usize,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(entry) = self.get_mut(image_id) else {
-            return false;
-        };
-        if ordinal >= entry.inpaint_layers.len() {
-            return false;
-        }
-        entry.inpaint_layers.remove(ordinal);
-        cx.notify();
-        true
-    }
-
     /// Remove the first layer covering exactly bounds (the
     /// repaint-replace path, issue #152: the run commits the
     /// fresh patch, then drops the superseded layer by the

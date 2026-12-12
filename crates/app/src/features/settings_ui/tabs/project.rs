@@ -280,12 +280,6 @@ impl ProjectTab {
         cx.notify();
     }
 
-    /// The model currently edited, when the project handle is
-    /// still alive.
-    pub(crate) fn model(&self) -> Option<Entity<ProjectModel>> {
-        self.upgrade_model()
-    }
-
     fn upgrade_model(&self) -> Option<Entity<ProjectModel>> {
         self.model.as_ref().and_then(WeakEntity::upgrade)
     }
@@ -302,21 +296,6 @@ impl ProjectTab {
     #[cfg(test)]
     pub(crate) fn profile_select(&self) -> &Entity<SelectState<Vec<ProfileOption>>> {
         &self.profile_select
-    }
-
-    /// Retained inline new-series name input handle.
-    pub(crate) fn create_input(&self) -> &Entity<InputState> {
-        &self.create_input
-    }
-
-    /// Whether the inline new-series field is shown.
-    pub(crate) fn is_creating(&self) -> bool {
-        self.creating
-    }
-
-    /// Current new-series error, if any.
-    pub(crate) fn create_error(&self) -> Option<&SharedString> {
-        self.create_error.as_ref()
     }
 
     /// Apply one snapshot edit through the #121 contract: the

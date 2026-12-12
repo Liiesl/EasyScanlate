@@ -338,20 +338,10 @@ impl GeneralTab {
         }
     }
 
-    /// The shell-owned settings entity this tab edits.
-    pub(crate) fn settings(&self) -> &Entity<SettingsState> {
-        &self.settings
-    }
-
     /// Section currently shown.
     #[cfg(test)]
     pub(crate) fn section(&self) -> SettingsTab {
         self.section
-    }
-
-    /// Retained font-size slider state (tests/debug seams).
-    pub(crate) fn font_slider(&self) -> &Entity<SliderState> {
-        &self.font_slider
     }
 
     /// Retained aurora hex input state.

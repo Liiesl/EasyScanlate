@@ -840,7 +840,6 @@ mod tests {
             run_id: first,
             idx: 0,
             image_id: image0,
-            out_path: folder1.join("page_export.png"),
             result: Ok(folder1.join("page_export.png")),
         };
         let stale = run.update(cx, |run, cx| run.record_page_result(stale_page, cx));
@@ -859,7 +858,6 @@ mod tests {
             run_id: second,
             idx: 0,
             image_id: image0,
-            out_path: folder2.join("page_export.png"),
             result: Ok(folder2.join("page_export.png")),
         };
         let accepted = run.update(cx, |run, cx| run.record_page_result(current_page, cx));
@@ -899,7 +897,6 @@ mod tests {
         let job = |idx: usize, out_path: std::path::PathBuf| ExportPageJob {
             idx,
             image_id: ImageId(0),
-            src_path: "page.png".to_string(),
             out_path,
             ext: "png".to_string(),
             base: image::RgbaImage::new(1, 1),

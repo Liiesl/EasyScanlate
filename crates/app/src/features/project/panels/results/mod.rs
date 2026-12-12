@@ -501,12 +501,6 @@ impl ResultsPanel {
         &self.model
     }
 
-    /// The shared translation session this panel's model
-    /// picker reads and writes.
-    pub(crate) fn session(&self) -> &Entity<TranslationSession> {
-        &self.session
-    }
-
     /// Current panel mode (Edit/Translate).
     #[cfg(test)]
     pub(crate) fn mode(&self) -> ResultsPanelMode {
@@ -523,21 +517,6 @@ impl ResultsPanel {
     #[cfg(test)]
     pub(crate) fn profile_select(&self) -> &Entity<ProfileSelectState> {
         &self.profile_select
-    }
-
-    /// The retained translate-mode base picker state.
-    pub(crate) fn base_select(&self) -> &Entity<ProfileSelectState> {
-        &self.base_select
-    }
-
-    /// The retained translate-mode target picker state.
-    pub(crate) fn target_select(&self) -> &Entity<TargetSelectState> {
-        &self.target_select
-    }
-
-    /// The retained target-language picker state.
-    pub(crate) fn lang_select(&self) -> &Entity<LangSelectState> {
-        &self.lang_select
     }
 
     /// The retained merged model combobox state.

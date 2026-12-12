@@ -1,14 +1,14 @@
 //! Project settings snapshot and apply step (issue #121, plan
 //! section 4.2): the metadata a project carries in its own
-//! `.mmtl` file - display title, series assignment, and target
-//! (selected) translation profile.
+//! `.mmtl` file - series assignment and target (selected)
+//! translation profile.
 //!
 //! Title has no field in the pure `Project` (legacy parity: the
-//! tab title was always the `.mmtl` file stem), so it is derived
-//! here from the model path and is display-only in the snapshot:
-//! renaming a project is a save-as to the new file name, not a
-//! settings edit. Series and target profile are real document
-//! state - `project.xml` serializes both - so applying them
+//! tab title was always the `.mmtl` file stem), so
+//! `project_title` derives it from the model path for the tab
+//! chrome; renaming a project is a save-as to the new file name,
+//! not a settings edit. Series and target profile are real
+//! document state - `project.xml` serializes both - so applying them
 //! marks the model dirty (series via the wrapper's dirty+notify
 //! path, mirroring legacy `apply_series_change`; profile via
 //! the existing `ProfileSelected` event path) and a subsequent
@@ -38,12 +38,9 @@ pub(crate) fn project_title(path: Option<&Path>) -> SharedString {
     }
 }
 
-/// Editable project metadata snapshot (see module docs for the
-/// title caveat).
+/// Editable project metadata snapshot.
 #[derive(Debug, Clone)]
 pub(crate) struct ProjectSettings {
-    /// Derived from the `.mmtl` path stem; display-only.
-    pub(crate) title: SharedString,
     /// Series assignment (`None` = standalone), normalized with
     /// the settings store's one series normalization on apply.
     pub(crate) series: Option<String>,
@@ -54,14 +51,12 @@ pub(crate) struct ProjectSettings {
 impl ProjectSettings {
     /// Snapshot the settings currently carried by `model`.
     pub(crate) fn from_model(model: &ProjectModel) -> Self {
-        Self::from_project(model.project(), model.mmtl_path())
+        Self::from_project(model.project())
     }
 
-    /// Snapshot the settings carried by a pure `project` loaded
-    /// from `path` (`None` path = never saved).
-    pub(crate) fn from_project(project: &Project, path: Option<&Path>) -> Self {
+    /// Snapshot the settings carried by a pure `project`.
+    pub(crate) fn from_project(project: &Project) -> Self {
         Self {
-            title: project_title(path),
             series: project.series().map(str::to_owned),
             target_profile: project.profiles.selected_id(),
         }
@@ -153,11 +148,7 @@ mod tests {
         let (en_id, _created) = project.create_profile_with_event("EN");
         let _selected = project.select_profile_with_event(en_id);
 
-        let settings = ProjectSettings::from_project(
-            &project,
-            Some(std::path::Path::new("chapter-7.mmtl")),
-        );
-        assert_eq!(settings.title.as_str(), "chapter-7");
+        let settings = ProjectSettings::from_project(&project);
         assert_eq!(settings.series.as_deref(), Some("Solo Leveling"));
         assert_eq!(settings.target_profile, en_id);
     }

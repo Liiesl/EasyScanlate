@@ -57,34 +57,9 @@ use gpui_kit::{
 
 use super::super::page_cache::PageInpaintLayer;
 
-/// Which decoded tier a tile paints this frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PaintTier {
-    /// Display-resolution tier (ready in the cache).
-    Full,
-    /// Low-resolution retained tier (thumb-only frame).
-    Thumb,
-}
-
-/// The tier a tile paints: full when ready, otherwise
-/// the thumb. The pure form of PageEntry::image over
-/// separately held tier handles, so the swap rule is
-/// testable without a cache or a window.
-pub(crate) fn resolve_tier(
-    thumb: Option<&Arc<RenderImage>>,
-    full: Option<&Arc<RenderImage>>,
-) -> Option<PaintTier> {
-    if full.is_some() {
-        Some(PaintTier::Full)
-    } else if thumb.is_some() {
-        Some(PaintTier::Thumb)
-    } else {
-        None
-    }
-}
-
-/// The image handle for resolve_tier, when a tier is
-/// ready: the full handle if present, else the thumb.
+/// The image handle a tile paints this frame: the full
+/// handle if present, else the thumb. PageCache owns the
+/// tier-swap rule; this only picks the winning handle.
 pub(crate) fn resolve_tier_image<'a>(
     thumb: &'a Option<Arc<RenderImage>>,
     full: &'a Option<Arc<RenderImage>>,
@@ -284,8 +259,8 @@ mod tests {
     use gpui_kit::{Bounds, Hsla, RenderImage, point, px, size};
 
     use super::{
-        PaintTier, inpaint_placements, intersect_bounds, placement_mask, placeholder_color,
-        resolve_tier, resolve_tier_image,
+        inpaint_placements, intersect_bounds, placement_mask, placeholder_color,
+        resolve_tier_image,
     };
     use crate::features::project::page_cache::PageInpaintLayer;
 
@@ -306,37 +281,36 @@ mod tests {
         }
     }
 
-    /// Acceptance: tier swap picks the full tier the
-    /// frame it lands, the thumb until then, and nothing
-    /// before either decodes.
+    /// Acceptance: tier selection picks the full handle
+    /// the frame it lands, the thumb until then, and
+    /// nothing before either decodes.
     #[test]
-    fn tier_resolution_prefers_full_then_thumb() {
+    fn tier_image_prefers_full_then_thumb() {
         let thumb = image(10);
         let full = image(200);
-        assert_eq!(resolve_tier(None, None), None);
-        assert_eq!(resolve_tier(Some(&thumb), None), Some(PaintTier::Thumb));
-        assert_eq!(resolve_tier(None, Some(&full)), Some(PaintTier::Full));
-        assert_eq!(
-            resolve_tier(Some(&thumb), Some(&full)),
-            Some(PaintTier::Full),
-            "full replaces thumb in the frame it arrives"
-        );
-        assert!(Arc::ptr_eq(
-            resolve_tier_image(&Some(thumb.clone()), &Some(full.clone())).unwrap(),
-            &full
-        ));
+        assert!(resolve_tier_image(&None, &None).is_none());
         assert!(Arc::ptr_eq(
             resolve_tier_image(&Some(thumb.clone()), &None).unwrap(),
             &thumb
         ));
-        assert!(resolve_tier_image(&None, &None).is_none());
+        assert!(Arc::ptr_eq(
+            resolve_tier_image(&None, &Some(full.clone())).unwrap(),
+            &full
+        ));
+        assert!(
+            Arc::ptr_eq(
+                resolve_tier_image(&Some(thumb.clone()), &Some(full.clone())).unwrap(),
+                &full
+            ),
+            "full replaces thumb in the frame it arrives"
+        );
     }
 
     /// Acceptance: the swap is flicker-free. Across the
     /// frame sequence a page actually lives through --
     /// undecided, thumb landed, full landed, full evicted
     /// by the cache bound -- every frame after the thumb
-    /// paints an image at the same tile: thumb, then
+    /// yields an image handle at the same tile: thumb, then
     /// full, then thumb again. Never a blank frame, never
     /// a placeholder once a tier exists.
     #[test]
@@ -352,24 +326,11 @@ mod tests {
             // Bound eviction drops the full tier only.
             (Some(thumb.clone()), None),
         ];
-        let resolved: Vec<Option<PaintTier>> = frames
+        let resolved: Vec<bool> = frames
             .iter()
-            .map(|(thumb, full)| resolve_tier(thumb.as_ref(), full.as_ref()))
+            .map(|(thumb, full)| resolve_tier_image(thumb, full).is_some())
             .collect();
-        assert_eq!(
-            resolved,
-            vec![
-                None,
-                Some(PaintTier::Thumb),
-                Some(PaintTier::Full),
-                Some(PaintTier::Full),
-                Some(PaintTier::Thumb),
-            ]
-        );
-        assert!(
-            resolved[1..].iter().all(Option::is_some),
-            "no blank frame once the thumb has painted"
-        );
+        assert_eq!(resolved, vec![false, true, true, true, true]);
     }
 
     /// Placeholder tones: loading is fainter than failed,

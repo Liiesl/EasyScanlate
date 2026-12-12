@@ -1608,7 +1608,6 @@ pub(crate) struct ProjectEditor {
     /// against the same session.
     translation_session: Option<Entity<TranslationSession>>,
     dock_area: Entity<DockArea>,
-    dock_skin: Rc<DockSkin>,
     results_panel: Entity<ResultsPanel>,
     layers_panel: Entity<LayersPanel>,
     viewer_panel: Entity<ViewerPanel>,
@@ -2118,7 +2117,6 @@ impl ProjectEditor {
             engine_wiring: None,
             translation_session: session,
             dock_area,
-            dock_skin,
             results_panel,
             layers_panel,
             viewer_panel,
@@ -2181,12 +2179,6 @@ impl ProjectEditor {
         &self.model
     }
 
-    /// The translation session handed to the results panel,
-    /// when the editor was built with one.
-    pub(crate) fn translation_session(&self) -> &Option<Entity<TranslationSession>> {
-        &self.translation_session
-    }
-
     /// Install the shell engine handoff (#250). The shell calls
     /// this on the boot editor and on every document-tab editor
     /// it builds; the setter stays additive so the existing
@@ -2210,11 +2202,6 @@ impl ProjectEditor {
         &self.translate_run
     }
 
-    /// The editor-owned SFX-filter run entity (issue #150).
-    pub(crate) fn segment_run(&self) -> &Entity<SegmentRun> {
-        &self.segment_run
-    }
-
     /// Whether an SFX-filter run is currently in flight
     /// (legacy segment_filtering; the pipeline in #154 and
     /// the command policy read it through here).
@@ -2229,7 +2216,9 @@ impl ProjectEditor {
     }
 
     /// The editor-owned style-classification run entity
-    /// (issue #151).
+    /// (issue #151). The #292 Styling tests read it; production
+    /// reaches the run through the editor commands.
+    #[cfg(test)]
     pub(crate) fn style_run(&self) -> &Entity<StyleRun> {
         &self.style_run
     }
@@ -2292,19 +2281,9 @@ impl ProjectEditor {
         }
     }
 
-    /// The editor-owned inpaint run entity (issue #152).
-    pub(crate) fn inpaint_run(&self) -> &Entity<InpaintRun> {
-        &self.inpaint_run
-    }
-
     /// Whether an inpaint run is currently in flight.
     pub(crate) fn inpaint_running(&self, cx: &App) -> bool {
         self.inpaint_run.read(cx).is_running()
-    }
-
-    /// The editor-owned OCR run entity (issue #149).
-    pub(crate) fn ocr_run(&self) -> &Entity<OcrRun> {
-        &self.ocr_run
     }
 
     /// Whether an OCR run is currently in flight (feeds
@@ -2314,6 +2293,9 @@ impl ProjectEditor {
     }
 
     /// The editor-owned raster export run entity (#153).
+    /// The export-failure dialog test drives page results
+    /// through it; production reaches it through start_export.
+    #[cfg(test)]
     pub(crate) fn export_run(&self) -> &Entity<ExportRun> {
         &self.export_run
     }
@@ -2321,12 +2303,6 @@ impl ProjectEditor {
     /// Whether an export run is currently in flight.
     pub(crate) fn export_running(&self, cx: &App) -> bool {
         self.export_run.read(cx).is_running()
-    }
-
-    /// The editor-owned pipeline orchestration entity
-    /// (issue #154).
-    pub(crate) fn pipeline_run(&self) -> &Entity<PipelineRun> {
-        &self.pipeline_run
     }
 
     /// Whether the pipeline chain is currently in flight.
@@ -2397,22 +2373,6 @@ impl ProjectEditor {
     pub(crate) fn cancel_pipeline(&mut self, cx: &mut Context<Self>) {
         let pipeline = self.pipeline_run.clone();
         pipeline.update(cx, |pipeline, cx| pipeline.cancel_all(cx));
-    }
-
-    /// Start a whole-project auto inpaint (issue #152) over
-    /// the shell dispatch service with a submit-time settings
-    /// snapshot. Pipeline chaining (#154) calls this; the
-    /// run entity owns backend queues, stitching, and commits.
-    pub(crate) fn start_auto_inpaint(
-        &mut self,
-        dispatch: &EngineDispatch,
-        snapshot: &SettingsSnapshot,
-        cx: &mut Context<Self>,
-    ) -> Option<u64> {
-        let run = self.inpaint_run.clone();
-        run.update(cx, |run, cx| {
-            run.start_auto_from_model(dispatch, snapshot, cx)
-        })
     }
 
     /// Start the single-entry background stitch requested by
@@ -2497,24 +2457,6 @@ impl ProjectEditor {
         run.update(cx, |run, cx| {
             run.start_background_from_entry(image_id, entry_id, dispatch, snapshot, cx)
         })
-    }
-
-    /// Cancel the in-flight inpaint run, if any.
-    pub(crate) fn cancel_inpaint(&mut self, cx: &mut Context<Self>) {
-        let run = self.inpaint_run.clone();
-        run.update(cx, |run, cx| run.cancel(cx));
-    }
-
-    /// Delete the inpaint patch at per-page ordinal (layers
-    /// panel addressing), model and cache together.
-    pub(crate) fn delete_inpaint_patch(
-        &mut self,
-        image_id: ImageId,
-        ordinal: usize,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let run = self.inpaint_run.clone();
-        run.update(cx, |run, cx| run.delete_patch(image_id, ordinal, cx))
     }
 
     /// Repaint the patch at per-page ordinal (replace-on-
@@ -2659,15 +2601,6 @@ impl ProjectEditor {
         self.commit_styling_edits(cx);
         let pixels = self.inpaint_cache_pixels(cx);
         super::io::save(self.model.clone(), pixels, cx);
-    }
-
-    /// Save the project under a picked new path (P4-02,
-    /// io::pick_and_save_as). Commits the Styling working copy
-    /// first, like `save_project` (issue #309).
-    pub(crate) fn save_project_as(&self, cx: &mut App) {
-        self.commit_styling_edits(cx);
-        let pixels = self.inpaint_cache_pixels(cx);
-        super::io::pick_and_save_as(self.model.clone(), pixels, cx);
     }
 
     /// Commit the Styling panel's working copy to its bound
@@ -3230,11 +3163,6 @@ impl ProjectEditor {
     #[cfg(test)]
     pub(crate) fn dock_area(&self) -> &Entity<DockArea> {
         &self.dock_area
-    }
-
-    /// The DockSkin handle, for later appearance settings.
-    pub(crate) fn dock_skin(&self) -> &Rc<DockSkin> {
-        &self.dock_skin
     }
 
     /// The live Results panel entity (refreshed on restore).
@@ -5717,7 +5645,6 @@ mod tests {
                 .map(|meta| meta.id)
                 .collect::<Vec<_>>();
             assert_eq!(image_ids.len(), 2, "the plan covers both pages");
-            let out_paths = editor.export_run().read(cx).output_paths().to_vec();
             for (idx, image_id) in image_ids.into_iter().enumerate() {
                 // Record the page outcomes on this thread: the
                 // real producer keeps running unpolled, and its
@@ -5728,7 +5655,6 @@ mod tests {
                             run_id,
                             idx,
                             image_id,
-                            out_path: out_paths[idx].clone(),
                             result: Err(format!("page-{idx} failed")),
                         },
                         cx,

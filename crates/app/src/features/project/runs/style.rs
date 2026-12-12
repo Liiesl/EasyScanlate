@@ -147,12 +147,11 @@ pub(crate) enum StyleRunEvent {
     },
 }
 
-/// The pending (in-flight) plan: the snapshotted jobs plus
-/// the producer inbox both sides share for this run only.
-/// A fresh inbox per run means a cancelled run's producer
-/// can never contaminate the next run's staging.
+/// The pending (in-flight) plan: the producer inbox both
+/// sides share for this run only. A fresh inbox per run
+/// means a cancelled run's producer can never contaminate
+/// the next run's staging.
 struct PendingRun {
-    jobs: Vec<StyleJob>,
     staged: Arc<Mutex<Vec<StyleUnitResult>>>,
 }
 
@@ -386,7 +385,6 @@ impl StyleRun {
         #[cfg(test)]
         self.failures.clear();
         self.pending = Some(PendingRun {
-            jobs: jobs.clone(),
             staged: staged.clone(),
         });
         self.status = StyleRunStatus::Running { run_id, total };

@@ -1149,7 +1149,6 @@ impl Render for StylingPanel {
             .child(ColorSection::new(
                 ColorKind::Fill,
                 style.clone(),
-                controls.clone(),
                 enabled,
                 panel.clone(),
                 None,
@@ -1157,7 +1156,6 @@ impl Render for StylingPanel {
             .child(ColorSection::new(
                 ColorKind::Stroke,
                 style.clone(),
-                controls.clone(),
                 enabled,
                 panel.clone(),
                 Some(TrailingNumber {
@@ -1180,7 +1178,6 @@ impl Render for StylingPanel {
             .child(ColorSection::new(
                 ColorKind::Background,
                 style.clone(),
-                controls.clone(),
                 enabled,
                 panel.clone(),
                 Some(TrailingNumber {

@@ -17,7 +17,7 @@
 //! with the #110 descriptor registry, which reads query() here.
 
 use gpui_kit::component::input::InputState;
-use gpui_kit::{App, AppContext as _, Entity, Focusable as _, SharedString, Window};
+use gpui_kit::{App, AppContext as _, Entity, SharedString, Window};
 
 /// Placeholder of the settings search input (legacy wording).
 pub(crate) const SEARCH_PLACEHOLDER: &str = "Filter settings\u{2026}";
@@ -39,12 +39,6 @@ impl SettingsSearch {
     /// The retained search input handle.
     pub(crate) fn input(&self) -> &Entity<InputState> {
         &self.input
-    }
-
-    /// Move focus to the search input. Used once per dialog
-    /// opening by the open() builder guard in view.rs.
-    pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
-        self.input.read(cx).focus_handle(cx).focus(window, cx);
     }
 
     /// Clear the retained query (the #265 search-result
