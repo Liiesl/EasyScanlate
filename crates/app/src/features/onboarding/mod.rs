@@ -1,12 +1,981 @@
 //! Onboarding feature (plan section 3.2: module-first inside the
-//! GPUI binary until a crate boundary pays off).
+//! GPUI binary until a crate boundary pays off): the retained
+//! onboarding wizard entity (issue #118, plan section 8.5).
 //!
-//! P1-08 (#93) lands only the placeholder view here; the real
-//! onboarding wizard is P3-15 (#118). The shell gate reads the
-//! settings store and dispatches here while onboarding is
-//! incomplete; wizard state will live behind this boundary.
+//! `OnboardingView` is the real view behind the shell gate
+//! (shell/mod.rs maps incomplete onboarding to it): a blocking
+//! state machine - welcome, preferences, models, translation,
+//! done - rendered with a display-only `Stepper` (navigation
+//! goes through the Back/Next row so the models gate cannot be
+//! skipped by clicking a step), model rows with `Progress`,
+//! and the shared connect form body reused from Settings.
+//! Step bodies live in steps.rs, the pure step/preference
+//! rules in state.rs, and the per-model download state and
+//! producer-thread bridge in downloads.rs.
+//!
+//! Completion semantics: preference and connection writes
+//! persist immediately through the shell-owned
+//! `Entity<SettingsState>` write-through store. The completion
+//! flag itself is persisted ONLY by Finish on the Done step,
+//! after re-validating that every mandatory model is present
+//! (legacy parity); it then emits `OnboardingEvent::Completed`
+//! so the shell re-renders and its per-render gate read sees
+//! the stored flag flip and unblocks Home. The translation
+//! step's Skip advances to Done without connecting (and
+//! without completing). The models step cannot be advanced
+//! past until all mandatory downloads are Done.
+//!
+//! Focus: tracked handles for the nav/download/provider
+//! buttons are created once in `new`; step changes focus the
+//! primary nav button, selecting a provider focuses the first
+//! connect field, and a successful connect or form cancel
+//! returns focus to the primary nav button / invoking row
+//! button (guide: coding-guides focus section). Nothing
+//! requests focus from render.
 
-pub(crate) mod placeholder;
+use std::collections::BTreeMap;
 
-// Re-exported as the feature boundary for the shell gate.
-pub(crate) use placeholder::OnboardingPlaceholder;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Disableable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::stepper::{Stepper, StepperItem};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    InteractiveElement, IntoElement, ParentElement as _, Render, ScrollHandle,
+    StatefulInteractiveElement, SharedString, Styled as _, Subscription, Window, div, px,
+};
+
+use easyscanlate_translation_session::{SUPPORTED_PROVIDERS, TranslationSession, is_local};
+
+use crate::features::settings_ui::connect::{
+    CUSTOM_PROVIDER_IDS, build_connection, fields_for_provider,
+};
+use crate::settings_state::SettingsState;
+
+pub(crate) mod downloads;
+pub(crate) mod state;
+pub(crate) mod steps;
+
+use downloads::ModelDownloads;
+use state::{AutoPreference, OnboardingStep, mark_completed, next_font_size};
+
+/// Debug selector / element id of the primary nav button
+/// (Get started / Next / Finish per step).
+pub(crate) const NEXT_SELECTOR: &str = "onboarding-next";
+/// Debug selector / element id of the Back button.
+pub(crate) const BACK_SELECTOR: &str = "onboarding-back";
+/// Debug selector / element id of the translation Skip button.
+pub(crate) const SKIP_SELECTOR: &str = "onboarding-skip";
+
+/// Requested wizard card width (the Dialog-free page card; the
+/// legacy card was 560px wide).
+const WIZARD_WIDTH: gpui_kit::Pixels = px(600.);
+/// Requested wizard card height; the step body scrolls inside.
+const WIZARD_HEIGHT: gpui_kit::Pixels = px(560.);
+
+/// Semantic events emitted by the wizard. The shell subscribes
+/// to `Completed` to re-render through its gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnboardingEvent {
+    /// Finish persisted the completion flag; the shell gate
+    /// now unblocks (its read flips on the next frame).
+    Completed,
+}
+
+/// Retained onboarding wizard entity. Constructed once by the
+/// shell with the shared settings/session handles; hosted by
+/// the shell gate while onboarding is incomplete (shell/mod.rs
+/// dispatch). The connect inputs and every focus handle are
+/// created once here and never rebuilt by render.
+pub(crate) struct OnboardingView {
+    /// The one shell-owned settings entity (ADR-0001 D7):
+    /// preference/completion/connect writes persist through it.
+    settings: Entity<SettingsState>,
+    /// The one shared translation-session entity (#99):
+    /// connect validation/storage and provider partitioning.
+    session: Entity<TranslationSession>,
+    /// Current wizard step (state.rs machine).
+    step: OnboardingStep,
+    /// Per-model download rows, tasks, generations, flags.
+    downloads: ModelDownloads,
+    /// Inline navigation/finish error line.
+    error: Option<SharedString>,
+    /// Provider whose inline connect form is expanded.
+    connect_provider: Option<String>,
+    /// Retained masked API-key input (shared form body).
+    api_key_input: Entity<InputState>,
+    /// Retained base-URL input.
+    base_url_input: Entity<InputState>,
+    /// Retained model-id input.
+    model_input: Entity<InputState>,
+    /// Inline connect validation error.
+    connect_error: Option<SharedString>,
+    /// Created-once tracked focus handles keyed by selector.
+    focus_handles: BTreeMap<String, FocusHandle>,
+    /// Retained scroll handle for the step body.
+    scroll_handle: ScrollHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<OnboardingEvent> for OnboardingView {}
+
+impl OnboardingView {
+    /// Create the wizard exactly once: retained connect inputs
+    /// (masked key, created like the Connect dialog's), input
+    /// subscriptions (edit clears the inline error, Enter
+    /// submits - ConnectDialog precedent), settings/session
+    /// observation, one tracked focus handle per nav/provider
+    /// button, and the model rows snapshot from disk.
+    pub(crate) fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        settings: Entity<SettingsState>,
+        session: Entity<TranslationSession>,
+    ) -> Self {
+        let api_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("sk-\u{2026}")
+        });
+        let base_url_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("http://localhost:11434/v1"));
+        let model_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("llama-3.1-8b"));
+
+        let mut subscriptions: Vec<Subscription> = Vec::new();
+        for input in [&api_key_input, &base_url_input, &model_input] {
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                |this, _state, event, window, cx| match event {
+                    InputEvent::Change => {
+                        if this.connect_error.is_some() {
+                            this.connect_error = None;
+                            cx.notify();
+                        }
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        this.submit_connect(window, cx);
+                    }
+                    _ => {}
+                },
+            ));
+        }
+        subscriptions.push(cx.observe(&settings, |_this, _settings, cx| {
+            cx.notify();
+        }));
+        subscriptions.push(cx.observe(&session, |_this, _session, cx| {
+            cx.notify();
+        }));
+
+        let mut focus_handles: BTreeMap<String, FocusHandle> = BTreeMap::new();
+        for key in [NEXT_SELECTOR, BACK_SELECTOR, SKIP_SELECTOR, steps::DOWNLOAD_ALL_SELECTOR] {
+            focus_handles.insert(key.to_string(), cx.focus_handle().tab_stop(true));
+        }
+        let mut provider_ids: Vec<String> = SUPPORTED_PROVIDERS
+            .iter()
+            .map(|provider| provider.id.clone())
+            .collect();
+        provider_ids.extend(CUSTOM_PROVIDER_IDS.iter().map(|id| id.to_string()));
+        for id in &provider_ids {
+            for key in [
+                steps::provider_connect_selector(id),
+                steps::provider_reconnect_selector(id),
+                steps::download_retry_selector(id),
+                steps::download_cancel_selector(id),
+            ] {
+                focus_handles.entry(key).or_insert_with(|| cx.focus_handle().tab_stop(true));
+            }
+        }
+
+        Self {
+            settings,
+            session,
+            step: OnboardingStep::Welcome,
+            downloads: ModelDownloads::from_disk(),
+            error: None,
+            connect_provider: None,
+            api_key_input,
+            base_url_input,
+            model_input,
+            connect_error: None,
+            focus_handles,
+            scroll_handle: ScrollHandle::new(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Current wizard step.
+    pub(crate) fn step(&self) -> OnboardingStep {
+        self.step
+    }
+
+    /// The download state (rows/tasks).
+    pub(crate) fn downloads(&self) -> &ModelDownloads {
+        &self.downloads
+    }
+
+    /// The shared translation-session entity.
+    pub(crate) fn session(&self) -> &Entity<TranslationSession> {
+        &self.session
+    }
+
+    /// The shell-owned settings entity.
+    pub(crate) fn settings(&self) -> &Entity<SettingsState> {
+        &self.settings
+    }
+
+    /// Provider whose connect form is expanded, if any.
+    pub(crate) fn connect_provider(&self) -> Option<&str> {
+        self.connect_provider.as_deref()
+    }
+
+    /// Retained masked API-key input handle.
+    pub(crate) fn api_key_input(&self) -> &Entity<InputState> {
+        &self.api_key_input
+    }
+
+    /// Retained base-URL input handle.
+    pub(crate) fn base_url_input(&self) -> &Entity<InputState> {
+        &self.base_url_input
+    }
+
+    /// Retained model-id input handle.
+    pub(crate) fn model_input(&self) -> &Entity<InputState> {
+        &self.model_input
+    }
+
+    /// Current inline connect validation error, if any.
+    pub(crate) fn connect_error(&self) -> Option<&SharedString> {
+        self.connect_error.as_ref()
+    }
+
+    /// Persist one settings mutation through the write-through
+    /// store (ConnectDialog/ManageModels precedent). Persist
+    /// failures are ignored: the in-memory session mutation
+    /// that preceded the call stays the picker truth.
+    fn persist_settings(
+        &self,
+        cx: &mut Context<Self>,
+        mutate: impl FnOnce(&mut easyscanlate_settings::Settings),
+    ) {
+        self.settings.update(cx, |state, cx| {
+            let _ = state.update(mutate, cx);
+        });
+    }
+
+    fn focus_selector(&self, selector: &str, window: &mut Window, cx: &mut App) {
+        if let Some(handle) = self.focus_handles.get(selector) {
+            handle.focus(window, cx);
+        }
+    }
+
+    fn focus_next(&self, window: &mut Window, cx: &mut App) {
+        self.focus_selector(NEXT_SELECTOR, window, cx);
+    }
+
+    /// Advance the wizard. The Done step finishes instead
+    /// (see `finish`). The models step blocks with the legacy
+    /// error line until every mandatory model is Done.
+    pub(crate) fn go_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.step == OnboardingStep::Done {
+            self.finish(window, cx);
+            return;
+        }
+        if !self.step.can_advance(self.downloads.is_all_done()) {
+            self.error = Some(SharedString::from("Download all models to continue"));
+            cx.notify();
+            return;
+        }
+        self.error = None;
+        self.step = self.step.next();
+        cx.notify();
+        self.focus_next(window, cx);
+    }
+
+    /// Step back (not offered on Welcome/Done).
+    pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.step.can_go_back() {
+            return;
+        }
+        self.error = None;
+        self.step = self.step.previous();
+        cx.notify();
+        self.focus_next(window, cx);
+    }
+
+    /// Skip the translation step: dismiss any expanded form
+    /// and advance to Done. Does not connect and does not
+    /// persist completion (Finish on Done does that).
+    pub(crate) fn skip_translation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.step != OnboardingStep::Translation {
+            return;
+        }
+        self.connect_provider = None;
+        self.connect_error = None;
+        self.error = None;
+        self.step = OnboardingStep::Done;
+        cx.notify();
+        self.focus_next(window, cx);
+    }
+
+    /// Finish from the Done step: re-validate downloads, then
+    /// persist completion (flag + current version) through the
+    /// settings entity and emit `OnboardingEvent::Completed`.
+    /// A validation failure keeps the flag unset and shows the
+    /// legacy error inline.
+    pub(crate) fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.downloads.is_all_done() {
+            self.error = Some(SharedString::from("Cannot finish: models still missing"));
+            cx.notify();
+            self.focus_next(window, cx);
+            return false;
+        }
+        self.error = None;
+        self.persist_settings(cx, mark_completed);
+        cx.emit(OnboardingEvent::Completed);
+        cx.notify();
+        true
+    }
+
+    /// Flip the aurora dark/light preference (legacy toggle).
+    pub(crate) fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        let is_dark = self.settings.read(cx).settings().aurora_is_dark;
+        self.persist_settings(cx, move |s| s.aurora_is_dark = !is_dark);
+        cx.notify();
+    }
+
+    /// Step the UI font size by one point (legacy clamp).
+    pub(crate) fn adjust_font_size(&mut self, increase: bool, cx: &mut Context<Self>) {
+        let current = self.settings.read(cx).settings().ui_font_size;
+        let next = next_font_size(current, increase);
+        if next == current {
+            return;
+        }
+        self.persist_settings(cx, move |s| s.ui_font_size = next);
+        cx.notify();
+    }
+
+    /// Write one automation preference (no-op when unchanged).
+    pub(crate) fn set_auto_preference(
+        &mut self,
+        preference: AutoPreference,
+        value: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if preference.read(self.settings.read(cx).settings()) == value {
+            return;
+        }
+        self.persist_settings(cx, move |s| preference.apply(s, value));
+        cx.notify();
+    }
+
+    /// Start (or retry) one model's download: a producer
+    /// thread plus an owned consumer task polling its channel
+    /// on a timer (downloads.rs bridge). In tests the thread
+    /// is not spawned (the row still enters Downloading so
+    /// cancel/state tests stay deterministic - the Connect
+    /// refresh cfg(test) precedent); in no-models builds the
+    /// row fails unavailable instead (legacy stub parity).
+    pub(crate) fn start_download(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some((generation, flag)) = self.downloads.begin_download(id) else {
+            return;
+        };
+        let _ = &flag;
+        #[cfg(not(feature = "models"))]
+        {
+            self.downloads.apply_outcome(
+                id,
+                generation,
+                downloads::DownloadOutcome::Failed(
+                    "Model downloads are unavailable in this build.".to_string(),
+                ),
+            );
+            cx.notify();
+            return;
+        }
+        #[cfg(all(feature = "models", test))]
+        {
+            cx.notify();
+            return;
+        }
+        #[cfg(all(feature = "models", not(test)))]
+        {
+            use std::sync::mpsc::TryRecvError;
+            let (progress_rx, outcome_rx) = downloads::spawn_producer(id, flag);
+            let model_id = id.to_string();
+            let task = cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(downloads::POLL_INTERVAL).await;
+                    let mut latest = None;
+                    while let Ok(sample) = progress_rx.try_recv() {
+                        latest = Some(sample);
+                    }
+                    let outcome = match outcome_rx.try_recv() {
+                        Ok(outcome) => Some(outcome),
+                        Err(TryRecvError::Disconnected) => Some(downloads::DownloadOutcome::Failed(
+                            "download channel closed".to_string(),
+                        )),
+                        Err(TryRecvError::Empty) => None,
+                    };
+                    let is_terminal = outcome.is_some();
+                    let updated = this.update(cx, |view, cx| {
+                        if let Some((percent, downloaded, total)) = latest {
+                            view.downloads.apply_progress(
+                                &model_id,
+                                generation,
+                                percent,
+                                downloaded,
+                                total,
+                            );
+                        }
+                        if let Some(outcome) = outcome {
+                            view.downloads.apply_outcome(&model_id, generation, outcome);
+                        }
+                        cx.notify();
+                    });
+                    if updated.is_err() || is_terminal {
+                        break;
+                    }
+                }
+            });
+            self.downloads.store_task(id, task);
+            cx.notify();
+        }
+    }
+
+    /// Start every missing model (Download all / Retry failed).
+    pub(crate) fn download_all(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self
+            .downloads
+            .rows()
+            .iter()
+            .filter(|row| {
+                !matches!(
+                    row.status,
+                    downloads::DownloadStatus::Done | downloads::DownloadStatus::Downloading { .. }
+                )
+            })
+            .map(|row| row.id.clone())
+            .collect();
+        for id in &ids {
+            self.start_download(id, cx);
+        }
+    }
+
+    /// Cancel one in-flight download (producer flag +
+    /// generation bump + consumer task drop in downloads.rs).
+    pub(crate) fn cancel_download(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.downloads.cancel(id) {
+            cx.notify();
+        }
+    }
+
+    /// Expand the inline connect form for 'provider_id': seed
+    /// the retained inputs from the persisted connection
+    /// (ConnectDialog::prepare parity: local providers start
+    /// with a blank key), clear any inline error, and focus
+    /// the first field. Selecting another provider reseeds.
+    pub(crate) fn select_provider(
+        &mut self,
+        provider_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.connect_provider = Some(provider_id.to_string());
+        self.connect_error = None;
+        let existing = self
+            .settings
+            .read(cx)
+            .settings()
+            .connections
+            .get(provider_id)
+            .cloned();
+        let (api_key, base_url, model) = match &existing {
+            Some(connection) => (
+                if is_local(provider_id) {
+                    String::new()
+                } else {
+                    connection.api_key.clone()
+                },
+                connection.base_url.clone().unwrap_or_default(),
+                connection.model.clone().unwrap_or_default(),
+            ),
+            None => (String::new(), String::new(), String::new()),
+        };
+        self.api_key_input
+            .update(cx, |state, cx| state.set_value(api_key, window, cx));
+        self.base_url_input
+            .update(cx, |state, cx| state.set_value(base_url, window, cx));
+        self.model_input
+            .update(cx, |state, cx| state.set_value(model, window, cx));
+        cx.notify();
+        let first_field = if fields_for_provider(provider_id).show_api_key {
+            self.api_key_input.clone()
+        } else {
+            self.base_url_input.clone()
+        };
+        first_field.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
+    /// Collapse the inline form without connecting, returning
+    /// focus to the invoking row button (or the nav button
+    /// when the invoking row no longer applies).
+    pub(crate) fn cancel_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let provider_id = self.connect_provider.take();
+        self.connect_error = None;
+        cx.notify();
+        if let Some(provider_id) = provider_id {
+            let reconnect = steps::provider_reconnect_selector(&provider_id);
+            let connect = steps::provider_connect_selector(&provider_id);
+            if self.focus_handles.contains_key(&reconnect) {
+                self.focus_selector(&reconnect, window, cx);
+                return;
+            }
+            self.focus_selector(&connect, window, cx);
+        }
+    }
+
+    /// Submit the inline form through the shared seam:
+    /// `build_connection` shapes the payload, the session
+    /// validates and stores it, the settings mirror persists
+    /// it (plus last_provider), the session model refresh
+    /// kicks, and the retained key field clears. Validation
+    /// failures stay inline and write nothing (ConnectDialog
+    /// precedent, minus the dialog close).
+    pub(crate) fn submit_connect(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(provider_id) = self.connect_provider.clone() else {
+            self.connect_error = Some(SharedString::from("Choose a provider first."));
+            cx.notify();
+            return false;
+        };
+        let connection = build_connection(
+            &provider_id,
+            &self.api_key_input.read(cx).value(),
+            &self.base_url_input.read(cx).value(),
+            &self.model_input.read(cx).value(),
+        );
+        let submitted = self.session.update(cx, |session, cx| {
+            session.connect(provider_id.clone(), connection.clone(), cx)
+        });
+        if let Err(error) = submitted {
+            self.connect_error = Some(SharedString::from(error.to_string()));
+            cx.notify();
+            return false;
+        }
+        self.connect_error = None;
+        let stored_id = provider_id.clone();
+        let stored_connection = connection.clone();
+        self.persist_settings(cx, move |s| {
+            s.connections.insert(stored_id.clone(), stored_connection);
+            s.last_provider = Some(stored_id);
+        });
+        // Skipped in unit tests (ConnectDialog precedent: the
+        // deterministic test scheduler cannot drive the real
+        // fetch's reactive wakeups).
+        #[cfg(not(test))]
+        self.session.update(cx, |session, cx| session.refresh_models(cx));
+        self.api_key_input
+            .update(cx, |state, cx| state.set_value(String::new(), window, cx));
+        self.connect_provider = None;
+        cx.notify();
+        self.focus_next(window, cx);
+        true
+    }
+
+    fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut nav = div().flex().items_center().gap_2();
+        if self.step.can_go_back() {
+            let mut back = Button::new(BACK_SELECTOR).label("Back");
+            if let Some(handle) = self.focus_handles.get(BACK_SELECTOR) {
+                back = back.track_focus(handle);
+            }
+            nav = nav.child(
+                div()
+                    .debug_selector(|| BACK_SELECTOR.to_string())
+                    .child(
+                        back.on_click(cx.listener(|this, _event, window, cx| {
+                            this.go_back(window, cx);
+                        })),
+                    ),
+            );
+        }
+        nav = nav.child(div().flex_1());
+        if self.step == OnboardingStep::Models && !self.downloads.is_all_done() {
+            nav = nav.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .child("Download all models to continue"),
+            );
+        }
+        if self.step == OnboardingStep::Translation {
+            let mut skip = Button::new(SKIP_SELECTOR).ghost().label("Skip for now");
+            if let Some(handle) = self.focus_handles.get(SKIP_SELECTOR) {
+                skip = skip.track_focus(handle);
+            }
+            nav = nav.child(
+                div()
+                    .debug_selector(|| SKIP_SELECTOR.to_string())
+                    .child(
+                        skip.on_click(cx.listener(|this, _event, window, cx| {
+                            this.skip_translation(window, cx);
+                        })),
+                    ),
+            );
+        }
+        let mut next = Button::new(NEXT_SELECTOR)
+            .primary()
+            .label(self.step.next_label())
+            .disabled(
+                self.step == OnboardingStep::Models && !self.downloads.is_all_done(),
+            );
+        if let Some(handle) = self.focus_handles.get(NEXT_SELECTOR) {
+            next = next.track_focus(handle);
+        }
+        nav.child(
+            div()
+                .debug_selector(|| NEXT_SELECTOR.to_string())
+                .child(
+                    next.on_click(cx.listener(|this, _event, window, cx| {
+                        this.go_next(window, cx);
+                    })),
+                ),
+        )
+    }
+}
+
+impl Render for OnboardingView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
+        let step_content = self.render_step_content(cx);
+
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w(WIZARD_WIDTH)
+            .h(WIZARD_HEIGHT)
+            .p_4()
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().background)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_xs().text_color(muted).child("Setup"))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(format!("{}/5", self.step.index() + 1)),
+                    ),
+            )
+            .child(
+                Stepper::new("onboarding-stepper")
+                    .selected_index(self.step.index())
+                    .disabled(true)
+                    .items([
+                        StepperItem::new().child("Welcome"),
+                        StepperItem::new().child("Preferences"),
+                        StepperItem::new().child("Models"),
+                        StepperItem::new().child("Translation"),
+                        StepperItem::new().child("Done"),
+                    ]),
+            )
+            // .id() first: overflow_y_scroll/track_scroll live on
+            // the Stateful wrapper (SettingsView body precedent).
+            .child(
+                div()
+                    .id("onboarding-step-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .child(step_content),
+            );
+        if let Some(error) = &self.error {
+            card = card.child(div().text_xs().text_color(danger).child(error.clone()));
+        }
+        card = card.child(self.render_nav(cx));
+
+        div()
+            .flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .p_4()
+            .child(card)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Modifiers, MouseButton, TestAppContext, VisualTestContext,
+    };
+
+    use easyscanlate_translation_session::TranslationSession;
+
+    use crate::settings_state::SettingsState;
+
+    use super::downloads::{DownloadStatus, ModelDownloadRow};
+    use super::*;
+
+    fn mount_view(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<OnboardingView>,
+        Entity<TranslationSession>,
+        Entity<SettingsState>,
+        &mut VisualTestContext,
+    ) {
+        cx.update(crate::bootstrap::init_app);
+        let settings_value = easyscanlate_settings::Settings::default();
+        let for_session = settings_value.clone();
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let session = cx.new(|_| TranslationSession::from_settings(&for_session));
+            let settings = cx.new(|_| SettingsState::new(settings_value.clone()));
+            OnboardingView::new(window, cx, settings, session)
+        });
+        let (session, settings) = view.read_with(vcx, |view, _cx| {
+            (view.session().clone(), view.settings().clone())
+        });
+        (view, session, settings, vcx)
+    }
+
+    fn click_selector(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx.debug_bounds(selector).expect("click target is drawn");
+        cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+    }
+
+    fn restore_store(original: easyscanlate_settings::Settings) {
+        let _ = easyscanlate_settings::modify(|s| *s = original);
+    }
+
+    fn test_row(id: &str, status: DownloadStatus) -> ModelDownloadRow {
+        ModelDownloadRow {
+            id: id.to_string(),
+            description: format!("{id} description"),
+            status,
+        }
+    }
+
+    /// Acceptance: the flow walks welcome -> preferences ->
+    /// models (gated) -> translation (skippable) -> done, and
+    /// Finish persists the completion flag/version the shell
+    /// gate reads.
+    #[gpui_kit::test]
+    fn full_flow_gates_models_and_finish_persists_completion(cx: &mut TestAppContext) {
+        let original = easyscanlate_settings::get(|s| s.clone());
+        let (view, _session, settings, vcx) = mount_view(cx);
+
+        let step = view.read_with(vcx, |view, _cx| view.step());
+        assert_eq!(step, OnboardingStep::Welcome);
+
+        click_selector(vcx, NEXT_SELECTOR);
+        let step = view.read_with(vcx, |view, _cx| view.step());
+        assert_eq!(step, OnboardingStep::Preferences);
+
+        click_selector(vcx, NEXT_SELECTOR);
+        // Seed a synthetic missing model (never the real disk).
+        view.update(vcx, |view, _cx| {
+            view.downloads.replace_rows(vec![test_row("a", DownloadStatus::NotStarted)]);
+            view.step = OnboardingStep::Models;
+        });
+        // The disabled Next button does not fire; the gate logic
+        // itself (go_next) blocks with the legacy error line.
+        click_selector(vcx, NEXT_SELECTOR);
+        let step = view.read_with(vcx, |view, _cx| view.step());
+        assert_eq!(step, OnboardingStep::Models, "models gate must block");
+        vcx.update(|window, cx| view.update(cx, |view, cx| view.go_next(window, cx)));
+        let (step, error) = view.read_with(vcx, |view, _cx| {
+            (view.step(), view.error.clone())
+        });
+        assert_eq!(step, OnboardingStep::Models, "go_next must refuse to advance");
+        assert_eq!(error.as_deref(), Some("Download all models to continue"));
+
+        view.update(vcx, |view, cx| {
+            view.downloads
+                .replace_rows(vec![test_row("a", DownloadStatus::Done)]);
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        click_selector(vcx, NEXT_SELECTOR);
+        let step = view.read_with(vcx, |view, _cx| view.step());
+        assert_eq!(step, OnboardingStep::Translation);
+
+        click_selector(vcx, SKIP_SELECTOR);
+        let step = view.read_with(vcx, |view, _cx| view.step());
+        assert_eq!(step, OnboardingStep::Done);
+        let completed = settings.read_with(vcx, |s, _cx| s.settings().onboarding_completed);
+        assert!(!completed, "skipping translation must not complete");
+
+        click_selector(vcx, NEXT_SELECTOR);
+        let (completed, version) = settings.read_with(vcx, |s, _cx| {
+            (
+                s.settings().onboarding_completed,
+                s.settings().onboarding_version,
+            )
+        });
+        assert!(completed, "Finish must persist the completion flag");
+        assert_eq!(version, easyscanlate_settings::CURRENT_ONBOARDING_VERSION);
+        // No global-store read-back assert here: the store is
+        // process-global and sibling tests restore it in
+        // parallel, so a read-back would race them. The entity
+        // commit above writes through synchronously (the
+        // SettingsState contract, covered in settings_state
+        // tests), which is what the shell gate read consumes.
+
+        restore_store(original);
+    }
+
+    /// Finish validation: with models missing it must not
+    /// persist completion (legacy parity).
+    #[gpui_kit::test]
+    fn finish_without_models_does_not_complete(cx: &mut TestAppContext) {
+        let original = easyscanlate_settings::get(|s| s.clone());
+        let (view, _session, settings, vcx) = mount_view(cx);
+        view.update(vcx, |view, _cx| {
+            view.downloads.replace_rows(vec![test_row("a", DownloadStatus::NotStarted)]);
+            view.step = OnboardingStep::Done;
+        });
+        let finished = vcx.update(|window, cx| view.update(cx, |view, cx| view.finish(window, cx)));
+        assert!(!finished);
+        let completed = settings.read_with(vcx, |s, _cx| s.settings().onboarding_completed);
+        assert!(!completed);
+        restore_store(original);
+    }
+
+    /// Acceptance: preferences write through the settings
+    /// entity (theme flip, clamped font steps, automation).
+    #[gpui_kit::test]
+    fn preferences_write_through_settings(cx: &mut TestAppContext) {
+        let original = easyscanlate_settings::get(|s| s.clone());
+        let (view, _session, settings, vcx) = mount_view(cx);
+        let before = settings.read_with(vcx, |s, _cx| {
+            (
+                s.settings().aurora_is_dark,
+                s.settings().ui_font_size,
+                s.settings().auto_sfx_filter,
+            )
+        });
+        view.update(vcx, |view, cx| view.toggle_theme(cx));
+        view.update(vcx, |view, cx| view.adjust_font_size(true, cx));
+        view.update(vcx, |view, cx| {
+            view.set_auto_preference(AutoPreference::SfxFilter, !before.2, cx)
+        });
+        let after = settings.read_with(vcx, |s, _cx| {
+            (
+                s.settings().aurora_is_dark,
+                s.settings().ui_font_size,
+                s.settings().auto_sfx_filter,
+            )
+        });
+        assert_ne!(after.0, before.0);
+        assert_eq!(after.1, before.1 + 1);
+        assert_ne!(after.2, before.2);
+        restore_store(original);
+    }
+
+    /// Acceptance: the translation step reuses the shared
+    /// connect seam - a valid submit stores the connection in
+    /// both the session and the settings mirror; an invalid
+    /// one stays inline and writes nothing.
+    #[gpui_kit::test]
+    fn translation_step_connects_through_shared_seam(cx: &mut TestAppContext) {
+        let original = easyscanlate_settings::get(|s| s.clone());
+        let (view, session, settings, vcx) = mount_view(cx);
+
+        // Invalid first: cloud provider with an empty key.
+        vcx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.step = OnboardingStep::Translation;
+                view.select_provider("openai", window, cx);
+            })
+        });
+        let submitted =
+            vcx.update(|window, cx| view.update(cx, |view, cx| view.submit_connect(window, cx)));
+        assert!(!submitted);
+        assert!(!session.read_with(vcx, |s, _cx| s.has_connection("openai")));
+        let error = view.read_with(vcx, |view, _cx| view.connect_error().cloned());
+        assert!(error.is_some(), "validation error must show inline");
+
+        // Valid: deepseek with a key.
+        vcx.update(|window, cx| {
+            view.update(cx, |view, cx| view.select_provider("deepseek", window, cx))
+        });
+        let api_key = view.read_with(vcx, |view, _cx| view.api_key_input().clone());
+        vcx.update(|window, cx| {
+            api_key.update(cx, |state, cx| state.set_value("sk-wizard-1", window, cx))
+        });
+        let submitted =
+            vcx.update(|window, cx| view.update(cx, |view, cx| view.submit_connect(window, cx)));
+        assert!(submitted);
+        assert!(session.read_with(vcx, |s, _cx| s.has_connection("deepseek")));
+        let (stored_key, last_provider) = settings.read_with(vcx, |s, _cx| {
+            (
+                s.settings()
+                    .connections
+                    .get("deepseek")
+                    .map(|c| c.api_key.clone()),
+                s.settings().last_provider.clone(),
+            )
+        });
+        assert_eq!(stored_key.as_deref(), Some("sk-wizard-1"));
+        assert_eq!(last_provider.as_deref(), Some("deepseek"));
+        let (provider, key_value) = view.read_with(vcx, |view, cx| {
+            (
+                view.connect_provider().map(str::to_string),
+                view.api_key_input().read(cx).value().to_string(),
+            )
+        });
+        assert_eq!(provider, None, "form collapses after a successful connect");
+        assert_eq!(key_value, "", "retained key field clears after submit");
+
+        restore_store(original);
+    }
+
+    /// Download state transitions through the view surface:
+    /// begin -> progress -> cancel -> retry (no producer
+    /// thread in tests; rows are driven deterministically).
+    #[gpui_kit::test]
+    fn download_lifecycle_cancel_and_retry(cx: &mut TestAppContext) {
+        let original = easyscanlate_settings::get(|s| s.clone());
+        let (view, _session, _settings, vcx) = mount_view(cx);
+        view.update(vcx, |view, _cx| {
+            view.downloads.replace_rows(vec![test_row("a", DownloadStatus::NotStarted)]);
+        });
+        view.update(vcx, |view, cx| view.start_download("a", cx));
+        let status = view.read_with(vcx, |view, _cx| view.downloads().row("a").unwrap().status.clone());
+        assert!(status.is_downloading());
+
+        let generation = view.read_with(vcx, |view, _cx| view.downloads().generation("a"));
+        let applied = view.update(vcx, |view, _cx| {
+            view.downloads.apply_progress("a", generation, 50.0, 5, 10)
+        });
+        assert!(applied);
+
+        view.update(vcx, |view, cx| view.cancel_download("a", cx));
+        let status = view.read_with(vcx, |view, _cx| view.downloads().row("a").unwrap().status.clone());
+        assert_eq!(status, DownloadStatus::Cancelled);
+
+        view.update(vcx, |view, cx| view.start_download("a", cx));
+        let status = view.read_with(vcx, |view, _cx| view.downloads().row("a").unwrap().status.clone());
+        assert!(status.is_downloading(), "retry restarts the download");
+
+        restore_store(original);
+    }
+}
