@@ -143,7 +143,7 @@ fn shell_open_start_ocr_export_runs_the_real_engine_path(cx: &mut TestAppContext
     let settings = shell.read_with(cx, |shell, _cx| shell.services().settings().clone());
     // In-memory replace, not update: the test must not write the
     // user's persisted settings file. Snapshots still see it.
-    cx.update(|cx| {
+    cx.update(|_window, cx| {
         let mut next = settings.read(cx).settings().clone();
         next.auto_sfx_filter = false;
         next.auto_style_detect = false;
