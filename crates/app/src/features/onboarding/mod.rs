@@ -1560,8 +1560,6 @@ mod tests {
         );
 
         let disconnect = Box::leak(provider_disconnect_selector("deepseek").into_boxed_str());
-        let connect = Box::leak(provider_connect_selector("deepseek").into_boxed_str());
-        let close = Box::leak(provider_close_selector("deepseek").into_boxed_str());
         assert!(
             vcx.debug_bounds(disconnect).is_some(),
             "a connected row offers Disconnect"
@@ -1583,38 +1581,37 @@ mod tests {
         vcx.update(|window, cx| window.render_frame(cx));
         assert!(vcx.debug_bounds(disconnect).is_none());
 
-        // Scroll the disconnected row into the Available section and
-        // expand it: the row action becomes Close.
+        // The first Recommended row carries the legacy accent chip
+        // and swaps Connect for Close while expanded. Scroll it just
+        // below the fold into view (the legacy 200px step).
         let body = vcx
             .debug_bounds(STEP_BODY_SELECTOR)
             .expect("the step body is drawn");
         vcx.simulate_event(ScrollEvent {
             position: body.center(),
-            delta: ScrollDelta::Pixels(point(px(0.0), px(-3_000.0))),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
             ..Default::default()
         });
         vcx.update(|window, cx| window.render_frame(cx));
-        assert!(vcx.debug_bounds(connect).is_some());
+        let badge = RECOMMENDED[0].id;
+        assert!(
+            vcx.debug_bounds(Box::leak(
+                recommended_badge_selector(badge).into_boxed_str()
+            ))
+            .is_some(),
+            "the Recommended row keeps its accent chip"
+        );
+        let connect = Box::leak(provider_connect_selector(badge).into_boxed_str());
+        let close = Box::leak(provider_close_selector(badge).into_boxed_str());
         click_selector(vcx, connect);
         vcx.update(|window, cx| window.render_frame(cx));
         assert_eq!(
             view.read_with(vcx, |view, _cx| {
                 view.connect_provider().map(str::to_string)
             }),
-            Some("deepseek".to_string()),
+            Some(badge.to_string()),
             "Connect expands the row's inline form"
         );
-        // The form grows the card below the row; scroll the grown
-        // content to its end so both the form and Close are drawn.
-        let body = vcx
-            .debug_bounds(STEP_BODY_SELECTOR)
-            .expect("the step body is drawn");
-        vcx.simulate_event(ScrollEvent {
-            position: body.center(),
-            delta: ScrollDelta::Pixels(point(px(0.0), px(-3_000.0))),
-            ..Default::default()
-        });
-        vcx.update(|window, cx| window.render_frame(cx));
         assert!(
             vcx.debug_bounds("onboarding-connect-form").is_some(),
             "the expanded row draws its inline form"
@@ -1633,33 +1630,7 @@ mod tests {
         vcx.update(|window, cx| window.render_frame(cx));
         assert!(view.read_with(vcx, |view, _cx| view.connect_provider().is_none()));
         assert!(vcx.debug_bounds(connect).is_some());
-
-        // The first Recommended row carries its accent chip.
-        let body = vcx
-            .debug_bounds(STEP_BODY_SELECTOR)
-            .expect("the step body is drawn");
-        vcx.simulate_event(ScrollEvent {
-            position: body.center(),
-            delta: ScrollDelta::Pixels(point(px(0.0), px(2_000.0))),
-            ..Default::default()
-        });
-        vcx.update(|window, cx| window.render_frame(cx));
-        let body = vcx
-            .debug_bounds(STEP_BODY_SELECTOR)
-            .expect("the step body is drawn");
-        vcx.simulate_event(ScrollEvent {
-            position: body.center(),
-            delta: ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
-            ..Default::default()
-        });
-        vcx.update(|window, cx| window.render_frame(cx));
-        assert!(
-            vcx.debug_bounds(Box::leak(
-                recommended_badge_selector(RECOMMENDED[0].id).into_boxed_str()
-            ))
-            .is_some(),
-            "the Recommended row keeps its accent chip"
-        );
+        assert!(vcx.debug_bounds(close).is_none());
 
         restore_store(original);
     }
