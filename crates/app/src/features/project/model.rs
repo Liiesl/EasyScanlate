@@ -315,6 +315,37 @@ impl ProjectModel {
         profile_id
     }
 
+    /// Store translations for many entries in the named
+    /// profile as one coherent operation (the batch
+    /// translate apply, issue #133): profile create/select
+    /// events fire once, then one EntryTextUpdated per
+    /// entry, with a single observer notification for the
+    /// whole batch. An empty batch emits nothing and
+    /// returns the selected profile id.
+    pub(crate) fn store_translations(
+        &mut self,
+        profile_name: &str,
+        entries: &[(EntryId, Option<String>)],
+        cx: &mut Context<Self>,
+    ) -> ProfileId {
+        let mut profile_id = None;
+        let mut events = Vec::new();
+        for (entry_id, text) in entries {
+            let (id, entry_events) =
+                self.project
+                    .store_translation_with_event(profile_name, *entry_id, text.clone());
+            profile_id = Some(id);
+            events.extend(entry_events);
+        }
+        match profile_id {
+            Some(id) => {
+                self.emit_many(cx, events);
+                id
+            }
+            None => self.project.profiles.selected_id(),
+        }
+    }
+
     /// Set an entry's style. Emits `EntryStyleUpdated` once.
     pub(crate) fn set_entry_style(
         &mut self,

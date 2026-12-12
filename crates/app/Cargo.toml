@@ -50,6 +50,11 @@ easyscanlate-model = { workspace = true }
 # in their own layers (engine-pool has no GPUI dep).
 easyscanlate-engine-pool = { workspace = true }
 easyscanlate-translation-session = { workspace = true }
+# Pure translation service and provider-listing cache for the
+# translation runs (features/project/translation.rs and
+# runs/translate.rs, issue #133): translate_all /
+# translate_one_with_context and the models_cache disk files.
+easyscanlate-translation = { workspace = true }
 # Pure page decode for New Project thumbnails (issue #107):
 # decode_cover runs on the background executor into
 # dialog-local Arc<RenderImage>s; the crate stays toolkit-free.
