@@ -133,6 +133,7 @@ use modes::{
 use row::{EntryDeleteHandler, EntryMouseDownHandler, EntryRetranslateHandler, row_height};
 use translate_bar::{TranslateBar, build_payload};
 use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, EDITOR_CARD_TOP, PANEL_LABEL_SIZE};
+use crate::shell::theme::design_rems;
 
 /// Stable persisted name of the Results panel. Once chosen,
 /// never change it: saved Dock layouts key on it (owned by
@@ -140,6 +141,8 @@ use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, EDITOR_CARD_TOP, PANEL_LABEL
 pub(crate) const RESULTS_PANEL_NAME: &str = "ResultsPanel";
 /// Debug selector for the Results panel body.
 pub(crate) const RESULTS_PANEL_SELECTOR: &str = "project-editor-results-panel";
+/// Debug selector for the TRANSLATION header label (zoom gate).
+pub(crate) const RESULTS_TRANSLATION_SELECTOR: &str = "project-editor-results-translation";
 /// Stable id of the virtualized entry list element.
 const RESULTS_LIST_ID: &str = "results-entries";
 /// Empty-list copy when the project has no visible entries.
@@ -1283,7 +1286,13 @@ impl Render for ResultsPanel {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().text_size(px(PANEL_LABEL_SIZE)).text_color(muted).child("TRANSLATION"))
+                .child(
+                    div()
+                        .debug_selector(|| RESULTS_TRANSLATION_SELECTOR.to_string())
+                        .text_size(PANEL_LABEL_SIZE)
+                        .text_color(muted)
+                        .child("TRANSLATION"),
+                )
                 .child(div().flex_1())
                 .child(ModeSwitch::new(
                     self.mode,
@@ -1298,7 +1307,7 @@ impl Render for ResultsPanel {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_size(px(PANEL_LABEL_SIZE)).text_color(muted).child("Profile"))
+                    .child(div().text_size(PANEL_LABEL_SIZE).text_color(muted).child("Profile"))
                     .child(
                         div()
                             .flex_1()
@@ -1345,7 +1354,7 @@ impl Render for ResultsPanel {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_size(px(10.0)).text_color(muted).child("Base"))
+                            .child(div().text_size(design_rems(10.0)).text_color(muted).child("Base"))
                             .child(
                                 div()
                                     .debug_selector(|| BASE_PICKER_SELECTOR.to_string())
@@ -1365,7 +1374,7 @@ impl Render for ResultsPanel {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_size(px(10.0)).text_color(muted).child("Target"))
+                            .child(div().text_size(design_rems(10.0)).text_color(muted).child("Target"))
                             .child(
                                 div()
                                     .debug_selector(|| TARGET_PICKER_SELECTOR.to_string())
@@ -1511,15 +1520,16 @@ mod tests {
     use easyscanlate_model::{EntrySource, ImageId, NewEntry, ProfileId, Project, Quad};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext,
+        AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, px,
     };
 
     use super::controls::ModelValue;
     use super::translate_bar::{TRANSLATE_BUTTON_SELECTOR, TranslatePayload};
     use super::{
         FAILURES_ROW_SELECTOR, NEW_PROFILE_SELECTOR, RESULTS_PANEL_SELECTOR,
-        RETRY_FAILED_BUTTON_SELECTOR, ResultsPanel, ResultsPanelEvent, ResultsPanelMode,
-        TargetProfileSelection, entry_row_selector, profile_created_status,
+        RESULTS_TRANSLATION_SELECTOR, RETRY_FAILED_BUTTON_SELECTOR, ResultsPanel,
+        ResultsPanelEvent, ResultsPanelMode, TargetProfileSelection, entry_row_selector,
+        profile_created_status,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
@@ -1713,6 +1723,31 @@ mod tests {
             vec!["updated alpha", "beta", "gamma\nsecond line"]
         );
         assert!(row_drawn(&mut vcx, ids[0]));
+    }
+
+    /// TH-01 zoom gate: the panel's overline label is a design rem, so
+    /// at a 24px base font its laid-out line box is twice the 12px one
+    /// instead of staying at a literal 11px while the row chrome grows.
+    #[gpui_kit::test]
+    fn header_label_tracks_rem_zoom(cx: &mut TestAppContext) {
+        let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let (_panel, mut vcx) = panel_on(cx, model);
+        let height_at = |vcx: &mut VisualTestContext, rem: f32| {
+            vcx.update(|window, _cx| window.set_rem_size(px(rem)));
+            draw(vcx);
+            vcx.debug_bounds(RESULTS_TRANSLATION_SELECTOR)
+                .expect("TRANSLATION label is drawn")
+                .size
+                .height
+        };
+        let base = f32::from(height_at(&mut vcx, 12.0));
+        let zoomed = f32::from(height_at(&mut vcx, 24.0));
+        assert!(base > 0.0, "label has a line box: {base}");
+        let ratio = zoomed / base;
+        assert!(
+            (ratio - 2.0).abs() < 0.05,
+            "24px base font should double the label box: {zoomed} vs {base}"
+        );
     }
 
     /// Acceptance: selection is stable across reorder (it is

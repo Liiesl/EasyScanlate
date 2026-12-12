@@ -47,6 +47,8 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::*;
 
+use crate::shell::theme::design_rems;
+
 /// Press report contract: the panel supplies one handler per
 /// row (capturing the row's InpaintId and the panel entity)
 /// that forwards the mouse-down to the panel's selection
@@ -205,9 +207,8 @@ impl LayerRow {
 }
 
 impl RenderOnce for LayerRow {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let rem = f32::from(window.rem_size());
         let on_mouse_down = self.on_mouse_down.clone();
         let on_delete = self.on_delete.clone();
         let on_repaint = self.on_repaint.clone();
@@ -248,21 +249,21 @@ impl RenderOnce for LayerRow {
             .debug_selector(move || selector.clone())
             .h(self.height)
             .w_full()
-            .px(px(8.0 / 12.0 * rem))
-            .py(px(6.0 / 12.0 * rem))
-            .rounded(px(6.0))
+            .px(design_rems(8.0))
+            .py(design_rems(6.0))
+            .rounded(design_rems(6.0))
             .bg(row_bg)
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(design_rems(8.0))
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 on_mouse_down(event, window, cx)
             })
             .child(
                 div()
-                    .w(px(16.0))
+                    .w(design_rems(16.0))
                     .flex_none()
-                    .text_size(px(12.0))
+                    .text_size(design_rems(12.0))
                     .text_color(if self.visible {
                         theme.muted_foreground
                     } else {
@@ -276,10 +277,10 @@ impl RenderOnce for LayerRow {
             )
             .child(
                 div()
-                    .w(px(28.0))
-                    .h(px(28.0))
+                    .w(design_rems(28.0))
+                    .h(design_rems(28.0))
                     .flex_none()
-                    .rounded(px(3.0))
+                    .rounded(design_rems(3.0))
                     .bg(thumb_bg)
                     .flex()
                     .items_center()
@@ -293,17 +294,17 @@ impl RenderOnce for LayerRow {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(1.0))
+                    .gap(design_rems(1.0))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(design_rems(11.0))
                             .text_color(title_color)
                             .truncate()
                             .child(self.data.title.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(design_rems(10.0))
                             .text_color(subtitle_color)
                             .truncate()
                             .child(self.data.subtitle.clone()),
