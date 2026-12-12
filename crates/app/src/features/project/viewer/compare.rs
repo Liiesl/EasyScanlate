@@ -22,10 +22,9 @@
 //!   scrollbar (the left pane had none).
 //! - A persistent manual mode forces View (legacy
 //!   effective_mode in view.rs) and replaces the mode
-//!   pill with the manual banner (the banner itself is
-//!   the marquee issue, #143; this module only decides
-//!   the effective mode and the pill hides its tabs,
-//!   see mode_pill.rs).
+//!   pill with the manual banner (ManualBanner, #407;
+//!   this module only decides the effective mode and the
+//!   pill hides its tabs, see mode_pill.rs).
 //!
 //! Synchronized scroll is structural, not a second
 //! offset to keep in step: both panes are laid out from
