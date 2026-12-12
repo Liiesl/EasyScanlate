@@ -205,6 +205,10 @@ mod tests {
             config,
             recorded: host_recorded,
         });
+        // Match the application's 12pt base font: the pill geometry is
+        // rem-based (legacy scale::s), and an unset test window would
+        // otherwise resolve it against GPUI's 16px default.
+        vcx.update(|window, _cx| window.set_rem_size(px(12.)));
         vcx.update(|window, cx| window.render_frame(cx));
         vcx.run_until_parked();
         (recorded, vcx)
