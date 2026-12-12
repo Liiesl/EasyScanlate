@@ -1453,7 +1453,7 @@ mod tests {
 
     use super::super::model::ProjectModel;
     use super::super::page_cache::PageCache;
-    use super::super::runs::export::{ExportRun, ExportRunStatus};
+    use super::super::runs::export::{ExportPageResult, ExportRun, ExportRunStatus};
     use super::super::runs::inpaint::{InpaintRun, InpaintRunStatus};
     use super::super::runs::ocr::{OcrLineData, OcrRun, OcrRunItem, OcrRunStatus, OcrUnit};
     use super::super::runs::segment::{SegmentRun, SegmentRunStatus};
@@ -1735,30 +1735,41 @@ mod tests {
 
         approx(pipeline_progress(cx, &setup), 1.0);
 
-        // Dispatch-weight sequencing: the parked OCR
-        // producer held its slot (weight 4), so the segment
-        // and style jobs queued behind it. Releasing it and
-        // polling in bounded rounds frees slots in queue
-        // order; the gated classifier records entry then
-        // parks inside its job, so no outcome is sent while
-        // its consumer sits parked (the repo's deterministic
-        // threaded-test pattern). The already-settled real
-        // segment producer may run its grids meanwhile; the
-        // entity stale-rejects its outcomes.
-        ocr_release.store(true, Ordering::SeqCst);
+        // Dispatch-weight sequencing WITHOUT polling the
+        // executor (CI run 48954568931: polling parks the
+        // next stage's consumer, and its producer's send
+        // then wakes it cross-thread - the test scheduler
+        // panics). The parked OCR producer holds its slot
+        // (weight 4), so segment/style jobs queued behind
+        // it and no producer has spawned. Free the OCR slot
+        // synchronously via cancel_job (weight release with
+        // no App context), pre-release the classifier gate,
+        // and dispatch_pending pops by priority: Styling(1)
+        // beats Segment(2), and 2+4 > capacity 5 keeps the
+        // real segment producer queued forever. The style
+        // producer then stages, sends, and returns while
+        // its consumer task has never been polled (no
+        // registered waker; sends buffer harmlessly) - the
+        // repo's deterministic threaded-test pattern.
+        let ocr_job_id = setup
+            .handle
+            .lock()
+            .queue
+            .running_for(setup.owner, JobKind::ocr_auto())
+            .map(|job| job.id)
+            .expect("ocr dispatch job running");
+        setup.dispatch.cancel_job(ocr_job_id);
+        classifier_gate.store(true, Ordering::SeqCst);
+        cx.update(|cx| setup.dispatch.dispatch_pending(cx));
         let mut dispatched = false;
-        for _ in 0..100 {
-            std::thread::sleep(Duration::from_millis(100));
-            cx.run_until_parked();
+        for _ in 0..10_000 {
             if calls.lock().expect("calls poisoned").len() >= 1 {
                 dispatched = true;
                 break;
             }
+            std::thread::sleep(Duration::from_millis(1));
         }
-        assert!(
-            dispatched,
-            "style producer dispatched after queued stages drained"
-        );
+        assert!(dispatched, "style producer dispatched");
         assert_eq!(
             pipeline_status(cx, &setup),
             PipelineStatus::Running {
@@ -1766,27 +1777,50 @@ mod tests {
                 stage: PipelineStage::Style,
             }
         );
-
-        // Let the classifier finish and its producer stage
-        // the unit, send, and return (sender dropped)
-        // before polling again; then drain in bounded
-        // rounds through style commit and the one-page
-        // export rasterization.
-        classifier_gate.store(true, Ordering::SeqCst);
+        // Producer stages + sends + returns while unpolled.
         std::thread::sleep(Duration::from_millis(500));
-        let mut completed = false;
-        for _ in 0..100 {
-            cx.run_until_parked();
-            if matches!(
-                pipeline_status(cx, &setup),
-                PipelineStatus::Completed { .. }
-            ) {
-                completed = true;
-                break;
+
+        // Settle style synchronously from its staged inbox;
+        // the pipeline advances to export on this thread,
+        // whose producer likewise runs unpolled.
+        let style_id = setup.style_run.read_with(cx, |run, _cx| run.run_id());
+        let applied = setup
+            .style_run
+            .update(cx, |run, cx| run.apply_staged(style_id, &setup.model, cx));
+        assert!(applied, "style staged results applied");
+        assert_eq!(
+            pipeline_status(cx, &setup),
+            PipelineStatus::Running {
+                pipeline_id,
+                stage: PipelineStage::Export,
             }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        assert!(completed, "pipeline completed through export");
+        );
+
+        // Record the single export page synchronously; the
+        // entity finalizes and the pipeline completes. The
+        // real export producer rasterizes concurrently into
+        // the same plan with its consumer never polled.
+        let export_id = setup.export_run.read_with(cx, |run, _cx| run.run_id());
+        assert!(
+            setup.export_run.read_with(cx, |run, _cx| run.is_running()),
+            "export running"
+        );
+        let out_path = setup
+            .export_run
+            .read_with(cx, |run, _cx| run.output_paths()[0].clone());
+        let accepted = setup.export_run.update(cx, |run, cx| {
+            run.record_page_result(
+                ExportPageResult {
+                    run_id: export_id,
+                    idx: 0,
+                    image_id: setup.image_id,
+                    out_path: out_path.clone(),
+                    result: Ok(out_path),
+                },
+                cx,
+            )
+        });
+        assert!(accepted, "export page recorded");
         assert_eq!(
             pipeline_status(cx, &setup),
             PipelineStatus::Completed { pipeline_id }
@@ -2021,8 +2055,17 @@ mod tests {
         blocker_done_rx
             .recv_timeout(Duration::from_secs(15))
             .expect("blocker producer finished");
-        std::thread::sleep(Duration::from_millis(200));
-        cx.run_until_parked();
+        // Free the blocker's slot synchronously (cancel_job
+        // releases running weight with no App context) and
+        // let dispatch_pending pop the queued OCR job: its
+        // producer thread spawns while every consumer task
+        // stays unpolled, so its unit send buffers without
+        // a cross-thread wake (CI run 48954568931 - polling
+        // here parked the consumer first and stranded the
+        // run Running). The unit lands in the bridge buffer;
+        // settle the run synchronously via on_item below.
+        setup.dispatch.cancel_job(_blocker_job.id);
+        cx.update(|cx| setup.dispatch.dispatch_pending(cx));
         invoked_rx
             .recv_timeout(Duration::from_secs(15))
             .expect("queued OCR producer dispatched after release");
@@ -2030,7 +2073,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(15))
             .expect("queued OCR producer finished");
         std::thread::sleep(Duration::from_millis(200));
-        cx.run_until_parked();
+        drive_ocr(cx, &setup);
 
         assert_eq!(
             pipeline_status(cx, &setup),
