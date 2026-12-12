@@ -1409,6 +1409,9 @@ fn subscribe_results_selection(
                     ),
                 }
             }
+            ResultsPanelEvent::RetryFailedRequested => {
+                this.retry_translation_failures(cx);
+            }
             ResultsPanelEvent::EntryActivated(_) => {}
         }
     })
@@ -2397,9 +2400,11 @@ impl ProjectEditor {
 
     /// Retry exactly the last run's per-entry failures
     /// under its retained target snapshot, leaving every
-    /// successful entry untouched. Seam for the results /
-    /// actions UI; the row Retranslate button retries one
-    /// entry through start_retranslate today.
+    /// successful entry untouched. Called by the results
+    /// panel's Retry failed action (RetryFailedRequested);
+    /// the retained target and the session's provider
+    /// snapshot make the retry independent of the panel's
+    /// current picker state.
     pub(crate) fn retry_translation_failures(&mut self, cx: &mut Context<Self>) {
         super::translation::retry_failed_from_run(
             &self.model,
@@ -3148,6 +3153,17 @@ impl Render for ProjectEditor {
         let viewer_panel = self.viewer_panel.clone();
         viewer_panel.update(cx, |panel, _cx| {
             panel.set_chrome_snapshots(rail_snapshot, bar_snapshot);
+        });
+        // Translation failures (#297): the results panel cannot
+        // read the editor-owned run, so push the retained
+        // per-entry failures and the bulk-busy gate down before
+        // the dock paints it. The panel renders the compact
+        // failed-count row and reports Retry failed back here.
+        let translation_failures = self.translate_run.read(cx).failures().to_vec();
+        let results_busy = self.bulk_busy(cx);
+        let results_panel = self.results_panel.clone();
+        results_panel.update(cx, |panel, cx| {
+            panel.set_translation_failures(translation_failures, results_busy, cx);
         });
         // Styling inpaint control (#263): the panel cannot read
         // this entity during its own render, so push the default
