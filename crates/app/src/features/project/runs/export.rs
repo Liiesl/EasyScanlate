@@ -1676,7 +1676,7 @@ mod tests {
         });
         assert_eq!(emitted, vec![0], "cancel stops the stream after page one");
         let first = image::open(dir.join("p0_export.png")).expect("first page written");
-        assert_eq!(first.dimensions(), (8, 8));
+        assert_eq!((first.width(), first.height()), (8, 8));
         assert!(!dir.join("p1_export.png").exists(), "cancelled pages leave no final file");
         assert!(!dir.join("p2_export.png").exists());
         assert!(
