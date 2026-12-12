@@ -21,7 +21,13 @@
 //! machine plus legacy motion maths in
 //! interaction/move_resize.rs: live preview quads
 //! paint and hit-test mid-drag, one commit per drag
-//! end through MoveResizeEvent). Painting
+//! end through MoveResizeEvent). Transform handles
+//! (#142: the rotate knob and gradient stop squares
+//! in handles.rs, the rotate/skew/distort/gradient
+//! drag machine plus legacy motion maths in
+//! interaction/transform.rs, preview-only with one
+//! commit per drag end through TransformEvent).
+//! Painting
 //! tiers, tile/viewport clipping, placeholders, and
 //! inpaint patch compositing live in paint_pages.rs
 //! (#139), called from the element paint phase.
@@ -71,12 +77,14 @@
 
 pub(crate) mod compare;
 pub(crate) mod element;
+pub(crate) mod handles;
 pub(crate) mod hit_test;
 pub(crate) mod inline_editor;
 pub(crate) mod input;
 pub(crate) mod interaction {
     pub(crate) mod manual;
     pub(crate) mod move_resize;
+    pub(crate) mod transform;
 }
 pub(crate) mod marquee;
 pub(crate) mod mode_pill;

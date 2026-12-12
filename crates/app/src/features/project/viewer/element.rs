@@ -81,7 +81,13 @@ use super::hit_test::{
 };
 use super::input::{HitContext, HitRegion, ScrollDragGeometry, SelectedHit, resolve_hit};
 use super::interaction::manual::ManualEvent;
+use super::handles::{
+    ResolvedGradientHandles, RotateHandle, gradient_hit_rect, gradient_spec_for,
+    hit_rotate_handle,
+    paint_gradient_handles, paint_rotate_handle, resolve_gradient_handles, rotate_handle,
+};
 use super::interaction::move_resize::MoveResizeSeed;
+use super::interaction::transform::{HandleTransform, TransformSeed, handle_transform};
 use super::selection;
 use super::marquee::{ManualSpan, MarqueeTile};
 use super::paint_pages;
@@ -226,6 +232,17 @@ pub(crate) struct ViewerPrepaint {
     /// in handle_anchors order, carrying the resize
     /// cursors in paint.
     handle_hitboxes: Vec<(ResizeHandle, Hitbox)>,
+    /// Rotate-knob geometry and hitbox (#142,
+    /// handles.rs) for the selected entry, when it
+    /// paints (never in manual modes).
+    rotate_handle: Option<RotateHandle>,
+    rotate_hitbox: Option<Hitbox>,
+    /// Gradient stop handles resolved for the selected
+    /// entry (#142), when its style enables a gradient.
+    gradient_handles: Option<ResolvedGradientHandles>,
+    /// Padded stop-square hitboxes in endpoint order,
+    /// carrying the grabbing cursor in paint.
+    gradient_hitboxes: Vec<(usize, Hitbox)>,
 }
 
 /// Width available to page tiles inside the viewport:
@@ -583,12 +600,15 @@ impl Element for ViewerElement {
         // below, so regions, handles, and text follow the
         // pointer mid-drag. The model still holds the
         // press quad; commit happens once at release.
+        let transform_active = self.viewer_state.read(cx).transform().active();
         let drag_preview = self
             .viewer_state
             .read(cx)
             .move_resize()
             .active()
-            .map(|active| (active.id(), active.current_quad()));
+            .map(|active| (active.id(), active.current_quad()))
+            .or_else(|| transform_active.and_then(|active| active.quad_preview()));
+        let gradient_preview = transform_active.and_then(|active| active.gradient_preview());
         {
             let mut cache = self
                 .viewer_state
@@ -613,6 +633,20 @@ impl Element for ViewerElement {
                 };
                 let entries = self.pages[page_index].entries.clone();
                 for entry in &entries {
+                    // Gradient-angle preview (#142): the
+                    // in-flight angle substitutes into the
+                    // style snapshot so the painted gradient
+                    // follows the drag; the model style still
+                    // holds the press angle until release.
+                    let preview_entry = match gradient_preview {
+                        Some((preview_id, field, angle)) if preview_id == entry.id => {
+                            let mut preview = entry.clone();
+                            field.set_angle(&mut preview.style, angle);
+                            Some(preview)
+                        }
+                        _ => None,
+                    };
+                    let entry = preview_entry.as_ref().unwrap_or(entry);
                     let quad = match drag_preview {
                         Some((drag_id, preview)) if drag_id == entry.id => preview,
                         _ => entry.quad,
@@ -666,6 +700,63 @@ impl Element for ViewerElement {
                 handle_hitboxes.push((handle, hitbox));
             }
         }
+        // Transform handles (#142, handles.rs): the
+        // rotate knob and gradient stop squares for the
+        // selected entry, suppressed in manual modes and
+        // while the inline editor hides the entry text
+        // (legacy draw/hit gating). Geometry is the
+        // prepaint SelectedHit - the live preview quad
+        // mid-drag - so painting and hit-testing agree.
+        let mut rotate_geom = None;
+        let mut rotate_hitbox = None;
+        let mut gradient_handles = None;
+        let mut gradient_hitboxes = Vec::new();
+        if self.manual_mode == ManualToolMode::None
+            && let Some(hit) = selected_hit
+        {
+            let selected_data = self
+                .pages
+                .get(hit.page_index)
+                .and_then(|page| page.entries.iter().find(|e| e.id == hit.id));
+            if selected_data.is_some_and(|entry| !entry.hide_text) {
+                let geom = rotate_handle(hit.quad, hit.bounds, bounds);
+                let hitbox =
+                    window.insert_hitbox(handle_rect(geom.anchor), HitboxBehavior::Normal);
+                rotate_geom = Some(geom);
+                rotate_hitbox = Some(hitbox);
+                if let Some(entry) = selected_data
+                    && let Some(mut spec) =
+                        gradient_spec_for(hit.page_index, hit.id, &entry.style)
+                {
+                    if let Some((preview_id, _field, angle)) = gradient_preview
+                        && preview_id == hit.id
+                    {
+                        spec.angle = angle;
+                    }
+                    let factor = self
+                        .viewer_state
+                        .read(cx)
+                        .transform()
+                        .gradient_rest_factor(spec.page_index, spec.id, spec.field);
+                    let drag = match transform_active {
+                        Some(active) if active.id() == hit.id => {
+                            active.gradient_drag_paint()
+                        }
+                        _ => None,
+                    };
+                    let resolved =
+                        resolve_gradient_handles(spec, hit.bounds, factor, drag);
+                    for (endpoint, square) in resolved.squares.iter().enumerate() {
+                        let hitbox = window.insert_hitbox(
+                            gradient_hit_rect(*square),
+                            HitboxBehavior::Normal,
+                        );
+                        gradient_hitboxes.push((endpoint, hitbox));
+                    }
+                    gradient_handles = Some(resolved);
+                }
+            }
+        }
         ViewerPrepaint {
             tiles,
             tile_spans: Rc::new(spans),
@@ -681,6 +772,10 @@ impl Element for ViewerElement {
             entry_regions,
             selected_hit,
             handle_hitboxes,
+            rotate_handle: rotate_geom,
+            rotate_hitbox,
+            gradient_handles,
+            gradient_hitboxes,
         }
     }
 
@@ -813,6 +908,22 @@ impl Element for ViewerElement {
             }
         }
 
+        // Transform handles (#142, handles.rs): the
+        // rotate stem and knob plus the gradient stop
+        // line and squares, over the selection outline
+        // and resize handles, under the scrollbar (the
+        // legacy decor paint order). Geometry is the
+        // prepaint resolution, so the grabbed gradient
+        // square sticks to the cursor mid-drag.
+        if let Some(rotate) = prepaint.rotate_handle {
+            let theme = Theme::global(cx);
+            paint_rotate_handle(window, rotate, theme.accent, theme.background);
+        }
+        if let Some(gradient) = &prepaint.gradient_handles {
+            let theme = Theme::global(cx);
+            paint_gradient_handles(window, gradient, theme.accent);
+        }
+
         // Scrollbar (#137): theme-derived track and thumb
         // quads over the painted pages. Geometry comes from
         // the pure scroll maths resolved in prepaint. No raw
@@ -851,6 +962,15 @@ impl Element for ViewerElement {
         for (handle, hitbox) in &prepaint.handle_hitboxes {
             window.set_cursor_style(handle.cursor(), hitbox);
         }
+        // Transform-handle hover cursors (#142, legacy
+        // mouse_interaction): grabbing over the rotate
+        // knob and the gradient stop squares.
+        if let Some(hitbox) = &prepaint.rotate_hitbox {
+            window.set_cursor_style(CursorStyle::Grabbing, hitbox);
+        }
+        for (_endpoint, hitbox) in &prepaint.gradient_hitboxes {
+            window.set_cursor_style(CursorStyle::Grabbing, hitbox);
+        }
         // An active press grabs everywhere (legacy: every
         // non-None interaction), including past the
         // viewport edge; the window style takes precedence
@@ -859,6 +979,7 @@ impl Element for ViewerElement {
         if viewer_snapshot.pointer().is_press_active()
             || viewer_snapshot.manual().active().is_some()
             || viewer_snapshot.move_resize().active().is_some()
+            || viewer_snapshot.transform().active().is_some()
         {
             window.set_window_cursor_style(CursorStyle::ClosedHand);
         }
@@ -940,6 +1061,8 @@ impl Element for ViewerElement {
         let down_regions = entry_regions.clone();
         let down_seeds = drag_seeds.clone();
         let down_selected = selected_snapshot;
+        let down_rotate = prepaint.rotate_handle;
+        let down_gradient = prepaint.gradient_handles.clone();
         let down_viewport_hitbox = prepaint.viewport_hitbox.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if !phase.bubble() || event.button != MouseButton::Left {
@@ -975,6 +1098,47 @@ impl Element for ViewerElement {
                     }
                     return;
                 }
+                // Gradient-angle press (#142): the stop
+                // squares claim the press ahead of the
+                // toolbar and handles (legacy precedence).
+                if let Some(gradient) = &down_gradient
+                    && let Some(endpoint) = gradient.hit(event.position)
+                    && let Some(seed) = down_seeds.iter().find(|seed| {
+                        seed.page_index == gradient.spec.page_index
+                            && seed.id == gradient.spec.id
+                    })
+                {
+                    let mut transform_seed = TransformSeed::from_move_resize_seed(seed);
+                    transform_seed.gradient_box = Some(gradient.box_bounds);
+                    if state.transform_mut().begin_gradient(
+                        transform_seed,
+                        gradient.spec.field,
+                        gradient.spec.angle,
+                        endpoint,
+                        event.position,
+                    ) {
+                        return;
+                    }
+                }
+                // Rotate-knob press (#142): ahead of entry
+                // and handle presses, behind the toolbar
+                // region (#146 keeps its precedence).
+                if !matches!(region, Some(HitRegion::ToolbarButton { .. }))
+                    && let Some(rotate) = down_rotate
+                    && hit_rotate_handle(rotate, event.position)
+                    && let Some(selected) = down_selected
+                    && let Some(seed) = down_seeds.iter().find(|seed| {
+                        seed.page_index == selected.page_index && seed.id == selected.id
+                    })
+                {
+                    let transform_seed = TransformSeed::from_move_resize_seed(seed);
+                    if state
+                        .transform_mut()
+                        .begin_rotate(transform_seed, event.position)
+                    {
+                        return;
+                    }
+                }
                 // Entry/handle presses (#141): the
                 // move/resize machine owns the gesture -
                 // pending until the drag threshold, one
@@ -1001,14 +1165,33 @@ impl Element for ViewerElement {
                         .find(|seed| seed.page_index == page_index && seed.id == id)
                 {
                     let seed = *seed;
-                    let begun = match handle {
-                        Some(handle) => state
-                            .move_resize_mut()
-                            .begin_resize(seed, handle, event.position),
-                        None => state
-                            .move_resize_mut()
-                            .begin_move(seed, event.position),
-                    };
+                    // Command + handle (#142): distort a
+                    // corner or skew an edge through the
+                    // transform machine instead of resizing
+                    // (legacy modifier routing).
+                    let mut begun = false;
+                    if let Some(handle) = handle
+                        && let Some(transform) = handle_transform(handle, event.modifiers)
+                    {
+                        let transform_seed = TransformSeed::from_move_resize_seed(&seed);
+                        begun = match transform {
+                            HandleTransform::Distort { corner } => state
+                                .transform_mut()
+                                .begin_distort(transform_seed, corner, event.position),
+                            HandleTransform::Skew { handle } => state
+                                .transform_mut()
+                                .begin_skew(transform_seed, handle, event.position),
+                        };
+                    }
+                    let begun = begun
+                        || match handle {
+                            Some(handle) => state
+                                .move_resize_mut()
+                                .begin_resize(seed, handle, event.position),
+                            None => state
+                                .move_resize_mut()
+                                .begin_move(seed, event.position),
+                        };
                     if begun {
                         return;
                     }
@@ -1058,6 +1241,20 @@ impl Element for ViewerElement {
                 if state.move_resize().active().is_some() {
                     if state
                         .move_resize_mut()
+                        .update(event.position, event.modifiers)
+                    {
+                        cx.notify();
+                    }
+                    return;
+                }
+                // Transform drag (#142): captures moves
+                // past the viewport edge like the other
+                // drag machines; notify only while the
+                // preview changes (the machine owns
+                // threshold + maths).
+                if state.transform().active().is_some() {
+                    if state
+                        .transform_mut()
                         .update(event.position, event.modifiers)
                     {
                         cx.notify();
@@ -1145,6 +1342,19 @@ impl Element for ViewerElement {
                     if !spans.is_empty() {
                         cx.emit(ManualEvent::SelectionCompleted { mode, spans });
                     }
+                    cx.notify();
+                    return;
+                }
+                // Transform release (#142): finish
+                // recomputes at the release point and hands
+                // the outcome out once; its event is the
+                // editor one model commit for the drag (or
+                // the one gradient-angle style commit).
+                if let Some(outcome) = state
+                    .transform_mut()
+                    .finish(event.position, event.modifiers)
+                {
+                    cx.emit(outcome.event());
                     cx.notify();
                     return;
                 }
@@ -2125,6 +2335,236 @@ mod tests {
         assert!(
             state.read_with(vcx, |state, _cx| state.move_resize().active().is_none()),
             "drag machine idle after release"
+        );
+    }
+
+    /// Acceptance (#142, visual): VisualTestContext
+    /// covers rotate, distort, skew, and gradient-angle
+    /// drags over the mounted element. Each previews in
+    /// the retained transform machine with no event
+    /// until release, then emits exactly one
+    /// TransformEvent: EntryTransformed for the three
+    /// quad gestures (rotate preserves the centroid and
+    /// edge lengths, distort moves only its corner,
+    /// skew only its edge pair) and GradientAngleChanged
+    /// for the gradient drag. Repeated releases emit
+    /// nothing.
+    #[gpui_kit::test]
+    fn viewer_transform_handles_commit_once_at_release(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+
+        use easyscanlate_model::{EntryId, Quad};
+        use gpui_kit::{Modifiers, MouseButton, point};
+
+        use super::super::handles::GradientField;
+        use super::super::interaction::transform::TransformEvent;
+        use super::super::text::EntryTextData;
+
+        cx.update(init_app);
+        let image: Arc<RenderImage> = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([200, 30, 90, 255])),
+        )]));
+        let entry_quad = Quad::from_xyxy(100.0, 300.0, 500.0, 500.0);
+        let mut style = easyscanlate_model::EntryStyle::default();
+        style.text_gradient = true;
+        style.gradient_angle = 180.0;
+        let pages: Rc<Vec<PageView>> = Rc::new(vec![PageView {
+            image_id: ImageId(0),
+            width: 1000.0,
+            height: 1000.0,
+            image: Some(Arc::clone(&image)),
+            thumb: Some(Arc::clone(&image)),
+            full: None,
+            thumb_failed: false,
+            inpaint_layers: Vec::new(),
+            entries: vec![EntryTextData {
+                id: EntryId(7),
+                text: "hello".to_string(),
+                quad: entry_quad,
+                style,
+                hide_text: false,
+            }],
+        }]);
+        let state = cx.new(|_| ViewerState::new());
+        let seen_events = Rc::new(RefCell::new(Vec::new()));
+        let seen = seen_events.clone();
+        let _subscription = cx.update(|app| {
+            app.subscribe(&state, move |_entity, event: &TransformEvent, _app| {
+                seen.borrow_mut().push(*event);
+            })
+        });
+        let host_pages = pages.clone();
+        let host_state = state.clone();
+        let (_host, vcx) = cx.add_window_view(move |_window, _cx| SelectionHost {
+            pages: host_pages,
+            state: host_state,
+            selected: Some(EntryId(7)),
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let viewport = state
+            .read_with(vcx, |state, _cx| state.viewport_bounds())
+            .expect("prepaint publishes viewport bounds");
+        let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
+        let pad = 0.75 * rem;
+        let tile_width = 124.0 - 2.0 * pad;
+        let scale = tile_width / 1000.0;
+        let at_image = |x: f32, y: f32| {
+            point(
+                viewport.origin.x + px(pad + x * scale),
+                viewport.origin.y + px(pad + y * scale),
+            )
+        };
+        let control = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+
+        // Rotate: press the knob 16px above the top-edge
+        // midpoint, swing to the right-edge midpoint.
+        // A quarter turn about the centroid; preview
+        // only until release, one commit.
+        let knob = point(at_image(300.0, 300.0).x, at_image(300.0, 300.0).y - px(16.0));
+        let swing_to = at_image(500.0, 400.0);
+        vcx.simulate_mouse_down(knob, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(swing_to, Some(MouseButton::Left), Modifiers::default());
+        assert_eq!(seen_events.borrow().len(), 0, "no rotate commit before release");
+        let preview = state
+            .read_with(vcx, |state, _cx| {
+                state.transform().active().and_then(|a| a.quad_preview())
+            })
+            .expect("rotate previews mid-drag");
+        assert_eq!(preview.0, EntryId(7));
+        // TL corner (100,300) about centre (300,400) by
+        // +90 degrees lands at (400,200).
+        assert!(
+            (preview.1.points[0][0] - 400.0).abs() <= 0.1,
+            "rotated TL x {}",
+            preview.1.points[0][0]
+        );
+        assert!(
+            (preview.1.points[0][1] - 200.0).abs() <= 0.1,
+            "rotated TL y {}",
+            preview.1.points[0][1]
+        );
+        for i in 0..4 {
+            let [x0, y0] = entry_quad.points[i];
+            let [x1, y1] = entry_quad.points[(i + 1) % 4];
+            let [rx0, ry0] = preview.1.points[i];
+            let [rx1, ry1] = preview.1.points[(i + 1) % 4];
+            let before = (x1 - x0).hypot(y1 - y0);
+            let after = (rx1 - rx0).hypot(ry1 - ry0);
+            assert!((after - before).abs() <= 0.05, "edge {i} length preserved by rotation");
+        }
+        vcx.simulate_mouse_up(swing_to, MouseButton::Left, Modifiers::default());
+        {
+            let events = seen_events.borrow();
+            assert_eq!(events.len(), 1, "one rotate commit at release: {events:?}");
+            match events[0] {
+                TransformEvent::EntryTransformed { page_index, id, quad } => {
+                    assert_eq!((page_index, id), (0, EntryId(7)));
+                    assert_eq!(quad, preview.1, "commit carries the preview quad");
+                }
+                other => panic!("expected EntryTransformed, got {other:?}"),
+            }
+        }
+        vcx.simulate_mouse_up(swing_to, MouseButton::Left, Modifiers::default());
+        assert_eq!(seen_events.borrow().len(), 1, "repeated release emits nothing");
+
+        // Distort: Ctrl + NW corner drags only that
+        // corner, by the window delta in image space.
+        let nw = at_image(100.0, 300.0);
+        let distort_to = point(nw.x - px(10.0), nw.y - px(10.0));
+        vcx.simulate_mouse_down(nw, MouseButton::Left, control);
+        vcx.simulate_mouse_move(distort_to, Some(MouseButton::Left), control);
+        assert_eq!(seen_events.borrow().len(), 1, "no distort commit before release");
+        vcx.simulate_mouse_up(distort_to, MouseButton::Left, control);
+        {
+            let events = seen_events.borrow();
+            assert_eq!(events.len(), 2, "one distort commit at release: {events:?}");
+            match events[1] {
+                TransformEvent::EntryTransformed { id, quad, .. } => {
+                    assert_eq!(id, EntryId(7));
+                    let want = [100.0 - 10.0 / scale, 300.0 - 10.0 / scale];
+                    assert!(
+                        (quad.points[0][0] - want[0]).abs() <= 0.05
+                            && (quad.points[0][1] - want[1]).abs() <= 0.05,
+                        "distorted corner {:?} vs {want:?}",
+                        quad.points[0]
+                    );
+                    assert_eq!(quad.points[1], entry_quad.points[1]);
+                    assert_eq!(quad.points[2], entry_quad.points[2]);
+                    assert_eq!(quad.points[3], entry_quad.points[3]);
+                }
+                other => panic!("expected EntryTransformed, got {other:?}"),
+            }
+        }
+
+        // Skew: Ctrl + E edge translates only the right
+        // edge pair by the window delta in image space.
+        let e_mid = at_image(500.0, 400.0);
+        let skew_to = point(e_mid.x + px(10.0), e_mid.y);
+        vcx.simulate_mouse_down(e_mid, MouseButton::Left, control);
+        vcx.simulate_mouse_move(skew_to, Some(MouseButton::Left), control);
+        assert_eq!(seen_events.borrow().len(), 2, "no skew commit before release");
+        vcx.simulate_mouse_up(skew_to, MouseButton::Left, control);
+        {
+            let events = seen_events.borrow();
+            assert_eq!(events.len(), 3, "one skew commit at release: {events:?}");
+            match events[2] {
+                TransformEvent::EntryTransformed { id, quad, .. } => {
+                    assert_eq!(id, EntryId(7));
+                    let dx = 10.0 / scale;
+                    assert!(
+                        (quad.points[1][0] - (500.0 + dx)).abs() <= 0.05,
+                        "TR x {}",
+                        quad.points[1][0]
+                    );
+                    assert!(
+                        (quad.points[2][0] - (500.0 + dx)).abs() <= 0.05,
+                        "BR x {}",
+                        quad.points[2][0]
+                    );
+                    assert_eq!(quad.points[0], entry_quad.points[0]);
+                    assert_eq!(quad.points[3], entry_quad.points[3]);
+                }
+                other => panic!("expected EntryTransformed, got {other:?}"),
+            }
+        }
+
+        // Gradient angle: press the end stop at the
+        // bottom-edge midpoint (angle 180), swing to the
+        // right of the centre. The relative pointer
+        // delta is -90 degrees, so the commit is 90.
+        let end_stop = at_image(300.0, 500.0);
+        let gradient_to = at_image(500.0, 400.0);
+        vcx.simulate_mouse_down(end_stop, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(gradient_to, Some(MouseButton::Left), Modifiers::default());
+        assert_eq!(seen_events.borrow().len(), 3, "no gradient commit before release");
+        let preview = state
+            .read_with(vcx, |state, _cx| {
+                state.transform().active().and_then(|a| a.gradient_preview())
+            })
+            .expect("gradient previews mid-drag");
+        assert_eq!(preview.1, GradientField::Fill);
+        assert!((preview.2 - 90.0).abs() <= 0.01, "gradient preview angle {}", preview.2);
+        vcx.simulate_mouse_up(gradient_to, MouseButton::Left, Modifiers::default());
+        {
+            let events = seen_events.borrow();
+            assert_eq!(events.len(), 4, "one gradient commit at release: {events:?}");
+            match events[3] {
+                TransformEvent::GradientAngleChanged { page_index, id, field, angle } => {
+                    assert_eq!((page_index, id, field), (0, EntryId(7), GradientField::Fill));
+                    assert!((angle - 90.0).abs() <= 0.01, "committed angle {angle}");
+                }
+                other => panic!("expected GradientAngleChanged, got {other:?}"),
+            }
+        }
+        vcx.simulate_mouse_up(gradient_to, MouseButton::Left, Modifiers::default());
+        assert_eq!(seen_events.borrow().len(), 4, "repeated release emits nothing");
+        assert!(
+            state.read_with(vcx, |state, _cx| state.transform().active().is_none()),
+            "transform machine idle after release"
         );
     }
 }

@@ -44,6 +44,7 @@ use gpui_kit::{Bounds, Context, Pixels, px};
 use super::input::PointerInput;
 use super::interaction::manual::ManualInput;
 use super::interaction::move_resize::MoveResizeInput;
+use super::interaction::transform::TransformInput;
 use super::scroll::{self, ScrollbarGeometry};
 use super::text_cache::TextCache;
 
@@ -72,6 +73,7 @@ pub(crate) struct ViewerState {
     pointer: PointerInput,
     manual: ManualInput,
     move_resize: MoveResizeInput,
+    transform: TransformInput,
     /// Retained shaped overlay text (#140): the element
     /// takes it out (mem::take) for the synchronous
     /// prepaint shaping pass and puts it back before
@@ -111,6 +113,7 @@ impl ViewerState {
             pointer: PointerInput::new(),
             manual: ManualInput::new(),
             move_resize: MoveResizeInput::new(),
+            transform: TransformInput::new(),
             text_cache: TextCache::new(),
         }
     }
@@ -377,6 +380,28 @@ impl ViewerState {
     /// this accessor is the only mutation path.
     pub(crate) fn move_resize_mut(&mut self) -> &mut MoveResizeInput {
         &mut self.move_resize
+    }
+
+    /// Retained transform drag state (#142: rotate,
+    /// skew, distort, and gradient-angle drags in
+    /// interaction/transform.rs, with the gradient
+    /// rest factor). The element listeners mutate it
+    /// through transform_mut and emit TransformEvent
+    /// from the outcomes; paint reads it for the
+    /// preview substitution. Committed quads and
+    /// angles themselves are NOT stored here:
+    /// ProjectModel owns them.
+    pub(crate) fn transform(&self) -> &TransformInput {
+        &self.transform
+    }
+
+    /// Mutable transform drag state for the element
+    /// listeners (#142). The transform.rs transitions
+    /// own the threshold, topology-guard, and
+    /// finish-once invariants; this accessor is the
+    /// only mutation path.
+    pub(crate) fn transform_mut(&mut self) -> &mut TransformInput {
+        &mut self.transform
     }
 
     /// Retained shaped-text cache (#140, text_cache.rs).

@@ -101,6 +101,7 @@ use super::viewer::text::EntryTextData;
 use super::viewer::{CompareConfig, ModePill, PageView, ViewerElement, ViewerState};
 use super::viewer::interaction::manual::ManualEvent;
 use super::viewer::interaction::move_resize::MoveResizeEvent;
+use super::viewer::interaction::transform::TransformEvent;
 use super::viewer::marquee::{ManualSpan, normalize_spans};
 
 /// DockArea id recorded in serialized layouts (the host's own
@@ -926,6 +927,39 @@ fn subscribe_viewer_inline_edit(
     )
 }
 
+/// Forward finished viewer transform drags (#142, plan
+/// 7.4): EntryTransformed commits the quad once through
+/// ProjectModel::set_view_quad (the domain EntryMoved,
+/// as rotate, skew, and distort alike in legacy);
+/// GradientAngleChanged commits the one angle field
+/// through set_entry_style on the entry current style.
+/// Re-created whenever a dock load rebuilds the viewer
+/// panel (restore path), mirroring
+/// subscribe_viewer_move_resize.
+fn subscribe_viewer_transform(
+    viewer_panel: &Entity<ViewerPanel>,
+    cx: &mut Context<ProjectEditor>,
+) -> Subscription {
+    let viewer_state = viewer_panel.read(cx).viewer_state().clone();
+    cx.subscribe(&viewer_state, |this, _state, event: &TransformEvent, cx| {
+        match event {
+            TransformEvent::EntryTransformed { id, quad, .. } => {
+                let (id, quad) = (*id, *quad);
+                this.model()
+                    .update(cx, |model, cx| model.set_view_quad(id, quad, cx));
+            }
+            TransformEvent::GradientAngleChanged { id, field, angle } => {
+                let (id, field, angle) = (*id, *field, *angle);
+                this.model().update(cx, |model, cx| {
+                    let mut style = model.project().entry_style(id);
+                    field.set_angle(&mut style, angle);
+                    model.set_entry_style(id, style, cx);
+                });
+            }
+        }
+    })
+}
+
 /// Forward the Results panel's events (plan section 4.2:
 /// the editor is the cross-cutting coordinator):
 /// selection to the Styling panel (commit its working copy
@@ -1119,6 +1153,13 @@ pub(crate) struct ProjectEditor {
     /// Re-created on dock restore like
     /// _viewer_manual_subscription.
     _viewer_move_resize_subscription: Subscription,
+    /// Viewer transform forwarding (#142): finished
+    /// rotate/skew/distort drags commit the quad once
+    /// and finished gradient-angle drags commit the one
+    /// angle field, each exactly once at release.
+    /// Re-created on dock restore like
+    /// _viewer_move_resize_subscription.
+    _viewer_transform_subscription: Subscription,
     /// Mode-pill forwarding to the Viewer panel (#144):
     /// recreated in restore_dock_state when a load
     /// rebuilds the panel, like _results_selection.
@@ -1254,6 +1295,7 @@ impl ProjectEditor {
         let results_selection = subscribe_results_selection(&results_panel, cx);
         let viewer_manual_subscription = subscribe_viewer_manual(&viewer_panel, cx);
         let viewer_move_resize_subscription = subscribe_viewer_move_resize(&viewer_panel, cx);
+        let viewer_transform_subscription = subscribe_viewer_transform(&viewer_panel, cx);
         let viewer_mode_request = subscribe_viewer_mode(&viewer_panel, cx);
         let viewer_inline_edit = subscribe_viewer_inline_edit(&viewer_panel, window, cx);
 
@@ -1331,6 +1373,7 @@ impl ProjectEditor {
             _results_selection: results_selection,
             _viewer_manual_subscription: viewer_manual_subscription,
             _viewer_move_resize_subscription: viewer_move_resize_subscription,
+            _viewer_transform_subscription: viewer_transform_subscription,
             _viewer_mode_request: viewer_mode_request,
             _viewer_inline_edit: viewer_inline_edit,
             translate_run,
@@ -1885,6 +1928,8 @@ impl ProjectEditor {
         self.sync_manual_to_viewer(cx);
         self._viewer_move_resize_subscription =
             subscribe_viewer_move_resize(&self.viewer_panel, cx);
+        self._viewer_transform_subscription =
+            subscribe_viewer_transform(&self.viewer_panel, cx);
         self.sync_selected_to_viewer(cx);
         self._viewer_mode_request = subscribe_viewer_mode(&self.viewer_panel, cx);
         self._viewer_inline_edit =
