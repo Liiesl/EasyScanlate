@@ -44,6 +44,7 @@ use gpui_kit::{Bounds, Context, Pixels, px};
 use super::input::PointerInput;
 use super::interaction::manual::ManualInput;
 use super::scroll::{self, ScrollbarGeometry};
+use super::text_cache::TextCache;
 
 /// A reveal target in content coordinates, held until a
 /// valid geometry measurement can centre it.
@@ -69,6 +70,12 @@ pub(crate) struct ViewerState {
     layout_revision: u64,
     pointer: PointerInput,
     manual: ManualInput,
+    /// Retained shaped overlay text (#140): the element
+    /// takes it out (mem::take) for the synchronous
+    /// prepaint shaping pass and puts it back before
+    /// paint, so no &mut Window is ever captured into an
+    /// entity update closure.
+    text_cache: TextCache,
 }
 
 impl Default for ViewerState {
@@ -101,6 +108,7 @@ impl ViewerState {
             layout_revision: 0,
             pointer: PointerInput::new(),
             manual: ManualInput::new(),
+            text_cache: TextCache::new(),
         }
     }
 
@@ -344,6 +352,22 @@ impl ViewerState {
     /// accessor is the only mutation path.
     pub(crate) fn manual_mut(&mut self) -> &mut ManualInput {
         &mut self.manual
+    }
+
+    /// Retained shaped-text cache (#140, text_cache.rs).
+    /// The element snapshots it with mem::take around
+    /// the prepaint shaping pass (which needs &mut
+    /// Window) and restores it before paint; read access
+    /// serves tests/diagnostics.
+    #[allow(dead_code)] // test/diagnostic reads
+    pub(crate) fn text_cache(&self) -> &TextCache {
+        &self.text_cache
+    }
+
+    /// Mutable shaped-text cache (#140). The take/put-back
+    /// dance in prepaint is the only caller today.
+    pub(crate) fn text_cache_mut(&mut self) -> &mut TextCache {
+        &mut self.text_cache
     }
 
     /// Resolve the effective scroll offset for a new

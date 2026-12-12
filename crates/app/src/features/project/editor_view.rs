@@ -91,6 +91,7 @@ use super::runs::translate::{EntryFailure, TranslateRun};
 pub(crate) use super::panels::styling::{STYLING_PANEL_NAME, STYLING_PANEL_SELECTOR};
 use super::panels::actions::{ACTIONS_BAR_HEIGHT_REM, ActionsBar, ActionsBarSnapshot};
 use super::toolbar::{TOOL_RAIL_WIDTH_REM, ManualToolMode, ToolRail, ToolRailSnapshot};
+use super::viewer::text::EntryTextData;
 use super::viewer::{CompareConfig, ModePill, PageView, ViewerElement, ViewerState};
 use super::viewer::interaction::manual::ManualEvent;
 use super::viewer::marquee::{ManualSpan, normalize_spans};
@@ -411,7 +412,29 @@ impl Render for ViewerPanel {
         // placeholder text.
         let snapshot: Rc<Vec<PageView>> = {
             let cache = self.page_list.read(cx).cache().read(cx);
-            Rc::new(cache.entries().iter().map(PageView::from_entry).collect())
+            let mut pages: Vec<PageView> =
+                cache.entries().iter().map(PageView::from_entry).collect();
+            // Overlay text entries (#140): resolve each
+            // page's visible entries from the pure model
+            // (selected-profile display text, view quad,
+            // per-entry style — the legacy tiles.rs
+            // resolution) into owned snapshot data. The
+            // inline-editor hide flag is #145's seam
+            // (false until an edit session exists).
+            let project = self.model.read(cx).project();
+            for page in &mut pages {
+                page.entries = project
+                    .visible_for(page.image_id)
+                    .map(|entry| EntryTextData {
+                        id: entry.id,
+                        text: project.display_text(entry).to_string(),
+                        quad: project.view_quad(entry),
+                        style: project.entry_style(entry.id),
+                        hide_text: false,
+                    })
+                    .collect();
+            }
+            Rc::new(pages)
         };
         let is_empty = snapshot.is_empty();
         let body = if is_empty {
