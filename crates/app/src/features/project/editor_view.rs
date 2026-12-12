@@ -10,9 +10,10 @@
 //! keeps the last serialized DockAreaState snapshot so the
 //! layout can be persisted and restored.
 //!
-//! Panels: Results is the real P4-06 panel entity;
-//! Layers, Viewer and Styling are placeholder panel
-//! entities today. Every panel implements BasePanel
+//! Panels: Results is the real P4-06 panel entity and
+//! Styling the real P4-08 panel entity; Layers and
+//! Viewer are placeholder panel entities today. Every
+//! panel implements BasePanel
 //! (stable persisted panel_name) plus the component Panel
 //! (tab title). Later Phase 4/5 issues replace a
 //! placeholder body in place - same entity type, same
@@ -60,13 +61,18 @@ use super::layout::{self, DefaultLayoutSizes};
 use super::model::ProjectModel;
 use super::page_list::PageList;
 use super::panels::layers::LayersPanel;
-use super::panels::results::ResultsPanel;
-// The Results and Layers panels own their stable persisted
-// names and selectors (P4-06/P4-10); re-exported here so
-// the factory seam and this module's tests keep citing
-// them unchanged.
+use super::panels::results::{ResultsPanel, ResultsPanelEvent};
+// The Results, Layers and Styling panels own their
+// stable persisted names and selectors (P4-06/P4-10/
+// P4-08); re-exported here so the factory seam and
+// this module's tests keep citing them unchanged.
 pub(crate) use super::panels::layers::{LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR};
 pub(crate) use super::panels::results::{RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR};
+use super::panels::styling::StylingPanel;
+// The Styling panel owns its stable persisted name and
+// selector (P4-08); re-exported here so the factory seam
+// and this module's tests keep citing them unchanged.
+pub(crate) use super::panels::styling::{STYLING_PANEL_NAME, STYLING_PANEL_SELECTOR};
 use super::panels::actions::{ACTIONS_BAR_HEIGHT_REM, ActionsBar, ActionsBarSnapshot};
 use super::toolbar::{TOOL_RAIL_WIDTH_REM, ManualToolMode, ToolRail, ToolRailSnapshot};
 
@@ -82,8 +88,6 @@ pub(crate) const DOCK_SCHEMA_VERSION: usize = 1;
 
 /// Stable persisted name of the Viewer placeholder panel.
 pub(crate) const VIEWER_PANEL_NAME: &str = "ViewerPanel";
-/// Stable persisted name of the Styling placeholder panel.
-pub(crate) const STYLING_PANEL_NAME: &str = "StylingPanel";
 
 /// Debug selector for the whole editor surface.
 pub(crate) const EDITOR_SELECTOR: &str = "project-editor";
@@ -95,8 +99,6 @@ pub(crate) const EDITOR_SELECTOR: &str = "project-editor";
 pub(crate) const PROJECT_EDITOR_KEY_CONTEXT: &str = "ProjectEditor";
 /// Debug selector for the Viewer placeholder panel body.
 pub(crate) const VIEWER_PANEL_SELECTOR: &str = "project-editor-viewer-panel";
-/// Debug selector for the Styling placeholder panel body.
-pub(crate) const STYLING_PANEL_SELECTOR: &str = "project-editor-styling-panel";
 
 /// One of the remaining editor placeholder panels. The macro is
 /// the skeleton seam: a later issue replaces the invocation
@@ -278,11 +280,11 @@ impl Render for ViewerPanel {
     }
 }
 
-placeholder_panel!(
-    /// Styling placeholder panel (P4-08 replaces the body).
-    StylingPanel, STYLING_PANEL_NAME, "Styling", STYLING_PANEL_SELECTOR,
-    "The styling inspector arrives in a later issue."
-);
+// StylingPanel is the real panel entity
+// (super::panels::styling, P4-08), not macro-built here:
+// its body owns retained working-copy/control state the
+// placeholder shape cannot express. Same entity role and
+// persisted name as the placeholder it replaces.
 
 /// Panel entities built by the registered factories during a
 /// load, recorded so the editor can refresh its retained
@@ -313,8 +315,12 @@ fn make_viewer_panel(model: &Entity<ProjectModel>, cx: &mut App) -> Entity<Viewe
     cx.new(|cx| ViewerPanel::new(model.clone(), cx))
 }
 
-fn make_styling_panel(model: &Entity<ProjectModel>, cx: &mut App) -> Entity<StylingPanel> {
-    cx.new(|cx| StylingPanel::new(model.clone(), cx))
+fn make_styling_panel(
+    window: &mut Window,
+    model: &Entity<ProjectModel>,
+    cx: &mut App,
+) -> Entity<StylingPanel> {
+    cx.new(|cx| StylingPanel::new(window, model.clone(), cx))
 }
 
 /// Register the four panel factories, each rebuilding its
@@ -350,11 +356,31 @@ fn register_panel_factories(
 
     let styling_model = model.clone();
     let styling_sink = sink.clone();
-    register_panel(cx, STYLING_PANEL_NAME, move |_ctx, _window, cx| {
-        let panel = cx.new(|cx| StylingPanel::new(styling_model.clone(), cx));
+    register_panel(cx, STYLING_PANEL_NAME, move |_ctx, window, cx| {
+        let panel = cx.new(|cx| StylingPanel::new(window, styling_model.clone(), cx));
         styling_sink.borrow_mut().styling = Some(panel.clone());
         panel_handle(panel)
     });
+}
+
+/// Forward the Results panel's selection to the Styling
+/// panel (plan section 4.2: the editor reads the styling
+/// panel via its handle only to commit on selection
+/// change). Lives on the editor because both panel
+/// entities are rebuilt by Dock loads; restore
+/// re-subscribes to the rebuilt Results panel.
+fn subscribe_results_selection(
+    results: &Entity<ResultsPanel>,
+    cx: &mut Context<ProjectEditor>,
+) -> Subscription {
+    cx.subscribe(results, |this, _panel, event: &ResultsPanelEvent, cx| {
+        if let ResultsPanelEvent::SelectionChanged(entry) = event {
+            let styling = this.styling_panel.clone();
+            styling.update(cx, |panel, cx| {
+                panel.on_selection_changed(*entry, cx);
+            });
+        }
+    })
 }
 
 /// Install the default three-pane arrangement (layout.rs)
@@ -416,6 +442,12 @@ pub(crate) struct ProjectEditor {
     dock_state: Option<DockAreaState>,
     _model_observation: Subscription,
     _dock_subscription: Subscription,
+    /// Results-selection forwarding to the Styling panel:
+    /// the editor is the cross-cutting coordinator (plan
+    /// section 4.2) that commits the styling working copy
+    /// on selection change. Re-created in
+    /// restore_dock_state when a load rebuilds the panels.
+    _results_selection: Subscription,
 }
 
 impl ProjectEditor {
@@ -459,7 +491,7 @@ impl ProjectEditor {
         let results_panel = make_results_panel(&model, cx);
         let layers_panel = make_layers_panel(&model, cx);
         let viewer_panel = make_viewer_panel(&model, cx);
-        let styling_panel = make_styling_panel(&model, cx);
+        let styling_panel = make_styling_panel(window, &model, cx);
 
         let restored = match saved.filter(|s| s.version == Some(DOCK_SCHEMA_VERSION)) {
             Some(state) => {
@@ -501,6 +533,7 @@ impl ProjectEditor {
                     this.dock_state = Some(area.read(cx).dump(cx));
                 }
             });
+        let results_selection = subscribe_results_selection(&results_panel, cx);
 
         Self {
             focus_handle: cx.focus_handle(),
@@ -517,6 +550,7 @@ impl ProjectEditor {
             dock_state,
             _model_observation: model_observation,
             _dock_subscription: dock_subscription,
+            _results_selection: results_selection,
         }
     }
 
@@ -712,6 +746,16 @@ impl ProjectEditor {
         if let Some(panel) = created.styling {
             self.styling_panel = panel;
         }
+        // A load rebuilt the panels: re-point the selection
+        // forwarding at the rebuilt Results panel and sync
+        // the (rebuilt) Styling panel to its current
+        // selection, committing any stale working copy.
+        self._results_selection = subscribe_results_selection(&self.results_panel, cx);
+        let selected = self.results_panel.read(cx).selected_entry();
+        self.styling_panel
+            .update(cx, |panel, cx| {
+                panel.on_selection_changed(selected, cx);
+            });
         self.dock_state = Some(self.dock_area.read(cx).dump(cx));
         true
     }

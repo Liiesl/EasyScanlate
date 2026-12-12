@@ -3,10 +3,10 @@
 //!
 //! P2-06 lands the data-only model entity here. P4-01 (#120)
 //! adds the ProjectEditor skeleton: editor_view.rs owns the
-//! editor entity, the placeholder Viewer/Styling
-//! panels and the Dock factory/persistence seam; panels/
-//! holds the real panel bodies (Results P4-06,
-//! Layers P4-10);
+//! editor entity, the placeholder Viewer panel and
+//! the Dock factory/persistence seam; panels/ holds the
+//! real panel bodies (Results P4-06, Layers P4-10,
+//! Styling P4-08);
 //! layout.rs owns the pure three-pane default arrangement
 //! (legacy ratios). P4-02 (#121) adds the project lifecycle:
 //! io.rs owns open/save/save-as, recents, dedup, and the
