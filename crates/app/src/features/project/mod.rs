@@ -19,6 +19,11 @@
 //! owns the static Render column that observes the model
 //! and decodes off-thread into it; the Viewer panel hosts
 //! that list until the Phase 5 viewer replaces the body.
+//! P5-01 (#135) upgrades page_cache.rs to the PageCache
+//! entity (tiered decode scheduler, settle windows,
+//! generation/revision staleness, bound-aware eviction;
+//! policy adapter in decode_scheduler.rs) and page_list.rs
+//! forwards model syncs and the visible range into it.
 //! Real panels, the viewer, and runs follow in their own
 //! issues; they will depend on this module, never the reverse.
 //! P4-11 (#130) adds toolbar.rs (the vertical tool rail) and
@@ -27,6 +32,7 @@
 //! see those modules.
 
 pub(crate) mod commands;
+pub(crate) mod decode_scheduler;
 pub(crate) mod editor_view;
 pub(crate) mod fake;
 pub(crate) mod io;
