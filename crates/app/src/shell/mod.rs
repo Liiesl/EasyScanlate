@@ -145,6 +145,7 @@
 pub(crate) mod aurora;
 pub(crate) mod close_guard;
 pub(crate) mod commands;
+pub(crate) mod export_progress;
 pub(crate) mod loading_splash;
 pub(crate) mod menus;
 // The services bundle's individual handles are consumed by
@@ -199,6 +200,7 @@ use crate::features::project::editor_view::ProjectEditor;
 use crate::features::project::engine_wiring::EngineWiring;
 use crate::features::project::model::ProjectModel;
 use crate::features::project::project_settings::project_title;
+use crate::features::project::runs::export::ExportOverlayState;
 use crate::features::settings_ui::SettingsView;
 use crate::features::settings_ui::navigation::SettingsTab;
 use crate::platform::errors::{
@@ -207,6 +209,7 @@ use crate::platform::errors::{
 use crate::preflight::PreflightOutcome;
 use self::aurora::{AuroraBackdrop, AuroraCache, logical_size};
 use self::commands::ShellTabPolicy;
+use self::export_progress::ExportOverlay;
 use self::loading_splash::OpenSplash;
 use crate::platform::updater::UpdateFlow;
 use self::services::ShellServices;
@@ -450,6 +453,10 @@ pub(crate) struct AppShell {
     /// translate bar's not-connected gear asks for Translation).
     /// None keeps the dialog's retained tab.
     pending_settings_tab: Option<SettingsTab>,
+    /// Series-tag persistence failures from the deferred background
+    /// write (HM-01, #333), surfaced as notifications at render-top
+    /// where the Root layer is reachable.
+    pending_series_notices: VecDeque<SharedString>,
     /// App-level Explorer-drop hover highlight (P7-02, #157):
     /// true while an ExternalPaths drag hovers the shell root.
     /// Cleared on drop and on file-drop-exit; painted as a
@@ -862,6 +869,7 @@ impl AppShell {
             pending_open_paths: Vec::new(),
             pending_settings_open: false,
             pending_settings_tab: None,
+            pending_series_notices: VecDeque::new(),
             file_drop_hovered: false,
             close_pending: None,
             close_dialog_id: None,
@@ -1047,6 +1055,73 @@ impl AppShell {
                 self.pending_settings_open = true;
                 cx.notify();
             }
+            HomeEvent::SeriesChanged { path, series } => {
+                self.apply_home_series_change(path.clone(), series.clone(), cx);
+            }
+        }
+    }
+
+    /// A Home Series cell reassigned a project (HM-01, #333). Home has
+    /// already written the series index and applied its snapshot; the
+    /// shell owns the open-document side: retag a matching tab model
+    /// (dirty and unsaved, exactly like the Project settings tab) or
+    /// persist the tag into the closed project's `.mmtl` on the
+    /// background executor, surfacing failures at render-top. Legacy
+    /// parity: `src/app/home.rs::apply_series_change`.
+    fn apply_home_series_change(
+        &mut self,
+        path: SharedString,
+        series: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let path = PathBuf::from(path.as_ref());
+        if let Some(ix) = self
+            .document_tabs
+            .iter()
+            .position(|tab| tab.effective_path(cx).as_deref() == Some(path.as_path()))
+        {
+            let model = self.document_tabs[ix].model.clone();
+            model.update(cx, |model, cx| {
+                if model.set_series(series.clone(), cx) {
+                    model.set_status(
+                        easyscanlate_settings::series::assignment_label(series.as_deref()),
+                        cx,
+                    );
+                }
+            });
+            cx.notify();
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            let write_path = path.clone();
+            let result = cx
+                .background_spawn(async move {
+                    easyscanlate_mmtl::update_project_series(&write_path, series)
+                })
+                .await;
+            if let Err(error) = result {
+                let message = format!(
+                    "Couldn't save the series tag for {}: {error}",
+                    path.display()
+                );
+                _ = this.update(cx, |shell, cx| {
+                    shell
+                        .pending_series_notices
+                        .push_back(SharedString::from(message));
+                    cx.notify();
+                });
+            }
+        });
+        // One-shot persistence: no cancellable owner needs the handle.
+        task.detach();
+    }
+
+    /// Drain deferred Series persistence failures into the Root
+    /// notifications (HM-01, #333), at render-top where the Window is
+    /// at hand.
+    fn process_series_notices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some(message) = self.pending_series_notices.pop_front() {
+            window.push_notification(Notification::error(message), cx);
         }
     }
 
@@ -2525,6 +2600,19 @@ impl AppShell {
         Some((model.status().clone(), model.load_generation()))
     }
 
+    /// Raster-export progress state (SH-02, #324): the active editor
+    /// tab's in-flight manual export counters and destination, or
+    /// None when nothing is exporting. Iced gated its overlay on the
+    /// active non-Home tab's own `exporting` flag (loading took
+    /// precedence), so switching to Home hides the card without
+    /// cancelling the run.
+    fn export_overlay(&self, cx: &App) -> Option<ExportOverlayState> {
+        if self.gated_active_view() != ActiveView::Editor {
+            return None;
+        }
+        self.active_project_editor().read(cx).export_overlay(cx)
+    }
+
     /// Open the settings dialog through the window's Root layer
     /// (P3-06, #109), with the title-bar Settings button as the
     /// invoking control whose focus is restored on close. The
@@ -2633,6 +2721,7 @@ impl Render for AppShell {
         // the tab bar or the hosted editor renders.
         self.process_pending_open_paths(window, cx);
         self.process_pending_settings(window, cx);
+        self.process_series_notices(window, cx);
         // New Project workflow (#251): open the dialog a Home button
         // click requested, close it when a create request or dropped
         // project consumed it, and open finished creations as tabs.
@@ -2742,6 +2831,29 @@ impl Render for AppShell {
         // title strip has no hitbox, so the tab bar stays live.
         if let Some((status, generation)) = self.open_splash(cx) {
             root = root.child(OpenSplash::new(status, generation));
+        }
+        // Raster-export progress overlay (SH-02, #324): block the
+        // editor while the active tab's manual export runs, with the
+        // legacy counts, bar, percent, folder and Cancel. Loading
+        // wins when both, as the Iced view gated `is_exporting` on
+        // `!is_loading`.
+        if self.open_splash(cx).is_none()
+            && let Some(state) = self.export_overlay(cx)
+        {
+            let folder = state
+                .folder
+                .as_ref()
+                .map(|folder| folder.display().to_string().into());
+            root = root.child(
+                ExportOverlay::new(state.done, state.total, state.failed, folder).on_cancel(
+                    cx.listener(|this, _event, _window, cx| {
+                        if this.gated_active_view() == ActiveView::Editor {
+                            this.active_project_editor()
+                                .update(cx, |editor, cx| editor.cancel_export(cx));
+                        }
+                    }),
+                ),
+            );
         }
         root
     }
@@ -3015,6 +3127,116 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Raster-export overlay (SH-02 / #324): while the active tab's
+    /// manual export runs, the shell draws the legacy card (status,
+    /// percent, folder, Cancel) over a blocking scrim. Cancel stops the
+    /// run, unmounts the card and reports the legacy status line.
+    #[gpui_kit::test]
+    fn export_overlay_draws_progress_and_cancel_stops_the_run(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton};
+
+        use super::export_progress::{
+            EXPORT_CANCEL_SELECTOR, EXPORT_CARD_SELECTOR, EXPORT_FOLDER_SELECTOR,
+            EXPORT_PERCENT_SELECTOR, EXPORT_PROGRESS_SELECTOR, EXPORT_SCRIM_SELECTOR,
+            EXPORT_STATUS_SELECTOR,
+        };
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, _cx| window.activate_window());
+        shell.update(&mut vcx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx);
+            shell.set_active_view(ActiveView::Editor, cx);
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-shell-export-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        let editor = shell.read_with(&*vcx, |shell, _cx| shell.project_editor().clone());
+        let model = editor.read_with(&*vcx, |editor, cx| editor.model().clone());
+        model.update(&mut vcx, |model, cx| {
+            // Missing sources fail per page at export time; the run
+            // is held below so those results never finalize it.
+            for name in ["missing-a.png", "missing-b.png"] {
+                model.add_image(dir.join(name).display().to_string(), 10.0, 10.0, cx);
+            }
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let out = dir.join("out");
+        editor.update(&mut vcx, |editor, cx| {
+            editor
+                .start_export(out.clone(), cx)
+                .expect("manual export starts");
+            // Hold the in-flight state: drop the consumer task so the
+            // producer's page results cannot finalize the run before
+            // the Cancel click, keeping the interaction deterministic.
+            editor.export_run().update(cx, |run, _cx| run.hold_for_test());
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let card = vcx
+            .debug_bounds(EXPORT_CARD_SELECTOR)
+            .expect("export card is drawn");
+        let scrim = vcx
+            .debug_bounds(EXPORT_SCRIM_SELECTOR)
+            .expect("export scrim is drawn");
+        let status = vcx
+            .debug_bounds(EXPORT_STATUS_SELECTOR)
+            .expect("export status line is drawn");
+        assert!(vcx.debug_bounds(EXPORT_PROGRESS_SELECTOR).is_some());
+        assert!(vcx.debug_bounds(EXPORT_PERCENT_SELECTOR).is_some());
+        assert!(vcx.debug_bounds(EXPORT_FOLDER_SELECTOR).is_some());
+        let cancel = vcx
+            .debug_bounds(EXPORT_CANCEL_SELECTOR)
+            .expect("export Cancel button is drawn");
+
+        // The card sits centered over the content; its lines paint
+        // inside it, as the Iced column did.
+        assert!(
+            f32::from(status.origin.y) >= f32::from(card.origin.y)
+                && f32::from(status.origin.y)
+                    < f32::from(card.origin.y) + f32::from(card.size.height),
+            "the status line paints inside the card"
+        );
+        assert!(
+            f32::from(cancel.origin.y) >= f32::from(card.origin.y)
+                && f32::from(cancel.origin.y) + f32::from(cancel.size.height)
+                    <= f32::from(card.origin.y) + f32::from(card.size.height),
+            "Cancel paints inside the card"
+        );
+        assert!(
+            f32::from(scrim.origin.y) >= f32::from(gpui_kit::component::TITLE_BAR_HEIGHT),
+            "the export scrim leaves the title bar band interactive"
+        );
+
+        vcx.simulate_mouse_down(cancel.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(cancel.center(), MouseButton::Left, Modifiers::default());
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert!(
+            vcx.debug_bounds(EXPORT_CARD_SELECTOR).is_none(),
+            "Cancel unmounts the export card"
+        );
+        assert!(
+            !editor.read_with(&*vcx, |editor, cx| editor.export_running(cx)),
+            "Cancel stops the run"
+        );
+        model.read_with(&*vcx, |model, _cx| {
+            assert_eq!(
+                model.status().as_str(),
+                "Export cancelled.",
+                "Cancel reports the legacy status line"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Issue #252 acceptance: an Open Project picker result from Home
     /// routes through the shell's `open_document_path` as a new
     /// document tab, and an existing dirty tab keeps its identity,
@@ -3082,6 +3304,97 @@ mod tests {
             Some(expected),
             "the picked path lands in the new tab"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// HM-01 (#333): a Home Series change retags the matching open
+    /// document tab model (dirty and unsaved) instead of writing the
+    /// file underneath the editor.
+    #[gpui_kit::test]
+    fn home_series_change_retags_an_open_document_tab(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let shell_focus = shell.read_with(&vcx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(&mut vcx, &shell_focus);
+        let model = shell
+            .read_with(&vcx, |shell, _cx| shell.document_tab_model(0))
+            .expect("document tab model");
+        let path = std::path::PathBuf::from("C:/books/keep-me.mmtl");
+        model.update(&mut vcx, |model, cx| model.mark_saved(path.clone(), cx));
+
+        let home = shell.read_with(&vcx, |shell, _cx| shell.home_view.clone());
+        home.update(&mut vcx, |home, cx| {
+            home.apply_series_local(
+                &gpui_kit::SharedString::from(path.to_string_lossy().into_owned()),
+                Some("Solo Leveling".to_string()),
+                cx,
+            );
+        });
+        vcx.run_until_parked();
+
+        assert_eq!(
+            model.read_with(&vcx, |model, _cx| model
+                .project()
+                .series()
+                .map(str::to_owned)),
+            Some("Solo Leveling".to_string()),
+            "the open tab takes the Home reassignment"
+        );
+        assert!(
+            model.read_with(&vcx, |model, _cx| model.is_dirty()),
+            "the open tab keeps the change unsaved, like the settings tab"
+        );
+        assert_eq!(
+            model.read_with(&vcx, |model, _cx| model.status().to_string()),
+            easyscanlate_settings::series::assignment_label(Some("Solo Leveling"))
+        );
+    }
+
+    /// HM-01 (#333): with no matching tab, the shell persists the tag
+    /// into the closed project's `.mmtl` on the background executor.
+    #[gpui_kit::test]
+    fn home_series_change_persists_to_a_closed_project(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-home-series-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("closed.mmtl");
+        easyscanlate_mmtl::save_mmtl(&easyscanlate_model::Project::new(), &[], &path)
+            .expect("seed project file");
+
+        let home = shell.read_with(&vcx, |shell, _cx| shell.home_view.clone());
+        home.update(&mut vcx, |home, cx| {
+            home.apply_series_local(
+                &gpui_kit::SharedString::from(path.to_string_lossy().into_owned()),
+                Some("Persisted".to_string()),
+                cx,
+            );
+        });
+
+        // The detached write runs off the foreground executor; poll the
+        // file briefly instead of assuming one scheduler pump completes
+        // the disk roundtrip.
+        let mut persisted = false;
+        for _ in 0..100 {
+            vcx.run_until_parked();
+            if easyscanlate_mmtl::load_mmtl(&path)
+                .is_ok_and(|loaded| loaded.project.series() == Some("Persisted"))
+            {
+                persisted = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(persisted, "the closed project's series tag was written");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3604,6 +3917,32 @@ mod tests {
         cx.run_until_parked();
         let (handle, shell) = ready(opening).expect("shell window opens");
         (VisualTestContext::from_window(handle, cx), shell)
+    }
+
+    /// Draw a just-opened dialog's entrance to rest so its painted
+    /// bounds and accessibility registration are stable (DL-02/DL-03).
+    fn settle_dialog(vcx: &mut gpui_kit::VisualTestContext, cx: &mut TestAppContext) {
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+    }
+
+    /// Labels of the dialogs registered in the last painted frame;
+    /// the dialog builder stores its plain-text title there
+    /// (gpui-component dialog.rs accessible_title).
+    fn dialog_labels(vcx: &mut gpui_kit::VisualTestContext) -> Vec<String> {
+        vcx.update(|window, _cx| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|node| node.role() == Some(gpui_kit::Role::Dialog))
+                .filter_map(|node| node.label().map(str::to_owned))
+                .collect()
+        })
     }
 
     fn create_document_tab(
@@ -4804,6 +5143,115 @@ mod tests {
             shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
             1,
             "cancel keeps the dirty tab (and the window)"
+        );
+    }
+
+    /// DL-03 (#428): the dirty-close dialog keeps Iced's copy
+    /// (confirm_close.rs:74-79) - the question quotes a single tab
+    /// name, a batch counts the blocking tabs and lists one quoted
+    /// row per tab, and the consequence line follows both. The
+    /// dialog's accessibility label pins the question text; the
+    /// painted body pins the listing and the consequence line.
+    #[gpui_kit::test]
+    fn close_dialog_quotes_the_tab_and_lists_every_blocking_tab(cx: &mut TestAppContext) {
+        use std::path::PathBuf;
+
+        use gpui_kit::{Modifiers, MouseButton};
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+
+        create_document_tab(&mut vcx, &shell_focus);
+        let first_model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("first tab model exists");
+        first_model.update(cx, |model, cx| {
+            model.mark_saved(PathBuf::from("chapter.mmtl"), cx);
+            let _ = model.set_series(Some("Dirty Series".to_owned()), cx);
+        });
+        cx.run_until_parked();
+        let first_title = shell.read_with(cx, |shell, cx| shell.document_tabs[0].title(cx));
+
+        assert!(!vcx.simulate_close(), "dirty window close must block");
+        settle_dialog(&mut vcx, cx);
+
+        assert_eq!(
+            dialog_labels(&mut vcx),
+            [format!("Save changes to \"{first_title}\"?")],
+            "one tab is named in quotes in the question"
+        );
+        let body = vcx
+            .debug_bounds(super::close_guard::CLOSE_BODY_SELECTOR)
+            .expect("close dialog body is drawn");
+        let consequence = vcx
+            .debug_bounds(super::close_guard::CLOSE_CONSEQUENCE_SELECTOR)
+            .expect("the consequence line is drawn");
+        assert!(
+            consequence.top() >= body.top() && consequence.bottom() <= body.bottom(),
+            "the consequence line lives in the body: body {body:?}, line {consequence:?}"
+        );
+        assert_eq!(
+            selector_bounds(&mut vcx, super::close_guard::close_tab_row_selector(0)),
+            None,
+            "a single target needs no per-tab row"
+        );
+
+        let cancel = vcx
+            .debug_bounds(super::close_guard::CLOSE_CANCEL_SELECTOR)
+            .expect("Cancel is drawn");
+        vcx.simulate_mouse_down(cancel.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(cancel.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        settle_dialog(&mut vcx, cx);
+
+        // A second dirty tab: the batch counts the targets and lists
+        // one quoted row per tab instead of joining names in a sentence.
+        create_document_tab(&mut vcx, &shell_focus);
+        let second_model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(1))
+            .expect("second tab model exists");
+        second_model.update(cx, |model, cx| {
+            model.mark_saved(PathBuf::from("chapter-2.mmtl"), cx);
+            let _ = model.set_series(Some("Dirty Series".to_owned()), cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            first_model.read_with(cx, |model, _cx| model.is_dirty())
+                && second_model.read_with(cx, |model, _cx| model.is_dirty()),
+            "both tabs are dirty"
+        );
+
+        vcx.update(|window, cx| {
+            shell_focus.dispatch_action(&super::commands::CloseAllTabs, window, cx);
+        });
+        cx.run_until_parked();
+        settle_dialog(&mut vcx, cx);
+
+        assert_eq!(
+            dialog_labels(&mut vcx),
+            [String::from("Save changes to 2 tabs?")],
+            "a batch counts the blocking tabs"
+        );
+        let first_row = selector_bounds(&mut vcx, super::close_guard::close_tab_row_selector(0))
+            .expect("first per-tab row is drawn");
+        let second_row = selector_bounds(&mut vcx, super::close_guard::close_tab_row_selector(1))
+            .expect("second per-tab row is drawn");
+        assert!(
+            second_row.top() > first_row.top(),
+            "per-tab rows stack: {first_row:?}, {second_row:?}"
+        );
+        assert_eq!(
+            selector_bounds(&mut vcx, super::close_guard::close_tab_row_selector(2)),
+            None,
+            "one row per blocking tab"
+        );
+        let consequence = vcx
+            .debug_bounds(super::close_guard::CLOSE_CONSEQUENCE_SELECTOR)
+            .expect("the consequence line follows the listing");
+        assert!(
+            consequence.top() > second_row.top(),
+            "the consequence line sits under the listing: row {second_row:?}, line {consequence:?}"
         );
     }
 

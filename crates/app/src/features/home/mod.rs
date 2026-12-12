@@ -27,6 +27,7 @@
 pub(crate) mod home_view;
 pub(crate) mod interactions;
 pub(crate) mod rows;
+pub(crate) mod series_cell;
 pub(crate) mod sidebar;
 pub(crate) mod states;
 

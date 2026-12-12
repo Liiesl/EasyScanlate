@@ -14,7 +14,7 @@
 //! unit suites run exactly once in the bin harness, as on
 //! main, and the tests below target only the gaps they do
 //! not cover:
-//! the 14/18/24 px zoom matrix (padding/layout, scroll anchor +
+//! the 14/18/24 px zoom matrix (flush layout, scroll anchor +
 //! layout revision, shaping-cache invalidation, editor rect),
 //! cross-feature mounted sequences (reveal-then-click on a later
 //! page, move-drag preview stability across a mid-drag scroll,
@@ -46,7 +46,6 @@ use easyscanlate_gpui::features::project::viewer::scroll;
 use easyscanlate_gpui::features::project::viewer::state::ViewerState;
 use easyscanlate_gpui::features::project::viewer::text::{EntryTextData, shape_entry_text};
 use easyscanlate_gpui::features::project::viewer::text_cache::TextCache;
-use easyscanlate_gpui::features::project::viewer::{viewer_page_padding, viewer_page_spacing};
 
 /// The three base sizes from the issue zoom matrix (settings
 /// ui_font_size values, which become the window rem size).
@@ -87,142 +86,235 @@ fn entry_data(id: u64, quad: Quad) -> EntryTextData {
     }
 }
 
-/// Acceptance (zoom matrix): at 14/18/24 px the rem-derived
-/// page padding and spacing scale linearly and the tile column
-/// width re-derives, instead of reusing the 16 px constants.
+/// Acceptance (zoom matrix, VW-02): zoom never reintroduces
+/// page insets or inter-page gaps. The content width is the
+/// 124 px viewport minus the fixed 10 px scrollbar gutter at
+/// every base size, the first page sits at y 0, and pages
+/// stack flush.
 #[test]
-fn zoom_matrix_padding_spacing_and_content_width() {
+fn zoom_matrix_flush_pages_and_scrollbar_gutter() {
     for rem in ZOOM_REMS {
-        let pad = viewer_page_padding(px(rem));
-        assert!(
-            approx(f32::from(pad), 0.75 * rem),
-            "padding at rem {rem}: {pad:?}"
-        );
-        assert_eq!(
-            viewer_page_spacing(px(rem)),
-            pad,
-            "spacing tracks padding at rem {rem}"
-        );
         let pages = vec![blank_page(0, 100.0, 100.0)];
-        let (_spans, _height, width) = layout_tiles(&pages, px(124.0), px(rem));
+        let (spans, _height, width) = layout_tiles(&pages, px(124.0));
         assert!(
-            approx(f32::from(width), 124.0 - 2.0 * 0.75 * rem),
+            approx(f32::from(width), 114.0),
             "content width at rem {rem}: {width:?}"
         );
+        assert_eq!(spans[0].y, px(0.0), "first page flush at rem {rem}");
     }
 }
 
-/// Acceptance (zoom matrix): stacked tile geometry at the
-/// three base sizes. 100x100 pages in a 124 px column:
-/// tile edge = 124 - 1.5*rem, first tile at 0.75*rem, pitch
-/// tile + 0.75*rem. The middle span top is the full column
-/// width (124) at every rem; total content height shrinks as
-/// padding grows because tiles shrink faster.
+/// Acceptance (zoom matrix, VW-02): stacked tile geometry is
+/// rem-independent because pages fill the 114 px column
+/// flush: 100x100 pages are 114 px tall, each starts where
+/// the previous one ended, and the content height is the sum.
 #[test]
 fn zoom_matrix_layout_tiles() {
     let pages: Vec<PageView> = (0..3).map(|id| blank_page(id, 100.0, 100.0)).collect();
-    // (rem, padding, tile height, content height)
-    let cases = [
-        (14.0, 10.5, 103.0, 351.0),
-        (18.0, 13.5, 97.0, 345.0),
-        (24.0, 18.0, 88.0, 336.0),
-    ];
-    for (rem, pad, tile, content) in cases {
-        let (spans, height, width) = layout_tiles(&pages, px(124.0), px(rem));
-        assert!(approx(f32::from(width), tile), "rem {rem} width {width:?}");
+    for rem in ZOOM_REMS {
+        let (spans, height, width) = layout_tiles(&pages, px(124.0));
+        assert!(approx(f32::from(width), 114.0), "rem {rem} width {width:?}");
         assert_eq!(spans.len(), 3);
         for (index, span) in spans.iter().enumerate() {
-            let want_y = pad + index as f32 * (tile + pad);
+            let want_y = index as f32 * 114.0;
             assert!(
                 approx(f32::from(span.y), want_y),
                 "rem {rem} span {index} y {:?} vs {want_y}",
                 span.y
             );
             assert!(
-                approx(f32::from(span.height), tile),
-                "rem {rem} span {index} height {:?} vs {tile}",
+                approx(f32::from(span.height), 114.0),
+                "rem {rem} span {index} height {:?}",
                 span.height
             );
         }
         assert!(
-            approx(f32::from(height), content),
-            "rem {rem} content height {height:?} vs {content}"
+            approx(f32::from(height), 342.0),
+            "rem {rem} content height {height:?}"
         );
     }
 }
 
+/// Acceptance (VW-02 visual gate): pages stack flush at the
+/// leading edge with no inter-page gap, reserving only the
+/// legacy 10 px scrollbar gutter (8 px track + 2 px margin).
+/// In Compare the pair gap is therefore the legacy 12 px
+/// (left pane gutter + 2 px row gap), not an extra
+/// 2 x 0.75 rem inset. A mounted marquee pressed 2 px inside
+/// the page's leading edge selects there, proving the page
+/// actually starts at the viewport edge.
+#[gpui_kit::test]
+fn pages_stack_flush_with_scrollbar_gutter(cx: &mut gpui_kit::TestAppContext) {
+    use easyscanlate_gpui::features::project::viewer::scroll::{SCROLLBAR_MARGIN, SCROLLBAR_WIDTH};
+    use gpui_kit::{Modifiers, MouseButton, point};
+
+    let gutter = SCROLLBAR_WIDTH + SCROLLBAR_MARGIN;
+    let pages: Vec<PageView> = (0..3).map(|id| blank_page(id, 100.0, 100.0)).collect();
+    for viewport_width in [124.0_f32, 412.0, 800.0] {
+        let (spans, content, width) = layout_tiles(&pages, px(viewport_width));
+        assert!(
+            approx(f32::from(width), viewport_width - gutter),
+            "content width {width:?} at viewport {viewport_width}"
+        );
+        assert_eq!(spans[0].y, px(0.0), "first page flush at the content top");
+        for pair in spans.windows(2) {
+            assert_eq!(
+                pair[1].y,
+                pair[0].y + pair[0].height,
+                "no inter-page gap at viewport {viewport_width}"
+            );
+        }
+        assert!(
+            approx(f32::from(content), f32::from(width) * 3.0),
+            "content height is the stacked sum at {viewport_width}"
+        );
+    }
+
+    // Compare: split over a 320 px viewport, then confirm the
+    // pair gap is the left pane's gutter plus the row gap.
+    let compare = CompareConfig {
+        mode: EditorViewMode::Compare,
+        ..CompareConfig::default()
+    };
+    let panes = compare.panes(bounds(0.0, 0.0, 320.0, 600.0));
+    assert_eq!(panes.len(), 2, "compare splits into two panes");
+    let left_width = panes[0].bounds.size.width;
+    let (_, _, left_content) = layout_tiles(&pages, left_width);
+    let left_page_right = panes[0].bounds.origin.x + left_content;
+    let pair_gap = panes[1].bounds.origin.x - left_page_right;
+    assert!(
+        approx(f32::from(pair_gap), 12.0),
+        "compare pair gap is gutter + pane gap: {pair_gap:?}"
+    );
+    for pane in &panes {
+        let (_, _, width) = layout_tiles(&pages, pane.bounds.size.width);
+        assert!(
+            approx(f32::from(width), f32::from(pane.bounds.size.width) - gutter),
+            "each pane reserves only the scrollbar gutter"
+        );
+    }
+
+    // Mounted: a marquee 2 px inside the page's left/top edge
+    // captures the drag, so the raster is flush, not inset.
+    cx.update(init_app);
+    let state = cx.new(|_| ViewerState::new());
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let record = seen.clone();
+    let _subscription = cx.update(|app| {
+        app.subscribe(&state, move |_entity, event: &ManualEvent, _app| {
+            record.borrow_mut().push(event.clone());
+        })
+    });
+    let host_pages = Rc::new(vec![blank_page(0, 100.0, 100.0)]);
+    let host_state = state.clone();
+    let (_host, vcx) = cx.add_window_view(move |_window, _cx| ViewerHost {
+        pages: host_pages,
+        state: host_state,
+        manual_mode: ManualToolMode::Ocr,
+        compare: CompareConfig::default(),
+        selected: None,
+        overlay_text_hidden: false,
+    });
+    vcx.update(|window, cx| window.render_frame(cx));
+
+    let viewport = state
+        .read_with(vcx, |state, _cx| state.viewport_bounds())
+        .expect("prepaint publishes viewport bounds");
+    let content = 124.0 - gutter;
+    let scale = content / 100.0;
+    let press = point(viewport.origin.x + px(2.0), viewport.origin.y + px(2.0));
+    let release = point(viewport.origin.x + px(20.0), viewport.origin.y + px(20.0));
+    vcx.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());
+    vcx.simulate_mouse_move(release, Some(MouseButton::Left), Modifiers::default());
+    vcx.simulate_mouse_up(release, MouseButton::Left, Modifiers::default());
+    vcx.run_until_parked();
+
+    let events = seen.borrow();
+    assert_eq!(events.len(), 1, "flush press starts one marquee: {events:?}");
+    let ManualEvent::SelectionCompleted { spans, .. } = &events[0] else {
+        panic!("expected SelectionCompleted, got {:?}", events[0]);
+    };
+    assert_eq!(spans.len(), 1);
+    assert!(
+        approx(spans[0].rect.x, 2.0 / scale),
+        "selection anchors at x 2 px from the viewport edge: {:?}",
+        spans[0].rect
+    );
+    assert!(
+        approx(spans[0].rect.y, 2.0 / scale),
+        "selection anchors at y 2 px from the content top: {:?}",
+        spans[0].rect
+    );
+}
+
 /// Acceptance (zoom): the retained scroll anchor and the
 /// layout revision across the full 14 -> 18 -> 24 -> 24 -> 14
-/// sequence, driven with the real per-rem content heights from
-/// layout_tiles. Each rem change restores the offset from
-/// the previous centre anchor (never the stale absolute
-/// offset) and bumps the revision exactly once; a repeat
-/// measurement at the same rem bumps nothing and keeps the
-/// offset. A content height that fits the viewport clamps
-/// the offset to zero.
+/// sequence. With flush pages the content height no longer
+/// changes with rem, so a zoom keeps the absolute offset and
+/// bumps the revision exactly once (cached text layout is
+/// rem-keyed); a repeat at the same rem bumps nothing and
+/// keeps the offset. A real content height change (resize /
+/// Compare) restores the centre anchor, and content that
+/// fits the viewport clamps the offset to zero.
 #[test]
 fn zoom_matrix_anchor_revision_and_clamp() {
     let pages: Vec<PageView> = (0..10).map(|id| blank_page(id, 100.0, 100.0)).collect();
     let frame = bounds(0.0, 0.0, 124.0, 224.0);
     let viewport_height = px(224.0);
-    let content_at = |rem: f32| layout_tiles(&pages, px(124.0), px(rem)).1;
+    let content = layout_tiles(&pages, px(124.0)).1;
+    assert!(approx(f32::from(content), 1140.0), "ten flush pages: {content:?}");
 
     let mut state = ViewerState::new();
-    let content14 = content_at(14.0);
-    let offset14 = state.resolve_offset_for_measurement(px(400.0), frame, content14, px(14.0));
+    let offset14 = state.resolve_offset_for_measurement(px(400.0), frame, content, px(14.0));
     assert_eq!(state.layout_revision(), 1, "first measurement lays out");
     assert_eq!(state.last_rem_size(), Some(px(14.0)));
     assert!(approx(f32::from(offset14), 400.0), "offset starts at 400: {offset14:?}");
 
-    // 14 -> 18: anchor-restored, not the stale 400.
-    let anchor14 = scroll::normalized_center_anchor(offset14, content14, viewport_height);
-    let content18 = content_at(18.0);
-    let offset18 = state.resolve_offset_for_measurement(offset14, frame, content18, px(18.0));
-    let want18 = scroll::offset_from_normalized_anchor(anchor14, content18, viewport_height);
+    // 14 -> 18: same content height, offset kept, revision
+    // bumped once so rem-keyed text layout re-derives.
+    let offset18 = state.resolve_offset_for_measurement(offset14, frame, content, px(18.0));
     assert!(
-        approx(f32::from(offset18), f32::from(want18)),
-        "rem 18 restores anchor: {offset18:?} vs {want18:?}"
-    );
-    assert!(
-        !approx(f32::from(offset18), 400.0),
-        "anchor restoration actually moved the offset from the stale value"
+        approx(f32::from(offset18), 400.0),
+        "flush layout keeps the offset across a zoom: {offset18:?}"
     );
     assert_eq!(state.layout_revision(), 2, "rem change bumps revision once");
     assert_eq!(state.last_rem_size(), Some(px(18.0)));
 
     // Repeat at 18: no revision bump, offset kept.
-    let again18 = state.resolve_offset_for_measurement(offset18, frame, content18, px(18.0));
+    let again18 = state.resolve_offset_for_measurement(offset18, frame, content, px(18.0));
     assert!(approx(f32::from(again18), f32::from(offset18)), "same rem keeps offset");
     assert_eq!(state.layout_revision(), 2, "same rem does not relayout");
 
-    // 18 -> 24 -> 14: revision bumps on each change only,
-    // and each step restores from the previous centre anchor.
-    let anchor18 = scroll::normalized_center_anchor(offset18, content18, viewport_height);
-    let content24 = content_at(24.0);
-    let offset24 = state.resolve_offset_for_measurement(offset18, frame, content24, px(24.0));
-    let want24 = scroll::offset_from_normalized_anchor(anchor18, content24, viewport_height);
-    assert!(
-        approx(f32::from(offset24), f32::from(want24)),
-        "rem 24 restores anchor: {offset24:?} vs {want24:?}"
-    );
+    let offset24 = state.resolve_offset_for_measurement(offset18, frame, content, px(24.0));
+    assert!(approx(f32::from(offset24), 400.0), "rem 24 keeps the offset");
     assert_eq!(state.layout_revision(), 3);
-    let anchor24 = scroll::normalized_center_anchor(offset24, content24, viewport_height);
-    let offset_back14 =
-        state.resolve_offset_for_measurement(offset24, frame, content14, px(14.0));
-    let want_back14 = scroll::offset_from_normalized_anchor(anchor24, content14, viewport_height);
-    assert!(
-        approx(f32::from(offset_back14), f32::from(want_back14)),
-        "zoom back to 14 restores anchor: {offset_back14:?} vs {want_back14:?}"
-    );
+    let offset_back14 = state.resolve_offset_for_measurement(offset24, frame, content, px(14.0));
+    assert!(approx(f32::from(offset_back14), 400.0), "zoom back keeps the offset");
     assert_eq!(state.layout_revision(), 4, "zooming back to 14 is a new change");
     assert_eq!(state.last_rem_size(), Some(px(14.0)));
+
+    // A content height change restores the centre anchor
+    // (a Compare split halves every page).
+    let anchor = scroll::normalized_center_anchor(offset_back14, content, viewport_height);
+    let halved = px(f32::from(content) * 0.5);
+    let restored =
+        state.resolve_offset_for_measurement(offset_back14, frame, halved, px(14.0));
+    let want = scroll::offset_from_normalized_anchor(anchor, halved, viewport_height);
+    assert!(
+        approx(f32::from(restored), f32::from(want)),
+        "content change restores anchor: {restored:?} vs {want:?}"
+    );
+    assert!(
+        !approx(f32::from(restored), 400.0),
+        "anchor restoration actually moved the offset"
+    );
 
     // Clamp: content shorter than the viewport pins offset 0
     // at every rem.
     let short: Vec<PageView> = vec![blank_page(0, 100.0, 100.0)];
     let mut clamped = ViewerState::new();
     for rem in ZOOM_REMS {
-        let content = layout_tiles(&short, px(124.0), px(rem)).1;
+        let content = layout_tiles(&short, px(124.0)).1;
         let offset = clamped.resolve_offset_for_measurement(px(500.0), frame, content, px(rem));
         assert_eq!(offset, px(0.0), "short content clamps at rem {rem}");
     }
@@ -230,8 +322,9 @@ fn zoom_matrix_anchor_revision_and_clamp() {
 
 /// Acceptance (editor-rect, zoom): the inline editor rect is
 /// frame-accurate at 14/18/24 px and follows scroll at each
-/// size (offset read this render; only a window resize lags
-/// one frame, pinned by the inline_editor suite).
+/// size. With flush pages the rect is rem-independent: the
+/// page starts at the viewport edge and only the 10 px
+/// scrollbar gutter narrows it.
 #[test]
 fn zoom_matrix_editor_rect_follows_scroll() {
     let pages = vec![{
@@ -240,26 +333,24 @@ fn zoom_matrix_editor_rect_follows_scroll() {
         page
     }];
     let viewport = bounds(0.0, 0.0, 224.0, 300.0);
+    let scale = (224.0 - 10.0) / 200.0;
     for rem in ZOOM_REMS {
-        let pad = 0.75 * rem;
-        let scale = (224.0 - 2.0 * pad) / 200.0;
         for scroll in [0.0_f32, 30.0] {
             let rect = editing_rect(
                 &pages,
                 Some(viewport),
                 px(scroll),
-                px(rem),
                 CompareConfig::default(),
                 EntryId(1),
             )
             .expect("entry resolves at every zoom");
             assert!(
-                approx(f32::from(rect.origin.x), pad + 20.0 * scale),
+                approx(f32::from(rect.origin.x), 20.0 * scale),
                 "rem {rem} scroll {scroll} x {:?}",
                 rect.origin.x
             );
             assert!(
-                approx(f32::from(rect.origin.y), pad + 40.0 * scale - scroll),
+                approx(f32::from(rect.origin.y), 40.0 * scale - scroll),
                 "rem {rem} scroll {scroll} y {:?}",
                 rect.origin.y
             );
@@ -282,7 +373,6 @@ fn zoom_matrix_editor_rect_follows_scroll() {
             &pages,
             None,
             px(0.0),
-            px(16.0),
             CompareConfig::default(),
             EntryId(1),
         )
@@ -387,7 +477,7 @@ fn reveal_then_click_selects_entry_on_second_page(cx: &mut gpui_kit::TestAppCont
     use gpui_kit::{Modifiers, MouseButton, point};
 
     cx.update(init_app);
-    let mut pages: Vec<PageView> = (0..3).map(|id| blank_page(id, 100.0, 300.0)).collect();
+    let mut pages: Vec<PageView> = (0..3).map(|id| blank_page(id, 100.0, 100.0)).collect();
     pages[2].entries = vec![entry_data(9, Quad::from_xyxy(10.0, 10.0, 90.0, 90.0))];
     let pages = Rc::new(pages);
     let state = cx.new(|_| ViewerState::new());
@@ -412,9 +502,7 @@ fn reveal_then_click_selects_entry_on_second_page(cx: &mut gpui_kit::TestAppCont
     });
     vcx.update(|window, cx| window.render_frame(cx));
 
-    let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
-    let (spans, _content, column_width) = layout_tiles(&pages, px(124.0), px(rem));
-    let pad = 0.75 * rem;
+    let (spans, _content, column_width) = layout_tiles(&pages, px(124.0));
 
     // Reveal page 2 through the retained seam, then repaint.
     let revealed = vcx.update(|_window, cx| {
@@ -435,10 +523,11 @@ fn reveal_then_click_selects_entry_on_second_page(cx: &mut gpui_kit::TestAppCont
         .expect("viewport published");
 
     // Entry centre in window space through the same tile
-    // geometry prepaint used (quad centre 50,50 of 100x300).
+    // geometry prepaint used (quad centre 50,50 of 100x100,
+    // page flush at the viewport leading edge).
     let scale = f32::from(column_width) / 100.0;
     let centre = point(
-        viewport.origin.x + px(pad + 50.0 * scale),
+        viewport.origin.x + px(50.0 * scale),
         viewport.origin.y + px(f32::from(spans[2].y) - f32::from(offset) + 50.0 * scale),
     );
     vcx.simulate_mouse_down(centre, MouseButton::Left, Modifiers::default());
@@ -492,16 +581,16 @@ fn patch_selection_hides_entry_overlays_and_hits(cx: &mut gpui_kit::TestAppConte
     });
     vcx.update(|window, cx| window.render_frame(cx));
 
-    let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
-    let pad = 0.75 * rem;
-    let (spans, _content, column_width) = layout_tiles(&pages, px(124.0), px(rem));
+    // VW-02: flush pages; only the 10px scrollbar gutter
+    // narrows the tile column.
+    let (spans, _content, column_width) = layout_tiles(&pages, px(124.0));
     let viewport = state
         .read_with(vcx, |state, _cx| state.viewport_bounds())
         .expect("viewport published");
     let offset = state.read_with(vcx, |state, _cx| state.scroll_offset_y());
     let scale = f32::from(column_width) / 100.0;
     let centre = point(
-        viewport.origin.x + px(pad + 50.0 * scale),
+        viewport.origin.x + px(50.0 * scale),
         viewport.origin.y + px(f32::from(spans[0].y) - f32::from(offset) + 50.0 * scale),
     );
     let click = |cx: &mut gpui_kit::VisualTestContext| {
@@ -594,13 +683,11 @@ fn move_drag_preview_stable_across_mid_drag_scroll(cx: &mut gpui_kit::TestAppCon
     let viewport = state
         .read_with(vcx, |state, _cx| state.viewport_bounds())
         .expect("prepaint publishes viewport bounds");
-    let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
-    let pad = 0.75 * rem;
-    let scale = (124.0 - 2.0 * pad) / 1000.0;
+    let scale = (124.0 - 10.0) / 1000.0;
     let at_image = |x: f32, y: f32| {
         point(
-            viewport.origin.x + px(pad + x * scale),
-            viewport.origin.y + px(pad + y * scale),
+            viewport.origin.x + px(x * scale),
+            viewport.origin.y + px(y * scale),
         )
     };
     let centre = at_image(200.0, 150.0);
@@ -723,18 +810,17 @@ fn manual_marquee_with_stored_compare_uses_view_pane(cx: &mut gpui_kit::TestAppC
     let viewport = state
         .read_with(vcx, |state, _cx| state.viewport_bounds())
         .expect("prepaint publishes viewport bounds");
-    let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
-    let pad = 0.75 * rem;
-    // Full-width tile scale (124 column), NOT the compare
-    // half pane: the whole point of the forced-View layout.
-    let scale = (124.0 - 2.0 * pad) / 100.0;
+    // Full-width tile scale (124 column minus the scrollbar
+    // gutter), NOT the compare half pane: the whole point of
+    // the forced-View layout.
+    let scale = (124.0 - 10.0) / 100.0;
     let press = point(
-        viewport.origin.x + px(pad + 10.0),
-        viewport.origin.y + px(pad + 10.0),
+        viewport.origin.x + px(10.0),
+        viewport.origin.y + px(10.0),
     );
     let release = point(
-        viewport.origin.x + px(pad + 40.0),
-        viewport.origin.y + px(pad + 35.0),
+        viewport.origin.x + px(40.0),
+        viewport.origin.y + px(35.0),
     );
     vcx.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());
     vcx.simulate_mouse_move(release, Some(MouseButton::Left), Modifiers::default());
@@ -912,8 +998,8 @@ fn light_dark_screenshots_are_deterministic_and_theme_sensitive() {
     };
     // Device-pixel samples (scale factor 2): page 0 centre
     // at logical (130,130); page 1 strip at logical
-    // (130,280) -- its tile top is logical y=260 at every
-    // rem in a 260-wide window, clipped by the 300 height.
+    // (130,280) -- flush pages make its tile top logical
+    // y=250 in a 260-wide window, clipped by the 300 height.
     let sample = |img: &image::RgbaImage, x: u32, y: u32| -> [u8; 3] {
         let p = img.get_pixel(x, y);
         // Un-swap BGRA readback (see page_color_pixels).
