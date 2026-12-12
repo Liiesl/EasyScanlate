@@ -49,7 +49,14 @@ pub(crate) fn open_shell_window(
     // P0-02/D8): TitleBar::window_options() suppresses the native
     // decorations and lets the bar own dragging/caption buttons. No
     // native-decorations fallback is wired anywhere.
-    open_window(TitleBar::window_options(), cx, move |window, cx| {
+    // Window persistence (P7-05, #160): only the bounds are
+    // overridden - the TitleBar options otherwise pass through
+    // unchanged. Restored bounds are clamped to the visible
+    // displays; None (no/invalid store) keeps the platform's
+    // centered default placement.
+    let mut options = TitleBar::window_options();
+    options.window_bounds = crate::shell::window_state::restored_window_bounds(cx);
+    open_window(options, cx, move |window, cx| {
         cx.new(move |cx| AppShell::new(window, cx, startup))
     })
 }
