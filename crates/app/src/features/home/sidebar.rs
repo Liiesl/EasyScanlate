@@ -265,7 +265,7 @@ impl RenderOnce for HomeSidebar {
                 RECENT_ITEM_ID,
                 recent_label(self.recent_count),
                 is_recent,
-                None,
+                Some(RECENT_ITEM_ID),
                 recent_handler,
             ));
 
