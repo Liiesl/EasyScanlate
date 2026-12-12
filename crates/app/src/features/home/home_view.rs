@@ -1706,7 +1706,8 @@ mod tests {
     use easyscanlate_settings::series::TrackedProject;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, MouseButton, Modifiers, TestAppContext, VisualTestContext, px,
+        AppContext as _, Focusable as _, MouseButton, Modifiers, TestAppContext,
+        VisualTestContext, px,
     };
 
     use super::super::rows::HOME_LIST_HEADER_SELECTOR;
