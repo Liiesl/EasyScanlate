@@ -1438,13 +1438,15 @@ fn subscribe_styling_event(
 /// visibility requests apply to the editor-owned state (the
 /// single owner; set_show_inpaint_layer also mirrors back to
 /// the panel and the viewer), a row selection clears the OCR
-/// entry selection (legacy handle_inpaint_click parity), and
-/// a panel delete drops the patch's PageCache layer and its
+/// entry selection (legacy handle_inpaint_click parity), a
+/// panel delete drops the patch's PageCache layer and its
 /// retained save file so the viewer stops painting it and a
 /// later save cannot resurrect it. The reverse direction -
 /// selecting an entry clears the patch selection - lives in
 /// sync_selected_to_panels (#295); this subscriber ignores
-/// SelectionChanged(None), so the two paths cannot loop.
+/// SelectionChanged(None), so the two paths cannot loop. A
+/// selected-row Repaint (#293) starts the run-backed
+/// replacement through the same editor-owned wiring.
 /// Re-created whenever a dock restore rebuilds the panel, like
 /// subscribe_results_selection.
 fn subscribe_layers_events(
@@ -1470,6 +1472,11 @@ fn subscribe_layers_events(
                 ..
             } => {
                 this.on_inpaint_patch_deleted(*image_id, *bounds, cx);
+            }
+            LayersPanelEvent::RepaintRequested {
+                image_id, ordinal, ..
+            } => {
+                this.start_layers_repaint(*image_id, *ordinal, cx);
             }
         }
     })
@@ -2268,6 +2275,38 @@ impl ProjectEditor {
         };
         let snapshot = wiring.snapshot(cx);
         let _ = self.start_background_inpaint(wiring.dispatch(), &snapshot, cx);
+    }
+
+    /// Start the Layers panel's Repaint for one patch
+    /// (issue #293). The panel reports only the stable address
+    /// (page + per-page ordinal); the editor owns the wiring,
+    /// takes the submit-time snapshot, and hands the job to the
+    /// run, which replaces the patch only after the fresh unit
+    /// commits (cancel/failure keeps the original). Without
+    /// engine wiring the build reports the run as unavailable
+    /// instead of pretending to start.
+    pub(crate) fn start_layers_repaint(
+        &mut self,
+        image_id: ImageId,
+        ordinal: usize,
+        cx: &mut Context<Self>,
+    ) {
+        // Legacy handler gate: any bulk run refuses the repaint
+        // before dispatch (the panel also disables the control).
+        if self.bulk_busy(cx) {
+            self.model.update(cx, |model, cx| {
+                model.set_status("Wait for current task to finish.", cx);
+            });
+            return;
+        }
+        let Some(wiring) = self.engine_wiring.clone() else {
+            self.model.update(cx, |model, cx| {
+                model.set_status("Inpaint is not available in this build.", cx);
+            });
+            return;
+        };
+        let snapshot = wiring.snapshot(cx);
+        let _ = self.repaint_inpaint_patch(image_id, ordinal, wiring.dispatch(), &snapshot, cx);
     }
 
     /// Start a manual inpaint over the accumulated marquee
@@ -3180,6 +3219,13 @@ impl Render for ProjectEditor {
         styling_panel.update(cx, |panel, _cx| {
             panel.set_inpaint_state(styling_backend, styling_busy, styling_settings);
         });
+        // Layers Repaint (#293): mirror the same bulk-busy gate
+        // so the selected row's action disables while any run is
+        // in flight (the legacy enabled state).
+        let layers_panel = self.layers_panel.clone();
+        layers_panel.update(cx, |panel, _cx| {
+            panel.set_bulk_busy(styling_busy);
+        });
         div()
             .debug_selector(|| EDITOR_SELECTOR.to_string())
             .track_focus(&self.focus_handle)
@@ -3247,7 +3293,8 @@ mod tests {
     use crate::features::project::page_cache::PageInpaintLayer;
     use crate::features::project::panels::actions::{ACTIONS_BAR_SELECTOR, OCR_BUTTON_SELECTOR};
     use crate::features::project::panels::layers::{
-        LAYERS_VISIBILITY_SELECTOR, layer_delete_selector, layer_row_selector,
+        LAYERS_VISIBILITY_SELECTOR, layer_delete_selector, layer_repaint_selector,
+        layer_row_selector,
     };
     use crate::features::project::runs::export::ExportPageResult;
     use crate::features::project::toolbar::{
@@ -4580,6 +4627,50 @@ mod tests {
             assert_eq!(
                 model.status().to_string(),
                 "Inpaint is not available in this build."
+            );
+        });
+    }
+
+    /// Acceptance (#293): the selected Layers row's Repaint
+    /// reaches the editor-owned handler through the panel event;
+    /// a standalone editor (no shell wiring) reports the run as
+    /// unavailable instead of silently doing nothing.
+    #[gpui_kit::test]
+    fn layer_repaint_request_reports_unavailable_without_wiring(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let image_id = model.update(cx, |model, cx| {
+            model.add_image("page.png", 900.0, 1200.0, cx)
+        });
+        let patch = model.update(cx, |model, cx| {
+            model.add_inpaint_patch(image_id, [10.0, 20.0, 30.0, 40.0], cx)
+        });
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        redraw(&mut vcx);
+
+        let row_selector = static_selector(layer_row_selector(patch));
+        let repaint_selector = static_selector(layer_repaint_selector(patch));
+        assert!(
+            vcx.debug_bounds(repaint_selector).is_none(),
+            "Repaint waits for the row selection"
+        );
+        click_selector(&mut vcx, row_selector);
+        redraw(&mut vcx);
+        click_selector(&mut vcx, repaint_selector);
+        redraw(&mut vcx);
+
+        model.read_with(vcx, |model, _cx| {
+            assert_eq!(
+                model.status().to_string(),
+                "Inpaint is not available in this build."
+            );
+        });
+        editor.read_with(vcx, |editor, cx| {
+            assert!(
+                !editor.layers_panel().read(cx).bulk_busy(),
+                "the idle editor does not gate the row"
             );
         });
     }
