@@ -34,17 +34,21 @@
 //! - Escape cancels: the draft is dropped with the
 //!   session, the model is untouched, focus returns to
 //!   the panel handle.
-//! - Blur commits: focus leaving the textarea for a
-//!   sibling control (the kit InputEvent::Blur plus a
-//!   direct on_blur guard on the textarea handle,
-//!   take()-deduped; clicking a picker commits like
-//!   Enter, matching the settings inputs and the legacy
-//!   behaviour where clicked-away edits were already in
-//!   the model. Focusing the panel root itself (clicked
-//!   panel chrome) delivers no blur callbacks for the
-//!   descendant textarea, so Enter/Escape at panel level
-//!   commit/cancel the deferred draft instead (see the
-//!   guard in mod.rs). Selecting or opening a different entry
+//! - Blur commits: focus leaving the textarea commits
+//!   like Enter (settings-input precedent, legacy parity
+//!   where clicked-away edits were already in the model).
+//!   GPUI blur callbacks (the kit InputEvent::Blur and a
+//!   direct on_blur guard, both retained take()-deduped)
+//!   do not deliver for a textarea inside the virtual
+//!   list, so the deterministic paths are interaction
+//!   commits owned by this panel: picker applies, row
+//!   presses, mode switches, and panel-root mouse-down
+//!   (row presses and editor clicks stop propagation
+//!   before it). Focusing the panel root itself (clicked
+//!   panel chrome) likewise delivers no blur callbacks,
+//!   so Enter/Escape at panel level commit/cancel the
+//!   deferred draft instead (see the guard in mod.rs).
+//!   Selecting or opening a different entry
 //!   commits the open session first (windowless path: the
 //!   triggering interaction owns focus after that point).
 //! - Switching to Translate mode commits the open session
@@ -292,7 +296,7 @@ mod tests {
     };
 
     use super::panel_edit_selector;
-    use super::super::{PROFILE_PICKER_SELECTOR, ResultsPanel, ResultsPanelMode};
+    use super::super::{ResultsPanel, ResultsPanelMode};
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
 
@@ -450,36 +454,55 @@ mod tests {
         assert!(panel_focused(&mut vcx, &panel), "focus returns to the panel");
     }
 
-    /// Blur commits (the settings-input precedent): moving
-    /// focus to a sibling control writes the draft.
+    /// Click-away commits (the settings-input blur
+    /// precedent, delivered by interaction): applying a
+    /// picker pick commits the open draft first, then
+    /// applies the pick.
     #[gpui_kit::test]
-    fn blur_commits_the_draft(cx: &mut TestAppContext) {
+    fn picker_pick_commits_the_draft_first(cx: &mut TestAppContext) {
         let (model, ids) = model_with_entries(cx, &[("alpha", 0.0)]);
         let (panel, mut vcx) = panel_on(cx, model.clone());
         draw(&mut vcx);
 
         open_edit(&panel, &mut vcx, ids[0]);
         let state = edit_state(cx, &panel);
-        assert!(editor_focused(&mut vcx, &state), "editor focused before blur");
-        set_draft(&mut vcx, &state, "blurred write");
+        assert!(editor_focused(&mut vcx, &state), "editor focused before pick");
+        set_draft(&mut vcx, &state, "picked write");
 
-        // Click away to a sibling control (the Edit-mode
-        // profile picker): focus leaves the textarea for a
-        // sibling subtree and the draft commits on blur -
-        // the realistic click-away-to-a-control path.
-        let bounds = vcx
-            .debug_bounds(PROFILE_PICKER_SELECTOR)
-            .expect("profile picker drawn");
+        panel.update(cx, |panel, cx| {
+            panel.apply_base_pick(easyscanlate_model::ProfileId(0), cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(display_text(cx, &model, ids[0]), "picked write");
+        assert_eq!(editing(cx, &panel), None, "session closed by the pick");
+    }
+
+    /// Clicking inside the editor itself does not commit:
+    /// the panel-root click-away handler never sees the
+    /// press (the textarea stops propagation), so caret
+    /// placement keeps the session and draft alive.
+    #[gpui_kit::test]
+    fn clicking_the_editor_keeps_editing(cx: &mut TestAppContext) {
+        let (model, ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+
+        open_edit(&panel, &mut vcx, ids[0]);
+        let state = edit_state(cx, &panel);
+        set_draft(&mut vcx, &state, "still editing");
+
+        let selector: &'static str =
+            Box::leak(panel_edit_selector(ids[0]).into_boxed_str());
+        let bounds = vcx.debug_bounds(selector).expect("editor row drawn");
         vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
-        vcx.run_until_parked();
-        draw(&mut vcx);
-        vcx.run_until_parked();
+        cx.run_until_parked();
         draw(&mut vcx);
 
-        assert!(!editor_focused(&mut vcx, &state), "click moved focus out of the editor");
-        assert_eq!(display_text(cx, &model, ids[0]), "blurred write");
-        assert_eq!(editing(cx, &panel), None, "session closed on blur");
+        assert_eq!(editing(cx, &panel), Some(ids[0]), "session survives editor clicks");
+        let value = state.update(cx, |state, _cx| state.value().to_string());
+        assert_eq!(value, "still editing", "draft survives editor clicks");
     }
 
     /// An unchanged draft commits silently: no model write

@@ -366,15 +366,12 @@ impl ResultsPanel {
                 cx.notify();
             },
         ));
-        let profile_model = model.clone();
         subscriptions.push(cx.subscribe_in(
             &profile_select,
             window,
-            move |_this, _state, event, _window, cx| {
+            move |this, _state, event, _window, cx| {
                 if let SelectEvent::Confirm(Some(id)) = event {
-                    profile_model.update(cx, |model, cx| {
-                        model.select_profile(*id, cx);
-                    });
+                    this.apply_profile_pick(*id, cx);
                 }
             },
         ));
@@ -713,6 +710,9 @@ impl ResultsPanel {
     /// target that now equals the base back to the virtual
     /// placeholder for the current language.
     pub(crate) fn apply_base_pick(&mut self, id: ProfileId, cx: &mut Context<Self>) {
+        // Picker interaction commits any open edit draft
+        // first (#131 blur-by-interaction; see edit.rs).
+        self.commit_edit_session_deferred(cx);
         if self.base == Some(id) {
             return;
         }
@@ -730,6 +730,7 @@ impl ResultsPanel {
         selection: TargetProfileSelection,
         cx: &mut Context<Self>,
     ) {
+        self.commit_edit_session_deferred(cx);
         if self.target != selection {
             self.target = selection;
             cx.notify();
@@ -738,13 +739,17 @@ impl ResultsPanel {
 
     /// Language picker commitment.
     pub(crate) fn apply_lang_pick(&mut self, lang: SharedString, cx: &mut Context<Self>) {
+        self.commit_edit_session_deferred(cx);
         self.set_translate_lang(lang, cx);
     }
 
-    /// Profile picker commitment: select on the shared
-    /// model. The model event rebuilds the row snapshot and
-    /// the sync guard re-aligns this picker by value.
-    pub(crate) fn apply_profile_pick(&self, id: ProfileId, cx: &mut App) {
+    /// Profile picker commitment: commit any open edit
+    /// draft first (it belongs to the pre-pick selected
+    /// profile), then select on the shared model. The
+    /// model event rebuilds the row snapshot and the sync
+    /// guard re-aligns this picker by value.
+    pub(crate) fn apply_profile_pick(&mut self, id: ProfileId, cx: &mut Context<Self>) {
+        self.commit_edit_session_deferred(cx);
         self.model.update(cx, |model, cx| {
             model.select_profile(id, cx);
         });
@@ -753,7 +758,8 @@ impl ResultsPanel {
     /// Model combobox commitment: select provider+model on
     /// the shared session in one step (its merged-picker
     /// behavior; no notification when unchanged).
-    pub(crate) fn apply_model_pick(&self, value: ModelValue, cx: &mut App) {
+    pub(crate) fn apply_model_pick(&mut self, value: ModelValue, cx: &mut Context<Self>) {
+        self.commit_edit_session_deferred(cx);
         self.session.update(cx, |session, cx| {
             session.select_model(value.provider_id.clone(), value.model_id.clone(), cx);
         });
@@ -1017,6 +1023,17 @@ impl Render for ResultsPanel {
             .on_key_down(cx.listener(|this, event, _window, cx| {
                 this.on_key_down(event, cx);
             }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _event, _window, cx| {
+                // Click-away commit (#131): presses that
+                // reach the panel root (chrome, padding,
+                // controls that do not stop propagation)
+                // commit any open draft. Row presses stop
+                // propagation in their handler; clicks inside
+                // the textarea are stopped by the editor.
+                if this.edit_session.is_some() {
+                    this.commit_edit_session_deferred(cx);
+                }
+            }))
             .debug_selector(|| RESULTS_PANEL_SELECTOR.to_string())
             .flex()
             .flex_col()
@@ -1140,6 +1157,12 @@ impl Render for ResultsPanel {
                             entity.update(cx, |this, cx| {
                                 this.handle_row_mouse_down(id, event, window, cx);
                             });
+                            // The row handler owns row presses
+                            // (including any deferred draft commit
+                            // and double-click open); keep the
+                            // bubbling press off the panel root
+                            // mouse-down commit below.
+                            cx.stop_propagation();
                         });
                     // The editing row swaps its read-only
                     // presentation for the retained
