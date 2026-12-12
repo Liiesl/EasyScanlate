@@ -56,6 +56,7 @@
 //! content and the last completion wins.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use easyscanlate_model::Project;
 use gpui_kit::{App, AppContext as _, Context, Entity};
@@ -246,9 +247,34 @@ fn handle_open_decision(
     true
 }
 
+/// Splash status cadence (P8 SH-01): the legacy 6s loop advances
+/// five stages at 1.2s each.
+const LOADING_STATUS_INTERVAL: Duration = Duration::from_millis(1200);
+
 /// Spawn the off-thread load for an already-decided open and
-/// apply its result through the (weak) model handle.
+/// apply its result through the (weak) model handle. The model
+/// enters its loading state first (the shell paints the blocking
+/// "Opening project…" splash) and leaves it once the result is
+/// applied; a retained foreground ticker advances the splash's
+/// status cycle at the legacy cadence.
 fn spawn_load(model: Entity<ProjectModel>, path: PathBuf, cx: &mut App) {
+    model.update(cx, |model, cx| model.begin_loading(cx));
+    let ticker = model.downgrade();
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(LOADING_STATUS_INTERVAL).await;
+            let still_loading = ticker
+                .update(cx, |model, cx| {
+                    model.advance_loading_phase(cx);
+                    model.is_loading()
+                })
+                .unwrap_or(false);
+            if !still_loading {
+                break;
+            }
+        }
+    })
+    .detach();
     let weak = model.downgrade();
     cx.spawn(async move |cx| {
         let load_path = path.clone();
@@ -256,7 +282,8 @@ fn spawn_load(model: Entity<ProjectModel>, path: PathBuf, cx: &mut App) {
             .background_spawn(async move { load_project_from_disk(&load_path) })
             .await;
         let _ = weak.update(cx, |model, cx| {
-            apply_open_result(model, result, &path, cx)
+            apply_open_result(model, result, &path, cx);
+            model.finish_loading(cx);
         });
     })
     .detach();

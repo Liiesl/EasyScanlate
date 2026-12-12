@@ -136,6 +136,7 @@
 pub(crate) mod aurora;
 pub(crate) mod close_guard;
 pub(crate) mod commands;
+pub(crate) mod loading_splash;
 pub(crate) mod menus;
 // The services bundle's individual handles are consumed by
 // feature views landing in later issues (#93 home, #103 engine
@@ -2657,6 +2658,23 @@ impl Render for AppShell {
                     .child(self.render_title_bar(cx))
                     .child(self.render_active_view(cx)),
             );
+        // Project-open splash (P8 SH-01): while the active document
+        // loads off-thread, the content area dims and centers the
+        // legacy 520x280 "Opening project…" card with its cycling
+        // status. The scrim starts below the title bar, so tabs and
+        // drag stay reachable exactly as in Iced.
+        if self.gated_active_view() == ActiveView::Editor {
+            let active_model = self.active_project_editor().read(cx).model().clone();
+            let (loading, phase, status) = {
+                let model = active_model.read(cx);
+                (model.is_loading(), model.loading_phase(), model.status().clone())
+            };
+            if loading {
+                root = root.child(
+                    loading_splash::LoadingSplash::new(phase, status),
+                );
+            }
+        }
         // External-drop hover ring (P7-02, #157): a primary
         // border over the window edges while an Explorer drag
         // hovers the shell; dropped .mmtl opening is the
@@ -3308,6 +3326,81 @@ mod tests {
         assert!(
             f32::from(tab.size.width) <= f32::from(super::tab_bar::MAX_TAB_WIDTH),
             "document tab width stays capped at narrow width"
+        );
+    }
+
+    /// P8 SH-01: a loading document paints the blocking open
+    /// splash over the content area (below the interactive title
+    /// bar), centered with the legacy 520x280 card and its status
+    /// line, and the splash clears as soon as the load finishes.
+    #[gpui_kit::test]
+    fn loading_splash_blocks_content_until_load_finishes(cx: &mut TestAppContext) {
+        use gpui_kit::component::TITLE_BAR_HEIGHT;
+
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        cx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(cx, &shell_focus);
+
+        assert!(
+            cx.debug_bounds(super::loading_splash::LOADING_SPLASH_SELECTOR)
+                .is_none(),
+            "a settled document paints no open splash"
+        );
+
+        let model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("active document model exists");
+        model.update(cx, |model, cx| model.begin_loading(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+
+        let splash = cx
+            .debug_bounds(super::loading_splash::LOADING_SPLASH_SELECTOR)
+            .expect("loading document paints the open splash");
+        assert!(
+            (f32::from(splash.origin.y) - f32::from(TITLE_BAR_HEIGHT)).abs() < 0.5,
+            "splash starts below the title bar, leaving tabs interactive"
+        );
+        let card = cx
+            .debug_bounds(super::loading_splash::LOADING_CARD_SELECTOR)
+            .expect("splash draws its card");
+        assert!(
+            (f32::from(card.size.width) - 520.0).abs() < 1.0
+                && (f32::from(card.size.height) - 280.0).abs() < 1.0,
+            "card keeps the legacy 520x280 geometry, got {:?}",
+            card.size
+        );
+        assert!(
+            (f32::from(card.center().x) - f32::from(splash.center().x)).abs() < 1.0
+                && (f32::from(card.center().y) - f32::from(splash.center().y)).abs() < 1.0,
+            "card is centered in the dimmed content area"
+        );
+        let status = cx
+            .debug_bounds(super::loading_splash::LOADING_STATUS_SELECTOR)
+            .expect("splash draws the cycling status line");
+        assert!(
+            status.origin.x >= card.origin.x
+                && status.origin.y >= card.origin.y
+                && status.origin.x + status.size.width <= card.origin.x + card.size.width
+                && status.origin.y + status.size.height <= card.origin.y + card.size.height,
+            "status line sits inside the card"
+        );
+
+        model.update(cx, |model, cx| model.advance_loading_phase(cx));
+        assert_eq!(
+            model.update(cx, |model, _cx| model.loading_phase()),
+            1,
+            "status cycle advances at the legacy 1.2s cadence"
+        );
+        model.update(cx, |model, cx| model.finish_loading(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            cx.debug_bounds(super::loading_splash::LOADING_SPLASH_SELECTOR)
+                .is_none(),
+            "splash clears when the load result lands"
         );
     }
 

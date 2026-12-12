@@ -71,6 +71,14 @@ pub(crate) struct ProjectModel {
     /// extracted page images stay addressable until the next
     /// load replaces them.
     loaded_assets: Option<LoadedAssets>,
+    /// Whether an off-thread project load is in flight (P8
+    /// SH-01). Set by io::open_path before the load spawns and
+    /// cleared when its result is applied; the shell paints the
+    /// blocking "Opening project…" splash while true.
+    loading: bool,
+    /// Cycling splash status index (0..5, 1.2s per stage, legacy
+    /// loading tick parity). Reset when a load starts or ends.
+    loading_phase: u8,
 }
 
 impl EventEmitter<ModelEvent> for ProjectModel {}
@@ -84,6 +92,8 @@ impl ProjectModel {
             mmtl_path: None,
             status: SharedString::from(""),
             loaded_assets: None,
+            loading: false,
+            loading_phase: 0,
         }
     }
 
@@ -125,6 +135,47 @@ impl ProjectModel {
         let status = status.into();
         if status.as_str() != self.status.as_str() {
             self.status = status;
+            cx.notify();
+        }
+    }
+
+    /// Whether an off-thread load is in flight (P8 SH-01). The
+    /// shell paints its blocking open splash while true.
+    pub(crate) fn is_loading(&self) -> bool {
+        self.loading
+    }
+
+    /// Cycling splash status index (legacy 6s loop, five 1.2s
+    /// stages). Only meaningful while `is_loading`.
+    pub(crate) fn loading_phase(&self) -> u8 {
+        self.loading_phase
+    }
+
+    /// Enter the loading state when an open is spawned (P8
+    /// SH-01): phase restarts, one notify so the splash paints
+    /// on the next frame.
+    pub(crate) fn begin_loading(&mut self, cx: &mut Context<Self>) {
+        self.loading = true;
+        self.loading_phase = 0;
+        cx.notify();
+    }
+
+    /// Advance the splash's status cycle. No-op once the load
+    /// finished, so a stale tick cannot repaint a closed splash.
+    pub(crate) fn advance_loading_phase(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            self.loading_phase = (self.loading_phase + 1) % 5;
+            cx.notify();
+        }
+    }
+
+    /// Leave the loading state once the open result is applied
+    /// (success or failure; the failure dialog/status carries
+    /// the error). No-op when no load is in flight.
+    pub(crate) fn finish_loading(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            self.loading = false;
+            self.loading_phase = 0;
             cx.notify();
         }
     }
@@ -679,6 +730,36 @@ mod tests {
         let loaded = ProjectModel::with_mmtl_path(Project::new(), PathBuf::from("a.mmtl"));
         assert_eq!(loaded.mmtl_path(), Some(Path::new("a.mmtl")));
         assert!(!loaded.is_dirty());
+        assert!(!fresh.is_loading(), "a fresh model is not opening");
+        assert!(!loaded.is_loading(), "a loaded model is not opening");
+    }
+
+    /// P8 SH-01: the open splash state starts on begin, cycles its
+    /// five stages, and clears on finish (a late tick is a no-op).
+    #[gpui_kit::test]
+    fn loading_state_cycles_and_clears(cx: &mut TestAppContext) {
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+
+        model.update(cx, |model, cx| model.begin_loading(cx));
+        assert!(model.update(cx, |model, _cx| model.is_loading()));
+        assert_eq!(model.update(cx, |model, _cx| model.loading_phase()), 0);
+
+        for expected in [1, 2, 3, 4, 0] {
+            model.update(cx, |model, cx| model.advance_loading_phase(cx));
+            assert_eq!(
+                model.update(cx, |model, _cx| model.loading_phase()),
+                expected
+            );
+            assert!(model.update(cx, |model, _cx| model.is_loading()));
+        }
+
+        model.update(cx, |model, cx| model.finish_loading(cx));
+        assert!(!model.update(cx, |model, _cx| model.is_loading()));
+        assert_eq!(model.update(cx, |model, _cx| model.loading_phase()), 0);
+
+        // A tick that lands after completion must not restart it.
+        model.update(cx, |model, cx| model.advance_loading_phase(cx));
+        assert!(!model.update(cx, |model, _cx| model.is_loading()));
     }
 
     #[gpui_kit::test]
