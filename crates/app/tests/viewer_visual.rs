@@ -1126,20 +1126,25 @@ fn viewer_chrome_uses_the_brand_accent_not_the_hover_wash() {
     );
     cx.update(|app| gpui_kit::init(app));
 
-    // Distinctive roles: the chrome must paint `primary` (blue)
-    // and never `accent` (magenta). A leftover `accent` read
-    // fails the channel-dominance checks below, and the old
-    // handle centres painted the background token instead of
-    // the legacy white fill.
+    // Channel-order-proof roles: the headless readback reports
+    // RGBA or BGRA depending on the renderer, so the asserted
+    // colours are invariant under an R/B swap. The chrome must
+    // paint `primary` (pure green) and never `accent`
+    // (magenta); the two OCR greens differ in their side
+    // channels; white handles are swap-invariant. The old
+    // handle centres painted `theme.background` (now dark)
+    // instead of the legacy white fill.
     let color = |r: f32, g: f32, b: f32| -> gpui_kit::Hsla {
         Rgba { r, g, b, a: 1.0 }.into()
     };
-    let primary = color(0.0, 0.36, 1.0);
-    let accent = color(1.0, 0.0, 0.5);
+    let primary = color(0.0, 1.0, 0.0);
+    let accent = color(1.0, 0.0, 1.0);
+    let background = color(0.08, 0.08, 0.08);
     cx.update(|app| {
         Theme::update(app, |theme| {
             theme.primary = primary;
             theme.accent = accent;
+            theme.background = background;
         });
     });
 
@@ -1148,15 +1153,15 @@ fn viewer_chrome_uses_the_brand_accent_not_the_hover_wash() {
             image::RgbaImage::from_pixel(4, 4, image::Rgba(rgba)),
         )]))
     };
-    let red = solid([200, 30, 90, 255]);
+    let page_raster = solid([70, 70, 70, 255]);
     let mut selected_page = blank_page(0, 100.0, 100.0);
-    selected_page.image = Some(Arc::clone(&red));
-    selected_page.thumb = Some(Arc::clone(&red));
+    selected_page.image = Some(Arc::clone(&page_raster));
+    selected_page.thumb = Some(Arc::clone(&page_raster));
     selected_page.entries = vec![entry_data(1, Quad::from_xyxy(10.0, 10.0, 90.0, 40.0))];
     let selection_pages = Rc::new(vec![selected_page]);
     let mut marquee_page = blank_page(0, 100.0, 100.0);
-    marquee_page.image = Some(Arc::clone(&red));
-    marquee_page.thumb = Some(Arc::clone(&red));
+    marquee_page.image = Some(Arc::clone(&page_raster));
+    marquee_page.thumb = Some(Arc::clone(&page_raster));
     let marquee_pages = Rc::new(vec![marquee_page]);
     let span = ManualSpan {
         page_index: 0,
@@ -1218,34 +1223,38 @@ fn viewer_chrome_uses_the_brand_accent_not_the_hover_wash() {
     );
 
     // The headless platform renders the 260x300 window at
-    // scale 2.0 (the light/dark gate asserts 520x600), and
-    // the WGPU readback returns BGRA bytes as RGBA.
+    // scale 2.0 (the light/dark gate asserts 520x600). The
+    // readback's R/B order varies by renderer, hence the
+    // swap-invariant colours above; the un-swap keeps the
+    // sample in paint order for a stable diagnostic.
     let sample = |img: &image::RgbaImage, x: u32, y: u32| -> [u8; 3] {
         let p = img.get_pixel(x, y);
         [p[2], p[1], p[0]]
     };
-    let blue = |c: [u8; 3]| {
-        i32::from(c[2]) > 120
-            && i32::from(c[2]) > i32::from(c[0]) + 60
-            && i32::from(c[2]) > i32::from(c[1]) + 20
+    // Pure green (0, 255, 0) is R/B-swap-invariant; the
+    // legacy OCR marquee keeps its 120 side channels, so the
+    // two greens never alias.
+    let brand_green = |c: [u8; 3]| {
+        i32::from(c[1]) > 200 && i32::from(c[0]) < 80 && i32::from(c[2]) < 80
+    };
+    let ocr_green = |c: [u8; 3]| {
+        i32::from(c[1]) > 180
+            && i32::from(c[0]) > 80
+            && i32::from(c[2]) > 80
+            && i32::from(c[1]) > i32::from(c[0]) + 40
     };
     let white = |c: [u8; 3]| c.iter().all(|channel| *channel > 230);
-    let green = |c: [u8; 3]| {
-        i32::from(c[1]) > 170
-            && i32::from(c[1]) > i32::from(c[0]) + 40
-            && i32::from(c[1]) > i32::from(c[2]) + 40
-    };
 
     // Pages fill the 250px content column flush, so the
     // 10..90 x 10..40 image quad maps to 25..225 x 25..100.
     let outline = sample(&selection, 150, 200);
     assert!(
-        blue(outline),
+        brand_green(outline),
         "selection outline is the brand accent, not the hover wash: {outline:?}"
     );
     let handle_frame = sample(&selection, 43, 50);
     assert!(
-        blue(handle_frame),
+        brand_green(handle_frame),
         "resize handle frame is the brand accent: {handle_frame:?}"
     );
     let handle = sample(&selection, 50, 50);
@@ -1254,7 +1263,7 @@ fn viewer_chrome_uses_the_brand_accent_not_the_hover_wash() {
         "resize handle centre is the legacy white fill: {handle:?}"
     );
     let stem = sample(&selection, 250, 34);
-    assert!(blue(stem), "rotate stem is the brand accent: {stem:?}");
+    assert!(brand_green(stem), "rotate stem is the brand accent: {stem:?}");
     let knob = sample(&selection, 250, 18);
     assert!(
         white(knob),
@@ -1265,12 +1274,12 @@ fn viewer_chrome_uses_the_brand_accent_not_the_hover_wash() {
     // 1px stroke on its left edge (device 51,100).
     let inpaint_edge = sample(&inpaint, 51, 100);
     assert!(
-        blue(inpaint_edge),
+        brand_green(inpaint_edge),
         "inpaint marquee follows the brand accent: {inpaint_edge:?}"
     );
     let ocr_edge = sample(&ocr, 51, 100);
     assert!(
-        green(ocr_edge),
+        ocr_green(ocr_edge),
         "OCR marquee keeps the legacy green mode coding: {ocr_edge:?}"
     );
 }
