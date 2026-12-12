@@ -1479,7 +1479,7 @@ mod tests {
         // The viewer cache holds p1's runtime pixels: the row
         // resolves them by (image, bounds) and paints the crop.
         let cache = cx.new(|_| PageCache::new());
-        let metas = model.read(cx).project().images().to_vec();
+        let metas = model.read_with(cx, |model, _cx| model.project().images().to_vec());
         cache.update(cx, |cache, cx| {
             assert!(cache.sync(&metas));
             assert!(cache.append_inpaint_layer(
