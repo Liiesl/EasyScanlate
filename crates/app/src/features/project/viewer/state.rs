@@ -43,6 +43,7 @@ use gpui_kit::{Bounds, Context, Pixels, px};
 
 use super::input::PointerInput;
 use super::interaction::manual::ManualInput;
+use super::interaction::move_resize::MoveResizeInput;
 use super::scroll::{self, ScrollbarGeometry};
 use super::text_cache::TextCache;
 
@@ -70,6 +71,7 @@ pub(crate) struct ViewerState {
     layout_revision: u64,
     pointer: PointerInput,
     manual: ManualInput,
+    move_resize: MoveResizeInput,
     /// Retained shaped overlay text (#140): the element
     /// takes it out (mem::take) for the synchronous
     /// prepaint shaping pass and puts it back before
@@ -108,6 +110,7 @@ impl ViewerState {
             layout_revision: 0,
             pointer: PointerInput::new(),
             manual: ManualInput::new(),
+            move_resize: MoveResizeInput::new(),
             text_cache: TextCache::new(),
         }
     }
@@ -352,6 +355,28 @@ impl ViewerState {
     /// accessor is the only mutation path.
     pub(crate) fn manual_mut(&mut self) -> &mut ManualInput {
         &mut self.manual
+    }
+
+    /// Retained entry move/resize drag state (#141:
+    /// the press in flight, its live preview quad, and
+    /// the once-per-release commit outcome, in
+    /// interaction/move_resize.rs). The element
+    /// listeners mutate it through move_resize_mut and
+    /// emit MoveResizeEvent from the outcomes; paint
+    /// reads it for the preview substitution and the
+    /// grabbing cursor. Committed quads themselves are
+    /// NOT stored here: ProjectModel owns them and the
+    /// element snapshot carries them per frame.
+    pub(crate) fn move_resize(&self) -> &MoveResizeInput {
+        &self.move_resize
+    }
+
+    /// Mutable move/resize drag state for the element
+    /// listeners (#141). The move_resize.rs transitions
+    /// own the threshold and finish-once invariants;
+    /// this accessor is the only mutation path.
+    pub(crate) fn move_resize_mut(&mut self) -> &mut MoveResizeInput {
+        &mut self.move_resize
     }
 
     /// Retained shaped-text cache (#140, text_cache.rs).

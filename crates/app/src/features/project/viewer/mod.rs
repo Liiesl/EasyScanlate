@@ -16,7 +16,12 @@
 //! transform-handle, and
 //! toolbar hit regions resolve through the same pure
 //! maths and resolver once those layers paint
-//! (#140); their model updates are #141. Painting
+//! (#140); their model updates are #141 (selection
+//! snapshot in selection.rs, the move/resize drag
+//! machine plus legacy motion maths in
+//! interaction/move_resize.rs: live preview quads
+//! paint and hit-test mid-drag, one commit per drag
+//! end through MoveResizeEvent). Painting
 //! tiers, tile/viewport clipping, placeholders, and
 //! inpaint patch compositing live in paint_pages.rs
 //! (#139), called from the element paint phase.
@@ -70,11 +75,13 @@ pub(crate) mod hit_test;
 pub(crate) mod input;
 pub(crate) mod interaction {
     pub(crate) mod manual;
+    pub(crate) mod move_resize;
 }
 pub(crate) mod marquee;
 pub(crate) mod mode_pill;
 pub(crate) mod paint_pages;
 pub(crate) mod scroll;
+pub(crate) mod selection;
 pub(crate) mod state;
 pub(crate) mod text;
 pub(crate) mod text_cache;

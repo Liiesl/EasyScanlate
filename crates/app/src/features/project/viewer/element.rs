@@ -44,8 +44,12 @@
 //!   scrollbar.
 //!   Entry regions resolve in prepaint through the
 //!   #138 seam (resolve_entry_region) from the #140
-//!   placements and feed the same resolver; handle and
-//!   toolbar hitboxes join with their layers (#141).
+//!   placements and feed the same resolver; handle
+//!   hitboxes and painting join from the #141
+//!   SelectedHit (selection.rs), and entry/handle
+//!   presses route to the move/resize machine
+//!   (interaction/move_resize.rs) instead of the
+//!   pointer machine. Toolbar painting is #146.
 //!
 //! Geometry mirrors the legacy tile maths
 //! (ui/src/main_area/viewer/layout.rs + scroll.rs):
@@ -60,21 +64,25 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use easyscanlate_model::ImageId;
+use easyscanlate_model::{EntryId, ImageId};
 use gpui_kit::component::Theme;
 use gpui_kit::{
     App, Bounds, CursorStyle, Element, ElementId, Entity, GlobalElementId, Hitbox,
     HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, Style, Window, fill, point, px, relative,
-    size,
+    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, RenderImage, Style, Window, fill, point,
+    px, relative, size,
 };
 
 use super::super::page_cache::{PageEntry, PageInpaintLayer};
 use super::super::toolbar::ManualToolMode;
 use super::compare::{CompareConfig, PaneLayout, PaneLayers};
-use super::hit_test::{EntryHitRegion, resolve_entry_region};
-use super::input::{HitContext, HitRegion, ScrollDragGeometry, resolve_hit};
+use super::hit_test::{
+    EntryHitRegion, ResizeHandle, handle_anchors, handle_rect, resolve_entry_region,
+};
+use super::input::{HitContext, HitRegion, ScrollDragGeometry, SelectedHit, resolve_hit};
 use super::interaction::manual::ManualEvent;
+use super::interaction::move_resize::MoveResizeSeed;
+use super::selection;
 use super::marquee::{ManualSpan, MarqueeTile};
 use super::paint_pages;
 use super::text::{self, EntryPlacement, EntryTextData};
@@ -209,6 +217,15 @@ pub(crate) struct ViewerPrepaint {
     /// tiles (#138 resolver input, fed from the #140
     /// prepaint placements' quads).
     entry_regions: Vec<EntryHitRegion>,
+    /// Selected entry hit context for this frame
+    /// (#141, selection.rs): drives handle painting,
+    /// handle hitboxes, and the resolver's
+    /// toolbar/handle precedence.
+    selected_hit: Option<SelectedHit>,
+    /// Resize-handle hitboxes (#141), one per handle
+    /// in handle_anchors order, carrying the resize
+    /// cursors in paint.
+    handle_hitboxes: Vec<(ResizeHandle, Hitbox)>,
 }
 
 /// Width available to page tiles inside the viewport:
@@ -365,6 +382,13 @@ pub(crate) struct ViewerElement {
     /// fresh value per render like the page snapshot,
     /// so mode and variant toggles apply next frame.
     compare: CompareConfig,
+    /// Selected entry snapshot for this frame (#141):
+    /// the editor-owned selection (EntryId only, page
+    /// resolved from the prepaint regions) forwarded
+    /// by the hosting panel. Prepaint derives the
+    /// SelectedHit the resolver, handle painting, and
+    /// handle hitboxes share.
+    selected_entry: Option<EntryId>,
 }
 
 impl ViewerElement {
@@ -380,7 +404,18 @@ impl ViewerElement {
             manual_mode,
             manual_selections,
             compare: CompareConfig::default(),
+            selected_entry: None,
         }
+    }
+
+    /// Set this frame's selected-entry snapshot (#141):
+    /// the hosting panel forwards the editor-owned
+    /// selection each render (the with_compare_config
+    /// pattern); the element never mirrors it into
+    /// ViewerState. Handles paint and route from it.
+    pub(crate) fn with_selected_entry(mut self, selected: Option<EntryId>) -> Self {
+        self.selected_entry = selected;
+        self
     }
 
     /// Set this frame's compare presentation (#144):
@@ -543,6 +578,17 @@ impl Element for ViewerElement {
         // even when an entry paints nothing (hidden or
         // empty text), matching the legacy overlay list.
         let mut entry_regions: Vec<EntryHitRegion> = Vec::new();
+        // Move/resize preview (#141): an in-flight drag's
+        // live quad substitutes for the snapshot quad
+        // below, so regions, handles, and text follow the
+        // pointer mid-drag. The model still holds the
+        // press quad; commit happens once at release.
+        let drag_preview = self
+            .viewer_state
+            .read(cx)
+            .move_resize()
+            .active()
+            .map(|active| (active.id(), active.current_quad()));
         {
             let mut cache = self
                 .viewer_state
@@ -567,10 +613,14 @@ impl Element for ViewerElement {
                 };
                 let entries = self.pages[page_index].entries.clone();
                 for entry in &entries {
+                    let quad = match drag_preview {
+                        Some((drag_id, preview)) if drag_id == entry.id => preview,
+                        _ => entry.quad,
+                    };
                     if let Some(region) = resolve_entry_region(
                         page_index,
                         entry.id,
-                        entry.quad,
+                        quad,
                         tile.bounds,
                         tile.source_width,
                     ) {
@@ -603,6 +653,19 @@ impl Element for ViewerElement {
         let _ = self.viewer_state.update(cx, |state, _cx| {
             state.manual_mut().set_mode(self.manual_mode);
         });
+        // Selected entry context (#141): one resolver/
+        // painting/hitbox source for the handles,
+        // derived from this frame's regions (preview
+        // quad included while dragging). Hitboxes are
+        // inserted front-most, after tiles and text.
+        let selected_hit = selection::selected_hit(&entry_regions, self.selected_entry);
+        let mut handle_hitboxes = Vec::new();
+        if let Some(hit) = selected_hit {
+            for (handle, anchor) in handle_anchors(hit.quad) {
+                let hitbox = window.insert_hitbox(handle_rect(anchor), HitboxBehavior::Normal);
+                handle_hitboxes.push((handle, hitbox));
+            }
+        }
         ViewerPrepaint {
             tiles,
             tile_spans: Rc::new(spans),
@@ -616,6 +679,8 @@ impl Element for ViewerElement {
             tile_hitboxes,
             scrollbar_hitboxes,
             entry_regions,
+            selected_hit,
+            handle_hitboxes,
         }
     }
 
@@ -713,6 +778,41 @@ impl Element for ViewerElement {
             }
         }
 
+        // Selection handles (#141, legacy draw order:
+        // over the text, under the scrollbar): the
+        // selected quad stroked 1px in the accent token
+        // plus the eight handle squares (accent border,
+        // background centre) at the #138 anchors.
+        // Geometry is the prepaint SelectedHit - the live
+        // preview quad mid-drag - so painting and
+        // hit-testing cannot drift apart. The selection
+        // toolbar's painted chrome and button actions
+        // are #146; its hit region already resolves.
+        if let Some(selected) = prepaint.selected_hit {
+            let theme = Theme::global(cx);
+            let mut outline = PathBuilder::stroke(px(1.0));
+            for (i, pt) in selected.quad.iter().enumerate() {
+                if i == 0 {
+                    outline.move_to(*pt);
+                } else {
+                    outline.line_to(*pt);
+                }
+            }
+            outline.close();
+            if let Ok(path) = outline.build() {
+                window.paint_path(path, theme.accent);
+            }
+            for (_handle, anchor) in handle_anchors(selected.quad) {
+                let rect = handle_rect(anchor);
+                window.paint_quad(fill(rect, theme.accent));
+                let inset = Bounds {
+                    origin: point(rect.origin.x + px(1.0), rect.origin.y + px(1.0)),
+                    size: size(rect.size.width - px(2.0), rect.size.height - px(2.0)),
+                };
+                window.paint_quad(fill(inset, theme.background));
+            }
+        }
+
         // Scrollbar (#137): theme-derived track and thumb
         // quads over the painted pages. Geometry comes from
         // the pure scroll maths resolved in prepaint. No raw
@@ -730,11 +830,11 @@ impl Element for ViewerElement {
         // input::resolve_hit over the same rects, so
         // routed input matches the tested maths. The
         // listeners are frame-local (cleared next frame,
-        // re-registered by the next paint). Entry/handle/
-        // toolbar regions join the resolver context when
-        // those layers paint (#139/#140); the scrollbar
-        // drag below is live today and drives the #137
-        // scroll seams. Tile hitboxes ride along in the
+        // re-registered by the next paint). Entry/handle
+        // presses route to the #141 move/resize machine
+        // below (the toolbar region still resolves ahead
+        // of them for #146); the scrollbar drag drives
+        // the #137 scroll seams. Tile hitboxes ride along in the
         // prepaint state for the per-region cursors those
         // issues attach.
         if let Some(scrollbar_hitboxes) = &prepaint.scrollbar_hitboxes {
@@ -745,6 +845,12 @@ impl Element for ViewerElement {
             window.set_cursor_style(CursorStyle::PointingHand, &scrollbar_hitboxes.track);
             window.set_cursor_style(CursorStyle::PointingHand, &scrollbar_hitboxes.thumb);
         }
+        // Resize-handle hover cursors (#141): the eight
+        // prepaint hitboxes carry their legacy resize
+        // cursor per orientation, exactly as hit-tested.
+        for (handle, hitbox) in &prepaint.handle_hitboxes {
+            window.set_cursor_style(handle.cursor(), hitbox);
+        }
         // An active press grabs everywhere (legacy: every
         // non-None interaction), including past the
         // viewport edge; the window style takes precedence
@@ -752,6 +858,7 @@ impl Element for ViewerElement {
         let viewer_snapshot = self.viewer_state.read(cx);
         if viewer_snapshot.pointer().is_press_active()
             || viewer_snapshot.manual().active().is_some()
+            || viewer_snapshot.move_resize().active().is_some()
         {
             window.set_window_cursor_style(CursorStyle::ClosedHand);
         }
@@ -768,6 +875,44 @@ impl Element for ViewerElement {
         // placements' quads through the #138 seam): the
         // pure resolver now sees entries, not just tiles.
         let entry_regions: Rc<Vec<EntryHitRegion>> = Rc::new(prepaint.entry_regions.clone());
+        // Move/resize press seeds (#141): each resolved
+        // region paired with its snapshot image quad and
+        // tile frame - the fixed reference the drag
+        // converts window points through. Regions exist
+        // only on overlay-carrying (editable) panes, and
+        // the current pane is last per page (#144), so
+        // the reverse tile find keeps the editable pane.
+        let drag_seeds: Rc<Vec<MoveResizeSeed>> = Rc::new(
+            prepaint
+                .entry_regions
+                .iter()
+                .filter_map(|region| {
+                    let quad = self
+                        .pages
+                        .get(region.page_index)?
+                        .entries
+                        .iter()
+                        .find(|entry| entry.id == region.id)
+                        .map(|entry| entry.quad)?;
+                    let tile = prepaint
+                        .tiles
+                        .iter()
+                        .rev()
+                        .find(|tile| {
+                            tile.index == region.page_index
+                                && tile.layers.show_translated_overlay
+                        })?;
+                    Some(MoveResizeSeed {
+                        page_index: region.page_index,
+                        id: region.id,
+                        quad,
+                        tile_bounds: tile.bounds,
+                        source_width: tile.source_width,
+                    })
+                })
+                .collect(),
+        );
+        let selected_snapshot = prepaint.selected_hit;
         // Manual marquee (#143): per-page conversion tiles
         // for the release path plus this frame's mode
         // snapshot. Tiles derive from the prepaint spans
@@ -793,6 +938,8 @@ impl Element for ViewerElement {
         let down_state = self.viewer_state.clone();
         let down_rects = tile_rects.clone();
         let down_regions = entry_regions.clone();
+        let down_seeds = drag_seeds.clone();
+        let down_selected = selected_snapshot;
         let down_viewport_hitbox = prepaint.viewport_hitbox.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if !phase.bubble() || event.button != MouseButton::Left {
@@ -805,7 +952,7 @@ impl Element for ViewerElement {
                 viewport: viewport_bounds,
                 tiles: &down_rects,
                 entries: &down_regions,
-                selected: None,
+                selected: down_selected.as_ref(),
                 scrollbar: scrollbar_snapshot,
                 show_overlay_buttons: false,
             };
@@ -827,6 +974,44 @@ impl Element for ViewerElement {
                         cx.notify();
                     }
                     return;
+                }
+                // Entry/handle presses (#141): the
+                // move/resize machine owns the gesture -
+                // pending until the drag threshold, one
+                // commit at release - so the pointer
+                // machine never sees them and no
+                // DragStarted/EntryClicked double-fires.
+                // An unseeded region (no resolved frame
+                // this paint) falls through to it.
+                let pressed = match region {
+                    Some(HitRegion::Entry {
+                        page_index,
+                        id,
+                    }) => Some((page_index, id, None)),
+                    Some(HitRegion::ResizeHandle {
+                        page_index,
+                        id,
+                        handle,
+                    }) => Some((page_index, id, Some(handle))),
+                    _ => None,
+                };
+                if let Some((page_index, id, handle)) = pressed
+                    && let Some(seed) = down_seeds
+                        .iter()
+                        .find(|seed| seed.page_index == page_index && seed.id == id)
+                {
+                    let seed = *seed;
+                    let begun = match handle {
+                        Some(handle) => state
+                            .move_resize_mut()
+                            .begin_resize(seed, handle, event.position),
+                        None => state
+                            .move_resize_mut()
+                            .begin_move(seed, event.position),
+                    };
+                    if begun {
+                        return;
+                    }
                 }
                 let outcome = state.pointer_mut().on_down(
                     region,
@@ -850,6 +1035,7 @@ impl Element for ViewerElement {
         let move_state = self.viewer_state.clone();
         let move_rects = tile_rects.clone();
         let move_regions = entry_regions.clone();
+        let move_selected = selected_snapshot;
         let move_viewport_hitbox = prepaint.viewport_hitbox.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if !phase.bubble() {
@@ -861,6 +1047,19 @@ impl Element for ViewerElement {
                 // viewport edge like a pointer press does.
                 if state.manual().active().is_some() {
                     if state.manual_mut().update(event.position, event.modifiers) {
+                        cx.notify();
+                    }
+                    return;
+                }
+                // Move/resize drag (#141): captures moves
+                // past the viewport edge like a press;
+                // notify only while the preview changes
+                // (the machine owns threshold + maths).
+                if state.move_resize().active().is_some() {
+                    if state
+                        .move_resize_mut()
+                        .update(event.position, event.modifiers)
+                    {
                         cx.notify();
                     }
                     return;
@@ -877,7 +1076,7 @@ impl Element for ViewerElement {
                         viewport: viewport_bounds,
                         tiles: &move_rects,
                         entries: &move_regions,
-                        selected: None,
+                        selected: move_selected.as_ref(),
                         scrollbar: scrollbar_snapshot,
                         show_overlay_buttons: false,
                     };
@@ -946,6 +1145,17 @@ impl Element for ViewerElement {
                     if !spans.is_empty() {
                         cx.emit(ManualEvent::SelectionCompleted { mode, spans });
                     }
+                    cx.notify();
+                    return;
+                }
+                // Move/resize release (#141): finish hands
+                // the outcome out once; its event is the
+                // editor's one model commit for the drag
+                // (or the click-side selection). This
+                // press never reached the pointer machine,
+                // so there is no second release to consume.
+                if let Some(outcome) = state.move_resize_mut().finish() {
+                    cx.emit(outcome.event());
                     cx.notify();
                     return;
                 }
@@ -1732,6 +1942,189 @@ mod tests {
         assert!(
             !state.read_with(vcx, |state, _cx| state.manual().active().is_some()),
             "no drag left behind"
+        );
+    }
+
+    /// Host for the move/resize test: like ViewerHost
+    /// but the element takes the #141 selected-entry
+    /// snapshot, so handles paint and route.
+    struct SelectionHost {
+        pages: Rc<Vec<PageView>>,
+        state: Entity<ViewerState>,
+        selected: Option<easyscanlate_model::EntryId>,
+    }
+
+    impl Render for SelectionHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(124.0))
+                .h(px(224.0))
+                .child(
+                    ViewerElement::new(
+                        self.pages.clone(),
+                        self.state.clone(),
+                        ManualToolMode::None,
+                        Rc::new(Vec::new()),
+                    )
+                    .with_selected_entry(self.selected),
+                )
+        }
+    }
+
+    /// Acceptance (#141, visual): VisualTestContext
+    /// covers click-select, drag-move, and SE resize
+    /// over the mounted element. A click emits one
+    /// EntryClicked; a move drag previews the quad in
+    /// ViewerState with no event until release, then
+    /// emits exactly one EntryMoved at the image-space
+    /// delta; an SE handle drag emits exactly one
+    /// EntryResized. Repeated releases emit nothing.
+    #[gpui_kit::test]
+    fn viewer_click_move_and_resize_commit_once_at_release(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+
+        use easyscanlate_model::{EntryId, Quad};
+        use gpui_kit::{Modifiers, MouseButton, point};
+
+        use super::super::hit_test::ResizeHandle;
+        use super::super::interaction::move_resize::MoveResizeEvent;
+        use super::super::text::EntryTextData;
+
+        cx.update(init_app);
+        let image: Arc<RenderImage> = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([200, 30, 90, 255])),
+        )]));
+        let entry_quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
+        let pages: Rc<Vec<PageView>> = Rc::new(vec![PageView {
+            image_id: ImageId(0),
+            width: 1000.0,
+            height: 1000.0,
+            image: Some(Arc::clone(&image)),
+            thumb: Some(Arc::clone(&image)),
+            full: None,
+            thumb_failed: false,
+            inpaint_layers: Vec::new(),
+            entries: vec![EntryTextData {
+                id: EntryId(7),
+                text: "hello".to_string(),
+                quad: entry_quad,
+                style: easyscanlate_model::EntryStyle::default(),
+                hide_text: false,
+            }],
+        }]);
+        let state = cx.new(|_| ViewerState::new());
+        let seen_events = Rc::new(RefCell::new(Vec::new()));
+        let seen = seen_events.clone();
+        let _subscription = cx.update(|app| {
+            app.subscribe(&state, move |_entity, event: &MoveResizeEvent, _app| {
+                seen.borrow_mut().push(*event);
+            })
+        });
+        let host_pages = pages.clone();
+        let host_state = state.clone();
+        let (_host, vcx) = cx.add_window_view(move |_window, _cx| SelectionHost {
+            pages: host_pages,
+            state: host_state,
+            selected: Some(EntryId(7)),
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        // Tile geometry from the published measurement:
+        // rem-derived padding, uniform scale over the
+        // 1000px source (the move_resize.rs conversion).
+        let viewport = state
+            .read_with(vcx, |state, _cx| state.viewport_bounds())
+            .expect("prepaint publishes viewport bounds");
+        let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
+        let pad = 0.75 * rem;
+        let tile_width = 124.0 - 2.0 * pad;
+        let scale = tile_width / 1000.0;
+        let at_image = |x: f32, y: f32| {
+            point(
+                viewport.origin.x + px(pad + x * scale),
+                viewport.origin.y + px(pad + y * scale),
+            )
+        };
+        let centre = at_image(200.0, 150.0);
+
+        // Click: one EntryClicked, no quad event.
+        vcx.simulate_mouse_down(centre, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(centre, MouseButton::Left, Modifiers::default());
+        {
+            let events = seen_events.borrow();
+            assert_eq!(
+                *events,
+                vec![MoveResizeEvent::EntryClicked {
+                    page_index: 0,
+                    id: EntryId(7)
+                }],
+                "click selects once: {events:?}"
+            );
+        }
+
+        // Move drag: preview lives in the retained
+        // state mid-drag (no event yet), one
+        // EntryMoved at release with the image delta.
+        let drag_to = point(centre.x + px(20.0), centre.y + px(10.0));
+        vcx.simulate_mouse_down(centre, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(
+            point(centre.x + px(10.0), centre.y + px(5.0)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        vcx.simulate_mouse_move(drag_to, Some(MouseButton::Left), Modifiers::default());
+        let preview = state
+            .read_with(vcx, |state, _cx| {
+                state.move_resize().active().map(|active| active.current_quad())
+            })
+            .expect("drag in flight previews");
+        let expected = [100.0 + 20.0 / scale, 100.0 + 10.0 / scale, 300.0 + 20.0 / scale, 200.0 + 10.0 / scale];
+        for (actual, want) in preview.bounds().iter().zip(expected) {
+            assert!((actual - want).abs() <= 0.05, "preview bounds {actual} vs {want}");
+        }
+        assert_eq!(seen_events.borrow().len(), 1, "no commit before release");
+        vcx.simulate_mouse_up(drag_to, MouseButton::Left, Modifiers::default());
+        {
+            let events = seen_events.borrow();
+            assert_eq!(events.len(), 2, "one move commit at release: {events:?}");
+            match events[1] {
+                MoveResizeEvent::EntryMoved { page_index, id, quad } => {
+                    assert_eq!((page_index, id), (0, EntryId(7)));
+                    for (actual, want) in quad.bounds().iter().zip(expected) {
+                        assert!((actual - want).abs() <= 0.05, "moved bounds {actual} vs {want}");
+                    }
+                }
+                other => panic!("expected EntryMoved, got {other:?}"),
+            }
+        }
+        vcx.simulate_mouse_up(drag_to, MouseButton::Left, Modifiers::default());
+        assert_eq!(seen_events.borrow().len(), 2, "repeated release emits nothing");
+
+        // SE resize: press on the painted SE anchor,
+        // drag out by (10,10) window px, release once.
+        let se_anchor = at_image(300.0, 200.0);
+        let grow_to = point(se_anchor.x + px(10.0), se_anchor.y + px(10.0));
+        vcx.simulate_mouse_down(se_anchor, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(grow_to, Some(MouseButton::Left), Modifiers::default());
+        assert_eq!(seen_events.borrow().len(), 2, "no resize commit before release");
+        vcx.simulate_mouse_up(grow_to, MouseButton::Left, Modifiers::default());
+        {
+            let events = seen_events.borrow();
+            assert_eq!(events.len(), 3, "one resize commit at release: {events:?}");
+            match events[2] {
+                MoveResizeEvent::EntryResized { page_index, id, handle, quad } => {
+                    assert_eq!((page_index, id, handle), (0, EntryId(7), ResizeHandle::SE));
+                    let want = [100.0, 100.0, 300.0 + 10.0 / scale, 200.0 + 10.0 / scale];
+                    for (actual, w) in quad.bounds().iter().zip(want) {
+                        assert!((actual - w).abs() <= 0.05, "resized bounds {actual} vs {w}");
+                    }
+                }
+                other => panic!("expected EntryResized, got {other:?}"),
+            }
+        }
+        assert!(
+            state.read_with(vcx, |state, _cx| state.move_resize().active().is_none()),
+            "drag machine idle after release"
         );
     }
 }
