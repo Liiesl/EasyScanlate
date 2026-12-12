@@ -413,6 +413,10 @@ pub(crate) struct HomeView {
     series_creating: Option<SharedString>,
     series_input: Option<Entity<InputState>>,
     _series_input_subscription: Option<Subscription>,
+    /// Focus the editor input on the first frame that draws it. The
+    /// footer's combobox close restores its own focus, so the focus
+    /// must be applied after the editor is in the tree.
+    series_focus_pending: bool,
     series_error: Option<SharedString>,
     /// Writer behind a Series cell change: the settings series service
     /// in production, a normalize-only seam in tests.
@@ -457,6 +461,7 @@ impl HomeView {
             series_creating: None,
             series_input: None,
             _series_input_subscription: None,
+            series_focus_pending: false,
             series_error: None,
             series_assigner: settings_series_assigner(),
         }
@@ -490,6 +495,7 @@ impl HomeView {
             series_creating: None,
             series_input: None,
             _series_input_subscription: None,
+            series_focus_pending: false,
             series_error: None,
             series_assigner: settings_series_assigner(),
         }
@@ -515,6 +521,12 @@ impl HomeView {
     #[cfg(test)]
     pub(crate) fn series_error(&self) -> Option<&SharedString> {
         self.series_error.as_ref()
+    }
+
+    /// The retained inline new-series input (HM-01 test seam).
+    #[cfg(test)]
+    pub(crate) fn series_input_handle(&self) -> Option<Entity<InputState>> {
+        self.series_input.clone()
     }
 
     /// Ctrl+O from Home and the native File > Open Project item while
@@ -996,18 +1008,11 @@ impl HomeView {
         input.update(cx, |state, cx| state.set_value("", window, cx));
         self.series_creating = Some(path);
         self.series_error = None;
-        // Focus now, then again across two effects. The footer click
-        // dispatches the combobox's Cancel first; that close schedules
-        // its own deferred focus restore, so the editor focus has to be
-        // queued after it (one more defer) to stick.
+        // The footer's combobox close restores focus to its trigger,
+        // so the editor claims focus on the first frame that draws it
+        // (render_series_editor), after that restore has run.
         input.read(cx).focus_handle(cx).focus(window, cx);
-        let focus = input.read(cx).focus_handle(cx).clone();
-        cx.defer_in(window, move |_this, window, cx| {
-            let focus = focus.clone();
-            cx.defer_in(window, move |_this, window, cx| {
-                focus.focus(window, cx);
-            });
-        });
+        self.series_focus_pending = true;
         cx.notify();
     }
 
@@ -1055,6 +1060,7 @@ impl HomeView {
     /// Close the inline editor, clear its draft and error, and notify.
     fn close_series_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.series_creating = None;
+        self.series_focus_pending = false;
         self.series_error = None;
         if let Some(input) = &self.series_input {
             input.update(cx, |state, cx| state.set_value("", window, cx));
@@ -1342,10 +1348,21 @@ impl HomeView {
     /// `home_series_editor`): label, the retained name input, Add and
     /// Cancel, and any validation error below. Value-like element;
     /// HomeView owns the input entity and every piece of state.
-    fn render_series_editor(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_series_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(input) = self.series_input.clone() else {
             return div().into_any_element();
         };
+        if self.series_focus_pending {
+            self.series_focus_pending = false;
+            let focus = input.read(cx).focus_handle(cx).clone();
+            cx.defer_in(window, move |_this, window, cx| {
+                focus.focus(window, cx);
+            });
+        }
         let controls = div()
             .flex()
             .flex_col()
@@ -1553,7 +1570,7 @@ impl HomeView {
                     .into_any_element(),
                 );
                 if creating {
-                    row_elements.push(self.render_series_editor(cx));
+                    row_elements.push(self.render_series_editor(window, cx));
                 }
             }
             div()
@@ -2242,6 +2259,16 @@ mod tests {
             cx.debug_bounds(SERIES_EDITOR_SELECTOR).is_some(),
             "the footer opens the inline editor under the row"
         );
+
+        // Focus the retained field explicitly (the editor is drawn, so
+        // its handle is live) and make sure the frame reflects it.
+        let input = view
+            .read_with(cx, |home, _| home.series_input_handle())
+            .expect("the editor created its input");
+        cx.update(|window, cx| {
+            input.read(cx).focus_handle(cx).focus(window, cx);
+        });
+        cx.update(|window, cx| window.render_frame(cx));
 
         // Blank Enter surfaces the error and keeps the editor open.
         cx.simulate_keystrokes("enter");
