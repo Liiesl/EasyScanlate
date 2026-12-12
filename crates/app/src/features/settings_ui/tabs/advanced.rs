@@ -1458,7 +1458,7 @@ mod tests {
                 assert!(!started, "stub flow refuses the delegated check");
             });
             assert_eq!(
-                *flow.read_with(cx, |flow, _cx| flow.phase().clone()),
+                flow.read_with(cx, |flow, _cx| flow.phase().clone()),
                 UpdatePhase::Disabled
             );
         }

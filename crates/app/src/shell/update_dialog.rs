@@ -317,6 +317,7 @@ pub(crate) fn show_update_dialog(
 #[cfg(test)]
 mod tests {
     use gpui_kit::AppContext as _;
+    use gpui_kit::ParentElement as _;
     use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt as _;
 
@@ -359,7 +360,7 @@ mod tests {
     fn click(
         vcx: &mut gpui_kit::VisualTestContext,
         cx: &mut TestAppContext,
-        selector: &str,
+        selector: &'static str,
     ) {
         use gpui_kit::{Modifiers, MouseButton};
         let bounds = vcx
@@ -456,8 +457,8 @@ mod tests {
         click(&mut vcx, cx, UPDATE_LATER_SELECTOR);
         assert!(!flow.read_with(cx, |flow, _cx| flow.popup_requested()));
         assert_eq!(
-            flow.read_with(cx, |flow, _cx| flow.descriptor().map(|d| d.version.as_str())),
-            Some("1.2.0")
+            flow.read_with(cx, |flow, _cx| flow.descriptor().map(|d| d.version.clone())),
+            Some("1.2.0".to_string())
         );
     }
 

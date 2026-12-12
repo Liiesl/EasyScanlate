@@ -1067,7 +1067,7 @@ mod tests {
     fn flow_entity_starts_idle_and_stub_check_is_a_noop(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let flow = cx.new(|_| UpdateFlow::new(UpdaterHandle::new()));
-        assert_eq!(*flow.read_with(cx, |f, _cx| f.phase().clone()), UpdatePhase::Idle);
+        assert_eq!(flow.read_with(cx, |f, _cx| f.phase().clone()), UpdatePhase::Idle);
         let version = flow.read_with(cx, |f, _cx| f.current_version().clone());
         assert!(!version.is_empty());
 
@@ -1078,7 +1078,7 @@ mod tests {
             let started = flow.update(cx, |flow, cx| flow.start_check(cx));
             assert!(!started);
             assert_eq!(
-                *flow.read_with(cx, |f, _cx| f.phase().clone()),
+                flow.read_with(cx, |f, _cx| f.phase().clone()),
                 UpdatePhase::Disabled
             );
             // Download/apply/cancel/retry are no-ops from here.
@@ -1111,7 +1111,7 @@ mod tests {
         let cancelled = flow.update(cx, |flow, cx| flow.cancel_download(cx));
         assert!(cancelled);
         assert_eq!(
-            *flow.read_with(cx, |f, _cx| f.phase().clone()),
+            flow.read_with(cx, |f, _cx| f.phase().clone()),
             UpdatePhase::Available
         );
         // Re-download, land the outcome through the machine,
@@ -1125,7 +1125,7 @@ mod tests {
             cx.notify();
         });
         assert_eq!(
-            *flow.read_with(cx, |f, _cx| f.phase().clone()),
+            flow.read_with(cx, |f, _cx| f.phase().clone()),
             UpdatePhase::Restarting
         );
     }
