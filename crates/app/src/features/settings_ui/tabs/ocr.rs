@@ -173,6 +173,19 @@ enum NumberField {
 }
 
 impl NumberField {
+    /// Stable debug selector of this field's row (ST-01 search
+    /// test seam; values match the descriptor ids).
+    fn element_id(self) -> &'static str {
+        match self {
+            Self::Workers => "ocr-workers",
+            Self::TextScore => "ocr-text-score",
+            Self::MinTextHeight => "ocr-min-text-height",
+            Self::MaxTextHeight => "ocr-max-text-height",
+            Self::MergeThreshold => "ocr-merge-threshold",
+            Self::MaxSideLength => "ocr-max-side-len",
+        }
+    }
+
     /// Every numeric field, in legacy card order.
     const ALL: [Self; 6] = [
         Self::Workers,
@@ -634,6 +647,7 @@ impl OcrTab {
             .flex()
             .flex_col()
             .gap_1()
+            .debug_selector(|| "ocr-language".to_string())
             .child(
                 div()
                     .flex()
@@ -692,10 +706,12 @@ impl OcrTab {
             ),
         };
         let muted = cx.theme().muted_foreground;
+        let selector = field.element_id();
         div()
             .flex()
             .flex_col()
             .gap_1()
+            .debug_selector(move || selector.to_string())
             .child(
                 div()
                     .flex()

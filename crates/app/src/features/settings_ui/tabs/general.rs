@@ -227,6 +227,12 @@ pub(crate) struct GeneralTab {
     /// Section currently shown (General or Appearance); the
     /// view sets it on tab switches via \`show\`.
     section: SettingsTab,
+    /// Global search mode (ST-01): while the Settings search
+    /// box holds a query that matches this module, the
+    /// filtered body draws the General *and* Appearance
+    /// sections together, with their real cards and live
+    /// controls, like the legacy Iced card stream.
+    search_mode: bool,
     font_slider: Entity<SliderState>,
     aurora_color_input: Entity<InputState>,
     autosave_input: Entity<InputState>,
@@ -328,6 +334,7 @@ impl GeneralTab {
         Self {
             settings,
             section: SettingsTab::General,
+            search_mode: false,
             font_slider,
             aurora_color_input,
             autosave_input,
@@ -359,6 +366,19 @@ impl GeneralTab {
     /// Show the General or Appearance section. Other tabs are
     /// ignored (the view renders this entity only for those
     /// two); a real change notifies exactly once.
+    /// Enter or leave global search mode (ST-01). While
+    /// active, render draws both sections' real cards in
+    /// place of the section-selected page, so search results
+    /// are filtered settings rather than a navigation index.
+    /// Search mode ignores `show`; the section is kept so
+    /// leaving search returns to the user's tab.
+    pub(crate) fn set_search_mode(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.search_mode != active {
+            self.search_mode = active;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn show(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         if matches!(tab, SettingsTab::General | SettingsTab::Appearance)
             && tab != self.section
@@ -982,6 +1002,19 @@ impl GeneralTab {
 
 impl Render for GeneralTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.search_mode {
+            // ST-01: the legacy global search concatenates the
+            // real per-tab cards; General and Appearance share
+            // this module, so both sections draw together with
+            // their live controls and card headers.
+            return div()
+                .flex()
+                .flex_col()
+                .gap_6()
+                .child(self.render_general(cx))
+                .child(self.render_appearance(cx))
+                .into_any_element();
+        }
         match self.section {
             SettingsTab::Appearance => self.render_appearance(cx).into_any_element(),
             _ => self.render_general(cx).into_any_element(),

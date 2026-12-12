@@ -546,6 +546,11 @@ pub(crate) struct AdvancedTab {
     updater: UpdaterHandle,
     current_version: String,
     section: SettingsTab,
+    /// Global search mode (ST-01): while the Settings search
+    /// box holds a query matching this module, render draws
+    /// both the Advanced and Updates cards with their live
+    /// controls, like the legacy Iced card stream.
+    search_mode: bool,
     assoc_registered: bool,
     assoc_error: Option<String>,
     open_error: Option<String>,
@@ -639,6 +644,7 @@ impl AdvancedTab {
             updater,
             current_version,
             section: SettingsTab::Advanced,
+            search_mode: false,
             assoc_registered,
             assoc_error: None,
             open_error: None,
@@ -659,6 +665,17 @@ impl AdvancedTab {
                 import_subscription,
                 import_name_subscription,
             ],
+        }
+    }
+
+    /// Enter or leave global search mode (ST-01). While
+    /// active, render draws both sections' cards in place of
+    /// the section-selected page, so search results are
+    /// filtered settings rather than a navigation index.
+    pub(crate) fn set_search_mode(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.search_mode != active {
+            self.search_mode = active;
+            cx.notify();
         }
     }
 
@@ -1452,6 +1469,21 @@ impl AdvancedTab {
 
 impl Render for AdvancedTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.search_mode {
+            // ST-01: draw both sections' real cards for the
+            // filtered search body (legacy global search).
+            if self.controls_dirty {
+                self.sync_transfer_profiles(window, cx);
+                self.controls_dirty = false;
+            }
+            return div()
+                .flex()
+                .flex_col()
+                .gap_6()
+                .child(self.render_advanced(cx))
+                .child(self.render_updates(cx))
+                .into_any_element();
+        }
         if self.section == SettingsTab::Updates {
             self.render_updates(cx).into_any_element()
         } else {
