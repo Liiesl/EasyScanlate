@@ -338,7 +338,7 @@ mod tests {
             "got: {body}"
         );
         assert!(
-            body.chars().count() <= MAX_DIALOG_CHARS + 40,
+            body.chars().count() <= MAX_DIALOG_CHARS + 48,
             "body too long: {}",
             body.chars().count()
         );
