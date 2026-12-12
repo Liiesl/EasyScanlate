@@ -30,6 +30,7 @@
 use std::path::PathBuf;
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::*;
 
@@ -240,7 +241,7 @@ pub(crate) fn show_close_dialog(
         let shell_save = shell_for_builder.clone();
         let shell_discard = shell_for_builder.clone();
         let shell_cancel = shell_for_builder.clone();
-        let mut content = v_flex().gap_3().child(body);
+        let mut content = div().flex().flex_col().gap_3().child(body);
         if let Some(error) = error {
             content = content.child(format!("Save failed: {error}"));
         }
@@ -337,7 +338,9 @@ pub(crate) fn show_autosave_dialog(
         } else {
             "Load autosave"
         };
-        let mut content = v_flex()
+        let mut content = div()
+            .flex()
+            .flex_col()
             .gap_3()
             .child(format!(
                 "An autosave from {when} is newer than the saved project. Load it?"

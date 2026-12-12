@@ -1052,7 +1052,10 @@ impl AppShell {
             let mut failures: Vec<(SharedString, String)> = Vec::new();
             for (_id, title, model) in targets {
                 let model_weak = model.downgrade();
-                let recorded = model.read(cx).mmtl_path().map(Path::to_path_buf);
+                let recorded = model_weak
+                    .update(cx, |m, _cx| m.mmtl_path().map(Path::to_path_buf))
+                    .ok()
+                    .flatten();
                 let dest = match recorded {
                     Some(p) => p,
                     None => {
@@ -1595,7 +1598,7 @@ impl AppShell {
             }
             self.autosave_prompt = None;
             if self.close_dialog_id.is_none()
-                && let Some(entity) = cx.weak_entity().upgrade(cx)
+                && let Some(entity) = cx.weak_entity().upgrade()
             {
                 self.close_dialog_id =
                     Some(close_guard::show_close_dialog(window, cx, entity));
@@ -1603,7 +1606,7 @@ impl AppShell {
             return;
         }
         if self.autosave_prompt.is_some() && self.autosave_dialog_id.is_none()
-            && let Some(entity) = cx.weak_entity().upgrade(cx)
+            && let Some(entity) = cx.weak_entity().upgrade()
         {
             self.autosave_dialog_id =
                 Some(close_guard::show_autosave_dialog(window, cx, entity));
@@ -2973,6 +2976,7 @@ mod tests {
     fn close_dialog_opens_on_dirty_window_close_and_cancel_keeps_tab(
         cx: &mut TestAppContext,
     ) {
+        use gpui_kit::AppContext as _;
         use gpui_kit::{Modifiers, MouseButton, VisualTestContext, WindowOptions};
 
         fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
@@ -3014,7 +3018,10 @@ mod tests {
         });
         cx.run_until_parked();
 
-        assert!(!cx.simulate_close(), "dirty window close must block");
+        assert!(
+            !vcx.simulate_close(),
+            "dirty window close must block"
+        );
         vcx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
         vcx.update(|window, cx| window.render_frame(cx));
