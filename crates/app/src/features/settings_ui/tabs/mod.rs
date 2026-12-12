@@ -25,7 +25,10 @@
 //!   stub is retained for by-id dispatch), and
 //!   'translation' serves its namesake.
 //! - 'advanced' serves Advanced *and* Updates (#116 owns
-//!   both in advanced.rs).
+//!   both in advanced.rs); since #116 its body is a
+//!   retained entity rendered by SettingsView for both
+//!   tabs (its stub is retained for by-id dispatch), with
+//!   the entity's section following the active tab.
 //! - 'styling' serves no navigation tab yet. The legacy
 //!   sidebar has no Styling tab (Appearance is theme/font,
 //!   owned by general/#111), while #114 owns styling
@@ -257,6 +260,16 @@ mod tests {
                     !descriptors_for(tab).is_empty(),
                     "inpaint slice is filled by #113"
                 );
+            } else if matches!(tab, SettingsTab::Advanced | SettingsTab::Updates) {
+                assert_eq!(
+                    descriptors_for(tab).len(),
+                    super::advanced::DESCRIPTORS.len(),
+                    "advanced slice is filled by #116"
+                );
+                assert!(
+                    !descriptors_for(tab).is_empty(),
+                    "advanced slice is filled by #116"
+                );
             } else {
                 assert!(descriptors_for(tab).is_empty(), "{tab:?} stub slice is empty");
             }
@@ -296,6 +309,8 @@ mod tests {
                 assert_eq!(tab.descriptors.len(), 7, "OCR slice is filled by #112");
             } else if tab.id == "inpaint" {
                 assert!(!tab.descriptors.is_empty(), "inpaint slice is filled by #113");
+            } else if tab.id == "advanced" {
+                assert!(!tab.descriptors.is_empty(), "advanced slice is filled by #116");
             } else {
                 assert!(tab.descriptors.is_empty(), "{} stub slice is empty", tab.id);
             }
