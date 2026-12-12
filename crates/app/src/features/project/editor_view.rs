@@ -39,9 +39,12 @@
 //! serialize seam; writing the snapshot to disk (debounced,
 //! per the Dock guide) belongs to the open/save issue.
 //!
-//! The Viewer panel body is replaced in place by issue
-//! #132: it hosts the static PageList over the basic
-//! PageCache (the full viewer Element arrives in Phase 5).
+//! The Viewer panel body replaced in place by issue
+//! #132 (static PageList over the basic PageCache) is
+//! superseded by the Phase 5 viewer skeleton (#136):
+//! ViewerPanel now hosts the custom ViewerElement over
+//! the same cache, with PageList retained as the
+//! model/cache sync seam behind it.
 //!
 //! Commands (P4-05, #124): commands.rs owns the editor Actions,
 //! key bindings and the enabled-state policy; this entity owns
@@ -50,7 +53,7 @@
 //! wires the handlers onto its key_context region in render.
 //!
 //! Out of scope here (later issues): the remaining real panel
-//! content, the viewer Element, engine runs, and the rail
+//! content, viewer scroll/hitboxes/overlays, engine runs, and the rail
 //! Settings-button shell wiring. Nothing in this module
 //! touches the legacy Iced tree.
 
@@ -86,6 +89,7 @@ use super::panels::styling::StylingPanel;
 pub(crate) use super::panels::styling::{STYLING_PANEL_NAME, STYLING_PANEL_SELECTOR};
 use super::panels::actions::{ACTIONS_BAR_HEIGHT_REM, ActionsBar, ActionsBarSnapshot};
 use super::toolbar::{TOOL_RAIL_WIDTH_REM, ManualToolMode, ToolRail, ToolRailSnapshot};
+use super::viewer::{PageView, ViewerElement, ViewerState};
 
 /// DockArea id recorded in serialized layouts (the host's own
 /// persistence key; never rename without a schema bump).
@@ -211,26 +215,61 @@ macro_rules! placeholder_panel {
 // its body owns retained list/selection/visibility state
 // the placeholder shape cannot express. Same entity role
 // and persisted name as the placeholder it replaces.
-/// Viewer panel entity (issue #132; the Phase 5 custom
-/// viewer Element replaces this body in place, keeping the
-/// entity type and panel_name). Today it hosts the static
-/// PageList: the model-ordered column of page images
-/// decoded off-thread into the basic PageCache. The panel
-/// keeps the shared model handle its tests and factories
-/// bind through; PageList observes the model itself.
+/// Viewer panel entity (issue #132; Phase 5 skeleton
+/// #136): hosts the custom ViewerElement over the same
+/// PageCache the static PageList syncs, keeping the
+/// entity type and panel_name. PageList stays as the
+/// model/cache sync seam (its standalone render is its
+/// tests' surface); this panel instead snapshots cache
+/// entries into the element each frame, observes the
+/// page list for decode progress, and forwards the
+/// viewer's published visible range back through
+/// PageList::report_visible_range from that observer
+/// path (prepaint itself stays measurement-only). The
+/// shared model handle its tests and factories bind
+/// through is unchanged.
 pub(crate) struct ViewerPanel {
     model: Entity<ProjectModel>,
     page_list: Entity<PageList>,
+    viewer_state: Entity<ViewerState>,
     focus_handle: FocusHandle,
+    _page_list_observation: Subscription,
+    _viewer_state_observation: Subscription,
 }
 
 impl ViewerPanel {
     pub(crate) fn new(model: Entity<ProjectModel>, cx: &mut Context<Self>) -> Self {
         let page_list = cx.new(|cx| PageList::new(model.clone(), cx));
+        let viewer_state = cx.new(|_| ViewerState::new());
+        let page_list_observation = cx.observe(&page_list, |this, _list, cx| {
+            this.forward_visible_range(cx);
+            cx.notify();
+        });
+        let viewer_state_observation = cx.observe(&viewer_state, |_this, _state, cx| {
+            cx.notify();
+        });
         Self {
             model,
             page_list,
+            viewer_state,
             focus_handle: cx.focus_handle(),
+            _page_list_observation: page_list_observation,
+            _viewer_state_observation: viewer_state_observation,
+        }
+    }
+
+    /// Forward the viewer element's last published
+    /// visible range to the cache through the page
+    /// list's seam. Runs on page-list changes (decode
+    /// landings, model syncs), never from the element's
+    /// prepaint; unchanged ranges are a no-op in
+    /// PageList. This is the one-frame-lag forwarding
+    /// plan 7.4 accepts for measured geometry.
+    fn forward_visible_range(&mut self, cx: &mut Context<Self>) {
+        let range = self.viewer_state.read(cx).visible_range();
+        if let Some(range) = range {
+            let page_list = self.page_list.clone();
+            page_list.update(cx, |list, cx| list.report_visible_range(range, cx));
         }
     }
 
@@ -239,10 +278,18 @@ impl ViewerPanel {
         &self.model
     }
 
-    /// The static page list hosted in the viewer (basic
-    /// seam; Phase 5 paints pages from the same cache).
+    /// The static page list syncing the cache behind
+    /// this viewer (Phase 5 paints pages from the same
+    /// cache through the element).
     pub(crate) fn page_list(&self) -> &Entity<PageList> {
         &self.page_list
+    }
+
+    /// Retained viewer state: scroll offset and the last
+    /// prepaint measurement (scroll input arrives with
+    /// #137).
+    pub(crate) fn viewer_state(&self) -> &Entity<ViewerState> {
+        &self.viewer_state
     }
 }
 
@@ -275,14 +322,32 @@ impl Panel for ViewerPanel {
 }
 
 impl Render for ViewerPanel {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Fresh per-render snapshot (plan 7.2): metadata
+        // plus cloned Arc handles read from the cache
+        // entity; no decode or cache mutation here. The
+        // element owns its viewport (no nested scroll);
+        // an empty project keeps the page list's
+        // placeholder text.
+        let snapshot: Rc<Vec<PageView>> = {
+            let cache = self.page_list.read(cx).cache().read(cx);
+            Rc::new(cache.entries().iter().map(PageView::from_entry).collect())
+        };
+        let body = if snapshot.is_empty() {
+            div()
+                .text_color(cx.theme().muted_foreground)
+                .child("No pages yet.")
+                .into_any_element()
+        } else {
+            ViewerElement::new(snapshot, self.viewer_state.clone()).into_any_element()
+        };
         div()
             .debug_selector(|| VIEWER_PANEL_SELECTOR.to_string())
             .flex()
             .flex_col()
             .flex_1()
             .size_full()
-            .child(self.page_list.clone().into_any_element())
+            .child(body)
     }
 }
 

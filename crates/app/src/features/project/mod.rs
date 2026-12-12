@@ -24,6 +24,12 @@
 //! generation/revision staleness, bound-aware eviction;
 //! policy adapter in decode_scheduler.rs) and page_list.rs
 //! forwards model syncs and the visible range into it.
+//! P5-02 (#136) adds viewer/: the ViewerElement skeleton
+//! (request_layout/prepaint/paint) over retained
+//! ViewerState, computing content width, tile rects, and
+//! the visible range the Viewer panel forwards to the
+//! cache; the panel hosts it in place of the static
+//! PageList column while PageList keeps its sync seam.
 //! Real panels, the viewer, and runs follow in their own
 //! issues; they will depend on this module, never the reverse.
 //! P4-11 (#130) adds toolbar.rs (the vertical tool rail) and
@@ -43,6 +49,7 @@ pub(crate) mod page_list;
 pub(crate) mod panels;
 pub(crate) mod project_settings;
 pub(crate) mod toolbar;
+pub(crate) mod viewer;
 
 // Re-exported as the feature boundary for the editor
 // consumer arriving in later Phase 2/3 issues.
