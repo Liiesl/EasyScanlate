@@ -2268,27 +2268,38 @@ impl AppShell {
             window.close_dialog_by_id(id, cx);
         }
         self.process_autosave_found(cx);
-        // Update popup (P7-03, #158): the pure gate in
-        // update_dialog.rs carries the legacy precedence
-        // (close/autosave/onboarding win, open once); an open
-        // popup closes by id when dismissed or suppressed.
+        // Update popup (P7-03, #158; DL-06): the pure gate in
+        // update_dialog.rs carries the legacy precedence - close
+        // confirm, autosave, onboarding, Settings (with the nested
+        // Manage Models/Connect dialogs), New Project, the active
+        // project's loading splash, and export all win - and it
+        // opens once; an open popup closes by id when dismissed or
+        // suppressed, and reopens when the blocking surface clears.
         {
             let popup_requested = self.update_flow.read(cx).popup_requested();
-            let onboarding_completed = self.onboarding_completed();
-            let suppressed = self.close_pending.is_some()
-                || self.autosave_prompt.is_some()
-                || !onboarding_completed;
+            let loading = self.open_splash(cx).is_some();
+            // Legacy gated export on !loading; loading wins when both.
+            let exporting = !loading && self.export_overlay(cx).is_some();
+            let blockers = update_dialog::UpdatePopupBlockers {
+                close_pending: self.close_pending.is_some(),
+                autosave_prompt: self.autosave_prompt.is_some(),
+                onboarding_completed: self.onboarding_completed(),
+                settings_open: self.settings_view.read(cx).is_open(),
+                new_project_open: self.new_project_dialog.read(cx).is_open(),
+                loading,
+                exporting,
+            };
             if update_dialog::update_popup_should_open(
                 popup_requested,
-                self.close_pending.is_some(),
-                self.autosave_prompt.is_some(),
-                onboarding_completed,
+                blockers,
                 self.update_dialog_id.is_some(),
             ) {
                 let flow = self.update_flow.clone();
                 self.update_dialog_id =
                     Some(update_dialog::show_update_dialog(window, cx, flow));
-            } else if self.update_dialog_id.is_some() && (!popup_requested || suppressed) {
+            } else if self.update_dialog_id.is_some()
+                && (!popup_requested || blockers.is_suppressed())
+            {
                 if let Some(id) = self.update_dialog_id.take() {
                     window.close_dialog_by_id(id, cx);
                 }
@@ -4654,6 +4665,254 @@ mod tests {
             manage_models.read_with(&vcx, |dialog, _cx| dialog.is_open()),
             "the footer request opens Manage Models"
         );
+    }
+
+    /// DL-06 (#431): the update popup follows the Iced
+    /// `update_popup::should_show` precedence over modals. Settings
+    /// (including Manage Models nested above it) and the New Project
+    /// dialog suppress it; the pending request surfaces again once
+    /// the modal closes instead of stacking over it or being lost.
+    #[gpui_kit::test]
+    fn update_popup_waits_for_settings_and_new_project(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton};
+
+        use crate::platform::updater::UpdateDescriptor;
+
+        fn seed_update(shell: &gpui_kit::Entity<AppShell>, cx: &mut TestAppContext) {
+            shell.update(cx, |shell, cx| {
+                shell.update_flow.update(cx, |flow, _cx| {
+                    flow.seed_available_for_test(UpdateDescriptor {
+                        version: "9.9.9".to_string(),
+                        notes: None,
+                    });
+                });
+            });
+            cx.run_until_parked();
+        }
+
+        fn update_popup_drawn(vcx: &mut gpui_kit::VisualTestContext) -> bool {
+            dialog_labels(vcx)
+                .iter()
+                .any(|label| label == "Update available")
+        }
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        shell.update(cx, |shell, cx| shell.set_onboarding_completed_override(true, cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.gated_active_view()),
+            ActiveView::Home
+        );
+        let settings_view = shell.read_with(cx, |shell, _cx| shell.settings_view.clone());
+        let manage_models =
+            settings_view.read_with(cx, |view, _cx| view.manage_models().clone());
+
+        // The check finds an update while Settings is up: the popup
+        // stays hidden instead of stacking over the modal.
+        vcx.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.open_settings(window, cx));
+        });
+        settle_dialog(&mut vcx, cx);
+        assert!(settings_view.read_with(cx, |view, _cx| view.is_open()));
+        seed_update(&shell, cx);
+        settle_dialog(&mut vcx, cx);
+        assert!(
+            !update_popup_drawn(&mut vcx),
+            "no update popup over Settings: {:?}",
+            dialog_labels(&mut vcx)
+        );
+
+        // Manage Models nests above Settings (#117); the popup stays
+        // below both.
+        vcx.update(|window, cx| {
+            settings_view.update(cx, |view, cx| {
+                view.open_manage_models(window, cx);
+            });
+        });
+        settle_dialog(&mut vcx, cx);
+        assert!(manage_models.read_with(cx, |dialog, _cx| dialog.is_open()));
+        assert!(
+            !update_popup_drawn(&mut vcx),
+            "no update popup over Manage Models"
+        );
+
+        // Closing the modal stack releases the pending request.
+        vcx.update(|window, cx| {
+            manage_models.update(cx, |dialog, cx| dialog.close(window, cx));
+            settings_view.update(cx, |view, cx| view.close(window, cx));
+        });
+        settle_dialog(&mut vcx, cx);
+        assert!(
+            update_popup_drawn(&mut vcx),
+            "the deferred popup opens once the modal stack clears: {:?}",
+            dialog_labels(&mut vcx)
+        );
+
+        // Later dismisses it; New Project then blocks the next find.
+        shell.update(cx, |shell, cx| {
+            shell.update_flow.update(cx, |flow, cx| flow.dismiss_popup(cx));
+        });
+        settle_dialog(&mut vcx, cx);
+        assert!(!update_popup_drawn(&mut vcx));
+
+        let new_project = vcx
+            .debug_bounds(crate::features::home::sidebar::NEW_PROJECT_BUTTON_ID)
+            .expect("New Project button is drawn on Home");
+        vcx.simulate_mouse_down(new_project.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(new_project.center(), MouseButton::Left, Modifiers::default());
+        settle_dialog(&mut vcx, cx);
+        let new_project_dialog =
+            shell.read_with(cx, |shell, _cx| shell.new_project_dialog.clone());
+        assert!(
+            new_project_dialog.read_with(cx, |dialog, _cx| dialog.is_open()),
+            "the New Project dialog opens from the Home sidebar"
+        );
+
+        seed_update(&shell, cx);
+        settle_dialog(&mut vcx, cx);
+        assert!(
+            !update_popup_drawn(&mut vcx),
+            "no update popup over New Project: {:?}",
+            dialog_labels(&mut vcx)
+        );
+
+        // Cancel restores the deferred popup.
+        vcx.update(|window, cx| {
+            new_project_dialog.update(cx, |dialog, cx| dialog.cancel(window, cx));
+        });
+        settle_dialog(&mut vcx, cx);
+        assert!(
+            update_popup_drawn(&mut vcx),
+            "the deferred popup opens after New Project closes: {:?}",
+            dialog_labels(&mut vcx)
+        );
+    }
+
+    /// DL-06 (#431): a loading project suppresses the popup the same
+    /// way Iced gated on the active tab's `loading` flag; the opening
+    /// splash, not the update card, owns the frame.
+    #[gpui_kit::test]
+    fn update_popup_waits_for_a_loading_project(cx: &mut TestAppContext) {
+        use crate::platform::updater::UpdateDescriptor;
+
+        use super::loading_splash::SPLASH_CARD_SELECTOR;
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        shell.update(cx, |shell, cx| shell.set_onboarding_completed_override(true, cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-dl06-loading-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let file = dir.join("pending.mmtl");
+        std::fs::write(&file, b"x").expect("temp project file");
+
+        // Stage the open without pumping the loader: this is the
+        // frame a slow load leaves on screen.
+        vcx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_document_path(window, file.clone(), cx);
+            });
+        });
+        let model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("open adds a tab");
+        assert!(model.read_with(cx, |model, _cx| model.is_loading()));
+
+        shell.update(cx, |shell, cx| {
+            shell.update_flow.update(cx, |flow, _cx| {
+                flow.seed_available_for_test(UpdateDescriptor {
+                    version: "9.9.9".to_string(),
+                    notes: None,
+                });
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds(SPLASH_CARD_SELECTOR).is_some(),
+            "the loading splash owns the frame"
+        );
+        assert!(
+            !dialog_labels(&mut vcx)
+                .iter()
+                .any(|label| label == "Update available"),
+            "no update popup over the loading splash"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// DL-06 (#431): an in-flight export suppresses the popup (Iced
+    /// gated `is_exporting` on `!is_loading`); the export card keeps
+    /// the frame.
+    #[gpui_kit::test]
+    fn update_popup_waits_for_an_export(cx: &mut TestAppContext) {
+        use crate::platform::updater::UpdateDescriptor;
+
+        use super::export_progress::EXPORT_CARD_SELECTOR;
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, _cx| window.activate_window());
+        shell.update(&mut vcx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx);
+            shell.set_active_view(ActiveView::Editor, cx);
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-dl06-export-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        let editor = shell.read_with(&vcx, |shell, _cx| shell.project_editor().clone());
+        let model = editor.read_with(&vcx, |editor, cx| editor.model().clone());
+        model.update(&mut vcx, |model, cx| {
+            for name in ["missing-a.png", "missing-b.png"] {
+                model.add_image(dir.join(name).display().to_string(), 10.0, 10.0, cx);
+            }
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let out = dir.join("out");
+        editor.update(&mut vcx, |editor, cx| {
+            editor
+                .start_export(out.clone(), cx)
+                .expect("manual export starts");
+            // Hold the run so page failures cannot finalize it
+            // before the assertion.
+            editor.export_run().update(cx, |run, _cx| run.hold_for_test());
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(vcx.debug_bounds(EXPORT_CARD_SELECTOR).is_some());
+
+        shell.update(cx, |shell, cx| {
+            shell.update_flow.update(cx, |flow, _cx| {
+                flow.seed_available_for_test(UpdateDescriptor {
+                    version: "9.9.9".to_string(),
+                    notes: None,
+                });
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds(EXPORT_CARD_SELECTOR).is_some(),
+            "the export card owns the frame"
+        );
+        assert!(
+            !dialog_labels(&mut vcx)
+                .iter()
+                .any(|label| label == "Update available"),
+            "no update popup over the export card"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Window close guard (P4-04, #123, plan section 3.3): a
