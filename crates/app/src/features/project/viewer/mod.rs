@@ -20,8 +20,14 @@
 //! tiers, tile/viewport clipping, placeholders, and
 //! inpaint patch compositing live in paint_pages.rs
 //! (#139), called from the element paint phase.
-//! Transformed overlay text (#140) remains a later
-//! Phase 5 issue. Compare mode (#144, compare.rs +
+//! Transformed overlay text (shaping in prepaint,
+//! native glyph painting atop the page/inpaint layers)
+//! lives in text.rs with its retained cache in
+//! text_cache.rs (#140): placements are built per
+//! pane tile in prepaint gated on the pane's
+//! show_translated_overlay flag (#144 seam), ride the
+//! prepaint state, and their quads feed the #138 hit
+//! resolver. Compare mode (#144, compare.rs +
 //! mode_pill.rs) splits the element viewport into the
 //! legacy original|current panes over the same layout
 //! and layers: prepaint builds per-pane tiles from the
@@ -70,6 +76,8 @@ pub(crate) mod mode_pill;
 pub(crate) mod paint_pages;
 pub(crate) mod scroll;
 pub(crate) mod state;
+pub(crate) mod text;
+pub(crate) mod text_cache;
 
 use gpui_kit::{Pixels, px};
 

@@ -25,8 +25,11 @@
 //!   same rect so the swap never blanks), a placeholder
 //!   quad before any tier lands, then inpaint patches in
 //!   layer order clipped to tile intersect viewport;
-//!   manual marquee rects (#143) paint next, then the
-//!   scrollbar track and thumb quads follow (#137).
+//!   transformed overlay text (#140) paints atop each
+//!   tile under the same mask (text.rs placements shaped
+//!   in prepaint, cached in ViewerState); manual
+//!   marquee rects (#143) paint next, then the scrollbar
+//!   track and thumb quads follow (#137).
 //!   Prepaint also inserts hitboxes for the viewport, the
 //!   clipped visible tiles, and the scrollbar strip
 //!   (#138), and paint registers the pointer listeners
@@ -39,9 +42,10 @@
 //!   and emits one ManualEvent; completed editor
 //!   selections and the rubber band paint under the
 //!   scrollbar.
-//!   Entry/handle/toolbar hitboxes join when those layers
-//!   paint (#140); overlays and text are later Phase 5
-//!   work.
+//!   Entry regions resolve in prepaint through the
+//!   #138 seam (resolve_entry_region) from the #140
+//!   placements and feed the same resolver; handle and
+//!   toolbar hitboxes join with their layers (#141).
 //!
 //! Geometry mirrors the legacy tile maths
 //! (ui/src/main_area/viewer/layout.rs + scroll.rs):
@@ -68,9 +72,12 @@ use gpui_kit::{
 use super::super::page_cache::{PageEntry, PageInpaintLayer};
 use super::super::toolbar::ManualToolMode;
 use super::compare::{CompareConfig, PaneLayout, PaneLayers};
+use super::hit_test::{EntryHitRegion, resolve_entry_region};
 use super::input::{HitContext, HitRegion, ScrollDragGeometry, resolve_hit};
 use super::interaction::manual::ManualEvent;
 use super::marquee::{ManualSpan, MarqueeTile};
+use super::paint_pages;
+use super::text::{self, EntryPlacement, EntryTextData};
 use super::scroll::{ScrollbarGeometry, scrollbar_geometry};
 use super::{ViewerState, viewer_page_padding, viewer_page_spacing};
 
@@ -99,6 +106,12 @@ pub(crate) struct PageView {
     /// Inpaint layers over this page, oldest first,
     /// cloned handles only (#139 paint order).
     pub(crate) inpaint_layers: Vec<PageInpaintLayer>,
+    /// Overlay text entries on this page (#140), in
+    /// model order (later entries paint on top, the
+    /// legacy draw_entries order). Filled by the host
+    /// snapshot (editor_view.rs) from the ProjectModel;
+    /// from_entry leaves it empty (cache tiers only).
+    pub(crate) entries: Vec<EntryTextData>,
 }
 
 impl PageView {
@@ -115,6 +128,7 @@ impl PageView {
             full: entry.full().cloned(),
             thumb_failed: entry.thumb_failed(),
             inpaint_layers: entry.inpaint_layers().to_vec(),
+            entries: Vec::new(),
         }
     }
 }
@@ -152,6 +166,10 @@ struct ViewerTile {
     full: Option<Arc<RenderImage>>,
     thumb_failed: bool,
     inpaint_layers: Vec<PageInpaintLayer>,
+    /// Transformed text placements resolved in
+    /// prepaint (#140), in entry order; paint draws
+    /// them atop the page/inpaint layers.
+    text: Vec<EntryPlacement>,
 }
 
 /// Scrollbar hitboxes inserted in prepaint (front-most,
@@ -187,6 +205,10 @@ pub(crate) struct ViewerPrepaint {
     tile_spans: Rc<Vec<TileSpan>>,
     content_width: Pixels,
     padding: Pixels,
+    /// Window-space entry hit regions for the visible
+    /// tiles (#138 resolver input, fed from the #140
+    /// prepaint placements' quads).
+    entry_regions: Vec<EntryHitRegion>,
 }
 
 /// Width available to page tiles inside the viewport:
@@ -477,6 +499,7 @@ impl Element for ViewerElement {
                     full: self.pages[index].full.clone(),
                     thumb_failed: self.pages[index].thumb_failed,
                     inpaint_layers: self.pages[index].inpaint_layers.clone(),
+                    text: Vec::new(),
                 });
             }
         }
@@ -507,6 +530,68 @@ impl Element for ViewerElement {
             track: window.insert_hitbox(geometry.track, HitboxBehavior::Normal),
             thumb: window.insert_hitbox(geometry.thumb, HitboxBehavior::Normal),
         });
+        // Transformed text (#140): resolve each visible
+        // tile's entries through the #138 hit-region
+        // seam (ordered quad + bounds, one choke point),
+        // shape through the retained TextCache, and keep
+        // the placements on their tiles for paint. The
+        // cache is taken out of ViewerState for this
+        // synchronous pass (shaping needs &mut Window,
+        // which cannot be captured into the update
+        // closure) and restored before paint. Regions
+        // feed the #138 resolver in the listeners below
+        // even when an entry paints nothing (hidden or
+        // empty text), matching the legacy overlay list.
+        let mut entry_regions: Vec<EntryHitRegion> = Vec::new();
+        {
+            let mut cache = self
+                .viewer_state
+                .update(cx, |state, _cx| std::mem::take(state.text_cache_mut()));
+            for tile in tiles.iter_mut() {
+                // Pane tiles repeat each page once per
+                // pane (#144): the tile's own page index
+                // is authoritative, not the range offset.
+                let page_index = tile.index;
+                // Original-compare panes strip overlay
+                // text (legacy tiles.rs): neither shapes
+                // placements nor feeds hit regions. In
+                // View the single pane carries the
+                // show_overlay_text toggle (#144 seam).
+                if !tile.layers.show_translated_overlay {
+                    continue;
+                }
+                let scale = if tile.source_width > 0.0 {
+                    f32::from(tile.bounds.size.width) / tile.source_width
+                } else {
+                    0.0
+                };
+                let entries = self.pages[page_index].entries.clone();
+                for entry in &entries {
+                    if let Some(region) = resolve_entry_region(
+                        page_index,
+                        entry.id,
+                        entry.quad,
+                        tile.bounds,
+                        tile.source_width,
+                    ) {
+                        if let Some(placement) = text::build_placement(
+                            entry,
+                            &region,
+                            scale,
+                            rem_size,
+                            &mut cache,
+                            window,
+                        ) {
+                            tile.text.push(placement);
+                        }
+                        entry_regions.push(region);
+                    }
+                }
+            }
+            let _ = self.viewer_state.update(cx, |state, _cx| {
+                *state.text_cache_mut() = cache;
+            });
+        }
         let _ = self.viewer_state.update(cx, |state, _cx| {
             state.publish_visible_range(range.clone())
         });
@@ -530,6 +615,7 @@ impl Element for ViewerElement {
             viewport_hitbox,
             tile_hitboxes,
             scrollbar_hitboxes,
+            entry_regions,
         }
     }
 
@@ -567,6 +653,17 @@ impl Element for ViewerElement {
                 tile.layers,
                 muted,
             );
+            // Transformed overlay text (#140) atop the
+            // page and inpaint layers (legacy order),
+            // under the same tile-intersect-viewport
+            // mask, so text clips at the tile edge and
+            // never bleeds into the next tile.
+            if !tile.text.is_empty() {
+                let mask = paint_pages::intersect_bounds(tile.bounds, tile.pane_bounds);
+                for placement in &tile.text {
+                    text::paint_placement(window, placement, mask);
+                }
+            }
         }
         // Manual marquee painting (#143, legacy
         // draw_inpaint_marquee/draw_ocr_marquee): completed
@@ -667,6 +764,10 @@ impl Element for ViewerElement {
             Rc::new(prepaint.tiles.iter().map(|tile| (tile.index, tile.bounds)).collect());
         let scrollbar_snapshot = prepaint.scrollbar;
         let viewport_bounds = bounds;
+        // Entry hit regions resolved in prepaint (#140
+        // placements' quads through the #138 seam): the
+        // pure resolver now sees entries, not just tiles.
+        let entry_regions: Rc<Vec<EntryHitRegion>> = Rc::new(prepaint.entry_regions.clone());
         // Manual marquee (#143): per-page conversion tiles
         // for the release path plus this frame's mode
         // snapshot. Tiles derive from the prepaint spans
@@ -691,6 +792,7 @@ impl Element for ViewerElement {
 
         let down_state = self.viewer_state.clone();
         let down_rects = tile_rects.clone();
+        let down_regions = entry_regions.clone();
         let down_viewport_hitbox = prepaint.viewport_hitbox.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if !phase.bubble() || event.button != MouseButton::Left {
@@ -702,7 +804,7 @@ impl Element for ViewerElement {
             let ctx = HitContext {
                 viewport: viewport_bounds,
                 tiles: &down_rects,
-                entries: &[],
+                entries: &down_regions,
                 selected: None,
                 scrollbar: scrollbar_snapshot,
                 show_overlay_buttons: false,
@@ -747,6 +849,7 @@ impl Element for ViewerElement {
 
         let move_state = self.viewer_state.clone();
         let move_rects = tile_rects.clone();
+        let move_regions = entry_regions.clone();
         let move_viewport_hitbox = prepaint.viewport_hitbox.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if !phase.bubble() {
@@ -773,7 +876,7 @@ impl Element for ViewerElement {
                     let ctx = HitContext {
                         viewport: viewport_bounds,
                         tiles: &move_rects,
-                        entries: &[],
+                        entries: &move_regions,
                         selected: None,
                         scrollbar: scrollbar_snapshot,
                         show_overlay_buttons: false,
@@ -889,6 +992,7 @@ mod tests {
             full: None,
             thumb_failed: false,
             inpaint_layers: Vec::new(),
+            entries: Vec::new(),
         }
     }
 
@@ -1002,6 +1106,7 @@ mod tests {
                     full: None,
                     thumb_failed: false,
                     inpaint_layers: Vec::new(),
+                    entries: Vec::new(),
                 })
                 .collect(),
         );
@@ -1108,6 +1213,7 @@ mod tests {
                     full: None,
                     thumb_failed: false,
                     inpaint_layers: Vec::new(),
+                    entries: Vec::new(),
                 })
                 .collect(),
         );
@@ -1278,6 +1384,7 @@ mod tests {
                     2,
                     2,
                 )],
+                entries: Vec::new(),
             },
             // Full tier ready: paints full over any thumb.
             PageView {
@@ -1289,6 +1396,7 @@ mod tests {
                 full: Some(full),
                 thumb_failed: false,
                 inpaint_layers: Vec::new(),
+                entries: Vec::new(),
             },
             // Failed decode: placeholder path, no image.
             PageView {
@@ -1300,6 +1408,7 @@ mod tests {
                 full: None,
                 thumb_failed: true,
                 inpaint_layers: Vec::new(),
+                entries: Vec::new(),
             },
         ]);
         let state = cx.new(|_| ViewerState::new());
@@ -1388,6 +1497,7 @@ mod tests {
                     full: None,
                     thumb_failed: false,
                     inpaint_layers: Vec::new(),
+                    entries: Vec::new(),
                 })
                 .collect(),
         );
@@ -1479,6 +1589,7 @@ mod tests {
                     full: None,
                     thumb_failed: false,
                     inpaint_layers: Vec::new(),
+                    entries: Vec::new(),
                 })
                 .collect(),
         );
