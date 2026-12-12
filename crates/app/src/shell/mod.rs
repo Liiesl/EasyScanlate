@@ -2411,6 +2411,13 @@ impl AppShell {
     /// invoking control whose focus is restored on close. The
     /// dialog entity is retained by the shell; opening while it
     /// is already open is a no-op in SettingsView::open.
+    ///
+    /// The Project tab (#261) is bound to the hosted editor's
+    /// model; no project is passed while Home (or the onboarding
+    /// gate) is the active view, so the tab renders its empty
+    /// state instead of the boot editor's model. The Advanced
+    /// tab's translation transfer card (#282) receives the same
+    /// active model through its own set_project seam.
     fn open_settings(&self, window: &mut Window, cx: &mut App) {
         // Hand the Advanced tab's translation transfer card the
         // active project model (the settings shell owns none of
@@ -2426,7 +2433,11 @@ impl AppShell {
             .read(cx)
             .advanced_tab()
             .clone();
-        advanced_tab.update(cx, |tab, cx| tab.set_project(window, project, cx));
+        advanced_tab.update(cx, |tab, cx| {
+            tab.set_project(window, project.clone(), cx);
+        });
+        let settings_view = self.settings_view.clone();
+        settings_view.update(cx, |view, cx| view.set_project(project, window, cx));
         SettingsView::open(
             &self.settings_view,
             Some(self.settings_focus.clone()),

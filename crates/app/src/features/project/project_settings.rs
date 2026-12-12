@@ -15,9 +15,10 @@
 //! save persists them. The round-trip test in io.rs proves both
 //! survive save -> load.
 //!
-//! No dialog lives here yet: the settings dialog trigger is the
-//! actions/toolbar surface (issues #124/#130); this module is
-//! the snapshot/apply contract that dialog will bind to.
+//! No dialog lives here: the Settings Project tab (#261,
+//! settings_ui/tabs/project.rs) renders the series and
+//! target-profile controls and commits through this module's
+//! snapshot/apply contract.
 
 use std::path::Path;
 
