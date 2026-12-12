@@ -35,7 +35,7 @@ use crate::features::project::viewer::state::ViewerState;
 /// cancelled by a mode switch). The editor subscribes
 /// and appends the spans to its own selection list.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum ManualEvent {
+pub enum ManualEvent {
     SelectionCompleted {
         mode: ManualToolMode,
         spans: Vec<ManualSpan>,
@@ -49,7 +49,7 @@ impl EventEmitter<ManualEvent> for ViewerState {}
 /// Conversion to image-space spans happens once, at
 /// release, through marquee.rs (zoom-independent).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct ActiveMarquee {
+pub struct ActiveMarquee {
     pub page_index: usize,
     pub start: Point<Pixels>,
     pub current: Point<Pixels>,
@@ -61,7 +61,7 @@ impl ActiveMarquee {
     /// modifiers: Shift square, Alt centred), normalized
     /// regardless of drag direction. The caller clamps
     /// to the viewport when painting.
-    pub(crate) fn adjusted_bounds(self, modifiers: Modifiers) -> Bounds<Pixels> {
+    pub fn adjusted_bounds(self, modifiers: Modifiers) -> Bounds<Pixels> {
         let (start, current) =
             adjust_points(self.start, self.current, modifiers.shift, modifiers.alt);
         normalized_bounds(start, current)
@@ -75,39 +75,39 @@ impl ActiveMarquee {
 /// modifier tracking). Pure transitions only; the
 /// element applies outcomes (notify, emit).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct ManualInput {
+pub struct ManualInput {
     mode: ManualToolMode,
     active: Option<ActiveMarquee>,
     modifiers: Modifiers,
 }
 
 impl ManualInput {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
     /// The synced exclusive tool mode (None = manual
     /// input inactive; tile presses route to the normal
     /// pointer machine).
-    pub(crate) fn mode(&self) -> ManualToolMode {
+    pub fn mode(&self) -> ManualToolMode {
         self.mode
     }
 
     /// Whether a manual mode is active and tile presses
     /// start marquee drags.
-    pub(crate) fn is_active(&self) -> bool {
+    pub fn is_active(&self) -> bool {
         self.mode != ManualToolMode::None
     }
 
     /// The drag in flight, if any. The element paints
     /// its adjusted bounds and converts it at release.
-    pub(crate) fn active(&self) -> Option<ActiveMarquee> {
+    pub fn active(&self) -> Option<ActiveMarquee> {
         self.active
     }
 
     /// Latest modifiers seen on drag events (drives the
     /// Shift/Alt rubber-band adjustment while painting).
-    pub(crate) fn modifiers(&self) -> Modifiers {
+    pub fn modifiers(&self) -> Modifiers {
         self.modifiers
     }
 
@@ -117,7 +117,7 @@ impl ManualInput {
     /// exiting mid-drag cancels the rubber band cleanly
     /// instead of completing it under the wrong mode.
     /// Returns whether the mode changed.
-    pub(crate) fn set_mode(&mut self, mode: ManualToolMode) -> bool {
+    pub fn set_mode(&mut self, mode: ManualToolMode) -> bool {
         if self.mode == mode {
             return false;
         }
@@ -131,7 +131,7 @@ impl ManualInput {
     /// with no mode active and while a drag is already
     /// in flight (one gesture at a time). Returns
     /// whether a drag started.
-    pub(crate) fn begin(
+    pub fn begin(
         &mut self,
         page_index: usize,
         position: Point<Pixels>,
@@ -152,7 +152,7 @@ impl ManualInput {
     /// Drag move: advances the current point (and the
     /// tracked modifiers). Returns whether the painted
     /// rect changed, so hover-only moves stay silent.
-    pub(crate) fn update(&mut self, position: Point<Pixels>, modifiers: Modifiers) -> bool {
+    pub fn update(&mut self, position: Point<Pixels>, modifiers: Modifiers) -> bool {
         self.modifiers = modifiers;
         match self.active.as_mut() {
             Some(active) if active.current != position => {
@@ -168,7 +168,7 @@ impl ManualInput {
     /// with the mode it belongs to, for the element to
     /// convert and emit. None when no drag is active -
     /// including after a mode switch cancelled it.
-    pub(crate) fn finish(&mut self) -> Option<(ManualToolMode, ActiveMarquee)> {
+    pub fn finish(&mut self) -> Option<(ManualToolMode, ActiveMarquee)> {
         let drag = self.active.take()?;
         Some((self.mode, drag))
     }
@@ -176,7 +176,7 @@ impl ManualInput {
     /// Cancel the in-flight drag without emitting (the
     /// keyboard/escape twin of a mode switch). Returns
     /// whether a drag was dropped.
-    pub(crate) fn cancel(&mut self) -> bool {
+    pub fn cancel(&mut self) -> bool {
         self.active.take().is_some()
     }
 }

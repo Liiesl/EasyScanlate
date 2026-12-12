@@ -68,11 +68,11 @@ use super::scroll;
 
 /// Gap between the two Compare panes, in px: the legacy
 /// row spacing in view.rs (2, unscaled).
-pub(crate) const COMPARE_PANE_GAP: f32 = 2.0;
+pub const COMPARE_PANE_GAP: f32 = 2.0;
 
 /// Which side of the split a pane is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PaneKind {
+pub enum PaneKind {
     /// Left pane in Compare: the page raster only.
     Original,
     /// The full-width pane in View, the right pane in
@@ -87,23 +87,23 @@ pub(crate) enum PaneKind {
 /// read here at the paint seam so the split stays the
 /// single place that decides it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PaneLayers {
+pub struct PaneLayers {
     /// Translated overlay text over the page (#140 seam).
-    pub(crate) show_translated_overlay: bool,
+    pub show_translated_overlay: bool,
     /// Applied inpaint patches over the page (#139).
-    pub(crate) show_inpaint: bool,
+    pub show_inpaint: bool,
     /// The pane scrollbar (legacy: right pane only).
-    pub(crate) show_scrollbar: bool,
+    pub show_scrollbar: bool,
 }
 
 /// One pane of the effective layout: its kind, its
 /// layers, and its window-space bounds (the paint mask
 /// and tile column for everything painted into it).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct PaneLayout {
-    pub(crate) kind: PaneKind,
-    pub(crate) layers: PaneLayers,
-    pub(crate) bounds: Bounds<Pixels>,
+pub struct PaneLayout {
+    pub kind: PaneKind,
+    pub layers: PaneLayers,
+    pub bounds: Bounds<Pixels>,
 }
 
 /// The compare-relevant editor state for one frame: the
@@ -114,7 +114,7 @@ pub(crate) struct PaneLayout {
 /// layout state -- the retained scroll anchor stays in
 /// ViewerState (#137).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CompareConfig {
+pub struct CompareConfig {
     /// Stored mode (legacy view_mode).
     pub mode: EditorViewMode,
     /// Translated overlay text toggle (right/current
@@ -145,7 +145,7 @@ impl CompareConfig {
     /// modes force View (legacy effective_mode), whatever
     /// the stored mode is -- exiting manual restores the
     /// stored mode, which this never overwrites.
-    pub(crate) fn effective_mode(self) -> EditorViewMode {
+    pub fn effective_mode(self) -> EditorViewMode {
         if self.manual_active {
             EditorViewMode::View
         } else {
@@ -157,7 +157,7 @@ impl CompareConfig {
     /// original pane is a pure raster (legacy tiles.rs
     /// original stripping), the current pane follows
     /// the editor toggles and owns the scrollbar.
-    pub(crate) fn layers_for(self, kind: PaneKind) -> PaneLayers {
+    pub fn layers_for(self, kind: PaneKind) -> PaneLayers {
         match kind {
             PaneKind::Original => PaneLayers {
                 show_translated_overlay: false,
@@ -176,7 +176,7 @@ impl CompareConfig {
     /// View, original|current side by side in Compare,
     /// each with its layers. Pane bounds are the element
     /// bounds split by the legacy 2px gap.
-    pub(crate) fn panes(self, viewport: Bounds<Pixels>) -> Vec<PaneLayout> {
+    pub fn panes(self, viewport: Bounds<Pixels>) -> Vec<PaneLayout> {
         split_viewport(viewport, self.effective_mode())
             .into_iter()
             .map(|(kind, bounds)| PaneLayout {
@@ -195,7 +195,7 @@ impl CompareConfig {
 /// the viewport). Degenerate widths (at most the gap)
 /// yield zero-width panes at the edges, which paint
 /// nothing instead of going negative.
-pub(crate) fn split_viewport(
+pub fn split_viewport(
     viewport: Bounds<Pixels>,
     mode: EditorViewMode,
 ) -> Vec<(PaneKind, Bounds<Pixels>)> {
@@ -233,7 +233,7 @@ pub(crate) fn split_viewport(
 /// otherwise. The pure form of the paint filter, so a
 /// toggle change is a same-frame filter decision over
 /// the fresh snapshot, never a cached layer set.
-pub(crate) fn active_inpaint_layers<'a>(
+pub fn active_inpaint_layers<'a>(
     layers: PaneLayers,
     all: &'a [PageInpaintLayer],
 ) -> &'a [PageInpaintLayer] {
@@ -248,7 +248,7 @@ pub(crate) fn active_inpaint_layers<'a>(
 /// synchronization contract, and the reason a pane
 /// width change (View-to-Compare, resize, zoom) keeps
 /// the same row centred in both panes at once.
-pub(crate) fn pane_scroll_offset(
+pub fn pane_scroll_offset(
     anchor: f32,
     content_height: Pixels,
     viewport_height: Pixels,
@@ -269,7 +269,7 @@ pub(crate) fn pane_scroll_offset(
 /// pane edge, gated on layers.show_translated_overlay
 /// (false on the original pane, the editor toggle on
 /// the current pane). No text is shaped in this module.
-pub(crate) fn paint_pane_tile(
+pub fn paint_pane_tile(
     window: &mut Window,
     pane_bounds: Bounds<Pixels>,
     tile_bounds: Bounds<Pixels>,

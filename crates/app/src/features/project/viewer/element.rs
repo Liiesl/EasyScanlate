@@ -105,38 +105,38 @@ use super::{ViewerState, viewer_page_padding, viewer_page_spacing};
 /// Cloning a PageView clones the Arc only; page pixels are
 /// never allocated per frame.
 #[derive(Clone)]
-pub(crate) struct PageView {
-    pub(crate) image_id: ImageId,
-    pub(crate) width: f32,
-    pub(crate) height: f32,
+pub struct PageView {
+    pub image_id: ImageId,
+    pub width: f32,
+    pub height: f32,
     /// Best decoded tier (full when ready, else thumb),
     /// kept for snapshot consumers (#136/#138 seams).
     /// Painting itself resolves thumb/full through
     /// paint_pages so the swap rule lives in one place.
-    pub(crate) image: Option<Arc<RenderImage>>,
+    pub image: Option<Arc<RenderImage>>,
     /// Decoded thumb tier handle, when ready (#139).
-    pub(crate) thumb: Option<Arc<RenderImage>>,
+    pub thumb: Option<Arc<RenderImage>>,
     /// Decoded full tier handle, when ready (#139).
-    pub(crate) full: Option<Arc<RenderImage>>,
+    pub full: Option<Arc<RenderImage>>,
     /// Whether the thumb decode failed (#139 placeholder
     /// tone; a failed thumb also blocks the full tier).
-    pub(crate) thumb_failed: bool,
+    pub thumb_failed: bool,
     /// Inpaint layers over this page, oldest first,
     /// cloned handles only (#139 paint order).
-    pub(crate) inpaint_layers: Vec<PageInpaintLayer>,
+    pub inpaint_layers: Vec<PageInpaintLayer>,
     /// Overlay text entries on this page (#140), in
     /// model order (later entries paint on top, the
     /// legacy draw_entries order). Filled by the host
     /// snapshot (editor_view.rs) from the ProjectModel;
     /// from_entry leaves it empty (cache tiers only).
-    pub(crate) entries: Vec<EntryTextData>,
+    pub entries: Vec<EntryTextData>,
 }
 
 impl PageView {
     /// Snapshot one cache entry for this frame (best tier:
     /// full when decoded, thumb otherwise, via
     /// PageEntry::image).
-    pub(crate) fn from_entry(entry: &PageEntry) -> Self {
+    pub fn from_entry(entry: &PageEntry) -> Self {
         Self {
             image_id: entry.image_id(),
             width: entry.width(),
@@ -153,7 +153,7 @@ impl PageView {
 
 /// Carried from request_layout into prepaint and paint: the
 /// scroll offset the layout pass read from ViewerState.
-pub(crate) struct ViewerLayout {
+pub struct ViewerLayout {
     scroll_offset_y: Pixels,
 }
 
@@ -205,7 +205,7 @@ struct ScrollbarHitboxes {
 /// plus the frame range and content height for the
 /// phases and tests that read measurements back.
 #[allow(dead_code)]
-pub(crate) struct ViewerPrepaint {
+pub struct ViewerPrepaint {
     tiles: Vec<ViewerTile>,
     /// The effective panes this frame (#144), carried
     /// for the #140 text layer's per-pane seam.
@@ -310,9 +310,9 @@ fn paint_marquee_rect(window: &mut Window, rect: Bounds<Pixels>, color: Hsla) {
 
 /// One page's span in stacked content coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct TileSpan {
-    pub(crate) y: Pixels,
-    pub(crate) height: Pixels,
+pub struct TileSpan {
+    pub y: Pixels,
+    pub height: Pixels,
 }
 
 /// Stack the pages at the given viewport width and rem
@@ -321,7 +321,7 @@ pub(crate) struct TileSpan {
 /// content width the heights were derived from. A page
 /// with no usable source width lays out at height 0, as
 /// in the legacy tile_layout.
-pub(crate) fn layout_tiles(
+pub fn layout_tiles(
     pages: &[PageView],
     viewport_width: Pixels,
     rem_size: Pixels,
@@ -384,7 +384,7 @@ fn visible_range(
 /// The viewer element: a fresh value per render (plan
 /// 7.2), built by the hosting panel from a PageCache
 /// snapshot and the retained ViewerState handle.
-pub(crate) struct ViewerElement {
+pub struct ViewerElement {
     pages: Rc<Vec<PageView>>,
     viewer_state: Entity<ViewerState>,
     /// Editor-owned exclusive manual mode snapshot for
@@ -413,7 +413,7 @@ pub(crate) struct ViewerElement {
 }
 
 impl ViewerElement {
-    pub(crate) fn new(
+    pub fn new(
         pages: Rc<Vec<PageView>>,
         state: Entity<ViewerState>,
         manual_mode: ManualToolMode,
@@ -434,7 +434,7 @@ impl ViewerElement {
     /// selection each render (the with_compare_config
     /// pattern); the element never mirrors it into
     /// ViewerState. Handles paint and route from it.
-    pub(crate) fn with_selected_entry(mut self, selected: Option<EntryId>) -> Self {
+    pub fn with_selected_entry(mut self, selected: Option<EntryId>) -> Self {
         self.selected_entry = selected;
         self
     }
@@ -445,7 +445,7 @@ impl ViewerElement {
     /// hosting panel builds it from the editor each
     /// render; the element derives panes and per-pane
     /// layers from it in prepaint.
-    pub(crate) fn with_compare_config(mut self, config: CompareConfig) -> Self {
+    pub fn with_compare_config(mut self, config: CompareConfig) -> Self {
         self.compare = config;
         self
     }

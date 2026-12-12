@@ -17,13 +17,13 @@ use crate::crash;
 #[cfg(all(windows, feature = "updates"))]
 use velopack::VelopackApp;
 
-pub(crate) use single_instance::Listener as IpcListener;
+pub use single_instance::Listener as IpcListener;
 
 /// Result of a preflight that should continue into the GPUI shell.
 /// `None` from [`run`] means preflight already handled the process
 /// (help/version, crash-reporter child, `--headless`, ...): the
 /// caller returns from `main` immediately.
-pub(crate) struct PreflightOutcome {
+pub struct PreflightOutcome {
     /// First `.mmtl` path from the CLI (double-click association),
     /// de-quoted; `None` for a plain launch.
     pub initial_mmtl_path: Option<PathBuf>,
@@ -36,7 +36,7 @@ pub(crate) struct PreflightOutcome {
 /// Run every pre-GPUI startup step, in the legacy order. Must be
 /// called before `gpui_kit::application().run(...)` (and before
 /// `gpui_kit::init(cx)`), so fast CLI paths never pay GPUI startup.
-pub(crate) fn run(args: Vec<String>) -> Option<PreflightOutcome> {
+pub fn run(args: Vec<String>) -> Option<PreflightOutcome> {
     // ---- Crash reporter child (must be first: no hook, no Velopack,
     // no single-instance forwarding — just show the dialog and exit) ----
     if crash::run_reporter_if_requested(&args).is_some() {
@@ -530,17 +530,17 @@ mod assoc {
 /// wide for the Settings Advanced tab (#116), which
 /// reflects this state in its file-association Switch;
 /// behavior is exactly the assoc port's.
-pub(crate) fn file_association_registered() -> bool {
+pub fn file_association_registered() -> bool {
     assoc::is_registered()
 }
 
 /// Register the per-user `.mmtl` association (assoc port).
-pub(crate) fn register_file_association() -> Result<(), String> {
+pub fn register_file_association() -> Result<(), String> {
     assoc::register()
 }
 
 /// Remove the per-user `.mmtl` association (assoc port).
-pub(crate) fn unregister_file_association() -> Result<(), String> {
+pub fn unregister_file_association() -> Result<(), String> {
     assoc::unregister()
 }
 

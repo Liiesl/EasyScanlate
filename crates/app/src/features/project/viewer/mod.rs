@@ -75,35 +75,35 @@
 //!   the real scroll range instead of the static list
 //!   whole-list window (#135 seam).
 
-pub(crate) mod compare;
-pub(crate) mod context_menu;
-pub(crate) mod element;
-pub(crate) mod handles;
-pub(crate) mod focus;
-pub(crate) mod hit_test;
-pub(crate) mod inline_editor;
-pub(crate) mod input;
-pub(crate) mod interaction {
-    pub(crate) mod manual;
-    pub(crate) mod move_resize;
-    pub(crate) mod transform;
+pub mod compare;
+pub mod context_menu;
+pub mod element;
+pub mod handles;
+pub mod focus;
+pub mod hit_test;
+pub mod inline_editor;
+pub mod input;
+pub mod interaction {
+    pub mod manual;
+    pub mod move_resize;
+    pub mod transform;
 }
-pub(crate) mod marquee;
-pub(crate) mod mode_pill;
-pub(crate) mod paint_pages;
-pub(crate) mod scroll;
-pub(crate) mod selection;
-pub(crate) mod state;
-pub(crate) mod text;
-pub(crate) mod text_cache;
-pub(crate) mod toolbar;
+pub mod marquee;
+pub mod mode_pill;
+pub mod paint_pages;
+pub mod scroll;
+pub mod selection;
+pub mod state;
+pub mod text;
+pub mod text_cache;
+pub mod toolbar;
 
 use gpui_kit::{Pixels, px};
 
-pub(crate) use compare::CompareConfig;
-pub(crate) use element::{PageView, ViewerElement};
-pub(crate) use mode_pill::ModePill;
-pub(crate) use state::ViewerState;
+pub use compare::CompareConfig;
+pub use element::{PageView, ViewerElement};
+pub use mode_pill::ModePill;
+pub use state::ViewerState;
 
 /// Page-column inset on every side, in rem: the p_3 inset
 /// the GPUI page list used (#132), expressed in rem so an
@@ -112,18 +112,18 @@ pub(crate) use state::ViewerState;
 /// At the legacy 16px rem this is the 12px the skeleton
 /// pinned; at the settings-default 12px rem it is 9px,
 /// matching what the p_3 page list actually rendered.
-pub(crate) const VIEWER_PAGE_PADDING_REM: f32 = 0.75;
+pub const VIEWER_PAGE_PADDING_REM: f32 = 0.75;
 /// Vertical spacing between stacked pages, in rem
 /// (gap_3 in the page list; see VIEWER_PAGE_PADDING_REM).
-pub(crate) const VIEWER_PAGE_SPACING_REM: f32 = 0.75;
+pub const VIEWER_PAGE_SPACING_REM: f32 = 0.75;
 
 /// Resolved page padding at the current rem size.
-pub(crate) fn viewer_page_padding(rem_size: Pixels) -> Pixels {
+pub fn viewer_page_padding(rem_size: Pixels) -> Pixels {
     px(VIEWER_PAGE_PADDING_REM * f32::from(rem_size))
 }
 
 /// Resolved inter-page spacing at the current rem size.
-pub(crate) fn viewer_page_spacing(rem_size: Pixels) -> Pixels {
+pub fn viewer_page_spacing(rem_size: Pixels) -> Pixels {
     px(VIEWER_PAGE_SPACING_REM * f32::from(rem_size))
 }
 

@@ -8,13 +8,13 @@
 // issue; allow dead code on the feature until then so the
 // check build stays warning-free without fake callers.
 #[allow(dead_code)]
-pub(crate) mod project;
+pub mod project;
 
 // P1-08 (#93) placeholder views, hosted by the shell onboarding
 // gate (shell/mod.rs). The real HomeView (#104) and onboarding
 // wizard (#118) land in their own issues behind these boundaries.
-pub(crate) mod home;
-pub(crate) mod onboarding;
+pub mod home;
+pub mod onboarding;
 
 // P3-06 (#109) SettingsView shell: retained entity, Root dialog
 // host, tab navigation, and search. The shell owns the one
@@ -23,4 +23,4 @@ pub(crate) mod onboarding;
 // boundary. Allow dead code on internal seams (accessors the
 // later issues consume) until then (project precedent).
 #[allow(dead_code)]
-pub(crate) mod settings_ui;
+pub mod settings_ui;
