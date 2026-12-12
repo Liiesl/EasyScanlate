@@ -4483,9 +4483,10 @@ mod tests {
             }
         });
 
+        let editor_model = model.clone();
         let opening = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| ProjectEditor::new(window, model.clone(), cx))
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| ProjectEditor::new(window, editor_model.clone(), cx))
             })
         });
         cx.run_until_parked();
