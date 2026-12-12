@@ -36,7 +36,11 @@
 //! future toolbar rail, so the entry points cannot disagree.
 //! The run-state fields of the snapshot are false today because
 //! no run entity exists yet; when runs land they gain exactly
-//! one new input here, not a second policy.
+//! one new input here, not a second policy. The snapshot also
+//! carries the build's FeatureSet (#267): a build without a run
+//! command's subsystem disables that command and reports the
+//! legacy "not available in this build" sentence instead of
+//! silently declining.
 
 use std::path::PathBuf;
 
@@ -44,6 +48,7 @@ use easyscanlate_model::{EntryId, ImageId};
 use gpui_kit::*;
 
 use super::editor_view::ProjectEditor;
+use super::runs::availability::{FeatureSet, Subsystem, availability};
 use super::toolbar::ManualToolMode;
 use super::viewer::focus::{
     NUDGE_LARGE_STEP, NUDGE_STEP, NudgeSelection, VIEWER_KEY_CONTEXT, nudged_quad,
@@ -183,6 +188,10 @@ pub(crate) struct ProjectCommandSnapshot {
     pub ocr_running: bool,
     pub translate_running: bool,
     pub export_running: bool,
+    /// The build switches run commands are gated on (#267):
+    /// FeatureSet::current() in production, an explicit matrix
+    /// in tests.
+    pub features: FeatureSet,
     pub show_overlay_text: bool,
     pub show_inpaint_layer: bool,
     pub view_mode: EditorViewMode,
@@ -199,6 +208,7 @@ impl Default for ProjectCommandSnapshot {
             ocr_running: false,
             translate_running: false,
             export_running: false,
+            features: FeatureSet::current(),
             show_overlay_text: true,
             show_inpaint_layer: true,
             view_mode: EditorViewMode::View,
@@ -211,7 +221,8 @@ impl Default for ProjectCommandSnapshot {
 /// (from P4-11) the toolbar rail. Rules mirror the legacy
 /// guards: manual mode blocks view-mode switches and new runs,
 /// entry commands need a live selection, revert needs a
-/// transform override to revert.
+/// transform override to revert, and run commands need their
+/// subsystem in this build (#267).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ProjectCommandPolicy {
     snapshot: ProjectCommandSnapshot,
@@ -246,6 +257,9 @@ impl ProjectCommandPolicy {
 
     /// Whether command may run in the snapshotted state.
     pub(crate) fn is_enabled(&self, command: ProjectCommand) -> bool {
+        if !self.command_is_available(command) {
+            return false;
+        }
         let s = &self.snapshot;
         match command {
             ProjectCommand::SaveProject => s.has_images,
@@ -281,6 +295,56 @@ impl ProjectCommandPolicy {
             ProjectCommand::NudgeSelection => s.has_selection,
             ProjectCommand::ExportProject => s.has_images && !s.export_running,
         }
+    }
+
+    /// Whether this build includes the subsystem `command`
+    /// starts. Only commands whose own stage is required are
+    /// gated: the pipeline skips optional stages (segment,
+    /// style, auto-inpaint) this build leaves out, and export
+    /// has no engine switch.
+    fn command_is_available(&self, command: ProjectCommand) -> bool {
+        match subsystem_for_command(command, self.snapshot.manual_mode) {
+            Some(subsystem) => availability(self.snapshot.features, subsystem).is_available(),
+            None => true,
+        }
+    }
+
+    /// The legacy "not available in this build" sentence when
+    /// `command` is refused solely because this build disabled
+    /// its subsystem, None otherwise. Handlers write it to the
+    /// status line so a key or menu dispatch explains the build
+    /// limitation instead of declining silently (#267).
+    pub(crate) fn unavailable_message(&self, command: ProjectCommand) -> Option<&'static str> {
+        let subsystem = subsystem_for_command(command, self.snapshot.manual_mode)?;
+        let message = availability(self.snapshot.features, subsystem).message()?;
+        debug_assert!(
+            message.contains(subsystem.name()),
+            "the unavailable sentence names its subsystem: {message}"
+        );
+        Some(message)
+    }
+}
+
+/// The build subsystem a project command starts, if any.
+/// ManualStart follows the active manual mode; the run/entry
+/// commands name their one required stage. Translation has no
+/// cargo switch in the GPUI binary but the matrix still answers
+/// deliberately if one ever lands.
+fn subsystem_for_command(
+    command: ProjectCommand,
+    manual_mode: ManualToolMode,
+) -> Option<Subsystem> {
+    match command {
+        ProjectCommand::StartOcr => Some(Subsystem::Ocr),
+        ProjectCommand::Translate | ProjectCommand::RetranslateEntry => {
+            Some(Subsystem::Translation)
+        }
+        ProjectCommand::ManualStart => match manual_mode {
+            ManualToolMode::Ocr => Some(Subsystem::Ocr),
+            ManualToolMode::Inpaint => Some(Subsystem::Inpaint),
+            ManualToolMode::None => None,
+        },
+        _ => None,
     }
 }
 
@@ -381,6 +445,7 @@ impl ProjectEditor {
                 ocr_running: self.ocr_running(cx),
                 translate_running: self.translate_running(cx),
                 export_running: self.export_running(cx),
+                features: FeatureSet::current(),
                 show_overlay_text: self.show_overlay_text(),
                 show_inpaint_layer: self.show_inpaint_layer(),
                 view_mode: self.view_mode(),
@@ -395,6 +460,21 @@ impl ProjectEditor {
     /// nothing in this editor acts.
     fn is_enabled(&self, command: ProjectCommand, cx: &App) -> bool {
         self.command_policy(cx).is_enabled(command)
+    }
+
+    /// Report a build limitation on the status line (#267):
+    /// when the command is refused solely because this build
+    /// disabled its subsystem, write the legacy "not available
+    /// in this build" sentence and return true. Returns false
+    /// when the command is not gated by a build switch, so the
+    /// caller keeps its normal policy path.
+    fn report_unavailable(&mut self, command: ProjectCommand, cx: &mut Context<Self>) -> bool {
+        let Some(message) = self.command_policy(cx).unavailable_message(command) else {
+            return false;
+        };
+        self.model()
+            .update(cx, |model, cx| model.set_status(message, cx));
+        true
     }
 
     pub(crate) fn on_action_save_project(
@@ -432,6 +512,13 @@ impl ProjectEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Legacy parity (#267): a build without the OCR
+        // subsystem explains itself on the status line
+        // before declining the dispatch.
+        if self.report_unavailable(ProjectCommand::StartOcr, cx) {
+            cx.propagate();
+            return;
+        }
         // Delegates to start_ocr, the seam the actions bar
         // button also calls: one policy gate, one emit.
         self.start_ocr(cx);
@@ -454,6 +541,10 @@ impl ProjectEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.report_unavailable(ProjectCommand::Translate, cx) {
+            cx.propagate();
+            return;
+        }
         if !self.is_enabled(ProjectCommand::Translate, cx) {
             cx.propagate();
             return;
@@ -471,6 +562,10 @@ impl ProjectEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.report_unavailable(ProjectCommand::RetranslateEntry, cx) {
+            cx.propagate();
+            return;
+        }
         if !self.is_enabled(ProjectCommand::RetranslateEntry, cx) {
             cx.propagate();
             return;
@@ -564,6 +659,10 @@ impl ProjectEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.report_unavailable(ProjectCommand::ManualStart, cx) {
+            cx.propagate();
+            return;
+        }
         if !self.is_enabled(ProjectCommand::ManualStart, cx) {
             cx.propagate();
             return;
@@ -737,7 +836,32 @@ mod tests {
     use crate::features::project::editor_view::ProjectEditor;
     use crate::features::project::fake::{FakeProject, populate_fake_project};
     use crate::features::project::model::ProjectModel;
+    use crate::features::project::runs::availability::{
+        Availability, FeatureSet, Subsystem, availability,
+    };
     use crate::features::project::toolbar::ManualToolMode;
+
+    /// Switch one subsystem off in an explicit feature set.
+    fn disable_feature(features: &mut FeatureSet, subsystem: Subsystem) {
+        match subsystem {
+            Subsystem::Ocr => features.ocr = false,
+            Subsystem::Segment => features.segment = false,
+            Subsystem::Styling => features.styling = false,
+            Subsystem::Inpaint => features.inpaint = false,
+            Subsystem::Translation => features.translation = false,
+            Subsystem::Directml => features.directml = false,
+            Subsystem::Updates => features.updates = false,
+            Subsystem::Models => features.models = false,
+            Subsystem::FileAssoc => features.file_assoc = false,
+        }
+    }
+
+    fn all_on_snapshot() -> ProjectCommandSnapshot {
+        ProjectCommandSnapshot {
+            features: FeatureSet::ALL_ON,
+            ..ProjectCommandSnapshot::default()
+        }
+    }
 
     fn fake_model(cx: &mut TestAppContext) -> (Entity<ProjectModel>, FakeProject) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
@@ -783,7 +907,7 @@ mod tests {
         let loaded = ProjectCommandPolicy::from_snapshot(ProjectCommandSnapshot {
             has_images: true,
             has_visible_entries: true,
-            ..ProjectCommandSnapshot::default()
+            ..all_on_snapshot()
         });
         assert!(loaded.is_enabled(ProjectCommand::SaveProject));
         assert!(loaded.is_enabled(ProjectCommand::StartOcr));
@@ -799,7 +923,7 @@ mod tests {
             ..ProjectCommandSnapshot {
                 has_images: true,
                 has_visible_entries: true,
-                ..ProjectCommandSnapshot::default()
+                ..all_on_snapshot()
             }
         };
         let selected = ProjectCommandPolicy::from_snapshot(selected_snapshot);
@@ -818,7 +942,7 @@ mod tests {
             ..ProjectCommandSnapshot {
                 has_images: true,
                 has_visible_entries: true,
-                ..ProjectCommandSnapshot::default()
+                ..all_on_snapshot()
             }
         });
         assert!(!manual.is_enabled(ProjectCommand::StartOcr));
@@ -837,7 +961,7 @@ mod tests {
             ..ProjectCommandSnapshot {
                 has_images: true,
                 has_visible_entries: true,
-                ..ProjectCommandSnapshot::default()
+                ..all_on_snapshot()
             }
         });
         assert!(!running.is_enabled(ProjectCommand::StartOcr));
@@ -845,6 +969,120 @@ mod tests {
         assert!(!running.is_enabled(ProjectCommand::Translate));
         assert!(!running.is_enabled(ProjectCommand::RetranslateEntry));
         assert!(!running.is_enabled(ProjectCommand::ExportProject));
+    }
+
+    /// #267 acceptance: every run-command gate follows an
+    /// explicit feature set. With every switch on the command
+    /// runs and reports no build limitation; flipping exactly
+    /// its subsystem off disables it and yields the pinned
+    /// "not available in this build" sentence for the status
+    /// line and the disabled button tooltip.
+    #[test]
+    fn run_commands_follow_explicit_feature_sets() {
+        let base = ProjectCommandSnapshot {
+            has_images: true,
+            has_visible_entries: true,
+            has_selection: true,
+            ..all_on_snapshot()
+        };
+        let gates: [(ProjectCommand, Subsystem, ManualToolMode); 5] = [
+            (ProjectCommand::StartOcr, Subsystem::Ocr, ManualToolMode::None),
+            (ProjectCommand::Translate, Subsystem::Translation, ManualToolMode::None),
+            (ProjectCommand::RetranslateEntry, Subsystem::Translation, ManualToolMode::None),
+            (ProjectCommand::ManualStart, Subsystem::Ocr, ManualToolMode::Ocr),
+            (ProjectCommand::ManualStart, Subsystem::Inpaint, ManualToolMode::Inpaint),
+        ];
+        for (command, subsystem, manual_mode) in gates {
+            let snapshot = ProjectCommandSnapshot { manual_mode, ..base };
+            let policy = ProjectCommandPolicy::from_snapshot(snapshot);
+            assert!(
+                policy.is_enabled(command),
+                "{command:?} must run with every switch on"
+            );
+            assert_eq!(policy.unavailable_message(command), None);
+
+            let mut lean = snapshot;
+            disable_feature(&mut lean.features, subsystem);
+            let policy = ProjectCommandPolicy::from_snapshot(lean);
+            assert!(
+                !policy.is_enabled(command),
+                "{command:?} must be disabled when {} is off",
+                subsystem.name()
+            );
+            assert_eq!(
+                policy.unavailable_message(command),
+                Some(subsystem.unavailable_message()),
+                "{command:?} reports the pinned sentence for {}",
+                subsystem.name()
+            );
+        }
+    }
+
+    /// #267 acceptance: each subsystem gets an explicit feature
+    /// set in CI, and only commands whose own stage is required
+    /// are gated - optional pipeline stages and editor/export
+    /// commands stay available in a lean build.
+    #[test]
+    fn every_subsystem_has_an_explicit_feature_set_and_only_required_stages_gate() {
+        let base = ProjectCommandSnapshot {
+            has_images: true,
+            has_visible_entries: true,
+            has_selection: true,
+            ..all_on_snapshot()
+        };
+        for subsystem in Subsystem::ALL {
+            let mut features = base.features;
+            disable_feature(&mut features, subsystem);
+            assert_eq!(
+                availability(features, subsystem),
+                Availability::Unavailable(subsystem.unavailable_message()),
+                "explicit set without {} reports its sentence",
+                subsystem.name()
+            );
+        }
+
+        let lean = ProjectCommandSnapshot {
+            features: FeatureSet::default(),
+            ..base
+        };
+        let policy = ProjectCommandPolicy::from_snapshot(lean);
+        for command in [
+            ProjectCommand::StartOcr,
+            ProjectCommand::Translate,
+            ProjectCommand::RetranslateEntry,
+        ] {
+            assert!(
+                !policy.is_enabled(command),
+                "{command:?} needs a subsystem a lean build lacks"
+            );
+            assert!(policy.unavailable_message(command).is_some());
+        }
+        for command in [
+            ProjectCommand::SaveProject,
+            ProjectCommand::OpenProject,
+            ProjectCommand::SetViewMode,
+            ProjectCommand::ToggleOverlayText,
+            ProjectCommand::ToggleInpaintLayer,
+            ProjectCommand::ReorderEntries,
+            ProjectCommand::DeleteEntry,
+            ProjectCommand::ExportProject,
+        ] {
+            assert!(
+                policy.is_enabled(command),
+                "{command:?} must stay available in a lean build"
+            );
+            assert_eq!(policy.unavailable_message(command), None);
+        }
+
+        let manual = ProjectCommandPolicy::from_snapshot(ProjectCommandSnapshot {
+            manual_mode: ManualToolMode::Ocr,
+            ..lean
+        });
+        assert!(!manual.is_enabled(ProjectCommand::ManualStart));
+        assert_eq!(
+            manual.unavailable_message(ProjectCommand::ManualStart),
+            Some(Subsystem::Ocr.unavailable_message())
+        );
     }
 
     /// Acceptance: shortcuts work from the focused editor, through

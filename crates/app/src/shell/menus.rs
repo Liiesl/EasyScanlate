@@ -162,6 +162,7 @@ mod tests {
     use crate::features::project::commands::{
         EditorViewMode, ProjectCommandPolicy, ProjectCommandSnapshot,
     };
+    use crate::features::project::runs::availability::FeatureSet;
     use crate::features::project::toolbar::ManualToolMode;
     use crate::shell::commands::ShellTabPolicy;
 
@@ -222,6 +223,7 @@ mod tests {
             show_overlay_text: true,
             show_inpaint_layer: false,
             view_mode: EditorViewMode::Compare,
+            features: FeatureSet::ALL_ON,
             ..ProjectCommandSnapshot::default()
         });
         let tabs = ShellTabPolicy { can_close_tab: true, can_close_all_tabs: true, project_tab_count: 2 };
@@ -253,6 +255,7 @@ mod tests {
         let project = ProjectCommandPolicy::from_snapshot(ProjectCommandSnapshot {
             has_images: true,
             manual_mode: ManualToolMode::Ocr,
+            features: FeatureSet::ALL_ON,
             ..ProjectCommandSnapshot::default()
         });
         let menus = menu_bar(&project, &ShellTabPolicy::default());

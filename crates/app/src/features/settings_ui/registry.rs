@@ -504,6 +504,8 @@ mod tests {
             "autosave_root",
             "config_file_path",
             "file_association",
+            "export_translation",
+            "import_translation",
             "auto_check_updates",
             "check_for_updates",
         ]);
@@ -518,17 +520,17 @@ mod tests {
         assert_eq!(search_fields("radius")[0].id, "inpaint_radius");
         assert_eq!(search_fields("radius")[1].id, "style_bg_radius");
         // Advanced slice (#116): both Updates-home fields
-        // match the tab label, the four Advanced-home
-        // fields match theirs.
+        // match the tab label, the six Advanced-home fields
+        // match theirs.
         assert_eq!(search_fields("updates").len(), 2);
-        assert_eq!(search_fields("advanced").len(), 4);
+        assert_eq!(search_fields("advanced").len(), 6);
         // "models" also matches the translation slice's
         // free_models_only label (#115), which is
         // registered before Advanced.
         assert_eq!(search_fields("models").len(), 2);
         assert_eq!(search_fields("models")[0].id, "free_models_only");
         assert_eq!(search_fields("models")[1].id, "models_dir");
-        assert_eq!(search_fields("translation").len(), 2);
+        assert_eq!(search_fields("translation").len(), 4);
         assert_eq!(search_fields("provider").len(), 1);
         assert_eq!(search_fields("provider")[0].id, "last_provider");
         // Tab metadata search covers all six registrations even
