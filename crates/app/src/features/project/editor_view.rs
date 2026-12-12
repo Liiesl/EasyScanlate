@@ -101,6 +101,7 @@ use super::runs::ocr::OcrRun;
 use super::runs::segment::SegmentRun;
 use super::runs::style::StyleRun;
 use super::runs::translate::{EntryFailure, TranslateRun};
+use crate::platform::errors::{ErrorDialogSpec, show_error_dialog_on_active_window};
 use crate::services::engine_dispatch::EngineDispatch;
 use crate::settings_state::SettingsSnapshot;
 // The Styling panel owns its stable persisted name and
@@ -1437,8 +1438,12 @@ fn subscribe_styling_event(
 /// entry selection (legacy handle_inpaint_click parity), and
 /// a panel delete drops the patch's PageCache layer and its
 /// retained save file so the viewer stops painting it and a
-/// later save cannot resurrect it. Re-created whenever a dock
-/// restore rebuilds the panel, like subscribe_results_selection.
+/// later save cannot resurrect it. The reverse direction -
+/// selecting an entry clears the patch selection - lives in
+/// sync_selected_to_panels (#295); this subscriber ignores
+/// SelectionChanged(None), so the two paths cannot loop.
+/// Re-created whenever a dock restore rebuilds the panel, like
+/// subscribe_results_selection.
 fn subscribe_layers_events(
     layers: &Entity<LayersPanel>,
     cx: &mut Context<ProjectEditor>,
@@ -1690,9 +1695,12 @@ pub(crate) struct ProjectEditor {
     /// them, so the editor subscribes once here instead.
     _export_run_events: Subscription,
     /// Destination of a manually started export (#250), used for
-    /// the status subscription's terminal wording. None for a
-    /// pipeline-chained export, whose pipeline writes the same
-    /// folder line itself.
+    /// the status subscription's terminal wording and as the
+    /// manual-run marker that raises the total-failure dialog
+    /// (#310). None for a pipeline-chained export (its pipeline
+    /// writes the same folder line and raises its own dialog)
+    /// and for an empty manual plan, which keeps the legacy
+    /// status-only "Nothing to export." line.
     export_status_folder: Option<PathBuf>,
     /// Failed page count for the current export status line
     /// (legacy "(N failed)" wording); reset per start.
@@ -1925,8 +1933,25 @@ impl ProjectEditor {
                         })
                     }
                     ExportRunEvent::Failed { message, .. } => {
-                        this.export_status_folder = None;
+                        // Manual total failure interrupts with the
+                        // legacy "Couldn't export images" dialog
+                        // (#310) in addition to the status line.
+                        // The folder marker is only recorded for a
+                        // manual run that has pages, so pipeline
+                        // exports (dialogued by PipelineRun) and an
+                        // empty plan (legacy status-only "Nothing to
+                        // export.") do not duplicate it.
+                        let manual = this.export_status_folder.take().is_some();
                         this.export_failed = 0;
+                        if manual {
+                            show_error_dialog_on_active_window(
+                                cx,
+                                ErrorDialogSpec::new(
+                                    "Couldn't export images",
+                                    message.clone(),
+                                ),
+                            );
+                        }
                         Some(message.clone())
                     }
                     ExportRunEvent::Cancelled { .. } => {
@@ -2470,8 +2495,9 @@ impl ProjectEditor {
     /// Set the selected entry (panel selection events write
     /// here). Notifies once when the selection actually changes
     /// and fans the new selection out to every consumer through
-    /// sync_selected_to_panels, so the viewer, Results, and
-    /// Styling can never disagree (issue #259).
+    /// sync_selected_to_panels: the viewer, Results, and Styling
+    /// mirror it, and selecting an entry clears the Layers patch
+    /// selection (issue #259, legacy exclusivity #295).
     pub(crate) fn set_selected_entry(
         &mut self,
         selected: Option<(ImageId, EntryId)>,
@@ -2491,9 +2517,20 @@ impl ProjectEditor {
     /// mirror here and never emit a selection event back, so
     /// a viewer click or a Results click lands as one coherent
     /// update (issue #259).
+    ///
+    /// Selecting an entry also clears the Layers patch selection
+    /// (issue #295, legacy handle_entry_clicked): the entry and
+    /// patch selections are exclusive, and both directions meet
+    /// here and in subscribe_layers_events. The clear emits
+    /// SelectionChanged(None), which the layers subscriber
+    /// ignores, so the funnel cannot feed back.
     fn sync_selected_to_panels(&self, cx: &mut Context<Self>) {
         self.sync_selected_to_viewer(cx);
         let selected = self.selected_entry.map(|(_, id)| id);
+        if selected.is_some() {
+            let layers = self.layers_panel.clone();
+            layers.update(cx, |panel, cx| panel.clear_selection(cx));
+        }
         self.results_panel
             .update(cx, |panel, cx| panel.set_selected_entry(selected, cx));
         self.styling_panel
@@ -2875,8 +2912,12 @@ impl ProjectEditor {
         match plan {
             Ok(plan) => {
                 // Recorded before run.start: the Started event
-                // reads it when the queued effect dispatches.
-                self.export_status_folder = Some(folder);
+                // reads it when the queued effect dispatches. An
+                // empty plan fails immediately with the legacy
+                // status-only "Nothing to export." line and has no
+                // terminal folder wording, so it leaves the marker
+                // unset and the failure stays dialog-free (#310).
+                self.export_status_folder = (plan.total() > 0).then_some(folder);
                 self.export_failed = 0;
                 self.export_run.update(cx, |run, cx| run.start(plan, cx))
             }
@@ -3192,6 +3233,7 @@ mod tests {
     use crate::features::project::panels::layers::{
         LAYERS_VISIBILITY_SELECTOR, layer_delete_selector, layer_row_selector,
     };
+    use crate::features::project::runs::export::ExportPageResult;
     use crate::features::project::toolbar::{
         ManualToolMode, TOOL_RAIL_INPAINT_LAYER_SELECTOR, TOOL_RAIL_MANUAL_GROUP_SELECTOR,
         TOOL_RAIL_MANUAL_OCR_SELECTOR, TOOL_RAIL_OVERLAY_TOGGLE_SELECTOR, TOOL_RAIL_SELECTOR,
@@ -3266,6 +3308,22 @@ mod tests {
     /// bounded by the rows each test creates).
     fn static_selector(selector: String) -> &'static str {
         Box::leak(selector.into_boxed_str())
+    }
+
+    /// Poll a completed task (open_window hands the view back
+    /// through one; the error-service fixture's pattern).
+    fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
+        use std::future::Future as _;
+        let mut task = std::pin::pin!(task);
+        match task
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        {
+            std::task::Poll::Ready(output) => output,
+            std::task::Poll::Pending => {
+                panic!("the task has not finished; run the executor first")
+            }
+        }
     }
 
     fn assert_all_panels_drawn(cx: &mut VisualTestContext) {
@@ -4189,6 +4247,77 @@ mod tests {
         );
     }
 
+    /// Acceptance (#295): the entry and patch selections are
+    /// exclusive in both directions. A patch press clears the
+    /// entry selection; selecting an entry through the viewer
+    /// clears the Layers patch selection and its painted
+    /// affordances, so the two mirrors cannot disagree.
+    #[gpui_kit::test]
+    fn entry_selection_clears_the_layers_patch_selection(cx: &mut TestAppContext) {
+        use crate::features::project::viewer::interaction::move_resize::MoveResizeEvent;
+
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        let patch = model.update(cx, |model, cx| {
+            model.add_inpaint_patch(fake.image_id, [10.0, 20.0, 30.0, 40.0], cx)
+        });
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        redraw(&mut vcx);
+
+        let row = static_selector(layer_row_selector(patch));
+        let delete = static_selector(layer_delete_selector(patch));
+
+        // A patch press selects the row and clears the entry side.
+        click_selector(&mut vcx, row);
+        redraw(&mut vcx);
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(editor.layers_panel().read(cx).selected_patch(), Some(patch));
+            assert_eq!(editor.selected_entry(), None);
+            assert_eq!(editor.results_panel().read(cx).selected_entry(), None);
+        });
+        assert!(
+            vcx.debug_bounds(delete).is_some(),
+            "selected row paints the Delete action"
+        );
+
+        // Selecting an entry through the viewer goes through the
+        // one funnel: the patch selection clears and the row's
+        // painted affordance follows.
+        let viewer_state = editor.read_with(vcx, |editor, cx| {
+            editor.viewer_panel().read(cx).viewer_state().clone()
+        });
+        let entry = fake.entry_ids[1];
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |_state, cx| {
+                cx.emit(MoveResizeEvent::EntryClicked {
+                    page_index: 0,
+                    id: entry,
+                });
+            });
+        });
+        vcx.run_until_parked();
+        redraw(&mut vcx);
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(editor.selected_entry(), Some((fake.image_id, entry)));
+            assert_eq!(
+                editor.layers_panel().read(cx).selected_patch(),
+                None,
+                "entry selection clears the patch selection"
+            );
+        });
+        assert!(
+            vcx.debug_bounds(delete).is_none(),
+            "deselected row paints no Delete action"
+        );
+        assert!(
+            vcx.debug_bounds(row).is_some(),
+            "the row stays listed after the clear"
+        );
+    }
+
     /// Acceptance (#255): a deleted patch stays deleted across
     /// save/reload. The loaded project retains its inpaint PNG
     /// for save packaging; deleting the patch through the panel
@@ -4524,6 +4653,87 @@ mod tests {
         });
     }
 
+    /// Acceptance (#296): a viewer click reveals the clicked
+    /// entry's Results row. With more rows than the pane can
+    /// show, the row starts outside the virtual list's drawn
+    /// range and the Results list scrolls it into view, while
+    /// the editor selection and the Results highlight agree on
+    /// the same id.
+    #[gpui_kit::test]
+    fn viewer_click_reveals_off_screen_results_row(cx: &mut TestAppContext) {
+        use crate::features::project::panels::results::entry_row_selector;
+        use crate::features::project::viewer::interaction::move_resize::MoveResizeEvent;
+        use easyscanlate_model::{EntrySource, NewEntry, Quad};
+
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        // Overflow the Results pane so the last row is outside
+        // the drawn range before the click.
+        let extra: Vec<NewEntry> = (0..200)
+            .map(|i| NewEntry {
+                source: EntrySource::AutoOcr,
+                text: format!("overflow entry {i}"),
+                score: 0.9,
+                quad: Quad {
+                    points: [[10.0, 10.0], [110.0, 10.0], [110.0, 30.0], [10.0, 30.0]],
+                },
+            })
+            .collect();
+        let target = model
+            .update(cx, |model, cx| model.append_ocr_for_image(fake.image_id, extra, cx))
+            .expect("non-empty overflow batch")
+            .last()
+            .copied()
+            .expect("overflow batch has rows");
+
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.simulate_resize(size(px(1024.0), px(600.0)));
+        redraw(&mut vcx);
+        redraw(&mut vcx);
+
+        let row_selector: &'static str = Box::leak(entry_row_selector(target).into_boxed_str());
+        assert!(
+            vcx.debug_bounds(row_selector).is_none(),
+            "the target row starts outside the drawn range"
+        );
+
+        let viewer_state = editor.read_with(vcx, |editor, cx| {
+            editor.viewer_panel().read(cx).viewer_state().clone()
+        });
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |_state, cx| {
+                cx.emit(MoveResizeEvent::EntryClicked {
+                    page_index: 0,
+                    id: target,
+                });
+            });
+        });
+        vcx.run_until_parked();
+        redraw(&mut vcx);
+
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(editor.selected_entry(), Some((fake.image_id, target)));
+            assert_eq!(
+                editor.results_panel().read(cx).selected_entry(),
+                Some(target),
+                "Results highlights the viewer-selected entry"
+            );
+        });
+        let row = vcx
+            .debug_bounds(row_selector)
+            .expect("the revealed row is drawn");
+        let results = vcx
+            .debug_bounds(RESULTS_PANEL_SELECTOR)
+            .expect("results panel drawn");
+        assert!(
+            row.origin.y >= results.origin.y
+                && row.bottom_right().y <= results.bottom_right().y,
+            "the revealed row sits inside the Results pane: row {row:?}, panel {results:?}"
+        );
+    }
+
     /// Acceptance (#259): entering a manual mode and deleting
     /// the selected entry clear the viewer snapshot, the
     /// Results highlight, and the Styling binding together,
@@ -4612,5 +4822,140 @@ mod tests {
             assert_eq!(editor.results_panel().read(cx).selected_entry(), None);
             assert_eq!(editor.styling_panel().read(cx).bound_entry(), None);
         });
+    }
+
+    /// Acceptance (#310): a manual export whose every page fails
+    /// interrupts with the legacy "Couldn't export images" dialog
+    /// (Copy details + OK) in addition to the status line. Copy
+    /// details carries the joined page errors, OK dismisses the
+    /// dialog, and the status line keeps the same detail.
+    #[gpui_kit::test]
+    fn manual_export_total_failure_opens_error_dialog(cx: &mut TestAppContext) {
+        use gpui_kit::WindowOptions;
+
+        use crate::platform::errors::test_support::{click, render_dialog};
+        use crate::platform::errors::{
+            ERROR_COPY_SELECTOR, ERROR_MESSAGE_SELECTOR, ERROR_OK_SELECTOR,
+        };
+
+        cx.update(init_app);
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-editor-export-dialog-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        model.update(cx, |model, cx| {
+            // Missing sources fail per page at export time, so
+            // every planned page lands in the joined detail.
+            for name in ["missing-a.png", "missing-b.png"] {
+                model.add_image(dir.join(name).display().to_string(), 10.0, 10.0, cx);
+            }
+        });
+
+        let editor_model = model.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| ProjectEditor::new(window, editor_model.clone(), cx))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, editor) = ready(opening).expect("editor window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        vcx.update(|window, _cx| window.activate_window());
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        let out = dir.join("out");
+        editor.update(cx, |editor, cx| {
+            let run_id = editor
+                .start_export(out.clone(), cx)
+                .expect("manual export starts");
+            let image_ids = editor
+                .model()
+                .read(cx)
+                .project()
+                .images()
+                .iter()
+                .map(|meta| meta.id)
+                .collect::<Vec<_>>();
+            assert_eq!(image_ids.len(), 2, "the plan covers both pages");
+            let out_paths = editor.export_run().read(cx).output_paths().to_vec();
+            for (idx, image_id) in image_ids.into_iter().enumerate() {
+                // Record the page outcomes on this thread: the
+                // real producer keeps running unpolled, and its
+                // results are stale once the run finalizes.
+                let accepted = editor.export_run().update(cx, |run, cx| {
+                    run.record_page_result(
+                        ExportPageResult {
+                            run_id,
+                            idx,
+                            image_id,
+                            out_path: out_paths[idx].clone(),
+                            result: Err(format!("page-{idx} failed")),
+                        },
+                        cx,
+                    )
+                });
+                assert!(accepted, "page {idx} result is accepted");
+            }
+            // Drop the producer's consumer before the executor
+            // runs; the run already finalized as Failed.
+            editor.export_run().update(cx, |run, cx| run.cancel(cx));
+        });
+
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_MESSAGE_SELECTOR).is_some(),
+            "total export failure draws the dialog body"
+        );
+        assert!(
+            vcx.debug_bounds(ERROR_COPY_SELECTOR).is_some(),
+            "total export failure draws Copy details"
+        );
+        assert!(
+            vcx.debug_bounds(ERROR_OK_SELECTOR).is_some(),
+            "total export failure draws OK"
+        );
+
+        let detail = "page-0 failed; page-1 failed";
+        model.read_with(&vcx, |model, _cx| {
+            assert_eq!(
+                model.status().as_str(),
+                detail,
+                "the status line keeps the joined detail"
+            );
+        });
+
+        click(&mut vcx, ERROR_COPY_SELECTOR);
+        render_dialog(&mut vcx);
+        let copied = vcx
+            .update(|_, cx| cx.read_from_clipboard())
+            .and_then(|item| item.text())
+            .expect("Copy details wrote the clipboard");
+        assert!(
+            copied.contains("Couldn't export images"),
+            "copy text carries the legacy title: {copied}"
+        );
+        assert!(
+            copied.contains(detail),
+            "copy text carries the joined page errors: {copied}"
+        );
+
+        click(&mut vcx, ERROR_OK_SELECTOR);
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_OK_SELECTOR).is_none(),
+            "OK dismisses the export dialog"
+        );
+        model.read_with(&vcx, |model, _cx| {
+            assert_eq!(
+                model.status().as_str(),
+                detail,
+                "OK leaves the status line intact"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

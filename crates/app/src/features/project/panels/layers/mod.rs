@@ -32,7 +32,9 @@
 //!   parity: ui/src/panel/inpaint.rs selected delete ->
 //!   None, unlike the Results panel's advance-to-successor),
 //!   and reports SelectionChanged(None) once. Deleting any
-//!   other patch leaves the selection on its id.
+//!   other patch leaves the selection on its id. A press on
+//!   the already-selected row likewise clears the selection
+//!   (legacy InpaintClicked(None), inpaint.rs:264-271).
 //!
 //! Observation (coding-guides: retained panel entity):
 //! - observe(ProjectModel) redraws on every notification and
@@ -494,9 +496,17 @@ impl LayersPanel {
         }
     }
 
-    /// Row press reported by LayerRow: left press selects.
+    /// Row press reported by LayerRow: left press selects,
+    /// and a press on the already-selected row clears the
+    /// selection (legacy row toggle, ui/src/panel/inpaint.rs:
+    /// 264-271; Iced sends InpaintClicked(None) for the
+    /// selected row).
     fn handle_row_mouse_down(&mut self, id: InpaintId, cx: &mut Context<Self>) {
-        self.select_patch(id, cx);
+        if self.selected == Some(id) {
+            self.clear_selection(cx);
+        } else {
+            self.select_patch(id, cx);
+        }
     }
 
     /// Select the snapshot row at `ix` (clamped) and scroll
@@ -1062,6 +1072,64 @@ mod tests {
         assert!(!removed);
         cx.run_until_parked();
         assert_eq!(model_patch_ids(cx, &model), vec![ids[0], ids[2]]);
+        assert_eq!(events(cx, &recorder).len(), 3);
+    }
+
+    /// Acceptance (#295): clicking the already-selected row
+    /// deselects it (legacy row toggle, ui/src/panel/inpaint.rs:
+    /// 264-271), and the painted selection affordance - the
+    /// Delete action the row draws only while selected - agrees
+    /// with the retained selection in both directions.
+    #[gpui_kit::test]
+    fn clicking_the_selected_row_deselects_it(cx: &mut TestAppContext) {
+        let (model, _image1, _image2, ids) = model_with_patches(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        let recorder = recorder_on(cx, &panel);
+        draw(&mut vcx);
+
+        click_row(&mut vcx, ids[1]);
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.selected_patch()),
+            Some(ids[1])
+        );
+        assert!(
+            vcx.debug_bounds(delete_selector_static(ids[1])).is_some(),
+            "selected row paints the Delete action"
+        );
+
+        // A second press on the same row deselects; the painted
+        // affordance disappears with the selection.
+        click_row(&mut vcx, ids[1]);
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.selected_patch()),
+            None,
+            "second press clears the selection"
+        );
+        assert!(
+            vcx.debug_bounds(delete_selector_static(ids[1])).is_none(),
+            "deselected row paints no Delete action"
+        );
+        assert_eq!(
+            events(cx, &recorder),
+            vec![
+                LayersPanelEvent::SelectionChanged(Some(ids[1])),
+                LayersPanelEvent::SelectionChanged(None),
+            ]
+        );
+
+        // The row stays listed and a later press selects again.
+        assert!(row_drawn(&mut vcx, ids[1]));
+        click_row(&mut vcx, ids[1]);
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.selected_patch()),
+            Some(ids[1])
+        );
         assert_eq!(events(cx, &recorder).len(), 3);
     }
 
