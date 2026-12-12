@@ -39,6 +39,10 @@ pub(crate) const SIDEBAR_ID: &str = "home-sidebar";
 pub(crate) const RECENT_ITEM_ID: &str = "home-nav-recent";
 /// Stable id of the Series group toggle row.
 pub(crate) const SERIES_TOGGLE_ID: &str = "home-series-toggle";
+/// Stable visual-gate selector for a series navigation row. The row's
+/// element id stays name-derived (`series_item_id`); this fixed
+/// selector exists only for layout assertions.
+pub(crate) const SERIES_ITEM_SELECTOR: &str = "home-series-item";
 /// Stable id of the footer New Project button. Same id the P1-08
 /// Home placeholder used, so the control keeps its identity when
 /// the placeholder is replaced by this view.
@@ -144,6 +148,7 @@ fn nav_item(
     id: impl Into<ElementId>,
     label: SharedString,
     selected: bool,
+    debug_selector: Option<&'static str>,
     handler: SidebarClickHandler,
 ) -> impl IntoElement {
     let mut item = div()
@@ -155,12 +160,18 @@ fn nav_item(
         .text_size(NAV_TEXT_SIZE)
         .text_color(panel_text())
         .on_click(move |event, window, cx| handler(event, window, cx));
+    if let Some(selector) = debug_selector {
+        item = item.debug_selector(move || selector.to_string());
+    }
     if selected {
         item = item.bg(selected_bg());
     } else {
         item = item.hover(|style| style.bg(row_hover()));
     }
-    item.child(label)
+    // Series names ellipsize to one line inside the fixed-width card,
+    // legacy `EllipsisText::max_lines(1)` (HM-03): a bare label wrapped
+    // and made the nav row taller.
+    item.child(div().w_full().min_w_0().truncate().child(label))
 }
 
 /// Series group header: chevron then label, muted at rest and main text
@@ -254,6 +265,7 @@ impl RenderOnce for HomeSidebar {
                 RECENT_ITEM_ID,
                 recent_label(self.recent_count),
                 is_recent,
+                None,
                 recent_handler,
             ));
 
@@ -273,6 +285,7 @@ impl RenderOnce for HomeSidebar {
                         series_item_id(name),
                         name.clone(),
                         selected,
+                        Some(SERIES_ITEM_SELECTOR),
                         handler,
                     ));
                 }
