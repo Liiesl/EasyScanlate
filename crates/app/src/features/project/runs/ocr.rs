@@ -243,7 +243,7 @@ pub(crate) struct OcrPageInput {
 /// (page index aligned). The producer captures its own clone
 /// for canvas building; the entity keeps one for dedup and
 /// commit routing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct OcrRunPlan {
     pub(crate) plans: Vec<OcrCanvasPlan>,
     pub(crate) dims: Vec<(u32, u32)>,
@@ -1197,7 +1197,7 @@ mod tests {
 
     use easyscanlate_engine_pool::OwnerId;
     use easyscanlate_model::{EntrySource, NewEntry, Project, Quad};
-    use gpui_kit::{Entity, TestAppContext};
+    use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
     use super::*;
     use crate::features::project::model::ProjectModel;
