@@ -97,7 +97,9 @@ use easyscanlate_model::{
 use crate::settings_state::{SettingsState, SettingsStateEvent};
 
 use super::super::navigation::SettingsTab;
-use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
+use super::super::registry::{
+    ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
+};
 use super::super::write::{SettingsWriteOutcome, write_settings};
 
 /// Section heading.
@@ -658,6 +660,9 @@ pub(crate) struct StylingTab {
     /// Selected preset slot index (tab-local; the stored
     /// format persists no selection).
     selected_preset: usize,
+    /// Global-search filter (#355); `None` renders the full
+    /// section, `Some(query)` only the matching cards.
+    search_filter: Option<String>,
     font_select: Entity<SelectState<SearchableVec<FontOption>>>,
     align_select: Entity<SelectState<Vec<AlignOption>>>,
     caps_select: Entity<SelectState<Vec<CapsOption>>>,
@@ -870,6 +875,7 @@ impl StylingTab {
             settings,
             working,
             selected_preset,
+            search_filter: None,
             font_select,
             align_select,
             caps_select,
@@ -898,6 +904,22 @@ impl StylingTab {
     #[cfg(test)]
     pub(crate) fn settings(&self) -> &Entity<SettingsState> {
         &self.settings
+    }
+
+    /// Apply the global-search filter (#355) before a render.
+    /// Notify-free by design: the owning SettingsView renders
+    /// this entity in the same frame.
+    pub(crate) fn set_search_filter(&mut self, query: Option<String>) {
+        self.search_filter = query;
+    }
+
+    /// Whether at least one of `ids` survives the active
+    /// search filter; without one every card stays visible.
+    fn search_matches(&self, ids: &[&str]) -> bool {
+        match &self.search_filter {
+            Some(query) => any_field_matches(ids, query),
+            None => true,
+        }
     }
 
     /// The tab-local working copy of the selected slot.
@@ -1722,23 +1744,53 @@ impl StylingTab {
 impl Render for StylingTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
+        let searching = self.search_filter.is_some();
+        let mut body = div().flex().flex_col().gap_4();
+        if !searching {
+            body = body.child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
                     .child(div().text_xl().child(TAB_TITLE))
                     .child(div().text_sm().text_color(muted).child(TAB_SUBTITLE)),
-            )
-            .child(self.render_presets_card(cx))
-            .child(self.render_typography_card(cx))
-            .child(self.render_fill_stroke_card(cx))
-            .child(self.render_background_card(cx))
-            .child(self.render_shadow_card(cx));
+            );
+        }
+        if self.search_matches(&["style_preset", "style_preset_add", "style_preset_remove"]) {
+            body = body.child(self.render_presets_card(cx));
+        }
+        if self.search_matches(&[
+            "style_font_family",
+            "style_text_align",
+            "style_caps",
+            "style_auto_size",
+            "style_bold",
+            "style_italic",
+            "style_font_size",
+            "style_line_height",
+            "style_letter_spacing",
+        ]) {
+            body = body.child(self.render_typography_card(cx));
+        }
+        if self.search_matches(&[
+            "style_text_color",
+            "style_stroke_color",
+            "style_stroke_width",
+        ]) {
+            body = body.child(self.render_fill_stroke_card(cx));
+        }
+        if self.search_matches(&["style_bg_color", "style_bg_radius"]) {
+            body = body.child(self.render_background_card(cx));
+        }
+        if self.search_matches(&[
+            "style_shadow_enabled",
+            "style_shadow_color",
+            "style_shadow_angle",
+            "style_shadow_distance",
+            "style_shadow_blur",
+        ]) {
+            body = body.child(self.render_shadow_card(cx));
+        }
         if let Some(error) = &self.write_error {
             body = body.child(
                 div()
