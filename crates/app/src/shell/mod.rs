@@ -3382,21 +3382,22 @@ mod tests {
         cx.run_until_parked();
     }
 
-    /// Topmost non-transparent fill painted over a button's center.
+    /// Topmost non-transparent fill painted exactly over 'bounds'.
     /// Kit buttons paint their variant background on the root quad,
     /// and painted quads stay unclipped in scaled pixels, so a
     /// dialog choice's fill can be asserted without rasterizing
-    /// the frame.
+    /// the frame. The dialog scrim spans the window and never
+    /// matches an individual button's bounds.
     fn painted_button_fill(
         cx: &mut gpui_kit::VisualTestContext,
         bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
     ) -> gpui_kit::Background {
         cx.update(|window, _cx| {
-            let center = bounds.center().scale(window.scale_factor());
+            let scaled = bounds.scale(window.scale_factor());
             window
                 .painted_quads()
                 .into_iter()
-                .filter(|quad| quad.bounds.contains(&center) && !quad.background.is_transparent())
+                .filter(|quad| quad.bounds == scaled && !quad.background.is_transparent())
                 .max_by_key(|quad| quad.order)
                 .map(|quad| quad.background)
                 .unwrap_or_else(|| panic!("a button fill is painted at {bounds:?}"))
@@ -4232,6 +4233,13 @@ mod tests {
         // DL-01: the autosave dialog's choices end on the body's
         // trailing edge (DialogFooter), not at its leading edge.
         crate::platform::errors::test_support::render_dialog(&mut vcx);
+        // DL-02: settle the dialog entrance so the painted bounds
+        // and fills are at rest before reading them.
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
         let body = vcx
             .debug_bounds(super::close_guard::AUTOSAVE_BODY_SELECTOR)
             .expect("autosave dialog body is drawn");
@@ -4250,7 +4258,8 @@ mod tests {
             "the footer group sits at the trailing edge: body {body:?}, Later {later:?}"
         );
 
-        // DL-02: Discard keeps Iced's danger fill; Later stays neutral.
+        // DL-02: Discard keeps Iced's danger fill; Later stays
+        // neutral.
         let discard = vcx
             .debug_bounds(super::close_guard::AUTOSAVE_DISCARD_SELECTOR)
             .expect("Discard button is drawn");
@@ -4446,6 +4455,13 @@ mod tests {
         vcx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
         vcx.update(|window, cx| window.render_frame(cx));
+        // DL-02: settle the dialog entrance so the painted bounds and
+        // fills are at rest before reading them.
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
 
         let body = vcx
             .debug_bounds(super::close_guard::CLOSE_BODY_SELECTOR)
