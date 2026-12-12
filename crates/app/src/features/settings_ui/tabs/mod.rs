@@ -43,15 +43,17 @@
 //!   below the General entity, and its descriptors home
 //!   on Appearance; the stub dispatch below returns None
 //!   for styling (entity-rendered, like OCR/General).
-//! - 'project' (navigation only) has no #110 module and no
-//!   #111-#116 owner; 'render_tab_stub' returns None for it
-//!   and SettingsView keeps its shell placeholder. No stub is
-//!   invented for it in this issue.
+//! - 'project' (navigation only) has no #110 module or
+//!   registry entry; since #261 its body is a retained
+//!   'project::ProjectTab' entity rendered by SettingsView,
+//!   so 'render_tab_stub' still returns None for it and no
+//!   stub is invented.
 
 pub(crate) mod advanced;
 pub(crate) mod general;
 pub(crate) mod inpaint;
 pub(crate) mod ocr;
+pub(crate) mod project;
 pub(crate) mod styling;
 pub(crate) mod translation;
 
@@ -150,9 +152,10 @@ pub(crate) fn render_stub_by_id(id: &str) -> Option<AnyElement> {
 /// Render the stub body serving navigation tab 'tab' (see the
 /// module mapping above), or None when no registered module
 /// serves it (Project, and styling which has no navigation
-/// tab yet). OCR also returns None here: SettingsView
-/// renders its retained OCR entity instead, and falls back
-/// to its shell placeholder copy only for tabs with neither.
+/// tab yet). OCR and Project also return None here:
+/// SettingsView renders their retained entities instead, and
+/// falls back to its shell placeholder copy only for tabs
+/// with neither.
 pub(crate) fn render_tab_stub(tab: SettingsTab) -> Option<AnyElement> {
     for registered in REGISTERED_TABS {
         if registered.serves(tab) {

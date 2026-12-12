@@ -50,11 +50,14 @@
 //! page below the General entity (the legacy sidebar
 //! has no Styling tab; see tabs/mod.rs), as is the
 //! Translation tab (#115) with its retained Connect
-//! dialog (connect.rs). Out of scope here, by issue
-//! boundary: the settings write helper (#119).
-//! The body below delegates to the retained OCR/Inpaint
-//! entities and the #110 tab stubs (tabs/) for the
-//! remaining tabs, and, while a search query is active,
+//! dialog (connect.rs), and the Project tab (#261), whose
+//! body binds to the active project model the shell
+//! supplies through set_project. Out of scope here, by
+//! issue boundary: the settings write helper (#119).
+//! The body below delegates to the retained OCR/Inpaint/
+//! Translation/Project entities and the #110 tab stubs
+//! (tabs/) for the remaining tabs, and, while a search
+//! query is active,
 //! renders the registry descriptors it matches
 //! (registry.rs) -- built lazily at render time, never
 //! pre-built or stored.
@@ -77,6 +80,7 @@ use gpui_kit::{
 
 use easyscanlate_translation_session::TranslationSession;
 
+use crate::features::project::model::ProjectModel;
 use crate::settings_state::SettingsState;
 use crate::platform::updater::UpdateFlow;
 use crate::shell::services::UpdaterHandle;
@@ -87,6 +91,7 @@ use super::registry;
 use super::search::SettingsSearch;
 use super::tabs;
 use super::tabs::inpaint::InpaintTab;
+use super::tabs::project::ProjectTab;
 use super::tabs::translation::TranslationTab;
 
 /// Requested width of the settings dialog. The Dialog layer
@@ -172,6 +177,11 @@ pub(crate) struct SettingsView {
     /// tab (it owns the retained ConnectDialog, opened
     /// nested above this dialog).
     translation_tab: Entity<TranslationTab>,
+    /// Retained Project settings tab entity (#261), rendered
+    /// directly for the Project tab. It binds to the active
+    /// project model the shell supplies through
+    /// `set_project` before each opening.
+    project_tab: Entity<ProjectTab>,
     invoking_focus: Option<FocusHandle>,
     dialog_id: Option<DialogId>,
     _search_subscription: Subscription,
@@ -225,6 +235,7 @@ impl SettingsView {
         let styling_tab = cx.new(|cx| {
             super::tabs::styling::StylingTab::new(window, cx, settings.clone())
         });
+        let project_tab = cx.new(|cx| ProjectTab::new(window, cx));
         Self {
             settings,
             translation_session,
@@ -238,6 +249,7 @@ impl SettingsView {
             advanced_tab,
             styling_tab,
             translation_tab,
+            project_tab,
             invoking_focus: None,
             dialog_id: None,
             _search_subscription: search_subscription,
@@ -323,6 +335,28 @@ impl SettingsView {
     /// stub; it owns the retained Connect dialog.
     pub(crate) fn translation_tab(&self) -> &Entity<TranslationTab> {
         &self.translation_tab
+    }
+
+    /// The retained Project settings tab entity (#261).
+    #[allow(dead_code)]
+    pub(crate) fn project_tab(&self) -> &Entity<ProjectTab> {
+        &self.project_tab
+    }
+
+    /// Bind the Project tab to the active project model (`None`
+    /// when no project is open, e.g. Settings from Home). The
+    /// shell calls this before opening the dialog; the tab
+    /// keeps the handle across openings and swaps it on the
+    /// next call.
+    pub(crate) fn set_project(
+        &mut self,
+        model: Option<Entity<ProjectModel>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project_tab = self.project_tab.clone();
+        project_tab.update(cx, |tab, cx| tab.set_project(model, window, cx));
+        cx.notify();
     }
 
     /// The active settings tab.
@@ -588,6 +622,10 @@ impl SettingsView {
             // #115: likewise a retained entity (it owns the
             // retained Connect dialog).
             body = body.child(self.translation_tab.clone());
+        } else if active == SettingsTab::Project {
+            // #261: the real Project settings body (series +
+            // target profile) bound to the active model.
+            body = body.child(self.project_tab.clone());
         } else if let Some(stub) = tabs::render_tab_stub(active) {
             body = body.child(stub);
         } else {
@@ -783,6 +821,55 @@ mod tests {
         assert!(
             vcx.debug_bounds(super::super::tabs::advanced::ADVANCED_SECTION_SELECTOR).is_some(),
             "paths section must draw on the Advanced tab"
+        );
+    }
+
+    /// Project tab wiring (#261): with no project supplied the
+    /// retained ProjectTab draws its empty state; once the shell
+    /// binds the active model the real series and target-profile
+    /// controls replace it.
+    #[gpui_kit::test]
+    fn project_tab_renders_empty_state_then_the_model_controls(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::bootstrap::init_app);
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let settings = default_settings(cx);
+            let translation_session = default_translation_session(cx);
+            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(view.update(vcx, |view, cx| view.select_tab(SettingsTab::Project, cx)));
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds(super::super::tabs::project::PROJECT_TAB_EMPTY_SELECTOR)
+                .is_some(),
+            "no active project draws the empty state"
+        );
+
+        let model = cx.new(|_| {
+            crate::features::project::model::ProjectModel::new(
+                easyscanlate_model::Project::new(),
+            )
+        });
+        vcx.update(|window, cx| {
+            view.update(cx, |view, cx| view.set_project(Some(model), window, cx));
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds(super::super::tabs::project::PROJECT_TAB_SERIES_SELECTOR)
+                .is_some(),
+            "a bound model draws the series control"
+        );
+        assert!(
+            vcx.debug_bounds(super::super::tabs::project::PROJECT_TAB_PROFILE_SELECTOR)
+                .is_some(),
+            "a bound model draws the target-profile control"
+        );
+        assert!(
+            vcx.debug_bounds(super::super::tabs::project::PROJECT_TAB_EMPTY_SELECTOR)
+                .is_none(),
+            "the empty state is gone once a project is bound"
         );
     }
 
