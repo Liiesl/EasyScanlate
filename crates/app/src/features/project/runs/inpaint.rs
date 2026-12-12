@@ -1713,6 +1713,7 @@ mod tests {
                 total: 2,
             };
             run.run_id = 7;
+            run.active_snapshot = Some(snapshot());
             let buffer: Arc<Mutex<Vec<PatchItem>>> = Arc::new(Mutex::new(Vec::new()));
             run.active_buffer = Some((55, buffer));
             let _ = cx;
