@@ -449,14 +449,18 @@ mod tests {
         let overlay = vcx
             .debug_bounds(selector(id))
             .expect("overlay editor drawn over the entry");
+        // debug_bounds reports device-rounded geometry (the
+        // test platform runs at 2x), so positions compare
+        // within half a logical pixel.
+        let close = |actual: f32, expected: f32| (actual - expected).abs() <= 0.5;
         assert!(
-            approx(f32::from(overlay.origin.x), f32::from(expected.origin.x)),
+            close(f32::from(overlay.origin.x), f32::from(expected.origin.x)),
             "overlay x {} vs expected {}",
             f32::from(overlay.origin.x),
             f32::from(expected.origin.x)
         );
         assert!(
-            approx(f32::from(overlay.origin.y), f32::from(expected.origin.y)),
+            close(f32::from(overlay.origin.y), f32::from(expected.origin.y)),
             "overlay y {} vs expected {}",
             f32::from(overlay.origin.y),
             f32::from(expected.origin.y)
