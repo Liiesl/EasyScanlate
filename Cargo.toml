@@ -34,7 +34,6 @@ rfd = { version = "0.17", features = ["common-controls-v6"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
 url = "2"
 fast-down-api = { git = "https://github.com/fast-down/core.git" }
-path_helper = { version = "=0.1.9", features = ["auto_ext", "sanitize", "tokio"] }
 tokio-util = "0.7"
 fontdb = "0.24"
 tiny-skia = "0.11"
@@ -148,32 +147,6 @@ winres = "0.1"
 
 [profile.dev.package."*"]
 debug = "line-tables-only"
-
-# Keep GPUI, layout, and text shaping responsive in debug builds. These are
-# dependency-only overrides; application code stays at normal debug settings.
-[profile.dev.package.gpui-pre]
-opt-level = 3
-
-[profile.dev.package.gpui-component]
-opt-level = 3
-
-[profile.dev.package.gpui-kit]
-opt-level = 3
-
-[profile.dev.package.gpui-kit-assets]
-opt-level = 3
-
-[profile.dev.package.gpui-pre-platform]
-opt-level = 3
-
-[profile.dev.package.rustybuzz]
-opt-level = 3
-
-[profile.dev.package.taffy]
-opt-level = 3
-
-[profile.dev.package.ttf-parser]
-opt-level = 3
 
 [patch.crates-io]
 rapidocr-core = { path = "rapidocr-rs/crates/rapidocr-core" }
