@@ -122,7 +122,7 @@ pub fn point_in_quad(point: Point<Pixels>, quad: [Point<Pixels>; 4]) -> bool {
 /// element layout_tiles output, mirrored so the pure
 /// hit-test owns no element types).
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[allow(dead_code)] // content-space parity seam; see hit_tile
+// content-space parity seam; see hit_tile
 pub struct TileHitSpan {
     pub top: Pixels,
     pub height: Pixels,
@@ -131,7 +131,7 @@ pub struct TileHitSpan {
 /// Page index under a content-space y (legacy hit_tile):
 /// the first span with top <= y < top + height. Padding
 /// and inter-page spacing belong to no tile.
-#[allow(dead_code)] // span-based parity with legacy hit_tile; the resolver's primary tile test is the window-space rect (hitbox-exact)
+// span-based parity with legacy hit_tile; the resolver's primary tile test is the window-space rect (hitbox-exact)
 pub fn hit_tile(spans: &[TileHitSpan], content_y: Pixels) -> Option<usize> {
     let y = f32::from(content_y);
     if !y.is_finite() {
@@ -162,7 +162,7 @@ pub struct EntryHitRegion {
 /// quad ordering delegates to Quad::ordered, the model
 /// choke point the legacy viewer also used. Returns None
 /// for an unusable source width or tile.
-#[allow(dead_code)] // prepaint seam for #140: entries do not paint in the viewer yet
+// prepaint seam for #140: entries do not paint in the viewer yet
 pub fn resolve_entry_region(
     page_index: usize,
     id: EntryId,
@@ -237,7 +237,6 @@ pub enum ResizeHandle {
 
 impl ResizeHandle {
     // corner()/edge() are editor seams for #141 move/resize maths; kept with their legacy indices.
-    #[allow(dead_code)]
     /// Corner index in TL/TR/BR/BL order (legacy
     /// corner()), for corner handles only.
     pub fn corner(self) -> Option<usize> {

@@ -13,10 +13,13 @@ Settings state is GPUI-owned: one `SettingsState` entity,
 constructed once by the shell (`ShellServices::new`, issue #102)
 from the persisted store's boot snapshot and shared by cloned
 `Entity<SettingsState>` handles. The entity is the UI source of
-truth while the app runs. Foreground writes go through one
-helper (`write_settings`), notify exactly once per coherent
-change, and drive theme sync through the shell's existing
-observer subscription. Background jobs never touch GPUI state:
+truth while the app runs. Foreground writes should go through
+one helper (`write_settings`), which notifies exactly once per
+coherent change and drives theme sync through the shell's
+existing observer subscription. The OCR, Inpaint, Advanced
+update-check, and Manage Models call sites still use
+`SettingsState::update` behind their own funnels (inventory
+below). Background jobs never touch GPUI state:
 they receive a `SettingsSnapshot` taken on the foreground.
 
 ## Ownership: Entity, not Global
@@ -37,7 +40,7 @@ owns per-window.
 
 ## The one foreground write path
 
-All settings UI writes call `write_settings`
+Migrated settings UI writes call `write_settings`
 (`features/settings_ui/write.rs`) with a mutation closure. It
 delegates to `SettingsState::update_if_changed`, whose single
 commit tail owns the whole sequence:
@@ -125,18 +128,20 @@ restore the original value afterwards.
 - General tab (#111): migrated in #119. Its local `apply`
   funnel now delegates to `write_settings` (it was explicitly
   marked "until #119 lands"); setter-level guards unchanged.
-- OCR tab (#112) and Inpaint tab (#113): still commit through
+- OCR tab (#112), Inpaint tab (#113), and the Advanced tab's
+  update-check (#114): still commit through
   `SettingsState::update` behind their own funnels
   (`write_number`, `write_settings` in-tab) with their own
   no-change guards. Adopting the shared helper is mechanical
-  and left to their owners/integration; the contract is
-  identical, so behavior does not change either way.
+  and still pending; the contract is identical, so behavior
+  does not change either way.
 - Manage Models (#117): writes via `SettingsState::update`;
   same adoption note.
-- Tabs #114-#116 in flight at #119 landing: new code should
+- Tabs #114-#116 have landed since #119. New code should
   call `write_settings` directly. `SettingsState::update`
-  and `replace` signatures and behavior are unchanged by
-  #119, so in-flight branches are not broken by this issue.
+  and `replace` signatures and behavior are unchanged, so
+  the remaining call sites can migrate without a contract
+  change.
 
 ## Verification
 

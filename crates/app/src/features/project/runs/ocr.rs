@@ -89,7 +89,6 @@ pub(crate) const OCR_QUAD_PAD: f32 = 3.0;
 /// (legacy STITCH_MARGIN_RATIO). Recorded on the plan builder
 /// side; kept here so plan snapshots carry the same constants
 /// the canvas builder will consume.
-#[allow(dead_code)]
 pub(crate) const STITCH_MARGIN_RATIO: f32 = 0.2;
 
 /// Runs whose height/width ratio is below this are stitched
@@ -409,7 +408,6 @@ impl Default for OcrRun {
     }
 }
 
-#[allow(dead_code)]
 impl OcrRun {
     pub(crate) fn new() -> Self {
         Self {

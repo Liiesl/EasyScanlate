@@ -46,7 +46,6 @@ use super::navigation::SettingsTab;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 // Variants are the vocabulary #111-#116 slices will use; the
 // empty #110 slices construct none yet.
-#[allow(dead_code)]
 pub(crate) enum ControlKind {
     /// Immediate-effect toggle (legacy 'toggler' fields).
     Switch,
@@ -80,7 +79,6 @@ pub(crate) enum ControlKind {
 /// (numeric ranges match the legacy parsers/clamps it ports).
 #[derive(Debug, Clone, Copy, PartialEq)]
 // Same seam as ControlKind: declared for #111-#116.
-#[allow(dead_code)]
 pub(crate) enum FieldValidation {
     /// No constraint beyond the control kind itself.
     None,
@@ -103,7 +101,6 @@ impl FieldValidation {
     /// applies to numbers only: a non-number value never
     /// satisfies it, so a misdeclared descriptor fails closed
     /// instead of silently passing.
-    #[allow(dead_code)]
     pub(crate) fn permits(self, value: &FieldValue) -> bool {
         match self {
             FieldValidation::None => true,
@@ -127,7 +124,6 @@ impl FieldValidation {
 /// in the static registry.
 #[derive(Debug, Clone, PartialEq)]
 // Produced by #111-#116 accessors; empty #110 slices have none.
-#[allow(dead_code)]
 pub(crate) enum FieldValue {
     /// Boolean toggle/checkbox value.
     Bool(bool),
@@ -164,12 +160,10 @@ pub(crate) struct FieldDescriptor {
     /// Control the owning tab renders for this field.
     // Read by the per-tab renderers landing in #111-#116; #110
     // registers metadata only, so nothing reads it yet.
-    #[allow(dead_code)]
     pub(crate) control_kind: ControlKind,
     /// Validation the owning tab enforces on commit.
     // Same seam as control_kind: declared here, enforced by
     // #111-#116 commit handlers.
-    #[allow(dead_code)]
     pub(crate) validation: FieldValidation,
     /// Reads the current value from a settings snapshot. A
     /// plain function pointer: no closure state, no entity
@@ -181,7 +175,6 @@ pub(crate) struct FieldDescriptor {
 
 impl FieldDescriptor {
     /// The current value of this field in 'settings'.
-    #[allow(dead_code)]
     pub(crate) fn value(&self, settings: &easyscanlate_settings::Settings) -> FieldValue {
         (self.value_accessor)(settings)
     }
@@ -309,7 +302,6 @@ pub(crate) fn search_fields(query: &str) -> Vec<&'static FieldDescriptor> {
 /// Registered tabs matching 'query' by id, served-tab
 /// label, or tab keywords (same token rules as fields). A
 /// blank query returns every registered tab in order.
-#[allow(dead_code)]
 pub(crate) fn search_tabs(query: &str) -> Vec<&'static TabDescriptor> {
     super::tabs::REGISTERED_TABS
         .iter()

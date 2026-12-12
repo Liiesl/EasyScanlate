@@ -1,26 +1,26 @@
 //! Settings observer: re-applies the theme when aurora/font settings
-//! change, without a restart (plan section 10.1; section 10.3 makes
-//! the shell's settings observer the deliberate pre-D7 mechanism).
+//! change, without a restart (plan section 10.1; section 10.3 and
+//! ADR-0001 D7 make the shell's settings observer the theme-sync leaf).
 //!
 //! The kept settings crate is a plain process-wide store with
-//! `get`/`modify` and no listener API, and ADR-0001 D7 (settings as a
-//! GPUI Entity/Global that the shell can `observe`) is a later phase.
-//! Until D7 lands, the shell owns this observer: it keeps the last
-//! applied [`AuroraSettings`] snapshot, diffs it against the current
-//! store snapshot on each poll, and applies through
+//! `get`/`modify` and no listener API, so persistence cannot signal a
+//! theme change by itself. The shell therefore owns this observer: it
+//! keeps the last applied [`AuroraSettings`] snapshot, diffs it against
+//! the current store snapshot on each poll, and applies through
 //! [`super::theme::sync_theme`] only on an actual change.
 //! `Theme::update` refreshes every window, so a change lands on the
 //! next frame with no restart and no second theme path.
 //!
-//! The shell polls from `render` (see `AppShell`), mirroring the
+//! D7 has landed: the shell observes the `SettingsState` entity and
+//! calls the same `sync_with` from that subscription on committed
+//! changes. The render-time store poll remains the backstop for the
+//! feature-owned store readers inventoried in
+//! `docs-internal/decisions/settings-notifications.md`, mirroring the
 //! legacy Iced behavior where views read the store live each frame
 //! (`accent()`, `AuroraConfig::from_store()`). Polling is a pure
 //! snapshot comparison when nothing changed, and applying on change
 //! converges after one extra frame because the observer records the
-//! applied snapshot before returning. Future settings UI handlers may
-//! also call [`SettingsObserver::poll`] (or `sync_with` with a snapshot
-//! they just wrote) directly after a `modify`; D7 replaces both with
-//! an entity subscription without changing the theme-sync leaf.
+//! applied snapshot before returning.
 
 use gpui_kit::App;
 

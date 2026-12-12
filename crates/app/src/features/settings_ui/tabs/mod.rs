@@ -109,7 +109,6 @@ pub(crate) const REGISTERED_TABS: &[TabDescriptor] = &[
 /// (Project). Registry order is preserved by construction:
 /// the first registered module serving 'tab' wins, and the
 /// two-tab modules above are the only overlaps.
-#[allow(dead_code)]
 pub(crate) fn descriptors_for(tab: SettingsTab) -> &'static [super::registry::FieldDescriptor] {
     for registered in REGISTERED_TABS {
         if registered.serves(tab) {

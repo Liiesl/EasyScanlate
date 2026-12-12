@@ -47,6 +47,12 @@ jobs:
         run: pwsh -NoProfile -File .github/scripts/check_no_iced.ps1
 
       # GPUI Kit Linux dependencies plus the C/C++ toolchain.
+      # Dead-code allow budget (P8-06, issue #266): fail fast when a new
+      # blanket allow(dead_code) re-suppresses the compiler's unwired-seam
+      # signal in crates/app.
+      - name: Dead-code allow budget
+        run: pwsh -NoProfile -File .github/scripts/check_dead_code_budget.ps1
+
       - name: Install system dependencies
         run: |
           sudo apt-get update -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3

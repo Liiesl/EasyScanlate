@@ -731,13 +731,13 @@ impl AdvancedTab {
     }
 
     /// The active project model handed in by the shell, if any.
-    #[allow(dead_code)] // Read by the transfer-card tests.
+    // Read by the transfer-card tests.
     pub(crate) fn project(&self) -> Option<&Entity<ProjectModel>> {
         self.project.as_ref()
     }
 
     /// The retained new-profile-name field (tests set its text).
-    #[allow(dead_code)] // Read by the transfer-card tests.
+    // Read by the transfer-card tests.
     pub(crate) fn import_name_input(&self) -> &Entity<InputState> {
         &self.import_name
     }
@@ -851,7 +851,6 @@ impl AdvancedTab {
 
     /// Picker-free export continuation (the seam the Export
     /// action uses after the dialog; CI calls it directly).
-    #[allow(dead_code)]
     pub(crate) fn export_translation_to(&mut self, dest: PathBuf, cx: &mut Context<Self>) {
         let Some(project) = self.project.clone() else {
             return;
@@ -862,7 +861,6 @@ impl AdvancedTab {
 
     /// Picker-free import continuation (the seam the Import
     /// action uses after the dialog; CI calls it directly).
-    #[allow(dead_code)]
     pub(crate) fn import_translation_from(&mut self, src: PathBuf, cx: &mut Context<Self>) {
         let Some(project) = self.project.clone() else {
             return;

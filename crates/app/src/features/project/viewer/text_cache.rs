@@ -89,7 +89,6 @@ pub struct CachedLine {
     /// display px; None for block alignment. Kept for the
     /// paint/placement maths that documents the chord the
     /// line was fitted against.
-    #[allow(dead_code)]
     pub chord_width: Option<Pixels>,
 }
 
@@ -162,7 +161,6 @@ impl TextCache {
     /// Drop one entry (entry deleted/hidden upstream).
     /// #145/#141 seams; the key-mismatch path already
     /// covers edits.
-    #[allow(dead_code)]
     pub fn remove(&mut self, entry_id: EntryId) {
         self.entries.remove(&entry_id);
         self.order.retain(|queued| *queued != entry_id);
@@ -172,21 +170,18 @@ impl TextCache {
         self.entries.len()
     }
 
-    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
     /// Cache hits since construction (acceptance
     /// diagnostics: unchanged entries must hit).
-    #[allow(dead_code)]
     pub fn hits(&self) -> u64 {
         self.hits
     }
 
     /// Cache misses since construction (each miss is one
     /// shaping pass).
-    #[allow(dead_code)]
     pub fn misses(&self) -> u64 {
         self.misses
     }

@@ -10,15 +10,12 @@
 //! keeps the last serialized DockAreaState snapshot so the
 //! layout can be persisted and restored.
 //!
-//! Panels: Results is the real P4-06 panel entity and
-//! Styling the real P4-08 panel entity; Layers and
-//! Viewer are placeholder panel entities today. Every
-//! panel implements BasePanel
+//! Panels: all four are real retained entities - Results
+//! (P4-06), Styling (P4-08), Layers (P4-10) and Viewer
+//! (Phase 5, #136). Every panel implements BasePanel
 //! (stable persisted panel_name) plus the component Panel
-//! (tab title). Later Phase 4/5 issues replace a
-//! placeholder body in place - same entity type, same
-//! panel_name - so a layout saved by this skeleton restores
-//! into the real panels. Panel-local state stays on the
+//! (tab title), so a layout saved by any build restores
+//! into the same entity types and names. Panel-local state stays on the
 //! panels (plan section 4.2 anti-god-entity guardrail); the
 //! editor keeps only cross-cutting handles: the model, the
 //! dock area, the four panel entities and the serialized
@@ -52,10 +49,10 @@
 //! handle, selection, view toggles/modes, manual mode) and
 //! wires the handlers onto its key_context region in render.
 //!
-//! Out of scope here (later issues): the remaining real panel
-//! content, viewer scroll/hitboxes/overlays, engine runs, and the rail
-//! Settings-button shell wiring. Nothing in this module
-//! touches the legacy Iced tree.
+//! Integration landed after the skeleton: real panel content,
+//! viewer scroll/hitboxes/overlays, engine runs (#250) and the
+//! rail Settings-button shell wiring (#264). Nothing in this
+//! module touches the legacy Iced tree.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -139,13 +136,13 @@ pub(crate) const DOCK_AREA_ID: &str = "project-editor-dock";
 /// installs the default arrangement instead.
 pub(crate) const DOCK_SCHEMA_VERSION: usize = 1;
 
-/// Stable persisted name of the Viewer placeholder panel.
+/// Stable persisted name of the Viewer panel.
 pub(crate) const VIEWER_PANEL_NAME: &str = "ViewerPanel";
 
 /// Debug selector for the whole editor surface.
 pub(crate) const EDITOR_SELECTOR: &str = "project-editor";
 
-/// Debug selector for the Viewer placeholder panel body.
+/// Debug selector for the Viewer panel body.
 pub(crate) const VIEWER_PANEL_SELECTOR: &str = "project-editor-viewer-panel";
 
 /// Subsystems the project editor's own run commands start, in
@@ -161,112 +158,12 @@ const EDITOR_RUN_SUBSYSTEMS: [Subsystem; 5] = [
     Subsystem::Segment,
 ];
 
-/// One of the remaining editor placeholder panels. The macro is
-/// the skeleton seam: a later issue replaces the invocation
-/// body (render and panel-local state) while keeping the
-/// entity type and panel_name, so persisted layouts restore
-/// into the real panel.
-macro_rules! placeholder_panel {
-    (
-        $(#[$meta:meta])*
-        $name:ident, $panel_name:expr, $label:expr, $selector:expr, $detail:expr
-    ) => {
-        $(#[$meta])*
-        pub(crate) struct $name {
-            model: Entity<ProjectModel>,
-            focus_handle: FocusHandle,
-            _observation: Subscription,
-        }
-
-        impl $name {
-            pub(crate) fn new(model: Entity<ProjectModel>, cx: &mut Context<Self>) -> Self {
-                let observation = cx.observe(&model, |_this, _model, cx| cx.notify());
-                Self {
-                    model,
-                    focus_handle: cx.focus_handle(),
-                    _observation: observation,
-                }
-            }
-
-            /// The shared project model this panel renders from.
-            pub(crate) fn model(&self) -> &Entity<ProjectModel> {
-                &self.model
-            }
-        }
-
-        impl EventEmitter<PanelEvent> for $name {}
-
-        impl Focusable for $name {
-            fn focus_handle(&self, _cx: &App) -> FocusHandle {
-                self.focus_handle.clone()
-            }
-        }
-
-        impl BasePanel for $name {
-            fn panel_name(&self) -> &'static str {
-                $panel_name
-            }
-        }
-
-        impl Panel for $name {
-            fn tab_name(&self, _cx: &App) -> Option<SharedString> {
-                Some(SharedString::from($label))
-            }
-
-            fn title(
-                &mut self,
-                _window: &mut Window,
-                _cx: &mut Context<Self>,
-            ) -> impl IntoElement {
-                div().child($label)
-            }
-        }
-
-        impl Render for $name {
-            fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                // Owned counts first: cloning them out of the
-                // model read ends the borrow before elements
-                // are built (shell/test_ui.rs pattern).
-                let (image_count, entry_count) = {
-                    let model = self.model.read(cx);
-                    let project = model.project();
-                    (project.image_count(), project.visible_entries().count())
-                };
-                div()
-                    .debug_selector(|| $selector.to_string())
-                    .flex()
-                    .flex_1()
-                    .flex_col()
-                    .gap_2()
-                    .size_full()
-                    .p_3()
-                    .child(div().child($label))
-                    .child(
-                        div()
-                            .text_color(cx.theme().muted_foreground)
-                            .child($detail),
-                    )
-                    .child(
-                        div()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{image_count} page(s), {entry_count} entries")),
-                    )
-            }
-        }
-    };
-}
-
 // ResultsPanel is the real panel entity
-// (super::panels::results, P4-06), not macro-built here:
-// its body owns retained list/selection state the
-// placeholder shape cannot express. Same entity role and
-// persisted name as the placeholder it replaces.
+// (super::panels::results, P4-06).
 // LayersPanel is the real panel entity
-// (super::panels::layers, P4-10), not macro-built here:
-// its body owns retained list/selection state and mirrors
-// the editor-owned inpaint visibility; the placeholder shape
-// cannot express it. Same entity role and persisted name as
-// the placeholder it replaces.
+// (super::panels::layers, P4-10); its body owns retained
+// list/selection state and mirrors the editor-owned inpaint
+// visibility.
 /// Viewer panel entity (issue #132; Phase 5 skeleton
 /// #136): hosts the custom ViewerElement over the same
 /// PageCache the static PageList syncs, keeping the
@@ -1190,10 +1087,8 @@ impl Render for ViewerPanel {
 }
 
 // StylingPanel is the real panel entity
-// (super::panels::styling, P4-08), not macro-built here:
-// its body owns retained working-copy/control state the
-// placeholder shape cannot express. Same entity role and
-// persisted name as the placeholder it replaces.
+// (super::panels::styling, P4-08); its body owns retained
+// working-copy/control state.
 
 /// Panel entities built by the registered factories during a
 /// load, recorded so the editor can refresh its retained
@@ -2139,7 +2034,6 @@ impl ProjectEditor {
     }
 
     /// The editor-owned SFX-filter run entity (issue #150).
-    #[allow(dead_code)]
     pub(crate) fn segment_run(&self) -> &Entity<SegmentRun> {
         &self.segment_run
     }
@@ -2147,7 +2041,6 @@ impl ProjectEditor {
     /// Whether an SFX-filter run is currently in flight
     /// (legacy segment_filtering; the pipeline in #154 and
     /// the command policy read it through here).
-    #[allow(dead_code)]
     pub(crate) fn segment_filtering(&self, cx: &App) -> bool {
         self.segment_run.read(cx).is_filtering()
     }
@@ -2160,14 +2053,12 @@ impl ProjectEditor {
 
     /// The editor-owned style-classification run entity
     /// (issue #151).
-    #[allow(dead_code)]
     pub(crate) fn style_run(&self) -> &Entity<StyleRun> {
         &self.style_run
     }
 
     /// Whether a style-classification run is currently in
     /// flight (feeds the command policy snapshot).
-    #[allow(dead_code)]
     pub(crate) fn style_running(&self, cx: &App) -> bool {
         self.style_run.read(cx).is_running()
     }
@@ -2283,7 +2174,6 @@ impl ProjectEditor {
     /// the shell dispatch service with a submit-time settings
     /// snapshot. Pipeline chaining (#154) calls this; the
     /// run entity owns backend queues, stitching, and commits.
-    #[allow(dead_code)]
     pub(crate) fn start_auto_inpaint(
         &mut self,
         dispatch: &EngineDispatch,
@@ -2349,7 +2239,6 @@ impl ProjectEditor {
     }
 
     /// Cancel the in-flight inpaint run, if any.
-    #[allow(dead_code)]
     pub(crate) fn cancel_inpaint(&mut self, cx: &mut Context<Self>) {
         let run = self.inpaint_run.clone();
         run.update(cx, |run, cx| run.cancel(cx));
@@ -2357,7 +2246,6 @@ impl ProjectEditor {
 
     /// Delete the inpaint patch at per-page ordinal (layers
     /// panel addressing), model and cache together.
-    #[allow(dead_code)]
     pub(crate) fn delete_inpaint_patch(
         &mut self,
         image_id: ImageId,
@@ -2370,7 +2258,6 @@ impl ProjectEditor {
 
     /// Repaint the patch at per-page ordinal (replace-on-
     /// commit; a failed repaint keeps the original patch).
-    #[allow(dead_code)]
     pub(crate) fn repaint_inpaint_patch(
         &mut self,
         image_id: ImageId,
@@ -2388,7 +2275,6 @@ impl ProjectEditor {
     /// Per-entry failures of the last translation run,
     /// retained for display and retry. The actions bar /
     /// results UI renders these; the run entity owns them.
-    #[allow(dead_code)]
     pub(crate) fn translation_failures(&self, cx: &App) -> Vec<EntryFailure> {
         self.translate_run.read(cx).failures().to_vec()
     }
@@ -2449,7 +2335,6 @@ impl ProjectEditor {
     /// successful entry untouched. Seam for the results /
     /// actions UI; the row Retranslate button retries one
     /// entry through start_retranslate today.
-    #[allow(dead_code)]
     pub(crate) fn retry_translation_failures(&mut self, cx: &mut Context<Self>) {
         super::translation::retry_failed_from_run(
             &self.model,
@@ -2501,7 +2386,6 @@ impl ProjectEditor {
 
     /// Save the project to its recorded path, falling through
     /// to the save-as picker when never saved (P4-02, io::save).
-    #[allow(dead_code)]
     pub(crate) fn save_project(&self, cx: &mut App) {
         let pixels = self.inpaint_cache_pixels(cx);
         super::io::save(self.model.clone(), pixels, cx);
@@ -2509,7 +2393,6 @@ impl ProjectEditor {
 
     /// Save the project under a picked new path (P4-02,
     /// io::pick_and_save_as).
-    #[allow(dead_code)]
     pub(crate) fn save_project_as(&self, cx: &mut App) {
         let pixels = self.inpaint_cache_pixels(cx);
         super::io::pick_and_save_as(self.model.clone(), pixels, cx);
@@ -2815,7 +2698,6 @@ impl ProjectEditor {
     /// the tab before dispatching). The mode stays active,
     /// as after a legacy start. Notifies once when
     /// anything was taken.
-    #[allow(dead_code)]
     pub(crate) fn take_manual_selections(&mut self, cx: &mut Context<Self>) -> Vec<ManualSpan> {
         let taken = std::mem::take(&mut self.manual_selections);
         if !taken.is_empty() {
@@ -3365,7 +3247,7 @@ mod tests {
     }
 
     /// Acceptance: the fake project opens into the three-pane
-    /// Dock layout - editor and all four placeholder panels
+    /// Dock layout - editor and all four panels
     /// draw, every panel is bound to the fake model, and the
     /// serialized layout lists the panels in default order.
     #[gpui_kit::test]
@@ -3632,7 +3514,7 @@ mod tests {
     /// around the dock in the real editor, every control
     /// draws, real clicks flip the editor-owned overlay and
     /// manual-mode state (enter, then exit on re-click), and
-    /// the Start OCR / Settings placeholder dispatch runs
+    /// the Start OCR / Settings dispatch runs
     /// without inventing run or dialog state.
     #[gpui_kit::test]
     fn actions_bar_and_tool_rail_render_and_dispatch(cx: &mut TestAppContext) {

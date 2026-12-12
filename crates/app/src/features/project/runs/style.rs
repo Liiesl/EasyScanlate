@@ -149,7 +149,6 @@ pub(crate) enum StyleRunEvent {
 /// the producer inbox both sides share for this run only.
 /// A fresh inbox per run means a cancelled run's producer
 /// can never contaminate the next run's staging.
-#[allow(dead_code)]
 struct PendingRun {
     jobs: Vec<StyleJob>,
     staged: Arc<Mutex<Vec<StyleUnitResult>>>,
@@ -159,7 +158,6 @@ struct PendingRun {
 /// snapshot, legacy collect_jobs parity: images in order,
 /// visible entries per image, entries already in the done
 /// set skipped, image path and view quad snapshotted.
-#[allow(dead_code)]
 pub(crate) fn collect_style_jobs(
     project: &Project,
     done: &HashSet<(ImageId, EntryId)>,
@@ -186,7 +184,6 @@ pub(crate) fn collect_style_jobs(
 /// The single-entry job for (image_id, entry_id): None when
 /// the entry is missing, deleted, or belongs to another
 /// image (legacy handle_auto_detect validates the same way).
-#[allow(dead_code)]
 pub(crate) fn plan_style_job(
     project: &Project,
     image_id: ImageId,
@@ -208,7 +205,6 @@ pub(crate) fn plan_style_job(
 /// the project editor. Data-only (no Render): the editor
 /// observes it for the command policy and status, and reads
 /// its counters/failures through the editor handle.
-#[allow(dead_code)]
 pub(crate) struct StyleRun {
     run_id: u64,
     status: StyleRunStatus,
@@ -263,29 +259,24 @@ impl StyleRun {
     }
 
     /// Units classified and committed by the current/last run.
-    #[allow(dead_code)]
     pub(crate) fn applied(&self) -> usize {
         self.applied
     }
 
     /// Units that failed in the current/last run.
-    #[allow(dead_code)]
     pub(crate) fn failed(&self) -> usize {
         self.failed
     }
 
     /// Per-unit failures of the current/last dispatch.
-    #[allow(dead_code)]
     pub(crate) fn failures(&self) -> &[StyleFailure] {
         &self.failures
     }
 
-    #[allow(dead_code)]
     pub(crate) fn is_done(&self, image_id: ImageId, entry_id: EntryId) -> bool {
         self.done.contains(&(image_id, entry_id))
     }
 
-    #[allow(dead_code)]
     pub(crate) fn done_count(&self) -> usize {
         self.done.len()
     }
@@ -315,7 +306,6 @@ impl StyleRun {
     /// in flight or there is nothing to classify (the caller
     /// reports the busy/empty state; this run keeps owning
     /// the model).
-    #[allow(dead_code)]
     pub(crate) fn start_all(
         &mut self,
         owner: OwnerId,
@@ -343,7 +333,6 @@ impl StyleRun {
     /// first so an already-classified entry classifies
     /// again. Returns None when busy or the entry does not
     /// exist (missing, deleted, or another image's entry).
-    #[allow(dead_code)]
     pub(crate) fn start_single(
         &mut self,
         image_id: ImageId,
@@ -370,7 +359,6 @@ impl StyleRun {
     /// the run id, snapshot the plan and a fresh staged
     /// inbox, register as the dispatch owner, and submit
     /// the threaded producer job.
-    #[allow(dead_code)]
     fn start_run(
         &mut self,
         jobs: Vec<StyleJob>,
@@ -446,7 +434,6 @@ impl StyleRun {
     /// clearing the pending plan plus staged inbox makes any
     /// late result stale. A no-op status-wise when idle or
     /// completed.
-    #[allow(dead_code)]
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         self.guard = None;
         self.registration = None;
@@ -464,7 +451,6 @@ impl StyleRun {
     /// run is in flight this changes nothing: the running
     /// dispatch owns the state and the caller reports busy
     /// separately.
-    #[allow(dead_code)]
     pub(crate) fn record_start_failure(&mut self, message: String, cx: &mut Context<Self>) {
         if self.is_running() {
             return;
@@ -506,7 +492,6 @@ impl StyleRun {
     /// is still the current run. Returns false (touching
     /// nothing) for stale, cancelled, or finished runs.
     /// Finishes the run once every unit has settled.
-    #[allow(dead_code)]
     pub(crate) fn apply_staged(
         &mut self,
         run_id: u64,

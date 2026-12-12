@@ -1040,7 +1040,6 @@ impl StylingTab {
     }
 
     /// The retained font select state handle.
-    #[allow(dead_code)]
     pub(crate) fn font_state(&self) -> &Entity<SelectState<SearchableVec<FontOption>>> {
         &self.font_select
     }

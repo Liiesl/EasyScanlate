@@ -4,20 +4,20 @@
 //! A thin RenderOnce surface across the top of the editor: the
 //! Start/Stop OCR button with its progress readout, plus the
 //! model status line. The editor derives an ActionsBarSnapshot
-//! from the model and the run entities (once they land) and
+//! from the model and the run entities (P6, #250) and
 //! passes it in; the bar derives label, icon, disabled state
 //! and progress from that snapshot and reports Start/Stop
 //! intents out through the builder callbacks. No OCR or busy
 //! state is duplicated here.
 //!
-//! The callbacks are the placeholder dispatch seam until issue
-//! #124 lands the canonical GPUI Actions and keybindings: the
-//! editor wires them to its own handler methods today, and #124
-//! replaces those bodies with Action dispatch/handlers without
-//! changing this surface. Shortcut hints arrive through the
-//! snapshot as already-formatted text (the Kbd seam #124 owns);
-//! while no binding exists the hint is None and the tooltip is
-//! the plain Start/Stop label, as in the legacy bar.
+//! The callbacks are the bar's dispatch seam: commands.rs
+//! (#124) owns the canonical GPUI Actions, keybindings, and
+//! enabled-state policy, and the editor wires these callbacks
+//! to the same handlers the Actions invoke. Shortcut hints
+//! arrive through the snapshot as already-formatted text (the
+//! Kbd seam commands.rs owns); when a binding is absent the
+//! hint is None and the tooltip is the plain Start/Stop label,
+//! as in the legacy bar.
 //!
 //! The legacy bar also carried a Settings button; the GPUI
 //! shell title bar already owns Settings (P3-06/#116), and the

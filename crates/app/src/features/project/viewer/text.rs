@@ -1174,7 +1174,7 @@ pub fn shape_entry_text(
 /// layout plan, the affine map when applicable, and the
 /// shaped lines to paint.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // quad/bounds/entry_id are the #138/#145 seams
+// quad/bounds/entry_id are the #138/#145 seams
 pub struct EntryPlacement {
     pub entry_id: EntryId,
     /// Window-space ordered quad (TL, TR, BR, BL).

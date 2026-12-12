@@ -352,7 +352,6 @@ mod assoc {
     pub const PROG_ID: &str = "EasyScanlate.MMTLFile";
     // Used in tests + future multi-drop; `dead_code` fires for `cargo clippy`
     // without `--all-targets` since `#[cfg(test)]` is excluded.
-    #[allow(dead_code)]
     pub const EXT: &str = ".mmtl";
     pub const PROG_DESC: &str = "EasyScanlate Project";
 
@@ -586,7 +585,6 @@ mod single_instance {
         /// (trimmed, de-quoted) sent by secondaries; empty string means "just
         /// focus the existing window". Consumed by the GPUI shell
         /// (P1-03); held alive via `PreflightOutcome` until then.
-        #[allow(dead_code)]
         pub fn poll(&mut self) -> Vec<String> {
             let mut out = Vec::new();
             loop {
@@ -739,7 +737,6 @@ mod single_instance {
 
     /// Also collect *all* .mmtl args (for future multi-drop), but current callers
     /// only need the first.
-    #[allow(dead_code)]
     pub fn parse_all_mmtl(args: &[String]) -> Vec<String> {
         let mut out = Vec::new();
         for raw in args.iter().skip(1) {
@@ -754,7 +751,6 @@ mod single_instance {
         out
     }
 
-    #[allow(dead_code)]
     pub fn is_mmtl_path(p: &str) -> bool {
         p.trim()
             .trim_matches('"')
@@ -762,7 +758,6 @@ mod single_instance {
             .ends_with(".mmtl")
     }
 
-    #[allow(dead_code)]
     pub fn is_mmtl_pathbuf(p: &Path) -> bool {
         p.extension()
             .and_then(|e| e.to_str())

@@ -367,7 +367,7 @@ pub(crate) fn wrap_angle_delta(delta: f32) -> f32 {
 /// (legacy gradient_angle_from_point). The drag machine
 /// uses the relative pointer-angle delta instead; this
 /// absolute form stays as the parity oracle.
-#[allow(dead_code)] // parity oracle; the machine maps relatively
+// parity oracle; the machine maps relatively
 pub(crate) fn gradient_angle_from_point(
     box_bounds: Bounds<Pixels>,
     position: Point<Pixels>,
@@ -441,7 +441,7 @@ pub(crate) struct GradientDragPaint {
 /// gradient branch): start/end points, their squares,
 /// and the highlighted endpoint for the stroke.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[allow(dead_code)] // centre/factor rides along for paint parity and tests
+// centre/factor rides along for paint parity and tests
 pub(crate) struct ResolvedGradientHandles {
     pub(crate) spec: GradientHandleSpec,
     /// Window-space entry bounds the gradient runs over.

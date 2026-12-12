@@ -111,7 +111,7 @@ pub struct ActiveMoveResize {
 }
 
 impl ActiveMoveResize {
-    #[allow(dead_code)] // test/diagnostic reads
+    // test/diagnostic reads
     pub fn page_index(&self) -> usize {
         self.page_index
     }
@@ -120,7 +120,7 @@ impl ActiveMoveResize {
         self.id
     }
 
-    #[allow(dead_code)] // test/diagnostic reads
+    // test/diagnostic reads
     pub fn kind(&self) -> MoveResizeKind {
         self.kind
     }
@@ -132,7 +132,7 @@ impl ActiveMoveResize {
         self.current
     }
 
-    #[allow(dead_code)] // test/diagnostic reads
+    // test/diagnostic reads
     pub fn is_started(&self) -> bool {
         self.started
     }
@@ -647,7 +647,6 @@ impl MoveResizeInput {
     /// Cancel the in-flight drag without committing
     /// (the keyboard/escape twin of a release; the
     /// keyboard wiring itself is #146).
-    #[allow(dead_code)]
     pub fn cancel(&mut self) -> bool {
         self.active.take().is_some()
     }

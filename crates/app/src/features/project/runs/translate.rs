@@ -312,7 +312,6 @@ impl TranslateRun {
     /// makes any late completion stale. A no-op status-wise
     /// when idle/completed (the completed task handle is
     /// dropped either way).
-    #[allow(dead_code)]
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         self.task = None;
         if let TranslateRunStatus::Running { run_id, .. } = self.status {

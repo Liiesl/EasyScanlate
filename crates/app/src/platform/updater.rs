@@ -49,7 +49,6 @@ pub(crate) const STARTUP_CHECK_DELAY: Duration = Duration::from_secs(2);
 /// Download progress poll cadence while a download runs
 /// (replaces the legacy 100 ms update poll subscription; plan
 /// section 6.3).
-#[allow(dead_code)]
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Status line in stub builds (legacy wording, shared with the

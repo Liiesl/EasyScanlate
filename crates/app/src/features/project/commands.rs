@@ -224,7 +224,6 @@ impl ProjectCommandPolicy {
     }
 
     /// The snapshot this policy was derived from.
-    #[allow(dead_code)]
     pub(crate) fn snapshot(&self) -> &ProjectCommandSnapshot {
         &self.snapshot
     }
