@@ -467,10 +467,11 @@ mod tests {
     #[test]
     fn production_registry_search_covers_the_filled_tab_slices() {
         // #110 registers the mechanism; per-tab issues fill
-        // slices in place. General (#111), OCR (#112), and
-        // Inpaint (#113) have landed, so production search
-        // returns their descriptors in registration order
-        // (general, then OCR, then Inpaint) and nothing else yet.
+        // slices in place. General (#111), OCR (#112),
+        // Inpaint (#113), and Advanced (#116) have landed,
+        // so production search returns their descriptors in
+        // registration order (general, then OCR, then
+        // Inpaint, then Advanced) and nothing else yet.
         let mut expected_ids: Vec<&str> =
             crate::features::settings_ui::tabs::general::DESCRIPTORS
                 .iter()
@@ -488,6 +489,12 @@ mod tests {
             "auto_inpaint_model",
             "inpaint_backend",
             "inpaint_radius",
+            "models_dir",
+            "autosave_root",
+            "config_file_path",
+            "file_association",
+            "auto_check_updates",
+            "check_for_updates",
         ]);
         let all_ids: Vec<&str> = search_fields("").iter().map(|field| field.id).collect();
         assert_eq!(all_ids, expected_ids);
@@ -498,6 +505,13 @@ mod tests {
         );
         assert_eq!(search_fields("radius").len(), 1);
         assert_eq!(search_fields("radius")[0].id, "inpaint_radius");
+        // Advanced slice (#116): both Updates-home fields
+        // match the tab label, the four Advanced-home
+        // fields match theirs.
+        assert_eq!(search_fields("updates").len(), 2);
+        assert_eq!(search_fields("advanced").len(), 4);
+        assert_eq!(search_fields("models").len(), 1);
+        assert_eq!(search_fields("models")[0].id, "models_dir");
         // Tab metadata search covers all six registrations even
         // before any field exists.
         assert_eq!(search_tabs("").len(), 6);

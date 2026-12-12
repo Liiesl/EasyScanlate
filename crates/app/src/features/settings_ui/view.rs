@@ -42,10 +42,11 @@
 //!
 //! Manage Models (#117, manage_models.rs) is retained on this
 //! entity and opens as a nested dialog above Settings; see
-//! that module. The OCR (#112) and Inpaint (#113) tabs
-//! are likewise retained entities owned here like the
-//! search input. Out of scope here, by issue boundary:
-//! the other real tab fields (#111, #114-#116, one tab
+//! that module. The OCR (#112), Inpaint (#113), and
+//! Advanced (#116) tabs are likewise retained entities
+//! owned here like the search input. Out of scope here, by
+//! issue boundary:
+//! the other real tab fields (#111, #114-#115, one tab
 //! module each) and the settings write helper (#119).
 //! The body below delegates to the retained OCR/Inpaint
 //! entities and the #110 tab stubs (tabs/) for the
@@ -73,6 +74,7 @@ use gpui_kit::{
 use easyscanlate_translation_session::TranslationSession;
 
 use crate::settings_state::SettingsState;
+use crate::shell::services::UpdaterHandle;
 
 use super::manage_models::ManageModelsDialog;
 use super::navigation::{SettingsNavigation, SettingsTab};
@@ -148,6 +150,12 @@ pub(crate) struct SettingsView {
     /// component states and is told which section to show on
     /// tab switches.
     general_tab: Entity<super::tabs::general::GeneralTab>,
+    /// Retained Advanced tab entity (#116): created once
+    /// in new() with the settings handle and a copy of
+    /// the shell-owned updater handle, and rendered for
+    /// both the Advanced and Updates navigation tabs
+    /// (its section follows the active tab).
+    advanced_tab: Entity<tabs::advanced::AdvancedTab>,
     invoking_focus: Option<FocusHandle>,
     dialog_id: Option<DialogId>,
     _search_subscription: Subscription,
@@ -169,12 +177,16 @@ impl SettingsView {
         cx: &mut Context<Self>,
         settings: Entity<SettingsState>,
         translation_session: Entity<TranslationSession>,
+        updater: UpdaterHandle,
     ) -> Self {
         let search = SettingsSearch::new(window, cx);
         let inpaint_tab =
             cx.new(|cx| InpaintTab::new(window, cx, settings.clone()));
         let ocr_tab =
             cx.new(|cx| tabs::ocr::OcrTab::new(window, cx, settings.clone()));
+        let advanced_tab = cx.new(|cx| {
+            tabs::advanced::AdvancedTab::new(window, cx, settings.clone(), updater)
+        });
         let search_subscription = cx.subscribe_in(
             search.input(),
             window,
@@ -201,6 +213,7 @@ impl SettingsView {
             search,
             ocr_tab,
             general_tab,
+            advanced_tab,
             invoking_focus: None,
             dialog_id: None,
             _search_subscription: search_subscription,
@@ -269,6 +282,12 @@ impl SettingsView {
         &self.general_tab
     }
 
+    /// The retained Advanced tab entity (#116), rendered
+    /// for the Advanced and Updates navigation tabs.
+    pub(crate) fn advanced_tab(&self) -> &Entity<tabs::advanced::AdvancedTab> {
+        &self.advanced_tab
+    }
+
     /// The active settings tab.
     pub(crate) fn active_tab(&self) -> SettingsTab {
         self.navigation.active()
@@ -290,6 +309,14 @@ impl SettingsView {
             // (#111); keep its retained section in step.
             let general_tab = self.general_tab.clone();
             general_tab.update(cx, |general, cx| general.show(tab, cx));
+            if matches!(tab, SettingsTab::Advanced | SettingsTab::Updates) {
+                // #116: the retained Advanced entity renders
+                // the section for the newly active tab.
+                let advanced_tab = self.advanced_tab.clone();
+                advanced_tab.update(cx, |advanced, cx| {
+                    advanced.set_section(tab, cx);
+                });
+            }
             cx.notify();
             true
         } else {
@@ -427,6 +454,9 @@ impl SettingsView {
     /// - Inpaint: the retained InpaintTab entity (#113).
     /// - OCR tab: the retained 'OcrTab' entity (#112),
     ///   whose field states live on the entity.
+    /// - Advanced / Updates tabs: the retained
+    ///   'AdvancedTab' entity (#116), section synced by
+    ///   'select_tab'.
     /// - Otherwise: the active tab's registered stub
     ///   (tabs/), which carries its own heading -- or, for
     ///   a navigation tab with no #110 module (Project),
@@ -497,6 +527,10 @@ impl SettingsView {
         } else if active == SettingsTab::Ocr {
             // #112: likewise a retained entity.
             body = body.child(self.ocr_tab.clone());
+        } else if matches!(active, SettingsTab::Advanced | SettingsTab::Updates) {
+            // #116: the retained Advanced entity (section
+            // synced by select_tab) serves both tabs.
+            body = body.child(self.advanced_tab.clone());
         } else if let Some(stub) = tabs::render_tab_stub(active) {
             body = body.child(stub);
         } else {
@@ -580,6 +614,7 @@ mod tests {
     };
 
     use crate::settings_state::SettingsState;
+    use crate::shell::services::UpdaterHandle;
 
     use super::super::navigation::SettingsTab;
     use super::*;
@@ -607,7 +642,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let settings = default_settings(cx);
             let translation_session = default_translation_session(cx);
-            SettingsView::new(window, cx, settings, translation_session)
+            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
         });
         let search_input = view.read_with(cx, |view, _cx| view.search().input().clone());
         let search_id = search_input.entity_id();
@@ -660,6 +695,40 @@ mod tests {
         assert_eq!(query, "ocr engine");
     }
 
+    /// Advanced/Updates wiring (#116): selecting either
+    /// navigation tab renders the retained AdvancedTab
+    /// entity, with its section following the active tab.
+    #[gpui_kit::test]
+    fn advanced_and_updates_tabs_render_the_retained_entity(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let settings = default_settings(cx);
+            let translation_session = default_translation_session(cx);
+            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let changed = view.update(vcx, |view, cx| view.select_tab(SettingsTab::Updates, cx));
+        assert!(changed);
+        vcx.update(|window, cx| window.render_frame(cx));
+        let section = view.read_with(vcx, |view, cx| view.advanced_tab().read(cx).section());
+        assert_eq!(section, SettingsTab::Updates);
+        assert!(
+            vcx.debug_bounds(super::super::tabs::advanced::UPDATES_CARD_SELECTOR).is_some(),
+            "updates section must draw on the Updates tab"
+        );
+
+        let changed = view.update(vcx, |view, cx| view.select_tab(SettingsTab::Advanced, cx));
+        assert!(changed);
+        vcx.update(|window, cx| window.render_frame(cx));
+        let section = view.read_with(vcx, |view, cx| view.advanced_tab().read(cx).section());
+        assert_eq!(section, SettingsTab::Advanced);
+        assert!(
+            vcx.debug_bounds(super::super::tabs::advanced::ADVANCED_SECTION_SELECTOR).is_some(),
+            "paths section must draw on the Advanced tab"
+        );
+    }
+
     /// Minimal host for the real Root dialog test: a tracked
     /// invoking button plus the settings entity, opened
     /// through SettingsView::open exactly as the shell does.
@@ -680,6 +749,7 @@ mod tests {
                     cx,
                     settings.clone(),
                     translation_session.clone(),
+                    UpdaterHandle::new(),
                 )
             });
             let subscribed =

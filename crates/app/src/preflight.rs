@@ -514,6 +514,25 @@ mod assoc {
     }
 }
 
+/// Whether `.mmtl` is currently associated with this exe
+/// (the CLI `--check-assoc` seam above). Exposed crate-
+/// wide for the Settings Advanced tab (#116), which
+/// reflects this state in its file-association Switch;
+/// behavior is exactly the assoc port's.
+pub(crate) fn file_association_registered() -> bool {
+    assoc::is_registered()
+}
+
+/// Register the per-user `.mmtl` association (assoc port).
+pub(crate) fn register_file_association() -> Result<(), String> {
+    assoc::register()
+}
+
+/// Remove the per-user `.mmtl` association (assoc port).
+pub(crate) fn unregister_file_association() -> Result<(), String> {
+    assoc::unregister()
+}
+
 // ---------------------------------------------------------------------------
 // Single instance (ported verbatim from legacy `src/single_instance.rs`)
 // ---------------------------------------------------------------------------
