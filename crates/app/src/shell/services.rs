@@ -157,6 +157,32 @@ impl UpdaterHandle {
         None
     }
 
+    /// Blocking detailed check: distinguishes an up-to-date
+    /// feed (Ok(None)) from a failed check (Err - offline, bad
+    /// metadata, no manager) so the update flow can show
+    /// offline/error states truthfully instead of claiming the
+    /// app is up to date (issue #158). Additive beside
+    /// check_for_updates, which keeps its legacy bool-shaped
+    /// contract for existing callers.
+    #[cfg(all(windows, feature = "updates"))]
+    pub(crate) fn check_for_updates_detailed(&self) -> Result<Option<UpdateInfo>, String> {
+        let Some(um) = create_update_manager() else {
+            return Err("Could not create the update manager.".to_string());
+        };
+        match um.check_for_updates() {
+            Ok(velopack::UpdateCheck::UpdateAvailable(info)) => Ok(Some(*info)),
+            Ok(_) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    /// Blocking stub detailed check: updates are off in this
+    /// build, so there is no feed to succeed against.
+    #[cfg(not(all(windows, feature = "updates")))]
+    pub(crate) fn check_for_updates_detailed(&self) -> Result<Option<UpdateInfo>, String> {
+        Err("Updates are not available in this build.".to_string())
+    }
+
     /// Blocking: download the update described by info, reporting
     /// progress in percent (-1..=100) on the channel. The later
     /// update-task issue bridges this channel into a GPUI Task;

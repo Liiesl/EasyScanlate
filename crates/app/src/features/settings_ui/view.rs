@@ -78,6 +78,7 @@ use gpui_kit::{
 use easyscanlate_translation_session::TranslationSession;
 
 use crate::settings_state::SettingsState;
+use crate::platform::updater::UpdateFlow;
 use crate::shell::services::UpdaterHandle;
 
 use super::manage_models::ManageModelsDialog;
@@ -358,6 +359,15 @@ impl SettingsView {
         } else {
             false
         }
+    }
+
+    /// Wire the shell-owned update flow (#158) into the
+    /// retained Advanced tab: the shell calls this once,
+    /// right after constructing this view and the flow, like
+    /// select_tab forwards section changes to the same tab.
+    pub(crate) fn set_update_flow(&mut self, flow: Entity<UpdateFlow>, cx: &mut Context<Self>) {
+        let advanced_tab = self.advanced_tab.clone();
+        advanced_tab.update(cx, |advanced, cx| advanced.set_update_flow(flow, cx));
     }
 
     /// Open the settings dialog on the window's Root layer.

@@ -2,6 +2,7 @@
 
 mod bootstrap;
 mod features;
+// Platform services (#157 file drop, P7-03 #158 updater flow).
 mod platform;
 mod preflight;
 // GPUI-owned settings entity (P2-07, settings_state.rs): its
