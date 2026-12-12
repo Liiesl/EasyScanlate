@@ -61,6 +61,19 @@
 //! them, #107), and the hover state paints a primary drop ring
 //! over the window while an external drag hovers.
 //!
+//! Single-instance IPC consumer (P7-01, #156, plan sections
+//! 6.3/11.1): when preflight made this process primary, a
+//! producer thread polling the listener socket
+//! (`platform/single_instance.rs`, the section 6.1 bridge)
+//! forwards parsed second-launch batches over std mpsc to one
+//! retained foreground consumer task. Forwards feed the same
+//! pending-open funnel as the drop and Home opens, and stage
+//! a render-top `window.activate_window()` so a forwarded
+//! .mmtl (or a bare focus launch) opens and focuses here
+//! instead of spawning a second window. Dropping the shell
+//! drops the consumer task and joins the producer thread,
+//! which owns the listener socket: clean shutdown.
+//!
 //! Commands and menus (P4-05, #124): shell/commands.rs owns
 //! the document-tab Actions and their handlers on the shell
 //! root; shell/menus.rs builds the native File/Edit/Run/View/
@@ -142,7 +155,7 @@ use crate::features::project::editor_view::ProjectEditor;
 use crate::features::project::model::ProjectModel;
 use crate::features::project::project_settings::project_title;
 use crate::features::settings_ui::SettingsView;
-use crate::preflight::{IpcListener, PreflightOutcome};
+use crate::preflight::PreflightOutcome;
 use self::aurora::{AuroraBackdrop, AuroraCache, logical_size};
 use self::commands::ShellTabPolicy;
 use self::services::ShellServices;
@@ -249,10 +262,23 @@ pub(crate) struct AppShell {
     /// First .mmtl path from the CLI (double-click association), if any.
     /// Opened by a later Phase 1+ issue; stored here from boot.
     initial_mmtl_path: Option<PathBuf>,
-    /// Primary-instance IPC listener, kept alive for the process lifetime
-    /// so this process stays single-instance primary. The Phase 7
-    /// single-instance consumer polls it; never read in P1-04.
-    _ipc_listener: Option<IpcListener>,
+    /// Single-instance producer bridge (P7-01, #156): owns the
+    /// listener thread polling the preflight primary socket
+    /// off the UI thread (platform/single_instance.rs). Kept
+    /// for the process lifetime so this process stays primary;
+    /// dropping it (shell drop) stops and joins the thread.
+    /// `None` when preflight acquired no listener.
+    _ipc_bridge: Option<crate::platform::single_instance::ListenerBridge>,
+    /// Foreground consumer task draining the bridge channel
+    /// into apply_ipc_forward (P7-01, #156): one retained task
+    /// for the shell lifetime; dropping the shell cancels it
+    /// (and the bridge drop then disconnects the producer).
+    _ipc_task: Option<Task<()>>,
+    /// Staged IPC window activation (P7-01, #156): set by
+    /// apply_ipc_forward for any accepted secondary launch,
+    /// consumed by process_ipc_focus at render-top, where the
+    /// Window is at hand.
+    ipc_focus_requested: bool,
     /// P1-06 observer: diffs the persisted aurora/font snapshot each
     /// render and re-applies the theme on change (see
     /// settings_observer.rs; replaced by a D7 entity subscription in
@@ -464,6 +490,60 @@ impl AppShell {
                 let _ = this.update(cx, |shell, cx| shell.autosave_tick(cx));
             }
         });
+        // Single-instance IPC consumer (P7-01, plan sections
+        // 6.3/11.1): when preflight acquired the primary listener,
+        // its producer thread (platform/single_instance.rs, the
+        // section 6.1 bridge) polls the socket off the UI thread
+        // and forwards parsed batches over std mpsc; one retained
+        // foreground task drains that channel on the poll timer
+        // into apply_ipc_forward (the pending-open funnel plus a
+        // render-top window activation). Started here, before the
+        // literal, like the autosave task; dropping the shell
+        // drops the task and joins the bridge thread, which owns
+        // the listener socket (clean shutdown). No listener
+        // (--no-single-instance / bind failure): no thread, no task.
+        let ipc_listener = startup.ipc_listener;
+        let (ipc_bridge, ipc_task) = match ipc_listener {
+            Some(mut listener) => {
+                let (bridge, rx) =
+                    crate::platform::single_instance::ListenerBridge::spawn(
+                        move || listener.poll(),
+                    );
+                let task = cx.spawn(async move |this, cx| {
+                    use std::sync::mpsc::TryRecvError;
+                    loop {
+                        cx.background_executor()
+                            .timer(crate::platform::single_instance::POLL_INTERVAL)
+                            .await;
+                        let mut forwards = Vec::new();
+                        let mut disconnected = false;
+                        loop {
+                            match rx.try_recv() {
+                                Ok(forward) => forwards.push(forward),
+                                Err(TryRecvError::Empty) => break,
+                                Err(TryRecvError::Disconnected) => {
+                                    disconnected = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if forwards.is_empty() && !disconnected {
+                            continue;
+                        }
+                        let updated = this.update(cx, |shell, cx| {
+                            for forward in forwards {
+                                shell.apply_ipc_forward(forward, cx);
+                            }
+                        });
+                        if updated.is_err() || disconnected {
+                            break;
+                        }
+                    }
+                });
+                (Some(bridge), Some(task))
+            }
+            None => (None, None),
+        };
         // Shell-owned services, constructed exactly once (P2-07):
         // the settings entity from the store snapshot bootstrap
         // already initialized, the translation session from that
@@ -593,7 +673,9 @@ impl AppShell {
         let mut shell = Self {
             state: shell_state,
             initial_mmtl_path: startup.initial_mmtl_path,
-            _ipc_listener: startup.ipc_listener,
+            _ipc_bridge: ipc_bridge,
+            _ipc_task: ipc_task,
+            ipc_focus_requested: false,
             settings_observer: SettingsObserver::new(),
             aurora_cache: AuroraCache::default(),
             _settings_subscription: settings_subscription,
@@ -824,6 +906,38 @@ impl AppShell {
             self.pending_open_paths.push(project);
         }
         self.set_active_view(ActiveView::Editor, cx);
+    }
+
+    /// Apply one single-instance forward from the IPC consumer
+    /// task (P7-01, #156): projects enter the same pending-open
+    /// funnel as HomeEvent::OpenProject and the Explorer drop
+    /// (process_pending_open_paths drains at render-top into
+    /// open_document_path: dedup-activate plus the P4-02 loader),
+    /// the Editor view hosts, and the focus request is staged
+    /// for process_ipc_focus at the same render-top pass, which
+    /// holds the Window activation needs. Empty forwards are
+    /// no-ops; under test-ui the forward is dropped whole (the
+    /// fake model must stay fake, the CLI/drop precedent).
+    fn apply_ipc_forward(
+        &mut self,
+        forward: crate::platform::single_instance::IpcForward,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_test_ui() || forward.is_empty() {
+            return;
+        }
+        if forward.focus {
+            self.ipc_focus_requested = true;
+        }
+        if !forward.projects.is_empty() {
+            for project in forward.projects {
+                self.opened_project_path =
+                    Some(SharedString::from(project.to_string_lossy().into_owned()));
+                self.pending_open_paths.push(project);
+            }
+            self.set_active_view(ActiveView::Editor, cx);
+        }
+        cx.notify();
     }
 
     pub(crate) fn active_view(&self) -> ActiveView {
@@ -1802,6 +1916,19 @@ impl AppShell {
         }
     }
 
+    /// Window activation for IPC forwards (P7-01): a secondary
+    /// launch (project or focus-only) brings the primary window
+    /// forward. Runs at render-top beside the pending-open
+    /// funnel, the first point holding the Window each frame;
+    /// the staged flag clears as it fires, so later frames are
+    /// untouched.
+    fn process_ipc_focus(&mut self, window: &mut Window) {
+        if self.ipc_focus_requested {
+            self.ipc_focus_requested = false;
+            window.activate_window();
+        }
+    }
+
     /// Platform close decision (P4-04, plan section 3.3): invoked
     /// by the 'on_window_should_close' callback for every platform
     /// close request. Clean shells close; any dirty tab blocks
@@ -1948,6 +2075,11 @@ impl Render for AppShell {
         // tabs now that the window is at hand, before either
         // the tab bar or the hosted editor renders.
         self.process_pending_open_paths(window, cx);
+        // Single-instance focus (P7-01, #156): a forwarded
+        // secondary launch activates this window at the same
+        // render-top pass (guide window.md: activate_window on
+        // the live Window). No-op unless a forward staged it.
+        self.process_ipc_focus(window);
         // Autosave lifecycle (P4-04): launch post-load recovery
         // checks for newly clean pathed tabs, then open/close
         // dialogs whose state changed (close guard + autosave
@@ -3336,6 +3468,94 @@ mod tests {
             1,
             "re-dropping an open project must not add a tab"
         );
+
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// Single-instance IPC consumer (P7-01, #156): a forwarded
+    /// .mmtl opens through the pending-open funnel and stages a
+    /// focus activation consumed at render-top; a focus-only
+    /// forward (bare secondary launch) activates without
+    /// opening; malformed forwards open nothing. Constructed
+    /// with no listener (startup()), so no producer thread or
+    /// consumer task exists -- the clean-shutdown state; the
+    /// bridge thread itself is covered in platform tests.
+    #[gpui_kit::test]
+    fn ipc_forward_opens_focuses_and_ignores_junk(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(shell.read_with(cx, |shell, _cx| shell._ipc_task.is_none()));
+        assert!(shell.read_with(cx, |shell, _cx| shell._ipc_bridge.is_none()));
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-shell-ipc-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let file = dir.join("forwarded.mmtl");
+        std::fs::write(&file, b"x").expect("temp project file");
+
+        // Malformed-only forward: stages focus, opens nothing,
+        // and the render-top activation consumes the flag.
+        shell.update(cx, |shell, cx| {
+            shell.apply_ipc_forward(
+                crate::platform::single_instance::parse_forwarded(&[
+                    "junk.txt".to_string(),
+                ]),
+                cx,
+            );
+        });
+        assert!(shell.read_with(cx, |shell, _cx| shell.ipc_focus_requested));
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(!shell.read_with(cx, |shell, _cx| shell.ipc_focus_requested));
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            0,
+            "malformed forwarded input must never open a project"
+        );
+
+        // Focus-only forward (empty secondary payload): same
+        // activation, still no tab.
+        shell.update(cx, |shell, cx| {
+            shell.apply_ipc_forward(
+                crate::platform::single_instance::parse_forwarded(&[String::new()]),
+                cx,
+            );
+        });
+        assert!(shell.read_with(cx, |shell, _cx| shell.ipc_focus_requested));
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(!shell.read_with(cx, |shell, _cx| shell.ipc_focus_requested));
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            0
+        );
+
+        // Project forward: pending-open funnel creates the tab
+        // at render-top and hosts the editor; activation staged
+        // alongside is consumed by the same pass.
+        shell.update(cx, |shell, cx| {
+            shell.apply_ipc_forward(
+                crate::platform::single_instance::parse_forwarded(&[
+                    file.to_string_lossy().into_owned(),
+                ]),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            1,
+            "forwarded .mmtl must open a document tab"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_view()),
+            ActiveView::Editor
+        );
+        assert!(!shell.read_with(cx, |shell, _cx| shell.ipc_focus_requested));
 
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir(&dir);
