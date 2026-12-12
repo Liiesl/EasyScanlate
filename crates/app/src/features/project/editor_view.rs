@@ -71,8 +71,7 @@ use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 use gpui_kit::component::dock::{
-    BasePanel, DockArea, DockAreaState, DockEvent, DockSkin, Panel, PanelEvent, panel_handle,
-    register_panel,
+    BasePanel, DockArea, DockAreaState, DockEvent, Panel, PanelEvent, panel_handle, register_panel,
 };
 use gpui_kit::component::input::InputEvent;
 #[cfg(test)]
@@ -84,6 +83,7 @@ use easyscanlate_translation_session::{TranslationSession, TranslationSessionEve
 
 use super::commands::{EditorViewMode, PROJECT_EDITOR_KEY_CONTEXT, ProjectCommandEvent};
 use super::dock_layout::DockLayoutStore;
+use super::dock_skin::AuroraDockSkin;
 use super::edit_session::PanelEditSession;
 use super::engine_wiring::EngineWiring;
 use super::layout::{self, DefaultLayoutSizes};
@@ -105,12 +105,13 @@ use super::pipeline::{PipelineProducers, PipelineRun};
 use super::runs::availability::{
     FeatureSet, Subsystem, availability, first_unavailable,
 };
-use super::runs::export::{ExportRun, ExportRunEvent, build_export_plan};
+use super::runs::export::{ExportOverlayState, ExportRun, ExportRunEvent, build_export_plan};
 use super::runs::inpaint::InpaintRun;
 use super::runs::ocr::OcrRun;
 use super::runs::segment::SegmentRun;
 use super::runs::style::{StyleRun, StyleRunEvent};
 use super::runs::translate::{EntryFailure, TranslateRun};
+use crate::features::settings_ui::navigation::SettingsTab;
 use crate::platform::errors::{ErrorDialogSpec, show_error_dialog_on_active_window};
 use crate::services::engine_dispatch::EngineDispatch;
 use crate::settings_state::SettingsSnapshot;
@@ -1528,6 +1529,9 @@ fn subscribe_results_selection(
             ResultsPanelEvent::RetryFailedRequested => {
                 this.retry_translation_failures(cx);
             }
+            ResultsPanelEvent::TranslationSettingsRequested => {
+                this.open_settings_on(Some(SettingsTab::Translation), cx);
+            }
             ResultsPanelEvent::EntryActivated(_) => {}
         }
     })
@@ -1741,6 +1745,9 @@ pub(crate) struct ProjectEditor {
     /// against the same session.
     translation_session: Option<Entity<TranslationSession>>,
     dock_area: Entity<DockArea>,
+    /// ED-03: the editor dock skin, retained for its frame probe.
+    #[cfg(test)]
+    aurora_skin: Rc<AuroraDockSkin>,
     results_panel: Entity<ResultsPanel>,
     layers_panel: Entity<LayersPanel>,
     viewer_panel: Entity<ViewerPanel>,
@@ -1961,8 +1968,11 @@ impl ProjectEditor {
         let sink: CreatedPanelsRef = Rc::new(RefCell::new(CreatedPanels::default()));
         register_panel_factories(&model, &session, &sink, cx);
 
-        let (dock_area, dock_skin) =
-            DockSkin::dock_area(DOCK_AREA_ID, Some(DOCK_SCHEMA_VERSION), window, cx);
+        // ED-03: the editor skin forwards the kit DockSkin but leaves
+        // the split and tab-group frames unpainted, so the aurora shows
+        // through the gutters between the cards.
+        let (dock_area, _aurora_skin, dock_skin) =
+            AuroraDockSkin::dock_area(DOCK_AREA_ID, Some(DOCK_SCHEMA_VERSION), window, cx);
         dock_skin.set_close_button_visible(true, cx);
         // Iced separates the cards with aurora-filled gutters, not a
         // hard 1px dock divider. The cards' own margins supply the gap.
@@ -2242,6 +2252,8 @@ impl ProjectEditor {
             engine_wiring: None,
             translation_session: session,
             dock_area,
+            #[cfg(test)]
+            aurora_skin: _aurora_skin,
             results_panel,
             layers_panel,
             viewer_panel,
@@ -2431,6 +2443,22 @@ impl ProjectEditor {
     /// Whether an export run is currently in flight.
     pub(crate) fn export_running(&self, cx: &App) -> bool {
         self.export_run.read(cx).is_running()
+    }
+
+    /// In-flight manual export counters and destination for the
+    /// shell progress overlay (SH-02, #324); None when idle or
+    /// terminal. The overlay's Cancel routes back through
+    /// [`cancel_export`](Self::cancel_export).
+    pub(crate) fn export_overlay(&self, cx: &App) -> Option<ExportOverlayState> {
+        self.export_run.read(cx).overlay_state()
+    }
+
+    /// Cancel the in-flight manual export (legacy `ExportCancel`,
+    /// SH-02): the run clears into Cancelled, its page results turn
+    /// stale, and the status-line subscriber reports the legacy
+    /// "Export cancelled." line.
+    pub(crate) fn cancel_export(&mut self, cx: &mut Context<Self>) {
+        self.export_run.update(cx, |run, cx| run.cancel(cx));
     }
 
     /// Whether the pipeline chain is currently in flight.
@@ -3308,7 +3336,19 @@ impl ProjectEditor {
     /// render-top with the title-bar Settings button as the restoring
     /// control (#264 - the rail button used to be a silent no-op).
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
-        cx.emit(super::commands::ProjectCommandEvent::OpenSettingsRequested);
+        self.open_settings_on(None, cx);
+    }
+
+    /// Request the shell-owned Settings dialog on a named tab, or on
+    /// its retained tab when `tab` is None. RES-03: the not-connected
+    /// translate bar's gear passes Translation, matching the legacy
+    /// `SettingsOpenTab(SettingsTab::Translation)` jump.
+    pub(crate) fn open_settings_on(
+        &mut self,
+        tab: Option<SettingsTab>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(super::commands::ProjectCommandEvent::OpenSettingsRequested { tab });
     }
 
     /// Rail/bar snapshots for this frame (plan section 4.2:
@@ -3373,6 +3413,12 @@ impl ProjectEditor {
     #[cfg(test)]
     pub(crate) fn dock_area(&self) -> &Entity<DockArea> {
         &self.dock_area
+    }
+
+    /// `(bare, opaque)` dock chrome frames drawn so far (ED-03).
+    #[cfg(test)]
+    pub(crate) fn dock_gutter_frames(&self) -> (usize, usize) {
+        self.aurora_skin.gutter_frames()
     }
 
     /// The live Results panel entity (refreshed on restore).
@@ -3760,6 +3806,7 @@ mod tests {
     };
     use crate::bootstrap::init_app;
     use crate::features::project::dock_layout::{DockLayoutStore, layout_file_in_root};
+    use crate::features::project::dock_skin::EDITOR_GUTTER_SELECTOR;
     use crate::features::project::fake::populate_fake_project;
     use crate::features::project::io::{
         InpaintSavePayload, load_project_from_disk, save_project_to_disk,
@@ -4200,6 +4247,63 @@ mod tests {
         );
     }
 
+    /// Acceptance (ED-03): the dock's chrome frames paint no background,
+    /// so the window aurora shows through the 12px gutters between the
+    /// floating cards (Iced GAP/OUTER_PADDING over the backdrop,
+    /// ui/src/layout.rs:25-31; ui/src/shell/mod.rs:174-178). The kit skin
+    /// fills every split frame with `theme.tab_bar` and every tab-group
+    /// frame with `theme.background` - both the opaque aurora base - so
+    /// the editor skin clears both and the cards' 6px margins remain the
+    /// only gutter chrome.
+    #[gpui_kit::test]
+    fn editor_dock_gutters_are_bare_over_the_aurora(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let model = fake_model(cx);
+        let (editor, cx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        cx.simulate_resize(size(px(1024.), px(600.)));
+        redraw(cx);
+        redraw(cx);
+
+        // Both chrome layers the kit skin paints came out bare: the two
+        // split frames (the outer row and the left Results/Layers stack)
+        // and the four tab-group slot frames. No frame keeps the fill.
+        let (bare, opaque) = editor.read_with(cx, |editor, _| editor.dock_gutter_frames());
+        assert_eq!(opaque, 0, "no dock chrome frame keeps its opaque fill");
+        assert!(
+            bare >= 6,
+            "both split frames and all four slot frames are bare, got {bare}"
+        );
+
+        // A bare tab-group frame spans a whole panel slot, so the panel's
+        // 6px card margin is the only thing between the frame and the
+        // card - the gutter the aurora shows through.
+        let gutter = cx
+            .debug_bounds(EDITOR_GUTTER_SELECTOR)
+            .expect("the bare tab-group frame is drawn");
+        let mut slots = Vec::new();
+        for selector in [
+            RESULTS_PANEL_SELECTOR,
+            LAYERS_PANEL_SELECTOR,
+            VIEWER_PANEL_SELECTOR,
+            STYLING_PANEL_SELECTOR,
+        ] {
+            if let Some(bounds) = cx.debug_bounds(selector) {
+                slots.push((selector, bounds));
+            }
+        }
+        let spans_slot = slots.iter().any(|(_, slot)| {
+            (f32::from(slot.origin.x) - f32::from(gutter.origin.x)).abs() < 0.5
+                && (f32::from(slot.origin.y) - f32::from(gutter.origin.y)).abs() < 0.5
+                && (f32::from(slot.size.width) - f32::from(gutter.size.width)).abs() < 0.5
+                && (f32::from(slot.size.height) - f32::from(gutter.size.height)).abs() < 0.5
+        });
+        assert!(
+            spans_slot,
+            "the bare frame spans one dock slot: frame {gutter:?}, slots {slots:?}"
+        );
+    }
+
     /// Acceptance: Dock persistence. The serialized state
     /// round-trips through serde_json, a second editor opens
     /// restored from it (panels rebuilt by the factories,
@@ -4475,6 +4579,54 @@ mod tests {
     fn redraw(cx: &mut VisualTestContext) {
         cx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
+    }
+
+    /// Acceptance (RES-03, #448): the Results panel's
+    /// not-connected gear reaches the shell-bound command as an
+    /// open-settings request naming the Translation tab.
+    #[gpui_kit::test]
+    fn results_gear_requests_settings_on_the_translation_tab(cx: &mut TestAppContext) {
+        use crate::features::project::commands::ProjectCommandEvent;
+        use crate::features::project::panels::results::ResultsPanelEvent;
+        use crate::features::settings_ui::navigation::SettingsTab;
+
+        struct CommandRecorder {
+            events: Vec<ProjectCommandEvent>,
+            _subscription: gpui_kit::Subscription,
+        }
+
+        impl CommandRecorder {
+            fn new(editor: &Entity<ProjectEditor>, cx: &mut gpui_kit::Context<Self>) -> Self {
+                let subscription =
+                    cx.subscribe(editor, |this, _editor, event: &ProjectCommandEvent, _cx| {
+                        this.events.push(event.clone());
+                    });
+                Self {
+                    events: Vec::new(),
+                    _subscription: subscription,
+                }
+            }
+        }
+
+        cx.update(init_app);
+        let model = fake_model(cx);
+        let (editor, mut vcx) = cx.add_window_view(|window, cx| {
+            ProjectEditor::new(window, model.clone(), cx)
+        });
+        redraw(vcx);
+        let recorder = vcx.new(|cx| CommandRecorder::new(&editor, cx));
+        let results = editor.read_with(vcx, |editor, _cx| editor.results_panel().clone());
+        results.update(vcx, |_panel, cx| {
+            cx.emit(ResultsPanelEvent::TranslationSettingsRequested);
+        });
+        vcx.run_until_parked();
+
+        assert_eq!(
+            recorder.read_with(vcx, |recorder, _cx| recorder.events.clone()),
+            vec![ProjectCommandEvent::OpenSettingsRequested {
+                tab: Some(SettingsTab::Translation),
+            }]
+        );
     }
 
     /// Acceptance (#130): the actions bar and tool rail mount

@@ -29,6 +29,7 @@
 
 use std::path::PathBuf;
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogFooter, DialogId};
@@ -46,6 +47,10 @@ pub(crate) const CLOSE_WITHOUT_SELECTOR: &str = "shell-close-without-saving";
 pub(crate) const CLOSE_CANCEL_SELECTOR: &str = "shell-close-cancel";
 /// Debug selector wrapping the close dialog's body (footer alignment anchor).
 pub(crate) const CLOSE_BODY_SELECTOR: &str = "shell-close-body";
+/// Debug selector wrapping the dirty-close consequence line.
+pub(crate) const CLOSE_CONSEQUENCE_SELECTOR: &str = "shell-close-consequence";
+/// Debug selector prefix for one quoted tab row when several block.
+const CLOSE_TAB_ROW_SELECTOR_PREFIX: &str = "shell-close-tab-row";
 /// Debug selector wrapping the Load autosave button.
 pub(crate) const AUTOSAVE_LOAD_SELECTOR: &str = "shell-autosave-load";
 /// Debug selector wrapping the Discard autosave button.
@@ -54,6 +59,10 @@ pub(crate) const AUTOSAVE_DISCARD_SELECTOR: &str = "shell-autosave-discard";
 pub(crate) const AUTOSAVE_LATER_SELECTOR: &str = "shell-autosave-later";
 /// Debug selector wrapping the autosave dialog's body (footer alignment anchor).
 pub(crate) const AUTOSAVE_BODY_SELECTOR: &str = "shell-autosave-body";
+/// Debug selector wrapping the autosave prompt's found-timestamp line.
+pub(crate) const AUTOSAVE_TIMESTAMP_SELECTOR: &str = "shell-autosave-timestamp";
+/// Debug selector wrapping the autosave prompt's consequence line.
+pub(crate) const AUTOSAVE_CONSEQUENCE_SELECTOR: &str = "shell-autosave-consequence";
 
 /// One blocked close: which dirty tabs block it, and what
 /// executes once they are saved or discarded.
@@ -175,6 +184,9 @@ pub(crate) fn first_save_error(failures: &[(SharedString, String)]) -> Option<St
 #[derive(Debug, Clone)]
 pub(crate) struct AutosavePrompt {
     pub(crate) tab_id: DocumentTabId,
+    /// Display title of the tab the backup belongs to; the prompt
+    /// asks 'Load autosave for "{title}"?' (legacy autosave.rs:73-75).
+    pub(crate) title: SharedString,
     pub(crate) dir: PathBuf,
     pub(crate) saved_at_display: SharedString,
     /// Inline load-failure message; files are kept on failure
@@ -185,14 +197,65 @@ pub(crate) struct AutosavePrompt {
 }
 
 impl AutosavePrompt {
-    pub(crate) fn new(tab_id: DocumentTabId, found: AutosaveFound) -> Self {
+    pub(crate) fn new(tab_id: DocumentTabId, title: SharedString, found: AutosaveFound) -> Self {
         Self {
             tab_id,
+            title,
             dir: found.dir,
             saved_at_display: found.saved_at_display.into(),
             error: None,
             loading: false,
         }
+    }
+}
+
+/// Consequence line under the autosave timestamp (legacy
+/// autosave.rs:79-81, verbatim).
+pub(crate) const AUTOSAVE_CONSEQUENCE: &str =
+    "Load restores the autosaved text and inpaint layers. Discard deletes the backup.";
+
+/// Question and found line for the autosave prompt (legacy
+/// autosave.rs:73-81): the question names the tab the backup
+/// belongs to, followed by the found timestamp; the load/discard
+/// consequence line follows in the body.
+pub(crate) fn autosave_dialog_copy(prompt: &AutosavePrompt) -> (String, String) {
+    (
+        format!("Load autosave for \"{}\"?", prompt.title),
+        format!("Unsaved changes from {} were found.", prompt.saved_at_display),
+    )
+}
+
+/// Consequence line under the dirty-close question (legacy
+/// confirm_close.rs:77-79, verbatim).
+pub(crate) const CLOSE_CONSEQUENCE: &str = "Your changes will be lost if you don't save them.";
+
+/// Debug selector for the Nth per-tab row in the close dialog's listing.
+pub(crate) fn close_tab_row_selector(index: usize) -> String {
+    format!("{CLOSE_TAB_ROW_SELECTOR_PREFIX}-{index}")
+}
+
+/// Title and per-tab rows for the dirty-close dialog (legacy
+/// confirm_close.rs:74-79): one quoted tab name in the question when
+/// exactly one target blocks the close, a count plus one quoted row
+/// per tab when several do. The consequence line goes under both.
+pub(crate) fn close_dialog_copy(pending: &ClosePending) -> (String, Vec<String>) {
+    if pending.targets.len() == 1 {
+        let name = pending
+            .targets
+            .first()
+            .map(|(_, title)| title.as_ref())
+            .unwrap_or_default();
+        (format!("Save changes to \"{name}\"?"), Vec::new())
+    } else {
+        let rows = pending
+            .targets
+            .iter()
+            .map(|(_, title)| format!("\"{title}\""))
+            .collect();
+        (
+            format!("Save changes to {} tabs?", pending.targets.len()),
+            rows,
+        )
     }
 }
 
@@ -215,32 +278,16 @@ pub(crate) fn show_close_dialog(
     let shell_for_cancel = shell.clone();
     window.open_dialog(cx, move |dlg, _window, cx| {
         let pending = pending_of(&shell_for_builder, cx);
-        let (body, saving, error) = match &pending {
+        let (title, rows, saving, error) = match &pending {
             Some(p) => {
-                let names = p
-                    .targets
-                    .iter()
-                    .map(|(_, title)| title.as_ref())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let body = match &p.request {
-                    CloseRequest::Window { .. } | CloseRequest::All { .. } => {
-                        format!("Unsaved changes in: {names}. Save them before closing?")
-                    }
-                    CloseRequest::Others { .. } => {
-                        format!("Unsaved changes in: {names}. Save them before closing the others?")
-                    }
-                    CloseRequest::Tab(_) => {
-                        format!("Unsaved changes in {names}. Save them before closing?")
-                    }
-                };
+                let (title, rows) = close_dialog_copy(p);
                 let error = match &p.phase {
                     ClosePhase::Failed(msg) => Some(msg.clone()),
                     _ => None,
                 };
-                (body, p.is_saving(), error)
+                (title, rows, p.is_saving(), error)
             }
-            None => (String::new(), false, None),
+            None => (String::new(), Vec::new(), false, None),
         };
         let save_label = if saving { "Saving..." } else { "Save All" };
         let shell_save = shell_for_builder.clone();
@@ -249,15 +296,24 @@ pub(crate) fn show_close_dialog(
         let mut content = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2()
             .debug_selector(|| CLOSE_BODY_SELECTOR.to_string())
-            .child(body);
+            .children(rows.into_iter().enumerate().map(|(index, row)| {
+                div()
+                    .debug_selector(move || close_tab_row_selector(index))
+                    .child(row)
+            }))
+            .child(
+                div()
+                    .debug_selector(|| CLOSE_CONSEQUENCE_SELECTOR.to_string())
+                    .child(CLOSE_CONSEQUENCE.to_string()),
+            );
         if let Some(error) = error {
             content = content.child(format!("Save failed: {error}"));
         }
         let for_ok = shell_for_ok.clone();
         let for_cancel = shell_for_cancel.clone();
-        dlg.title("Unsaved changes")
+        dlg.title(title)
             .w(px(440.))
             .centered()
             .overlay_closable(false)
@@ -334,27 +390,38 @@ pub(crate) fn show_autosave_dialog(
     let shell_for_cancel = shell.clone();
     window.open_dialog(cx, move |dlg, _window, cx| {
         let prompt = shell_for_builder.read(cx).autosave_prompt().cloned();
-        let (when, error, loading) = match &prompt {
-            Some(p) => (
-                p.saved_at_display.to_string(),
-                p.error.clone(),
-                p.loading,
-            ),
-            None => (String::new(), None, false),
+        let (title, found_line, error, loading) = match &prompt {
+            Some(p) => {
+                let (title, found_line) = autosave_dialog_copy(p);
+                (title, found_line, p.error.clone(), p.loading)
+            }
+            None => (String::new(), String::new(), None, false),
         };
         let load_label = if loading {
             "Loading..."
         } else {
             "Load autosave"
         };
+        let muted = cx.theme().muted_foreground;
         let mut content = div()
             .flex()
             .flex_col()
             .gap_3()
             .debug_selector(|| AUTOSAVE_BODY_SELECTOR.to_string())
-            .child(format!(
-                "An autosave from {when} is newer than the saved project. Load it?"
-            ));
+            .child(
+                div()
+                    .debug_selector(|| AUTOSAVE_TIMESTAMP_SELECTOR.to_string())
+                    .text_sm()
+                    .text_color(muted)
+                    .child(found_line),
+            )
+            .child(
+                div()
+                    .debug_selector(|| AUTOSAVE_CONSEQUENCE_SELECTOR.to_string())
+                    .text_sm()
+                    .text_color(muted)
+                    .child(AUTOSAVE_CONSEQUENCE),
+            );
         if let Some(error) = error {
             content = content.child(format!("Couldn't restore the autosave: {error}"));
         }
@@ -363,7 +430,7 @@ pub(crate) fn show_autosave_dialog(
         let shell_later = shell_for_builder.clone();
         let for_ok = shell_for_ok.clone();
         let for_cancel = shell_for_cancel.clone();
-        dlg.title("Autosave found")
+        dlg.title(title)
             .w(px(440.))
             .centered()
             .overlay_closable(true)
@@ -425,11 +492,15 @@ pub(crate) fn show_autosave_dialog(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use gpui_kit::SharedString;
 
     use super::{
-        ClosePhase, ClosePending, CloseRequest, first_save_error,
+        AUTOSAVE_CONSEQUENCE, AutosavePrompt, CLOSE_CONSEQUENCE, ClosePhase, ClosePending,
+        CloseRequest, autosave_dialog_copy, close_dialog_copy, first_save_error,
     };
+    use crate::features::project::autosave::AutosaveFound;
     use crate::shell::tab_bar::DocumentTabId;
 
     #[test]
@@ -488,6 +559,56 @@ mod tests {
             dirty: vec![DocumentTabId(1)],
         };
         assert!(!gone_keep.retain_existing(&existing));
+    }
+
+    #[test]
+    fn close_dialog_copy_quotes_a_single_tab_and_lists_several() {
+        let single = ClosePending::new(
+            CloseRequest::Tab(DocumentTabId(1)),
+            vec![(DocumentTabId(1), SharedString::from("chapter"))],
+        );
+        let (title, rows) = close_dialog_copy(&single);
+        assert_eq!(title, "Save changes to \"chapter\"?");
+        assert!(rows.is_empty(), "one tab is named by the title alone");
+        assert_eq!(
+            CLOSE_CONSEQUENCE,
+            "Your changes will be lost if you don't save them."
+        );
+
+        let multi = ClosePending::new(
+            CloseRequest::All {
+                dirty: vec![DocumentTabId(1), DocumentTabId(2)],
+            },
+            vec![
+                (DocumentTabId(1), SharedString::from("one")),
+                (DocumentTabId(2), SharedString::from("two")),
+            ],
+        );
+        let (title, rows) = close_dialog_copy(&multi);
+        assert_eq!(title, "Save changes to 2 tabs?");
+        assert_eq!(rows, vec![String::from("\"one\""), String::from("\"two\"")]);
+    }
+
+    #[test]
+    fn autosave_dialog_copy_names_the_tab_and_keeps_the_consequence() {
+        let prompt = AutosavePrompt::new(
+            DocumentTabId(1),
+            SharedString::from("chapter"),
+            AutosaveFound {
+                dir: PathBuf::from("autosave"),
+                saved_at_display: "2024-01-01 00:00:00 UTC".to_string(),
+            },
+        );
+        let (title, found_line) = autosave_dialog_copy(&prompt);
+        assert_eq!(title, "Load autosave for \"chapter\"?");
+        assert_eq!(
+            found_line,
+            "Unsaved changes from 2024-01-01 00:00:00 UTC were found."
+        );
+        assert_eq!(
+            AUTOSAVE_CONSEQUENCE,
+            "Load restores the autosaved text and inpaint layers. Discard deletes the backup."
+        );
     }
 
     #[test]

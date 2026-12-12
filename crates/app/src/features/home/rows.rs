@@ -34,7 +34,10 @@ use gpui_kit::*;
 
 use super::home_view::HomeSelection;
 use super::interactions::RowAction;
-use crate::shell::theme::{design_rems, header_bg, panel_muted, panel_text, row_hover, selected_bg};
+use super::series_cell::SeriesCell;
+use crate::shell::theme::{
+    design_rems, header_bg, panel_muted, panel_text, row_hover, selected_bg,
+};
 
 /// Column labels, mirroring the legacy Home table header.
 const HEADER_NAME: &str = "Name";
@@ -155,6 +158,7 @@ pub(crate) struct ProjectRow {
     data: ProjectRowData,
     selected: bool,
     show_series: bool,
+    series_cell: Option<Entity<SeriesCell>>,
     focus_handle: FocusHandle,
     handlers: ProjectRowHandlers,
 }
@@ -164,6 +168,7 @@ impl ProjectRow {
         data: ProjectRowData,
         selected: bool,
         show_series: bool,
+        series_cell: Option<Entity<SeriesCell>>,
         focus_handle: FocusHandle,
         handlers: ProjectRowHandlers,
     ) -> Self {
@@ -171,6 +176,7 @@ impl ProjectRow {
             data,
             selected,
             show_series,
+            series_cell,
             focus_handle,
             handlers,
         }
@@ -214,14 +220,18 @@ impl RenderOnce for ProjectRow {
                     .child(self.data.path.clone()),
             );
         if self.show_series {
-            row = row.child(
-                div()
-                    .w(SERIES_W)
-                    .flex_shrink_0()
+            // The Series cell is the searchable reassignment dropdown
+            // (HM-01, #333); the plain text is a fallback for callers
+            // without a cell (the header keeps its label).
+            let cell: AnyElement = match self.series_cell {
+                Some(cell) => cell.into_any_element(),
+                None => div()
                     .truncate()
                     .text_color(secondary)
-                    .child(self.data.series.clone().unwrap_or_else(|| "\u{2014}".into())),
-            );
+                    .child(self.data.series.clone().unwrap_or_else(|| "\u{2014}".into()))
+                    .into_any_element(),
+            };
+            row = row.child(div().w(SERIES_W).flex_shrink_0().child(cell));
         }
         row = row.child(
             div()

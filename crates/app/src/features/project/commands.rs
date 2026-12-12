@@ -54,6 +54,7 @@ use super::viewer::focus::{
     CancelDrag, NUDGE_LARGE_STEP, NUDGE_STEP, NudgeSelection, VIEWER_DRAG_ACTIVE_PREDICATE,
     VIEWER_KEY_CONTEXT, nudged_quad,
 };
+use crate::features::settings_ui::navigation::SettingsTab;
 
 /// Key context carried by the focused editor region. Bindings
 /// registered for this context are eligible only while focus is
@@ -121,8 +122,10 @@ pub(crate) enum ProjectCommandEvent {
     /// Open the shell-owned Settings dialog. The editor cannot reach
     /// the Root dialog layer itself, so the rail and actions-bar
     /// Settings buttons emit this and the shell opens the dialog at
-    /// its next render-top pass (#264).
-    OpenSettingsRequested,
+    /// its next render-top pass (#264). A named tab opens the dialog
+    /// there instead of leaving the retained selection (RES-03: the
+    /// not-connected translate bar jumps to Translation).
+    OpenSettingsRequested { tab: Option<SettingsTab> },
     /// Open the picked `.mmtl` path as its own document tab. The
     /// editor only picks the file; the shell owns tab placement
     /// (dedup plus the P4-02 loader), so OpenProject never replaces
