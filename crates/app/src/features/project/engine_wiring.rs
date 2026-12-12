@@ -100,7 +100,7 @@ impl EngineWiring {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{AppContext as _, TestAppContext};
 
     use super::super::pipeline::PipelineProducers;
     use super::EngineWiring;
