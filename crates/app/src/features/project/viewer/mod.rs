@@ -72,6 +72,7 @@
 pub(crate) mod compare;
 pub(crate) mod element;
 pub(crate) mod hit_test;
+pub(crate) mod inline_editor;
 pub(crate) mod input;
 pub(crate) mod interaction {
     pub(crate) mod manual;

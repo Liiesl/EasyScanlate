@@ -289,9 +289,9 @@ fn paint_marquee_rect(window: &mut Window, rect: Bounds<Pixels>, color: Hsla) {
 
 /// One page's span in stacked content coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct TileSpan {
-    y: Pixels,
-    height: Pixels,
+pub(crate) struct TileSpan {
+    pub(crate) y: Pixels,
+    pub(crate) height: Pixels,
 }
 
 /// Stack the pages at the given viewport width and rem
@@ -300,7 +300,7 @@ struct TileSpan {
 /// content width the heights were derived from. A page
 /// with no usable source width lays out at height 0, as
 /// in the legacy tile_layout.
-fn layout_tiles(
+pub(crate) fn layout_tiles(
     pages: &[PageView],
     viewport_width: Pixels,
     rem_size: Pixels,

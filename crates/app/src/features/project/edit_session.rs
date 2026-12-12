@@ -56,10 +56,12 @@
 //! the single model update below.
 //!
 //! The Results panel is the first consumer
-//! (panels/results/edit.rs). Other surfaces (the Phase 5
-//! overlay editor, Styling-adjacent text fields) reuse the
-//! same open/commit/cancel shape instead of growing a
-//! second buffer or an origin switch.
+//! (panels/results/edit.rs). The Phase 5 viewer overlay
+//! editor (viewer/inline_editor.rs, issue #145) is the
+//! second: ViewerPanel holds this same session type for
+//! its surface and reuses the open/commit/cancel
+//! contract verbatim, with no second draft buffer and
+//! no origin switch.
 
 use easyscanlate_model::EntryId;
 use gpui_kit::component::input::TextareaState;
