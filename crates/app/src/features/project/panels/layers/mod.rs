@@ -68,7 +68,11 @@
 //! instead of opening a second header or pushing later pages
 //! up (LY-03). A patch whose page is unknown (unreachable:
 //! images are append-only) would follow in model order so no
-//! row is ever lost from the snapshot.
+//! row is ever lost from the snapshot. Slots keep the legacy
+//! 6px column rhythm (LY-04): every header/row is followed by
+//! the same gap the Iced `column.spacing(scale::s(6.0))` added,
+//! and none trails the last slot, so the coloured rows read as
+//! separate cards rather than one flush block.
 //!
 //! Visibility: the legacy toggle is one panel-global
 //! show/hide (the old tab's show_inpaint, default shown),
@@ -143,6 +147,18 @@ pub(crate) const LAYERS_VISIBILITY_SELECTOR: &str = "layers-show-toggle";
 const LAYERS_LIST_ID: &str = "layers-patches";
 /// Stable id of the header show/hide toggle.
 const SHOW_INPAINT_SWITCH_ID: &str = "layers-show-inpaint";
+
+/// Gap between virtual-list slots in rem: Iced spaces the layer
+/// column by `scale::s(6.0)` (ui/src/panel/inpaint.rs:387), i.e.
+/// 6 design px = 0.5 rem. Header-to-row, row-to-row and
+/// row-to-header gaps are all the same; like a column's spacing
+/// there is none after the last slot.
+const LIST_GAP_REM: f32 = 0.5;
+
+/// The slot gap at the given rem size (Iced `scale::s(6.0)`).
+fn list_gap(rem: Pixels) -> Pixels {
+    px(f32::from(rem) * LIST_GAP_REM)
+}
 
 /// One virtual-list slot: the per-image section header or one patch
 /// row. Iced interleaves one header per non-empty page in tab order
@@ -556,7 +572,10 @@ impl LayersPanel {
     /// so ordinary frames clone the handle only. Row height
     /// is uniform (row.rs), so the count and the rem size are
     /// the whole key. A changed rem size (application zoom)
-    /// rebuilds the table.
+    /// rebuilds the table. Every slot but the last includes
+    /// the Iced 6px column gap after its content (LIST_GAP_REM),
+    /// so the cards themselves keep their heights and the
+    /// coloured rows read as separate blocks (LY-04).
     fn item_sizes(&mut self, rem: Pixels) -> Rc<Vec<Size<Pixels>>> {
         if let Some((count, cached_rem, sizes)) = &self.cached_sizes {
             if *count == self.items.len() && *cached_rem == rem {
@@ -565,12 +584,21 @@ impl LayersPanel {
         }
         let width = px(f32::from(rem) * 20.0);
         let header_height = px(f32::from(rem) * 1.75);
+        let gap = list_gap(rem);
+        let last = self.items.len().saturating_sub(1);
         let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
             self.items
                 .iter()
-                .map(|item| match item {
-                    LayerItem::Header { .. } => size(width, header_height),
-                    LayerItem::Row(_) => size(width, row_height(rem)),
+                .enumerate()
+                .map(|(ix, item)| {
+                    let content = match item {
+                        LayerItem::Header { .. } => header_height,
+                        LayerItem::Row(_) => row_height(rem),
+                    };
+                    // Iced's column spacing inserts the gap
+                    // between slots, never after the last one.
+                    let height = if ix == last { content } else { content + gap };
+                    size(width, height)
                 })
                 .collect(),
         );
@@ -877,6 +905,10 @@ impl Render for LayersPanel {
         let panel = cx.entity();
         let list_panel = panel.clone();
         let list = v_virtual_list(panel, LAYERS_LIST_ID, sizes, move |this, range, window, cx| {
+            // Each slot carries Iced's 6px column gap below its
+            // content (LY-04): the painted card keeps its own
+            // height, so the gap shows the inner inset between
+            // the coloured rows instead of joining them.
             range
                 .map(|ix| {
                     let item = this.items[ix].clone();
@@ -1125,6 +1157,13 @@ mod tests {
         f32::from(bounds.origin.y)
     }
 
+    /// Top edge and height of the drawn element under `selector`
+    /// (panics when it is not painted).
+    fn bounds_of(vcx: &mut VisualTestContext, selector: &'static str) -> (f32, f32) {
+        let bounds = vcx.debug_bounds(selector).expect("element is drawn");
+        (f32::from(bounds.origin.y), f32::from(bounds.size.height))
+    }
+
     fn row_drawn(vcx: &mut VisualTestContext, id: InpaintId) -> bool {
         vcx.debug_bounds(row_selector_static(id)).is_some()
     }
@@ -1289,6 +1328,86 @@ mod tests {
                 ordinal: 1,
             })
         );
+    }
+
+    /// Acceptance (LY-04): the slots keep the legacy column
+    /// rhythm. Iced stacks the sections in a `column` with
+    /// `spacing(scale::s(6.0))` (ui/src/panel/inpaint.rs:387), so
+    /// 0.5 rem of inner inset shows between every header/row card
+    /// - header to first row, row to row, row to next header - and
+    /// nothing trails the last slot. The cards themselves keep
+    /// their legacy heights (1.75 rem header, 3.5 rem row), so
+    /// coloured rows read as separate blocks instead of one flush
+    /// stack.
+    #[gpui_kit::test]
+    fn list_slots_keep_the_iced_six_px_column_rhythm(cx: &mut TestAppContext) {
+        let (model, image1, image2, ids) = model_with_patches(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+
+        let rem_px = vcx.update(|window, _cx| window.rem_size());
+        let rem = f32::from(rem_px);
+        let gap = rem * 0.5;
+        let row_h = rem * 3.5;
+        let header_h = rem * 1.75;
+        let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+
+        // Painted bounds: each card keeps its own height; the
+        // distance to the next card's top is that height + gap.
+        let (header1_top, header1_h) = bounds_of(&mut vcx, header_selector_static(image1));
+        let (row1_top, row1_h) = bounds_of(&mut vcx, row_selector_static(ids[0]));
+        let (row2_top, row2_h) = bounds_of(&mut vcx, row_selector_static(ids[1]));
+        let (header2_top, header2_h) = bounds_of(&mut vcx, header_selector_static(image2));
+        let (row3_top, row3_h) = bounds_of(&mut vcx, row_selector_static(ids[2]));
+
+        assert!(
+            close(header1_h, header_h) && close(header2_h, header_h),
+            "header cards stay {header_h}px tall: {header1_h} {header2_h}"
+        );
+        for (id, h) in [(ids[0], row1_h), (ids[1], row2_h), (ids[2], row3_h)] {
+            assert!(
+                close(h, row_h),
+                "row {} card stays {row_h}px tall, got {h}",
+                id.0
+            );
+        }
+        let gaps = [
+            ("header1 -> row1", row1_top - (header1_top + header1_h)),
+            ("row1 -> row2", row2_top - (row1_top + row1_h)),
+            ("row2 -> header2", header2_top - (row2_top + row2_h)),
+            ("header2 -> row3", row3_top - (header2_top + header2_h)),
+        ];
+        for (edge, actual) in gaps {
+            assert!(
+                close(actual, gap),
+                "{edge} keeps the 6px rhythm: gap {actual}px vs {gap}px"
+            );
+        }
+
+        // The size table driving the scrollbar carries the same
+        // rhythm, and only the last slot omits the trailing gap
+        // (a column's spacing does not trail).
+        let table: Vec<f32> = panel.update(cx, |panel, _cx| {
+            panel
+                .item_sizes(rem_px)
+                .iter()
+                .map(|size| f32::from(size.height))
+                .collect()
+        });
+        let expected = [
+            header_h + gap,
+            row_h + gap,
+            row_h + gap,
+            header_h + gap,
+            row_h,
+        ];
+        assert_eq!(table.len(), expected.len(), "one slot per header and row");
+        for (ix, (actual, want)) in table.iter().zip(expected).enumerate() {
+            assert!(
+                close(*actual, want),
+                "slot {ix} height {actual}px vs {want}px"
+            );
+        }
     }
 
     /// Acceptance: rows keep identity across reorder-like
