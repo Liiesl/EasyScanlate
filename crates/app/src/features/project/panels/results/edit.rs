@@ -122,7 +122,10 @@ impl super::ResultsPanel {
             self.close_edit_session(Some(window), cx, true);
         }
         self.select_entry(entry, cx);
-        let seed = self.rows[ix].text.clone();
+        let seed = self.rows[ix]
+            .edit_text()
+            .expect("panel editing only exists in Edit mode")
+            .clone();
         let mut session =
             PanelEditSession::open(entry, seed.as_str(), self.focus_handle.clone(), window, cx);
         let state = session.state().clone();

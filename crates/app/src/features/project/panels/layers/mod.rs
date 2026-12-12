@@ -89,14 +89,22 @@
 //! panel mirrors the editor's bulk-busy predicate
 //! (set_bulk_busy, a one-way render-time push) and disables
 //! Repaint while any bulk run owns the project, the legacy
-//! enabled state (issue #293). Viewer layer painting and
-//! thumbnails from runtime pixels (Phase 5 PageCache) remain
-//! out of scope.
+//! enabled state (issue #293).
+//!
+//! Thumbnails (LY-01): the editor attaches the viewer's
+//! PageCache after building/restoring the panels. The panel
+//! observes that cache and resolves each row's runtime crop
+//! per frame by (ImageId, patch bounds) - the cache's own
+//! layer association. A patch with no retained layer keeps
+//! the legacy model-only placeholder. The panel never owns
+//! pixels; it paints the viewer-owned handles.
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use easyscanlate_model::{ImageId, InpaintId, ModelEvent};
+use gpui_kit::RenderImage;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
@@ -107,6 +115,7 @@ use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::*;
 
 use crate::features::project::model::ProjectModel;
+use crate::features::project::page_cache::PageCache;
 use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, PANEL_LABEL_SIZE, PANEL_SMALL_SIZE};
 
 mod row;
@@ -114,6 +123,7 @@ mod row;
 #[allow(unused_imports)]
 pub(crate) use row::{
     LayerRow, LayerRowData, layer_delete_selector, layer_repaint_selector, layer_row_selector,
+    layer_thumb_image_selector, layer_thumb_placeholder_selector,
 };
 use row::{LayerDeleteHandler, LayerMouseDownHandler, LayerRepaintHandler, row_height};
 
@@ -198,6 +208,14 @@ pub(crate) struct LayersPanel {
     /// events and on observed snapshot drift. The virtual
     /// list indexes into this.
     rows: Vec<LayerRowData>,
+    /// The viewer's PageCache (attached by the editor), the
+    /// owner of the runtime patch pixels the rows paint.
+    /// None in standalone tests and before the editor wires
+    /// the panels; rows then keep the model-only placeholder.
+    page_cache: Option<Entity<PageCache>>,
+    /// Cache notification subscription: a committed, removed
+    /// or restored inpaint layer repaints the rows.
+    _cache_observation: Option<Subscription>,
     /// Virtual-list slots: image headers interleaved with row indices.
     items: Vec<LayerItem>,
     /// Whether the project has any image (empty-state copy).
@@ -236,6 +254,8 @@ impl LayersPanel {
             focus_handle: cx.focus_handle().tab_stop(true),
             scroll_handle: VirtualListScrollHandle::new(),
             rows,
+            page_cache: None,
+            _cache_observation: None,
             items,
             has_images,
             selected: None,
@@ -293,6 +313,35 @@ impl LayersPanel {
         self.bulk_busy = busy;
     }
 
+    /// Attach the viewer-owned PageCache whose inpaint layers
+    /// carry the runtime patch pixels (LY-01). The editor calls
+    /// this after building or restoring the panels; the panel
+    /// observes the cache so a layer commit, removal, or
+    /// autosave restore repaints the rows without a model
+    /// event. Re-attaching the same cache is a no-op; a new
+    /// cache replaces the old observation.
+    pub(crate) fn attach_page_cache(
+        &mut self,
+        cache: Entity<PageCache>,
+        cx: &mut Context<Self>,
+    ) {
+        let same = self
+            .page_cache
+            .as_ref()
+            .is_some_and(|current| current.entity_id() == cache.entity_id());
+        if same {
+            return;
+        }
+        self._cache_observation = Some(cx.observe(&cache, |_this, _cache, cx| {
+            // Runtime pixels changed; rows stay model-backed, so
+            // repaint and let each visible row re-resolve its
+            // crop handle.
+            cx.notify();
+        }));
+        self.page_cache = Some(cache);
+        cx.notify();
+    }
+
     /// Whether a patch's Repaint action can start: the patch
     /// must be the selection and no bulk run may be in flight
     /// (legacy: selected row only, bulk_busy disables).
@@ -331,6 +380,22 @@ impl LayersPanel {
     /// InpaintId.
     fn row_ix(&self, id: InpaintId) -> Option<usize> {
         self.rows.iter().position(|row| row.id == id)
+    }
+
+    /// The runtime crop for one row: the PageCache layer on the
+    /// row's page whose bounds match the model patch (the cache
+    /// associates layers with patches by bounds, and patch
+    /// bounds are immutable in the model). Clones the retained
+    /// Arc handle only; no pixel copy.
+    fn thumbnail_for(&self, row_ix: usize, cx: &App) -> Option<Arc<RenderImage>> {
+        let row = self.rows.get(row_ix)?;
+        let cache = self.page_cache.as_ref()?.read(cx);
+        cache
+            .get(row.image_id)?
+            .inpaint_layers()
+            .iter()
+            .find(|layer| layer.bounds() == row.bounds)
+            .map(|layer| layer.image().clone())
     }
 
     /// Virtual-list slot of a flat row index (headers precede each
@@ -799,6 +864,7 @@ impl Render for LayersPanel {
                     let selected = this.selected == Some(data.id);
                     let visible = this.show_inpaint;
                     let busy = this.bulk_busy();
+                    let thumbnail = this.thumbnail_for(row_ix, cx);
                     let height = row_height(window.rem_size());
                     let entity = list_panel.clone();
                     let id = data.id;
@@ -826,6 +892,7 @@ impl Render for LayersPanel {
                                 data,
                                 selected,
                                 visible,
+                                thumbnail,
                                 height,
                                 handler,
                                 on_delete,
@@ -874,9 +941,11 @@ mod tests {
     use super::{
         LAYERS_PANEL_SELECTOR, LAYERS_VISIBILITY_SELECTOR, LayersPanel, LayersPanelEvent,
         layer_delete_selector, layer_repaint_selector, layer_row_selector,
+        layer_thumb_image_selector, layer_thumb_placeholder_selector,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
+    use crate::features::project::page_cache::{PageCache, PageInpaintLayer};
 
     /// Test observer for the panel's semantic events.
     struct Recorder {
@@ -980,6 +1049,14 @@ mod tests {
 
     fn repaint_selector_static(id: InpaintId) -> &'static str {
         Box::leak(layer_repaint_selector(id).into_boxed_str())
+    }
+
+    fn thumb_image_selector_static(id: InpaintId) -> &'static str {
+        Box::leak(layer_thumb_image_selector(id).into_boxed_str())
+    }
+
+    fn thumb_placeholder_selector_static(id: InpaintId) -> &'static str {
+        Box::leak(layer_thumb_placeholder_selector(id).into_boxed_str())
     }
 
     fn row_drawn(vcx: &mut VisualTestContext, id: InpaintId) -> bool {
@@ -1371,6 +1448,109 @@ mod tests {
         draw(&mut vcx);
         assert!(panel.update(cx, |panel, _cx| panel.show_inpaint()));
         assert!(row_drawn(&mut vcx, ids[0]));
+    }
+
+    /// Acceptance (LY-01): a row whose page has a runtime
+    /// inpaint layer paints that crop instead of the generic
+    /// placeholder; a model-only sibling keeps the placeholder.
+    /// The cache the editor attaches is observed, so committing
+    /// or removing a layer repaints the row without a model
+    /// event, and hiding the panel-global layer keeps the crop
+    /// listed (dimmed by the pinned 0.45 opacity).
+    #[gpui_kit::test]
+    fn thumbnails_paint_runtime_patch_layers(cx: &mut TestAppContext) {
+        let (model, image1, _image2, ids) = model_with_patches(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+
+        // No cache attached: every row keeps the legacy
+        // model-only placeholder (an empty tile, not an icon).
+        assert!(
+            vcx.debug_bounds(thumb_placeholder_selector_static(ids[0]))
+                .is_some(),
+            "model-only patch paints the placeholder"
+        );
+        assert!(
+            vcx.debug_bounds(thumb_image_selector_static(ids[0]))
+                .is_none(),
+            "no runtime pixels, no crop"
+        );
+
+        // The viewer cache holds p1's runtime pixels: the row
+        // resolves them by (image, bounds) and paints the crop.
+        let cache = cx.new(|_| PageCache::new());
+        let metas = model.read_with(cx, |model, _cx| model.project().images().to_vec());
+        cache.update(cx, |cache, cx| {
+            assert!(cache.sync(&metas));
+            assert!(cache.append_inpaint_layer(
+                image1,
+                PageInpaintLayer::from_rgba(
+                    [10.0, 20.0, 30.0, 40.0],
+                    None,
+                    2,
+                    2,
+                    vec![
+                        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+                    ],
+                ),
+                cx,
+            ));
+        });
+        panel.update(cx, |panel, cx| panel.attach_page_cache(cache.clone(), cx));
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds(thumb_image_selector_static(ids[0]))
+                .is_some(),
+            "runtime crop painted in place of the placeholder"
+        );
+        assert!(
+            vcx.debug_bounds(thumb_placeholder_selector_static(ids[0]))
+                .is_none(),
+            "the placeholder yields to the crop"
+        );
+        assert!(
+            vcx.debug_bounds(thumb_placeholder_selector_static(ids[1]))
+                .is_some(),
+            "a sibling without runtime pixels keeps the placeholder"
+        );
+        assert!(
+            vcx.debug_bounds(thumb_image_selector_static(ids[1]))
+                .is_none()
+        );
+
+        // Hidden layer: the crop stays listed (Iced dims it to
+        // 0.45 rather than swapping the tile).
+        panel.update(cx, |panel, cx| panel.sync_show_inpaint(false, cx));
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds(thumb_image_selector_static(ids[0]))
+                .is_some(),
+            "hidden layer keeps the crop"
+        );
+
+        // Removing the retained layer repaints through the cache
+        // observation and falls back to the placeholder.
+        cache.update(cx, |cache, cx| {
+            assert!(cache.remove_inpaint_layer_by_bounds(
+                image1,
+                [10.0, 20.0, 30.0, 40.0],
+                cx,
+            ));
+        });
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds(thumb_image_selector_static(ids[0]))
+                .is_none(),
+            "removed runtime pixels drop the crop"
+        );
+        assert!(
+            vcx.debug_bounds(thumb_placeholder_selector_static(ids[0]))
+                .is_some(),
+            "removed runtime pixels restore the placeholder"
+        );
     }
 
     /// Empty states follow the legacy copy split: no images

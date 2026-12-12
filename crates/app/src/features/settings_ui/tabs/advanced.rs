@@ -133,7 +133,9 @@ use crate::settings_state::{SettingsState, SettingsStateEvent};
 use crate::shell::services::UpdaterHandle;
 
 use super::super::navigation::SettingsTab;
-use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
+use super::super::registry::{
+    ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
+};
 
 /// Tab heading (legacy Advanced card title).
 pub(crate) const TAB_TITLE: &str = "Advanced";
@@ -546,6 +548,10 @@ pub(crate) struct AdvancedTab {
     updater: UpdaterHandle,
     current_version: String,
     section: SettingsTab,
+    /// Global-search filter (#355); `None` renders the
+    /// selected section, `Some(query)` both sections with
+    /// only the matching cards.
+    search_filter: Option<String>,
     assoc_registered: bool,
     assoc_error: Option<String>,
     open_error: Option<String>,
@@ -639,6 +645,7 @@ impl AdvancedTab {
             updater,
             current_version,
             section: SettingsTab::Advanced,
+            search_filter: None,
             assoc_registered,
             assoc_error: None,
             open_error: None,
@@ -666,6 +673,22 @@ impl AdvancedTab {
     #[cfg(test)]
     pub(crate) fn settings(&self) -> &Entity<SettingsState> {
         &self.settings
+    }
+
+    /// Apply the global-search filter (#355) before a render.
+    /// Notify-free by design: the owning SettingsView renders
+    /// this entity in the same frame.
+    pub(crate) fn set_search_filter(&mut self, query: Option<String>) {
+        self.search_filter = query;
+    }
+
+    /// Whether at least one of `ids` survives the active
+    /// search filter; without one every card stays visible.
+    fn search_matches(&self, ids: &[&str]) -> bool {
+        match &self.search_filter {
+            Some(query) => any_field_matches(ids, query),
+            None => true,
+        }
     }
 
     /// The navigation section currently rendered
@@ -1141,15 +1164,27 @@ impl AdvancedTab {
             );
         }
 
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(div().text_xl().child(TAB_TITLE))
-            .child(paths_card)
-            .child(assoc_card)
-            .child(diagnostics_card)
-            .child(self.render_transfer_card(cx))
+        let searching = self.search_filter.is_some();
+        let mut body = div().flex().flex_col().gap_4();
+        if !searching {
+            body = body.child(div().text_xl().child(TAB_TITLE));
+        }
+        if self.search_matches(&["models_dir", "autosave_root", "config_file_path"]) {
+            body = body.child(paths_card);
+        }
+        if self.search_matches(&["file_association"]) {
+            body = body.child(assoc_card);
+        }
+        if !searching {
+            // Diagnostics is GPUI-only chrome with no field
+            // descriptor; it belongs to the full Advanced page,
+            // not to filtered search results.
+            body = body.child(diagnostics_card);
+        }
+        if self.search_matches(&["export_translation", "import_translation"]) {
+            body = body.child(self.render_transfer_card(cx));
+        }
+        body
     }
 
     /// The legacy Advanced "Translation transfer" card: export
@@ -1278,6 +1313,7 @@ impl AdvancedTab {
     }
 
     fn render_updates(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let searching = self.search_filter.is_some();
         let auto_check = self.settings.read(cx).settings().auto_check_updates;
         let muted = cx.theme().muted_foreground;
         let enabled = self.updater.is_enabled();
@@ -1400,13 +1436,15 @@ impl AdvancedTab {
             update_status_text(enabled, self.update_status).to_string()
         };
 
-        div()
+        let mut body = div()
             .flex()
             .flex_col()
             .gap_4()
-            .debug_selector(|| UPDATES_CARD_SELECTOR.to_string())
-            .child(div().text_xl().child(UPDATES_TITLE))
-            .child(
+            .debug_selector(|| UPDATES_CARD_SELECTOR.to_string());
+        if !searching {
+            body = body.child(div().text_xl().child(UPDATES_TITLE));
+        }
+        body.child(
                 div()
                     .flex()
                     .flex_col()
@@ -1452,16 +1490,30 @@ impl AdvancedTab {
 
 impl Render for AdvancedTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Project changes are observed without a Window, so
+        // the picker re-sync lands here, once per notification
+        // (the results panel's drift guard).
+        if self.controls_dirty {
+            self.sync_transfer_profiles(window, cx);
+            self.controls_dirty = false;
+        }
+        if self.search_filter.is_some() {
+            // Global search (#355) shows both owned sections,
+            // each filtered to its matching cards, like the
+            // legacy advanced/updates card builders.
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(self.render_advanced(cx));
+            if self.search_matches(&["auto_check_updates", "check_for_updates"]) {
+                body = body.child(self.render_updates(cx));
+            }
+            return body.into_any_element();
+        }
         if self.section == SettingsTab::Updates {
             self.render_updates(cx).into_any_element()
         } else {
-            // Project changes are observed without a Window,
-            // so the picker re-sync lands here, once per
-            // notification (the results panel's drift guard).
-            if self.controls_dirty {
-                self.sync_transfer_profiles(window, cx);
-                self.controls_dirty = false;
-            }
             self.render_advanced(cx).into_any_element()
         }
     }
