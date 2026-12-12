@@ -120,8 +120,10 @@ fn inner_card() -> gpui_kit::Div {
 
 /// Legacy section heading rule (ui/src/onboarding.rs:44-54): a 1px
 /// 8%-white full-width rule, not the kit's default separator tone.
+/// Fixed at 1px like the card border so the hairline stays crisp
+/// instead of snapping to a fractional device pixel at other zooms.
 fn section_rule() -> gpui_kit::Div {
-    div().h(design_rems(1.0)).w_full().bg(inner_card_border())
+    div().h(px(1.)).w_full().bg(inner_card_border())
 }
 
 /// Provider ids partitioned for the translation step, in

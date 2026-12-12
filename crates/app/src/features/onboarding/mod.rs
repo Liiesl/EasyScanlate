@@ -862,7 +862,6 @@ mod tests {
         let welcome_inset = rem + 1.0;
         let model_inset = 8.0 / 12.0 * rem + 1.0;
         let card_inset = 10.0 / 12.0 * rem + 1.0;
-        let rule_height = rem / 12.0;
 
         let body = vcx
             .debug_bounds(STEP_BODY_SELECTOR)
@@ -990,8 +989,8 @@ mod tests {
                 .expect("the section heading rule is drawn");
             assert_eq!(
                 f32::from(rule.size.height),
-                rule_height,
-                "{title} keeps its 1px heading rule"
+                1.0,
+                "{title} keeps its crisp 1px heading rule"
             );
             assert!(
                 (f32::from(rule.size.width)
@@ -1022,7 +1021,7 @@ mod tests {
                 section_rule_selector("Available").into_boxed_str(),
             ))
             .expect("the Available heading rule is drawn after scrolling");
-        assert_eq!(f32::from(rule.size.height), rule_height);
+        assert_eq!(f32::from(rule.size.height), 1.0);
         assert!(
             (f32::from(rule.size.width)
                 - (f32::from(available.size.width) - 2.0 * card_inset))
