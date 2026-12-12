@@ -504,14 +504,28 @@ mod tests {
             pending_before - 1
         );
 
-        // Cancel the run, then the blocker: queue weight frees
-        // synchronously on guard drop, then the gated blocker
-        // producer exits when released (no leaked thread).
-        run.update(cx, |run, cx| run.cancel(cx));
+        // The single 600x600 page plans exactly one grid, so
+        // the accepted apply completed run 2; a cancel after
+        // completion is a status no-op.
         assert_eq!(
             run.update(cx, |run, _cx| run.status().clone()),
-            SegmentRunStatus::Cancelled { run_id: 2 }
+            SegmentRunStatus::Completed {
+                run_id: 2,
+                removed: 0,
+                failed: 0,
+                total: 1
+            }
         );
+        run.update(cx, |run, cx| run.cancel(cx));
+        assert!(matches!(
+            run.update(cx, |run, _cx| run.status().clone()),
+            SegmentRunStatus::Completed { run_id: 2, .. }
+        ));
+
+        // Drop the blocker: queue weight frees synchronously
+        // on guard drop, then the gated blocker producer
+        // exits when released (no leaked thread).
+        
         drop(blocker_guard);
         assert_eq!(handle.lock().queue.used_weight(), 0, "weight freed");
         let _ = gate_tx.send(());
