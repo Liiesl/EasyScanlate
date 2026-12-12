@@ -46,7 +46,10 @@
 //! keyboard arrows/Home/End/Page keys move the selection and
 //! keep it scrolled into view, Enter activates.
 //! SelectionChanged / EntryActivated events report both to
-//! the editor (consumers arrive with #126 and later).
+//! the editor (consumers arrive with #126 and later). The
+//! editor can also mirror a selection it owns (a viewer
+//! click) into the highlight through set_selected_entry,
+//! which never emits, so the two owners cannot loop.
 //!
 //! The controls slice (#126) mounts on this panel: the
 //! header mode switch (Edit/Translate in modes.rs), the
@@ -528,6 +531,25 @@ impl ResultsPanel {
     pub(crate) fn selected_entry(&self) -> Option<EntryId> {
         self.selected
             .filter(|id| self.rows.iter().any(|row| row.id == *id))
+    }
+
+    /// Mirror a selection owned elsewhere (the editor fans
+    /// viewer clicks and selection clears out here, issue
+    /// #259) without emitting SelectionChanged. The editor
+    /// already owns that update and a second event would
+    /// loop back into it; ids outside the visible snapshot
+    /// are ignored, like select_entry, and None always
+    /// clears the highlight.
+    pub(crate) fn set_selected_entry(
+        &mut self,
+        selected: Option<EntryId>,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = selected.filter(|id| self.row_ix(*id).is_some());
+        if self.selected != selected {
+            self.selected = selected;
+            cx.notify();
+        }
     }
 
     /// Snapshot position of an entry, if visible. Positions

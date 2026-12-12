@@ -402,7 +402,7 @@ impl ViewerPanel {
 
     /// Replace the selected-entry snapshot the viewer
     /// element paints handles from (#141). Called only
-    /// from ProjectEditor::sync_selected_to_viewer, so
+    /// through ProjectEditor::sync_selected_to_viewer, so
     /// the snapshot can never drift from the editor's
     /// selection (the set_manual_snapshot pattern).
     pub(crate) fn set_selected_snapshot(
@@ -1384,9 +1384,9 @@ fn subscribe_viewer_transform(
 
 /// Forward the Results panel's events (plan section 4.2:
 /// the editor is the cross-cutting coordinator):
-/// selection to the Styling panel (commit its working copy
-/// on change) and onto the editor's own stable selection
-/// for the commands, and Translate / Retranslate payloads
+/// selection onto the editor's own stable selection for the
+/// commands, whose funnel mirrors it to the viewer and
+/// Styling panels (issue #259), and Translate / Retranslate payloads
 /// (issue #126) to the translation runs (issue #133).
 /// Lives on the editor because both panel entities are
 /// rebuilt by Dock loads; restore re-subscribes to the
@@ -1402,11 +1402,9 @@ fn subscribe_results_selection(
                     let model = this.model.read(cx);
                     model.project().entry(id).map(|e| (e.image_id, id))
                 });
+                // One funnel: set_selected_entry fans this out to
+                // the viewer snapshot and the Styling binding too.
                 this.set_selected_entry(resolved, cx);
-                let styling = this.styling_panel.clone();
-                styling.update(cx, |panel, cx| {
-                    panel.on_selection_changed(*entry, cx);
-                });
             }
             ResultsPanelEvent::TranslateRequested(payload) => {
                 let payload = payload.clone();
@@ -2254,7 +2252,10 @@ impl ProjectEditor {
     }
 
     /// Set the selected entry (panel selection events write
-    /// here). Notifies once when the selection actually changes.
+    /// here). Notifies once when the selection actually changes
+    /// and fans the new selection out to every consumer through
+    /// sync_selected_to_panels, so the viewer, Results, and
+    /// Styling can never disagree (issue #259).
     pub(crate) fn set_selected_entry(
         &mut self,
         selected: Option<(ImageId, EntryId)>,
@@ -2263,8 +2264,24 @@ impl ProjectEditor {
         if self.selected_entry != selected {
             self.selected_entry = selected;
             cx.notify();
-            self.sync_selected_to_viewer(cx);
+            self.sync_selected_to_panels(cx);
         }
+    }
+
+    /// Push the editor-owned selection into every panel that
+    /// mirrors it: the viewer render snapshot, the Results
+    /// highlight, and the Styling binding (which commits the
+    /// previous entry's working copy first). The panels only
+    /// mirror here and never emit a selection event back, so
+    /// a viewer click or a Results click lands as one coherent
+    /// update (issue #259).
+    fn sync_selected_to_panels(&self, cx: &mut Context<Self>) {
+        self.sync_selected_to_viewer(cx);
+        let selected = self.selected_entry.map(|(_, id)| id);
+        self.results_panel
+            .update(cx, |panel, cx| panel.set_selected_entry(selected, cx));
+        self.styling_panel
+            .update(cx, |panel, cx| panel.on_selection_changed(selected, cx));
     }
 
     /// Push the editor-owned selection into the viewer
@@ -2385,7 +2402,9 @@ impl ProjectEditor {
                 self.view_mode = stashed;
             }
         } else {
-            self.selected_entry = None;
+            // Entering manual mode clears the entry selection in
+            // the viewer, Results, and Styling together (#259).
+            self.set_selected_entry(None, cx);
         }
         self.sync_viewer_compare(cx);
         self.sync_manual_to_viewer(cx);
@@ -2645,9 +2664,9 @@ impl ProjectEditor {
             panel.set_editor_handle(editor_handle.clone());
         });
         // A load rebuilt the panels: re-point the selection
-        // forwarding at the rebuilt Results panel and sync
-        // the (rebuilt) Styling panel to its current
-        // selection, committing any stale working copy.
+        // forwarding at the rebuilt Results panel; the later
+        // sync_selected_to_panels re-binds the rebuilt viewer/
+        // Results/Styling panels to the editor-owned selection.
         self._results_selection = subscribe_results_selection(&self.results_panel, cx);
         // The rebuilt viewer panel gets a fresh marquee
         // subscription and the current manual snapshot.
@@ -2657,16 +2676,11 @@ impl ProjectEditor {
             subscribe_viewer_move_resize(&self.viewer_panel, cx);
         self._viewer_transform_subscription =
             subscribe_viewer_transform(&self.viewer_panel, cx);
-        self.sync_selected_to_viewer(cx);
+        self.sync_selected_to_panels(cx);
         self._viewer_mode_request = subscribe_viewer_mode(&self.viewer_panel, cx);
         self._viewer_inline_edit =
             subscribe_viewer_inline_edit(&self.viewer_panel, window, cx);
         self.sync_viewer_compare(cx);
-        let selected = self.results_panel.read(cx).selected_entry();
-        self.styling_panel
-            .update(cx, |panel, cx| {
-                panel.on_selection_changed(selected, cx);
-            });
         self.dock_state = Some(self.dock_area.read(cx).dump(cx));
         true
     }
@@ -2758,7 +2772,7 @@ mod tests {
     use super::{
         DOCK_SCHEMA_VERSION, EDITOR_SELECTOR, LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR,
         ProjectEditor, RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR, STYLING_PANEL_NAME,
-        STYLING_PANEL_SELECTOR, VIEWER_PANEL_NAME, VIEWER_PANEL_SELECTOR,
+        STYLING_PANEL_SELECTOR, VIEWER_PANEL_NAME, VIEWER_PANEL_SELECTOR, ViewerPanelEvent,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::fake::populate_fake_project;
@@ -3402,5 +3416,179 @@ mod tests {
             "panel snapshot cleared on cancel"
         );
     }
-}
 
+    /// Acceptance (#259): clicking an entry in the viewer is
+    /// one coherent selection update - the Results highlight,
+    /// the Styling binding, and the viewer snapshot all carry
+    /// the same id - and a styling edit commits to exactly
+    /// that entry.
+    #[gpui_kit::test]
+    fn viewer_click_selects_results_and_styling_together(cx: &mut TestAppContext) {
+        use crate::features::project::viewer::interaction::move_resize::MoveResizeEvent;
+
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        let (editor, vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        let selected = fake.entry_ids[2];
+        let untouched = fake.entry_ids[0];
+        let selected_style =
+            model.read_with(vcx, |model, _cx| model.project().entry_style(selected));
+        let untouched_style =
+            model.read_with(vcx, |model, _cx| model.project().entry_style(untouched));
+
+        // The viewer element emits this event on a press
+        // released before the drag threshold (selection).
+        let viewer_state = editor.read_with(vcx, |editor, cx| {
+            editor.viewer_panel().read(cx).viewer_state().clone()
+        });
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |_state, cx| {
+                cx.emit(MoveResizeEvent::EntryClicked {
+                    page_index: 0,
+                    id: selected,
+                });
+            });
+        });
+        vcx.run_until_parked();
+
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(editor.selected_entry(), Some((fake.image_id, selected)));
+            assert_eq!(
+                editor.viewer_panel().read(cx).selected_snapshot,
+                Some(selected),
+                "viewer snapshot mirrors the selected id"
+            );
+            assert_eq!(
+                editor.results_panel().read(cx).selected_entry(),
+                Some(selected),
+                "Results highlight follows the viewer click"
+            );
+            assert_eq!(
+                editor.styling_panel().read(cx).bound_entry(),
+                Some(selected),
+                "Styling binds the viewer-selected entry"
+            );
+            assert_eq!(
+                editor.styling_panel().read(cx).working_style(),
+                &selected_style,
+                "Styling loads the selected entry's style"
+            );
+        });
+
+        // Editing through the Styling panel commits to the
+        // viewer-selected entry and leaves the others alone.
+        let styling = editor.read_with(vcx, |editor, _cx| editor.styling_panel().clone());
+        styling.update(vcx, |panel, cx| {
+            panel.toggle_bold(cx);
+            assert!(panel.commit(cx), "edited working copy commits");
+        });
+        vcx.run_until_parked();
+        model.read_with(vcx, |model, _cx| {
+            let project = model.project();
+            assert!(
+                project.entry_style(selected).bold,
+                "style edit lands on the viewer-selected entry"
+            );
+            assert_eq!(
+                project.entry_style(untouched),
+                untouched_style,
+                "no other entry is touched"
+            );
+        });
+    }
+
+    /// Acceptance (#259): entering a manual mode and deleting
+    /// the selected entry clear the viewer snapshot, the
+    /// Results highlight, and the Styling binding together,
+    /// even though the Results list advances its own
+    /// selection on the delete model event.
+    #[gpui_kit::test]
+    fn manual_mode_and_delete_clear_selection_mirrors(cx: &mut TestAppContext) {
+        use crate::features::project::viewer::interaction::move_resize::MoveResizeEvent;
+        use crate::features::project::viewer::toolbar::EntryToolbarButton;
+
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        let (editor, vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        let viewer_state = editor.read_with(vcx, |editor, cx| {
+            editor.viewer_panel().read(cx).viewer_state().clone()
+        });
+        let click = |vcx: &mut VisualTestContext, id| {
+            vcx.update(|_window, cx| {
+                viewer_state.update(cx, |_state, cx| {
+                    cx.emit(MoveResizeEvent::EntryClicked { page_index: 0, id });
+                });
+            });
+            vcx.run_until_parked();
+        };
+
+        let first = fake.entry_ids[1];
+        click(vcx, first);
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(editor.selected_entry(), Some((fake.image_id, first)));
+            assert_eq!(editor.results_panel().read(cx).selected_entry(), Some(first));
+            assert_eq!(editor.styling_panel().read(cx).bound_entry(), Some(first));
+        });
+
+        // Entering a manual mode clears all three.
+        vcx.update(|_window, cx| {
+            editor.update(cx, |editor, cx| editor.enter_manual_mode(ManualToolMode::Ocr, cx));
+        });
+        vcx.run_until_parked();
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(editor.selected_entry(), None);
+            assert_eq!(
+                editor.viewer_panel().read(cx).selected_snapshot,
+                None,
+                "viewer snapshot cleared"
+            );
+            assert_eq!(
+                editor.results_panel().read(cx).selected_entry(),
+                None,
+                "Results highlight cleared"
+            );
+            assert_eq!(
+                editor.styling_panel().read(cx).bound_entry(),
+                None,
+                "Styling unbound"
+            );
+        });
+
+        // Back out, select another entry, and delete it through
+        // the viewer toolbar action: the model delete plus the
+        // editor's clear leave all three mirrors empty.
+        vcx.update(|_window, cx| {
+            editor.update(cx, |editor, cx| editor.exit_manual_mode(cx));
+        });
+        let second = fake.entry_ids[3];
+        click(vcx, second);
+        let viewer_panel = editor.read_with(vcx, |editor, _cx| editor.viewer_panel().clone());
+        viewer_panel.update(vcx, |_panel, cx| {
+            cx.emit(ViewerPanelEvent::EntryActionRequested {
+                button: EntryToolbarButton::Delete,
+                id: second,
+            });
+        });
+        vcx.run_until_parked();
+        assert!(
+            model.read_with(vcx, |model, _cx| model.project().entry(second).is_none()),
+            "viewer Delete removes the entry"
+        );
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(editor.selected_entry(), None);
+            assert_eq!(editor.viewer_panel().read(cx).selected_snapshot, None);
+            assert_eq!(editor.results_panel().read(cx).selected_entry(), None);
+            assert_eq!(editor.styling_panel().read(cx).bound_entry(), None);
+        });
+    }
+}
