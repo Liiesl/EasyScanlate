@@ -4,7 +4,7 @@
 //!
 //! `OnboardingView` is the real view behind the shell gate
 //! (shell/mod.rs maps incomplete onboarding to it): a blocking
-//! state machine - welcome, preferences, models, translation,
+//! state machine - welcome, models, preferences, translation,
 //! done - rendered with a display-only `Stepper` (navigation
 //! goes through the Back/Next row so the models gate cannot be
 //! skipped by clicking a step), model rows with `Progress`,
@@ -784,8 +784,8 @@ mod tests {
         assert_eq!(stepper_items().len(), OnboardingStep::ALL.len());
     }
 
-    /// Acceptance: the flow walks welcome -> preferences ->
-    /// models (gated) -> translation (skippable) -> done, and
+    /// Acceptance: the flow walks welcome -> models (gated) ->
+    /// preferences -> translation (skippable) -> done, and
     /// Finish persists the completion flag/version the shell
     /// gate reads.
     #[gpui_kit::test]
@@ -798,14 +798,14 @@ mod tests {
 
         click_selector(vcx, NEXT_SELECTOR);
         let step = view.read_with(vcx, |view, _cx| view.step());
-        assert_eq!(step, OnboardingStep::Preferences);
+        assert_eq!(step, OnboardingStep::Models);
 
-        click_selector(vcx, NEXT_SELECTOR);
         // Seed a synthetic missing model (never the real disk).
-        view.update(vcx, |view, _cx| {
+        view.update(vcx, |view, cx| {
             view.downloads.replace_rows(vec![test_row("a", DownloadStatus::NotStarted)]);
-            view.step = OnboardingStep::Models;
+            cx.notify();
         });
+        vcx.update(|window, cx| window.render_frame(cx));
         // The disabled Next button does not fire; the gate logic
         // itself (go_next) blocks with the legacy error line.
         click_selector(vcx, NEXT_SELECTOR);
@@ -824,6 +824,10 @@ mod tests {
             cx.notify();
         });
         vcx.update(|window, cx| window.render_frame(cx));
+        click_selector(vcx, NEXT_SELECTOR);
+        let step = view.read_with(vcx, |view, _cx| view.step());
+        assert_eq!(step, OnboardingStep::Preferences);
+
         click_selector(vcx, NEXT_SELECTOR);
         let step = view.read_with(vcx, |view, _cx| view.step());
         assert_eq!(step, OnboardingStep::Translation);

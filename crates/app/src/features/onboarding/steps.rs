@@ -1,5 +1,5 @@
 //! Onboarding step bodies (issue #118, plan section 8.5):
-//! welcome, preferences, models, translation, and done,
+//! welcome, models, preferences, translation, and done,
 //! rendered as helpers on `OnboardingView` (shell/commands.rs
 //! precedent for splitting an entity's impl across files).
 //!
