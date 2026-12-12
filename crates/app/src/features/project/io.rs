@@ -276,34 +276,6 @@ pub(crate) fn save_as_to(model: Entity<ProjectModel>, dest: PathBuf, cx: &mut Ap
     spawn_save(model, project, inpaint_files, dest, cx);
 }
 
-/// Pick a `.mmtl` to open with the native dialog (foreground
-/// task), then load it through the same decision path as
-/// `open_path`. Cancelling reports `Open cancelled.` in the
-/// status line (legacy parity).
-pub(crate) fn pick_and_open(model: Entity<ProjectModel>, cx: &mut App) {
-    let weak = model.downgrade();
-    cx.spawn(async move |cx| {
-        let picked = rfd::AsyncFileDialog::new()
-            .add_filter("Manga Translation (.mmtl)", &["mmtl"])
-            .pick_file()
-            .await;
-        let Some(file) = picked else {
-            let _ = weak.update(cx, |model, cx| model.set_status("Open cancelled.", cx));
-            return;
-        };
-        let path = file.path().to_path_buf();
-        let should_load =
-            weak.update(cx, |model, cx| handle_open_decision(model, &path, cx));
-        if matches!(should_load, Ok(true)) {
-            let result = cx
-                .background_spawn(async move { load_project_from_disk(&path) })
-                .await;
-            let _ = weak.update(cx, |model, cx| apply_open_result(model, result, cx));
-        }
-    })
-    .detach();
-}
-
 /// Pick a `.mmtl` destination with the native dialog
 /// (foreground task), snapshot through `begin_save_as`, and
 /// save off-thread. Cancelling reports `Save cancelled.` in
