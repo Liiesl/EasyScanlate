@@ -78,11 +78,12 @@ use gpui_kit::*;
 use easyscanlate_model::{EntryId, ImageId};
 use easyscanlate_translation_session::{TranslationSession, TranslationSessionEvent};
 
-use super::commands::{EditorViewMode, PROJECT_EDITOR_KEY_CONTEXT};
+use super::commands::{EditorViewMode, PROJECT_EDITOR_KEY_CONTEXT, ProjectCommandEvent};
 use super::edit_session::PanelEditSession;
 use super::engine_wiring::EngineWiring;
 use super::layout::{self, DefaultLayoutSizes};
 use super::model::ProjectModel;
+use super::page_cache::{InpaintLayerPixels, PageCache};
 use super::page_list::PageList;
 use super::panels::layers::LayersPanel;
 use super::panels::results::{ResultsPanel, ResultsPanelEvent};
@@ -324,7 +325,15 @@ impl ViewerPanel {
             this.forward_visible_range(cx);
             cx.notify();
         });
-        let viewer_state_observation = cx.observe(&viewer_state, |_this, _state, cx| {
+        // Range forwarding (#258): the element publishes
+        // its visible range during prepaint and schedules
+        // one deferred notify when it changes (prepaint
+        // itself never notifies), so this observer also
+        // forwards the new range to the PageCache. Scroll
+        // changes now re-plan the full-tier window instead
+        // of waiting for an unrelated page-list event.
+        let viewer_state_observation = cx.observe(&viewer_state, |this, _state, cx| {
+            this.forward_visible_range(cx);
             cx.notify();
         });
         Self {
@@ -371,10 +380,14 @@ impl ViewerPanel {
     /// Forward the viewer element's last published
     /// visible range to the cache through the page
     /// list's seam. Runs on page-list changes (decode
-    /// landings, model syncs), never from the element's
-    /// prepaint; unchanged ranges are a no-op in
-    /// PageList. This is the one-frame-lag forwarding
-    /// plan 7.4 accepts for measured geometry.
+    /// landings, model syncs) and on viewer-state changes
+    /// (the changed-range deferred notify #258 schedules
+    /// after the prepaint that published it), never from
+    /// the element's prepaint itself; unchanged ranges
+    /// are a no-op in PageList. The scroll frame publishes
+    /// the new range, the effect flush delivers the notify,
+    /// and the cache sees it on the following frame - the
+    /// one-frame measurement lag plan 7.4 accepts.
     fn forward_visible_range(&mut self, cx: &mut Context<Self>) {
         let range = self.viewer_state.read(cx).visible_range();
         if let Some(range) = range {
@@ -403,7 +416,7 @@ impl ViewerPanel {
 
     /// Replace the selected-entry snapshot the viewer
     /// element paints handles from (#141). Called only
-    /// from ProjectEditor::sync_selected_to_viewer, so
+    /// through ProjectEditor::sync_selected_to_viewer, so
     /// the snapshot can never drift from the editor's
     /// selection (the set_manual_snapshot pattern).
     pub(crate) fn set_selected_snapshot(
@@ -1385,9 +1398,9 @@ fn subscribe_viewer_transform(
 
 /// Forward the Results panel's events (plan section 4.2:
 /// the editor is the cross-cutting coordinator):
-/// selection to the Styling panel (commit its working copy
-/// on change) and onto the editor's own stable selection
-/// for the commands, and Translate / Retranslate payloads
+/// selection onto the editor's own stable selection for the
+/// commands, whose funnel mirrors it to the viewer and
+/// Styling panels (issue #259), and Translate / Retranslate payloads
 /// (issue #126) to the translation runs (issue #133).
 /// Lives on the editor because both panel entities are
 /// rebuilt by Dock loads; restore re-subscribes to the
@@ -1403,11 +1416,9 @@ fn subscribe_results_selection(
                     let model = this.model.read(cx);
                     model.project().entry(id).map(|e| (e.image_id, id))
                 });
+                // One funnel: set_selected_entry fans this out to
+                // the viewer snapshot and the Styling binding too.
                 this.set_selected_entry(resolved, cx);
-                let styling = this.styling_panel.clone();
-                styling.update(cx, |panel, cx| {
-                    panel.on_selection_changed(*entry, cx);
-                });
             }
             ResultsPanelEvent::TranslateRequested(payload) => {
                 let payload = payload.clone();
@@ -2344,26 +2355,78 @@ impl ProjectEditor {
         );
     }
 
-    /// Open a project via the native file picker (P4-02,
-    /// io::pick_and_open), bound to the OpenProject action in
-    /// commands.rs (P4-05).
-    #[allow(dead_code)]
-    pub(crate) fn open_project(&self, cx: &mut App) {
-        super::io::pick_and_open(self.model.clone(), cx);
+    /// Open a project through the native picker, bound to the
+    /// OpenProject action in commands.rs (P4-05). Picking does
+    /// not load into this editor: the choice is reported to the
+    /// shell as OpenProjectRequested, and the shell opens it as
+    /// its own document tab (#253), so a second project never
+    /// replaces this tab or its unsaved work. Cancelling reports
+    /// in the status line (legacy parity).
+    pub(crate) fn open_project(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |editor, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .add_filter("Manga Translation (.mmtl)", &["mmtl"])
+                .pick_file()
+                .await;
+            let _ = editor.update(cx, |editor, cx| match picked {
+                Some(file) => editor.request_open_project_path(file.path().to_path_buf(), cx),
+                None => editor
+                    .model
+                    .update(cx, |model, cx| model.set_status("Open cancelled.", cx)),
+            });
+        })
+        .detach();
+    }
+
+    /// Request the shell open `path` as a document tab: the
+    /// picker continuation above, window-free so tests can drive
+    /// it without a native dialog (Home's open_project_path
+    /// precedent). Existence is checked here so a vanished path
+    /// reports and drops instead of creating a dead tab; the
+    /// same-path dedup stays in the shell (open_document_path).
+    pub(crate) fn request_open_project_path(&self, path: PathBuf, cx: &mut Context<Self>) {
+        if !path.exists() {
+            self.model.update(cx, |model, cx| {
+                model.set_status(format!("Missing: {}", path.display()), cx);
+            });
+            super::io::drop_missing(&path);
+            return;
+        }
+        cx.emit(ProjectCommandEvent::OpenProjectRequested { path });
     }
 
     /// Save the project to its recorded path, falling through
     /// to the save-as picker when never saved (P4-02, io::save).
     #[allow(dead_code)]
     pub(crate) fn save_project(&self, cx: &mut App) {
-        super::io::save(self.model.clone(), cx);
+        let pixels = self.inpaint_cache_pixels(cx);
+        super::io::save(self.model.clone(), pixels, cx);
     }
 
     /// Save the project under a picked new path (P4-02,
     /// io::pick_and_save_as).
     #[allow(dead_code)]
     pub(crate) fn save_project_as(&self, cx: &mut App) {
-        super::io::pick_and_save_as(self.model.clone(), cx);
+        let pixels = self.inpaint_cache_pixels(cx);
+        super::io::pick_and_save_as(self.model.clone(), pixels, cx);
+    }
+
+    /// The viewer's PageCache entity, the owner of in-session
+    /// inpaint layer pixels (save/autosave snapshots read it).
+    pub(crate) fn page_cache(&self, cx: &App) -> Entity<PageCache> {
+        self.viewer_panel
+            .read(cx)
+            .page_list()
+            .read(cx)
+            .cache()
+            .clone()
+    }
+
+    /// Snapshot the cache's inpaint layers as RGBA for a save
+    /// or autosave write (foreground: the disk write moves the
+    /// copy off-thread).
+    pub(crate) fn inpaint_cache_pixels(&self, cx: &App) -> Vec<InpaintLayerPixels> {
+        self.page_cache(cx).read(cx).inpaint_pixels()
     }
 
     /// The editor region focus handle (key context and command
@@ -2378,7 +2441,10 @@ impl ProjectEditor {
     }
 
     /// Set the selected entry (panel selection events write
-    /// here). Notifies once when the selection actually changes.
+    /// here). Notifies once when the selection actually changes
+    /// and fans the new selection out to every consumer through
+    /// sync_selected_to_panels, so the viewer, Results, and
+    /// Styling can never disagree (issue #259).
     pub(crate) fn set_selected_entry(
         &mut self,
         selected: Option<(ImageId, EntryId)>,
@@ -2387,8 +2453,24 @@ impl ProjectEditor {
         if self.selected_entry != selected {
             self.selected_entry = selected;
             cx.notify();
-            self.sync_selected_to_viewer(cx);
+            self.sync_selected_to_panels(cx);
         }
+    }
+
+    /// Push the editor-owned selection into every panel that
+    /// mirrors it: the viewer render snapshot, the Results
+    /// highlight, and the Styling binding (which commits the
+    /// previous entry's working copy first). The panels only
+    /// mirror here and never emit a selection event back, so
+    /// a viewer click or a Results click lands as one coherent
+    /// update (issue #259).
+    fn sync_selected_to_panels(&self, cx: &mut Context<Self>) {
+        self.sync_selected_to_viewer(cx);
+        let selected = self.selected_entry.map(|(_, id)| id);
+        self.results_panel
+            .update(cx, |panel, cx| panel.set_selected_entry(selected, cx));
+        self.styling_panel
+            .update(cx, |panel, cx| panel.on_selection_changed(selected, cx));
     }
 
     /// Push the editor-owned selection into the viewer
@@ -2509,7 +2591,9 @@ impl ProjectEditor {
                 self.view_mode = stashed;
             }
         } else {
-            self.selected_entry = None;
+            // Entering manual mode clears the entry selection in
+            // the viewer, Results, and Styling together (#259).
+            self.set_selected_entry(None, cx);
         }
         self.sync_viewer_compare(cx);
         self.sync_manual_to_viewer(cx);
@@ -2876,9 +2960,9 @@ impl ProjectEditor {
             panel.set_editor_handle(editor_handle.clone());
         });
         // A load rebuilt the panels: re-point the selection
-        // forwarding at the rebuilt Results panel and sync
-        // the (rebuilt) Styling panel to its current
-        // selection, committing any stale working copy.
+        // forwarding at the rebuilt Results panel; the later
+        // sync_selected_to_panels re-binds the rebuilt viewer/
+        // Results/Styling panels to the editor-owned selection.
         self._results_selection = subscribe_results_selection(&self.results_panel, cx);
         // The rebuilt viewer panel gets a fresh marquee
         // subscription and the current manual snapshot.
@@ -2888,16 +2972,11 @@ impl ProjectEditor {
             subscribe_viewer_move_resize(&self.viewer_panel, cx);
         self._viewer_transform_subscription =
             subscribe_viewer_transform(&self.viewer_panel, cx);
-        self.sync_selected_to_viewer(cx);
+        self.sync_selected_to_panels(cx);
         self._viewer_mode_request = subscribe_viewer_mode(&self.viewer_panel, cx);
         self._viewer_inline_edit =
             subscribe_viewer_inline_edit(&self.viewer_panel, window, cx);
         self.sync_viewer_compare(cx);
-        let selected = self.results_panel.read(cx).selected_entry();
-        self.styling_panel
-            .update(cx, |panel, cx| {
-                panel.on_selection_changed(selected, cx);
-            });
         self.dock_state = Some(self.dock_area.read(cx).dump(cx));
         true
     }
@@ -2989,7 +3068,7 @@ mod tests {
     use super::{
         DOCK_SCHEMA_VERSION, EDITOR_SELECTOR, LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR,
         ProjectEditor, RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR, STYLING_PANEL_NAME,
-        STYLING_PANEL_SELECTOR, VIEWER_PANEL_NAME, VIEWER_PANEL_SELECTOR,
+        STYLING_PANEL_SELECTOR, VIEWER_PANEL_NAME, VIEWER_PANEL_SELECTOR, ViewerPanelEvent,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::fake::populate_fake_project;
@@ -3633,5 +3712,286 @@ mod tests {
             "panel snapshot cleared on cancel"
         );
     }
-}
 
+    /// Acceptance (#258): a viewer scroll publishes its
+    /// new visible range, the panel forwards it to the
+    /// PageCache, and the cache's settle window and full-
+    /// tier plan follow the new range. Before the fix the
+    /// cache kept the initial window until an unrelated
+    /// page-list/decode event happened to forward again.
+    #[gpui_kit::test]
+    fn viewer_scroll_forwards_visible_range_and_replans_fulls(cx: &mut TestAppContext) {
+        use std::path::PathBuf;
+        use std::time::Duration;
+
+        cx.update(init_app);
+        // Real 8x12 pages: each one is taller than the
+        // maximized test viewport, so exactly one page is
+        // visible at any offset (the smallest honest
+        // window for this assertion).
+        let paths: Vec<PathBuf> = (0..6)
+            .map(|index| {
+                let path = std::env::temp_dir().join(format!(
+                    "easyscanlate-viewer-range-test-{}-{index}.png",
+                    std::process::id()
+                ));
+                image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                    8,
+                    12,
+                    image::Rgba([200, 30, 90, 255]),
+                ))
+                .save(&path)
+                .expect("fixture page saves");
+                path
+            })
+            .collect();
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let ids: Vec<easyscanlate_model::ImageId> = model.update(cx, |model, cx| {
+            paths
+                .iter()
+                .map(|path| {
+                    model.add_image(path.to_string_lossy().into_owned(), 8.0, 12.0, cx)
+                })
+                .collect()
+        });
+
+        let (panel, vcx) =
+            cx.add_window_view(|_window, cx| super::ViewerPanel::new(model.clone(), cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+        // Parked alone does not fire timers in GPUI tests:
+        // advance past the settle debounce (guide test.md)
+        // so the initial window's full tier is planned.
+        vcx.executor().advance_clock(Duration::from_millis(200));
+        vcx.run_until_parked();
+
+        let cache = panel.read_with(vcx, |panel, cx| {
+            panel.page_list().read(cx).cache().clone()
+        });
+        cache.read_with(vcx, |cache, _cx| {
+            assert_eq!(
+                cache.settled_page_ids().and_then(|settled| settled.first()),
+                ids.first(),
+                "the initial viewer window settles the first page"
+            );
+            assert!(
+                cache.entries()[0].full().is_some(),
+                "the initial window's page gets its full tier"
+            );
+            assert!(
+                cache.entries()[5].full().is_none(),
+                "the last page is outside the initial full window"
+            );
+        });
+
+        // Scroll to the bottom through the retained state
+        // (the #137 seam). The next prepaint publishes the
+        // new range and the panel forwards it from its
+        // observer path.
+        let viewer_state = panel.read_with(vcx, |panel, _cx| panel.viewer_state().clone());
+        let bottom = viewer_state.read_with(vcx, |state, _cx| {
+            state.content_height()
+                - state
+                    .viewport_bounds()
+                    .expect("the first frame measured the viewport")
+                    .size
+                    .height
+        });
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |state, cx| state.set_scroll_offset_y(bottom, cx));
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+        vcx.executor().advance_clock(Duration::from_millis(200));
+        vcx.run_until_parked();
+
+        cache.read_with(vcx, |cache, _cx| {
+            assert_eq!(
+                cache.settled_page_ids().and_then(|settled| settled.last()),
+                ids.last(),
+                "the scrolled-to window settles in the cache"
+            );
+            assert!(
+                cache.entries()[5].full().is_some(),
+                "a full tier is requested for the new window"
+            );
+        });
+    }
+
+    /// Acceptance (#259): clicking an entry in the viewer is
+    /// one coherent selection update - the Results highlight,
+    /// the Styling binding, and the viewer snapshot all carry
+    /// the same id - and a styling edit commits to exactly
+    /// that entry.
+    #[gpui_kit::test]
+    fn viewer_click_selects_results_and_styling_together(cx: &mut TestAppContext) {
+        use crate::features::project::viewer::interaction::move_resize::MoveResizeEvent;
+
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        let (editor, vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        let selected = fake.entry_ids[2];
+        let untouched = fake.entry_ids[0];
+        let selected_style =
+            model.read_with(vcx, |model, _cx| model.project().entry_style(selected));
+        let untouched_style =
+            model.read_with(vcx, |model, _cx| model.project().entry_style(untouched));
+
+        // The viewer element emits this event on a press
+        // released before the drag threshold (selection).
+        let viewer_state = editor.read_with(vcx, |editor, cx| {
+            editor.viewer_panel().read(cx).viewer_state().clone()
+        });
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |_state, cx| {
+                cx.emit(MoveResizeEvent::EntryClicked {
+                    page_index: 0,
+                    id: selected,
+                });
+            });
+        });
+        vcx.run_until_parked();
+
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(editor.selected_entry(), Some((fake.image_id, selected)));
+            assert_eq!(
+                editor.viewer_panel().read(cx).selected_snapshot,
+                Some(selected),
+                "viewer snapshot mirrors the selected id"
+            );
+            assert_eq!(
+                editor.results_panel().read(cx).selected_entry(),
+                Some(selected),
+                "Results highlight follows the viewer click"
+            );
+            assert_eq!(
+                editor.styling_panel().read(cx).bound_entry(),
+                Some(selected),
+                "Styling binds the viewer-selected entry"
+            );
+            assert_eq!(
+                editor.styling_panel().read(cx).working_style(),
+                &selected_style,
+                "Styling loads the selected entry's style"
+            );
+        });
+
+        // Editing through the Styling panel commits to the
+        // viewer-selected entry and leaves the others alone.
+        let styling = editor.read_with(vcx, |editor, _cx| editor.styling_panel().clone());
+        styling.update(vcx, |panel, cx| {
+            panel.toggle_bold(cx);
+            assert!(panel.commit(cx), "edited working copy commits");
+        });
+        vcx.run_until_parked();
+        model.read_with(vcx, |model, _cx| {
+            let project = model.project();
+            assert!(
+                project.entry_style(selected).bold,
+                "style edit lands on the viewer-selected entry"
+            );
+            assert_eq!(
+                project.entry_style(untouched),
+                untouched_style,
+                "no other entry is touched"
+            );
+        });
+    }
+
+    /// Acceptance (#259): entering a manual mode and deleting
+    /// the selected entry clear the viewer snapshot, the
+    /// Results highlight, and the Styling binding together,
+    /// even though the Results list advances its own
+    /// selection on the delete model event.
+    #[gpui_kit::test]
+    fn manual_mode_and_delete_clear_selection_mirrors(cx: &mut TestAppContext) {
+        use crate::features::project::viewer::interaction::move_resize::MoveResizeEvent;
+        use crate::features::project::viewer::toolbar::EntryToolbarButton;
+
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        let (editor, vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        let viewer_state = editor.read_with(vcx, |editor, cx| {
+            editor.viewer_panel().read(cx).viewer_state().clone()
+        });
+        let click = |vcx: &mut VisualTestContext, id| {
+            vcx.update(|_window, cx| {
+                viewer_state.update(cx, |_state, cx| {
+                    cx.emit(MoveResizeEvent::EntryClicked { page_index: 0, id });
+                });
+            });
+            vcx.run_until_parked();
+        };
+
+        let first = fake.entry_ids[1];
+        click(vcx, first);
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(editor.selected_entry(), Some((fake.image_id, first)));
+            assert_eq!(editor.results_panel().read(cx).selected_entry(), Some(first));
+            assert_eq!(editor.styling_panel().read(cx).bound_entry(), Some(first));
+        });
+
+        // Entering a manual mode clears all three.
+        vcx.update(|_window, cx| {
+            editor.update(cx, |editor, cx| editor.enter_manual_mode(ManualToolMode::Ocr, cx));
+        });
+        vcx.run_until_parked();
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(editor.selected_entry(), None);
+            assert_eq!(
+                editor.viewer_panel().read(cx).selected_snapshot,
+                None,
+                "viewer snapshot cleared"
+            );
+            assert_eq!(
+                editor.results_panel().read(cx).selected_entry(),
+                None,
+                "Results highlight cleared"
+            );
+            assert_eq!(
+                editor.styling_panel().read(cx).bound_entry(),
+                None,
+                "Styling unbound"
+            );
+        });
+
+        // Back out, select another entry, and delete it through
+        // the viewer toolbar action: the model delete plus the
+        // editor's clear leave all three mirrors empty.
+        vcx.update(|_window, cx| {
+            editor.update(cx, |editor, cx| editor.exit_manual_mode(cx));
+        });
+        let second = fake.entry_ids[3];
+        click(vcx, second);
+        let viewer_panel = editor.read_with(vcx, |editor, _cx| editor.viewer_panel().clone());
+        viewer_panel.update(vcx, |_panel, cx| {
+            cx.emit(ViewerPanelEvent::EntryActionRequested {
+                button: EntryToolbarButton::Delete,
+                id: second,
+            });
+        });
+        vcx.run_until_parked();
+        assert!(
+            model.read_with(vcx, |model, _cx| model.project().entry(second).is_none()),
+            "viewer Delete removes the entry"
+        );
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(editor.selected_entry(), None);
+            assert_eq!(editor.viewer_panel().read(cx).selected_snapshot, None);
+            assert_eq!(editor.results_panel().read(cx).selected_entry(), None);
+            assert_eq!(editor.styling_panel().read(cx).bound_entry(), None);
+        });
+    }
+}

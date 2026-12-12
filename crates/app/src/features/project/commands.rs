@@ -19,10 +19,11 @@
 //! itself, in this module's inherent impl. Editor-local commands
 //! (view toggles/modes, manual-mode entry/exit, entry
 //! delete/revert/reorder against the model) mutate editor or
-//! model state here. Save/Open bind directly to the P4-02 io
-//! seam methods on the editor (save_project/open_project,
-//! which P4-02 left for this issue's actions), behind the same
-//! policy gate. The remaining commands, whose consumers are
+//! model state here. Save binds directly to the P4-02 io seam
+//! on the editor (save_project, which P4-02 left for this
+//! issue's action), behind the same policy gate; Open picks a
+//! path and emits OpenProjectRequested so the shell opens it as
+//! a document tab (#253). The remaining commands, whose consumers are
 //! later siblings (engine/translation runs, export), emit a
 //! ProjectCommandEvent instead of growing a parallel design in
 //! this module; the shell subscribes and retains the latest
@@ -36,6 +37,8 @@
 //! The run-state fields of the snapshot are false today because
 //! no run entity exists yet; when runs land they gain exactly
 //! one new input here, not a second policy.
+
+use std::path::PathBuf;
 
 use easyscanlate_model::{EntryId, ImageId};
 use gpui_kit::*;
@@ -114,6 +117,11 @@ pub(crate) enum ProjectCommandEvent {
     /// Settings buttons emit this and the shell opens the dialog at
     /// its next render-top pass (#264).
     OpenSettingsRequested,
+    /// Open the picked `.mmtl` path as its own document tab. The
+    /// editor only picks the file; the shell owns tab placement
+    /// (dedup plus the P4-02 loader), so OpenProject never replaces
+    /// the requesting tab or its unsaved work (#253).
+    OpenProjectRequested { path: PathBuf },
 }
 
 impl EventEmitter<ProjectCommandEvent> for ProjectEditor {}

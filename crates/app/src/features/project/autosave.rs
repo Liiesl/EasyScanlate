@@ -15,9 +15,11 @@
 //! Recovery: when a project finishes loading clean, the shell
 //! checks (off-thread) for a fresher autosave and prompts.
 //! Load merges the autosaved XML onto the just-loaded images
-//! (paths remapped 1:1 by id); Discard deletes the dir; manual
-//! save clears it. Autosave never clears 'dirty' (crash
-//! recovery, not a save - legacy parity).
+//! (paths remapped 1:1 by id) and decodes the manifest PNGs so
+//! the shell can restore those inpaint layers into the
+//! PageCache; Discard deletes the dir; manual save clears it.
+//! Autosave never clears 'dirty' (crash recovery, not a save -
+//! legacy parity).
 //!
 //! Threading: every function here is blocking filesystem work;
 //! callers run them on the background executor with owned
@@ -119,31 +121,6 @@ pub(crate) fn should_autosave(
         && has_path
         && !busy
         && now_unix - last_unix >= interval_secs as i64
-}
-
-/// Decode retained inpaint PNG files (the paths the model
-/// keeps from its load) into the pixel payloads
-/// 'write_autosave' packages. Failures fail the autosave
-/// instead of silently dropping pixels (io.rs parity; kept
-/// local so the save path stays untouched).
-pub(crate) fn decode_inpaint_data(
-    files: &[(ImageId, [f32; 4], PathBuf)],
-) -> Result<Vec<InpaintImageData>, String> {
-    let mut out = Vec::with_capacity(files.len());
-    for (image_id, bounds, png_path) in files {
-        let img = image::open(png_path)
-            .map_err(|e| format!("read inpaint {png_path:?}: {e}"))?
-            .to_rgba8();
-        let (width, height) = (img.width(), img.height());
-        out.push(InpaintImageData {
-            image_id: *image_id,
-            bounds: *bounds,
-            width,
-            height,
-            rgba: img.into_raw(),
-        });
-    }
-    Ok(out)
 }
 
 /// Write the lightweight delta for 'mmtl_path' under 'root'
@@ -407,22 +384,20 @@ pub(crate) fn clear_autosave_dir(dir: &Path) {
 /// it, and ids must match 1:1 or the backup is stale (legacy
 /// parity). Returns the rebuilt project (paths remapped, the
 /// live project id/series preferred when the backup predates
-/// them) and the number of inpaint PNGs validated. Blocking;
-/// call on the background executor.
+/// them) and the decoded inpaint layers, ready to restore into
+/// the editor's PageCache. Blocking; call on the background
+/// executor.
 ///
-/// GPUI scope note: recovered inpaint *metadata* rides in
-/// 'project.xml' ('inpaint_patches'); pixel layers are owned
-/// by the Phase 5 page/viewer seam, so - like in-session
-/// patches today (io.rs) - recovered patches persist their
-/// metadata without pixel payloads until that seam lands.
-/// The manifest PNGs are still decoded here so a torn backup
-/// fails loudly instead of recovering garbage.
+/// The recovered patch metadata rides in 'project.xml'
+/// ('inpaint_patches'); the manifest PNGs supply the pixels,
+/// decoded here so a torn backup fails loudly instead of
+/// recovering garbage.
 pub(crate) fn load_autosave_project(
     dir: &Path,
     current: &[(ImageId, String)],
     fallback_project_id: Option<String>,
     fallback_series: Option<String>,
-) -> Result<(Project, usize), String> {
+) -> Result<(Project, Vec<InpaintImageData>), String> {
     let xml = std::fs::read_to_string(dir.join("project.xml")).map_err(|e| e.to_string())?;
     let mut project: Project =
         easyscanlate_mmtl::from_xml_str(&xml).map_err(|e| e.to_string())?;
@@ -483,20 +458,29 @@ pub(crate) fn load_autosave_project(
         view_quads,
         extras,
     );
-    // Validate the inpaint delta (decode every PNG; count
-    // what a Phase 5 layer rebuild would consume).
+    // Decode the inpaint delta into the layers the editor
+    // restores into its PageCache.
     let manifest_str =
         std::fs::read_to_string(dir.join("inpaint_manifest.json")).map_err(|e| e.to_string())?;
     let manifest: Vec<InpaintManifestEntry> =
         serde_json::from_str(&manifest_str).map_err(|e| e.to_string())?;
-    let mut count = 0usize;
+    let mut layers = Vec::with_capacity(manifest.len());
     for entry in &manifest {
         let data =
             std::fs::read(dir.join("inpaint").join(&entry.file)).map_err(|e| e.to_string())?;
-        image::load_from_memory(&data).map_err(|e| e.to_string())?;
-        count += 1;
+        let img = image::load_from_memory(&data)
+            .map_err(|e| e.to_string())?
+            .to_rgba8();
+        let (width, height) = (img.width(), img.height());
+        layers.push(InpaintImageData {
+            image_id: ImageId(entry.image_id),
+            bounds: entry.bounds,
+            width,
+            height,
+            rgba: img.into_raw(),
+        });
     }
-    Ok((project, count))
+    Ok((project, layers))
 }
 
 #[cfg(test)]
@@ -505,11 +489,14 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use easyscanlate_model::Project;
+    use gpui_kit::{AppContext as _, TestAppContext};
 
     use super::{
         AutosaveMeta, clear_autosave_in_root, find_autosave_in_root, format_saved_at,
         is_fresher, load_autosave_project, should_autosave, write_autosave_in_root,
     };
+    use crate::features::project::io::{InpaintSavePayload, resolve_inpaint_payload};
+    use crate::features::project::page_cache::{PageCache, PageInpaintLayer};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -605,9 +592,12 @@ mod tests {
             .expect("write autosave");
 
         let current = vec![(image_id, "C:/tmp/extracted/page.png".to_string())];
-        let (recovered, count) =
+        let (recovered, layers) =
             load_autosave_project(&dir, &current, pid.clone(), None).expect("load autosave");
-        assert_eq!(count, 1, "one inpaint layer validated");
+        assert_eq!(layers.len(), 1, "one inpaint layer decoded");
+        assert_eq!(layers[0].image_id, image_id);
+        assert_eq!(layers[0].bounds, [0.0, 0.0, 2.0, 2.0]);
+        assert_eq!(layers[0].rgba, vec![255u8; 16], "recovered pixels match");
         assert_eq!(recovered.image_count(), 1);
         assert_eq!(
             recovered.images()[0].path, "C:/tmp/extracted/page.png",
@@ -623,6 +613,56 @@ mod tests {
         assert!(
             load_autosave_project(&dir, &stale, None, None).is_err(),
             "count mismatch must not recover"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Acceptance (#254): an in-session patch (PageCache
+    /// layer, no retained file) reaches the autosave payload
+    /// and recovery returns the same pixels and bounds.
+    #[gpui_kit::test]
+    fn autosave_round_trips_in_session_layer_pixels(cx: &mut TestAppContext) {
+        let root = temp_root("inpaintpixels");
+        let mmtl = root.join("chapter.mmtl");
+        std::fs::write(&mmtl, b"fake").expect("mmtl fixture");
+        let mut project = sample_project();
+        let image_id = project.images()[0].id;
+        let bounds = [1.0, 2.0, 2.0, 1.0];
+        let _ = project.add_inpaint_patch(image_id, bounds);
+        let source = vec![200u8, 30, 90, 255, 10, 20, 30, 255];
+
+        let cache = cx.new(|_| PageCache::new());
+        cache.update(cx, |cache, cx| {
+            cache.sync(&project.images().to_vec());
+            let layer = PageInpaintLayer::from_rgba(bounds, None, 2, 1, source.clone());
+            assert!(cache.append_inpaint_layer(image_id, layer, cx));
+        });
+        let pixels = cache.read_with(cx, |cache, _cx| cache.inpaint_pixels());
+        let payload = InpaintSavePayload::from_cache(Vec::new(), pixels);
+        let data = resolve_inpaint_payload(&project, &payload).expect("resolve payload");
+        assert_eq!(data.len(), 1);
+
+        let dir = write_autosave_in_root(&root, &project, &data, &mmtl, "0.1.0")
+            .expect("write autosave");
+        let current = vec![(image_id, project.images()[0].path.clone())];
+        let (recovered, layers) = load_autosave_project(
+            &dir,
+            &current,
+            project.project_id().map(str::to_owned),
+            None,
+        )
+        .expect("recover");
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].image_id, image_id);
+        assert_eq!(layers[0].bounds, bounds);
+        assert_eq!(layers[0].width, 2);
+        assert_eq!(layers[0].height, 1);
+        assert_eq!(layers[0].rgba, source, "pixels match the in-session layer");
+        assert_eq!(
+            recovered.inpaint_patches()[0].bounds,
+            bounds,
+            "patch metadata survives recovery"
         );
 
         let _ = std::fs::remove_dir_all(&root);

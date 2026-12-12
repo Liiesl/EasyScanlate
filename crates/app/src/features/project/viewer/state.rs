@@ -533,9 +533,11 @@ impl ViewerState {
     /// Called from the element prepaint after offset
     /// resolution (measurement only); returns whether the
     /// range changed. Does not notify: publishing must not
-    /// schedule a render from inside prepaint. The host
-    /// panel forwards the range to the PageCache from its
-    /// observer path.
+    /// schedule a render from inside prepaint. The element
+    /// turns a changed result into one deferred notify
+    /// (#258), so the host panel forwards the new range to
+    /// the PageCache from its observer path after the
+    /// frame.
     /// Panel-relative bounds of the selected entry
     /// from the last prepaint (#146), or None when
     /// nothing is selected (or nothing has painted).
