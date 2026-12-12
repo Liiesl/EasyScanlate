@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 
 use easyscanlate_model::Project;
 
-use crate::features::project::io::save_project_to_disk;
+use crate::features::project::io::{InpaintSavePayload, save_project_to_disk};
 
 use super::dialog::NewProjectCreateRequest;
 use super::intake::{clean_path_text, resolve_path, sort_image_paths};
@@ -182,7 +182,11 @@ pub(crate) fn create_project(
     for (path, width, height) in &pages {
         project.add_image(path.to_string_lossy().into_owned(), *width, *height);
     }
-    let path = save_project_to_disk(&project, &[], &destination)?;
+    let path = save_project_to_disk(
+        &project,
+        &InpaintSavePayload::default(),
+        &destination,
+    )?;
     Ok(CreatedProject {
         path,
         image_count: pages.len(),
