@@ -108,8 +108,9 @@ use modes::{
     ModeSwitch, default_target, normalized_target_for_translate, placeholder_name,
     resolve_base, resolve_target,
 };
-use row::{EntryMouseDownHandler, row_height};
+use row::{EntryDeleteHandler, EntryMouseDownHandler, EntryRetranslateHandler, row_height};
 use translate_bar::{TranslateBar, build_payload};
+use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, EDITOR_CARD_TOP, PANEL_LABEL_SIZE};
 
 /// Stable persisted name of the Results panel. Once chosen,
 /// never change it: saved Dock layouts key on it (owned by
@@ -804,6 +805,27 @@ impl ResultsPanel {
         }
     }
 
+    /// Delete one visible entry through the model (the per-row
+    /// trash button, legacy `EntryToolbar(Delete)`), clearing the
+    /// selection when it pointed at that entry. Unknown ids are
+    /// silent no-ops; the model event rebuilds the row snapshot.
+    pub(crate) fn delete_entry(&mut self, entry: EntryId, cx: &mut Context<Self>) -> bool {
+        if self.row_ix(entry).is_none() {
+            return false;
+        }
+        let removed = self
+            .model
+            .update(cx, |model, cx| model.delete_entry(entry, cx));
+        if removed {
+            if self.selected == Some(entry) {
+                self.selected = None;
+                cx.emit(ResultsPanelEvent::SelectionChanged(None));
+            }
+            cx.notify();
+        }
+        removed
+    }
+
     /// Align the retained picker states with the model and
     /// session by value. Runs from the model/session
     /// subscriptions (window in hand) and, for the
@@ -1000,6 +1022,17 @@ impl Panel for ResultsPanel {
     fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div().child("Results")
     }
+
+    /// The Iced shell is a card, not a dock tab: the panel draws its
+    /// own TRANSLATION header inside the card, so the dock must not add
+    /// a second title bar (nor its ellipsis menu) above it.
+    fn title_bar(&self, _cx: &App) -> bool {
+        false
+    }
+
+    fn inner_padding(&self, _cx: &App) -> bool {
+        false
+    }
 }
 
 impl Render for ResultsPanel {
@@ -1042,7 +1075,7 @@ impl Render for ResultsPanel {
             .size_full()
             .min_h_0()
             .gap_2()
-            .p_3();
+            .p(px(10.0));
         // Header: TRANSLATION label plus the segmented mode
         // switch, always visible in both modes (legacy
         // profile_header). The switch reports through the
@@ -1054,7 +1087,7 @@ impl Render for ResultsPanel {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().text_xs().text_color(muted).child("TRANSLATION"))
+                .child(div().text_size(px(PANEL_LABEL_SIZE)).text_color(muted).child("TRANSLATION"))
                 .child(div().flex_1())
                 .child(ModeSwitch::new(
                     self.mode,
@@ -1069,7 +1102,7 @@ impl Render for ResultsPanel {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_sm().text_color(muted).child("Profile"))
+                    .child(div().text_size(px(PANEL_LABEL_SIZE)).text_color(muted).child("Profile"))
                     .child(
                         div()
                             .flex_1()
@@ -1098,7 +1131,7 @@ impl Render for ResultsPanel {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_xs().text_color(muted).child("Base"))
+                            .child(div().text_size(px(10.0)).text_color(muted).child("Base"))
                             .child(
                                 div()
                                     .debug_selector(|| BASE_PICKER_SELECTOR.to_string())
@@ -1118,7 +1151,7 @@ impl Render for ResultsPanel {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_xs().text_color(muted).child("Target"))
+                            .child(div().text_size(px(10.0)).text_color(muted).child("Target"))
                             .child(
                                 div()
                                     .debug_selector(|| TARGET_PICKER_SELECTOR.to_string())
@@ -1152,7 +1185,22 @@ impl Render for ResultsPanel {
                     let height = row_height(data.lines, window.rem_size());
                     let entity = list_panel.clone();
                     let edit_panel = list_panel.clone();
+                    let retranslate_panel = list_panel.clone();
+                    let delete_panel = list_panel.clone();
                     let id = data.id;
+                    let retranslate_enabled = can_translate;
+                    let retranslate: EntryRetranslateHandler =
+                        Rc::new(move |_event: &ClickEvent, _window, cx| {
+                            retranslate_panel.update(cx, |this, cx| {
+                                this.request_retranslate(id, cx);
+                            });
+                        });
+                    let delete: EntryDeleteHandler =
+                        Rc::new(move |_event: &ClickEvent, _window, cx| {
+                            delete_panel.update(cx, |this, cx| {
+                                this.delete_entry(id, cx);
+                            });
+                        });
                     let handler: EntryMouseDownHandler =
                         Rc::new(move |event: &MouseDownEvent, window, cx| {
                             entity.update(cx, |this, cx| {
@@ -1184,9 +1232,16 @@ impl Render for ResultsPanel {
                             id,
                             cx,
                         ),
-                        None => {
-                            EntryRow::new(data, selected, height, handler).into_any_element()
-                        }
+                        None => EntryRow::new(
+                            data,
+                            selected,
+                            height,
+                            handler,
+                            retranslate,
+                            delete,
+                            retranslate_enabled,
+                        )
+                        .into_any_element(),
                     }
                 })
                 .collect()
@@ -1218,7 +1273,19 @@ impl Render for ResultsPanel {
                 }),
             ));
         }
-        root
+        // Iced card chrome: rounded PANEL_BG inside the dock slot's
+        // gutter. The focus/key handlers stay on the inner root so
+        // row presses and the panel session keep working unchanged.
+        let card = root
+            .rounded(px(EDITOR_CARD_RADIUS))
+            .bg(crate::shell::theme::panel_bg());
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .p(px(EDITOR_CARD_MARGIN))
+            .pt(px(EDITOR_CARD_TOP))
+            .child(card)
     }
 }
 

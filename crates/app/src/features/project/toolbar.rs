@@ -35,13 +35,11 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::IconName;
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::{
-    Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _,
-};
+use gpui_kit::component::button::{Button, ButtonVariants as _, Toggle, ToggleVariants as _};
 use gpui_kit::*;
 
 /// Debug selector for the whole tool rail surface.
@@ -55,16 +53,14 @@ pub(crate) const TOOL_RAIL_INPAINT_LAYER_SELECTOR: &str =
 /// Debug selector wrapping the exclusive manual-mode group.
 pub(crate) const TOOL_RAIL_MANUAL_GROUP_SELECTOR: &str =
     "project-editor-tool-rail-manual-mode-group";
+/// Debug selector for the manual-inpaint button.
+pub(crate) const TOOL_RAIL_MANUAL_INPAINT_SELECTOR: &str =
+    "project-editor-tool-rail-manual-inpaint";
+/// Debug selector for the manual-OCR button.
+pub(crate) const TOOL_RAIL_MANUAL_OCR_SELECTOR: &str =
+    "project-editor-tool-rail-manual-ocr";
 /// Debug selector wrapping the Settings button.
 pub(crate) const TOOL_RAIL_SETTINGS_SELECTOR: &str = "project-editor-tool-rail-settings";
-
-/// Outer rail width in rem, mirroring the w_20 in the render
-/// below (20 spacing units = 5rem; GPUI lays out border-box,
-/// so padding and the right border live inside it). The
-/// editor subtracts this from the viewport when resolving
-/// default dock slot sizes, so the dock receives exactly the
-/// space the rail leaves it.
-pub(crate) const TOOL_RAIL_WIDTH_REM: f32 = 5.0;
 
 /// The exclusive manual tool mode the rail edits, one enum so
 /// the two manual entries can never both be active at once.
@@ -268,10 +264,16 @@ impl ToolRail {
         let mut toggle = Toggle::new("project-editor-overlay-text-toggle")
             .ghost()
             .small()
-            .icon(if shown { IconName::Eye } else { IconName::EyeOff })
+            .icon(if shown {
+                IconName::MessageCircle
+            } else {
+                IconName::MessageCircleOff
+            })
             .checked(shown)
             .disabled(!self.snapshot.can_toggle_layers())
-            .tooltip(self.snapshot.overlay_text_tooltip());
+            .tooltip(self.snapshot.overlay_text_tooltip())
+            .w(px(28.0))
+            .h(px(28.0));
         if let Some(handler) = self.on_toggle_overlay_text.clone() {
             toggle = toggle.on_click(move |checked, window, cx| handler(checked, window, cx));
         }
@@ -285,10 +287,12 @@ impl ToolRail {
         let mut toggle = Toggle::new("project-editor-inpaint-layer-toggle")
             .ghost()
             .small()
-            .icon(IconName::Frame)
+            .icon(if shown { IconName::Image } else { IconName::ImageOff })
             .checked(shown)
             .disabled(!self.snapshot.can_toggle_layers())
-            .tooltip(self.snapshot.inpaint_layer_tooltip());
+            .tooltip(self.snapshot.inpaint_layer_tooltip())
+            .w(px(28.0))
+            .h(px(28.0));
         if let Some(handler) = self.on_toggle_inpaint_layer.clone() {
             toggle = toggle.on_click(move |checked, window, cx| handler(checked, window, cx));
         }
@@ -300,40 +304,76 @@ impl ToolRail {
     fn render_manual_group(&self) -> impl IntoElement {
         let inpaint_active = self.snapshot.manual_mode == ManualToolMode::Inpaint;
         let ocr_active = self.snapshot.manual_mode == ManualToolMode::Ocr;
-        let mut group = ToggleGroup::new("project-editor-manual-mode-group")
+
+        // The Iced rail is one vertical column (ui/src/toolbar.rs).
+        // The kit ToggleGroup bakes a horizontal row, which used to put
+        // the two manual modes side by side and widen the rail; two
+        // independent buttons stack and keep the 36px rail footprint.
+        let inpaint_next = if inpaint_active {
+            ManualToolMode::None
+        } else {
+            ManualToolMode::Inpaint
+        };
+        let ocr_next = if ocr_active {
+            ManualToolMode::None
+        } else {
+            ManualToolMode::Ocr
+        };
+
+        let mut inpaint = Button::new("project-editor-manual-inpaint-toggle")
             .ghost()
             .small()
-            .single()
-            .child(
-                Toggle::new("project-editor-manual-inpaint-toggle")
-                    .icon(if inpaint_active {
-                        IconName::Close
-                    } else {
-                        IconName::Palette
-                    })
-                    .checked(inpaint_active)
-                    .disabled(!self.snapshot.manual_inpaint_enabled())
-                    .tooltip(self.snapshot.manual_inpaint_tooltip()),
-            )
-            .child(
-                Toggle::new("project-editor-manual-ocr-toggle")
-                    .icon(if ocr_active {
-                        IconName::Close
-                    } else {
-                        IconName::Search
-                    })
-                    .checked(ocr_active)
-                    .disabled(!self.snapshot.manual_ocr_enabled())
-                    .tooltip(self.snapshot.manual_ocr_tooltip()),
-            );
+            .icon(if inpaint_active {
+                IconName::Close
+            } else {
+                IconName::Brush
+            })
+            .selected(inpaint_active)
+            .disabled(!self.snapshot.manual_inpaint_enabled())
+            .tooltip(self.snapshot.manual_inpaint_tooltip())
+            .w(px(28.0))
+            .h(px(28.0));
         if let Some(handler) = self.on_manual_mode_change.clone() {
-            group = group.on_click(move |checks, window, cx| {
-                handler(&manual_mode_for_checks(checks), window, cx)
+            inpaint = inpaint.on_click(move |_event, window, cx| {
+                handler(&inpaint_next, window, cx)
             });
         }
+
+        let mut ocr = Button::new("project-editor-manual-ocr-toggle")
+            .ghost()
+            .small()
+            .icon(if ocr_active {
+                IconName::Close
+            } else {
+                IconName::ScanSearch
+            })
+            .selected(ocr_active)
+            .disabled(!self.snapshot.manual_ocr_enabled())
+            .tooltip(self.snapshot.manual_ocr_tooltip())
+            .w(px(28.0))
+            .h(px(28.0));
+        if let Some(handler) = self.on_manual_mode_change.clone() {
+            ocr = ocr.on_click(move |_event, window, cx| {
+                handler(&ocr_next, window, cx)
+            });
+        }
+
         div()
             .debug_selector(|| TOOL_RAIL_MANUAL_GROUP_SELECTOR.to_string())
-            .child(group)
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .debug_selector(|| TOOL_RAIL_MANUAL_INPAINT_SELECTOR.to_string())
+                    .child(inpaint),
+            )
+            .child(
+                div()
+                    .debug_selector(|| TOOL_RAIL_MANUAL_OCR_SELECTOR.to_string())
+                    .child(ocr),
+            )
     }
 
     fn render_settings_button(&self) -> impl IntoElement {
@@ -341,7 +381,9 @@ impl ToolRail {
             .ghost()
             .small()
             .icon(IconName::Settings)
-            .tooltip(self.snapshot.settings_tooltip());
+            .tooltip(self.snapshot.settings_tooltip())
+            .w(px(28.0))
+            .h(px(28.0));
         if let Some(handler) = self.on_open_settings.clone() {
             button = button.on_click(move |event, window, cx| handler(event, window, cx));
         }
@@ -352,19 +394,17 @@ impl ToolRail {
 }
 
 impl RenderOnce for ToolRail {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         div()
             .debug_selector(|| TOOL_RAIL_SELECTOR.to_string())
             .flex()
             .flex_col()
             .items_center()
-            .gap_2()
-            .p_2()
-            .w_20()
+            .gap_1()
+            .p_1()
+            .w(px(36.0))
             .h_full()
             .flex_shrink_0()
-            .border_r_1()
-            .border_color(cx.theme().border)
             .child(self.render_overlay_toggle())
             .child(self.render_inpaint_layer_toggle())
             .child(self.render_manual_group())
@@ -380,11 +420,12 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         Context, IntoElement, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext,
-        Window, point, px,
+        Window,
     };
 
     use super::{
         ManualToolMode, TOOL_RAIL_INPAINT_LAYER_SELECTOR, TOOL_RAIL_MANUAL_GROUP_SELECTOR,
+        TOOL_RAIL_MANUAL_INPAINT_SELECTOR, TOOL_RAIL_MANUAL_OCR_SELECTOR,
         TOOL_RAIL_OVERLAY_TOGGLE_SELECTOR, TOOL_RAIL_SELECTOR, TOOL_RAIL_SETTINGS_SELECTOR,
         ToolRail, ToolRailSnapshot, manual_mode_for_checks, tooltip_text,
     };
@@ -508,22 +549,16 @@ mod tests {
         cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
     }
 
-    /// Click one item of the horizontal manual group by
-    /// x-quarter of its drawn bounds (first item owns the left
-    /// quarter, second the right): the group has no per-item
-    /// debug selector, and the kit checks its own groups the
-    /// same coordinate way.
+    /// Click one of the two stacked manual-mode buttons by its own
+    /// debug selector (the vertical rail no longer shares a horizontal
+    /// ToggleGroup hit area).
     fn click_manual_item(cx: &mut VisualTestContext, first: bool) {
-        let bounds = cx
-            .debug_bounds(TOOL_RAIL_MANUAL_GROUP_SELECTOR)
-            .expect("manual group is drawn");
-        let quarter = if first { 0.25 } else { 0.75 };
-        let target = point(
-            px(f32::from(bounds.origin.x) + f32::from(bounds.size.width) * quarter),
-            px(f32::from(bounds.center().y)),
-        );
-        cx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
-        cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+        let selector = if first {
+            TOOL_RAIL_MANUAL_INPAINT_SELECTOR
+        } else {
+            TOOL_RAIL_MANUAL_OCR_SELECTOR
+        };
+        click_selector(cx, selector);
     }
 
     fn assert_drawn(cx: &mut VisualTestContext) {

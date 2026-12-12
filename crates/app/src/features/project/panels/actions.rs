@@ -26,9 +26,9 @@
 
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::IconName;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::progress::Progress;
@@ -43,13 +43,10 @@ pub(crate) const ACTIONS_BAR_SELECTOR: &str = "project-editor-actions-bar";
 pub(crate) const OCR_BUTTON_SELECTOR: &str = "project-editor-actions-bar-ocr-button";
 /// Debug selector wrapping the OCR progress readout.
 pub(crate) const OCR_PROGRESS_SELECTOR: &str = "project-editor-actions-bar-ocr-progress";
-
-/// Outer actions-bar height in rem, mirroring the h_12 in the
-/// render below (GPUI lays out border-box, so the bottom
-/// border lives inside it; vertically centered content needs
-/// no padding term). The editor subtracts this from the
-/// viewport when resolving default dock slot sizes.
-pub(crate) const ACTIONS_BAR_HEIGHT_REM: f32 = 3.0;
+/// Debug selector wrapping the actions-bar Settings button (the Iced
+/// actions row carries its own gear beside the status line).
+pub(crate) const ACTIONS_SETTINGS_SELECTOR: &str =
+    "project-editor-actions-bar-settings";
 
 /// Pure actions-bar state, derived by the editor from the
 /// model (images, status line) and the run snapshots (busy,
@@ -143,6 +140,7 @@ pub(crate) struct ActionsBar {
     snapshot: ActionsBarSnapshot,
     on_start_ocr: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
     on_stop_ocr: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+    on_open_settings: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
 }
 
 impl ActionsBar {
@@ -151,6 +149,7 @@ impl ActionsBar {
             snapshot,
             on_start_ocr: None,
             on_stop_ocr: None,
+            on_open_settings: None,
         }
     }
 
@@ -173,10 +172,20 @@ impl ActionsBar {
         self
     }
 
+    /// Intent for the Settings gear at the trailing edge.
+    pub(crate) fn on_open_settings<F>(mut self, handler: F) -> Self
+    where
+        F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    {
+        self.on_open_settings = Some(Rc::new(handler));
+        self
+    }
+
     fn render_ocr_button(&self) -> impl IntoElement {
         let snapshot = &self.snapshot;
+        // Iced uses the neutral panel-button style here
+        // (ui/src/panel/actions.rs), not a filled primary button.
         let mut button = Button::new("project-editor-start-ocr")
-            .primary()
             .small()
             .label(snapshot.ocr_label())
             .icon(if snapshot.is_stop_ocr() {
@@ -222,20 +231,34 @@ impl ActionsBar {
                 .child(div().child(format!("{percent:.0}%"))),
         )
     }
+
+    fn render_settings_button(&self) -> impl IntoElement {
+        let mut button = Button::new("project-editor-actions-settings")
+            .ghost()
+            .small()
+            .icon(IconName::Settings)
+            .tooltip("Settings");
+        if let Some(handler) = self.on_open_settings.clone() {
+            button = button.on_click(move |event, window, cx| handler(event, window, cx));
+        }
+        div()
+            .debug_selector(|| ACTIONS_SETTINGS_SELECTOR.to_string())
+            .child(button)
+    }
 }
 
 impl RenderOnce for ActionsBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let status = self.snapshot.status.clone();
+        // Transparent strip on the aurora backdrop, matching the Iced
+        // actions row: neutral Start OCR, white status, gear at the end.
         let mut bar = div()
             .debug_selector(|| ACTIONS_BAR_SELECTOR.to_string())
             .flex()
             .items_center()
-            .gap_3()
-            .px_3()
-            .h_12()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .gap_2()
+            .w_full()
+            .h(px(super::ACTIONS_ROW_HEIGHT))
             .child(self.render_ocr_button());
         if let Some(progress) = self.render_progress() {
             bar = bar.child(progress);
@@ -244,9 +267,12 @@ impl RenderOnce for ActionsBar {
             div()
                 .flex_1()
                 .min_w_0()
-                .text_color(cx.theme().muted_foreground)
+                .text_size(px(super::PANEL_BODY_SIZE))
+                .text_color(cx.theme().foreground)
+                .truncate()
                 .child(status),
         )
+        .child(self.render_settings_button())
     }
 }
 

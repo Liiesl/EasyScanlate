@@ -35,7 +35,8 @@
 
 use std::rc::Rc;
 
-use easyscanlate_model::InpaintId;
+use easyscanlate_model::{ImageId, InpaintId};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -89,6 +90,11 @@ pub(crate) fn row_height(rem: Pixels) -> Pixels {
 pub(crate) struct LayerRowData {
     /// Stable patch identity; the row's element-id key.
     pub(crate) id: InpaintId,
+    /// Owning page, used to group the flat patch list under the
+    /// Iced per-image headers.
+    pub(crate) image_id: ImageId,
+    /// File name of the owning page (header label).
+    pub(crate) image_name: SharedString,
     /// Display title, the legacy per-image ordinal label
     /// ("Inpaint 2"). Recomputed per snapshot; never identity.
     pub(crate) title: SharedString,
@@ -108,9 +114,23 @@ impl LayerRowData {
         image_name: String,
         bounds: [f32; 4],
     ) -> Self {
+        Self::with_image(id, ordinal, ImageId(0), image_name, bounds)
+    }
+
+    /// Snapshot constructor used by the panel: keeps the owning page
+    /// id so the list can render the Iced per-image section headers.
+    pub(crate) fn with_image(
+        id: InpaintId,
+        ordinal: usize,
+        image_id: ImageId,
+        image_name: String,
+        bounds: [f32; 4],
+    ) -> Self {
         let [x, y, w, h] = bounds;
         Self {
             id,
+            image_id,
+            image_name: SharedString::from(image_name.clone()),
             title: SharedString::from(format!("Inpaint  {ordinal}")),
             subtitle: SharedString::from(format!(
                 "{image_name}  \u{2022}  {w:.0}\u{d7}{h:.0}  @ {x:.0},{y:.0}"
@@ -153,8 +173,9 @@ impl LayerRow {
 }
 
 impl RenderOnce for LayerRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let rem = f32::from(window.rem_size());
         let on_mouse_down = self.on_mouse_down.clone();
         let on_delete = self.on_delete.clone();
         let id = self.data.id;
@@ -173,53 +194,89 @@ impl RenderOnce for LayerRow {
             theme.muted_foreground
         };
         // Model-only patches have no runtime pixels yet (the
-        // Phase 5 PageCache owns those), so the thumbnail is a
-        // placeholder box like the legacy fallback: solid while
-        // the panel-global layer is shown, dimmed while hidden.
+        // Phase 5 PageCache owns those), so the thumbnail is the
+        // legacy fallback: a blue-grey tile with the image glyph,
+        // dimmed while the panel-global layer is hidden.
         let thumb_bg = if self.visible {
-            theme.muted_foreground
+            crate::shell::theme::hsla([90, 110, 140, 217])
         } else {
-            theme.border
+            crate::shell::theme::hsla([48, 48, 54, 153])
+        };
+        let row_bg = if self.selected {
+            crate::shell::theme::layer_selected_bg()
+        } else if self.visible {
+            crate::shell::theme::layer_row_bg()
+        } else {
+            crate::shell::theme::layer_row_dimmed()
         };
         let mut row = div()
             .id(("layer-row", id.0))
             .debug_selector(move || selector.clone())
             .h(self.height)
             .w_full()
-            .px_3()
-            .py_2()
-            .rounded(theme.radius)
+            .px(px(8.0 / 12.0 * rem))
+            .py(px(6.0 / 12.0 * rem))
+            .rounded(px(6.0))
+            .bg(row_bg)
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(8.0))
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 on_mouse_down(event, window, cx)
             })
-            .child(div().w_7().h_7().rounded(theme.radius).bg(thumb_bg))
+            .child(
+                div()
+                    .w(px(16.0))
+                    .flex_none()
+                    .text_size(px(12.0))
+                    .text_color(if self.visible {
+                        theme.muted_foreground
+                    } else {
+                        theme.border
+                    })
+                    .child(if self.visible {
+                        IconName::Image
+                    } else {
+                        IconName::ImageOff
+                    }),
+            )
+            .child(
+                div()
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .flex_none()
+                    .rounded(px(3.0))
+                    .bg(thumb_bg)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(theme.muted_foreground)
+                    .child(IconName::Image),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(px(1.0))
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(px(11.0))
                             .text_color(title_color)
                             .truncate()
                             .child(self.data.title.clone()),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(10.0))
                             .text_color(subtitle_color)
                             .truncate()
                             .child(self.data.subtitle.clone()),
                     ),
             );
         if self.selected {
-            row = row.bg(theme.accent).text_color(theme.accent_foreground);
+            row = row.text_color(theme.accent_foreground);
         }
         // Legacy parity: the Delete action appears only on the
         // selected row. The wrapper carries the stable debug
@@ -233,7 +290,9 @@ impl RenderOnce for LayerRow {
                         Button::new(format!("layers-delete-{}", id.0))
                             .danger()
                             .xsmall()
-                            .label("Delete")
+                            .icon(IconName::Trash)
+                            .tooltip("Delete patch")
+                            .accessibility_label("Delete patch")
                             .on_click(move |event, window, cx| {
                                 on_delete(event, window, cx);
                             }),

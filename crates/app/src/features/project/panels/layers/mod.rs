@@ -88,14 +88,16 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use easyscanlate_model::{ImageId, InpaintId, ModelEvent};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::switch::Switch;
+use gpui_kit::component::button::{Toggle, ToggleVariants as _};
 use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::*;
 
 use crate::features::project::model::ProjectModel;
+use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, PANEL_LABEL_SIZE, PANEL_SMALL_SIZE};
 
 mod row;
 
@@ -113,8 +115,17 @@ pub(crate) const LAYERS_PANEL_SELECTOR: &str = "project-editor-layers-panel";
 pub(crate) const LAYERS_VISIBILITY_SELECTOR: &str = "layers-show-toggle";
 /// Stable id of the virtualized patch list element.
 const LAYERS_LIST_ID: &str = "layers-patches";
-/// Stable id of the header show/hide Switch.
+/// Stable id of the header show/hide toggle.
 const SHOW_INPAINT_SWITCH_ID: &str = "layers-show-inpaint";
+
+/// One virtual-list slot: the per-image section header or one patch
+/// row. Iced interleaves the headers (`ui/src/panel/inpaint.rs`), so
+/// the flat patch list alone would lose the grouping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LayerItem {
+    Header { name: SharedString, count: usize },
+    Row(usize),
+}
 /// Empty-list copy when the project has no images (legacy).
 const EMPTY_NO_IMAGES: (&str, &str) = (
     "No images loaded.",
@@ -156,6 +167,8 @@ pub(crate) struct LayersPanel {
     /// events and on observed snapshot drift. The virtual
     /// list indexes into this.
     rows: Vec<LayerRowData>,
+    /// Virtual-list slots: image headers interleaved with row indices.
+    items: Vec<LayerItem>,
     /// Whether the project has any image (empty-state copy).
     has_images: bool,
     /// Selected patch by stable id (never an index).
@@ -172,6 +185,7 @@ pub(crate) struct LayersPanel {
 impl LayersPanel {
     pub(crate) fn new(model: Entity<ProjectModel>, cx: &mut Context<Self>) -> Self {
         let (rows, has_images) = Self::build_rows(&model, cx);
+        let items = Self::build_items(&rows);
         let observed = cx.observe(&model, |this, _model, cx| {
             this.rebuild_if_stale(cx);
             cx.notify();
@@ -185,6 +199,7 @@ impl LayersPanel {
             focus_handle: cx.focus_handle().tab_stop(true),
             scroll_handle: VirtualListScrollHandle::new(),
             rows,
+            items,
             has_images,
             selected: None,
             show_inpaint: true,
@@ -228,6 +243,14 @@ impl LayersPanel {
         self.rows.iter().position(|row| row.id == id)
     }
 
+    /// Virtual-list slot of a flat row index (headers precede each
+    /// run of rows).
+    fn item_ix(&self, row_ix: usize) -> Option<usize> {
+        self.items.iter().position(
+            |item| matches!(item, LayerItem::Row(ix) if *ix == row_ix),
+        )
+    }
+
     /// Snapshot rows from committed model state: every patch
     /// in model order, titled by its per-image ordinal and
     /// subtitled with its image file name and bounds.
@@ -248,10 +271,39 @@ impl LayersPanel {
                     .image(patch.image_id)
                     .map(|meta| file_name(&meta.path).to_string())
                     .unwrap_or_default();
-                LayerRowData::new(patch.id, ordinal, image_name, patch.bounds)
+                LayerRowData::with_image(
+                    patch.id,
+                    ordinal,
+                    patch.image_id,
+                    image_name,
+                    patch.bounds,
+                )
             })
             .collect();
         (rows, project.image_count() > 0)
+    }
+
+    /// Interleave the per-image headers into the flat patch rows, in
+    /// the model's page order (the Iced panel groups by image).
+    fn build_items(rows: &[LayerRowData]) -> Vec<LayerItem> {
+        let mut items = Vec::with_capacity(rows.len() + 1);
+        let mut start = 0;
+        while start < rows.len() {
+            let image_id = rows[start].image_id;
+            let mut end = start + 1;
+            while end < rows.len() && rows[end].image_id == image_id {
+                end += 1;
+            }
+            items.push(LayerItem::Header {
+                name: rows[start].image_name.clone(),
+                count: end - start,
+            });
+            for ix in start..end {
+                items.push(LayerItem::Row(ix));
+            }
+            start = end;
+        }
+        items
     }
 
     /// Whether the snapshot drifted from the model without a
@@ -294,6 +346,7 @@ impl LayersPanel {
                 cx.emit(LayersPanelEvent::SelectionChanged(None));
             }
         }
+        self.items = Self::build_items(&new_rows);
         self.rows = new_rows;
         self.has_images = has_images;
         self.cached_sizes = None;
@@ -307,18 +360,22 @@ impl LayersPanel {
     /// rebuilds the table.
     fn item_sizes(&mut self, rem: Pixels) -> Rc<Vec<Size<Pixels>>> {
         if let Some((count, cached_rem, sizes)) = &self.cached_sizes {
-            if *count == self.rows.len() && *cached_rem == rem {
+            if *count == self.items.len() && *cached_rem == rem {
                 return sizes.clone();
             }
         }
         let width = px(f32::from(rem) * 20.0);
+        let header_height = px(f32::from(rem) * 1.75);
         let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
-            self.rows
+            self.items
                 .iter()
-                .map(|_| size(width, row_height(rem)))
+                .map(|item| match item {
+                    LayerItem::Header { .. } => size(width, header_height),
+                    LayerItem::Row(_) => size(width, row_height(rem)),
+                })
                 .collect(),
         );
-        self.cached_sizes = Some((self.rows.len(), rem, sizes.clone()));
+        self.cached_sizes = Some((self.items.len(), rem, sizes.clone()));
         sizes
     }
 
@@ -391,7 +448,7 @@ impl LayersPanel {
     /// handle (offsets come from the size table; no custom
     /// measurement). Unknown ids are silent no-ops.
     pub(crate) fn scroll_to_patch(&self, id: InpaintId) {
-        if let Some(ix) = self.row_ix(id) {
+        if let Some(ix) = self.row_ix(id).and_then(|row| self.item_ix(row)) {
             self.scroll_handle.scroll_to_item(ix, ScrollStrategy::Top);
         }
     }
@@ -409,7 +466,9 @@ impl LayersPanel {
         };
         let id = row.id;
         self.select_patch(id, cx);
-        self.scroll_handle.scroll_to_item(ix, ScrollStrategy::Top);
+        if let Some(item_ix) = self.item_ix(ix) {
+            self.scroll_handle.scroll_to_item(item_ix, ScrollStrategy::Top);
+        }
     }
 
     /// Move the selection by `delta` rows (clamped at both
@@ -475,41 +534,61 @@ impl Panel for LayersPanel {
     fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div().child("Layers")
     }
+
+    /// Iced card chrome: the thin LAYERS header is part of the card
+    /// body, so the dock title row stays out of the way.
+    fn title_bar(&self, _cx: &App) -> bool {
+        false
+    }
+
+    fn inner_padding(&self, _cx: &App) -> bool {
+        false
+    }
 }
 
 impl Render for LayersPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rem = window.rem_size();
         let muted = cx.theme().muted_foreground;
-        // Legacy header: LAYERS caption + patch count, with
-        // the global show/hide toggle at the right edge. The
-        // Switch is controlled (checked = show_inpaint); its
-        // change writes the panel field and emits
-        // VisibilityChanged - no second hidden source.
+        // Iced header: LAYERS + count pill, with the show/hide eye
+        // as an icon button at the trailing edge.
         let header = div()
             .flex()
             .items_center()
-            .gap_2()
-            .child(div().text_sm().text_color(muted).child("LAYERS"))
+            .gap(px(6.0))
             .child(
                 div()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .px_2()
-                    .text_xs()
+                    .text_size(px(PANEL_LABEL_SIZE))
+                    .text_color(muted)
+                    .child("LAYERS"),
+            )
+            .child(
+                div()
+                    .rounded(px(10.0))
+                    .bg(cx.theme().muted.opacity(0.35))
+                    .px(px(6.0))
+                    .py(px(1.0))
+                    .text_size(px(PANEL_SMALL_SIZE))
                     .child(SharedString::from(format!("{}", self.rows.len()))),
             )
             .child(div().flex_1())
-            .child(div().text_sm().child("Show inpaint layers"))
             .child(
                 div()
                     .debug_selector(|| LAYERS_VISIBILITY_SELECTOR.to_string())
                     .child(
-                        Switch::new(SHOW_INPAINT_SWITCH_ID)
+                        Toggle::new(SHOW_INPAINT_SWITCH_ID)
+                            .ghost()
+                            .small()
+                            .icon(if self.show_inpaint {
+                                IconName::Image
+                            } else {
+                                IconName::ImageOff
+                            })
                             .checked(self.show_inpaint)
-                            .accessibility_label("Show inpaint layers")
-                            .on_change(cx.listener(|this, checked, _window, cx| {
+                            .tooltip("Show inpaint layers")
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .on_click(cx.listener(|this, checked, _window, cx| {
                                 this.set_show_inpaint(*checked, cx);
                             })),
                     ),
@@ -520,14 +599,22 @@ impl Render for LayersPanel {
             .on_key_down(cx.listener(|this, event, _window, cx| {
                 this.on_key_down(event, cx);
             }))
-            .debug_selector(|| LAYERS_PANEL_SELECTOR.to_string())
             .flex()
             .flex_col()
             .flex_1()
             .size_full()
             .min_h_0()
-            .gap_2()
-            .p_3()
+            .p(px(EDITOR_CARD_MARGIN));
+        let mut card = div()
+            .debug_selector(|| LAYERS_PANEL_SELECTOR.to_string())
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .gap(px(8.0))
+            .p(px(10.0))
+            .rounded(px(EDITOR_CARD_RADIUS))
+            .bg(crate::shell::theme::panel_bg())
             .child(header);
         if self.rows.is_empty() {
             let (primary, secondary) = if self.has_images {
@@ -536,12 +623,14 @@ impl Render for LayersPanel {
                 EMPTY_NO_IMAGES
             };
             return root.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_sm().child(primary))
-                    .child(div().text_xs().text_color(muted).child(secondary)),
+                card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_size(px(12.0)).child(primary))
+                        .child(div().text_size(px(10.0)).text_color(muted).child(secondary)),
+                ),
             );
         }
         let sizes = self.item_sizes(rem);
@@ -550,7 +639,37 @@ impl Render for LayersPanel {
         let list = v_virtual_list(panel, LAYERS_LIST_ID, sizes, move |this, range, window, _cx| {
             range
                 .map(|ix| {
-                    let data = this.rows[ix].clone();
+                    let item = this.items[ix].clone();
+                    return match item {
+                        LayerItem::Header { name, count } => {
+                            let header_height = px(f32::from(window.rem_size()) * 1.75);
+                            div()
+                                .h(header_height)
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .px(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(px(PANEL_LABEL_SIZE))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(name),
+                                )
+                                .child(div().flex_1())
+                                .child(
+                                    div()
+                                        .text_size(px(PANEL_SMALL_SIZE))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(SharedString::from(format!(
+                                            "{count} patch{}",
+                                            if count == 1 { "" } else { "es" }
+                                        ))),
+                                )
+                                .into_any_element()
+                        }
+                        LayerItem::Row(row_ix) => {
+                    let data = this.rows[row_ix].clone();
                     let selected = this.selected == Some(data.id);
                     let visible = this.show_inpaint;
                     let height = row_height(window.rem_size());
@@ -569,24 +688,37 @@ impl Render for LayersPanel {
                                 this.delete_patch(id, cx);
                             });
                         });
-                    LayerRow::new(data, selected, visible, height, handler, on_delete)
+                            LayerRow::new(data, selected, visible, height, handler, on_delete)
+                                .into_any_element()
+                        }
+                    };
                 })
                 .collect()
         })
         .track_scroll(&self.scroll_handle)
         .size_full();
-        // The container owns the viewport edge for the
-        // scrollbar (base guide: relative parent, scrollbar as
-        // an overlay child); the list itself draws no chrome.
-        root.child(
+        // Inner inset + slim scrollbar, then the muted footer hint
+        // (the Iced layer card).
+        card = card.child(
             div()
                 .relative()
                 .flex_1()
                 .min_h_0()
-                .size_full()
+                .rounded(px(6.0))
+                .bg(crate::shell::theme::layer_inner_bg())
+                .border_1()
+                .border_color(cx.theme().border.opacity(0.35))
+                .p(px(4.0))
                 .child(list)
                 .child(Scrollbar::vertical(&self.scroll_handle)),
-        )
+        );
+        card = card.child(
+            div()
+                .text_size(px(9.0))
+                .text_color(cx.theme().muted_foreground)
+                .child("Inpaint • Notes (layers)"),
+        );
+        root.child(card)
     }
 }
 

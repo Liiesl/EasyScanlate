@@ -117,7 +117,7 @@ impl RenderOnce for FontField {
             .gap_1()
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(11.0))
                     .text_color(cx.theme().muted_foreground)
                     .child("Font"),
             )

@@ -151,6 +151,42 @@ pub(crate) fn row_hover() -> Hsla {
     hsla(ROW_HOVER_RGBA)
 }
 
+/// Shaded input box inside a results row (Iced `BOX_BG`).
+const PANEL_FIELD_BG_RGBA: [u8; 4] = [28, 30, 38, 255];
+/// Inner layers-list inset (Iced `INNER_BG`, 0.24).
+const LAYER_INNER_BG_RGBA: [u8; 4] = [34, 36, 44, 61];
+/// Unselected layer row (Iced `ROW_BG`, 0.48).
+const LAYER_ROW_BG_RGBA: [u8; 4] = [34, 36, 44, 122];
+/// Layer row while the panel-global layer is hidden (Iced `ROW_BG_DIMMED`, 0.26).
+const LAYER_ROW_DIMMED_RGBA: [u8; 4] = [34, 36, 44, 66];
+/// Selected layer row (Iced `SELECTED_BG`, 0.70).
+const LAYER_SELECTED_BG_RGBA: [u8; 4] = [52, 58, 76, 178];
+
+/// Results row's inner text box.
+pub(crate) fn panel_field_bg() -> Hsla {
+    hsla(PANEL_FIELD_BG_RGBA)
+}
+
+/// Layers list inset behind the rows.
+pub(crate) fn layer_inner_bg() -> Hsla {
+    hsla(LAYER_INNER_BG_RGBA)
+}
+
+/// Unselected inpaint-layer row.
+pub(crate) fn layer_row_bg() -> Hsla {
+    hsla(LAYER_ROW_BG_RGBA)
+}
+
+/// Inpaint-layer row while its layer is globally hidden.
+pub(crate) fn layer_row_dimmed() -> Hsla {
+    hsla(LAYER_ROW_DIMMED_RGBA)
+}
+
+/// Selected inpaint-layer row.
+pub(crate) fn layer_selected_bg() -> Hsla {
+    hsla(LAYER_SELECTED_BG_RGBA)
+}
+
 /// Achromatic fallback accents (legacy `accent.rs`): sky blue in dark
 /// mode, darkened sky in light mode.
 const FALLBACK_ACCENT_DARK: [u8; 4] = [92, 190, 255, 255];

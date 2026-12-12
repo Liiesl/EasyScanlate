@@ -8,7 +8,7 @@
 //! (QuitMode::Default quits when the last window closes on
 //! Windows/Linux), so closing the one window exits run cleanly.
 
-use gpui_kit::assets::Assets;
+use gpui_kit::assets::AllAssets;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
@@ -18,7 +18,11 @@ use crate::shell::AppShell;
 /// Run the GPUI application. startup is the P1-02 preflight outcome;
 /// ownership moves into the shell view for the process lifetime.
 pub fn run(startup: PreflightOutcome) {
-    application().with_assets(Assets).run(move |cx| {
+    // AllAssets serves the complete Lucide catalog the editor panels
+    // reference (text-align, pencil, sparkles, trash, ...). The default
+    // `Assets` bundle only carries the component subset, so those icons
+    // rendered blank and their controls fell back to clipped text labels.
+    application().with_assets(AllAssets).run(move |cx| {
         init_app(cx);
         open_shell_window(cx, startup).detach_and_log_err(cx);
     });

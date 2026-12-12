@@ -39,6 +39,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::*;
 
@@ -92,7 +93,7 @@ impl ModePill {
 }
 
 impl RenderOnce for ModePill {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         // Manual mode: the pill is replaced by the
         // manual banner (#143). Render an empty slot so
         // the host layout (centre-top overlay) is
@@ -104,6 +105,15 @@ impl RenderOnce for ModePill {
                 .into_any_element();
         }
         let handler = self.on_mode_change.clone();
+        let active_ix = mode_index(self.config.effective_mode());
+        let active = cx.theme().primary;
+        let idle = cx.theme().foreground;
+        let tab_label = |ix: usize, label: &'static str| {
+            div()
+                .text_size(px(12.0))
+                .text_color(if ix == active_ix { active } else { idle })
+                .child(label)
+        };
         div()
             .debug_selector(|| MODE_PILL_SELECTOR.to_string())
             .w(px(MODE_PILL_WIDTH))
@@ -111,14 +121,18 @@ impl RenderOnce for ModePill {
             .child(
                 TabBar::new("viewer-mode-pill")
                     .segmented()
-                    .selected_index(mode_index(self.config.effective_mode()))
+                    .selected_index(active_ix)
                     .on_click(move |ix, window, cx| {
                         if let Some(mode) = mode_for_index(*ix) {
                             handler(mode, window, cx);
                         }
                     })
-                    .child(Tab::new().label("View"))
-                    .child(Tab::new().label("Compare")),
+                    .child(Tab::new().aria_label("View").child(tab_label(0, "View")))
+                    .child(
+                        Tab::new()
+                            .aria_label("Compare")
+                            .child(tab_label(1, "Compare")),
+                    ),
             )
             .into_any_element()
     }

@@ -1155,20 +1155,45 @@ impl RenderOnce for StyleColorField {
                 )
                 .into_any_element(),
         };
+        // Iced's unified color field is one control: swatch, hex and
+        // alpha percentage (gradient angle for gradient values) inside
+        // the same rounded box. The picker's Solid/Gradient tabs still
+        // own the representation switch.
+        let trailing = match self.value {
+            ColorValue::Solid(rgba) => {
+                Some(format!("{} %", (f32::from(rgba[3]) / 2.55).round() as i32))
+            }
+            ColorValue::Gradient { angle, .. } => Some(format!("{angle:.0}°")),
+        };
+        let mut trigger = Button::new(("style-color-field", ix))
+            .small()
+            .accessibility_label(self.value.label())
+            .disabled(!self.enabled)
+            .w_full()
+            .child(swatch)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.0))
+                    .child(self.value.label()),
+            )
+            .child(div().flex_1());
+        if let Some(trailing) = trailing {
+            trigger = trigger.child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.0))
+                    .text_color(theme.muted_foreground)
+                    .child(trailing),
+            );
+        }
         let row = div().flex().flex_row()
             .items_center()
-            .gap_2()
-            .child(swatch)
             .child(
                 div().flex_1().min_w_0().child(
                     Popover::new(("style-color-popover", ix))
-                        .trigger(
-                            Button::new(("style-color-field", ix))
-                                .small()
-                                .label(self.value.label())
-                                .disabled(!self.enabled)
-                                .w_full(),
-                        )
+                        .trigger(trigger)
                         .child(self.picker.clone()),
                 ),
             );
