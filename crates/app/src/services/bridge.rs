@@ -37,10 +37,9 @@ use gpui_kit::{App, AsyncApp, Context, Task, WeakEntity};
 /// Shared state between one bridge sender side and its receiver:
 /// the std channel plus the consumer's registered waker and the
 /// receiver-dropped flag.
-struct BridgeShared<T> {
+struct BridgeShared {
     waker: Mutex<Option<Waker>>,
     receiver_dropped: Mutex<bool>,
-    _marker: std::marker::PhantomData<T>,
 }
 
 /// Sending half of a bridge channel. Cloneable: clones feed the
@@ -48,7 +47,7 @@ struct BridgeShared<T> {
 /// wakes the consumer if it is parked in recv.
 pub(crate) struct BridgeSender<T> {
     tx: mpsc::Sender<T>,
-    shared: Arc<BridgeShared<T>>,
+    shared: Arc<BridgeShared>,
 }
 
 impl<T> Clone for BridgeSender<T> {
@@ -89,7 +88,7 @@ impl<T> BridgeSender<T> {
 /// drained (closed-channel shutdown).
 pub(crate) struct BridgeReceiver<T> {
     rx: mpsc::Receiver<T>,
-    shared: Arc<BridgeShared<T>>,
+    shared: Arc<BridgeShared>,
 }
 
 impl<T> BridgeReceiver<T> {
@@ -148,7 +147,6 @@ pub(crate) fn channel<T>() -> (BridgeSender<T>, BridgeReceiver<T>) {
     let shared = Arc::new(BridgeShared {
         waker: Mutex::new(None),
         receiver_dropped: Mutex::new(false),
-        _marker: std::marker::PhantomData,
     });
     (
         BridgeSender {
@@ -312,7 +310,7 @@ mod tests {
         future: &mut F,
         waker: &Waker,
     ) -> Poll<F::Output> {
-        future.poll(&mut TaskContext::from_waker(waker))
+        std::pin::Pin::new(future).poll(&mut TaskContext::from_waker(waker))
     }
 
     /// Drive a recv future to completion with a yield loop: the

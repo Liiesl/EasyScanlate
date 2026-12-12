@@ -102,6 +102,29 @@ enum PendingWork {
     Threaded(ThreadProducer),
 }
 
+/// One popped job ready to run: a future for the background
+/// executor, or the receiver of its bridge-thread producer.
+enum Launch {
+    Future {
+        job_id: u64,
+        future: Pin<Box<dyn Future<Output = EngineOutcome> + Send>>,
+    },
+    Threaded {
+        job_id: u64,
+        owner: OwnerId,
+        rx: crate::services::bridge::BridgeReceiver<EngineOutcome>,
+    },
+}
+
+impl Launch {
+    fn job_id(&self) -> u64 {
+        match self {
+            Launch::Future { job_id, .. } => *job_id,
+            Launch::Threaded { job_id, .. } => *job_id,
+        }
+    }
+}
+
 struct JobSlot {
     owner: OwnerId,
     snapshot: SettingsSnapshot,
@@ -290,8 +313,25 @@ impl EngineDispatch {
     /// cancelled queued job is completed and skipped here).
     #[allow(dead_code)]
     pub(crate) fn dispatch_pending(&self, cx: &mut App) {
-        while let Some((job_id, factory)) = self.launch_next() {
-            let task = cx.spawn(factory);
+        while let Some(launch) = self.launch_next() {
+            let job_id = launch.job_id();
+            let this = self.clone();
+            let task = match launch {
+                Launch::Future { future, .. } => {
+                    cx.spawn(async move |cx| {
+                        let outcome = cx.background_spawn(future).await;
+                        this.finish_job(cx, job_id, Some(outcome));
+                    })
+                }
+                Launch::Threaded { owner, mut rx, .. } => {
+                    cx.spawn(async move |cx| {
+                        while let Some(outcome) = rx.recv().await {
+                            this.deliver(cx, owner, outcome);
+                        }
+                        this.finish_job(cx, job_id, None);
+                    })
+                }
+            };
             self.store_task(job_id, task);
         }
     }
@@ -299,23 +339,37 @@ impl EngineDispatch {
     /// dispatch_pending from a consumer task context (the
     /// completion tail runs inside the finishing job's own
     /// foreground task, whose context is AsyncApp, not App).
+    /// Same loop as dispatch_pending over the async context.
     fn dispatch_pending_async(&self, cx: &mut AsyncApp) {
-        while let Some((job_id, factory)) = self.launch_next() {
-            let task = cx.spawn(factory);
+        while let Some(launch) = self.launch_next() {
+            let job_id = launch.job_id();
+            let this = self.clone();
+            let task = match launch {
+                Launch::Future { future, .. } => {
+                    cx.spawn(async move |cx| {
+                        let outcome = cx.background_spawn(future).await;
+                        this.finish_job(cx, job_id, Some(outcome));
+                    })
+                }
+                Launch::Threaded { owner, mut rx, .. } => {
+                    cx.spawn(async move |cx| {
+                        while let Some(outcome) = rx.recv().await {
+                            this.deliver(cx, owner, outcome);
+                        }
+                        this.finish_job(cx, job_id, None);
+                    })
+                }
+            };
             self.store_task(job_id, task);
         }
     }
 
-    /// Pop the next dispatchable job and build its consumer
-    /// factory: a closure that, given the foreground async
-    /// context, spawns the job body as a future. Returns None
-    /// when no pending job fits the remaining weight.
-    fn launch_next(
-        &self,
-    ) -> Option<(
-        u64,
-        Box<dyn FnOnce(&mut AsyncApp) -> Pin<Box<dyn Future<Output = ()> + Send>>> ,
-    )> {
+    /// Pop the next dispatchable job and prepare its launch:
+    /// the work future ready for background_spawn, or the
+    /// bridge receiver for a threaded producer (spawned here).
+    /// Returns None when no pending job fits the remaining
+    /// weight; cancelled queued jobs are completed and skipped.
+    fn launch_next(&self) -> Option<Launch> {
         loop {
             let job = self.engines.lock().queue.try_pop_dispatchable()?;
             let taken = {
@@ -340,35 +394,19 @@ impl EngineDispatch {
                 continue;
             };
             let job_id = job.id;
-            let this = self.clone();
-            let factory: Box<
-                dyn FnOnce(&mut AsyncApp) -> Pin<Box<dyn Future<Output = ()> + Send>>,
-            > = match work {
-                PendingWork::Future(work_factory) => {
-                    let future = work_factory(job.clone(), snapshot);
-                    Box::new(move |cx: &mut AsyncApp| {
-                        Box::pin(async move {
-                            let outcome = cx.background_spawn(future).await;
-                            this.finish_job(cx, job_id, Some(outcome));
-                        }) as Pin<Box<dyn Future<Output = ()> + Send>>
-                    })
+            return Some(match work {
+                PendingWork::Future(factory) => {
+                    let future = factory(job.clone(), snapshot);
+                    Launch::Future { job_id, future }
                 }
                 PendingWork::Threaded(producer) => {
-                    let mut rx = spawn_thread_with_cancel(
+                    let rx = spawn_thread_with_cancel(
                         move |tx, flag| producer(job.clone(), snapshot, tx, flag),
                         cancel,
                     );
-                    Box::new(move |cx: &mut AsyncApp| {
-                        Box::pin(async move {
-                            while let Some(outcome) = rx.recv().await {
-                                this.deliver(cx, owner, outcome);
-                            }
-                            this.finish_job(cx, job_id, None);
-                        }) as Pin<Box<dyn Future<Output = ()> + Send>>
-                    })
+                    Launch::Threaded { job_id, owner, rx }
                 }
-            };
-            return Some((job_id, factory));
+            });
         }
     }
 
@@ -547,7 +585,7 @@ mod tests {
     use easyscanlate_engine_pool::{EngineOutcome, JobKind, OcrMode, OwnerId};
     use easyscanlate_settings::InpaintBackend;
 
-    use crate::services::engine_dispatch::{EngineDispatch, JobGuard};
+    use crate::services::engine_dispatch::EngineDispatch;
     use crate::settings_state::{SettingsSnapshot, SettingsState};
     use crate::shell::services::EngineHandle;
 
