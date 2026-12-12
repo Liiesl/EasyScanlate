@@ -41,12 +41,16 @@
 //! Series assignment landed in #108 (series.rs): a picker
 //! entity owned by this dialog replaces the plain series
 //! input; its pending selection becomes the create request's
-//! series, and its surfaced errors block submit. Later
-//! modules extend this entity through the setters below
-//! instead of duplicating state.
+//! series, and its surfaced errors block submit. NP-01 added
+//! the destination seam: set_destination records the .mmtl
+//! path picked through the "Save to" Change link, gates the
+//! Create button until one exists, and seeds a blank project
+//! name from the picked file stem. Later modules extend this
+//! entity through the setters below instead of duplicating
+//! state.
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
@@ -94,6 +98,9 @@ pub(crate) struct NewProjectCreateRequest {
     /// Trimmed typed source path (image or folder). Empty when
     /// intake supplied candidate images instead (#107).
     pub(crate) path: String,
+    /// Chosen .mmtl save location (NP-01: legacy "Save to"
+    /// picker; Create stays gated until one exists).
+    pub(crate) destination: PathBuf,
     /// Series resolved through the unified settings series
     /// service: None means standalone (blank always does).
     pub(crate) series: Option<String>,
@@ -102,6 +109,18 @@ pub(crate) struct NewProjectCreateRequest {
     /// Candidate source images supplied by intake (#107);
     /// empty while only a typed path is present.
     pub(crate) images: Vec<PathBuf>,
+}
+
+/// Project name offered by a picked save location: the file
+/// stem, trimmed, unless it is the save dialog's literal
+/// "project" default (legacy handle_location_picked parity).
+fn destination_name_stem(destination: &Path) -> Option<String> {
+    destination
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(str::trim)
+        .filter(|stem| !stem.is_empty() && *stem != "project")
+        .map(str::to_string)
 }
 
 /// Retained entity for the New Project dialog. Created once by
@@ -118,6 +137,13 @@ pub(crate) struct NewProjectDialog {
     attempted: bool,
     existing_project_names: Vec<SharedString>,
     image_paths: Vec<PathBuf>,
+    /// Chosen .mmtl save location (NP-01). None until the user
+    /// picks one through the "Save to" Change link; Create is
+    /// gated while it is None.
+    destination: Option<PathBuf>,
+    /// Focus target of the "Save to" Change link, used when a
+    /// blocked submit focuses the destination field.
+    destination_focus: FocusHandle,
     /// Intake state (#107): drop-zone hover, thumbnail strip,
     /// generation guard, and retained picker/scan/decode tasks.
     intake: NewProjectIntake,
@@ -144,6 +170,7 @@ impl NewProjectDialog {
     ) -> Self {
         let inputs = NewProjectInputs::new(window, cx);
         let series_picker = cx.new(|cx| SeriesPicker::new(window, cx, available_series));
+        let destination_focus = cx.focus_handle();
         let mut subscriptions = Vec::with_capacity(3);
         for (field, input) in [
             (NewProjectField::Name, inputs.name()),
@@ -175,6 +202,8 @@ impl NewProjectDialog {
             attempted: false,
             existing_project_names,
             image_paths: Vec::new(),
+            destination: None,
+            destination_focus,
             intake: NewProjectIntake::default(),
             invoking_focus: None,
             dialog_id: None,
@@ -206,6 +235,48 @@ impl NewProjectDialog {
     /// Intake (#107) owns filling this list.
     pub(crate) fn image_paths(&self) -> &[PathBuf] {
         &self.image_paths
+    }
+
+    /// The chosen .mmtl save location (NP-01); None until picked.
+    pub(crate) fn destination(&self) -> Option<&Path> {
+        self.destination.as_deref()
+    }
+
+    /// Record a picked .mmtl save location (NP-01 "Save to").
+    /// Legacy parity (handle_location_picked): a blank project
+    /// name is auto-filled from the picked file stem (the save
+    /// dialog's literal "project" default is ignored). Recomputes
+    /// or clears the destination error, and notifies only when
+    /// visible state actually changed.
+    pub(crate) fn set_destination(
+        &mut self,
+        destination: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.destination.as_ref() != Some(&destination);
+        self.destination = Some(destination.clone());
+        let mut notify = changed;
+        if self.inputs.name_value(cx).trim().is_empty()
+            && let Some(stem) = destination_name_stem(&destination)
+        {
+            self.inputs.name().update(cx, |state, cx| {
+                state.set_value(stem, window, cx);
+            });
+            notify = true;
+        }
+        if self.attempted {
+            let errors = self.compute_errors(cx);
+            if errors != self.errors {
+                self.errors = errors;
+                notify = true;
+            }
+        } else if self.errors.clear(NewProjectField::Destination) {
+            notify = true;
+        }
+        if notify {
+            cx.notify();
+        }
     }
 
     /// Retained intake state (#107 pickers, paste, drop-zone,
@@ -302,6 +373,9 @@ impl NewProjectDialog {
             this.invoking_focus = invoking_focus.clone();
             this.errors = NewProjectFieldErrors::default();
             this.attempted = false;
+            // Legacy opens with no location: every opening must
+            // choose where to save before Create is usable.
+            this.destination = None;
             cx.notify();
         });
         if let Some(handle) = &invoking_focus {
@@ -419,6 +493,7 @@ impl NewProjectDialog {
         validate_new_project(
             &name,
             &path,
+            self.destination.as_deref(),
             &language,
             &self.image_paths,
             &self.existing_project_names,
@@ -436,6 +511,12 @@ impl NewProjectDialog {
         NewProjectCreateRequest {
             name: self.inputs.name_value(cx).trim().to_string(),
             path: self.inputs.path_value(cx).trim().to_string(),
+            // Validation guarantees a destination by submit time;
+            // the fallback keeps this total for defensive reuse.
+            destination: self
+                .destination()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("project.mmtl")),
             // The picker resolves its pending selection through
             // the unified settings series service (issue #100):
             // blank means standalone, case preserved. Never
@@ -453,6 +534,9 @@ impl NewProjectDialog {
             }
             Some(NewProjectField::Path) | Some(NewProjectField::Images) => {
                 self.inputs.path().read(cx).focus_handle(cx).focus(window, cx);
+            }
+            Some(NewProjectField::Destination) => {
+                self.destination_focus.focus(window, cx);
             }
             Some(NewProjectField::Series) => {
                 self.series_picker
@@ -511,11 +595,68 @@ impl Render for NewProjectDialog {
         // Explorer drags highlight its border while hovering
         // and drop onto it anywhere in the dialog. Handlers
         // live in drop_zone.rs; state lives in intake.
+        let theme = cx.theme();
         let drop_border = if self.intake.drop_zone.hovered {
-            cx.theme().primary
+            theme.primary
         } else {
-            cx.theme().border
+            theme.border
         };
+        // "Save to" (NP-01): the chosen .mmtl location with the
+        // legacy Change link, inside a summary card. Create stays
+        // disabled until a location exists.
+        let destination_label = self
+            .destination()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "Choose where to save the project".to_string());
+        let destination_color = if self.destination().is_some() {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        };
+        let mut save_to = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_sm().child("Save to"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.secondary)
+                    .px_3()
+                    .py_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .text_color(destination_color)
+                            .child(destination_label),
+                    )
+                    .child(
+                        Button::new("new-project-change-destination")
+                            .ghost()
+                            .label("Change")
+                            .track_focus(&self.destination_focus)
+                            .on_click(cx.listener(|this, _event, window, cx| {
+                                super::intake::pick_destination(this, window, cx);
+                            })),
+                    ),
+            );
+        if let Some(error) = self.errors.destination.clone() {
+            save_to = save_to.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.danger)
+                    .child(error),
+            );
+        }
+        let can_create = self.destination().is_some();
         let mut form = div()
             .flex()
             .flex_col()
@@ -591,6 +732,7 @@ impl Render for NewProjectDialog {
                 self.errors.language.as_ref(),
                 cx,
             ))
+            .child(save_to)
             .child(self.series_picker.clone());
         if let Some(images_error) = self.errors.images.clone() {
             form = form.child(
@@ -617,6 +759,7 @@ impl Render for NewProjectDialog {
                     Button::new("new-project-create")
                         .primary()
                         .label("Create project")
+                        .disabled(!can_create)
                         .on_click(cx.listener(|this, _event, window, cx| {
                             if this.submit(window, cx) {
                                 this.close_dialog(window, cx);
@@ -629,7 +772,7 @@ impl Render for NewProjectDialog {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use gpui_kit::component::button::Button;
     use gpui_kit::test::TestWindowExt as _;
@@ -702,11 +845,27 @@ mod tests {
                 }
                 NewProjectField::Language => inputs.language().clone(),
                 NewProjectField::Images => inputs.path().clone(),
+                NewProjectField::Destination => {
+                    unreachable!("the destination has no text input")
+                }
             }
         });
         let value = value.to_string();
         cx.update(|window, cx| {
             input.update(cx, |state, cx| state.set_value(value, window, cx));
+        });
+    }
+
+    fn choose_destination(
+        cx: &mut VisualTestContext,
+        dialog: &Entity<NewProjectDialog>,
+        path: &str,
+    ) {
+        let path = PathBuf::from(path);
+        cx.update(|window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.set_destination(path, window, cx);
+            });
         });
     }
 
@@ -798,8 +957,74 @@ mod tests {
             errors.path.as_deref(),
             Some("Enter an image or folder path, or add images.")
         );
+        assert_eq!(
+            errors.destination.as_deref(),
+            Some("Choose where to save the project.")
+        );
         assert!(errors.language.is_none(), "default Korean is valid");
         assert_eq!(errors.first_error_field(), Some(NewProjectField::Name));
+    }
+
+    /// NP-01 interaction: the Create button is disabled until a
+    /// "Save to" location exists, then enables without a reopen.
+    #[gpui_kit::test]
+    fn destination_gates_the_create_button(cx: &mut TestAppContext) {
+        let (dialog, _recorder, cx) = setup(cx);
+        cx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            cx.update(|window, _cx| window.find("new-project-create").disabled()),
+            Some(true),
+            "Create must be disabled while no save location is chosen"
+        );
+        assert!(
+            cx.update(|window, _cx| window.find("new-project-change-destination"))
+                .visible(),
+            "the Save to Change link must be on screen"
+        );
+
+        choose_destination(cx, &dialog, "books/Chapter 1.mmtl");
+        cx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            cx.update(|window, _cx| window.find("new-project-create").disabled()),
+            Some(false),
+            "choosing a location must enable Create"
+        );
+    }
+
+    /// NP-01: a picked destination auto-fills an untouched name from
+    /// its file stem (legacy handle_location_picked) but never
+    /// overwrites a name the user typed.
+    #[gpui_kit::test]
+    fn picked_destination_autofills_only_a_blank_name(cx: &mut TestAppContext) {
+        let (dialog, _recorder, cx) = setup(cx);
+        choose_destination(cx, &dialog, "books/Chapter 3.mmtl");
+        let name = dialog.read_with(cx, |dialog, cx| {
+            dialog.inputs().name_value(cx).to_string()
+        });
+        assert_eq!(name, "Chapter 3", "blank name must follow the picked stem");
+        assert_eq!(
+            dialog.read_with(cx, |dialog, _cx| dialog.destination().map(|p| p.to_path_buf())),
+            Some(PathBuf::from("books/Chapter 3.mmtl"))
+        );
+
+        set_input(cx, &dialog, NewProjectField::Name, "Custom name");
+        choose_destination(cx, &dialog, "books/Other.mmtl");
+        let name = dialog.read_with(cx, |dialog, cx| {
+            dialog.inputs().name_value(cx).to_string()
+        });
+        assert_eq!(name, "Custom name", "a typed name must be preserved");
+    }
+
+    /// NP-01: the legacy save dialog's literal "project" default
+    /// must not become the project name.
+    #[test]
+    fn destination_name_stem_ignores_the_project_default() {
+        assert_eq!(
+            destination_name_stem(Path::new("books/Chapter 3.mmtl")),
+            Some("Chapter 3".to_string())
+        );
+        assert_eq!(destination_name_stem(Path::new("books/project.mmtl")), None);
+        assert_eq!(destination_name_stem(Path::new("books/  .mmtl")), None);
     }
 
     #[gpui_kit::test]
@@ -838,6 +1063,7 @@ mod tests {
         let (dialog, recorder, cx) = setup(cx);
         set_input(cx, &dialog, NewProjectField::Name, "  Chapter 1 ");
         set_input(cx, &dialog, NewProjectField::Path, " pages/vol1 ");
+        choose_destination(cx, &dialog, "books/Chapter 1.mmtl");
         select_series(cx, &dialog, Some("Solo".to_string()));
         set_input(cx, &dialog, NewProjectField::Language, "japanese");
         dialog.update(cx, |dialog, cx| {
@@ -850,6 +1076,7 @@ mod tests {
             vec![NewProjectDialogEvent::CreateRequested(NewProjectCreateRequest {
                 name: "Chapter 1".to_string(),
                 path: "pages/vol1".to_string(),
+                destination: PathBuf::from("books/Chapter 1.mmtl"),
                 // Normalized through the settings series service:
                 // trimmed, case preserved.
                 series: Some("Solo".to_string()),
@@ -866,6 +1093,7 @@ mod tests {
         let (dialog, recorder, cx) = setup(cx);
         set_input(cx, &dialog, NewProjectField::Name, "Chapter 1");
         set_input(cx, &dialog, NewProjectField::Path, "pages/");
+        choose_destination(cx, &dialog, "books/Chapter 1.mmtl");
         assert!(submit(cx, &dialog));
         cx.run_until_parked();
         let binding = events(cx, &recorder);
@@ -882,6 +1110,7 @@ mod tests {
         let (dialog, recorder, cx) = setup(cx);
         set_input(cx, &dialog, NewProjectField::Name, "Chapter 1");
         set_input(cx, &dialog, NewProjectField::Path, "pages/");
+        choose_destination(cx, &dialog, "books/Chapter 1.mmtl");
 
         // Drive the picker into its duplicate-name error state:
         // "Solo" is already a known series (#108).

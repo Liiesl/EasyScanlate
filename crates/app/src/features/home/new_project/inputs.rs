@@ -9,11 +9,12 @@
 //! into this one retained shape; plan section 8.4).
 //!
 //! Validation lives here as a pure function over the field values
-//! plus the two caller-supplied lists (existing project names for
-//! the duplicate check, candidate source images for the
-//! unsupported-image check). Field errors are per-field so the
-//! dialog can show each message under its own control and block
-//! submit until every field passes.
+//! plus the caller-supplied lists (existing project names for the
+//! duplicate check, candidate source images for the
+//! unsupported-image check) and the chosen destination (NP-01:
+//! parity with Iced's "Save to" field). Field errors are per-field
+//! so the dialog can show each message under its own control and
+//! block submit until every field passes.
 //!
 //! Boundaries owned by later issues, deliberately not built here:
 //!
@@ -115,6 +116,7 @@ impl NewProjectInputs {
 pub(crate) enum NewProjectField {
     Name,
     Path,
+    Destination,
     Series,
     Language,
     Images,
@@ -128,6 +130,7 @@ pub(crate) enum NewProjectField {
 pub(crate) struct NewProjectFieldErrors {
     pub(crate) name: Option<SharedString>,
     pub(crate) path: Option<SharedString>,
+    pub(crate) destination: Option<SharedString>,
     pub(crate) series: Option<SharedString>,
     pub(crate) language: Option<SharedString>,
     pub(crate) images: Option<SharedString>,
@@ -138,6 +141,7 @@ impl NewProjectFieldErrors {
     pub(crate) fn is_valid(&self) -> bool {
         self.name.is_none()
             && self.path.is_none()
+            && self.destination.is_none()
             && self.series.is_none()
             && self.language.is_none()
             && self.images.is_none()
@@ -148,6 +152,7 @@ impl NewProjectFieldErrors {
         match field {
             NewProjectField::Name => self.name.as_ref(),
             NewProjectField::Path => self.path.as_ref(),
+            NewProjectField::Destination => self.destination.as_ref(),
             NewProjectField::Series => self.series.as_ref(),
             NewProjectField::Language => self.language.as_ref(),
             NewProjectField::Images => self.images.as_ref(),
@@ -160,6 +165,7 @@ impl NewProjectFieldErrors {
         let slot = match field {
             NewProjectField::Name => &mut self.name,
             NewProjectField::Path => &mut self.path,
+            NewProjectField::Destination => &mut self.destination,
             NewProjectField::Series => &mut self.series,
             NewProjectField::Language => &mut self.language,
             NewProjectField::Images => &mut self.images,
@@ -173,6 +179,7 @@ impl NewProjectFieldErrors {
         let slot = match field {
             NewProjectField::Name => &mut self.name,
             NewProjectField::Path => &mut self.path,
+            NewProjectField::Destination => &mut self.destination,
             NewProjectField::Series => &mut self.series,
             NewProjectField::Language => &mut self.language,
             NewProjectField::Images => &mut self.images,
@@ -188,6 +195,7 @@ impl NewProjectFieldErrors {
         [
             NewProjectField::Name,
             NewProjectField::Path,
+            NewProjectField::Destination,
             NewProjectField::Series,
             NewProjectField::Language,
             NewProjectField::Images,
@@ -229,6 +237,8 @@ pub(crate) fn is_supported_image_path(path: &Path) -> bool {
 /// - path: a typed source path is required unless candidate
 ///   images were supplied by intake (#107 pickers fill
 ///   image_paths without typing a path).
+/// - destination: a .mmtl save location is required (NP-01:
+///   legacy Iced gated Create on the picker-selected location).
 /// - language: required and one of SUPPORTED_LANGUAGES.
 /// - images: every candidate image must have a supported
 ///   extension; the first offender is named.
@@ -239,6 +249,7 @@ pub(crate) fn is_supported_image_path(path: &Path) -> bool {
 pub(crate) fn validate_new_project(
     name: &str,
     path: &str,
+    destination: Option<&Path>,
     language: &str,
     image_paths: &[PathBuf],
     existing_names: &[SharedString],
@@ -260,6 +271,12 @@ pub(crate) fn validate_new_project(
     if path.trim().is_empty() && image_paths.is_empty() {
         errors.path = Some(SharedString::from(
             "Enter an image or folder path, or add images.",
+        ));
+    }
+
+    if destination.is_none() {
+        errors.destination = Some(SharedString::from(
+            "Choose where to save the project.",
         ));
     }
 
@@ -292,6 +309,9 @@ pub(crate) fn validate_new_project(
 mod tests {
     use super::*;
 
+    /// Validate a form with a chosen location: every helper call
+    /// below carries one unless the test is about the destination
+    /// itself (validate_with_destination).
     fn validate(
         name: &str,
         path: &str,
@@ -299,9 +319,28 @@ mod tests {
         images: &[&str],
         existing: &[&str],
     ) -> NewProjectFieldErrors {
+        validate_with_destination(
+            name,
+            path,
+            Some(Path::new("books/Chapter 1.mmtl")),
+            language,
+            images,
+            existing,
+        )
+    }
+
+    fn validate_with_destination(
+        name: &str,
+        path: &str,
+        destination: Option<&Path>,
+        language: &str,
+        images: &[&str],
+        existing: &[&str],
+    ) -> NewProjectFieldErrors {
         validate_new_project(
             name,
             path,
+            destination,
             language,
             &images.iter().map(|path| PathBuf::from(*path)).collect::<Vec<_>>(),
             &existing
@@ -353,6 +392,39 @@ mod tests {
         let with_images = validate("Chapter 1", "", "Korean", &["a.png"], &[]);
         assert!(with_images.path.is_none(), "picked images count as a path");
         assert!(with_images.is_valid());
+    }
+
+    #[test]
+    fn missing_destination_is_a_destination_field_error() {
+        // NP-01: Create stays gated until a save location exists;
+        // submit mirrors that as a per-field error.
+        let errors = validate_with_destination(
+            "Chapter 1",
+            "pages/",
+            None,
+            "Korean",
+            &[],
+            &[],
+        );
+        assert_eq!(
+            errors.destination.as_deref(),
+            Some("Choose where to save the project.")
+        );
+        assert_eq!(
+            errors.first_error_field(),
+            Some(NewProjectField::Destination)
+        );
+        assert!(!errors.is_valid());
+        let chosen = validate_with_destination(
+            "Chapter 1",
+            "pages/",
+            Some(Path::new("books/Chapter 1.mmtl")),
+            "Korean",
+            &[],
+            &[],
+        );
+        assert!(chosen.destination.is_none());
+        assert!(chosen.is_valid());
     }
 
     #[test]

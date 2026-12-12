@@ -291,6 +291,46 @@ pub(crate) fn pick_folder(dialog: &mut NewProjectDialog, cx: &mut Context<NewPro
     dialog.intake_mut().pick_task = Some(task);
 }
 
+/// Pick the .mmtl save location with the native save dialog
+/// (NP-01: the legacy "Save to" Change link). The suggested file
+/// name follows the typed project name (sanitized stem) and the
+/// dialog opens in the first source image's folder; cancelling
+/// the picker is a silent no-op. The completion records the path
+/// through set_destination, which also auto-fills a blank name.
+pub(crate) fn pick_destination(
+    dialog: &mut NewProjectDialog,
+    window: &mut Window,
+    cx: &mut Context<NewProjectDialog>,
+) {
+    let name = dialog.inputs().name_value(cx);
+    let file_name = format!("{}.mmtl", super::create::safe_project_file_stem(&name));
+    let default_dir = dialog
+        .image_paths()
+        .first()
+        .and_then(|image| image.parent())
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf);
+    let window_handle = window.window_handle();
+    let task = cx.spawn(async move |this, cx| {
+        let mut picker = rfd::AsyncFileDialog::new()
+            .add_filter("EasyScanlate project", &["mmtl"])
+            .set_file_name(&file_name);
+        if let Some(dir) = default_dir {
+            picker = picker.set_directory(dir);
+        }
+        let Some(file) = picker.save_file().await else {
+            return;
+        };
+        let destination = file.path().to_path_buf();
+        let _ = cx.update_window(window_handle, move |_, window, cx| {
+            let _ = this.update(cx, |dialog, cx| {
+                dialog.set_destination(destination, window, cx);
+            });
+        });
+    });
+    dialog.intake_mut().pick_task = Some(task);
+}
+
 /// Validate the typed/pasted path currently in the path input
 /// (Load button / Enter in the path field). Empty text is an
 /// immediate field error; resolution runs on the background

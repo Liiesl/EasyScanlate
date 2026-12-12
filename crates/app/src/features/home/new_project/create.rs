@@ -5,15 +5,17 @@
 //! saved `.mmtl` project. It owns the blocking part so the shell can
 //! run it on the background executor: resolve the source images,
 //! probe their dimensions, build the pure [`Project`] (series
-//! assigned), choose a destination, and write the archive through the
-//! one project disk seam (`features::project::io::save_project_to_disk`).
+//! assigned), resolve the picked destination, and write the archive
+//! through the one project disk seam
+//! (`features::project::io::save_project_to_disk`).
 //!
-//! Destination (no project-location field exists in the GPUI dialog):
-//! the project is saved beside its source - inside a typed source
-//! folder, or in the first source image's folder - as
-//! `<project name>.mmtl`, with a ` (n)` suffix when that file already
-//! exists. The shell opens the saved file through the normal
-//! document-tab loader, which records it in recents/series.
+//! Destination (NP-01): the request carries the .mmtl path the user
+//! picked through the dialog's "Save to" field (legacy Iced
+//! `project_location`). The extension is appended when the save
+//! dialog omitted it, and a ` (n)` suffix is used when that file
+//! already exists, so a create never overwrites another project. The
+//! shell opens the saved file through the normal document-tab loader,
+//! which records it in recents/series.
 //!
 //! Language: the request carries the validated canonical original
 //! language (Korean/Japanese/Chinese). The pure `Project` has no
@@ -98,44 +100,37 @@ fn source_images(request: &NewProjectCreateRequest) -> Result<Vec<PathBuf>, Stri
     Ok(images)
 }
 
-/// Directory the new `.mmtl` is written to: a typed source folder
-/// itself, the typed image file's folder, or the first source image's
-/// folder. Relative paths with no parent fall back to the process
-/// working directory (the process would write there anyway).
-fn source_directory(request: &NewProjectCreateRequest, images: &[PathBuf]) -> Option<PathBuf> {
-    let typed = clean_path_text(&request.path);
-    if !typed.is_empty() {
-        let path = PathBuf::from(&typed);
-        if path.is_dir() {
-            return Some(path);
-        }
-        if path.is_file()
-            && let Some(parent) = path
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            return Some(parent.to_path_buf());
-        }
+/// The picked save path with a `.mmtl` extension (legacy
+/// handle_create appended one when the save dialog omitted it;
+/// the extension check is case-insensitive).
+fn with_project_extension(path: &Path) -> PathBuf {
+    if path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mmtl"))
+    {
+        return path.to_path_buf();
     }
-    images
-        .first()
-        .and_then(|image| image.parent())
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .or_else(|| std::env::current_dir().ok())
+    let mut os = path.as_os_str().to_owned();
+    os.push(".mmtl");
+    PathBuf::from(os)
 }
 
-/// `dir/<stem>.mmtl`, then `dir/<stem> (1).mmtl`, ... until an unused
-/// name is found. Never overwrites an existing project file.
-fn unique_project_path(dir: &Path, name: &str) -> PathBuf {
-    let stem = safe_project_file_stem(name);
-    let candidate = dir.join(format!("{stem}.mmtl"));
-    if !candidate.exists() {
-        return candidate;
+/// The chosen destination, then `<stem> (1).mmtl`, ... beside it until
+/// an unused name is found. Never overwrites an existing project file.
+fn unique_destination(path: &Path) -> PathBuf {
+    let destination = with_project_extension(path);
+    if !destination.exists() {
+        return destination;
     }
+    let parent = destination.parent().unwrap_or_else(|| Path::new(""));
+    let stem = destination
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(FALLBACK_FILE_STEM);
     let mut suffix = 1u32;
     loop {
-        let candidate = dir.join(format!("{stem} ({suffix}).mmtl"));
+        let candidate = parent.join(format!("{stem} ({suffix}).mmtl"));
         if !candidate.exists() {
             return candidate;
         }
@@ -171,11 +166,14 @@ pub(crate) fn create_project(
     if pages.is_empty() {
         return Err("No readable images found.".to_string());
     }
-    let directory = source_directory(request, &images)
-        .ok_or_else(|| "Couldn't determine where to save the project.".to_string())?;
-    std::fs::create_dir_all(&directory)
-        .map_err(|error| format!("create {}: {error}", directory.display()))?;
-    let destination = unique_project_path(&directory, &request.name);
+    let destination = unique_destination(&request.destination);
+    if let Some(directory) = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(directory)
+            .map_err(|error| format!("create {}: {error}", directory.display()))?;
+    }
 
     let mut project = Project::new();
     project.set_series(request.series.clone());
@@ -228,10 +226,11 @@ mod tests {
         .expect("write png");
     }
 
-    fn request(name: &str, path: &str) -> NewProjectCreateRequest {
+    fn request(name: &str, path: &str, destination: &Path) -> NewProjectCreateRequest {
         NewProjectCreateRequest {
             name: name.to_string(),
             path: path.to_string(),
+            destination: destination.to_path_buf(),
             series: Some("Solo".to_string()),
             language: SharedString::from("Japanese"),
             images: Vec::new(),
@@ -246,22 +245,33 @@ mod tests {
         assert_eq!(safe_project_file_stem(""), "project");
     }
 
-    /// Acceptance core: a folder of images becomes a saved .mmtl with
-    /// every page, its probed dimensions, and the request's series.
-    /// Language is carried in the result (the pure Project has no
-    /// language slot - see the module docs).
+    /// Acceptance core: a folder of images becomes a saved .mmtl at
+    /// the picked "Save to" location (NP-01) with every page, its
+    /// probed dimensions, and the request's series. Language is
+    /// carried in the result (the pure Project has no language slot
+    /// - see the module docs).
     #[test]
-    fn create_project_saves_folder_images_with_dimensions_and_series() {
-        let dir = temp_dir("folder");
-        write_png(&dir.join("2.png"), 4, 3);
-        write_png(&dir.join("10.png"), 6, 5);
+    fn create_project_saves_folder_images_to_the_chosen_destination() {
+        let src = temp_dir("folder-src");
+        let out = temp_dir("folder-out");
+        write_png(&src.join("2.png"), 4, 3);
+        write_png(&src.join("10.png"), 6, 5);
+        let destination = out.join("Chapter 1");
 
-        let created = create_project(&request("Chapter 1", &dir.to_string_lossy()))
-            .expect("project created");
+        let created = create_project(&request(
+            "Chapter 1",
+            &src.to_string_lossy(),
+            &destination,
+        ))
+        .expect("project created");
         assert_eq!(created.image_count, 2);
         assert_eq!(created.language, "Japanese");
-        assert_eq!(created.path, dir.join("Chapter 1.mmtl"));
+        assert_eq!(created.path, out.join("Chapter 1.mmtl"));
         assert!(created.path.exists(), "the .mmtl was written");
+        assert!(
+            !src.join("Chapter 1.mmtl").exists(),
+            "the project must be written to the picker's location, not beside the source"
+        );
 
         let loaded = load_project_from_disk(&created.path).expect("created project loads");
         assert_eq!(loaded.project.series(), Some("Solo"));
@@ -274,43 +284,78 @@ mod tests {
             .collect();
         assert_eq!(dimensions, vec![(4.0, 3.0), (6.0, 5.0)]);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&out);
     }
 
-    /// A second create in the same folder never overwrites the first
-    /// project: the destination takes the ` (1)` suffix.
+    /// The picked path is used verbatim when it already ends in
+    /// .mmtl (case-insensitive), and its folder is created.
+    #[test]
+    fn create_project_accepts_an_explicit_mmtl_destination() {
+        let src = temp_dir("explicit-src");
+        let out = temp_dir("explicit-out").join("nested");
+        write_png(&src.join("001.png"), 2, 2);
+
+        let created = create_project(&request(
+            "Chapter",
+            &src.to_string_lossy(),
+            &out.join("Picked.MMTL"),
+        ))
+        .expect("project created");
+        assert_eq!(created.path, out.join("Picked.MMTL"));
+        assert!(created.path.exists());
+
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(out.parent().expect("temp parent"));
+    }
+
+    /// A second create at the same destination never overwrites the
+    /// first project: the path takes the ` (1)` suffix.
     #[test]
     fn create_project_never_overwrites_an_existing_file() {
-        let dir = temp_dir("unique");
-        write_png(&dir.join("001.png"), 2, 2);
+        let src = temp_dir("unique-src");
+        let out = temp_dir("unique-out");
+        write_png(&src.join("001.png"), 2, 2);
+        let destination = out.join("Chapter.mmtl");
 
-        let first = create_project(&request("Chapter", &dir.to_string_lossy()))
-            .expect("first project");
-        let second = create_project(&request("Chapter", &dir.to_string_lossy()))
-            .expect("second project");
+        let first = create_project(&request(
+            "Chapter",
+            &src.to_string_lossy(),
+            &destination,
+        ))
+        .expect("first project");
+        let second = create_project(&request(
+            "Chapter",
+            &src.to_string_lossy(),
+            &destination,
+        ))
+        .expect("second project");
         assert_ne!(first.path, second.path);
-        assert_eq!(second.path, dir.join("Chapter (1).mmtl"));
+        assert_eq!(second.path, out.join("Chapter (1).mmtl"));
         assert!(first.path.exists() && second.path.exists());
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&out);
     }
 
     /// Intake-supplied candidate images win over the typed path and
     /// are sorted/deduplicated before probing.
     #[test]
     fn create_project_uses_intake_images_and_dedups() {
-        let dir = temp_dir("candidates");
-        let a = dir.join("a.png");
-        let b = dir.join("b.png");
+        let src = temp_dir("candidates");
+        let out = temp_dir("candidates-out");
+        let a = src.join("a.png");
+        let b = src.join("b.png");
         write_png(&a, 3, 3);
         write_png(&b, 5, 5);
 
-        let mut create = request("Candidates", "");
+        let mut create = request("Candidates", "", &out.join("Candidates.mmtl"));
         create.images = vec![b.clone(), a.clone(), a.clone()];
         let created = create_project(&create).expect("project created");
         assert_eq!(created.image_count, 2);
-        assert_eq!(created.path, dir.join("Candidates.mmtl"));
+        assert_eq!(created.path, out.join("Candidates.mmtl"));
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&out);
     }
 }
