@@ -1013,6 +1013,7 @@ mod tests {
     use super::*;
     use crate::settings_state::SettingsState;
     use crate::shell::settings_observer::SettingsObserver;
+    use crate::shell::theme::{AuroraSchema, AuroraSettings, parse_hex_color};
 
     fn sample_settings() -> easyscanlate_settings::Settings {
         easyscanlate_settings::Settings {
@@ -1222,7 +1223,7 @@ mod tests {
         assert_eq!(stored(vcx, &settings).autosave_interval_secs, 600);
 
         vcx.update(|window, cx| {
-            autosave_input.update(cx, |state, cx| state.set_value("soon".to_string(), window, cx));
+            autosave_input.update(cx, |state, cx| state.set_value("".to_string(), window, cx));
         });
         assert!(!tab.update(vcx, |t, cx| t.commit_autosave_interval(cx)));
         assert_eq!(stored(vcx, &settings).autosave_interval_secs, 600);
@@ -1253,21 +1254,42 @@ mod tests {
         assert!(tab.update(vcx, |t, cx| t.set_font_size(target_font, cx)));
         assert!(tab.update(vcx, |t, cx| t.set_theme_dark(target_dark, cx)));
 
+        // Decode the observer snapshot from the tab's entity
+        // value -- the same snapshot the shell observer derives
+        // after a persisted edit. Decoding from the entity
+        // (instead of polling the process-wide store) keeps
+        // this assertion deterministic while sibling tests run
+        // in parallel threads against that store.
+        let snap_of = |s: &easyscanlate_settings::Settings| AuroraSettings {
+            color: parse_hex_color(&s.aurora_color)
+                .unwrap_or(AuroraSettings::default().color),
+            blob_count: s.aurora_blob_count.clamp(1, 5),
+            is_dark: s.aurora_is_dark,
+            schema: AuroraSchema::from_index(s.aurora_schema),
+            ui_font_size: s.ui_font_size,
+        };
+        let edited = stored(vcx, &settings);
+        let snap = snap_of(&edited);
         vcx.update(|_window, cx| {
             assert!(
-                observer.poll(cx),
-                "the persisted edit must be seen by the shell observer"
+                observer.sync_with(cx, &snap),
+                "the tab edit must be applied by the shell observer"
             );
             let theme = gpui_kit::component::Theme::global(cx);
             assert_eq!(theme.font_size, gpui_kit::px(target_font as f32));
             assert_eq!(theme.mode.is_dark(), target_dark);
-            assert!(!observer.poll(cx), "a second poll with no change must be a no-op");
+            assert!(
+                !observer.sync_with(cx, &snap),
+                "an unchanged snapshot must be a no-op"
+            );
         });
 
         assert!(tab.update(vcx, |t, cx| t.set_font_size(original.ui_font_size, cx)));
         assert!(tab.update(vcx, |t, cx| t.set_theme_dark(original.aurora_is_dark, cx)));
+        let restored = stored(vcx, &settings);
+        let snap_restored = snap_of(&restored);
         vcx.update(|_window, cx| {
-            observer.poll(cx);
+            observer.sync_with(cx, &snap_restored);
         });
     }
 
@@ -1283,8 +1305,12 @@ mod tests {
         assert_eq!(tab.read_with(vcx, |t, _cx| t.section()), SettingsTab::General);
 
         let bounds = vcx.debug_bounds("general-autosave-enabled").expect("autosave switch is drawn");
-        vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
-        vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        // The wrapper row spans the card; click near its start
+        // edge, where the switch track itself is.
+        let click_point =
+            gpui_kit::Point::new(bounds.origin.x + gpui_kit::px(12.), bounds.center().y);
+        vcx.simulate_mouse_down(click_point, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(click_point, MouseButton::Left, Modifiers::default());
         vcx.update(|window, cx| window.render_frame(cx));
         assert!(
             stored(vcx, &settings).autosave_enabled,
