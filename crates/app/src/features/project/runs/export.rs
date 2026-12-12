@@ -1088,6 +1088,16 @@ pub(crate) fn export_status_line(status: &ExportRunStatus, folder: &Path) -> Str
     }
 }
 
+/// Render snapshot of an in-flight export for the shell
+/// splash (P8 SH-02): legacy counters plus the destination.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExportSplashSnapshot {
+    pub(crate) total: usize,
+    pub(crate) done: usize,
+    pub(crate) failed: usize,
+    pub(crate) folder: Option<PathBuf>,
+}
+
 /// The export-run entity owned by the project editor (or the
 /// pipeline in #154). Data-only (no Render): the editor
 /// observes it for the command policy and status, reads its
@@ -1137,6 +1147,50 @@ impl ExportRun {
     /// Destination folder of the current/last dispatch.
     pub(crate) fn folder(&self) -> Option<&Path> {
         self.folder.as_deref()
+    }
+
+    /// Snapshot for the shell's export splash (P8 SH-02). None
+    /// unless a run is in flight; the splash is the blocking
+    /// counterpart of the legacy export overlay.
+    pub(crate) fn splash_snapshot(&self) -> Option<ExportSplashSnapshot> {
+        match &self.status {
+            ExportRunStatus::Running {
+                total,
+                done,
+                failed,
+                ..
+            } => Some(ExportSplashSnapshot {
+                total: *total,
+                done: *done,
+                failed: *failed,
+                folder: self.folder.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Put the run in a Running state for shell-render tests
+    /// without spawning the real producer (export tests use the
+    /// same injection through their local `running_run`).
+    #[cfg(test)]
+    pub(crate) fn seed_running_for_test(
+        &mut self,
+        total: usize,
+        done: usize,
+        failed: usize,
+        folder: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_id = 1;
+        self.folder = Some(folder);
+        self.errors.clear();
+        self.status = ExportRunStatus::Running {
+            run_id: self.run_id,
+            total,
+            done,
+            failed,
+        };
+        cx.notify();
     }
 
     /// Per-page failure messages of the current/last

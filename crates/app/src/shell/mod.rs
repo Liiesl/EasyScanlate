@@ -136,6 +136,7 @@
 pub(crate) mod aurora;
 pub(crate) mod close_guard;
 pub(crate) mod commands;
+pub(crate) mod export_splash;
 pub(crate) mod menus;
 // The services bundle's individual handles are consumed by
 // feature views landing in later issues (#93 home, #103 engine
@@ -156,6 +157,7 @@ pub(crate) mod window_state;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::notification::Notification;
@@ -2657,6 +2659,23 @@ impl Render for AppShell {
                     .child(self.render_title_bar(cx))
                     .child(self.render_active_view(cx)),
             );
+        // Raster-export splash (P8 SH-02): while the active document
+        // exports, the content area dims and centers the legacy
+        // 520x280 "Exporting images…" card with progress, counters,
+        // destination and Cancel. Starts below the title bar, so
+        // tabs and drag stay reachable as in Iced.
+        if self.gated_active_view() == ActiveView::Editor {
+            let active_editor = self.active_project_editor().clone();
+            if let Some(snapshot) = active_editor.read(cx).export_splash(cx) {
+                let on_cancel = Rc::new(cx.listener(
+                    |this, _event, _window, cx| {
+                        let editor = this.active_project_editor().clone();
+                        editor.update(cx, |editor, cx| editor.cancel_export(cx));
+                    },
+                ));
+                root = root.child(export_splash::ExportSplash::new(snapshot, on_cancel));
+            }
+        }
         // External-drop hover ring (P7-02, #157): a primary
         // border over the window edges while an Explorer drag
         // hovers the shell; dropped .mmtl opening is the
@@ -3308,6 +3327,98 @@ mod tests {
         assert!(
             f32::from(tab.size.width) <= f32::from(super::tab_bar::MAX_TAB_WIDTH),
             "document tab width stays capped at narrow width"
+        );
+    }
+
+    /// P8 SH-02: an exporting document paints the blocking export
+    /// splash (legacy 520x280 card with progress, counters, folder
+    /// and Cancel), and Cancel actually stops the run and clears it.
+    #[gpui_kit::test]
+    fn export_splash_shows_progress_and_cancel_stops_the_run(cx: &mut TestAppContext) {
+        use gpui_kit::component::TITLE_BAR_HEIGHT;
+        use gpui_kit::{Modifiers, MouseButton};
+
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        // Host the editor (not the onboarding gate) as on a
+        // completed install.
+        shell.update(cx, |shell, cx| shell.set_onboarding_completed_override(true, cx));
+        cx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(cx, &shell_focus);
+
+        assert!(
+            cx.debug_bounds(super::export_splash::EXPORT_SPLASH_SELECTOR)
+                .is_none(),
+            "an idle document paints no export splash"
+        );
+
+        let editor = shell.read_with(cx, |shell, _cx| shell.active_project_editor().clone());
+        let run = editor.read_with(cx, |editor, _cx| editor.export_run().clone());
+        let folder = std::env::temp_dir().join("easyscanlate-shell-export-splash");
+        run.update(cx, |run, cx| {
+            run.seed_running_for_test(4, 2, 1, folder, cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+
+        let splash = cx
+            .debug_bounds(super::export_splash::EXPORT_SPLASH_SELECTOR)
+            .expect("exporting document paints the export splash");
+        assert!(
+            (f32::from(splash.origin.y) - f32::from(TITLE_BAR_HEIGHT)).abs() < 0.5,
+            "splash starts below the title bar, leaving tabs interactive"
+        );
+        let card = cx
+            .debug_bounds(super::export_splash::EXPORT_CARD_SELECTOR)
+            .expect("export splash draws its card");
+        assert!(
+            (f32::from(card.size.width) - 520.0).abs() < 1.0
+                && (f32::from(card.size.height) - 280.0).abs() < 1.0,
+            "card keeps the legacy 520x280 geometry, got {:?}",
+            card.size
+        );
+        assert!(
+            (f32::from(card.center().x) - f32::from(splash.center().x)).abs() < 1.0
+                && (f32::from(card.center().y) - f32::from(splash.center().y)).abs() < 1.0,
+            "card is centered in the dimmed content area"
+        );
+        for (selector, label) in [
+            (super::export_splash::EXPORT_STATUS_SELECTOR, "status line"),
+            (super::export_splash::EXPORT_PROGRESS_SELECTOR, "progress bar"),
+            (super::export_splash::EXPORT_PERCENT_SELECTOR, "percent"),
+            (super::export_splash::EXPORT_FOLDER_SELECTOR, "folder"),
+            (super::export_splash::EXPORT_CANCEL_SELECTOR, "Cancel"),
+        ] {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("export splash draws the {label}"));
+            assert!(
+                bounds.origin.x >= card.origin.x
+                    && bounds.origin.y >= card.origin.y
+                    && bounds.origin.x + bounds.size.width
+                        <= card.origin.x + card.size.width
+                    && bounds.origin.y + bounds.size.height
+                        <= card.origin.y + card.size.height,
+                "{label} sits inside the card"
+            );
+        }
+
+        let cancel = cx
+            .debug_bounds(super::export_splash::EXPORT_CANCEL_SELECTOR)
+            .expect("export splash draws Cancel");
+        cx.simulate_mouse_down(cancel.center(), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(cancel.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            !editor.read_with(cx, |editor, cx| editor.export_running(cx)),
+            "Cancel stopped the in-flight run"
+        );
+        assert!(
+            cx.debug_bounds(super::export_splash::EXPORT_SPLASH_SELECTOR)
+                .is_none(),
+            "the splash clears once the run is cancelled"
         );
     }
 

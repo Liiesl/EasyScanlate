@@ -103,7 +103,9 @@ use super::pipeline::{PipelineProducers, PipelineRun};
 use super::runs::availability::{
     FeatureSet, Subsystem, availability, first_unavailable,
 };
-use super::runs::export::{ExportRun, ExportRunEvent, build_export_plan};
+use super::runs::export::{
+    ExportRun, ExportRunEvent, ExportSplashSnapshot, build_export_plan,
+};
 use super::runs::inpaint::InpaintRun;
 use super::runs::ocr::OcrRun;
 use super::runs::segment::SegmentRun;
@@ -2303,6 +2305,20 @@ impl ProjectEditor {
     /// Whether an export run is currently in flight.
     pub(crate) fn export_running(&self, cx: &App) -> bool {
         self.export_run.read(cx).is_running()
+    }
+
+    /// Counters/folder for the shell's export splash (P8 SH-02),
+    /// or None when no export is running.
+    pub(crate) fn export_splash(&self, cx: &App) -> Option<ExportSplashSnapshot> {
+        self.export_run.read(cx).splash_snapshot()
+    }
+
+    /// Cancel the in-flight export from the splash's Cancel
+    /// button (P8 SH-02): the missing UI caller of ExportRun::cancel.
+    pub(crate) fn cancel_export(&mut self, cx: &mut Context<Self>) {
+        if self.export_running(cx) {
+            self.export_run.update(cx, |run, cx| run.cancel(cx));
+        }
     }
 
     /// Whether the pipeline chain is currently in flight.
