@@ -222,6 +222,8 @@ pub struct ViewerPrepaint {
     content_height: Pixels,
     scrollbar: Option<ScrollbarGeometry>,
     viewport_hitbox: Hitbox,
+    /// Tile hitboxes carrying the tile cursor (#305:
+    /// crosshair in manual modes, arrow otherwise).
     tile_hitboxes: Vec<(usize, Hitbox)>,
     scrollbar_hitboxes: Option<ScrollbarHitboxes>,
     /// All-page stacked spans plus the column width and
@@ -988,22 +990,47 @@ impl Element for ViewerElement {
         // presses route to the #141 move/resize machine
         // below (the toolbar region still resolves ahead
         // of them for #146); the scrollbar drag drives
-        // the #137 scroll seams. Tile hitboxes ride along in the
-        // prepaint state for the per-region cursors those
-        // issues attach.
+        // the #137 scroll seams.
+        //
+        // Per-region cursors (#305): every prepaint
+        // hitbox requests its style from the one
+        // input::cursor_for_region mapping. Tiles come
+        // first so the specific scrollbar/handle hitboxes
+        // below win GPUI's reverse-order fold.
+        let manual_tiles = self.manual_mode != ManualToolMode::None;
+        for (page_index, hitbox) in &prepaint.tile_hitboxes {
+            window.set_cursor_style(
+                cursor_for_region(Some(HitRegion::Tile { page_index: *page_index }), manual_tiles),
+                hitbox,
+            );
+        }
         if let Some(scrollbar_hitboxes) = &prepaint.scrollbar_hitboxes {
-            // Legacy cursor mapping (input.rs): pointing
-            // hand over the scrollbar strip. Page tiles
-            // and the bare viewport keep the default
-            // arrow, so they set no style.
-            window.set_cursor_style(CursorStyle::PointingHand, &scrollbar_hitboxes.track);
-            window.set_cursor_style(CursorStyle::PointingHand, &scrollbar_hitboxes.thumb);
+            window.set_cursor_style(
+                cursor_for_region(Some(HitRegion::ScrollbarTrack), manual_tiles),
+                &scrollbar_hitboxes.track,
+            );
+            window.set_cursor_style(
+                cursor_for_region(Some(HitRegion::ScrollbarThumb), manual_tiles),
+                &scrollbar_hitboxes.thumb,
+            );
         }
         // Resize-handle hover cursors (#141): the eight
         // prepaint hitboxes carry their legacy resize
         // cursor per orientation, exactly as hit-tested.
-        for (handle, hitbox) in &prepaint.handle_hitboxes {
-            window.set_cursor_style(handle.cursor(), hitbox);
+        if let Some(selected) = prepaint.selected_hit {
+            for (handle, hitbox) in &prepaint.handle_hitboxes {
+                window.set_cursor_style(
+                    cursor_for_region(
+                        Some(HitRegion::ResizeHandle {
+                            page_index: selected.page_index,
+                            id: selected.id,
+                            handle: *handle,
+                        }),
+                        manual_tiles,
+                    ),
+                    hitbox,
+                );
+            }
         }
         // Transform-handle hover cursors (#142, legacy
         // mouse_interaction Grabbing, the closed hand
@@ -1891,7 +1918,7 @@ mod tests {
         );
         let hover = state.read_with(vcx, |state, _cx| state.pointer().hover());
         assert_eq!(hover, Some(HitRegion::ScrollbarThumb), "thumb hover recorded");
-        assert_eq!(cursor_for_region(hover), CursorStyle::PointingHand);
+        assert_eq!(cursor_for_region(hover, false), CursorStyle::PointingHand);
 
         // Press: DragStarted once, no scroll yet.
         vcx.simulate_mouse_down(thumb_centre, MouseButton::Left, Modifiers::default());
