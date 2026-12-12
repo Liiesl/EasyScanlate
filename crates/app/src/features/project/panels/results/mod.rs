@@ -129,8 +129,8 @@ mod translate_bar;
 
 pub(crate) use modes::{ResultsPanelMode, TargetProfileSelection};
 pub(crate) use row::{
-    EntryRow, EntryRowColumn, EntryRowData, entry_base_column_selector, entry_row_selector,
-    entry_target_column_selector,
+    EntryRow, EntryRowColumn, EntryRowData, entry_base_column_selector, entry_content_selector,
+    entry_row_selector, entry_target_column_selector,
 };
 pub(crate) use translate_bar::TranslatePayload;
 use controls::{
@@ -142,7 +142,9 @@ use modes::{
     ModeSwitch, default_target, normalized_target_for_translate, placeholder_name,
     resolve_base, resolve_target,
 };
-use row::{EntryDeleteHandler, EntryMouseDownHandler, EntryRetranslateHandler, row_height};
+use row::{
+    EntryDeleteHandler, EntryMouseDownHandler, EntryRetranslateHandler, LIST_GAP, row_height,
+};
 use translate_bar::{TranslateBar, build_payload};
 use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, PANEL_LABEL_SIZE};
 use crate::shell::theme::design_rems;
@@ -285,13 +287,19 @@ pub(crate) struct ResultsPanel {
     /// render; the draft reaches the model only on commit.
     edit_session: Option<PanelEditSession>,
     /// Bumped on every snapshot rebuild; the size-cache key
-    /// half that is not the rem size.
+    /// half that is not the rem size or the list width.
     snapshot_version: u64,
-    /// Cached VirtualList size table keyed by
-    /// (snapshot version, rem size): rebuilt only when a
-    /// model event changes the snapshot or the application
-    /// zoom changes, never per frame.
-    cached_sizes: Option<(u64, Pixels, Rc<Vec<Size<Pixels>>>)>,
+    /// Width of the list viewport from the last prepaint
+    /// (None before the first frame): rows are measured at
+    /// this width, and a width change invalidates the table.
+    measured_width: Option<Pixels>,
+    /// Cached VirtualList size table keyed by (snapshot
+    /// version, rem size, list width): rebuilt only when a
+    /// model event changes the snapshot, the application zoom
+    /// changes, or the Dock resizes the panel, never per frame.
+    /// The row heights themselves are measured from the text
+    /// system (row::row_height, issue #377).
+    cached_sizes: Option<(u64, Pixels, Pixels, Rc<Vec<Size<Pixels>>>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -516,6 +524,7 @@ impl ResultsPanel {
             translating: false,
             edit_session: None,
             snapshot_version: 0,
+            measured_width: None,
             cached_sizes: None,
             _subscriptions: subscriptions,
         }
@@ -756,25 +765,52 @@ impl ResultsPanel {
 
     /// The VirtualList size table for the current snapshot,
     /// cached behind Rc and keyed by (snapshot version, rem
-    /// size) so ordinary frames clone the handle only. Only
-    /// heights are read by a vertical list; the width carries
-    /// one rem-scaled nominal value. A changed rem size
-    /// (application zoom) rebuilds the table.
-    fn item_sizes(&mut self, rem: Pixels) -> Rc<Vec<Size<Pixels>>> {
-        if let Some((version, cached_rem, sizes)) = &self.cached_sizes {
-            if *version == self.snapshot_version && *cached_rem == rem {
-                return sizes.clone();
-            }
-        }
-        let width = px(f32::from(rem) * 20.0);
-        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
-            self.rows
-                .iter()
-                .map(|row| size(width, row_height(row.lines, rem)))
-                .collect(),
+    /// size, list width) so ordinary frames clone the handle
+    /// only. Each row height is measured from the text system
+    /// at the row's real width (row::row_height, issue #377);
+    /// a changed rem size (application zoom) or Dock width
+    /// re-measures. While an edit session is open its row is
+    /// patched with the draft's own content height every frame,
+    /// so the editing row grows with what is typed.
+    fn item_sizes(&mut self, window: &mut Window, cx: &App) -> Rc<Vec<Size<Pixels>>> {
+        let rem = window.rem_size();
+        let list_width = self
+            .measured_width
+            .filter(|width| *width > px(0.0))
+            .unwrap_or_else(|| px(f32::from(rem) * 20.0));
+        let stale = !matches!(
+            &self.cached_sizes,
+            Some((version, cached_rem, cached_width, _))
+                if *version == self.snapshot_version
+                    && *cached_rem == rem
+                    && *cached_width == list_width
         );
-        self.cached_sizes = Some((self.snapshot_version, rem, sizes.clone()));
-        sizes
+        if stale {
+            let mut sizes = Vec::with_capacity(self.rows.len());
+            for row in &self.rows {
+                sizes.push(size(list_width, row_height(window, row, list_width)));
+            }
+            self.cached_sizes =
+                Some((self.snapshot_version, rem, list_width, Rc::new(sizes)));
+        }
+        let cached = {
+            let (_, _, _, sizes) = self
+                .cached_sizes
+                .as_ref()
+                .expect("size table built above");
+            sizes.clone()
+        };
+        let Some(session) = &self.edit_session else {
+            return cached;
+        };
+        let Some(ix) = self.rows.iter().position(|row| row.id == session.entry()) else {
+            return cached;
+        };
+        let draft = session.state().read(cx).value();
+        let height = edit::edit_row_height(window, draft.as_str(), list_width);
+        let mut patched = (*cached).clone();
+        patched[ix] = size(list_width, height);
+        Rc::new(patched)
     }
 
     /// Select an entry by stable id, emitting
@@ -823,6 +859,23 @@ impl ResultsPanel {
         self.scroll_handle.scroll_to_item(ix, ScrollStrategy::Center);
     }
 
+    /// Content-space geometry of row `ix` in the same size table
+    /// the virtual list scrolls against: its origin (the list's
+    /// 8px gap between preceding rows included, issue #377), its
+    /// card height, and the gap that follows it (zero on the
+    /// last row, exactly like the VirtualList size layout).
+    fn row_metrics(&self, ix: usize) -> Option<(Pixels, Pixels, Pixels)> {
+        let (_, rem, _, sizes) = self.cached_sizes.as_ref()?;
+        let row = sizes.get(ix)?;
+        let gap = row::row_gap(*rem);
+        let mut origin = px(0.0);
+        for size in &sizes[..ix] {
+            origin += size.height + gap;
+        }
+        let trailing = if ix + 1 == sizes.len() { px(0.0) } else { gap };
+        Some((origin, row.height, trailing))
+    }
+
     /// Whether the snapshot row at `ix` is fully inside the
     /// list viewport. The size table is the same one the
     /// virtual list scrolls against, so row origin + current
@@ -830,23 +883,15 @@ impl ResultsPanel {
     /// legacy measurement read from the row and panel bounds.
     /// Offsets are negative as the list scrolls down.
     fn row_is_fully_visible(&self, ix: usize) -> bool {
-        let Some((_, _, sizes)) = &self.cached_sizes else {
-            return false;
-        };
-        let Some(row) = sizes.get(ix) else {
+        let Some((top, height, _)) = self.row_metrics(ix) else {
             return false;
         };
         let viewport_height = self.scroll_handle.bounds().size.height;
         if viewport_height <= px(0.0) {
             return false;
         }
-        let mut top = px(0.0);
-        for size in &sizes[..ix] {
-            top += size.height;
-        }
-        let bottom = top + row.height;
         let offset = self.scroll_handle.offset().y;
-        top + offset >= px(0.0) && bottom + offset <= viewport_height
+        top + offset >= px(0.0) && top + height + offset <= viewport_height
     }
 
     /// Switch the panel mode. Entering Translate seeds the
@@ -1373,7 +1418,6 @@ impl Render for ResultsPanel {
             self.sync_controls(window, cx);
             self.controls_dirty = false;
         }
-        let rem = window.rem_size();
         let muted = cx.theme().muted_foreground;
         let has_images = self.model.read(cx).project().image_count() > 0;
         let connected = !self.session.read(cx).connected_ids().is_empty();
@@ -1529,94 +1573,123 @@ impl Render for ResultsPanel {
                     .child(div().text_sm().text_color(muted).child(EMPTY_TEXT)),
             );
         } else {
-        let sizes = self.item_sizes(rem);
-        let panel = panel_entity.clone();
-        let list_panel = panel.clone();
-        let list = v_virtual_list(panel, RESULTS_LIST_ID, sizes, move |this, range, window, cx| {
-            range
-                .map(|ix| {
-                    let data = this.rows[ix].clone();
-                    let selected = this.selected == Some(data.id);
-                    let height = row_height(data.lines, window.rem_size());
-                    let entity = list_panel.clone();
-                    let edit_panel = list_panel.clone();
-                    let retranslate_panel = list_panel.clone();
-                    let delete_panel = list_panel.clone();
-                    let id = data.id;
-                    let retranslate_enabled = can_translate;
-                    let retranslate: EntryRetranslateHandler =
-                        Rc::new(move |_event: &ClickEvent, _window, cx| {
-                            retranslate_panel.update(cx, |this, cx| {
-                                this.request_retranslate(id, cx);
+            let sizes = self.item_sizes(window, cx);
+            // The render closure reads the same size table the
+            // list scrolls against, so every row is exactly as
+            // tall as its measured content.
+            let row_sizes = sizes.clone();
+            let panel = panel_entity.clone();
+            let list_panel = panel.clone();
+            let list = v_virtual_list(panel, RESULTS_LIST_ID, sizes, move |this, range, _window, cx| {
+                range
+                    .map(|ix| {
+                        let data = this.rows[ix].clone();
+                        let selected = this.selected == Some(data.id);
+                        let height = row_sizes[ix].height;
+                        let entity = list_panel.clone();
+                        let edit_panel = list_panel.clone();
+                        let retranslate_panel = list_panel.clone();
+                        let delete_panel = list_panel.clone();
+                        let id = data.id;
+                        let retranslate_enabled = can_translate;
+                        let retranslate: EntryRetranslateHandler =
+                            Rc::new(move |_event: &ClickEvent, _window, cx| {
+                                retranslate_panel.update(cx, |this, cx| {
+                                    this.request_retranslate(id, cx);
+                                });
                             });
-                        });
-                    let delete: EntryDeleteHandler =
-                        Rc::new(move |_event: &ClickEvent, _window, cx| {
-                            delete_panel.update(cx, |this, cx| {
-                                this.delete_entry(id, cx);
+                        let delete: EntryDeleteHandler =
+                            Rc::new(move |_event: &ClickEvent, _window, cx| {
+                                delete_panel.update(cx, |this, cx| {
+                                    this.delete_entry(id, cx);
+                                });
                             });
-                        });
-                    let handler: EntryMouseDownHandler =
-                        Rc::new(move |event: &MouseDownEvent, window, cx| {
-                            entity.update(cx, |this, cx| {
-                                this.handle_row_mouse_down(id, event, window, cx);
+                        let handler: EntryMouseDownHandler =
+                            Rc::new(move |event: &MouseDownEvent, window, cx| {
+                                entity.update(cx, |this, cx| {
+                                    this.handle_row_mouse_down(id, event, window, cx);
+                                });
+                                // The row handler owns row presses
+                                // (including any deferred draft commit
+                                // and double-click open); keep the
+                                // bubbling press off the panel root
+                                // mouse-down commit below.
+                                cx.stop_propagation();
                             });
-                            // The row handler owns row presses
-                            // (including any deferred draft commit
-                            // and double-click open); keep the
-                            // bubbling press off the panel root
-                            // mouse-down commit below.
-                            cx.stop_propagation();
-                        });
-                    // The editing row swaps its read-only
-                    // presentation for the retained
-                    // TextareaState (#131); other rows are
-                    // unchanged EntryRow values.
-                    let editing_state = match &this.edit_session {
-                        Some(session) if session.entry() == id => {
-                            Some(session.state().clone())
+                        // The editing row swaps its read-only
+                        // presentation for the retained
+                        // TextareaState (#131); other rows are
+                        // unchanged EntryRow values.
+                        let editing_state = match &this.edit_session {
+                            Some(session) if session.entry() == id => {
+                                Some(session.state().clone())
+                            }
+                            _ => None,
+                        };
+                        match editing_state {
+                            Some(state) => edit::render_edit_row(
+                                edit_panel,
+                                state,
+                                data.edit_profile_name()
+                                    .expect("panel editing only exists in Edit mode")
+                                    .clone(),
+                                height,
+                                id,
+                                cx,
+                            ),
+                            None => EntryRow::new(
+                                data,
+                                selected,
+                                height,
+                                handler,
+                                retranslate,
+                                delete,
+                                retranslate_enabled,
+                            )
+                            .into_any_element(),
                         }
-                        _ => None,
-                    };
-                    match editing_state {
-                        Some(state) => edit::render_edit_row(
-                            edit_panel,
-                            state,
-                            data.edit_profile_name()
-                                .expect("panel editing only exists in Edit mode")
-                                .clone(),
-                            height,
-                            id,
-                            cx,
-                        ),
-                        None => EntryRow::new(
-                            data,
-                            selected,
-                            height,
-                            handler,
-                            retranslate,
-                            delete,
-                            retranslate_enabled,
-                        )
-                        .into_any_element(),
-                    }
-                })
-                .collect()
-        })
-        .track_scroll(&self.scroll_handle)
-        .size_full();
-        // The container owns the viewport edge for the
-        // scrollbar (base guide: relative parent, scrollbar as
-        // an overlay child); the list itself draws no chrome.
-        root = root.child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .size_full()
-                .child(list)
-                .child(Scrollbar::vertical(&self.scroll_handle)),
-        );
+                    })
+                    .collect()
+            })
+            .track_scroll(&self.scroll_handle)
+            // Iced spaces the results list by 8px; the VirtualList
+            // adds the gap to each item's slot and its scroll math
+            // (issue #377).
+            .gap(design_rems(LIST_GAP))
+            .size_full();
+            // The container owns the viewport edge for the
+            // scrollbar (base guide: relative parent, scrollbar as
+            // an overlay child); the list itself draws no chrome.
+            // It also publishes the list width the size table
+            // measures rows at: the first frame measures at a
+            // nominal width, this measurement re-sizes the rows on
+            // the next frame (Dock resizes included).
+            let width_panel = panel_entity.clone();
+            root = root.child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .size_full()
+                    .on_children_prepainted(move |children, _window, cx| {
+                        let Some(list_bounds) = children.first() else {
+                            return;
+                        };
+                        let width = list_bounds.size.width;
+                        if width <= px(0.0) {
+                            return;
+                        }
+                        width_panel.update(cx, |this, cx| {
+                            if this.measured_width != Some(width) {
+                                this.measured_width = Some(width);
+                                this.cached_sizes = None;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .child(list)
+                    .child(Scrollbar::vertical(&self.scroll_handle)),
+            );
         }
         if self.translating {
             root = root.child(TranslateLoadingBar::new(cx.theme().primary));
@@ -1673,8 +1746,10 @@ mod tests {
         FAILURES_ROW_SELECTOR, NEW_PROFILE_SELECTOR, RESULTS_PANEL_SELECTOR,
         RESULTS_TRANSLATION_SELECTOR, RETRY_FAILED_BUTTON_SELECTOR, ResultsPanel,
         ResultsPanelEvent, ResultsPanelMode, TargetProfileSelection, entry_base_column_selector,
-        entry_row_selector, entry_target_column_selector, profile_created_status,
+        entry_content_selector, entry_row_selector, entry_target_column_selector,
+        profile_created_status,
     };
+    use super::edit::panel_edit_selector;
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
     use crate::features::project::runs::translate::EntryFailure;
@@ -1856,13 +1931,27 @@ mod tests {
         );
         let (panel, mut vcx) = panel_on(cx, model.clone());
         draw(&mut vcx);
+        // The list width is measured during the first prepaint;
+        // the second frame sizes rows at it.
+        draw(&mut vcx);
 
         assert!(vcx.debug_bounds(RESULTS_PANEL_SELECTOR).is_some());
         assert!(row_drawn(&mut vcx, ids[0]));
         assert_eq!(row_texts(cx, &panel), vec!["alpha", "beta", "gamma\nsecond line"]);
-        // Variable heights: the two-line entry is taller.
-        let third = panel.update(cx, |panel, _cx| panel.rows()[2].lines);
-        assert_eq!(third, 2);
+        // Variable heights: the explicitly two-line entry is
+        // taller than the one-line entries.
+        let first = vcx
+            .debug_bounds(row_selector_static(ids[0]))
+            .expect("first row drawn");
+        let third = vcx
+            .debug_bounds(row_selector_static(ids[2]))
+            .expect("third row drawn");
+        assert!(
+            third.size.height > first.size.height,
+            "the two-line row is taller: {} vs {}",
+            third.size.height,
+            first.size.height
+        );
 
         model.update(cx, |model, cx| {
             model.set_translation(ids[0], Some("updated alpha".to_string()), cx);
@@ -1875,6 +1964,108 @@ mod tests {
             vec!["updated alpha", "beta", "gamma\nsecond line"]
         );
         assert!(row_drawn(&mut vcx, ids[0]));
+    }
+
+    /// Issue #377 (ED-04): rows are sized by their measured
+    /// content instead of a character-count estimate, and the
+    /// list spaces them by Iced's 8px. A wrapped row is taller
+    /// than a short one, adjacent rows leave exactly the gap,
+    /// and each row's declared height equals its laid-out
+    /// content plus the row's own padding - the overflow that
+    /// used to clip long text into the next row.
+    #[gpui_kit::test]
+    fn rows_are_sized_to_content_and_spaced_by_the_list_gap(cx: &mut TestAppContext) {
+        let long = "가나다라마바사아자차카타파하".repeat(30);
+        let (model, _image, ids) = model_with_entries(cx, &[("short", 0.0), (long.as_str(), 20.0)]);
+        let (_panel, mut vcx) = panel_on(cx, model);
+        vcx.update(|window, _cx| window.set_rem_size(px(12.0)));
+        // The first frame measures the list width in prepaint;
+        // the second sizes rows at the measured width.
+        draw(&mut vcx);
+        draw(&mut vcx);
+
+        let first = vcx
+            .debug_bounds(row_selector_static(ids[0]))
+            .expect("short row drawn");
+        let second = vcx
+            .debug_bounds(row_selector_static(ids[1]))
+            .expect("wrapped row drawn");
+        assert!(
+            f32::from(second.size.height) > f32::from(first.size.height) + 1.0,
+            "the wrapping row is taller: {} vs {}",
+            second.size.height,
+            first.size.height
+        );
+        // design_rems(8) at the 12px base font is 8px.
+        let between = f32::from(second.top() - first.bottom());
+        assert!(
+            (between - 8.0).abs() <= 0.5,
+            "rows are spaced by the 8px list gap: {between}"
+        );
+        for (id, row) in [(ids[0], first), (ids[1], second)] {
+            let content = vcx
+                .debug_bounds(column_selector_static(entry_content_selector(id)))
+                .expect("row content drawn");
+            // Row padding is design_rems(14) on each side at the
+            // 12px base font.
+            let inner = f32::from(row.size.height) - 28.0;
+            assert!(
+                (f32::from(content.size.height) - inner).abs() <= 1.0,
+                "row {id:?} is exactly as tall as its content: content {} vs inner {inner}",
+                content.size.height
+            );
+        }
+    }
+
+    /// Issue #377 (ED-04): the in-place editor row grows with
+    /// the draft instead of scrolling inside a fixed slot.
+    #[gpui_kit::test]
+    fn editing_row_grows_with_the_draft(cx: &mut TestAppContext) {
+        let (model, _image, ids) = model_with_entries(cx, &[("alpha", 0.0), ("beta", 20.0)]);
+        let (panel, mut vcx) = panel_on(cx, model);
+        vcx.update(|window, _cx| window.set_rem_size(px(12.0)));
+        draw(&mut vcx);
+        draw(&mut vcx);
+
+        vcx.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.start_panel_edit(ids[0], window, cx));
+        });
+        draw(&mut vcx);
+        draw(&mut vcx);
+        // The editing row replaces the read-only row element and
+        // carries the panel-edit selector instead.
+        let editor_selector = column_selector_static(panel_edit_selector(ids[0]));
+        let opened = vcx
+            .debug_bounds(editor_selector)
+            .expect("editor row drawn")
+            .size
+            .height;
+
+        let editor = panel
+            .update(cx, |panel, _cx| panel.edit_state())
+            .expect("edit session open");
+        vcx.update(|window, cx| {
+            editor.update(cx, |state, cx| {
+                state.set_value("alpha\none\ntwo\nthree\nfour".to_string(), window, cx);
+            });
+        });
+        // `set_value` is deliberately silent (no InputEvent::Change),
+        // so request the re-render the panel's Change subscription
+        // triggers while the user types; the size table then
+        // re-measures the editing row from the draft.
+        panel.update(cx, |_panel, cx| cx.notify());
+        cx.run_until_parked();
+        draw(&mut vcx);
+        draw(&mut vcx);
+        let grown = vcx
+            .debug_bounds(editor_selector)
+            .expect("grown editor row drawn")
+            .size
+            .height;
+        assert!(
+            f32::from(grown) > f32::from(opened) + 30.0,
+            "the editing row grows with its draft: {opened} -> {grown}"
+        );
     }
 
     /// TH-01 zoom gate: the panel's overline label is a design rem, so
@@ -2049,24 +2240,25 @@ mod tests {
             draw(&mut vcx);
         }
         assert!(row_drawn(&mut vcx, ids[target]), "revealed row drawn");
-        let (offset, viewport, origin, row_height) = panel.update(cx, |panel, _cx| {
-            let (_, _, sizes) = panel
-                .cached_sizes
-                .as_ref()
+        let (offset, viewport, origin, slot_height) = panel.update(cx, |panel, _cx| {
+            let (origin, height, gap) = panel
+                .row_metrics(target)
                 .expect("render built the size table");
-            let origin: f32 = sizes[..target].iter().map(|size| f32::from(size.height)).sum();
             (
                 f32::from(panel.scroll_handle.offset().y),
                 f32::from(panel.scroll_handle.bounds().size.height),
-                origin,
-                f32::from(sizes[target].height),
+                f32::from(origin),
+                // The VirtualList centers the whole slot (the row
+                // plus the gap that follows it), like its own size
+                // layout does.
+                f32::from(height + gap),
             )
         });
         assert!(
             offset < f32::from(before),
             "the list scrolled to the revealed row: {before:?} -> {offset}"
         );
-        let row_center = origin + row_height / 2.0 + offset;
+        let row_center = origin + slot_height / 2.0 + offset;
         assert!(
             (row_center - viewport / 2.0).abs() <= 1.0,
             "an off-screen row centers in the viewport: row center {row_center}, viewport center {}",
