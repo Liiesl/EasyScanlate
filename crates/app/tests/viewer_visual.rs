@@ -771,12 +771,15 @@ fn light_dark_screenshots_are_deterministic_and_theme_sensitive() {
 
     let light = capture(&mut cx, ThemeMode::Light);
     let light_again = capture(&mut cx, ThemeMode::Light);
+    // The headless test platform defaults to scale factor
+    // 2.0: a 260x300 logical window captures at 520x600
+    // device pixels (CI run 48956084676: left 520).
     assert_eq!(
         light.width(),
-        260,
-        "window renders at the requested device size"
+        520,
+        "window renders at the requested device size (2x logical)"
     );
-    assert_eq!(light.height(), 300);
+    assert_eq!(light.height(), 600);
     assert_eq!(
         light.as_raw().as_slice(),
         light_again.as_raw().as_slice(),
