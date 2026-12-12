@@ -89,6 +89,7 @@ impl ProjectModel {
 
     /// Wrap a project loaded from (or already saved to)
     /// `mmtl_path`, not dirty.
+    #[cfg(test)]
     pub(crate) fn with_mmtl_path(project: Project, mmtl_path: PathBuf) -> Self {
         Self {
             mmtl_path: Some(mmtl_path),
@@ -420,6 +421,7 @@ impl ProjectModel {
 
     /// Restore a soft-deleted entry. Emits `EntryRestored` when
     /// an entry was actually restored.
+    #[cfg(test)]
     pub(crate) fn restore_entry(&mut self, entry_id: EntryId, cx: &mut Context<Self>) -> bool {
         let event = self.project.restore_entry_with_event(entry_id);
         self.emit_opt(cx, event)
@@ -456,6 +458,7 @@ impl ProjectModel {
 
     /// Remove a non-selected profile. Emits `ProfileRemoved`
     /// when a profile was actually removed.
+    #[cfg(test)]
     pub(crate) fn remove_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) -> bool {
         let event = self.project.remove_profile_with_event(id);
         self.emit_opt(cx, event)
@@ -463,6 +466,7 @@ impl ProjectModel {
 
     /// Rename a profile. Emits `ProfileRenamed` when a profile
     /// was actually renamed.
+    #[cfg(test)]
     pub(crate) fn rename_profile(
         &mut self,
         id: ProfileId,
@@ -486,6 +490,7 @@ impl ProjectModel {
 
     /// Add an inpaint patch from bounds alone (legacy path, no
     /// quad). Emits `InpaintAdded` once and returns its id.
+    #[cfg(test)]
     pub(crate) fn add_inpaint_patch(
         &mut self,
         image_id: ImageId,
@@ -499,6 +504,7 @@ impl ProjectModel {
 
     /// Add an inpaint patch with its quad, deriving the bounds.
     /// Emits `InpaintAdded` once and returns its id.
+    #[cfg(test)]
     pub(crate) fn add_inpaint_patch_with_quad(
         &mut self,
         image_id: ImageId,
@@ -534,6 +540,7 @@ impl ProjectModel {
     }
 
     /// Set an entry's note. Emits `NoteUpdated` once.
+    #[cfg(test)]
     pub(crate) fn set_note(&mut self, entry_id: EntryId, note: String, cx: &mut Context<Self>) {
         let event = self.project.set_note_with_event(entry_id, note);
         self.emit_one(cx, event);

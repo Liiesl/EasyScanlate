@@ -498,11 +498,13 @@ impl OcrTab {
 
     /// The shell-owned settings entity this tab commits
     /// through.
+    #[cfg(test)]
     pub(crate) fn settings(&self) -> &Entity<SettingsState> {
         &self.settings
     }
 
     /// The retained language select state handle.
+    #[cfg(test)]
     pub(crate) fn language_state(&self) -> &Entity<LanguageSelectState> {
         &self.language
     }

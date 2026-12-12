@@ -58,6 +58,7 @@ impl EngineHandle {
     }
 
     /// The shared pool behind this handle. Clones share the Arc.
+    #[cfg(test)]
     pub(crate) fn pool(&self) -> &Arc<Mutex<EnginePool>> {
         &self.pool
     }

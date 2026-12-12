@@ -113,6 +113,7 @@ impl ColorLibrary {
     /// The snapshot is sanitized so the invariants the
     /// picker relies on (non-empty sets, clamped active
     /// tab, capped lists) always hold.
+    #[cfg(test)]
     pub(crate) fn with_stored(stored: StoredLibrary, path: PathBuf) -> Self {
         Self {
             stored: stored.sanitized(),

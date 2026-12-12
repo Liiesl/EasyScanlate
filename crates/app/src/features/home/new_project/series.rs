@@ -164,16 +164,19 @@ impl SeriesPicker {
     }
 
     /// The combobox state handle (rendering reads it here).
+    #[cfg(test)]
     pub(crate) fn combobox(&self) -> &Entity<SeriesComboboxState> {
         &self.combobox
     }
 
     /// The retained inline new-series name input handle.
+    #[cfg(test)]
     pub(crate) fn create_input(&self) -> &Entity<InputState> {
         &self.create_input
     }
 
     /// Whether the inline create field is currently shown.
+    #[cfg(test)]
     pub(crate) fn is_creating(&self) -> bool {
         self.creating
     }
@@ -221,6 +224,7 @@ impl SeriesPicker {
     /// not-yet-created project; `None` = standalone). The name
     /// is normalized through the settings service first. Also
     /// the shared path behind inline-create confirmation.
+    #[cfg(test)]
     pub(crate) fn select_series(
         &mut self,
         series: Option<String>,

@@ -480,6 +480,7 @@ impl StylingPanel {
     }
 
     /// The shared project model this panel edits.
+    #[cfg(test)]
     pub(crate) fn model(&self) -> &Entity<ProjectModel> {
         &self.model
     }

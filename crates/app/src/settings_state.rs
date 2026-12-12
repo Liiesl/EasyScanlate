@@ -84,6 +84,8 @@ impl SettingsState {
 
     /// How many times the in-memory value has been replaced since
     /// construction (0 = the boot snapshot is still current).
+    /// Test-only reader; production observes `SettingsStateEvent`.
+    #[cfg(test)]
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
@@ -94,6 +96,7 @@ impl SettingsState {
     pub(crate) fn snapshot(&self) -> SettingsSnapshot {
         SettingsSnapshot {
             settings: self.settings.clone(),
+            #[cfg(test)]
             revision: self.revision,
         }
     }
@@ -212,13 +215,15 @@ pub(crate) struct SettingsSnapshot {
     /// new value): a foreground completion can compare it against
     /// the entity's current revision to tell whether the job ran
     /// against the current settings or a stale copy.
+    #[cfg(test)]
     revision: u64,
 }
 
 impl SettingsSnapshot {
     /// Wrap an explicit settings value as a detached job snapshot.
     /// Prefer SettingsState::snapshot at job start: it stamps the
-    /// entity revision this constructor cannot know.
+    /// entity revision this constructor cannot know. Test-only.
+    #[cfg(test)]
     pub(crate) fn new(settings: easyscanlate_settings::Settings) -> Self {
         Self {
             settings,
@@ -227,6 +232,8 @@ impl SettingsSnapshot {
     }
 
     /// The entity revision this snapshot was taken at.
+    /// Test-only reader.
+    #[cfg(test)]
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
@@ -237,12 +244,15 @@ impl SettingsSnapshot {
     }
 
     /// Mutable access to this job's own copy. Never writes through
-    /// to the entity or the store.
+    /// to the entity or the store. Test-only.
+    #[cfg(test)]
     pub(crate) fn settings_mut(&mut self) -> &mut easyscanlate_settings::Settings {
         &mut self.settings
     }
 
     /// Consume the snapshot into its owned settings value.
+    /// Test-only.
+    #[cfg(test)]
     pub(crate) fn into_settings(self) -> easyscanlate_settings::Settings {
         self.settings
     }

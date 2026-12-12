@@ -243,6 +243,7 @@ impl ModelDownloads {
 
     /// Replace the rows wholesale (tests seed synthetic states
     /// here instead of touching the real models directory).
+    #[cfg(test)]
     pub(crate) fn replace_rows(&mut self, rows: Vec<ModelDownloadRow>) {
         self.rows = rows;
         self.tasks.clear();
@@ -250,6 +251,7 @@ impl ModelDownloads {
     }
 
     /// One row by stable model id.
+    #[cfg(test)]
     pub(crate) fn row(&self, id: &str) -> Option<&ModelDownloadRow> {
         self.rows.iter().find(|row| row.id == id)
     }

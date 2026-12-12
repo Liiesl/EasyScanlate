@@ -89,6 +89,7 @@ impl super::ResultsPanel {
     /// The retained editor state of the open session (the
     /// row render and tests read it; production callers
     /// drive it only through the session).
+    #[cfg(test)]
     pub(crate) fn edit_state(&self) -> Option<Entity<TextareaState>> {
         self.edit_session
             .as_ref()

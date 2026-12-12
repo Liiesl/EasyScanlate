@@ -230,26 +230,31 @@ impl ManageModelsDialog {
 
     /// The shared translation-session entity this dialog reads
     /// and writes.
+    #[cfg(test)]
     pub(crate) fn session(&self) -> &Entity<TranslationSession> {
         &self.session
     }
 
     /// The shell-owned settings entity toggle writes mirror to.
+    #[cfg(test)]
     pub(crate) fn settings(&self) -> &Entity<SettingsState> {
         &self.settings
     }
 
     /// The retained search input handle.
+    #[cfg(test)]
     pub(crate) fn search_input(&self) -> &Entity<InputState> {
         &self.search_input
     }
 
     /// The prepared (search-filtered) virtual-list rows.
+    #[cfg(test)]
     pub(crate) fn items(&self) -> &[ManageModelsItem] {
         &self.items
     }
 
     /// Whether this dialog is currently open on the Root layer.
+    #[cfg(test)]
     pub(crate) fn is_open(&self) -> bool {
         self.dialog_id.is_some()
     }
