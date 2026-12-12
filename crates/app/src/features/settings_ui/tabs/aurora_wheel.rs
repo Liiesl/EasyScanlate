@@ -565,8 +565,16 @@ mod tests {
         let (hue, radius) = handle_offset([59, 6, 0, 255], true);
         assert!(hue <= 0.02, "hue {hue}");
         assert!(radius > 0.7, "radius {radius}");
-        let (_, full_value) = handle_offset([0, 0, 115, 255], true);
-        assert!(full_value <= 0.01, "full value sits at the center: {full_value}");
+        // At the dark cap the radius is half the saturation, so
+        // a fully saturated cap color sits halfway out and a grey
+        // cap color sits at the center.
+        let (_, saturated) = handle_offset([115, 0, 0, 255], true);
+        assert!(
+            (saturated - 0.5).abs() < 0.01,
+            "saturated cap color radius {saturated}"
+        );
+        let (_, grey) = handle_offset([115, 115, 115, 255], true);
+        assert!(grey <= 0.01, "grey cap color radius {grey}");
         assert!(max_radius(size) > size / 2.0);
     }
 
