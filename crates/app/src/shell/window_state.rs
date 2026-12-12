@@ -300,9 +300,17 @@ pub(crate) fn restored_window_bounds(cx: &App) -> Option<WindowBounds> {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::*;
+    // Explicit imports only (see theme.rs/aurora.rs tests): the
+    // parent module's gpui_kit glob would shadow #[test] with
+    // GPUI's test macro and recurse during expansion.
+    use std::path::Path;
 
-    use super::*;
+    use gpui_kit::{Bounds, Pixels, WindowBounds, point, px, size};
+
+    use super::{
+        FILE_NAME, StoredWindowBounds, capture, load_from_path, restore_bounds, save_to_path,
+        window_state_path_for_config_path,
+    };
 
     fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
