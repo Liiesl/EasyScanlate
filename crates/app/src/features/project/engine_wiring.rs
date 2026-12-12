@@ -1,0 +1,89 @@
+//! Engine wiring handed to every ProjectEditor by the shell
+//! (issue #250, the P6 production seam).
+//!
+//! P6-02..P6-08 (#149-#155) delivered the run entities, the
+//! thread bridge, the dispatch service, the pipeline
+//! orchestration and their tests, but no production caller
+//! reached them: Start OCR, Manual Start and Export only
+//! emitted commands, and the run entities stayed dead code.
+//! This type is the missing handoff. The shell builds one
+//! instance over its long-lived services and installs a clone
+//! in every editor it creates (boot editor and each document
+//! tab); the editor consults it when a Start/Stop/Manual/Export
+//! command runs.
+//!
+//! The settings entity is a handle, not a snapshot: each start
+//! takes a fresh `SettingsSnapshot` at submit time (ADR-0001
+//! D7), so a queued job runs against the settings the user
+//! started it with. Producers are built once with
+//! `PipelineProducers::real` over the shell engine handle, so
+//! a feature-gated build reports its missing stage instead of
+//! inventing work.
+
+use gpui_kit::{App, Entity};
+
+use crate::services::engine_dispatch::EngineDispatch;
+use crate::settings_state::{SettingsSnapshot, SettingsState};
+use crate::shell::services::EngineHandle;
+
+use super::pipeline::PipelineProducers;
+
+/// The shell-owned engine services a ProjectEditor needs to
+/// start real runs. Cloneable: clones share the one dispatch
+/// service, settings entity and producer closures.
+#[derive(Clone)]
+pub(crate) struct EngineWiring {
+    dispatch: EngineDispatch,
+    settings: Entity<SettingsState>,
+    producers: PipelineProducers,
+}
+
+impl EngineWiring {
+    /// Production wiring over the shell's one engine pool and
+    /// settings entity. `PipelineProducers::real` resolves the
+    /// OCR/style producers for the compiled feature set; the
+    /// engine crates still load lazily at dispatch.
+    pub(crate) fn real(
+        dispatch: EngineDispatch,
+        engines: &EngineHandle,
+        settings: Entity<SettingsState>,
+    ) -> Self {
+        Self {
+            producers: PipelineProducers::real(engines),
+            dispatch,
+            settings,
+        }
+    }
+
+    /// Explicit producers (tests): the same wiring shape as
+    /// `real`, with caller-supplied stage closures so a shell
+    /// test can drive the production path deterministically.
+    #[cfg(test)]
+    pub(crate) fn with_producers(
+        dispatch: EngineDispatch,
+        settings: Entity<SettingsState>,
+        producers: PipelineProducers,
+    ) -> Self {
+        Self {
+            dispatch,
+            settings,
+            producers,
+        }
+    }
+
+    /// The dispatch service every run submits through.
+    pub(crate) fn dispatch(&self) -> &EngineDispatch {
+        &self.dispatch
+    }
+
+    /// The injected stage producers for a pipeline start.
+    pub(crate) fn producers(&self) -> &PipelineProducers {
+        &self.producers
+    }
+
+    /// Submit-time settings snapshot (ADR-0001 D7): taken now,
+    /// owned by the job for its whole lifetime.
+    pub(crate) fn snapshot(&self, cx: &App) -> SettingsSnapshot {
+        self.settings.read(cx).snapshot()
+    }
+}

@@ -50,6 +50,9 @@
 //! (the editor-owned PipelineRun chaining OCR/segment/
 //! style/inpaint/export) and progress.rs (the legacy
 //! pipeline weighting as a pure fn over run snapshots).
+//! P6-09 (#250) adds engine_wiring.rs, the shell-to-editor
+//! handoff (dispatch + settings entity + real producers) that
+//! makes Start OCR, Manual Start and Export run real work.
 //! P4-04 (#123) adds autosave.rs
 //! (the legacy autosave delta write/check/recover port).
 
@@ -59,6 +62,10 @@ pub mod commands;
 pub(crate) mod decode_scheduler;
 pub(crate) mod edit_session;
 pub(crate) mod editor_view;
+// The shell-to-editor engine handoff (#250): dispatch, the
+// settings entity, and the real stage producers a ProjectEditor
+// needs to start runs.
+pub(crate) mod engine_wiring;
 pub(crate) mod fake;
 pub(crate) mod io;
 pub(crate) mod layout;

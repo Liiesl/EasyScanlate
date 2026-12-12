@@ -80,6 +80,7 @@ use easyscanlate_translation_session::{TranslationSession, TranslationSessionEve
 
 use super::commands::{EditorViewMode, PROJECT_EDITOR_KEY_CONTEXT};
 use super::edit_session::PanelEditSession;
+use super::engine_wiring::EngineWiring;
 use super::layout::{self, DefaultLayoutSizes};
 use super::model::ProjectModel;
 use super::page_list::PageList;
@@ -93,7 +94,7 @@ pub(crate) use super::panels::layers::{LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR}
 pub(crate) use super::panels::results::{RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR};
 use super::panels::styling::StylingPanel;
 use super::pipeline::{PipelineProducers, PipelineRun};
-use super::runs::export::ExportRun;
+use super::runs::export::{ExportRun, ExportRunEvent, build_export_plan};
 use super::runs::inpaint::InpaintRun;
 use super::runs::ocr::OcrRun;
 use super::runs::segment::SegmentRun;
@@ -1541,6 +1542,12 @@ fn install_default_layout(
 /// DockAreaState snapshot.
 pub(crate) struct ProjectEditor {
     model: Entity<ProjectModel>,
+    /// Shell engine handoff (#250): the dispatch service, the
+    /// settings entity snapshotted at submit time, and the
+    /// real stage producers. Installed by the shell on every
+    /// editor it builds; None on standalone test editors, whose
+    /// start commands then report the run as unavailable.
+    engine_wiring: Option<EngineWiring>,
     /// The shell-owned translation session handed to the
     /// results panel (None on the skeleton constructor);
     /// retained so dock-state restores rebuild the panel
@@ -1651,6 +1658,18 @@ pub(crate) struct ProjectEditor {
     /// #153): the pipeline's final stage / manual export.
     export_run: Entity<ExportRun>,
     _export_run_observation: Subscription,
+    /// Export progress/status lines on the model status line
+    /// (#250): manual exports have no pipeline stage to write
+    /// them, so the editor subscribes once here instead.
+    _export_run_events: Subscription,
+    /// Destination of a manually started export (#250), used for
+    /// the status subscription's terminal wording. None for a
+    /// pipeline-chained export, whose pipeline writes the same
+    /// folder line itself.
+    export_status_folder: Option<PathBuf>,
+    /// Failed page count for the current export status line
+    /// (legacy "(N failed)" wording); reset per start.
+    export_failed: usize,
     /// The editor-owned pipeline orchestration entity
     /// (issue #154): chains OCR -> segment -> style ->
     /// auto-inpaint -> export over the run entities above,
@@ -1832,6 +1851,66 @@ impl ProjectEditor {
         let ocr_run_observation = cx.observe(&ocr_run, |_this, _run, cx| cx.notify());
         let export_run = cx.new(|_| ExportRun::new());
         let export_run_observation = cx.observe(&export_run, |_this, _run, cx| cx.notify());
+        // Export status line (#250): the events carry enough for
+        // the legacy progress wording, and a manual export's
+        // terminal line uses the folder start_export recorded
+        // before the run starts.
+        let export_run_events =
+            cx.subscribe(&export_run, |this, _run, event: &ExportRunEvent, cx| {
+                let status = match event {
+                    ExportRunEvent::Started { total, .. } => {
+                        this.export_failed = 0;
+                        Some(format!("Exporting 0 of {total} image(s)..."))
+                    }
+                    ExportRunEvent::PageFinished { done, total, .. } => {
+                        Some(format!("Exporting {done} of {total} image(s)..."))
+                    }
+                    ExportRunEvent::PageFailed { done, total, .. } => {
+                        this.export_failed += 1;
+                        Some(format!(
+                            "Exporting {done} of {total} image(s)... ({} failed)",
+                            this.export_failed
+                        ))
+                    }
+                    ExportRunEvent::Finished {
+                        saved,
+                        total,
+                        failed,
+                        ..
+                    } => {
+                        let folder = this.export_status_folder.take();
+                        this.export_failed = 0;
+                        Some(match folder {
+                            Some(folder) if *failed > 0 => format!(
+                                "Saved {saved} of {total} image(s) to {} ({failed} failed)",
+                                folder.display()
+                            ),
+                            Some(folder) => format!(
+                                "Saved {saved} image(s) to {}",
+                                folder.display()
+                            ),
+                            None if *failed > 0 => format!(
+                                "Saved {saved} of {total} image(s) ({failed} failed)"
+                            ),
+                            None => format!("Saved {saved} image(s)"),
+                        })
+                    }
+                    ExportRunEvent::Failed { message, .. } => {
+                        this.export_status_folder = None;
+                        this.export_failed = 0;
+                        Some(message.clone())
+                    }
+                    ExportRunEvent::Cancelled { .. } => {
+                        this.export_status_folder = None;
+                        this.export_failed = 0;
+                        Some("Export cancelled.".to_string())
+                    }
+                };
+                if let Some(status) = status.filter(|line| !line.is_empty()) {
+                    this.model
+                        .update(cx, |model, cx| model.set_status(status, cx));
+                }
+            });
         let pipeline_run = cx.new(|cx| {
             PipelineRun::new(
                 model.clone(),
@@ -1878,6 +1957,7 @@ impl ProjectEditor {
 
         Self {
             model,
+            engine_wiring: None,
             translation_session: session,
             dock_area,
             dock_skin,
@@ -1914,6 +1994,9 @@ impl ProjectEditor {
             _ocr_run_observation: ocr_run_observation,
             export_run,
             _export_run_observation: export_run_observation,
+            _export_run_events: export_run_events,
+            export_status_folder: None,
+            export_failed: 0,
             pipeline_run,
             _pipeline_run_observation: pipeline_run_observation,
             _translation_session_subscription: translation_session_subscription,
@@ -1931,6 +2014,23 @@ impl ProjectEditor {
     /// when the editor was built with one.
     pub(crate) fn translation_session(&self) -> &Option<Entity<TranslationSession>> {
         &self.translation_session
+    }
+
+    /// Install the shell engine handoff (#250). The shell calls
+    /// this on the boot editor and on every document-tab editor
+    /// it builds; the setter stays additive so the existing
+    /// constructors keep serving standalone editors (whose
+    /// start commands report the runs as unavailable). Tests
+    /// replace the producers through the same seam.
+    pub(crate) fn set_engine_wiring(&mut self, wiring: Option<EngineWiring>) {
+        self.engine_wiring = wiring;
+    }
+
+    /// Whether this editor received the shell engine handoff
+    /// (the shell wiring test asserts the injection).
+    #[cfg(test)]
+    pub(crate) fn has_engine_wiring(&self) -> bool {
+        self.engine_wiring.is_some()
     }
 
     /// The editor-owned translation run entity (issue #133).
@@ -2030,9 +2130,9 @@ impl ProjectEditor {
     /// parity). Returns the pipeline id, or None when a
     /// run busy-guards the start (the pipeline entity
     /// mirrors the legacy refusal on the status line).
-    /// The shell consumes StartOcrRequested and calls this
-    /// seam - the same pattern as start_auto_inpaint.
-    #[allow(dead_code)]
+    /// Start OCR reaches this seam through
+    /// start_pipeline_from_wiring; tests call it directly with
+    /// fake producers.
     pub(crate) fn start_pipeline(
         &mut self,
         dispatch: &EngineDispatch,
@@ -2047,9 +2147,33 @@ impl ProjectEditor {
         })
     }
 
+    /// Start the pipeline through the installed shell wiring
+    /// (#250): the start commands (Start OCR today) call this
+    /// instead of carrying their own dispatch/snapshot/producers.
+    /// The snapshot is taken now, at submit time (ADR-0001 D7).
+    fn start_pipeline_from_wiring(
+        &mut self,
+        export_folder: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let Some(wiring) = self.engine_wiring.clone() else {
+            self.model.update(cx, |model, cx| {
+                model.set_status("OCR is not available in this build.", cx);
+            });
+            return None;
+        };
+        let snapshot = wiring.snapshot(cx);
+        self.start_pipeline(
+            wiring.dispatch(),
+            &snapshot,
+            wiring.producers().clone(),
+            export_folder,
+            cx,
+        )
+    }
+
     /// Cancel the whole pipeline chain (issue #154): every
     /// stage run is cancelled and progress clears.
-    #[allow(dead_code)]
     pub(crate) fn cancel_pipeline(&mut self, cx: &mut Context<Self>) {
         let pipeline = self.pipeline_run.clone();
         pipeline.update(cx, |pipeline, cx| pipeline.cancel_all(cx));
@@ -2076,8 +2200,8 @@ impl ProjectEditor {
     /// selections: drains them through take_manual_selections
     /// (the #143 seam) into the run entity, which resolves
     /// paths and intersecting entry quads. The manual mode
-    /// stays active, as after a legacy start.
-    #[allow(dead_code)]
+    /// stays active, as after a legacy start. Reached from
+    /// start_manual when Manual Start runs in Inpaint mode.
     pub(crate) fn start_manual_inpaint(
         &mut self,
         dispatch: &EngineDispatch,
@@ -2487,10 +2611,13 @@ impl ProjectEditor {
             .update(cx, |panel, cx| panel.set_manual_snapshot(mode, selections, cx));
     }
 
-    /// Start OCR, bound by the StartOcr action handler and
-    /// the actions bar button (#130/#124): one policy-gated
-    /// emit for the run consumer. Deliberately no fake run
-    /// state until run entities feed their snapshot back.
+    /// Start OCR, bound by the StartOcr action handler and the
+    /// actions bar button (#130/#124). Since #250 this is real
+    /// work: the editor submits the full legacy OCR chain (OCR,
+    /// then the auto stages the settings enable) through the
+    /// shell EngineDispatch with a submit-time settings snapshot
+    /// and the injected producers. The run entities update the
+    /// busy/progress/staleness UI through their observations.
     pub(crate) fn start_ocr(&mut self, cx: &mut Context<Self>) {
         if !self
             .command_policy(cx)
@@ -2498,10 +2625,13 @@ impl ProjectEditor {
         {
             return;
         }
-        cx.emit(super::commands::ProjectCommandEvent::StartOcrRequested);
+        self.start_pipeline_from_wiring(None, cx);
     }
 
-    /// Stop OCR, bound like start_ocr. See start_ocr.
+    /// Stop OCR, bound like start_ocr (#250): a running OCR
+    /// chain is cancelled pipeline-wide (the pipeline started
+    /// every stage under this editor's owner), otherwise the
+    /// standalone OCR run is cancelled directly.
     pub(crate) fn stop_ocr(&mut self, cx: &mut Context<Self>) {
         if !self
             .command_policy(cx)
@@ -2509,7 +2639,108 @@ impl ProjectEditor {
         {
             return;
         }
-        cx.emit(super::commands::ProjectCommandEvent::StopOcrRequested);
+        if self.pipeline_running(cx) {
+            self.cancel_pipeline(cx);
+            return;
+        }
+        let run = self.ocr_run.clone();
+        run.update(cx, |run, cx| run.cancel(cx));
+    }
+
+    /// Run the pending manual selections (#250). Inpaint mode
+    /// drains the accumulated marquee spans into the editor-owned
+    /// InpaintRun over the shell wiring; Manual OCR has no
+    /// run-entity seam yet (the #149 OcrRun plans whole pages),
+    /// so that mode reports the unavailable build instead of
+    /// pretending to start one.
+    pub(crate) fn start_manual(
+        &mut self,
+        mode: ManualToolMode,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        match mode {
+            ManualToolMode::Inpaint => {
+                let Some(wiring) = self.engine_wiring.clone() else {
+                    self.model.update(cx, |model, cx| {
+                        model.set_status("Inpaint is not available in this build.", cx);
+                    });
+                    return None;
+                };
+                let snapshot = wiring.snapshot(cx);
+                self.start_manual_inpaint(wiring.dispatch(), &snapshot, cx)
+            }
+            ManualToolMode::Ocr => {
+                self.model.update(cx, |model, cx| {
+                    model.set_status("Manual OCR is not available in this build.", cx);
+                });
+                None
+            }
+            ManualToolMode::None => None,
+        }
+    }
+
+    /// Export the project as rasters (#250): pick a destination
+    /// folder with the native dialog (a foreground task, the io.rs
+    /// picker pattern), then start the editor-owned ExportRun over
+    /// the current model and page cache. Cancelling reports
+    /// "Export cancelled." on the status line, like legacy.
+    pub(crate) fn export_project(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new().pick_folder().await;
+            let Some(folder) = picked else {
+                let _ = this.update(cx, |editor, cx| {
+                    editor.model.update(cx, |model, cx| {
+                        model.set_status("Export cancelled.", cx);
+                    });
+                });
+                return;
+            };
+            let folder = folder.path().to_path_buf();
+            let _ = this.update(cx, |editor, cx| {
+                editor.start_export(folder, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Start an export to `folder` on the editor-owned run
+    /// (#250). Plan building (decode fallbacks, output naming,
+    /// folder creation) is the #153 foreground seam; the run
+    /// streams the raster work off-thread. Returns the run id, or
+    /// None when the plan failed or a run is already in flight.
+    pub(crate) fn start_export(
+        &mut self,
+        folder: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let cache = self
+            .viewer_panel
+            .read(cx)
+            .page_list()
+            .read(cx)
+            .cache()
+            .clone();
+        let plan = {
+            let model = self.model.read(cx);
+            let cache = cache.read(cx);
+            build_export_plan(model.project(), cache, &folder)
+        };
+        match plan {
+            Ok(plan) => {
+                // Recorded before run.start: the Started event
+                // reads it when the queued effect dispatches.
+                self.export_status_folder = Some(folder);
+                self.export_failed = 0;
+                self.export_run.update(cx, |run, cx| run.start(plan, cx))
+            }
+            Err(message) => {
+                self.export_status_folder = None;
+                self.export_failed = 0;
+                self.model
+                    .update(cx, |model, cx| model.set_status(message, cx));
+                None
+            }
+        }
     }
 
     /// Request the shell-owned Settings dialog (P3-06, #109). The
