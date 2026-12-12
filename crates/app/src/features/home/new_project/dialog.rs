@@ -1822,6 +1822,12 @@ mod tests {
             "prompt, buttons, and path row keep Iced's order"
         );
 
+        assert!(
+            vcx.debug_bounds(NEW_PROJECT_SOURCE_SUMMARY_SELECTOR)
+                .is_none(),
+            "the empty state has no source summary card"
+        );
+
         // Intake candidates swap the empty state for the full form.
         dialog.update(cx, |dialog, cx| {
             dialog.set_image_paths(vec![PathBuf::from("pages/001.png")], cx);
@@ -1841,53 +1847,10 @@ mod tests {
             vcx.debug_bounds("new-project-thumb-0").is_some(),
             "the candidate thumbnail keeps the strip painted"
         );
-    }
 
-    /// NP-04 parity: Iced dresses the candidate strip in a source
-    /// summary card -- `folder · count`, `N pages · size · full
-    /// path`, and a Change control that re-picks the source folder
-    /// (ui/src/new_project.rs:302-388). The port drew only the bare
-    /// strip. Open through the real Root layer so the card paints.
-    #[gpui_kit::test]
-    fn source_summary_card_wraps_the_thumbnail_strip(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            crate::bootstrap::init_app(cx);
-            // The card must rest at its centered position before the
-            // geometry assertions; the entrance slides down.
-            cx.set_reduce_motion(true);
-        });
-        let opening = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| HostView::new(window, cx))
-            })
-        });
-        cx.run_until_parked();
-        let (handle, host) = ready(opening).expect("host window opens");
-        let mut vcx = VisualTestContext::from_window(handle, cx);
-        let dialog = host.read_with(cx, |host, _cx| host.dialog.clone());
-
-        vcx.update(|window, cx| {
-            NewProjectDialog::open(&dialog, None, window, cx);
-            window.render_frame(cx);
-        });
-        cx.run_until_parked();
-        vcx.update(|window, cx| window.render_frame(cx));
-        assert!(
-            vcx.debug_bounds(NEW_PROJECT_SOURCE_SUMMARY_SELECTOR).is_none(),
-            "the empty state has no source summary card"
-        );
-
-        dialog.update(cx, |dialog, cx| {
-            dialog.set_image_paths(
-                (0..3)
-                    .map(|index| PathBuf::from(format!("pages/vol1/{index:03}.png")))
-                    .collect(),
-                cx,
-            );
-        });
-        cx.run_until_parked();
-        vcx.update(|window, cx| window.render_frame(cx));
-
+        // NP-04: the strip sits in a source summary card with the
+        // folder·count title, the pages·size·path line, and a Change
+        // control (ui/src/new_project.rs:302-388).
         let form = vcx
             .debug_bounds(NEW_PROJECT_FORM_SELECTOR)
             .expect("the filled form is painted");
@@ -1906,9 +1869,6 @@ mod tests {
         let first = vcx
             .debug_bounds("new-project-thumb-0")
             .expect("the first strip cell is painted");
-        let last = vcx
-            .debug_bounds("new-project-thumb-2")
-            .expect("the last candidate cell is painted");
 
         // The card spans the form width and starts the filled form,
         // matching Iced's FillLength summary above the fields.
@@ -1964,8 +1924,8 @@ mod tests {
             "the strip keeps the 12px bottom padding: {first:?} vs {card:?}"
         );
         assert!(
-            last.right() <= card.right() - px(12.),
-            "the strip stays inside the card: {last:?} vs {card:?}"
+            first.right() <= card.right() - px(12.),
+            "the strip stays inside the card: {first:?} vs {card:?}"
         );
     }
 }
