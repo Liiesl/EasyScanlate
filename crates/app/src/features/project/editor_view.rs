@@ -853,7 +853,6 @@ fn subscribe_viewer_manual(
     })
 }
 
-<<<<<<< HEAD
 /// Forward viewer selection and move/resize commits
 /// (#141, plan 7.4): EntryClicked sets the editor's
 /// stable selection (EntryId is project-unique, so the
