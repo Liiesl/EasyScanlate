@@ -1853,7 +1853,9 @@ mod tests {
         use crate::features::project::viewer::hit_test::{
             scrollbar_grab_offset, scrollbar_offset_for_pointer,
         };
-        use crate::features::project::viewer::input::{HitRegion, ViewerDragKind, ViewerEvent};
+        use crate::features::project::viewer::input::{
+            HitRegion, ViewerDragKind, ViewerEvent, cursor_for_region,
+        };
 
         cx.update(init_app);
         let image: Arc<RenderImage> = Arc::new(RenderImage::new(vec![image::Frame::new(
