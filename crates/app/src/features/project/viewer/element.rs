@@ -22,9 +22,15 @@
 //! - paint submits window.paint_image for each visible
 //!   tile that has a decoded tier, clipped to the element
 //!   bounds, then the scrollbar track and thumb quads from
-//!   the resolved geometry (#137; interaction with them is
-//!   pointer input, #138). No hitboxes, input listeners,
-//!   overlays, or text: those are #138/#139/#140.
+//!   the resolved geometry (#137). Prepaint also inserts
+//!   hitboxes for the viewport, the clipped visible tiles,
+//!   and the scrollbar strip (#138), and paint registers
+//!   the pointer listeners those hitboxes gate: pure
+//!   input::resolve_hit decides the region, the input.rs
+//!   state machine transitions it, and scrollbar drags
+//!   drive the #137 scroll seams. Entry/handle/toolbar
+//!   hitboxes join when those layers paint (#139/#140);
+//!   overlays and text are later Phase 5 work.
 //!
 //! Geometry mirrors the legacy tile maths
 //! (ui/src/main_area/viewer/layout.rs + scroll.rs):
@@ -42,11 +48,13 @@ use std::sync::Arc;
 use easyscanlate_model::ImageId;
 use gpui_kit::component::Theme;
 use gpui_kit::{
-    App, Bounds, Corners, Element, ElementId, Entity, GlobalElementId, InspectorElementId,
-    LayoutId, Pixels, RenderImage, Style, Window, fill, point, px, relative, size,
+    App, Bounds, Corners, CursorStyle, Element, ElementId, Entity, GlobalElementId, Hitbox,
+    HitboxBehavior, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, RenderImage, Style, Window, fill, point, px, relative, size,
 };
 
 use super::super::page_cache::PageEntry;
+use super::input::{HitContext, ScrollDragGeometry, resolve_hit};
 use super::scroll::{ScrollbarGeometry, scrollbar_geometry};
 use super::{ViewerState, viewer_page_padding, viewer_page_spacing};
 
@@ -91,17 +99,29 @@ struct ViewerTile {
     image: Option<Arc<RenderImage>>,
 }
 
+/// Scrollbar hitboxes inserted in prepaint (front-most,
+/// #138): the track strip and the thumb itself, carrying
+/// the paint-phase cursor style and gating nothing by
+/// themselves (the pure resolver assigns precedence).
+struct ScrollbarHitboxes {
+    track: Hitbox,
+    thumb: Hitbox,
+}
+
 /// Carried from prepaint into paint: only the visible
 /// tiles, the scrollbar geometry when the content
-/// overflows the viewport, plus the frame range and
-/// content height for the phases and tests that read
-/// measurements back.
+/// overflows the viewport, the frame hitboxes (#138),
+/// plus the frame range and content height for the
+/// phases and tests that read measurements back.
 #[allow(dead_code)]
 pub(crate) struct ViewerPrepaint {
     tiles: Vec<ViewerTile>,
     visible_range: Range<usize>,
     content_height: Pixels,
     scrollbar: Option<ScrollbarGeometry>,
+    viewport_hitbox: Hitbox,
+    tile_hitboxes: Vec<(usize, Hitbox)>,
+    scrollbar_hitboxes: Option<ScrollbarHitboxes>,
 }
 
 /// Width available to page tiles inside the viewport:
@@ -112,6 +132,25 @@ pub(crate) struct ViewerPrepaint {
 fn content_width(viewport_width: Pixels, rem_size: Pixels) -> Pixels {
     let width = f32::from(viewport_width) - 2.0 * f32::from(viewer_page_padding(rem_size));
     px(width.max(0.0))
+}
+
+/// Intersection of two window-space rects, clamped to
+/// a non-negative size (empty when disjoint). Tile
+/// hitboxes use it so a tile straddling the viewport
+/// edge is hoverable only where it is actually painted
+/// and clipped, never in the region below/above the
+/// viewport that its unclipped rect extends into.
+fn intersect_bounds(a: Bounds<Pixels>, b: Bounds<Pixels>) -> Bounds<Pixels> {
+    let left = f32::from(a.origin.x).max(f32::from(b.origin.x));
+    let top = f32::from(a.origin.y).max(f32::from(b.origin.y));
+    let right = (f32::from(a.origin.x) + f32::from(a.size.width))
+        .min(f32::from(b.origin.x) + f32::from(b.size.width));
+    let bottom = (f32::from(a.origin.y) + f32::from(a.size.height))
+        .min(f32::from(b.origin.y) + f32::from(b.size.height));
+    Bounds {
+        origin: point(px(left), px(top)),
+        size: size(px((right - left).max(0.0)), px((bottom - top).max(0.0))),
+    }
 }
 
 /// One page's span in stacked content coordinates.
@@ -294,6 +333,27 @@ impl Element for ViewerElement {
         // later phases (the editor inline-edit rect) can
         // read current geometry without re-deriving it.
         let scrollbar = scrollbar_geometry(bounds, effective_offset, content_height);
+        // Hitboxes (#138, element.md: prepaint owns
+        // hit testing). Insertion order is paint order:
+        // viewport first, clipped tiles next, scrollbar
+        // strip front-most. All Normal behaviour: they
+        // do not occlude each other; input::resolve_hit
+        // assigns precedence in the listeners.
+        let viewport_hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let mut tile_hitboxes = Vec::with_capacity(tiles.len());
+        for (offset_in_range, tile) in tiles.iter().enumerate() {
+            let clipped = intersect_bounds(tile.bounds, bounds);
+            if f32::from(clipped.size.width) > 0.0 && f32::from(clipped.size.height) > 0.0 {
+                tile_hitboxes.push((
+                    range.start + offset_in_range,
+                    window.insert_hitbox(clipped, HitboxBehavior::Normal),
+                ));
+            }
+        }
+        let scrollbar_hitboxes = scrollbar.map(|geometry| ScrollbarHitboxes {
+            track: window.insert_hitbox(geometry.track, HitboxBehavior::Normal),
+            thumb: window.insert_hitbox(geometry.thumb, HitboxBehavior::Normal),
+        });
         let _ = self.viewer_state.update(cx, |state, _cx| {
             state.publish_visible_range(range.clone())
         });
@@ -302,6 +362,9 @@ impl Element for ViewerElement {
             visible_range: range,
             content_height,
             scrollbar,
+            viewport_hitbox,
+            tile_hitboxes,
+            scrollbar_hitboxes,
         }
     }
 
@@ -336,15 +399,167 @@ impl Element for ViewerElement {
         }
         // Scrollbar (#137): theme-derived track and thumb
         // quads over the painted pages. Geometry comes from
-        // the pure scroll maths resolved in prepaint; thumb
-        // interaction is pointer input (#138). No raw color
-        // literals: both tones derive from the semantic
-        // muted-foreground token at different opacities.
+        // the pure scroll maths resolved in prepaint. No raw
+        // color literals: both tones derive from the
+        // semantic muted-foreground token at different
+        // opacities.
         if let Some(scrollbar) = &prepaint.scrollbar {
             let muted = Theme::global(cx).muted_foreground;
             window.paint_quad(fill(scrollbar.track, muted.opacity(0.12)));
             window.paint_quad(fill(scrollbar.thumb, muted.opacity(0.38)));
         }
+
+        // Pointer input (#138): hover/press positions are
+        // gated on the prepaint hitboxes (element.md
+        // pattern); region resolution itself is the pure
+        // input::resolve_hit over the same rects, so
+        // routed input matches the tested maths. The
+        // listeners are frame-local (cleared next frame,
+        // re-registered by the next paint). Entry/handle/
+        // toolbar regions join the resolver context when
+        // those layers paint (#139/#140); the scrollbar
+        // drag below is live today and drives the #137
+        // scroll seams. Tile hitboxes ride along in the
+        // prepaint state for the per-region cursors those
+        // issues attach.
+        if let Some(scrollbar_hitboxes) = &prepaint.scrollbar_hitboxes {
+            // Legacy cursor mapping (input.rs): pointing
+            // hand over the scrollbar strip. Page tiles
+            // and the bare viewport keep the default
+            // arrow, so they set no style.
+            window.set_cursor_style(CursorStyle::PointingHand, &scrollbar_hitboxes.track);
+            window.set_cursor_style(CursorStyle::PointingHand, &scrollbar_hitboxes.thumb);
+        }
+        // An active press grabs everywhere (legacy: every
+        // non-None interaction), including past the
+        // viewport edge; the window style takes precedence
+        // over hitbox styles.
+        if self.viewer_state.read(cx).pointer().is_press_active() {
+            window.set_window_cursor_style(CursorStyle::ClosedHand);
+        }
+
+        let tile_rects: Rc<Vec<(usize, Bounds<Pixels>)>> = Rc::new(
+            prepaint
+                .visible_range
+                .clone()
+                .zip(prepaint.tiles.iter().map(|tile| tile.bounds))
+                .collect(),
+        );
+        let scrollbar_snapshot = prepaint.scrollbar;
+        let viewport_bounds = bounds;
+
+        let down_state = self.viewer_state.clone();
+        let down_rects = tile_rects.clone();
+        let down_viewport_hitbox = prepaint.viewport_hitbox.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if !phase.bubble() || event.button != MouseButton::Left {
+                return;
+            }
+            if !down_viewport_hitbox.is_hovered_at(event.position, window) {
+                return;
+            }
+            let ctx = HitContext {
+                viewport: viewport_bounds,
+                tiles: &down_rects,
+                entries: &[],
+                selected: None,
+                scrollbar: scrollbar_snapshot,
+                show_overlay_buttons: false,
+            };
+            let region = resolve_hit(&ctx, event.position);
+            let _ = down_state.update(cx, |state, cx| {
+                let outcome = state.pointer_mut().on_down(
+                    region,
+                    event.position,
+                    event.modifiers,
+                    event.click_count,
+                    scrollbar_snapshot,
+                );
+                if let Some(offset) = outcome.scroll_to {
+                    state.set_scroll_offset_y(offset, cx);
+                }
+                if let Some(event) = outcome.event {
+                    cx.emit(event);
+                }
+                if outcome.notify {
+                    cx.notify();
+                }
+            });
+        });
+
+        let move_state = self.viewer_state.clone();
+        let move_rects = tile_rects.clone();
+        let move_viewport_hitbox = prepaint.viewport_hitbox.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if !phase.bubble() {
+                return;
+            }
+            let _ = move_state.update(cx, |state, cx| {
+                let press_active = state.pointer().is_press_active();
+                if !press_active
+                    && !move_viewport_hitbox.is_hovered_at(event.position, window)
+                {
+                    return;
+                }
+                let hover_region = if press_active {
+                    None
+                } else {
+                    let ctx = HitContext {
+                        viewport: viewport_bounds,
+                        tiles: &move_rects,
+                        entries: &[],
+                        selected: None,
+                        scrollbar: scrollbar_snapshot,
+                        show_overlay_buttons: false,
+                    };
+                    resolve_hit(&ctx, event.position)
+                };
+                // Live scrollbar geometry at the current
+                // offset, rebuilt per move (as legacy
+                // rebuilt thumb_rect); the grab offset
+                // stored in the press does the rest.
+                let drag_geometry = state.scrollbar().map(|geometry| ScrollDragGeometry {
+                    track: geometry.track,
+                    thumb: geometry.thumb,
+                    content_height: state.content_height(),
+                    viewport_height: state
+                        .viewport_bounds()
+                        .map(|measured| measured.size.height)
+                        .unwrap_or_else(|| px(0.0)),
+                });
+                let outcome = state.pointer_mut().on_move(
+                    hover_region,
+                    event.position,
+                    event.modifiers,
+                    drag_geometry,
+                );
+                if let Some(offset) = outcome.scroll_to {
+                    state.set_scroll_offset_y(offset, cx);
+                }
+                if let Some(event) = outcome.event {
+                    cx.emit(event);
+                }
+                if outcome.notify {
+                    cx.notify();
+                }
+            });
+        });
+
+        let up_state = self.viewer_state.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
+            if !phase.bubble() || event.button != MouseButton::Left {
+                return;
+            }
+            let _ = up_state.update(cx, |state, cx| {
+                let outcome = state.pointer_mut().on_up(event.modifiers);
+                if let Some(event) = outcome.event {
+                    cx.emit(event);
+                }
+                if outcome.notify {
+                    cx.notify();
+                }
+            });
+        });
     }
 }
 
@@ -536,6 +751,168 @@ mod tests {
         assert!(
             (thumb_bottom - track_bottom).abs() <= 0.01,
             "thumb reaches track bottom at max offset: {thumb_bottom} vs {track_bottom}"
+        );
+    }
+
+    /// Acceptance (#138): VisualTestContext covers click
+    /// and drag over the mounted element. Hovering the
+    /// scrollbar thumb records the hover region (and its
+    /// pointing-hand cursor mapping); pressing it, moving,
+    /// and releasing scrolls through the #137 seam to the
+    /// pure drag-maths offset and emits DragStarted /
+    /// DragEnded exactly once (a repeated release emits
+    /// nothing); a tile press/release is a click-side
+    /// gesture with no drag events and no stuck press.
+    #[gpui_kit::test]
+    fn viewer_scrollbar_drag_scrolls_and_emits_once(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+
+        use gpui_kit::{CursorStyle, Modifiers, MouseButton, point};
+
+        use crate::features::project::viewer::hit_test::{
+            scrollbar_grab_offset, scrollbar_offset_for_pointer,
+        };
+        use crate::features::project::viewer::input::{
+            HitRegion, ViewerDragKind, ViewerEvent, cursor_for_region,
+        };
+
+        cx.update(init_app);
+        let image: Arc<RenderImage> = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([200, 30, 90, 255])),
+        )]));
+        let pages: Rc<Vec<PageView>> = Rc::new(
+            (0..100)
+                .map(|id| PageView {
+                    image_id: ImageId(id),
+                    width: 100.0,
+                    height: 100.0,
+                    image: Some(Arc::clone(&image)),
+                })
+                .collect(),
+        );
+        let state = cx.new(|_| ViewerState::new());
+
+        // Record every ViewerEvent delivered after this
+        // subscription (the home_view test pattern).
+        let seen_events = Rc::new(RefCell::new(Vec::new()));
+        let seen = seen_events.clone();
+        let _subscription = cx.update(|app| {
+            app.subscribe(&state, move |_entity, event, _app| {
+                seen.borrow_mut().push(*event);
+            })
+        });
+
+        let host_pages = pages.clone();
+        let host_state = state.clone();
+        let (_host, vcx) = cx.add_window_view(move |_window, _cx| ViewerHost {
+            pages: host_pages,
+            state: host_state,
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let viewport = state
+            .read_with(vcx, |state, _cx| state.viewport_bounds())
+            .expect("prepaint publishes viewport bounds");
+        let geometry = state
+            .read_with(vcx, |state, _cx| state.scrollbar())
+            .expect("scrollbar published while content overflows");
+        let content_height = state.read_with(vcx, |state, _cx| state.content_height());
+        let thumb_centre = point(
+            geometry.thumb.origin.x + geometry.thumb.size.width / 2.0,
+            geometry.thumb.origin.y + geometry.thumb.size.height / 2.0,
+        );
+
+        // Hover over the thumb: region recorded, cursor
+        // mapping is the pointing hand.
+        vcx.simulate_mouse_move(
+            thumb_centre,
+            Option::<MouseButton>::None,
+            Modifiers::default(),
+        );
+        let hover = state.read_with(vcx, |state, _cx| state.pointer().hover());
+        assert_eq!(hover, Some(HitRegion::ScrollbarThumb), "thumb hover recorded");
+        assert_eq!(cursor_for_region(hover), CursorStyle::PointingHand);
+
+        // Press: DragStarted once, no scroll yet.
+        vcx.simulate_mouse_down(thumb_centre, MouseButton::Left, Modifiers::default());
+        {
+            let events = seen_events.borrow();
+            assert_eq!(events.len(), 1, "one drag-start on press: {events:?}");
+            assert_eq!(
+                events[0],
+                ViewerEvent::DragStarted {
+                    kind: ViewerDragKind::Scrollbar,
+                    press_point: thumb_centre,
+                }
+            );
+        }
+        assert!(
+            state.read_with(vcx, |state, _cx| state.pointer().is_press_active()),
+            "press active after thumb press"
+        );
+
+        // Drag down: the offset follows the pure legacy
+        // grab maths and no second start fires.
+        let move_to = point(thumb_centre.x, viewport.origin.y + px(120.0));
+        vcx.simulate_mouse_move(move_to, MouseButton::Left, Modifiers::default());
+        let expected = scrollbar_offset_for_pointer(
+            move_to.y,
+            geometry.track,
+            geometry.thumb,
+            scrollbar_grab_offset(thumb_centre.y, geometry.thumb),
+            content_height,
+            viewport.size.height,
+        );
+        let offset = state.read_with(vcx, |state, _cx| state.scroll_offset_y());
+        assert!(
+            (f32::from(offset) - f32::from(expected)).abs() <= 0.01,
+            "drag scrolls to the grab-maths offset: {offset:?} vs {expected:?}"
+        );
+        assert!(offset != px(0.0), "drag moved the offset from the top");
+        assert_eq!(seen_events.borrow().len(), 1, "no second drag-start during the drag");
+
+        // Release away from the thumb: DragEnded once;
+        // a repeated release re-emits nothing.
+        let release_at = point(viewport.origin.x + px(5.0), viewport.origin.y + px(5.0));
+        vcx.simulate_mouse_up(release_at, MouseButton::Left, Modifiers::default());
+        {
+            let events = seen_events.borrow();
+            assert_eq!(events.len(), 2, "drag-end fires on release: {events:?}");
+            assert_eq!(
+                events[1],
+                ViewerEvent::DragEnded {
+                    kind: ViewerDragKind::Scrollbar,
+                    press_point: thumb_centre,
+                }
+            );
+        }
+        assert!(
+            !state.read_with(vcx, |state, _cx| state.pointer().is_press_active()),
+            "press cleared on release"
+        );
+        vcx.simulate_mouse_up(release_at, MouseButton::Left, Modifiers::default());
+        assert_eq!(seen_events.borrow().len(), 2, "repeated release emits nothing");
+
+        // Click side: hovering a page tile records the
+        // tile region; press+release emits no drag events
+        // and leaves no stuck press.
+        let tile_point = point(viewport.origin.x + px(20.0), viewport.origin.y + px(20.0));
+        vcx.simulate_mouse_move(
+            tile_point,
+            Option::<MouseButton>::None,
+            Modifiers::default(),
+        );
+        let hover = state.read_with(vcx, |state, _cx| state.pointer().hover());
+        assert!(
+            matches!(hover, Some(HitRegion::Tile { .. })),
+            "tile hover recorded: {hover:?}"
+        );
+        vcx.simulate_mouse_down(tile_point, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(tile_point, MouseButton::Left, Modifiers::default());
+        assert_eq!(seen_events.borrow().len(), 2, "tile click emits no drag events");
+        assert!(
+            !state.read_with(vcx, |state, _cx| state.pointer().is_press_active()),
+            "tile click leaves no stuck press"
         );
     }
 }
