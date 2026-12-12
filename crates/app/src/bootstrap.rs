@@ -33,6 +33,11 @@ pub fn run(startup: PreflightOutcome) {
 /// settings so the first frame already uses the configured base font.
 pub fn init_app(cx: &mut App) {
     gpui_kit::init(cx);
+    // Bundled entry faces/fallbacks must be registered before anything
+    // measures text (issue #256): the styling picker reads
+    // `all_font_names()` and the viewer shapes Anime Ace on the first
+    // frame, so this sits ahead of theme sync and `open_window`.
+    crate::fonts::register_bundled_fonts(cx);
     easyscanlate_settings::init();
     crate::shell::theme::sync_theme_from_settings(cx);
 }
