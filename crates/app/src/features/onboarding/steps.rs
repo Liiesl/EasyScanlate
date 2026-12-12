@@ -67,6 +67,27 @@ pub(crate) fn provider_reconnect_selector(id: &str) -> String {
     format!("onboarding-reconnect:{id}")
 }
 
+/// Stable selector for a provider row's 6px status dot.
+pub(crate) fn provider_dot_selector(id: &str) -> String {
+    format!("onboarding-provider-dot:{id}")
+}
+
+/// Stable selector for a Connected row's Disconnect button.
+pub(crate) fn provider_disconnect_selector(id: &str) -> String {
+    format!("onboarding-disconnect:{id}")
+}
+
+/// Stable selector for a row's Close button while its inline form
+/// is expanded.
+pub(crate) fn provider_close_selector(id: &str) -> String {
+    format!("onboarding-provider-close:{id}")
+}
+
+/// Stable selector for a Recommended row's accent chip.
+pub(crate) fn recommended_badge_selector(id: &str) -> String {
+    format!("onboarding-recommended-badge:{id}")
+}
+
 /// Stable selector for a Recommended row's Docs button.
 pub(crate) fn provider_docs_selector(id: &str) -> String {
     format!("onboarding-docs:{id}")
@@ -769,30 +790,58 @@ impl OnboardingView {
         Some(form.into_any_element())
     }
 
-    /// One provider row (connected/available sections) with
-    /// its inline form appended when selected.
+    /// One provider row (connected/available sections) with the
+    /// legacy controls (ui/src/onboarding.rs:252-292): a 6px
+    /// accent/muted status dot, the name + masked status, and one
+    /// action that follows the row state - Disconnect when
+    /// connected, Connect when not, and Close (collapse) in place
+    /// of both while the inline form is expanded.
     fn render_provider_row(
         &self,
         row: &ProviderRow,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let selector = if row.connected {
-            provider_reconnect_selector(&row.id)
+        let expanded = self.connect_provider.as_deref() == Some(row.id.as_str());
+        let selector = if expanded {
+            provider_close_selector(&row.id)
+        } else if row.connected {
+            provider_disconnect_selector(&row.id)
         } else {
             provider_connect_selector(&row.id)
         };
-        let label = if row.connected { "Reconnect\u{2026}" } else { "Connect" };
+        let label = if expanded {
+            "Close"
+        } else if row.connected {
+            "Disconnect"
+        } else {
+            "Connect"
+        };
         let button_id = selector.clone();
+        let debug_selector = selector.clone();
         let provider_id = row.id.clone();
+        let connected = row.connected;
         let mut button = Button::new(button_id).label(label);
         if let Some(handle) = self.focus_handles.get(&selector) {
             button = button.track_focus(handle);
         }
+        let dot_selector = provider_dot_selector(&row.id);
         let info = div()
             .flex()
             .items_center()
-            .gap_3()
+            .gap(design_rems(8.0))
+            .child(
+                div()
+                    .w(design_rems(6.0))
+                    .h(design_rems(6.0))
+                    .rounded_full()
+                    .bg(if row.connected {
+                        cx.theme().primary
+                    } else {
+                        muted
+                    })
+                    .debug_selector(move || dot_selector.clone()),
+            )
             .child(
                 div()
                     .flex_1()
@@ -805,15 +854,21 @@ impl OnboardingView {
             )
             .child(
                 div()
-                    .debug_selector(move || selector.clone())
+                    .debug_selector(move || debug_selector.clone())
                     .child(
                         button.on_click(cx.listener(move |this, _event, window, cx| {
-                            this.select_provider(&provider_id, window, cx);
+                            if expanded {
+                                this.cancel_connect(window, cx);
+                            } else if connected {
+                                this.disconnect_provider(&provider_id, cx);
+                            } else {
+                                this.select_provider(&provider_id, window, cx);
+                            }
                         })),
                     ),
             );
         let mut column = div().flex().flex_col().gap_2().child(info);
-        if self.connect_provider.as_deref() == Some(row.id.as_str())
+        if expanded
             && let Some(form) = self.render_connect_form(cx)
         {
             column = column.child(form);
@@ -922,15 +977,67 @@ impl OnboardingView {
                 let Some(provider) = catalog_provider(id) else {
                     continue;
                 };
+                let expanded = self.connect_provider.as_deref() == Some(id.as_str());
                 let docs_url = info.docs_url;
                 let docs_selector = provider_docs_selector(id);
                 let docs_button_id = docs_selector.clone();
                 let selector = provider_connect_selector(id);
                 let button_id = selector.clone();
                 let provider_id = id.clone();
+                let close_selector = provider_close_selector(id);
+                let close_button_id = close_selector.clone();
+                let badge_selector = recommended_badge_selector(id);
                 let mut connect = Button::new(button_id).label("Connect");
                 if let Some(handle) = self.focus_handles.get(&selector) {
                     connect = connect.track_focus(handle);
+                }
+                let mut close = Button::new(close_button_id).label("Close");
+                if let Some(handle) = self.focus_handles.get(&close_selector) {
+                    close = close.track_focus(handle);
+                }
+                let mut actions = div().flex().items_center().gap_2();
+                if expanded {
+                    // The expanded row swaps Docs/Connect for
+                    // Close, like the legacy row
+                    // (ui/src/onboarding.rs:437-451).
+                    actions = actions.child(
+                        div()
+                            .debug_selector(move || close_selector.clone())
+                            .child(close.on_click(cx.listener(
+                                |this, _event, window, cx| {
+                                    this.cancel_connect(window, cx);
+                                },
+                            ))),
+                    );
+                } else {
+                    actions = actions
+                        .child(
+                            div()
+                                .debug_selector(move || docs_selector.clone())
+                                .child(
+                                    Button::new(docs_button_id)
+                                        .ghost()
+                                        .label("Docs")
+                                        .on_click(cx.listener(
+                                            move |_this, _event, _window, _cx| {
+                                                let _ = open::that(docs_url);
+                                            },
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(move || selector.clone())
+                                .child(
+                                    connect.on_click(cx.listener(
+                                        move |this, _event, window, cx| {
+                                            this.select_provider(
+                                                &provider_id, window, cx,
+                                            );
+                                        },
+                                    )),
+                                ),
+                        );
                 }
                 let mut row_column = div()
                     .flex()
@@ -948,7 +1055,28 @@ impl OnboardingView {
                                     .flex()
                                     .flex_col()
                                     .gap_1()
-                                    .child(div().text_sm().child(provider.name.clone()))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(design_rems(6.0))
+                                            .child(div().text_sm().child(provider.name.clone()))
+                                            // Legacy accent "Recommended"
+                                            // chip (ui/src/onboarding.rs:437-451).
+                                            .child(
+                                                div()
+                                                    .debug_selector(move || {
+                                                        badge_selector.clone()
+                                                    })
+                                                    .px(design_rems(6.0))
+                                                    .py(design_rems(2.0))
+                                                    .rounded(design_rems(4.0))
+                                                    .bg(cx.theme().primary.opacity(0.15))
+                                                    .text_size(design_rems(9.0))
+                                                    .text_color(cx.theme().primary)
+                                                    .child("Recommended"),
+                                            ),
+                                    )
                                     .child(div().text_xs().text_color(muted).child(info.description))
                                     // Legacy status line carries a
                                     // muted 12px Info icon (ON-05,
@@ -970,41 +1098,9 @@ impl OnboardingView {
                                             ),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .debug_selector(move || docs_selector.clone())
-                                            .child(
-                                                Button::new(docs_button_id)
-                                                    .ghost()
-                                                    .label("Docs")
-                                                    .on_click(cx.listener(
-                                                        move |_this, _event, _window, _cx| {
-                                                            let _ = open::that(docs_url);
-                                                        },
-                                                    )),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .debug_selector(move || selector.clone())
-                                            .child(
-                                                connect.on_click(cx.listener(
-                                                    move |this, _event, window, cx| {
-                                                        this.select_provider(
-                                                            &provider_id, window, cx,
-                                                        );
-                                                    },
-                                                )),
-                                            ),
-                                    ),
-                            ),
+                            .child(actions),
                     );
-                if self.connect_provider.as_deref() == Some(id.as_str())
+                if expanded
                     && let Some(form) = self.render_connect_form(cx)
                 {
                     row_column = row_column.child(form);
@@ -1205,6 +1301,22 @@ mod tests {
         assert_eq!(
             provider_reconnect_selector("ollama"),
             "onboarding-reconnect:ollama"
+        );
+        assert_eq!(
+            provider_dot_selector("deepseek"),
+            "onboarding-provider-dot:deepseek"
+        );
+        assert_eq!(
+            provider_disconnect_selector("deepseek"),
+            "onboarding-disconnect:deepseek"
+        );
+        assert_eq!(
+            provider_close_selector("deepseek"),
+            "onboarding-provider-close:deepseek"
+        );
+        assert_eq!(
+            recommended_badge_selector("kilo"),
+            "onboarding-recommended-badge:kilo"
         );
         assert_eq!(download_retry_selector("a"), "onboarding-download-retry:a");
         assert_eq!(download_cancel_selector("a"), "onboarding-download-cancel:a");

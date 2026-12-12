@@ -189,6 +189,8 @@ impl OnboardingView {
             for key in [
                 steps::provider_connect_selector(id),
                 steps::provider_reconnect_selector(id),
+                steps::provider_disconnect_selector(id),
+                steps::provider_close_selector(id),
                 steps::download_retry_selector(id),
                 steps::download_cancel_selector(id),
             ] {
@@ -531,14 +533,54 @@ impl OnboardingView {
         self.connect_error = None;
         cx.notify();
         if let Some(provider_id) = provider_id {
-            let reconnect = steps::provider_reconnect_selector(&provider_id);
-            let connect = steps::provider_connect_selector(&provider_id);
-            if self.focus_handles.contains_key(&reconnect) {
-                self.focus_selector(&reconnect, window, cx);
-                return;
-            }
-            self.focus_selector(&connect, window, cx);
+            // The collapsed action follows the row state: a
+            // connected row shows Disconnect, an available one
+            // Connect (legacy wizard row buttons).
+            let connected = self
+                .settings
+                .read(cx)
+                .settings()
+                .connections
+                .contains_key(&provider_id);
+            let selector = if connected {
+                steps::provider_disconnect_selector(&provider_id)
+            } else {
+                steps::provider_connect_selector(&provider_id)
+            };
+            self.focus_selector(&selector, window, cx);
         }
+    }
+
+    /// Disconnect one provider from the wizard row: remove it
+    /// from the session (which reselects its fallback) and from
+    /// the persisted connections, clearing 'last_provider' when
+    /// it pointed at this provider (legacy TranslateDisconnect /
+    /// Translation settings tab parity). Returns whether a
+    /// connection was removed; a disconnected row falls back to
+    /// the Available section with a Connect button.
+    pub(crate) fn disconnect_provider(
+        &mut self,
+        provider_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let removed = self
+            .session
+            .update(cx, |session, cx| session.disconnect(provider_id, cx));
+        if removed.is_err() {
+            return false;
+        }
+        if self.connect_provider.as_deref() == Some(provider_id) {
+            self.connect_provider = None;
+        }
+        let provider_id = provider_id.to_string();
+        self.persist_settings(cx, move |s| {
+            s.connections.remove(&provider_id);
+            if s.last_provider.as_deref() == Some(provider_id.as_str()) {
+                s.last_provider = None;
+            }
+        });
+        cx.notify();
+        true
     }
 
     /// Submit the inline form through the shared seam:
@@ -1443,6 +1485,160 @@ mod tests {
         view.update(vcx, |view, cx| view.start_download("a", cx));
         let status = view.read_with(vcx, |view, _cx| view.downloads().row("a").unwrap().status.clone());
         assert!(status.is_downloading(), "retry restarts the download");
+
+        restore_store(original);
+    }
+
+    /// Acceptance (ON-06, #353): the translation rows keep the
+    /// legacy controls - a 6px status dot, Disconnect on a
+    /// connected row, Close in place of the row action while the
+    /// inline form is expanded, and the accent "Recommended"
+    /// chip - and Close collapses instead of reseeding
+    /// (ui/src/onboarding.rs:252-292,437-451).
+    #[gpui_kit::test]
+    fn translation_rows_keep_legacy_controls(cx: &mut TestAppContext) {
+        use gpui_kit::{ScrollDelta, ScrollEvent, point};
+
+        use easyscanlate_translation_session::RECOMMENDED;
+
+        use crate::shell::theme::DEFAULT_FONT_SIZE;
+
+        use super::steps::{
+            provider_close_selector, provider_connect_selector, provider_disconnect_selector,
+            provider_dot_selector, provider_reconnect_selector, recommended_badge_selector,
+        };
+
+        let original = easyscanlate_settings::get(|s| s.clone());
+        let (view, session, settings, vcx) = mount_view(cx);
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+
+        // Seed one connected provider directly (deterministic; the
+        // connect seam itself is covered above).
+        let connection = easyscanlate_settings::Connection {
+            api_key: "sk-on-06".to_string(),
+            base_url: None,
+            model: None,
+        };
+        let seeded = connection.clone();
+        session.update(vcx, |session, cx| {
+            session
+                .connect("deepseek".to_string(), seeded.clone(), cx)
+                .expect("seed connection is valid");
+        });
+        let mirrored = connection;
+        settings.update(vcx, |settings, cx| {
+            settings
+                .update(
+                    |s| {
+                        s.connections
+                            .insert("deepseek".to_string(), mirrored.clone());
+                    },
+                    cx,
+                )
+                .expect("settings mirror writes");
+        });
+        view.update(vcx, |view, cx| {
+            view.step = OnboardingStep::Translation;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        // The connected row leads with the legacy 6px status dot.
+        let rem = vcx.update(|window, _cx| f32::from(window.rem_size()));
+        let dot_px = 6.0 / DEFAULT_FONT_SIZE as f32 * rem;
+        let dot = vcx
+            .debug_bounds(Box::leak(
+                provider_dot_selector("deepseek").into_boxed_str(),
+            ))
+            .expect("the connected row draws its status dot");
+        assert!(
+            (f32::from(dot.size.width) - dot_px).abs() < 0.5
+                && (f32::from(dot.size.height) - dot_px).abs() < 0.5,
+            "the status dot is the legacy 6px, got {:?}",
+            dot.size
+        );
+
+        let disconnect = Box::leak(provider_disconnect_selector("deepseek").into_boxed_str());
+        let connect = Box::leak(provider_connect_selector("deepseek").into_boxed_str());
+        let close = Box::leak(provider_close_selector("deepseek").into_boxed_str());
+        assert!(
+            vcx.debug_bounds(disconnect).is_some(),
+            "a connected row offers Disconnect"
+        );
+        assert!(
+            vcx.debug_bounds(Box::leak(
+                provider_reconnect_selector("deepseek").into_boxed_str()
+            ))
+            .is_none(),
+            "the legacy connected row has no Reconnect"
+        );
+
+        // Disconnect clears both stores and swaps in Connect.
+        click_selector(vcx, disconnect);
+        assert!(!session.read_with(vcx, |s, _cx| s.has_connection("deepseek")));
+        assert!(
+            !settings.read_with(vcx, |s, _cx| s.settings().connections.contains_key("deepseek"))
+        );
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(vcx.debug_bounds(disconnect).is_none());
+
+        // Scroll the disconnected row into the Available section and
+        // expand it: the row action becomes Close.
+        let body = vcx
+            .debug_bounds(STEP_BODY_SELECTOR)
+            .expect("the step body is drawn");
+        vcx.simulate_event(ScrollEvent {
+            position: body.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-3_000.0))),
+            ..Default::default()
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(vcx.debug_bounds(connect).is_some());
+        click_selector(vcx, connect);
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(vcx.debug_bounds("onboarding-connect-form").is_some());
+        assert!(
+            vcx.debug_bounds(close).is_some(),
+            "the expanded row offers Close"
+        );
+        assert!(
+            vcx.debug_bounds(connect).is_none(),
+            "Connect is replaced while expanded"
+        );
+
+        // Close collapses the form instead of reseeding it.
+        click_selector(vcx, close);
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(view.read_with(vcx, |view, _cx| view.connect_provider().is_none()));
+        assert!(vcx.debug_bounds("onboarding-connect-form").is_none());
+        assert!(vcx.debug_bounds(connect).is_some());
+
+        // The first Recommended row carries its accent chip.
+        let body = vcx
+            .debug_bounds(STEP_BODY_SELECTOR)
+            .expect("the step body is drawn");
+        vcx.simulate_event(ScrollEvent {
+            position: body.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(2_000.0))),
+            ..Default::default()
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let body = vcx
+            .debug_bounds(STEP_BODY_SELECTOR)
+            .expect("the step body is drawn");
+        vcx.simulate_event(ScrollEvent {
+            position: body.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
+            ..Default::default()
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds(Box::leak(
+                recommended_badge_selector(RECOMMENDED[0].id).into_boxed_str()
+            ))
+            .is_some(),
+            "the Recommended row keeps its accent chip"
+        );
 
         restore_store(original);
     }
