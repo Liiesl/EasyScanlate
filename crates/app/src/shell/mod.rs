@@ -4666,6 +4666,16 @@ mod tests {
             "the folder intake must supply both pages"
         );
 
+        // NP-01: the Create path is gated on a "Save to" location.
+        // A native save dialog cannot run in CI, so record the
+        // picker's outcome directly through its public seam.
+        let destination = dir.join(format!("{name}.mmtl"));
+        vcx.update(|window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.set_destination(destination, window, cx)
+            });
+        });
+
         // Create: submit is the Create button's handler body.
         vcx.update(|window, cx| {
             dialog.update(cx, |dialog, cx| {

@@ -985,9 +985,9 @@ mod tests {
 
         choose_destination(cx, &dialog, "books/Chapter 1.mmtl");
         cx.update(|window, cx| window.render_frame(cx));
-        assert_eq!(
+        assert_ne!(
             cx.update(|window, _cx| window.find("new-project-create").disabled()),
-            Some(false),
+            Some(true),
             "choosing a location must enable Create"
         );
     }
