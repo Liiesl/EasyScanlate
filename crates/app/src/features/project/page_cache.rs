@@ -163,6 +163,73 @@ impl PageInpaintLayer {
     pub fn height(&self) -> u32 {
         self.height
     }
+
+    /// Copy the patch pixels out as RGBA bytes (the GPU frame
+    /// stores BGRA; persistence payloads are RGBA).
+    pub fn to_rgba(&self) -> Option<Vec<u8>> {
+        self.image.as_bytes(0).map(crate::bgra::bgra_to_rgba)
+    }
+
+    /// Build a layer from owned RGBA pixels (the autosave
+    /// recovery seam); the one channel swap into GPUI's BGRA
+    /// frame format happens here, like the run commit path.
+    pub fn from_rgba(
+        bounds: [f32; 4],
+        quad: Option<Quad>,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Self {
+        let buffer = crate::bgra::image_from_rgba(width, height, rgba)
+            .unwrap_or_else(|| image::RgbaImage::new(width.max(1), height.max(1)));
+        Self::new(
+            bounds,
+            quad,
+            Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])),
+            width,
+            height,
+        )
+    }
+}
+
+/// One retained inpaint layer copied out of the cache as owned
+/// RGBA pixels, ready for the save/autosave payload. Fields are
+/// private like `PageInpaintLayer`; readers name the stable
+/// ImageId and the patch association explicitly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InpaintLayerPixels {
+    image_id: ImageId,
+    bounds: [f32; 4],
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl InpaintLayerPixels {
+    /// The page this layer belongs to (stable ImageId).
+    pub fn image_id(&self) -> ImageId {
+        self.image_id
+    }
+
+    /// The covered range [x, y, w, h] in image pixels.
+    pub fn bounds(&self) -> [f32; 4] {
+        self.bounds
+    }
+
+    /// Patch width in pixels.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Patch height in pixels.
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Patch pixels as RGBA bytes (width * height * 4).
+    pub fn rgba(&self) -> &[u8] {
+        &self.rgba
+    }
 }
 
 /// One cached page: stable identity and source geometry from
@@ -446,6 +513,49 @@ impl PageCache {
         entry.inpaint_layers.remove(pos);
         cx.notify();
         true
+    }
+
+    /// Replace one page's retained inpaint layers (the autosave
+    /// recovery seam: the recovered project's layers are the
+    /// truth, so the cache adopts exactly that set). Notifies
+    /// once; a missing page is a no-op like the other layer
+    /// operations.
+    pub fn set_inpaint_layers(
+        &mut self,
+        image_id: ImageId,
+        layers: Vec<PageInpaintLayer>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(entry) = self.get_mut(image_id) else {
+            return false;
+        };
+        entry.inpaint_layers = layers;
+        cx.notify();
+        true
+    }
+
+    /// Snapshot every retained inpaint layer as owned RGBA
+    /// pixels, in page order and then per-page commit order
+    /// (the order the model's patch list grows in). The copy is
+    /// taken on the foreground so the blocking save/autosave
+    /// write can move it off-thread.
+    pub fn inpaint_pixels(&self) -> Vec<InpaintLayerPixels> {
+        let mut out = Vec::new();
+        for entry in &self.entries {
+            for layer in &entry.inpaint_layers {
+                let Some(rgba) = layer.to_rgba() else {
+                    continue;
+                };
+                out.push(InpaintLayerPixels {
+                    image_id: entry.image_id,
+                    bounds: layer.bounds,
+                    width: layer.width,
+                    height: layer.height,
+                    rgba,
+                });
+            }
+        }
+        out
     }
 
     /// The current decode generation.
@@ -1060,6 +1170,30 @@ mod tests {
         let page = decoded(3, 2);
         let image = to_render_image(page).expect("layer pixels convert");
         PageInpaintLayer::new([1.0, 2.0, 3.0, 4.0], None, image, 3, 2)
+    }
+
+    /// The save snapshot crosses the BGRA frame boundary back
+    /// to RGBA and keeps the page's stable ImageId + bounds.
+    #[test]
+    fn inpaint_pixels_snapshot_returns_rgba_and_stable_identity() {
+        let mut cache = PageCache::new();
+        assert!(cache.sync(&[meta(1, "a.png"), meta(2, "b.png")]));
+        let rgba = vec![200, 30, 90, 255, 10, 20, 30, 255];
+        let bounds = [4.0, 5.0, 2.0, 1.0];
+        let layer = PageInpaintLayer::from_rgba(bounds, None, 2, 1, rgba.clone());
+        cache
+            .get_mut(ImageId(2))
+            .expect("page 2 exists")
+            .inpaint_layers
+            .push(layer);
+
+        let snapshot = cache.inpaint_pixels();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].image_id(), ImageId(2));
+        assert_eq!(snapshot[0].bounds(), bounds);
+        assert_eq!(snapshot[0].width(), 2);
+        assert_eq!(snapshot[0].height(), 1);
+        assert_eq!(snapshot[0].rgba(), rgba.as_slice());
     }
 
     #[test]
