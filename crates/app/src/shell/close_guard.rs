@@ -253,7 +253,7 @@ pub(crate) fn show_close_dialog(
             .overlay_closable(false)
             .close_button(false)
             .child(content)
-            .footer(move |_, _, _, _| {
+            .footer({
                 let s1 = shell_save.clone();
                 let on_save = move |_ev, _window: &mut Window, cx: &mut App| {
                     s1.downgrade().update(cx, |shell, cx| {
@@ -275,23 +275,27 @@ pub(crate) fn show_close_dialog(
                     // the render-top pass closes the dialog by
                     // id, so there is nothing to do here.
                 };
-                vec![
-                    Button::new("shell-close-cancel").debug_selector(|| CLOSE_CANCEL_SELECTOR.to_string())
-                        .outline()
-                        .label("Cancel")
-                        .on_click(on_cancel_btn)
-                        .into_any_element(),
-                    Button::new("shell-close-without-saving").debug_selector(|| CLOSE_WITHOUT_SELECTOR.to_string())
-                        .outline()
-                        .label("Close Without Saving")
-                        .on_click(on_discard)
-                        .into_any_element(),
-                    Button::new("shell-close-save-all").debug_selector(|| CLOSE_SAVE_ALL_SELECTOR.to_string())
-                        .primary()
-                        .label(save_label)
-                        .on_click(on_save)
-                        .into_any_element(),
-                ]
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        Button::new("shell-close-cancel").debug_selector(|| CLOSE_CANCEL_SELECTOR.to_string())
+                            .outline()
+                            .label("Cancel")
+                            .on_click(on_cancel_btn),
+                    )
+                    .child(
+                        Button::new("shell-close-without-saving").debug_selector(|| CLOSE_WITHOUT_SELECTOR.to_string())
+                            .outline()
+                            .label("Close Without Saving")
+                            .on_click(on_discard),
+                    )
+                    .child(
+                        Button::new("shell-close-save-all").debug_selector(|| CLOSE_SAVE_ALL_SELECTOR.to_string())
+                            .primary()
+                            .label(save_label)
+                            .on_click(on_save),
+                    )
             })
             .on_ok(move |_event, _window, cx| {
                 for_ok.downgrade().update(cx, |shell, cx| {
@@ -356,7 +360,7 @@ pub(crate) fn show_autosave_dialog(
             .overlay_closable(true)
             .close_button(false)
             .child(content)
-            .footer(move |_, _, _, _| {
+            .footer({
                 let s1 = shell_load.clone();
                 let on_load = move |_ev, _window: &mut Window, cx: &mut App| {
                     s1.downgrade().update(cx, |shell, cx| {
@@ -375,23 +379,27 @@ pub(crate) fn show_autosave_dialog(
                         shell.dismiss_autosave_prompt(cx);
                     });
                 };
-                vec![
-                    Button::new("shell-autosave-later").debug_selector(|| AUTOSAVE_LATER_SELECTOR.to_string())
-                        .outline()
-                        .label("Later")
-                        .on_click(on_later)
-                        .into_any_element(),
-                    Button::new("shell-autosave-discard").debug_selector(|| AUTOSAVE_DISCARD_SELECTOR.to_string())
-                        .outline()
-                        .label("Discard")
-                        .on_click(on_discard)
-                        .into_any_element(),
-                    Button::new("shell-autosave-load").debug_selector(|| AUTOSAVE_LOAD_SELECTOR.to_string())
-                        .primary()
-                        .label(load_label)
-                        .on_click(on_load)
-                        .into_any_element(),
-                ]
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        Button::new("shell-autosave-later").debug_selector(|| AUTOSAVE_LATER_SELECTOR.to_string())
+                            .outline()
+                            .label("Later")
+                            .on_click(on_later),
+                    )
+                    .child(
+                        Button::new("shell-autosave-discard").debug_selector(|| AUTOSAVE_DISCARD_SELECTOR.to_string())
+                            .outline()
+                            .label("Discard")
+                            .on_click(on_discard),
+                    )
+                    .child(
+                        Button::new("shell-autosave-load").debug_selector(|| AUTOSAVE_LOAD_SELECTOR.to_string())
+                            .primary()
+                            .label(load_label)
+                            .on_click(on_load),
+                    )
             })
             .on_ok(move |_event, _window, cx| {
                 for_ok.downgrade().update(cx, |shell, cx| {
