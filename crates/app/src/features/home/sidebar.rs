@@ -43,6 +43,13 @@ pub(crate) const SERIES_TOGGLE_ID: &str = "home-series-toggle";
 /// element id stays name-derived (`series_item_id`); this fixed
 /// selector exists only for layout assertions.
 pub(crate) const SERIES_ITEM_SELECTOR: &str = "home-series-item";
+/// Stable visual-gate selector for the Recent nav label, so the
+/// HM-04 gate can measure the nav row's 10px padding.
+pub(crate) const RECENT_LABEL_SELECTOR: &str = "home-nav-recent-label";
+/// Stable visual-gate selector for the Series group header's
+/// icon+label content row, so the HM-04 gate can measure the
+/// header's 8px padding.
+pub(crate) const SERIES_HEADER_CONTENT_SELECTOR: &str = "home-series-header-content";
 /// Stable id of the footer New Project button. Same id the P1-08
 /// Home placeholder used, so the control keeps its identity when
 /// the placeholder is replaced by this view.
@@ -64,8 +71,13 @@ const PANEL_RADIUS: Rems = design_rems(12.);
 const PANEL_PADDING: Rems = design_rems(12.);
 const NAV_GAP: Rems = design_rems(4.);
 const NAV_ITEM_RADIUS: Rems = design_rems(4.);
-const NAV_ITEM_PADDING_X: Rems = design_rems(10.);
-const NAV_ITEM_PADDING_Y: Rems = design_rems(8.);
+/// Nav item padding: Iced's `nav_button` pads all four sides by 10
+/// (`ui/src/home.rs:125`); the port kept 10 horizontally but only 8
+/// vertically (HM-04).
+const NAV_ITEM_PADDING: Rems = design_rems(10.);
+/// Series group header padding: Iced pads all four sides by 8
+/// (`ui/src/home.rs:438`); the port kept 8/6 (HM-04).
+const GROUP_HEADER_PADDING: Rems = design_rems(8.);
 const NAV_TEXT_SIZE: Rems = design_rems(13.);
 const FOOTER_GAP: Rems = design_rems(8.);
 const FOOTER_BUTTON_RADIUS: Rems = design_rems(4.);
@@ -149,13 +161,13 @@ fn nav_item(
     label: SharedString,
     selected: bool,
     debug_selector: Option<&'static str>,
+    label_selector: Option<&'static str>,
     handler: SidebarClickHandler,
 ) -> impl IntoElement {
     let mut item = div()
         .id(id)
         .w_full()
-        .px(NAV_ITEM_PADDING_X)
-        .py(NAV_ITEM_PADDING_Y)
+        .p(NAV_ITEM_PADDING)
         .rounded(NAV_ITEM_RADIUS)
         .text_size(NAV_TEXT_SIZE)
         .text_color(panel_text())
@@ -164,14 +176,26 @@ fn nav_item(
         item = item.debug_selector(move || selector.to_string());
     }
     if selected {
+        // Iced keeps the selected fill in every button status; only
+        // the unselected panel button reacts to hover/press.
         item = item.bg(selected_bg());
     } else {
-        item = item.hover(|style| style.bg(row_hover()));
+        // Iced routes unselected nav items through the panel button
+        // style (`ui/src/panel/mod.rs:26-34`): the raised fill on
+        // hover and the pressed fill while down. The port had a
+        // transparent row hover and no press state (HM-04).
+        item = item
+            .hover(|style| style.bg(panel_hover()))
+            .active(|style| style.bg(panel_pressed()));
     }
     // Series names ellipsize to one line inside the fixed-width card,
     // legacy `EllipsisText::max_lines(1)` (HM-03): a bare label wrapped
     // and made the nav row taller.
-    item.child(div().w_full().min_w_0().truncate().child(label))
+    let mut label_el = div().w_full().min_w_0().truncate().child(label);
+    if let Some(selector) = label_selector {
+        label_el = label_el.debug_selector(move || selector.to_string());
+    }
+    item.child(label_el)
 }
 
 /// Series group header: chevron then label, muted at rest and main text
@@ -190,19 +214,30 @@ fn series_header(
     let text_color = if focused { panel_text() } else { panel_muted() };
     let mut header = div()
         .id(SERIES_TOGGLE_ID)
+        .debug_selector(|| SERIES_TOGGLE_ID.to_string())
         .flex()
         .items_center()
-        .gap(design_rems(4.))
         .w_full()
-        .px(design_rems(8.))
-        .py(design_rems(6.))
+        .p(GROUP_HEADER_PADDING)
         .rounded(NAV_ITEM_RADIUS)
         .text_size(NAV_TEXT_SIZE)
         .text_color(text_color)
+        // Iced's `group_header_style` brightens only the text and
+        // chevron, on hover and while pressed
+        // (`ui/src/home.rs:101-119`); it never paints a background.
         .hover(|style| style.text_color(panel_text()))
+        .active(|style| style.text_color(panel_text()))
         .on_click(move |event, window, cx| handler(event, window, cx))
-        .child(Icon::new(icon).with_size(px(14.)))
-        .child(div().child("Series"));
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(design_rems(4.))
+                .w_full()
+                .debug_selector(|| SERIES_HEADER_CONTENT_SELECTOR.to_string())
+                .child(Icon::new(icon).with_size(px(14.)))
+                .child(div().child("Series")),
+        );
     if focused {
         header = header.bg(row_hover());
     }
@@ -266,6 +301,7 @@ impl RenderOnce for HomeSidebar {
                 recent_label(self.recent_count),
                 is_recent,
                 Some(RECENT_ITEM_ID),
+                Some(RECENT_LABEL_SELECTOR),
                 recent_handler,
             ));
 
@@ -286,6 +322,7 @@ impl RenderOnce for HomeSidebar {
                         name.clone(),
                         selected,
                         Some(SERIES_ITEM_SELECTOR),
+                        None,
                         handler,
                     ));
                 }

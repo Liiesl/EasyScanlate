@@ -54,16 +54,30 @@ const SERIES_W: Rems = design_rems(150.);
 const LAST_OPENED_W: Rems = design_rems(140.);
 /// Text size shared by the header and the row cells (scale::s(12)).
 const TABLE_TEXT_SIZE: Rems = design_rems(12.);
+/// Name cell text: Iced renders the project name at 13
+/// (`ui/src/home.rs:340`) inside the 12px table (HM-04).
+const NAME_TEXT_SIZE: Rems = design_rems(13.);
 /// Row padding and gap (legacy row padding 10, spacing 8).
 const ROW_PADDING_X: Rems = design_rems(10.);
 const ROW_PADDING_Y: Rems = design_rems(10.);
 const COLUMN_GAP: Rems = design_rems(8.);
 const ROW_RADIUS: Rems = design_rems(6.);
 const HEADER_RADIUS: Rems = design_rems(8.);
+/// Table header padding: Iced's header container pads all four
+/// sides by 12 (`ui/src/home.rs:624`); the port kept 12 horizontal
+/// but 10 vertical (HM-04).
+const HEADER_PADDING: Rems = design_rems(12.);
 
 /// Debug selector for the project list header (the zoom gate
 /// measures its text + rem paddings at two base-font sizes).
 pub(crate) const HOME_LIST_HEADER_SELECTOR: &str = "home-list-header";
+/// Debug selector for the header's Name cell (the HM-04 gate
+/// measures the header's 12px padding against it and compares its
+/// 12px line box with the row name's 13px one).
+pub(crate) const HOME_HEADER_NAME_SELECTOR: &str = "home-list-header-name";
+/// Debug selector for a row's Name cell (HM-04: the legacy name
+/// column runs at 13px, the rest of the row at 12px).
+pub(crate) const PROJECT_NAME_SELECTOR: &str = "home-row-name";
 
 /// Empty-state copy for the Recent view (legacy wording).
 pub(crate) const EMPTY_RECENTS: &str = "No recent projects. Create or open one to begin.";
@@ -201,7 +215,15 @@ impl RenderOnce for ProjectRow {
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 on_mouse_down(event, window, cx)
             })
-            .child(div().flex_1().min_w_0().truncate().child(self.data.name.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(NAME_TEXT_SIZE)
+                    .debug_selector(|| PROJECT_NAME_SELECTOR.to_string())
+                    .child(self.data.name.clone()),
+            )
             .child(
                 div()
                     .w(SIZE_W)
@@ -302,13 +324,19 @@ impl RenderOnce for ProjectListHeader {
             .flex()
             .items_center()
             .gap(COLUMN_GAP)
-            .px(design_rems(12.))
-            .py(design_rems(10.))
+            .p(HEADER_PADDING)
             .rounded(HEADER_RADIUS)
             .bg(header_bg())
             .text_size(TABLE_TEXT_SIZE)
             .text_color(panel_text())
-            .child(div().flex_1().min_w_0().truncate().child(HEADER_NAME))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .debug_selector(|| HOME_HEADER_NAME_SELECTOR.to_string())
+                    .child(HEADER_NAME),
+            )
             .child(div().w(SIZE_W).flex_shrink_0().truncate().child(HEADER_SIZE))
             .child(
                 div()
