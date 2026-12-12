@@ -182,12 +182,30 @@ pub(crate) struct TabDescriptor {
     /// elements are built from matching entries at render
     /// time only.
     pub(crate) descriptors: &'static [FieldDescriptor],
+    /// Optional module-owned matcher for search text no static
+    /// descriptor can carry (Translation's provider catalog:
+    /// provider names, recommended descriptions, docs URLs).
+    /// Consulted only when the static slice does not match.
+    pub(crate) extra_search: Option<fn(&str) -> bool>,
 }
 
 impl TabDescriptor {
     /// Whether this module serves navigation tab 'tab'.
     pub(crate) fn serves(self, tab: SettingsTab) -> bool {
         self.navigation_tabs.contains(&tab)
+    }
+
+    /// Whether this module contributes to the global search for
+    /// 'query': a static field descriptor matches, or the
+    /// module's dynamic matcher does. A blank query matches
+    /// every module (the normal unfiltered body), mirroring
+    /// the field-filter contract.
+    pub(crate) fn matches_query(self, query: &str) -> bool {
+        if query.trim().is_empty() {
+            return true;
+        }
+        !filter_fields(self.descriptors, query).is_empty()
+            || self.extra_search.is_some_and(|matcher| matcher(query))
     }
 }
 
@@ -249,6 +267,18 @@ pub(crate) fn search_fields(query: &str) -> Vec<&'static FieldDescriptor> {
     out
 }
 
+/// Every registered module matching 'query', in registration
+/// order. The module-level complement to 'search_fields':
+/// content a static descriptor cannot name (Translation's
+/// provider names, recommended descriptions and docs links)
+/// still makes its module a search hit.
+pub(crate) fn search_tabs(query: &str) -> Vec<&'static TabDescriptor> {
+    super::tabs::REGISTERED_TABS
+        .iter()
+        .filter(|tab| tab.matches_query(query))
+        .collect()
+}
+
 /// Whether the registered field `id` matches `query`. Blank
 /// queries match everything (the normal tab body), so the
 /// search-filtered tab renderers can gate card visibility on
@@ -276,7 +306,7 @@ mod tests {
     use super::{
         ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
         field_matches_query, filter_fields, matches_query, normalize_for_search,
-        search_fields,
+        search_fields, search_tabs,
     };
     use crate::features::settings_ui::navigation::SettingsTab;
 
@@ -407,11 +437,11 @@ mod tests {
         // #110 registers the mechanism; per-tab issues fill
         // slices in place. General (#111), OCR (#112),
         // Inpaint (#113), Styling (#114), Translation
-        // (#115), and Advanced (#116) have landed, so
-        // production search returns their descriptors in
-        // registration order (general, OCR, Inpaint,
-        // Styling, Translation, then Advanced) and nothing
-        // else yet.
+        // (#115), Project (#356), and Advanced (#116) have
+        // landed, so production search returns their
+        // descriptors in registration order (general, OCR,
+        // Inpaint, Styling, Translation, Project, then
+        // Advanced) and nothing else.
         let mut expected_ids: Vec<&str> =
             crate::features::settings_ui::tabs::general::DESCRIPTORS
                 .iter()
@@ -438,6 +468,7 @@ mod tests {
         expected_ids.extend([
             "last_provider",
             "free_models_only",
+            "project_series",
             "models_dir",
             "autosave_root",
             "config_file_path",
@@ -471,5 +502,57 @@ mod tests {
         assert_eq!(search_fields("translation").len(), 4);
         assert_eq!(search_fields("provider").len(), 1);
         assert_eq!(search_fields("provider")[0].id, "last_provider");
+        // Project (#356): the legacy series-card terms find the
+        // project descriptor ("project" also appears in the
+        // General autosave label, exactly like the legacy
+        // substring match).
+        assert!(
+            search_fields("project")
+                .iter()
+                .any(|d| d.id == "project_series"),
+            "project must find the project series field"
+        );
+        for term in ["series", "group", "sidebar"] {
+            assert_eq!(
+                search_fields(term).iter().map(|d| d.id).collect::<Vec<_>>(),
+                ["project_series"],
+                "{term} must find only the project series field"
+            );
+        }
+        // Translation (#356): the Options card's legacy terms
+        // reach its switch descriptor.
+        for term in ["manage", "dropdown"] {
+            assert!(
+                search_fields(term).iter().any(|d| d.id == "free_models_only"),
+                "{term} must find the translation options card"
+            );
+        }
+    }
+
+    #[test]
+    fn search_tabs_admits_dynamic_provider_catalogue_terms() {
+        // #356: module-level search widens the static field
+        // filter to Translation's live catalogue, while the
+        // other modules keep their descriptor-only matches.
+        let translation = |query: &str| {
+            search_tabs(query)
+                .iter()
+                .map(|tab| tab.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(translation("deepseek"), ["translation"]);
+        assert_eq!(translation("OpenAI"), ["translation"]);
+        assert_eq!(translation("easiest"), ["translation"]);
+        assert_eq!(translation("docs"), ["translation"]);
+        assert_eq!(translation("recommended"), ["translation"]);
+        assert_eq!(translation("series"), ["project"]);
+        assert_eq!(translation("sidebar"), ["project"]);
+        assert!(search_tabs("not-a-settings-term").is_empty());
+        // Blank queries keep every module in registration
+        // order (the normal tab bodies).
+        assert_eq!(
+            search_tabs("").len(),
+            crate::features::settings_ui::tabs::REGISTERED_TABS.len()
+        );
     }
 }

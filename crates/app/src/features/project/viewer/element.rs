@@ -409,6 +409,13 @@ pub struct ViewerElement {
     /// SelectedHit the resolver, handle painting, and
     /// handle hitboxes share.
     selected_entry: Option<EntryId>,
+    /// Whether a selected inpaint patch hides the OCR
+    /// overlay text this frame (LY-02, legacy tiles.rs
+    /// hide_ocr): text shaping and the entry hit regions
+    /// are suppressed while a patch is selected, and the
+    /// editor-owned toggle itself is untouched, so
+    /// deselecting restores whatever the user chose.
+    overlay_text_hidden: bool,
 }
 
 impl ViewerElement {
@@ -425,6 +432,7 @@ impl ViewerElement {
             manual_selections,
             compare: CompareConfig::default(),
             selected_entry: None,
+            overlay_text_hidden: false,
         }
     }
 
@@ -446,6 +454,17 @@ impl ViewerElement {
     /// layers from it in prepaint.
     pub fn with_compare_config(mut self, config: CompareConfig) -> Self {
         self.compare = config;
+        self
+    }
+
+    /// Hide the OCR overlay text this frame (LY-02): while a
+    /// patch is selected the legacy viewer drops the overlay
+    /// list for the current pane, so both the shaped text and
+    /// its hit regions disappear without changing the
+    /// editor-owned overlay toggle. The hosting panel forwards
+    /// the patch-selection snapshot through this flag.
+    pub fn with_overlay_text_hidden(mut self, hidden: bool) -> Self {
+        self.overlay_text_hidden = hidden;
         self
     }
 }
@@ -623,7 +642,11 @@ impl Element for ViewerElement {
                 // placements nor feeds hit regions. In
                 // View the single pane carries the
                 // show_overlay_text toggle (#144 seam).
-                if !tile.layers.show_translated_overlay {
+                // A selected inpaint patch hides the
+                // overlay list too (LY-02, legacy
+                // tiles.rs hide_ocr), including its hit
+                // regions, without touching the toggle.
+                if self.overlay_text_hidden || !tile.layers.show_translated_overlay {
                     continue;
                 }
                 let scale = if tile.source_width > 0.0 {
