@@ -832,12 +832,12 @@ mod tests {
         });
         assert!(completed, "Finish must persist the completion flag");
         assert_eq!(version, easyscanlate_settings::CURRENT_ONBOARDING_VERSION);
-        // The write-through store (the shell gate read) agrees.
-        let stored = easyscanlate_settings::get(|s| {
-            (s.onboarding_completed, s.onboarding_version)
-        });
-        assert_eq!(stored.0, completed);
-        assert_eq!(stored.1, version);
+        // No global-store read-back assert here: the store is
+        // process-global and sibling tests restore it in
+        // parallel, so a read-back would race them. The entity
+        // commit above writes through synchronously (the
+        // SettingsState contract, covered in settings_state
+        // tests), which is what the shell gate read consumes.
 
         restore_store(original);
     }
