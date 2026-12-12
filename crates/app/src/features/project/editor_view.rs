@@ -323,7 +323,15 @@ impl ViewerPanel {
             this.forward_visible_range(cx);
             cx.notify();
         });
-        let viewer_state_observation = cx.observe(&viewer_state, |_this, _state, cx| {
+        // Range forwarding (#258): the element publishes
+        // its visible range during prepaint and schedules
+        // one deferred notify when it changes (prepaint
+        // itself never notifies), so this observer also
+        // forwards the new range to the PageCache. Scroll
+        // changes now re-plan the full-tier window instead
+        // of waiting for an unrelated page-list event.
+        let viewer_state_observation = cx.observe(&viewer_state, |this, _state, cx| {
+            this.forward_visible_range(cx);
             cx.notify();
         });
         Self {
@@ -370,10 +378,14 @@ impl ViewerPanel {
     /// Forward the viewer element's last published
     /// visible range to the cache through the page
     /// list's seam. Runs on page-list changes (decode
-    /// landings, model syncs), never from the element's
-    /// prepaint; unchanged ranges are a no-op in
-    /// PageList. This is the one-frame-lag forwarding
-    /// plan 7.4 accepts for measured geometry.
+    /// landings, model syncs) and on viewer-state changes
+    /// (the changed-range deferred notify #258 schedules
+    /// after the prepaint that published it), never from
+    /// the element's prepaint itself; unchanged ranges
+    /// are a no-op in PageList. The scroll frame publishes
+    /// the new range, the effect flush delivers the notify,
+    /// and the cache sees it on the following frame - the
+    /// one-frame measurement lag plan 7.4 accepts.
     fn forward_visible_range(&mut self, cx: &mut Context<Self>) {
         let range = self.viewer_state.read(cx).visible_range();
         if let Some(range) = range {
@@ -3447,6 +3459,113 @@ mod tests {
             0,
             "panel snapshot cleared on cancel"
         );
+    }
+
+    /// Acceptance (#258): a viewer scroll publishes its
+    /// new visible range, the panel forwards it to the
+    /// PageCache, and the cache's settle window and full-
+    /// tier plan follow the new range. Before the fix the
+    /// cache kept the initial window until an unrelated
+    /// page-list/decode event happened to forward again.
+    #[gpui_kit::test]
+    fn viewer_scroll_forwards_visible_range_and_replans_fulls(cx: &mut TestAppContext) {
+        use std::path::PathBuf;
+        use std::time::Duration;
+
+        cx.update(init_app);
+        // Real 8x12 pages: each one is taller than the
+        // maximized test viewport, so exactly one page is
+        // visible at any offset (the smallest honest
+        // window for this assertion).
+        let paths: Vec<PathBuf> = (0..6)
+            .map(|index| {
+                let path = std::env::temp_dir().join(format!(
+                    "easyscanlate-viewer-range-test-{}-{index}.png",
+                    std::process::id()
+                ));
+                image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                    8,
+                    12,
+                    image::Rgba([200, 30, 90, 255]),
+                ))
+                .save(&path)
+                .expect("fixture page saves");
+                path
+            })
+            .collect();
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let ids: Vec<easyscanlate_model::ImageId> = model.update(cx, |model, cx| {
+            paths
+                .iter()
+                .map(|path| {
+                    model.add_image(path.to_string_lossy().into_owned(), 8.0, 12.0, cx)
+                })
+                .collect()
+        });
+
+        let (panel, vcx) =
+            cx.add_window_view(|_window, cx| super::ViewerPanel::new(model.clone(), cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+        // Parked alone does not fire timers in GPUI tests:
+        // advance past the settle debounce (guide test.md)
+        // so the initial window's full tier is planned.
+        vcx.executor().advance_clock(Duration::from_millis(200));
+        vcx.run_until_parked();
+
+        let cache = panel.read_with(vcx, |panel, cx| {
+            panel.page_list().read(cx).cache().clone()
+        });
+        cache.read_with(vcx, |cache, _cx| {
+            assert_eq!(
+                cache.settled_page_ids().and_then(|settled| settled.first()),
+                ids.first(),
+                "the initial viewer window settles the first page"
+            );
+            assert!(
+                cache.entries()[0].full().is_some(),
+                "the initial window's page gets its full tier"
+            );
+            assert!(
+                cache.entries()[5].full().is_none(),
+                "the last page is outside the initial full window"
+            );
+        });
+
+        // Scroll to the bottom through the retained state
+        // (the #137 seam). The next prepaint publishes the
+        // new range and the panel forwards it from its
+        // observer path.
+        let viewer_state = panel.read_with(vcx, |panel, _cx| panel.viewer_state().clone());
+        let bottom = viewer_state.read_with(vcx, |state, _cx| {
+            state.content_height()
+                - state
+                    .viewport_bounds()
+                    .expect("the first frame measured the viewport")
+                    .size
+                    .height
+        });
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |state, cx| state.set_scroll_offset_y(bottom, cx));
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+        vcx.executor().advance_clock(Duration::from_millis(200));
+        vcx.run_until_parked();
+
+        cache.read_with(vcx, |cache, _cx| {
+            assert_eq!(
+                cache.settled_page_ids().and_then(|settled| settled.last()),
+                ids.last(),
+                "the scrolled-to window settles in the cache"
+            );
+            assert!(
+                cache.entries()[5].full().is_some(),
+                "a full tier is requested for the new window"
+            );
+        });
     }
 
     /// Acceptance (#259): clicking an entry in the viewer is

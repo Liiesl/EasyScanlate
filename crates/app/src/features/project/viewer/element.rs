@@ -689,9 +689,24 @@ impl Element for ViewerElement {
                 *state.text_cache_mut() = cache;
             });
         }
-        let _ = self.viewer_state.update(cx, |state, _cx| {
-            state.publish_visible_range(range.clone())
-        });
+        // A changed range schedules one deferred notify
+        // instead of notifying from prepaint: the effect
+        // flush runs it after this draw, the hosting panel's
+        // observer forwards the range to the PageCache
+        // (#258), and the cache re-plans its settle/full
+        // window for the new range on the following frame -
+        // the one-frame measurement lag plan 7.4 accepts.
+        // An unchanged range schedules nothing, so the
+        // publish cannot loop.
+        let range_changed = self
+            .viewer_state
+            .update(cx, |state, _cx| state.publish_visible_range(range.clone()));
+        if range_changed {
+            let viewer_state = self.viewer_state.clone();
+            cx.defer(move |cx| {
+                viewer_state.update(cx, |_state, cx| cx.notify());
+            });
+        }
         // Manual mode sync (#143): the editor-owned
         // exclusive mode arrives as this frame's snapshot;
         // set_mode drops any in-flight drag when it changed
