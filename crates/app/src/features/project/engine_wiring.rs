@@ -81,6 +81,14 @@ impl EngineWiring {
         &self.producers
     }
 
+    /// The shell-owned settings entity every start snapshots.
+    /// Foreground writers (the Styling panel's inpaint-backend
+    /// menu, #263) update this entity so the next submit
+    /// snapshot carries their change.
+    pub(crate) fn settings(&self) -> &Entity<SettingsState> {
+        &self.settings
+    }
+
     /// Submit-time settings snapshot (ADR-0001 D7): taken now,
     /// owned by the job for its whole lifetime.
     pub(crate) fn snapshot(&self, cx: &App) -> SettingsSnapshot {
