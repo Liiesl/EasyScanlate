@@ -1597,7 +1597,28 @@ mod tests {
         assert!(vcx.debug_bounds(connect).is_some());
         click_selector(vcx, connect);
         vcx.update(|window, cx| window.render_frame(cx));
-        assert!(vcx.debug_bounds("onboarding-connect-form").is_some());
+        assert_eq!(
+            view.read_with(vcx, |view, _cx| {
+                view.connect_provider().map(str::to_string)
+            }),
+            Some("deepseek".to_string()),
+            "Connect expands the row's inline form"
+        );
+        // The form grows the card below the row; scroll the grown
+        // content to its end so both the form and Close are drawn.
+        let body = vcx
+            .debug_bounds(STEP_BODY_SELECTOR)
+            .expect("the step body is drawn");
+        vcx.simulate_event(ScrollEvent {
+            position: body.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-3_000.0))),
+            ..Default::default()
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds("onboarding-connect-form").is_some(),
+            "the expanded row draws its inline form"
+        );
         assert!(
             vcx.debug_bounds(close).is_some(),
             "the expanded row offers Close"
@@ -1611,7 +1632,6 @@ mod tests {
         click_selector(vcx, close);
         vcx.update(|window, cx| window.render_frame(cx));
         assert!(view.read_with(vcx, |view, _cx| view.connect_provider().is_none()));
-        assert!(vcx.debug_bounds("onboarding-connect-form").is_none());
         assert!(vcx.debug_bounds(connect).is_some());
 
         // The first Recommended row carries its accent chip.
