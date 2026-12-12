@@ -90,6 +90,7 @@ use std::rc::Rc;
 use easyscanlate_model::{ImageId, InpaintId, ModelEvent};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::button::{Toggle, ToggleVariants as _};

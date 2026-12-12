@@ -250,7 +250,7 @@ impl RenderOnce for FormatAlignRow {
                     .flex()
                     .flex_row()
                     .gap(px(2.0))
-                    .flex_2()
+                    .flex_1()
                     .min_w_0()
                     .child(icon_button(
                         "styling-align-left",
