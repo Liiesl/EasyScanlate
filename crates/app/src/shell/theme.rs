@@ -103,6 +103,9 @@ const PANEL_MUTED_RGBA: [u8; 4] = [153, 153, 153, 255];
 const PANEL_BORDER_RGBA: [u8; 4] = [50, 50, 62, 255];
 /// Iced inactive tab text in dark mode: #dcdce1.
 const TAB_INACTIVE_RGBA: [u8; 4] = [220, 220, 225, 255];
+/// Iced inactive tab text in light mode: #28282d (the light strip is
+/// near-white; the dark-mode gray would be ≈1.1:1).
+const TAB_INACTIVE_LIGHT_RGBA: [u8; 4] = [40, 40, 45, 255];
 /// Iced hover fill for transparent rows: 8% white.
 const ROW_HOVER_RGBA: [u8; 4] = [255, 255, 255, 20];
 /// Iced manual-mode banner border: rgba(80, 85, 110, 0.6).
@@ -691,9 +694,14 @@ pub(crate) fn apply_aurora_theme(theme: &mut Theme, settings: &AuroraSettings) {
     theme.list_active_border = panel_bg();
     theme.list_head = header_bg();
 
-    // Tab strip: inactive text is the legacy light gray, active is
-    // main text.
-    theme.tab_foreground = hsla(TAB_INACTIVE_RGBA);
+    // Tab strip: inactive text keeps the legacy per-mode branch
+    // (#dcdce1 dark / #28282d light) so it stays readable on the
+    // near-white light strip; active is main text.
+    theme.tab_foreground = hsla(if settings.is_dark {
+        TAB_INACTIVE_RGBA
+    } else {
+        TAB_INACTIVE_LIGHT_RGBA
+    });
     theme.tab_active_foreground = panel_text();
 
     // Brand accent family.
@@ -774,16 +782,39 @@ mod tests {
     use gpui_kit::px;
 
     use crate::shell::theme::{
-        FALLBACK_ACCENT_DARK, FALLBACK_ACCENT_LIGHT, AuroraSchema, AuroraSettings,
-        aurora_accent_color, aurora_accent_hover_color, aurora_base_color,
-        aurora_label_color, clamped_font_size, color_to_hsv, design_rems,
-        generate_aurora_palette, hsla, hsv_to_color, parse_hex_color, sync_theme,
+        FALLBACK_ACCENT_DARK, FALLBACK_ACCENT_LIGHT, TAB_INACTIVE_LIGHT_RGBA,
+        TAB_INACTIVE_RGBA, AuroraSchema, AuroraSettings, aurora_accent_color,
+        aurora_accent_hover_color, aurora_base_color, aurora_label_color,
+        clamped_font_size, color_to_hsv, design_rems, generate_aurora_palette,
+        hsla, hsv_to_color, parse_hex_color, sync_theme,
     };
 
     fn luminance(color: [u8; 4]) -> f32 {
         0.2126 * (color[0] as f32 / 255.0)
             + 0.7152 * (color[1] as f32 / 255.0)
             + 0.0722 * (color[2] as f32 / 255.0)
+    }
+
+    /// WCAG relative luminance for an opaque color.
+    fn relative_luminance(color: [u8; 4]) -> f32 {
+        let channel = |c: u8| {
+            let c = c as f32 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(color[0])
+            + 0.7152 * channel(color[1])
+            + 0.0722 * channel(color[2])
+    }
+
+    /// WCAG contrast ratio between two opaque colors.
+    fn contrast_ratio(a: [u8; 4], b: [u8; 4]) -> f32 {
+        let (a, b) = (relative_luminance(a), relative_luminance(b));
+        let (lighter, darker) = if a > b { (a, b) } else { (b, a) };
+        (lighter + 0.05) / (darker + 0.05)
     }
 
     #[test]
@@ -946,6 +977,23 @@ mod tests {
                 assert_eq!(
                     theme.background,
                     hsla(aurora_base_color(settings.color, is_dark))
+                );
+                // TH-02: inactive tab text keeps Iced's per-mode
+                // branch. The light title strip is near-white, so
+                // the dark-mode gray would be ≈1.1:1 there; assert
+                // the token and the contrast on the strip.
+                let tab_inactive = if is_dark {
+                    TAB_INACTIVE_RGBA
+                } else {
+                    TAB_INACTIVE_LIGHT_RGBA
+                };
+                assert_eq!(theme.tab_foreground, hsla(tab_inactive));
+                let base = aurora_base_color(settings.color, is_dark);
+                assert!(
+                    contrast_ratio(tab_inactive, base) >= 4.5,
+                    "inactive tab contrast {:.2}:1 in {} mode",
+                    contrast_ratio(tab_inactive, base),
+                    if is_dark { "dark" } else { "light" }
                 );
                 let accent = hsla(aurora_accent_color(settings.color, is_dark));
                 assert_eq!(theme.primary, accent);
