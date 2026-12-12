@@ -60,6 +60,7 @@ use std::rc::Rc;
 
 use easyscanlate_model::EntryId;
 use gpui_kit::InteractiveElement as _;
+use gpui_kit::ParentElement as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Textarea, TextareaState};
@@ -367,7 +368,7 @@ mod tests {
 
     fn draw(vcx: &mut VisualTestContext) {
         vcx.update(|window, cx| window.render_frame(cx));
-        vvcx.run_until_parked();
+        vcx.run_until_parked();
     }
 
     // Post-mount helpers drive entities through the
