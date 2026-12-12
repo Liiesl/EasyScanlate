@@ -1430,15 +1430,15 @@ impl RenderOnce for StyleColorField {
             .border_1()
             .border_color(if focused { focus_border } else { border })
             .bg(pill_bg)
-            .when(enabled && !focused, move |this| {
-                this.hover(move |this| this.border_color(hover_border))
-            })
             .child(
                 Popover::new(("style-color-popover", ix))
                     .trigger(swatch_button)
                     .child(self.picker.clone()),
             )
             .child(hex_editor);
+        if enabled && !focused {
+            pill = pill.hover(move |this| this.border_color(hover_border));
+        }
         if let Some(alpha) = alpha_editor {
             pill = pill.child(alpha);
         }
