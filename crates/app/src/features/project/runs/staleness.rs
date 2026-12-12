@@ -32,22 +32,22 @@ mod tests {
     use easyscanlate_translation::{CompatKind, Model, ModelWire, Provider};
     use gpui_kit::{App, AppContext as _, Entity, SharedString, TestAppContext};
 
-    use super::super::model::ProjectModel;
-    use super::super::page_cache::PageCache;
-    use super::super::pipeline::{
+    use super::super::super::model::ProjectModel;
+    use super::super::super::page_cache::PageCache;
+    use super::super::super::pipeline::{
         PipelineOcrProducer, PipelineProducers, PipelineRun, PipelineStage, PipelineStatus,
     };
     #[cfg(not(feature = "segment"))]
-    use super::availability::{Availability, FeatureSet, Subsystem, availability};
-    use super::export::{
+    use super::super::availability::{Availability, FeatureSet, Subsystem, availability};
+    use super::super::export::{
         ExportPageJob, ExportPageResult, ExportRasterizer, ExportRun, ExportRunStatus,
         ExportSnapshot, build_export_plan, export_pages_streaming,
     };
-    use super::inpaint::{InpaintRun, InpaintRunKind, InpaintRunStatus, ManualSelectionJob};
-    use super::ocr::{OcrLineData, OcrPageInput, OcrRun, OcrRunItem, OcrRunPlan, OcrRunStatus, OcrUnit};
-    use super::segment::{SegmentPageInput, SegmentRun, SegmentRunStatus};
-    use super::style::{StyleClassifier, StyleRun, StyleRunStatus};
-    use super::translate::{
+    use super::super::inpaint::{InpaintRun, InpaintRunKind, InpaintRunStatus, ManualSelectionJob};
+    use super::super::ocr::{OcrLineData, OcrPageInput, OcrRun, OcrRunItem, OcrRunPlan, OcrRunStatus, OcrUnit};
+    use super::super::segment::{SegmentPageInput, SegmentRun, SegmentRunStatus};
+    use super::super::style::{StyleClassifier, StyleRun, StyleRunStatus};
+    use super::super::translate::{
         BatchPlan, ProviderSnapshot, TranslateJob, TranslateRun, TranslateRunStatus,
         TranslateTargetSnapshot,
     };
