@@ -1,0 +1,306 @@
+//! The selected-entry toolbar (issue #146, plan 7.4):
+//! the floating Rename/Delete bar over the selected
+//! entry, as a value-like RenderOnce of real kit
+//! Buttons hosted by the ViewerPanel (the mode-pill
+//! pattern, #144).
+//!
+//! Why real buttons over painted quads: the kit
+//! Button owns its accessible name, tooltip, focus,
+//! and activation contract (accessibility.md); the
+//! painted element hit region (hit_test toolbar_rect,
+//! #138) cannot announce or focus anything. The
+//! panel positions this bar from the last prepaint's
+//! published selected-entry bounds (ViewerState,
+//! panel-relative) - the one-frame-lag rect plan 7.4
+//! accepts for render-computed overlays. Legacy
+//! icon squares (Pencil/Trash2) render blank in the
+//! app's bundled asset subset (the tool-rail icon
+//! note), so the GPUI bar carries visible text
+//! labels, which are also the accessible names.
+//!
+//! Focus contract: a button press focuses the
+//! button; the panel handler restores the viewer
+//! focus handle before returning (toolbar.rs
+//! handler contract, wired in editor_view.rs), so
+//! arrow/delete keys keep working after a click or
+//! a keyboard activation. Delete applies through
+//! the editor (ViewerPanelEvent); Rename opens the
+//! inline editor (#145) on the panel directly, and
+//! that session restores focus on close.
+
+use std::rc::Rc;
+
+use easyscanlate_model::EntryId;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::{
+    App, Bounds, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    RenderOnce, Size, StatefulInteractiveElement as _, Styled, Window, div, h_flex, point, px,
+};
+
+use super::hit_test::TOOLBAR_GAP;
+
+/// Debug selector for the whole entry toolbar.
+pub(crate) const ENTRY_TOOLBAR_SELECTOR: &str = "viewer-entry-toolbar";
+/// Debug selector wrapping the Rename button.
+pub(crate) const ENTRY_TOOLBAR_RENAME_SELECTOR: &str = "viewer-entry-toolbar-rename";
+/// Debug selector wrapping the Delete button.
+pub(crate) const ENTRY_TOOLBAR_DELETE_SELECTOR: &str = "viewer-entry-toolbar-delete";
+
+/// Entry toolbar width in rem (two labelled small
+/// buttons; the panel derives the px width from the
+/// window rem size so placement tracks app zoom).
+pub(crate) const ENTRY_TOOLBAR_WIDTH_REM: f32 = 10.0;
+/// Entry toolbar height in rem (small button height;
+/// placement reads the same derivation).
+pub(crate) const ENTRY_TOOLBAR_HEIGHT_REM: f32 = 2.0;
+
+/// One entry-toolbar command. Declaration order is
+/// the legacy toolbar_buttons() order (Rename,
+/// Delete - motion.rs), which is also the painted
+/// 56px hit region's button index order (#138:
+/// index 0 Rename, 1 Delete).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EntryToolbarButton {
+    Rename,
+    Delete,
+}
+
+impl EntryToolbarButton {
+    /// Both buttons, left to right.
+    pub(crate) const ALL: [Self; 2] = [Self::Rename, Self::Delete];
+
+    /// The button at a painted hit-region index
+    /// (#138 toolbar sequencing), if valid.
+    pub(crate) fn from_index(index: usize) -> Option<Self> {
+        Self::ALL.get(index).copied()
+    }
+
+    /// Painted hit-region index (legacy order).
+    pub(crate) fn index(self) -> usize {
+        match self {
+            Self::Rename => 0,
+            Self::Delete => 1,
+        }
+    }
+
+    /// Visible label; also the accessible name.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Rename => "Rename",
+            Self::Delete => "Delete",
+        }
+    }
+
+    /// Debug selector wrapping this button.
+    pub(crate) fn selector(self) -> &'static str {
+        match self {
+            Self::Rename => ENTRY_TOOLBAR_RENAME_SELECTOR,
+            Self::Delete => ENTRY_TOOLBAR_DELETE_SELECTOR,
+        }
+    }
+}
+
+/// Panel-relative origin for the toolbar bar: centred
+/// on the entry horizontally (clamped inside the
+/// viewport width), below the entry when the bar
+/// fits there, above it otherwise (the legacy
+/// toolbar_rect placement, generalised from the
+/// 56px icon strip to the bar size the panel
+/// actually renders). Entry bounds and viewport are
+/// panel-relative; the result is the absolute
+/// positioning origin inside the panel.
+pub(crate) fn placement(
+    entry_bounds: Bounds<Pixels>,
+    viewport_size: Size<Pixels>,
+    bar_size: Size<Pixels>,
+) -> Point<Pixels> {
+    let viewport_width = f32::from(viewport_size.width);
+    let viewport_height = f32::from(viewport_size.height);
+    let bar_width = f32::from(bar_size.width);
+    let bar_height = f32::from(bar_size.height);
+    let x = (f32::from(entry_bounds.origin.x + entry_bounds.size.width / 2.0) - bar_width / 2.0)
+        .clamp(0.0, (viewport_width - bar_width).max(0.0));
+    let below = f32::from(entry_bounds.origin.y + entry_bounds.size.height) + TOOLBAR_GAP;
+    let y = if below + bar_height <= viewport_height {
+        below
+    } else {
+        (f32::from(entry_bounds.origin.y) - bar_height - TOOLBAR_GAP).max(0.0)
+    };
+    point(px(x), px(y))
+}
+
+/// The floating entry toolbar: a value-like
+/// RenderOnce built per frame by the hosting panel
+/// when an entry is selected and its published
+/// bounds are known. Clicks report the button to
+/// the panel handler, which owns the model effect
+/// and the focus restore.
+#[derive(IntoElement)]
+pub(crate) struct EntryToolbar {
+    entry: EntryId,
+    on_action: Option<Rc<dyn Fn(EntryToolbarButton, &mut Window, &mut App) + 'static>>,
+}
+
+impl EntryToolbar {
+    pub(crate) fn new(entry: EntryId) -> Self {
+        Self {
+            entry,
+            on_action: None,
+        }
+    }
+
+    /// Intent handler for either button. The handler
+    /// must restore viewer focus before returning
+    /// (the toolbar focus contract above).
+    pub(crate) fn on_action<F>(mut self, handler: F) -> Self
+    where
+        F: Fn(EntryToolbarButton, &mut Window, &mut App) + 'static,
+    {
+        self.on_action = Some(Rc::new(handler));
+        self
+    }
+
+    fn render_button(self_button: EntryToolbarButton, entry: EntryId, handler: Option<Rc<dyn Fn(EntryToolbarButton, &mut Window, &mut App) + 'static>>) -> Div {
+        let id = match self_button {
+            EntryToolbarButton::Rename => "viewer-entry-rename",
+            EntryToolbarButton::Delete => "viewer-entry-delete",
+        };
+        let button_id = gpui_kit::SharedString::from(format!("{id}-{}", entry.0));
+        let mut button = Button::new(button_id)
+            .ghost()
+            .small()
+            .label(self_button.label())
+            .tooltip(self_button.label());
+        if let Some(handler) = handler {
+            button = button.on_click(move |_event, window, cx| handler(self_button, window, cx));
+        }
+        div()
+            .debug_selector(move || self_button.selector().to_string())
+            .child(button)
+    }
+}
+
+impl RenderOnce for EntryToolbar {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let handler = self.on_action.clone();
+        h_flex()
+            .debug_selector(|| ENTRY_TOOLBAR_SELECTOR.to_string())
+            .gap_1()
+            .children(
+                EntryToolbarButton::ALL
+                    .into_iter()
+                    .map(|button| Self::render_button(button, self.entry, handler.clone())),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use easyscanlate_model::EntryId;
+    use gpui_kit::{
+        AppContext as _, Bounds, Context, IntoElement, Modifiers, MouseButton, ParentElement as _,
+        Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, size,
+    };
+    use gpui_kit::test::TestWindowExt as _;
+
+    use super::{
+        ENTRY_TOOLBAR_DELETE_SELECTOR, ENTRY_TOOLBAR_RENAME_SELECTOR, EntryToolbar,
+        EntryToolbarButton, placement,
+    };
+    use crate::bootstrap::init_app;
+
+    fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<gpui_kit::Pixels> {
+        Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(w), px(h)),
+        }
+    }
+
+    #[test]
+    fn button_indices_match_the_painted_hit_region_order() {
+        // Legacy toolbar_buttons(): Rename then Delete;
+        // the #138 index resolver sequences the same.
+        assert_eq!(EntryToolbarButton::from_index(0), Some(EntryToolbarButton::Rename));
+        assert_eq!(EntryToolbarButton::from_index(1), Some(EntryToolbarButton::Delete));
+        assert_eq!(EntryToolbarButton::from_index(2), None);
+        assert_eq!(EntryToolbarButton::Rename.index(), 0);
+        assert_eq!(EntryToolbarButton::Delete.index(), 1);
+        assert_eq!(EntryToolbarButton::Rename.label(), "Rename");
+        assert_eq!(EntryToolbarButton::Delete.label(), "Delete");
+    }
+
+    #[test]
+    fn placement_centres_below_and_flips_above() {
+        let viewport = size(px(400.0), px(300.0));
+        let bar = size(px(160.0), px(32.0));
+        // Mid entry: centred (200-80=120), below at
+        // 100+50+5=155.
+        assert_eq!(
+            placement(bounds(100.0, 100.0, 200.0, 50.0), viewport, bar),
+            point(px(120.0), px(155.0))
+        );
+        // Entry at the viewport bottom: 260+50+5+32
+        // does not fit, so the bar flips above at
+        // 260-32-5=223.
+        assert_eq!(
+            placement(bounds(100.0, 260.0, 200.0, 50.0), viewport, bar),
+            point(px(120.0), px(223.0))
+        );
+        // Entry at the left edge: x clamps to 0.
+        assert_eq!(
+            placement(bounds(0.0, 100.0, 40.0, 50.0), viewport, bar).x,
+            px(0.0)
+        );
+    }
+
+    struct ToolbarHost {
+        recorded: Rc<RefCell<Vec<EntryToolbarButton>>>,
+    }
+
+    impl Render for ToolbarHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let recorded = self.recorded.clone();
+            div()
+                .w(px(360.0))
+                .h(px(120.0))
+                .child(
+                    EntryToolbar::new(EntryId(9)).on_action(move |button, _window, _cx| {
+                        recorded.borrow_mut().push(button);
+                    }),
+                )
+        }
+    }
+
+    fn click_button(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx.debug_bounds(selector).expect("button is drawn");
+        let target = bounds.center();
+        cx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+    }
+
+    /// Acceptance (visual): both labelled buttons
+    /// activate through real pointer clicks and
+    /// report in legacy order.
+    #[gpui_kit::test]
+    fn toolbar_buttons_report_rename_and_delete(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let recorded: Rc<RefCell<Vec<EntryToolbarButton>>> = Rc::new(RefCell::new(Vec::new()));
+        let host_recorded = recorded.clone();
+        let (_host, vcx) = cx.add_window_view(move |_, _cx| ToolbarHost {
+            recorded: host_recorded,
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        click_button(vcx, ENTRY_TOOLBAR_RENAME_SELECTOR);
+        click_button(vcx, ENTRY_TOOLBAR_DELETE_SELECTOR);
+        vcx.run_until_parked();
+        assert_eq!(
+            recorded.borrow().as_slice(),
+            [EntryToolbarButton::Rename, EntryToolbarButton::Delete]
+        );
+    }
+}
