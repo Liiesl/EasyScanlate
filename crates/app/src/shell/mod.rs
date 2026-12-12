@@ -60,10 +60,10 @@
 //! that resolves the source images, probes dimensions, assigns the
 //! series, and writes the `.mmtl`; the completion opens it through
 //! the normal `open_document_path` funnel. ProjectDropped on the
-//! dialog routes through the same pending-open funnel. Destination is
-//! derived from the source (the dialog has no location field): beside
-//! the source folder/image, named from the project name, never
-//! overwriting an existing file.
+//! dialog routes through the same pending-open funnel. Destination
+//! comes from the dialog's "Save to" field (NP-01, legacy
+//! project_location): the chosen `.mmtl` path, with a ` (n)` suffix
+//! rather than overwriting an existing file.
 //!
 //! External file drop (P7-02, #157): the shell root registers
 //! the GPUI ExternalPaths drag listeners (`platform/file_drop.rs`
@@ -2527,12 +2527,29 @@ impl AppShell {
     /// handler (P3-06). This is the only chrome path - the window was
     /// opened with TitleBar::window_options(), so no native title bar
     /// exists behind it (ADR-0001 P0-02/D8).
+    ///
+    /// Onboarding gate chrome (ON-02, #348): the legacy frame was
+    /// called without title content while setup was mandatory
+    /// (`src/app/view.rs:16-20`), so the tab strip disappeared while
+    /// the title bar itself stayed. The strip renders only when the
+    /// gate hosts a non-onboarding view; the fake test-ui tab
+    /// bypasses the gate and keeps it.
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        ShellTitleBar::new(self.settings_focus.clone())
-            .tabs(self.render_tab_bar(cx))
+        let mut title_bar = ShellTitleBar::new(self.settings_focus.clone())
             .on_settings_click(cx.listener(|this, _event, window, cx| {
                 this.open_settings(window, cx);
-            }))
+            }));
+        if self.is_tab_strip_visible() {
+            title_bar = title_bar.tabs(self.render_tab_bar(cx));
+        }
+        title_bar
+    }
+
+    /// Whether the title-bar tab strip is visible. The onboarding
+    /// gate is blocking (see `render_title_bar`); test-ui bypasses
+    /// the gate, so the fake tab keeps the full chrome.
+    fn is_tab_strip_visible(&self) -> bool {
+        self.is_test_ui() || self.gated_active_view() != ActiveView::Onboarding
     }
 
     /// Open the settings dialog through the window's Root layer
@@ -3247,6 +3264,11 @@ mod tests {
         // Production init sequence first, as in the test above.
         cx.update(init_app);
         let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        // Pin the gate complete: ON-02 hides the strip while setup is
+        // mandatory, and this test exercises the ready-state chrome.
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx);
+        });
         cx.update(|window, cx| window.render_frame(cx));
 
         assert_eq!(
@@ -3472,6 +3494,66 @@ mod tests {
         assert!(
             f32::from(tab.size.width) <= f32::from(super::tab_bar::MAX_TAB_WIDTH),
             "document tab width stays capped at narrow width"
+        );
+    }
+
+    /// ON-02 / #348: while setup is mandatory the gate hosts the
+    /// wizard without the title-bar tab strip, matching the legacy
+    /// frame call that passed no title content (`src/app/view.rs:16-20`).
+    /// The title bar and its Settings control stay, and completing
+    /// setup brings the strip back.
+    #[gpui_kit::test]
+    fn onboarding_gate_hides_tab_strip_and_keeps_title_bar(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(false, cx)
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert_eq!(
+            shell.read_with(&vcx, |shell, _cx| shell.gated_active_view()),
+            ActiveView::Onboarding,
+            "the incomplete gate must host the wizard"
+        );
+        assert!(
+            vcx.debug_bounds(crate::features::onboarding::NEXT_SELECTOR).is_some(),
+            "the wizard is drawn"
+        );
+        assert!(
+            vcx.debug_bounds(super::title_bar::TITLE_BAR_CONTENT_SELECTOR).is_some(),
+            "the title bar stays visible while setup is mandatory"
+        );
+        assert!(
+            vcx.debug_bounds(super::title_bar::SETTINGS_BUTTON_SELECTOR).is_some(),
+            "the Settings control stays visible while setup is mandatory"
+        );
+        assert!(
+            vcx.debug_bounds(super::tab_bar::TAB_BAR_SELECTOR).is_none(),
+            "the tab strip is hidden while setup is mandatory"
+        );
+
+        // Finish-style completion flips the gate: the same chrome
+        // brings the ready-state strip back.
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx)
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            shell.read_with(&vcx, |shell, _cx| shell.gated_active_view()),
+            ActiveView::Home
+        );
+        assert!(
+            vcx.debug_bounds(super::tab_bar::TAB_BAR_SELECTOR).is_some(),
+            "the tab strip returns once setup is complete"
+        );
+        assert!(
+            vcx.debug_bounds(super::tab_bar::HOME_ENTRY_SELECTOR).is_some(),
+            "the Home entry is part of the restored strip"
+        );
+        assert!(
+            vcx.debug_bounds(super::title_bar::SETTINGS_BUTTON_SELECTOR).is_some(),
+            "the Settings control still renders with the strip"
         );
     }
 
@@ -3713,6 +3795,12 @@ mod tests {
 
         cx.update(init_app);
         let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        // The strip under test is ready-state chrome (ON-02 hides it
+        // while setup is mandatory); pin the gate so the shared store
+        // cannot decide the assertion.
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx);
+        });
         cx.update(|window, cx| window.render_frame(cx));
         let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
 
@@ -4370,6 +4458,27 @@ mod tests {
             "fresher backup prompts on the clean tab"
         );
 
+        // DL-01: the autosave dialog's choices end on the body's
+        // trailing edge (DialogFooter), not at its leading edge.
+        crate::platform::errors::test_support::render_dialog(&mut vcx);
+        let body = vcx
+            .debug_bounds(super::close_guard::AUTOSAVE_BODY_SELECTOR)
+            .expect("autosave dialog body is drawn");
+        let load = vcx
+            .debug_bounds(super::close_guard::AUTOSAVE_LOAD_SELECTOR)
+            .expect("Load autosave button is drawn");
+        let later = vcx
+            .debug_bounds(super::close_guard::AUTOSAVE_LATER_SELECTOR)
+            .expect("Later button is drawn");
+        assert!(
+            body.right() - load.right() <= gpui_kit::px(1.),
+            "Load autosave ends on the trailing edge: body {body:?}, button {load:?}"
+        );
+        assert!(
+            later.left() - body.left() > body.right() - load.right(),
+            "the footer group sits at the trailing edge: body {body:?}, Later {later:?}"
+        );
+
         shell.update(cx, |shell, cx| shell.load_autosave(cx));
         cx.run_until_parked();
         assert!(
@@ -4549,11 +4658,12 @@ mod tests {
         cx.run_until_parked();
         vcx.update(|window, cx| window.render_frame(cx));
 
-        assert!(
-            vcx.debug_bounds(super::close_guard::CLOSE_SAVE_ALL_SELECTOR)
-                .is_some(),
-            "Save All button is drawn"
-        );
+        let body = vcx
+            .debug_bounds(super::close_guard::CLOSE_BODY_SELECTOR)
+            .expect("close dialog body is drawn");
+        let save_all = vcx
+            .debug_bounds(super::close_guard::CLOSE_SAVE_ALL_SELECTOR)
+            .expect("Save All button is drawn");
         assert!(
             vcx.debug_bounds(super::close_guard::CLOSE_WITHOUT_SELECTOR)
                 .is_some(),
@@ -4562,6 +4672,16 @@ mod tests {
         let cancel = vcx
             .debug_bounds(super::close_guard::CLOSE_CANCEL_SELECTOR)
             .expect("Cancel button is drawn");
+        // DL-01: the choices end on the body's trailing edge
+        // (DialogFooter), not at its leading edge.
+        assert!(
+            body.right() - save_all.right() <= gpui_kit::px(1.),
+            "Save All ends on the trailing edge: body {body:?}, button {save_all:?}"
+        );
+        assert!(
+            cancel.left() - body.left() > body.right() - save_all.right(),
+            "the footer group sits at the trailing edge: body {body:?}, Cancel {cancel:?}"
+        );
         vcx.simulate_mouse_down(cancel.center(), MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_up(cancel.center(), MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
@@ -4829,6 +4949,15 @@ mod tests {
             2,
             "the folder intake must supply both pages"
         );
+
+        // NP-01: a save location is required before Create. Pick the
+        // temp folder's project file the way the Change picker does.
+        let destination = dir.join(format!("{name}.mmtl"));
+        vcx.update(|window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.set_destination(destination, window, cx);
+            });
+        });
 
         // Create: submit is the Create button's handler body.
         vcx.update(|window, cx| {

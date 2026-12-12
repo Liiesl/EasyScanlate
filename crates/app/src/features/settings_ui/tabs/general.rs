@@ -59,7 +59,9 @@ use crate::settings_state::SettingsState;
 use crate::shell::theme::{MAX_FONT_SIZE, MIN_FONT_SIZE, clamped_font_size, parse_hex_color};
 
 use super::super::navigation::SettingsTab;
-use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
+use super::super::registry::{
+    ControlKind, FieldDescriptor, FieldValidation, any_field_matches, matches_query,
+};
 use super::super::write::{SettingsWriteOutcome, write_settings};
 
 /// Autosave interval bounds (legacy \`autosave_interval_number\`:
@@ -227,6 +229,12 @@ pub(crate) struct GeneralTab {
     /// Section currently shown (General or Appearance); the
     /// view sets it on tab switches via \`show\`.
     section: SettingsTab,
+    /// Active global-search filter (#355). The view sets it
+    /// before rendering search results; \`None\` is the normal
+    /// tab body. A \`Some\` query renders both sections with
+    /// only the cards whose descriptors match, so search
+    /// results are the real controls rather than an index.
+    search_filter: Option<String>,
     font_slider: Entity<SliderState>,
     aurora_color_input: Entity<InputState>,
     autosave_input: Entity<InputState>,
@@ -328,6 +336,7 @@ impl GeneralTab {
         Self {
             settings,
             section: SettingsTab::General,
+            search_filter: None,
             font_slider,
             aurora_color_input,
             autosave_input,
@@ -342,6 +351,32 @@ impl GeneralTab {
     #[cfg(test)]
     pub(crate) fn section(&self) -> SettingsTab {
         self.section
+    }
+
+    /// Apply the global-search filter (#355) before a render.
+    /// Deliberately notify-free: the owning SettingsView is
+    /// already rendering this entity in the same frame, and
+    /// notifying from render would schedule a feedback loop.
+    pub(crate) fn set_search_filter(&mut self, query: Option<String>) {
+        self.search_filter = query;
+    }
+
+    /// Whether at least one of 'ids' survives the active
+    /// search filter; every card stays visible without one.
+    fn search_matches(&self, ids: &[&str]) -> bool {
+        match &self.search_filter {
+            Some(query) => any_field_matches(ids, query),
+            None => true,
+        }
+    }
+
+    /// Card-level keyword match for chrome that has no field
+    /// descriptor (the Help & Support card; legacy parity).
+    fn search_text_matches(&self, haystack: &str) -> bool {
+        match &self.search_filter {
+            Some(query) => matches_query(query, haystack),
+            None => true,
+        }
     }
 
     /// Retained aurora hex input state.
@@ -661,6 +696,7 @@ impl GeneralTab {
             )
         };
         let muted = cx.theme().muted_foreground;
+        let searching = self.search_filter.is_some();
 
         let automation = self
             .card(cx, "Automation", "Style & SFX filtering")
@@ -723,14 +759,22 @@ impl GeneralTab {
                     ),
             );
 
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(div().text_xl().child("General"))
-            .child(automation)
-            .child(autosave)
-            .child(self.render_help_card(cx));
+        let mut body = div().flex().flex_col().gap_3();
+        if !searching {
+            body = body.child(div().text_xl().child("General"));
+        }
+        if self.search_matches(&["auto_style_detect", "auto_sfx_filter", "auto_inpaint"]) {
+            body = body.child(automation);
+        }
+        if self.search_matches(&["autosave_enabled", "autosave_interval_secs"]) {
+            body = body.child(autosave);
+        }
+        if self.search_text_matches(
+            "help support docs documentation manual guide workflow first project \
+             feature request bug report",
+        ) {
+            body = body.child(self.render_help_card(cx));
+        }
         if let Some(error) = &self.autosave_error {
             body = body.child(div().text_sm().child(error.clone()));
         }
@@ -818,6 +862,7 @@ impl GeneralTab {
         };
         let blob_count = blob_count_raw.clamp(1, 5);
         let muted = cx.theme().muted_foreground;
+        let searching = self.search_filter.is_some();
 
         let slider_value = self.font_slider.read(cx).value().start();
         let font_size_shown = slider_value.round() as i32;
@@ -956,13 +1001,21 @@ impl GeneralTab {
                     ),
             );
 
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(div().text_xl().child("Appearance"))
-            .child(font_card)
-            .child(aurora_card);
+        let mut body = div().flex().flex_col().gap_3();
+        if !searching {
+            body = body.child(div().text_xl().child("Appearance"));
+        }
+        if self.search_matches(&["ui_font_size"]) {
+            body = body.child(font_card);
+        }
+        if self.search_matches(&[
+            "aurora_is_dark",
+            "aurora_color",
+            "aurora_blob_count",
+            "aurora_schema",
+        ]) {
+            body = body.child(aurora_card);
+        }
         if let Some(error) = &self.hex_error {
             body = body.child(div().text_sm().child(error.clone()));
         }
@@ -982,6 +1035,19 @@ impl GeneralTab {
 
 impl Render for GeneralTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.search_filter.is_some() {
+            // Global search (#355) shows both owned sections
+            // together, each filtered to the cards whose
+            // descriptors match, like Iced's concatenated
+            // general/appearance card builders.
+            return div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(self.render_general(cx))
+                .child(self.render_appearance(cx))
+                .into_any_element();
+        }
         match self.section {
             SettingsTab::Appearance => self.render_appearance(cx).into_any_element(),
             _ => self.render_general(cx).into_any_element(),

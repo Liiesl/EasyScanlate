@@ -97,7 +97,9 @@ use easyscanlate_settings::{OcrLanguage, Settings};
 use crate::settings_state::SettingsState;
 
 use super::super::navigation::SettingsTab;
-use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
+use super::super::registry::{
+    ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
+};
 
 /// Tab heading (legacy card header).
 pub(crate) const TAB_TITLE: &str = "OCR";
@@ -182,6 +184,19 @@ impl NumberField {
         Self::MergeThreshold,
         Self::MaxSideLength,
     ];
+
+    /// The registry descriptor id this control edits
+    /// (search-filter gating, #355).
+    fn descriptor_id(self) -> &'static str {
+        match self {
+            Self::Workers => "ocr_workers",
+            Self::TextScore => "ocr_text_score",
+            Self::MinTextHeight => "ocr_min_text_height",
+            Self::MaxTextHeight => "ocr_max_text_height",
+            Self::MergeThreshold => "ocr_merge_threshold",
+            Self::MaxSideLength => "ocr_max_side_len",
+        }
+    }
 
     /// The persisted raw string for this field.
     fn persisted(self, settings: &Settings) -> &str {
@@ -387,6 +402,9 @@ fn number_input(
 /// rendering only reads the handles.
 pub(crate) struct OcrTab {
     settings: Entity<SettingsState>,
+    /// Global-search filter (#355); `None` renders the full
+    /// tab body, `Some(query)` only the matching rows.
+    search_filter: Option<String>,
     language: Entity<LanguageSelectState>,
     workers: Entity<InputState>,
     text_score: Entity<InputState>,
@@ -485,6 +503,7 @@ impl OcrTab {
 
         Self {
             settings,
+            search_filter: None,
             language,
             workers,
             text_score,
@@ -501,6 +520,22 @@ impl OcrTab {
     #[cfg(test)]
     pub(crate) fn settings(&self) -> &Entity<SettingsState> {
         &self.settings
+    }
+
+    /// Apply the global-search filter (#355) before a render.
+    /// Notify-free by design: the owning SettingsView renders
+    /// this entity in the same frame.
+    pub(crate) fn set_search_filter(&mut self, query: Option<String>) {
+        self.search_filter = query;
+    }
+
+    /// Whether the field `id` survives the active search
+    /// filter; without one every row stays visible.
+    fn search_matches(&self, id: &str) -> bool {
+        match &self.search_filter {
+            Some(query) => any_field_matches(&[id], query),
+            None => true,
+        }
     }
 
     /// The retained language select state handle.
@@ -717,21 +752,25 @@ impl OcrTab {
 impl Render for OcrTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
+        let searching = self.search_filter.is_some();
+        let mut body = div().flex().flex_col().gap_4();
+        if !searching {
+            body = body.child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
                     .child(div().text_xl().child(TAB_TITLE))
                     .child(div().text_sm().text_color(muted).child(TAB_SUBTITLE)),
-            )
-            .child(self.render_language_row(cx));
+            );
+        }
+        if self.search_matches("ocr_language") {
+            body = body.child(self.render_language_row(cx));
+        }
         for field in NumberField::ALL {
-            body = body.child(self.render_number_row(field, cx));
+            if self.search_matches(field.descriptor_id()) {
+                body = body.child(self.render_number_row(field, cx));
+            }
         }
         body
     }

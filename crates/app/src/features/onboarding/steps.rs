@@ -1,5 +1,5 @@
 //! Onboarding step bodies (issue #118, plan section 8.5):
-//! welcome, preferences, models, translation, and done,
+//! welcome, models, preferences, translation, and done,
 //! rendered as helpers on `OnboardingView` (shell/commands.rs
 //! precedent for splitting an entity's impl across files).
 //!
@@ -135,8 +135,8 @@ impl OnboardingView {
     ) -> AnyElement {
         match self.step {
             OnboardingStep::Welcome => self.render_welcome_step(cx).into_any_element(),
-            OnboardingStep::Preferences => self.render_preferences_step(cx).into_any_element(),
             OnboardingStep::Models => self.render_models_step(cx).into_any_element(),
+            OnboardingStep::Preferences => self.render_preferences_step(cx).into_any_element(),
             OnboardingStep::Translation => self.render_translation_step(cx).into_any_element(),
             OnboardingStep::Done => self.render_done_step(cx).into_any_element(),
         }
