@@ -1292,6 +1292,135 @@ fn viewer_chrome_uses_the_brand_accent_not_the_hover_wash() {
     // in shell::theme's aurora-token unit test.
 }
 
+/// Acceptance (VW-15 visual gate): a rounded + gradient
+/// background paints the gradient across the rounded outline
+/// instead of collapsing to the gradient midpoint's flat colour
+/// (a red->blue bubble must not render solid purple). The bubble
+/// spans a pure red -> blue left-to-right gradient, so two
+/// interior samples must keep opposite R/B dominance and a large
+/// swing; a flat midpoint would be purple on both sides. The
+/// green channel stays at the gradient's zero, proving the page
+/// raster does not show through, and the corner outside the
+/// background radius keeps the page raster. Pixel capture needs
+/// a real headless renderer (Linux WGPU), as in the gates above.
+#[cfg(target_os = "linux")]
+#[test]
+fn rounded_gradient_background_is_not_a_flat_midpoint() {
+    use gpui_kit::RenderImage;
+
+    let has_renderer = matches!(
+        gpui_kit::platform::current_headless_renderer(),
+        Ok(Some(_renderer))
+    );
+    if !has_renderer {
+        eprintln!("rounded gradient screenshots skipped: no headless renderer on this runner");
+        return;
+    }
+
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
+    let mut cx = gpui_kit::HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(()),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|app| gpui_kit::init(app));
+
+    let solid = |rgba: [u8; 4]| {
+        Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::from_pixel(4, 4, image::Rgba(rgba)),
+        )]))
+    };
+    let page_raster = solid([70, 70, 70, 255]);
+    let mut page = blank_page(0, 100.0, 100.0);
+    page.image = Some(Arc::clone(&page_raster));
+    page.thumb = Some(Arc::clone(&page_raster));
+    page.entries = vec![EntryTextData {
+        id: EntryId(1),
+        text: "A".to_string(),
+        quad: Quad::from_xyxy(10.0, 10.0, 90.0, 90.0),
+        style: EntryStyle {
+            auto_size: false,
+            font_size: 14.0,
+            text_align: easyscanlate_model::TextAlign::Center,
+            bg_radius: 12.0,
+            bg_gradient: true,
+            bg_gradient_a: [255, 0, 0, 255],
+            bg_gradient_b: [0, 0, 255, 255],
+            // The unified angle convention: 90 = left -> right.
+            bg_gradient_angle: 90.0,
+            ..EntryStyle::default()
+        },
+        hide_text: false,
+    }];
+    let pages = Rc::new(vec![page]);
+    let state = cx.update(|app| app.new(|_| ViewerState::new()));
+    let window = cx
+        .open_window(size(px(260.0), px(300.0)), move |_window, app| {
+            app.new(|_| ViewerChromeHost {
+                pages,
+                state,
+                mode: ManualToolMode::None,
+                spans: Rc::new(Vec::new()),
+                selected: None,
+            })
+        })
+        .expect("headless viewer window opens");
+    let any_window: gpui_kit::AnyWindowHandle = window.into();
+    cx.update_window(any_window, |_, window, app| {
+        window.render_frame(app);
+    })
+    .expect("frame renders");
+    let shot = cx
+        .capture_screenshot(any_window)
+        .expect("screenshot captures with a renderer");
+
+    // Pages fill the 250px content column flush at scale 2.5, so
+    // the 10..90 image quad maps to logical 25..225 (device
+    // 50..450 at scale factor 2). The readback's R/B order
+    // varies by renderer, so the assertions stay swap-invariant.
+    let sample = |x: u32, y: u32| -> [u8; 3] {
+        let p = shot.get_pixel(x, y);
+        // Un-swap BGRA readback into paint order (diagnostics only).
+        [p[2], p[1], p[0]]
+    };
+    // Device 110/390 = logical 55/195: band interiors at t = 0.15
+    // and 0.85, clear of the 8.33px (logical) band boundaries.
+    let left = sample(110, 250);
+    let right = sample(390, 250);
+    let corner = sample(54, 54);
+
+    let green_clear = |c: [u8; 3]| i32::from(c[1]) < 60;
+    assert!(
+        green_clear(left) && green_clear(right),
+        "bubble paints opaque over the grey raster: {left:?} / {right:?}"
+    );
+    let red_swing = (i32::from(left[0]) - i32::from(right[0])).abs();
+    let blue_swing = (i32::from(left[2]) - i32::from(right[2])).abs();
+    assert!(
+        red_swing > 120 && blue_swing > 120,
+        "background sweeps the gradient, not one flat midpoint colour: {left:?} vs {right:?}"
+    );
+    let red_left = i32::from(left[0]) > i32::from(left[2]) + 120;
+    let red_right = i32::from(right[0]) > i32::from(right[2]) + 120;
+    assert!(
+        red_left != red_right,
+        "opposite ends keep opposite R/B dominance: {left:?} vs {right:?}"
+    );
+    let grey = |c: [u8; 3]| c.iter().all(|channel| (i32::from(*channel) - 70).abs() <= 8);
+    assert!(
+        grey(corner),
+        "corner outside the background radius keeps the page raster: {corner:?}"
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn rounded_gradient_background_is_not_a_flat_midpoint() {
+    // Headless pixel capture needs the Linux WGPU renderer (see
+    // above); the clipped-band geometry itself is asserted
+    // cross-platform in viewer::text's unit suite.
+}
+
 /// Manual-banner host for the VW-01 visual gate: a fixed
 /// 640x180 window holding the production ManualBanner over a
 /// supplied mode/count/busy snapshot, recording each action

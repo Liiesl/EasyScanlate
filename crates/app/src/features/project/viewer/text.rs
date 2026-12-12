@@ -1402,48 +1402,67 @@ fn clip_half_plane(
     out
 }
 
+/// Gradient bands over a background outline (layout
+/// coords): each band is the outline clipped between two
+/// half-planes perpendicular to the gradient axis, plus its
+/// flat colour. The outline is the same rounded-rect point
+/// set the solid fill paints, so rounded backgrounds get
+/// the gradient across the corner arcs instead of one flat
+/// midpoint colour (VW-15); unrounded backgrounds are the
+/// plain rect and stay exact per band.
+fn gradient_background_bands(
+    outline: &[[f32; 2]],
+    box_xywh: [f32; 4],
+    angle_deg: f32,
+    a: [u8; 4],
+    b: [u8; 4],
+) -> Vec<(Vec<[f32; 2]>, [u8; 4])> {
+    // Banded strips along the gradient axis (native solid
+    // quads; GPUI paths take one colour). Each band is the
+    // outline clipped between two axis half-planes, mapped
+    // like the glyphs.
+    const STRIPS: usize = 24;
+    let mut bands = Vec::with_capacity(STRIPS);
+    if outline.len() < 3 {
+        return bands;
+    }
+    let (start, end) = gradient_start_end_angle(angle_deg, box_xywh);
+    let axis = [end[0] - start[0], end[1] - start[1]];
+    for i in 0..STRIPS {
+        let t0 = i as f32 / STRIPS as f32;
+        let t1 = (i + 1) as f32 / STRIPS as f32;
+        let p0 = [start[0] + axis[0] * t0, start[1] + axis[1] * t0];
+        let p1 = [start[0] + axis[0] * t1, start[1] + axis[1] * t1];
+        // Band = inside p1 side of t0 plane AND outside side
+        // of t1 plane (keep <= 0 after flipping the second
+        // normal).
+        let after_start = clip_half_plane(outline, p0, axis);
+        let band = clip_half_plane(&after_start, p1, [-axis[0], -axis[1]]);
+        if band.len() < 3 {
+            continue;
+        }
+        let color = lerp_rgba(a, b, (t0 + t1) / 2.0);
+        if color[3] == 0 {
+            continue;
+        }
+        bands.push((band, color));
+    }
+    bands
+}
+
 fn paint_background(window: &mut Window, placement: &EntryPlacement) {
     let style = &placement.style;
     let radius = style.bg_radius * placement.scale;
-    let has_radius = radius > 0.5;
-    if style.bg_gradient && !has_radius {
-        // Banded strips along the gradient axis (native
-        // solid quads; GPUI paths take one colour). Each
-        // band is the layout box clipped between two
-        // axis half-planes, mapped like the glyphs.
-        const STRIPS: usize = 24;
-        let (start, end) = gradient_start_end_angle(style.bg_gradient_angle, placement.box_rect);
-        let axis = [end[0] - start[0], end[1] - start[1]];
-        let [x, y, w, h] = placement.box_rect;
-        let rect = vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
-        for i in 0..STRIPS {
-            let t0 = i as f32 / STRIPS as f32;
-            let t1 = (i + 1) as f32 / STRIPS as f32;
-            let p0 = [
-                start[0] + axis[0] * t0,
-                start[1] + axis[1] * t0,
-            ];
-            let p1 = [
-                start[0] + axis[0] * t1,
-                start[1] + axis[1] * t1,
-            ];
-            // Band = inside p1 side of t0 plane AND
-            // outside side of t1 plane (keep <= 0 after
-            // flipping the second normal).
-            let after_start = clip_half_plane(&rect, p0, [axis[0], axis[1]]);
-            let before_end = clip_half_plane(&after_start, p1, [-axis[0], -axis[1]]);
-            if before_end.len() < 3 {
-                continue;
-            }
-            let color = lerp_rgba(
-                style.bg_gradient_a,
-                style.bg_gradient_b,
-                (t0 + t1) / 2.0,
-            );
-            if color[3] == 0 {
-                continue;
-            }
-            let mapped: Vec<[f32; 2]> = before_end
+    let outline = rounded_rect_points(placement.box_rect, radius);
+    if style.bg_gradient {
+        for (band, color) in gradient_background_bands(
+            &outline,
+            placement.box_rect,
+            style.bg_gradient_angle,
+            style.bg_gradient_a,
+            style.bg_gradient_b,
+        ) {
+            let mapped: Vec<[f32; 2]> = band
                 .iter()
                 .map(|&p| placement.map_point(p))
                 .collect();
@@ -1451,31 +1470,14 @@ fn paint_background(window: &mut Window, placement: &EntryPlacement) {
         }
         return;
     }
-    let color = if style.bg_gradient {
-        // Rounded + gradient: GPUI cannot clip strips to
-        // a rounded outline, so the rounded outline
-        // paints the box-centre gradient colour (the
-        // legacy shader gradient is inexpressible here;
-        // documented approximation, unrounded gradients
-        // above are exact per band).
-        let center = [
-            placement.box_rect[0] + placement.box_rect[2] / 2.0,
-            placement.box_rect[1] + placement.box_rect[3] / 2.0,
-        ];
-        let t = gradient_t_angle(style.bg_gradient_angle, placement.box_rect, center);
-        lerp_rgba(style.bg_gradient_a, style.bg_gradient_b, t)
-    } else {
-        style.bg_color
-    };
-    if color[3] == 0 {
+    if style.bg_color[3] == 0 {
         return;
     }
-    let outline = rounded_rect_points(placement.box_rect, radius);
     let mapped: Vec<[f32; 2]> = outline
         .iter()
         .map(|&p| placement.map_point(p))
         .collect();
-    paint_polygon(window, &mapped, hsla(color));
+    paint_polygon(window, &mapped, hsla(style.bg_color));
 }
 
 /// Paint one glyph (or emoji) at a mapped window point.
@@ -1805,6 +1807,115 @@ mod tests {
         );
         // Legacy dir enum stays the documented labels.
         assert_eq!(TextGradientDir::TopToBottom.label(), "Top → Bottom");
+    }
+
+    fn polygon_area(points: &[[f32; 2]]) -> f32 {
+        let mut sum = 0.0;
+        for i in 0..points.len() {
+            let [x0, y0] = points[i];
+            let [x1, y1] = points[(i + 1) % points.len()];
+            sum += x0 * y1 - x1 * y0;
+        }
+        sum.abs() / 2.0
+    }
+
+    fn inside_rounded(box_xywh: [f32; 4], radius: f32, p: [f32; 2]) -> bool {
+        let [x, y, w, h] = box_xywh;
+        let r = radius.clamp(0.0, w.min(h) / 2.0);
+        let eps = 1e-2;
+        if p[0] < x - eps || p[0] > x + w + eps || p[1] < y - eps || p[1] > y + h + eps {
+            return false;
+        }
+        let cx = p[0].clamp(x + r, x + w - r);
+        let cy = p[1].clamp(y + r, y + h - r);
+        let (dx, dy) = (p[0] - cx, p[1] - cy);
+        (dx * dx + dy * dy).sqrt() <= r + eps
+    }
+
+    /// Acceptance (VW-15): a rounded + gradient background is the
+    /// gradient banding clipped to the rounded outline, not the
+    /// legacy flat midpoint colour. The bands sweep from stop a to
+    /// stop b, every vertex stays inside the corner arcs, and the
+    /// bands tile the outline exactly (no overlap, nothing spilled
+    /// into the corners a rounded fill does not cover). Unrounded
+    /// backgrounds keep their exact per-band rect fill.
+    #[test]
+    fn rounded_gradient_background_bands_are_clipped_strips() {
+        let box_xywh = [0.0, 0.0, 100.0, 60.0];
+        let corner_radius = 12.0;
+        let red = [255, 0, 0, 255];
+        let blue = [0, 0, 255, 255];
+
+        let outline = rounded_rect_points(box_xywh, corner_radius);
+        // The corner cut is real: the outline is smaller than the
+        // box by the four quarter circles.
+        let outline_area = polygon_area(&outline);
+        let cut = (4.0 - std::f32::consts::PI) * corner_radius * corner_radius;
+        assert!(
+            approx(outline_area, 100.0 * 60.0 - cut, cut * 0.05),
+            "rounded outline area {outline_area} keeps the legacy corner cut"
+        );
+
+        let bands = gradient_background_bands(
+            &outline,
+            box_xywh,
+            90.0, // left -> right
+            red,
+            blue,
+        );
+        assert_eq!(bands.len(), 24, "legacy 24 gradient bands");
+
+        // The bug painted one flat midpoint colour for the whole
+        // bubble; the ends must stay red and blue instead.
+        assert!(
+            bands
+                .iter()
+                .any(|(_, c)| c[0] > 240 && c[2] < 15),
+            "first band keeps the a stop: {:?}",
+            bands.first().map(|(_, c)| c)
+        );
+        assert!(
+            bands
+                .iter()
+                .any(|(_, c)| c[2] > 240 && c[0] < 15),
+            "last band keeps the b stop: {:?}",
+            bands.last().map(|(_, c)| c)
+        );
+        let midpoint = lerp_rgba(red, blue, 0.5);
+        assert_eq!(midpoint, [128, 0, 128, 255], "flat midpoint is purple");
+        assert!(
+            bands.iter().filter(|(_, c)| *c == midpoint).count() < 2,
+            "bands sweep the gradient instead of collapsing to the midpoint"
+        );
+
+        // Every band stays inside the rounded outline (a plain box
+        // fill would put vertices in the cut corners), and the
+        // bands tile it without gaps or overlaps.
+        let mut covered = 0.0;
+        for (band, _) in &bands {
+            for p in band {
+                assert!(
+                    inside_rounded(box_xywh, corner_radius, *p),
+                    "band vertex outside the rounded outline: {p:?}"
+                );
+            }
+            covered += polygon_area(band);
+        }
+        assert!(
+            (covered - outline_area).abs() / outline_area < 0.005,
+            "bands partition the rounded outline: {covered} vs {outline_area}"
+        );
+
+        // Unrounded backgrounds keep the exact per-band rect fill
+        // (the pre-VW-15 path, now shared).
+        let rect = rounded_rect_points(box_xywh, 0.0);
+        let rect_bands = gradient_background_bands(&rect, box_xywh, 90.0, red, blue);
+        assert_eq!(rect_bands.len(), 24);
+        let rect_covered: f32 = rect_bands.iter().map(|(band, _)| polygon_area(band)).sum();
+        assert!(
+            approx(rect_covered, box_xywh[2] * box_xywh[3], 1.0),
+            "rect bands cover the box exactly: {rect_covered}"
+        );
     }
 
     fn style_with_shadow() -> EntryStyle {
