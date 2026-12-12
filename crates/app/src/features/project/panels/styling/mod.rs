@@ -27,6 +27,14 @@
 //! silent no-op (no event, no dirty change). With no
 //! entry bound the controls are inert, as in legacy.
 //!
+//! Save and close (issue #309): the editor commits this
+//! working copy before every save, save-all, autosave and
+//! close decision, and its dirty flag includes
+//! `has_uncommitted_edits` until that commit lands, so an
+//! edit made without a selection change can neither be left
+//! out of the written `.mmtl` nor dropped by a clean-looking
+//! close.
+//!
 //! External style changes to the bound entry (engine runs,
 //! undo) are adopted on model observation: the committed
 //! snapshot refreshes and the control states re-sync on
@@ -567,7 +575,9 @@ impl StylingPanel {
     }
 
     /// Whether the working copy differs from the bound
-    /// entry's committed style.
+    /// entry's committed style. The editor routes this into
+    /// its dirty/close-guard input and commits it before every
+    /// save snapshot (issue #309).
     pub(crate) fn has_uncommitted_edits(&self) -> bool {
         self.bound_entry.is_some() && self.working != self.committed
     }
