@@ -71,7 +71,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, RenderImage};
+use gpui_kit::{App, Context, Entity, EventEmitter, RenderImage};
 use image::RgbaImage;
 
 use easyscanlate_engine_pool::{EngineOutcome, InpaintAutoJob, JobKind, OwnerId, QueuedJob};
@@ -324,7 +324,7 @@ pub(crate) fn build_manual_jobs(project: &Project, spans: &[ManualSpan]) -> Vec<
 /// anchored to its max-overlap page (translated local), with
 /// the neighbor paths the stitched exec pulls seam context
 /// from. The styling panel's Inpaint Background flow.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct BackgroundStitchPlan {
     pub(crate) backend: InpaintBackend,
     pub(crate) job: InpaintAutoJob,
