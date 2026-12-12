@@ -803,13 +803,13 @@ fn light_dark_screenshots_are_deterministic_and_theme_sensitive() {
     // determinism fine). Count near-colours in EITHER
     // space -- volume proof the raster painted -- and
     // cross-check channel dominance at the tile centres.
-    let near = |p: &[u8; 4], rgb: [u8; 3]| -> bool {
-        (0..3).all(|c| (i32::from(p[c]) - i32::from(rgb[c])).abs() <= 16)
-    };
     let page_color_pixels = |img: &image::RgbaImage, rgb: [u8; 3]| -> u64 {
         let linear: [u8; 3] = core::array::from_fn(|c| {
             ((f64::from(rgb[c]) / 255.0).powf(2.2) * 255.0).round() as u8
         });
+        let near = |p: &image::Rgba<u8>, target: [u8; 3]| -> bool {
+            (0..3).all(|c| (i32::from(p[c]) - i32::from(target[c])).abs() <= 16)
+        };
         img.pixels()
             .filter(|p| near(p, rgb) || near(p, linear))
             .count() as u64
