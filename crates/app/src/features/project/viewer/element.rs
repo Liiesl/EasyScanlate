@@ -24,7 +24,8 @@
 //!   image (full when ready, else thumb, in place at the
 //!   same rect so the swap never blanks), a placeholder
 //!   quad before any tier lands, then inpaint patches in
-//!   layer order clipped to tile intersect viewport; the
+//!   layer order clipped to tile intersect viewport;
+//!   manual marquee rects (#143) paint next, then the
 //!   scrollbar track and thumb quads follow (#137).
 //!   Prepaint also inserts hitboxes for the viewport, the
 //!   clipped visible tiles, and the scrollbar strip
@@ -32,6 +33,12 @@
 //!   those hitboxes gate: pure input::resolve_hit decides
 //!   the region, the input.rs state machine transitions
 //!   it, and scrollbar drags drive the #137 scroll seams.
+//!   Manual marquee input (#143) routes tile presses to
+//!   the manual drag machine while a manual mode snapshot
+//!   is active: release converts once through marquee.rs
+//!   and emits one ManualEvent; completed editor
+//!   selections and the rubber band paint under the
+//!   scrollbar.
 //!   Entry/handle/toolbar hitboxes join when those layers
 //!   paint (#140); overlays and text are later Phase 5
 //!   work.
@@ -53,12 +60,16 @@ use easyscanlate_model::ImageId;
 use gpui_kit::component::Theme;
 use gpui_kit::{
     App, Bounds, CursorStyle, Element, ElementId, Entity, GlobalElementId, Hitbox,
-    HitboxBehavior, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, RenderImage, Style, Window, fill, point, px, relative, size,
+    HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, Style, Window, fill, point, px, relative,
+    size,
 };
 
 use super::super::page_cache::{PageEntry, PageInpaintLayer};
-use super::input::{HitContext, ScrollDragGeometry, resolve_hit};
+use super::super::toolbar::ManualToolMode;
+use super::input::{HitContext, HitRegion, ScrollDragGeometry, resolve_hit};
+use super::interaction::manual::ManualEvent;
+use super::marquee::{ManualSpan, MarqueeTile};
 use super::paint_pages;
 use super::scroll::{ScrollbarGeometry, scrollbar_geometry};
 use super::{ViewerState, viewer_page_padding, viewer_page_spacing};
@@ -151,6 +162,13 @@ pub(crate) struct ViewerPrepaint {
     viewport_hitbox: Hitbox,
     tile_hitboxes: Vec<(usize, Hitbox)>,
     scrollbar_hitboxes: Option<ScrollbarHitboxes>,
+    /// All-page stacked spans plus the column width and
+    /// padding (#143): the marquee release conversion
+    /// intersects every tile, including seam slices that
+    /// land off the visible range.
+    tile_spans: Rc<Vec<TileSpan>>,
+    content_width: Pixels,
+    padding: Pixels,
 }
 
 /// Width available to page tiles inside the viewport:
@@ -179,6 +197,36 @@ fn intersect_bounds(a: Bounds<Pixels>, b: Bounds<Pixels>) -> Bounds<Pixels> {
     Bounds {
         origin: point(px(left), px(top)),
         size: size(px((right - left).max(0.0)), px((bottom - top).max(0.0))),
+    }
+}
+
+/// Paint one marquee rect (legacy draw_inpaint_marquee /
+/// draw_ocr_marquee): translucent fill with a 1px stroke
+/// as four edge quads (paint_quad fills rects only; the
+/// guide reserves paint_path for freeform shapes). The
+/// caller passes a theme token (two opacities) and has
+/// already clipped the rect to tile and viewport.
+fn paint_marquee_rect(window: &mut Window, rect: Bounds<Pixels>, color: Hsla) {
+    window.paint_quad(fill(rect, color.opacity(0.16)));
+    let edge = px(1.0);
+    let top = Bounds {
+        origin: rect.origin,
+        size: size(rect.size.width, edge),
+    };
+    let bottom = Bounds {
+        origin: point(rect.origin.x, rect.origin.y + rect.size.height - edge),
+        size: size(rect.size.width, edge),
+    };
+    let left = Bounds {
+        origin: rect.origin,
+        size: size(edge, rect.size.height),
+    };
+    let right = Bounds {
+        origin: point(rect.origin.x + rect.size.width - edge, rect.origin.y),
+        size: size(edge, rect.size.height),
+    };
+    for quad in [top, bottom, left, right] {
+        window.paint_quad(fill(quad, color));
     }
 }
 
@@ -261,13 +309,32 @@ fn visible_range(
 pub(crate) struct ViewerElement {
     pages: Rc<Vec<PageView>>,
     viewer_state: Entity<ViewerState>,
+    /// Editor-owned exclusive manual mode snapshot for
+    /// this frame (#143): prepaint syncs it into the
+    /// retained manual drag machine (a change drops any
+    /// in-flight drag), paint routes tile presses by it.
+    /// ProjectEditor remains the single owner of the mode.
+    manual_mode: ManualToolMode,
+    /// Completed manual selections snapshot for painting
+    /// (#143): Rc snapshot of ProjectEditor's selection
+    /// list, rebuilt only when that list changes (the
+    /// PageView snapshot pattern). The element never
+    /// stores its own copy in ViewerState.
+    manual_selections: Rc<Vec<ManualSpan>>,
 }
 
 impl ViewerElement {
-    pub(crate) fn new(pages: Rc<Vec<PageView>>, state: Entity<ViewerState>) -> Self {
+    pub(crate) fn new(
+        pages: Rc<Vec<PageView>>,
+        state: Entity<ViewerState>,
+        manual_mode: ManualToolMode,
+        manual_selections: Rc<Vec<ManualSpan>>,
+    ) -> Self {
         Self {
             pages,
             viewer_state: state,
+            manual_mode,
+            manual_selections,
         }
     }
 }
@@ -390,8 +457,19 @@ impl Element for ViewerElement {
         let _ = self.viewer_state.update(cx, |state, _cx| {
             state.publish_visible_range(range.clone())
         });
+        // Manual mode sync (#143): the editor-owned
+        // exclusive mode arrives as this frame's snapshot;
+        // set_mode drops any in-flight drag when it changed
+        // (clean switch/cancel). Interaction resolution,
+        // not a business operation, like the publish above.
+        let _ = self.viewer_state.update(cx, |state, _cx| {
+            state.manual_mut().set_mode(self.manual_mode);
+        });
         ViewerPrepaint {
             tiles,
+            tile_spans: Rc::new(spans),
+            content_width: width,
+            padding,
             visible_range: range,
             content_height,
             scrollbar,
@@ -434,6 +512,54 @@ impl Element for ViewerElement {
                 muted,
             );
         }
+        // Manual marquee painting (#143, legacy
+        // draw_inpaint_marquee/draw_ocr_marquee): completed
+        // editor selections (the snapshot handed to this
+        // element; ProjectEditor owns the list) and the
+        // in-flight rubber band, each clipped to its tile
+        // and the viewport, under the scrollbar (front-most,
+        // as in legacy). Colours are semantic theme tokens
+        // standing in for the legacy accent-blue (inpaint)
+        // and green (OCR) strokes - no raw literals (guide).
+        {
+            let theme = Theme::global(cx);
+            let marquee_color = match self.manual_mode {
+                ManualToolMode::Inpaint => theme.accent,
+                ManualToolMode::Ocr => theme.primary,
+                ManualToolMode::None => theme.muted_foreground,
+            };
+            for span in self.manual_selections.iter() {
+                let Some(offset_in_range) =
+                    span.page_index.checked_sub(prepaint.visible_range.start)
+                else {
+                    continue;
+                };
+                let Some(tile) = prepaint.tiles.get(offset_in_range) else {
+                    continue;
+                };
+                let Some(page) = self.pages.get(span.page_index) else {
+                    continue;
+                };
+                let Some(rect) =
+                    super::marquee::window_rect_for_span(span, tile.bounds, page.width)
+                else {
+                    continue;
+                };
+                let clipped = intersect_bounds(intersect_bounds(rect, tile.bounds), bounds);
+                if f32::from(clipped.size.width) > 0.0 && f32::from(clipped.size.height) > 0.0 {
+                    paint_marquee_rect(window, clipped, marquee_color);
+                }
+            }
+            let manual = *self.viewer_state.read(cx).manual();
+            if let Some(active) = manual.active() {
+                let rect = active.adjusted_bounds(manual.modifiers());
+                let clipped = intersect_bounds(rect, bounds);
+                if f32::from(clipped.size.width) > 0.0 && f32::from(clipped.size.height) > 0.0 {
+                    paint_marquee_rect(window, clipped, marquee_color);
+                }
+            }
+        }
+
         // Scrollbar (#137): theme-derived track and thumb
         // quads over the painted pages. Geometry comes from
         // the pure scroll maths resolved in prepaint. No raw
@@ -470,7 +596,10 @@ impl Element for ViewerElement {
         // non-None interaction), including past the
         // viewport edge; the window style takes precedence
         // over hitbox styles.
-        if self.viewer_state.read(cx).pointer().is_press_active() {
+        let viewer_snapshot = self.viewer_state.read(cx);
+        if viewer_snapshot.pointer().is_press_active()
+            || viewer_snapshot.manual().active().is_some()
+        {
             window.set_window_cursor_style(CursorStyle::ClosedHand);
         }
 
@@ -483,6 +612,27 @@ impl Element for ViewerElement {
         );
         let scrollbar_snapshot = prepaint.scrollbar;
         let viewport_bounds = bounds;
+        // Manual marquee (#143): per-page conversion tiles
+        // for the release path plus this frame's mode
+        // snapshot. Tiles derive from the prepaint spans
+        // (all pages, so seam-crossing drags convert even
+        // where a slice lands off the visible range).
+        let marquee_tiles: Rc<Vec<MarqueeTile>> = Rc::new(
+            prepaint
+                .tile_spans
+                .iter()
+                .enumerate()
+                .map(|(index, span)| MarqueeTile {
+                    page_index: index,
+                    top: span.y,
+                    height: span.height,
+                    source_width: self.pages[index].width,
+                })
+                .collect(),
+        );
+        let manual_mode_snapshot = self.manual_mode;
+        let content_width_snapshot = prepaint.content_width;
+        let padding_snapshot = prepaint.padding;
 
         let down_state = self.viewer_state.clone();
         let down_rects = tile_rects.clone();
@@ -504,6 +654,23 @@ impl Element for ViewerElement {
             };
             let region = resolve_hit(&ctx, event.position);
             let _ = down_state.update(cx, |state, cx| {
+                // Manual marquee (#143): in an active manual
+                // mode a tile press starts the drag here
+                // instead of the pointer machine (the resolver
+                // already claimed scrollbar/overlay regions
+                // first, so scrollbar drags still scroll in
+                // manual mode, as in legacy).
+                if manual_mode_snapshot != ManualToolMode::None
+                    && let Some(HitRegion::Tile { page_index }) = region
+                {
+                    if state
+                        .manual_mut()
+                        .begin(page_index, event.position, event.modifiers)
+                    {
+                        cx.notify();
+                    }
+                    return;
+                }
                 let outcome = state.pointer_mut().on_down(
                     region,
                     event.position,
@@ -532,6 +699,14 @@ impl Element for ViewerElement {
             }
             let _ = move_state.update(cx, |state, cx| {
                 let press_active = state.pointer().is_press_active();
+                // A manual drag captures moves past the
+                // viewport edge like a pointer press does.
+                if state.manual().active().is_some() {
+                    if state.manual_mut().update(event.position, event.modifiers) {
+                        cx.notify();
+                    }
+                    return;
+                }
                 if !press_active
                     && !move_viewport_hitbox.is_hovered_at(event.position, window)
                 {
@@ -582,11 +757,40 @@ impl Element for ViewerElement {
         });
 
         let up_state = self.viewer_state.clone();
+        let up_tiles = marquee_tiles.clone();
+        let up_content_width = content_width_snapshot;
+        let up_padding = padding_snapshot;
         window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
             if !phase.bubble() || event.button != MouseButton::Left {
                 return;
             }
             let _ = up_state.update(cx, |state, cx| {
+                // Manual marquee release (#143): convert the
+                // finished drag once (adjusted with the
+                // release modifiers, legacy parity) and emit
+                // exactly one SelectionCompleted with the
+                // accepted spans; an empty conversion (click,
+                // sub-minimum drag) emits nothing but still
+                // repaints to clear the rubber band.
+                if let Some((mode, drag)) = state.manual_mut().finish() {
+                    let window_rect = drag.adjusted_bounds(event.modifiers);
+                    let content_rect = super::marquee::content_bounds(
+                        window_rect,
+                        viewport_bounds.origin,
+                        up_padding,
+                        state.scroll_offset_y(),
+                    );
+                    let spans = super::marquee::spans_for_content_bounds(
+                        &up_tiles,
+                        up_content_width,
+                        content_rect,
+                    );
+                    if !spans.is_empty() {
+                        cx.emit(ManualEvent::SelectionCompleted { mode, spans });
+                    }
+                    cx.notify();
+                    return;
+                }
                 let outcome = state.pointer_mut().on_up(event.modifiers);
                 if let Some(event) = outcome.event {
                     cx.emit(event);
@@ -613,7 +817,10 @@ mod tests {
 
     use super::{PageView, ViewerElement, content_width, layout_tiles, visible_range};
     use crate::bootstrap::init_app;
+    use crate::features::project::toolbar::ManualToolMode;
     use crate::features::project::viewer::ViewerState;
+    use crate::features::project::viewer::interaction::manual::ManualEvent;
+    use crate::features::project::viewer::marquee::{ManualSpan, PageRect};
 
     fn page(id: u64, width: f32, height: f32) -> PageView {
         PageView {
@@ -698,6 +905,8 @@ mod tests {
     struct ViewerHost {
         pages: Rc<Vec<PageView>>,
         state: Entity<ViewerState>,
+        manual_mode: ManualToolMode,
+        manual_selections: Rc<Vec<ManualSpan>>,
     }
 
     impl Render for ViewerHost {
@@ -705,7 +914,12 @@ mod tests {
             div()
                 .w(px(124.0))
                 .h(px(224.0))
-                .child(ViewerElement::new(self.pages.clone(), self.state.clone()))
+                .child(ViewerElement::new(
+                    self.pages.clone(),
+                    self.state.clone(),
+                    self.manual_mode,
+                    self.manual_selections.clone(),
+                ))
         }
     }
 
@@ -740,6 +954,8 @@ mod tests {
         let (_host, cx) = cx.add_window_view(move |_window, _cx| ViewerHost {
             pages: host_pages,
             state: host_state,
+            manual_mode: ManualToolMode::None,
+            manual_selections: Rc::new(Vec::new()),
         });
         cx.update(|window, cx| window.render_frame(cx));
 
@@ -845,7 +1061,7 @@ mod tests {
         let seen_events = Rc::new(RefCell::new(Vec::new()));
         let seen = seen_events.clone();
         let _subscription = cx.update(|app| {
-            app.subscribe(&state, move |_entity, event, _app| {
+            app.subscribe(&state, move |_entity, event: &ViewerEvent, _app| {
                 seen.borrow_mut().push(*event);
             })
         });
@@ -855,6 +1071,8 @@ mod tests {
         let (_host, vcx) = cx.add_window_view(move |_window, _cx| ViewerHost {
             pages: host_pages,
             state: host_state,
+            manual_mode: ManualToolMode::None,
+            manual_selections: Rc::new(Vec::new()),
         });
         vcx.update(|window, cx| window.render_frame(cx));
 
@@ -1033,6 +1251,8 @@ mod tests {
         let (_host, cx) = cx.add_window_view(move |_window, _cx| ViewerHost {
             pages: host_pages,
             state: host_state,
+            manual_mode: ManualToolMode::None,
+            manual_selections: Rc::new(Vec::new()),
         });
         cx.update(|window, cx| window.render_frame(cx));
 
@@ -1056,5 +1276,174 @@ mod tests {
         assert_eq!(at_bottom.end, 3, "placeholder page reached at the bottom");
         assert!(at_bottom.contains(&2));
     }
-}
+    /// Acceptance (#143): VisualTestContext covers the
+    /// marquee drag and the mode switch over the mounted
+    /// element. In manual OCR a tile drag emits exactly
+    /// one SelectionCompleted with the expected image
+    /// span; switching the snapshot to inpaint re-routes
+    /// the next drag under that mode, switching to None
+    /// mid-drag cancels cleanly (no event), and with no
+    /// mode active a tile drag emits nothing.
+    #[gpui_kit::test]
+    fn viewer_marquee_drags_and_mode_switches_cleanly(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
 
+        use gpui_kit::{Modifiers, MouseButton, VisualTestContext, point};
+
+        cx.update(init_app);
+        let pages: Rc<Vec<PageView>> = Rc::new(
+            (0..3)
+                .map(|id| PageView {
+                    image_id: ImageId(id),
+                    width: 100.0,
+                    height: 100.0,
+                    image: None,
+                    thumb: None,
+                    full: None,
+                    thumb_failed: false,
+                    inpaint_layers: Vec::new(),
+                })
+                .collect(),
+        );
+        let state = cx.new(|_| ViewerState::new());
+
+        // Record every ManualEvent delivered after this
+        // subscription.
+        let seen_events = Rc::new(RefCell::new(Vec::new()));
+        let seen = seen_events.clone();
+        let _subscription = cx.update(|app| {
+            app.subscribe(&state, move |_entity, event: &ManualEvent, _app| {
+                seen.borrow_mut().push(event.clone());
+            })
+        });
+
+        let host_pages = pages.clone();
+        let host_state = state.clone();
+        let (host, mut vcx) = cx.add_window_view(move |_window, _cx| ViewerHost {
+            pages: host_pages,
+            state: host_state,
+            manual_mode: ManualToolMode::Ocr,
+            manual_selections: Rc::new(Vec::new()),
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        // Page 0 tile geometry at the frame rem size:
+        // origin (padding, padding), square content width.
+        let viewport = state
+            .read_with(vcx, |state, _cx| state.viewport_bounds())
+            .expect("prepaint publishes viewport bounds");
+        let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
+        let padding = 0.75 * rem;
+        let scale = (124.0 - 2.0 * padding) / 100.0;
+        assert!(scale > 0.0, "content width positive at test rem");
+        let press = point(
+            viewport.origin.x + px(padding + 10.0),
+            viewport.origin.y + px(padding + 10.0),
+        );
+        let release = point(
+            viewport.origin.x + px(padding + 40.0),
+            viewport.origin.y + px(padding + 35.0),
+        );
+        let expected = ManualSpan {
+            page_index: 0,
+            rect: PageRect {
+                x: 10.0 / scale,
+                y: 10.0 / scale,
+                width: 30.0 / scale,
+                height: 25.0 / scale,
+            },
+        };
+        let close = |a: f32, b: f32| (a - b).abs() <= 0.01;
+        let assert_span = |event: &ManualEvent, mode: ManualToolMode| {
+            let ManualEvent::SelectionCompleted { mode: got_mode, spans } = event else {
+                panic!("expected a completed selection, got {event:?}");
+            };
+            assert_eq!(*got_mode, mode);
+            assert_eq!(spans.len(), 1, "single-page drag, one span: {spans:?}");
+            let got = spans[0];
+            assert_eq!(got.page_index, expected.page_index);
+            assert!(
+                close(got.rect.x, expected.rect.x)
+                    && close(got.rect.y, expected.rect.y)
+                    && close(got.rect.width, expected.rect.width)
+                    && close(got.rect.height, expected.rect.height),
+                "span {got:?} vs expected {expected:?}"
+            );
+        };
+        let set_mode = |vcx: &mut VisualTestContext, mode: ManualToolMode| {
+            let host = host.clone();
+            vcx.update(|_window, cx| {
+                host.update(cx, |host, cx| {
+                    host.manual_mode = mode;
+                    cx.notify();
+                });
+            });
+            vcx.update(|window, cx| window.render_frame(cx));
+        };
+
+        // OCR drag: press starts the machine, release
+        // emits exactly one completion with the span.
+        vcx.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());
+        assert!(
+            state.read_with(vcx, |state, _cx| state.manual().active().is_some()),
+            "OCR press starts the marquee drag"
+        );
+        vcx.simulate_mouse_move(release, Some(MouseButton::Left), Modifiers::default());
+        vcx.simulate_mouse_up(release, MouseButton::Left, Modifiers::default());
+        {
+            let events = seen_events.borrow();
+            assert_eq!(events.len(), 1, "one completion per drag: {events:?}");
+            assert_span(&events[0], ManualToolMode::Ocr);
+        }
+        assert!(
+            state.read_with(vcx, |state, _cx| state.manual().active().is_none()),
+            "drag cleared on release"
+        );
+        vcx.simulate_mouse_up(release, MouseButton::Left, Modifiers::default());
+        assert_eq!(seen_events.borrow().len(), 1, "repeated release emits nothing");
+
+        // Switch to inpaint: prepaint syncs the mode and
+        // the next identical drag completes under it.
+        set_mode(&mut vcx, ManualToolMode::Inpaint);
+        assert_eq!(
+            state.read_with(vcx, |state, _cx| state.manual().mode()),
+            ManualToolMode::Inpaint,
+            "prepaint synced the mode switch"
+        );
+        vcx.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(release, Some(MouseButton::Left), Modifiers::default());
+        vcx.simulate_mouse_up(release, MouseButton::Left, Modifiers::default());
+        {
+            let events = seen_events.borrow();
+            assert_eq!(events.len(), 2, "inpaint drag completes once: {events:?}");
+            assert_span(&events[1], ManualToolMode::Inpaint);
+        }
+
+        // Switch to None mid-drag: the in-flight drag is
+        // cancelled by the sync, release emits nothing.
+        vcx.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());
+        assert!(
+            state.read_with(vcx, |state, _cx| state.manual().active().is_some()),
+            "drag in flight before the switch"
+        );
+        set_mode(&mut vcx, ManualToolMode::None);
+        assert!(
+            state.read_with(vcx, |state, _cx| state.manual().active().is_none()),
+            "mid-drag switch cancels cleanly"
+        );
+        vcx.simulate_mouse_move(release, Some(MouseButton::Left), Modifiers::default());
+        vcx.simulate_mouse_up(release, MouseButton::Left, Modifiers::default());
+        assert_eq!(seen_events.borrow().len(), 2, "cancelled drag emits nothing");
+
+        // No mode: a tile drag is a plain pointer click
+        // with no marquee event.
+        vcx.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(release, Some(MouseButton::Left), Modifiers::default());
+        vcx.simulate_mouse_up(release, MouseButton::Left, Modifiers::default());
+        assert_eq!(seen_events.borrow().len(), 2, "no mode, no marquee event");
+        assert!(
+            !state.read_with(vcx, |state, _cx| state.manual().active().is_some()),
+            "no drag left behind"
+        );
+    }
+}

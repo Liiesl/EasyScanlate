@@ -42,6 +42,7 @@ use std::ops::Range;
 use gpui_kit::{Bounds, Context, Pixels, px};
 
 use super::input::PointerInput;
+use super::interaction::manual::ManualInput;
 use super::scroll::{self, ScrollbarGeometry};
 
 /// A reveal target in content coordinates, held until a
@@ -67,6 +68,7 @@ pub(crate) struct ViewerState {
     last_rem_size: Option<Pixels>,
     layout_revision: u64,
     pointer: PointerInput,
+    manual: ManualInput,
 }
 
 impl Default for ViewerState {
@@ -98,6 +100,7 @@ impl ViewerState {
             last_rem_size: None,
             layout_revision: 0,
             pointer: PointerInput::new(),
+            manual: ManualInput::new(),
         }
     }
 
@@ -320,6 +323,27 @@ impl ViewerState {
     /// path.
     pub(crate) fn pointer_mut(&mut self) -> &mut PointerInput {
         &mut self.pointer
+    }
+
+    /// Retained manual-marquee input state (#143: the
+    /// synced exclusive OCR/inpaint mode and the drag
+    /// in flight, in interaction/manual.rs). The element
+    /// listeners mutate it through manual_mut and emit
+    /// ManualEvent from the outcomes; paint reads it for
+    /// the rubber band. Completed selections are NOT
+    /// stored here: ProjectEditor owns the accumulated
+    /// list (plan 7.3 drops the legacy snapshot mirror)
+    /// and hands the element a render snapshot to paint.
+    pub(crate) fn manual(&self) -> &ManualInput {
+        &self.manual
+    }
+
+    /// Mutable manual-drag state for the element
+    /// listeners (#143). The manual.rs transitions own
+    /// the mode-switch and finish-once invariants; this
+    /// accessor is the only mutation path.
+    pub(crate) fn manual_mut(&mut self) -> &mut ManualInput {
+        &mut self.manual
     }
 
     /// Resolve the effective scroll offset for a new
