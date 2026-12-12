@@ -108,6 +108,8 @@ const TAB_INACTIVE_RGBA: [u8; 4] = [220, 220, 225, 255];
 const TAB_INACTIVE_LIGHT_RGBA: [u8; 4] = [40, 40, 45, 255];
 /// Iced hover fill for transparent rows: 8% white.
 const ROW_HOVER_RGBA: [u8; 4] = [255, 255, 255, 20];
+/// Iced 4% white inset fill (update-card notes well).
+const WELL_BG_RGBA: [u8; 4] = [255, 255, 255, 10];
 /// Iced manual-mode banner border: rgba(80, 85, 110, 0.6).
 const MANUAL_BANNER_BORDER_RGBA: [u8; 4] = [80, 85, 110, 153];
 /// Iced manual-mode banner instruction text: rgb(160, 165, 180).
@@ -220,6 +222,11 @@ pub(crate) fn ocr_marquee() -> Hsla {
 /// Transparent row hover fill.
 pub(crate) fn row_hover() -> Hsla {
     hsla(ROW_HOVER_RGBA)
+}
+
+/// Inset well over a card (Iced 4% white fill).
+pub(crate) fn notes_well_bg() -> Hsla {
+    hsla(WELL_BG_RGBA)
 }
 
 /// Iced inner card fill: 6% white (ui/src/onboarding.rs:20,
