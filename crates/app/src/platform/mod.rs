@@ -3,3 +3,4 @@
 //! feature module should own.
 
 pub(crate) mod file_drop;
+pub(crate) mod single_instance;
