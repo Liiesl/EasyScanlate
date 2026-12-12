@@ -1282,10 +1282,12 @@ impl InpaintRun {
     /// its replacement landed.
     fn commit_patch(&mut self, patch: CommittedPatch, cx: &mut Context<Self>) {
         let (width, height) = (patch.image.width(), patch.image.height());
+        let buffer = crate::bgra::image_from_rgba(width, height, patch.image.into_raw())
+            .unwrap_or_else(|| image::RgbaImage::new(width.max(1), height.max(1)));
         let layer = PageInpaintLayer::new(
             patch.bounds,
             patch.quad,
-            Arc::new(RenderImage::new(vec![image::Frame::new(patch.image)])),
+            Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])),
             width,
             height,
         );

@@ -317,7 +317,7 @@ fn render_image_to_rgba(image: &RenderImage) -> Option<RgbaImage> {
     if bytes.len() != (w as usize) * (h as usize) * 4 {
         return None;
     }
-    RgbaImage::from_raw(w, h, bytes.to_vec())
+    RgbaImage::from_raw(w, h, crate::bgra::bgra_to_rgba(bytes))
 }
 
 /// Base pixels for one page: the PageCache best tier when
@@ -1642,7 +1642,8 @@ mod tests {
 
     #[test]
     fn render_image_tier_pixels_roundtrip() {
-        let frame = image::Frame::new(solid(3, 2, [9, 8, 7, 255]));
+        // RenderImage frames are BGRA: [7, 8, 9] stores RGB (9, 8, 7).
+        let frame = image::Frame::new(solid(3, 2, [7, 8, 9, 255]));
         let image = RenderImage::new(vec![frame]);
         let rgba = render_image_to_rgba(&image).expect("tier pixels extract");
         assert_eq!(rgba.dimensions(), (3, 2));

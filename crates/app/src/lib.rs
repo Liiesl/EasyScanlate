@@ -18,6 +18,7 @@
 //! behavior of the shipped binary.
 
 pub mod bootstrap;
+pub(crate) mod bgra;
 pub mod crash;
 pub mod features;
 pub mod platform;

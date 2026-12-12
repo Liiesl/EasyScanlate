@@ -30,11 +30,11 @@
 use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::*;
 
 use super::state::ActiveView;
@@ -47,6 +47,14 @@ pub(crate) const TAB_BAR_KEY_CONTEXT: &str = "ShellTabBar";
 /// menu keeps the full label. A physical tab-width boundary, following
 /// the kit tabs guide example for the max-width cap.
 pub(crate) const MAX_TAB_WIDTH: Pixels = px(160.);
+
+/// Label of the pinned Home tab, matching the Iced title strip's
+/// lowercase app tab.
+const HOME_TAB_LABEL: &str = "easyscanlate";
+/// Width of the pinned Home tab (legacy chip width).
+const HOME_TAB_WIDTH: Pixels = px(160.);
+/// Stable id of the New Tab button beside the document tabs.
+const NEW_TAB_BUTTON_ID: &str = "shell-new-tab";
 
 /// Debug selector for the whole chrome row (Home entry plus tab bar).
 pub(crate) const TAB_BAR_SELECTOR: &str = "shell-tab-bar";
@@ -179,6 +187,7 @@ pub(crate) struct ShellTabBar {
     document_tabs: Vec<DocumentTabSnapshot>,
     scroll_handle: ScrollHandle,
     on_home_click: Option<HomeClickHandler>,
+    on_new_tab: Option<HomeClickHandler>,
     on_tab_click: Option<TabClickHandler>,
     on_close_tab: Option<CloseTabHandler>,
     on_close_others: Option<CloseTabHandler>,
@@ -192,6 +201,7 @@ impl ShellTabBar {
             document_tabs: Vec::new(),
             scroll_handle,
             on_home_click: None,
+            on_new_tab: None,
             on_tab_click: None,
             on_close_tab: None,
             on_close_others: None,
@@ -212,6 +222,15 @@ impl ShellTabBar {
         F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     {
         self.on_home_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// Request handler for the New Tab button beside the document tabs.
+    pub(crate) fn on_new_tab<F>(mut self, handler: F) -> Self
+    where
+        F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    {
+        self.on_new_tab = Some(Rc::new(handler));
         self
     }
 
@@ -254,22 +273,22 @@ impl ShellTabBar {
         self
     }
 
-    fn render_home_entry(&self) -> impl IntoElement {
-        let mut home = Button::new("shell-home-entry")
-            .label("Home")
-            .small()
-            .tooltip("Home (Ctrl+1)");
-        home = if self.selection.is_home() {
-            home.selected(true)
-        } else {
-            home.ghost()
-        };
+    /// The pinned Home tab: the Iced title strip's leftmost
+    /// `easyscanlate` chip, with the app mark and no close button.
+    fn render_home_tab(&self) -> Tab {
+        let mut tab = Tab::new()
+            .aria_label("Home (Ctrl+1)")
+            .label(HOME_TAB_LABEL)
+            .prefix(
+                div()
+                    .debug_selector(|| HOME_ENTRY_SELECTOR.to_string())
+                    .child(Icon::new(IconName::FileText).with_size(px(14.))),
+            )
+            .w(HOME_TAB_WIDTH);
         if let Some(handler) = self.on_home_click.clone() {
-            home = home.on_click(move |event, window, cx| handler(event, window, cx));
+            tab = tab.on_click(move |event, window, cx| handler(event, window, cx));
         }
-        div()
-            .debug_selector(|| HOME_ENTRY_SELECTOR.to_string())
-            .child(home)
+        tab
     }
 
     fn render_document_tabs(&self, dirty_dot_color: Hsla) -> impl IntoElement {
@@ -279,17 +298,21 @@ impl ShellTabBar {
             .menu(true)
             .max_width(MAX_TAB_WIDTH)
             .track_scroll(&self.scroll_handle);
-        if let Some(ix) = self.selection.tab_index() {
+        // TabBar indices include the pinned Home tab: Home is 0 and
+        // document i is i + 1.
+        let selected_index = if self.selection.is_home() {
+            Some(0)
+        } else {
+            self.selection.tab_index().map(|ix| ix + 1)
+        };
+        if let Some(ix) = selected_index {
             bar = bar.selected_index(ix);
-        }
-        if let Some(handler) = self.on_tab_click.clone() {
-            bar = bar.on_click(move |ix, window, cx| handler(ix, window, cx));
         }
         // Context menu (Close / Close Others / Close All): built
         // for the tab under the pointer by index, then mapped to
         // that tab stable id at render time so the request
-        // cannot land on a shifted tab. Items dispatch the same
-        // shell handlers as the close buttons.
+        // cannot land on a shifted tab. The Home tab has no close
+        // actions, so index 0 returns the menu untouched.
         if self.on_close_tab.is_some()
             || self.on_close_others.is_some()
             || self.on_close_all.is_some()
@@ -302,7 +325,10 @@ impl ShellTabBar {
             let tab_count = self.document_tabs.len();
             bar = bar.context_menu(move |ix, menu, _window, _cx| {
                 let mut menu = menu;
-                let Some(id) = ids.get(ix).copied() else {
+                if ix == 0 {
+                    return menu;
+                }
+                let Some(id) = ids.get(ix - 1).copied() else {
                     return menu;
                 };
                 if let Some(handler) = on_close_tab.clone() {
@@ -330,17 +356,24 @@ impl ShellTabBar {
             });
         }
         let on_close_tab = self.on_close_tab.clone();
-        bar.children(self.document_tabs.iter().enumerate().map(|(_ix, snapshot)| {
+        let on_tab_click = self.on_tab_click.clone();
+        let mut tabs: Vec<Tab> = Vec::with_capacity(self.document_tabs.len() + 1);
+        tabs.push(self.render_home_tab());
+        for (ix, snapshot) in self.document_tabs.iter().enumerate() {
             let id = snapshot.id();
             let title = snapshot.title().clone();
             let mut tab = Tab::new()
                 .aria_label(title.clone())
+                .w(MAX_TAB_WIDTH)
                 .child(
                     div()
                         .truncate()
                         .debug_selector(move || document_tab_selector(id))
                         .child(title),
                 );
+            if let Some(handler) = on_tab_click.clone() {
+                tab = tab.on_click(move |_event, window, cx| handler(&ix, window, cx));
+            }
             if snapshot.is_dirty() {
                 tab = tab.prefix(
                     div()
@@ -360,7 +393,7 @@ impl ShellTabBar {
                             Button::new(format!("shell-document-tab-close-{}", id.0))
                                 .ghost()
                                 .xsmall()
-                                .icon(gpui_kit::component::IconName::Close)
+                                .icon(IconName::Close)
                                 .tooltip("Close tab")
                                 .on_click(move |_event, window, cx| {
                                     // Keep the click from also
@@ -372,22 +405,34 @@ impl ShellTabBar {
                         ),
                 );
             }
-            tab
-        }))
+            tabs.push(tab);
+        }
+        bar.children(tabs)
     }
 }
 
 impl RenderOnce for ShellTabBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let dirty_dot_color = cx.theme().accent;
+        let dirty_dot_color = cx.theme().primary;
+        let mut plus = Button::new(NEW_TAB_BUTTON_ID)
+            .ghost()
+            .xsmall()
+            .icon(IconName::Plus)
+            .tooltip("New tab");
+        if let Some(handler) = self.on_new_tab.clone() {
+            plus = plus.on_click(move |event, window, cx| handler(event, window, cx));
+        }
         div()
             .flex()
             .items_center()
-            .gap_2()
-            .px_2()
+            .gap(px(4.))
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
             .debug_selector(|| TAB_BAR_SELECTOR.to_string())
-            .child(self.render_home_entry())
             .child(self.render_document_tabs(dirty_dot_color))
+            .child(div().flex_shrink_0().child(plus))
     }
 }
 

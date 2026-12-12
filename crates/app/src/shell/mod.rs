@@ -372,6 +372,10 @@ pub(crate) struct AppShell {
     /// at the top of the next render, where editors can be
     /// built (P4-03).
     pending_open_paths: Vec<PathBuf>,
+    /// Home footer gear requested the settings dialog; opened at
+    /// render-top where the Window is available (the HomeEvent
+    /// subscription carries no Window).
+    pending_settings_open: bool,
     /// App-level Explorer-drop hover highlight (P7-02, #157):
     /// true while an ExternalPaths drag hovers the shell root.
     /// Cleared on drop and on file-drop-exit; painted as a
@@ -429,10 +433,6 @@ pub(crate) struct AppShell {
     /// (P4-05): editor state changes reinstall menus when the
     /// derived policies move.
     _project_observe_subscription: Subscription,
-    /// Retained application title for the custom title bar, cloned as
-    /// a SharedString handle into the frame-local bar (coding guides:
-    /// persistent UI text is SharedString state, not rebuilt per render).
-    app_title: SharedString,
     /// Focus handle tracked on the shell root. It carries the
     /// tab-bar key context so Ctrl+1 (Home) and Ctrl+2..9
     /// (document tabs, via SelectTab in commands.rs) dispatch
@@ -744,6 +744,7 @@ impl AppShell {
             active_document_ix: None,
             next_document_tab_id: 1,
             pending_open_paths: Vec::new(),
+            pending_settings_open: false,
             file_drop_hovered: false,
             close_pending: None,
             close_dialog_id: None,
@@ -757,7 +758,6 @@ impl AppShell {
             installed_menu_policy: None,
             _project_command_subscription: project_command_subscription,
             _project_observe_subscription: project_observe_subscription,
-            app_title: SharedString::from("EasyScanlate"),
             shell_focus,
             tab_bar_scroll: ScrollHandle::new(),
             test_ui_view,
@@ -912,6 +912,10 @@ impl AppShell {
                 self.opened_project_path = Some(path.clone());
                 self.pending_open_paths.push(PathBuf::from(path.as_ref()));
                 self.set_active_view(ActiveView::Editor, cx);
+            }
+            HomeEvent::OpenSettings => {
+                self.pending_settings_open = true;
+                cx.notify();
             }
         }
     }
@@ -2006,6 +2010,15 @@ impl AppShell {
         }
     }
 
+    /// Open a settings request raised from Home (which has no Window)
+    /// at render-top, where the Root dialog layer is reachable.
+    fn process_pending_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_settings_open {
+            self.pending_settings_open = false;
+            self.open_settings(window, cx);
+        }
+    }
+
     /// Window activation for IPC forwards (P7-01): a secondary
     /// launch (project or focus-only) brings the primary window
     /// forward. Runs at render-top beside the pending-open
@@ -2081,7 +2094,8 @@ impl AppShell {
     /// opened with TitleBar::window_options(), so no native title bar
     /// exists behind it (ADR-0001 P0-02/D8).
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        ShellTitleBar::new(self.app_title.clone(), self.settings_focus.clone())
+        ShellTitleBar::new(self.settings_focus.clone())
+            .tabs(self.render_tab_bar(cx))
             .on_settings_click(cx.listener(|this, _event, window, cx| {
                 this.open_settings(window, cx);
             }))
@@ -2113,6 +2127,9 @@ impl AppShell {
             .tabs(self.document_tab_snapshots(cx))
             .on_home_click(cx.listener(|this, _event, _window, cx| {
                 this.select_home(cx);
+            }))
+            .on_new_tab(cx.listener(|this, _event, window, cx| {
+                this.new_document_tab(window, cx);
             }))
             .on_tab_click(cx.listener(|this, index, _window, cx| {
                 this.select_document_tab(*index, cx);
@@ -2165,6 +2182,7 @@ impl Render for AppShell {
         // tabs now that the window is at hand, before either
         // the tab bar or the hosted editor renders.
         self.process_pending_open_paths(window, cx);
+        self.process_pending_settings(window, cx);
         // Single-instance focus (P7-01, #156): a forwarded
         // secondary launch activates this window at the same
         // render-top pass (guide window.md: activate_window on
@@ -2239,7 +2257,6 @@ impl Render for AppShell {
                     .flex_col()
                     .size_full()
                     .child(self.render_title_bar(cx))
-                    .child(self.render_tab_bar(cx))
                     .child(self.render_active_view(cx)),
             );
         // External-drop hover ring (P7-02, #157): a primary
@@ -2524,8 +2541,10 @@ mod tests {
             .debug_bounds(super::tab_bar::TAB_BAR_SELECTOR)
             .expect("tab bar row is drawn");
         assert!(
-            f32::from(tab_bar.origin.y) >= f32::from(title.origin.y) + f32::from(title.size.height),
-            "tab bar row is below the title bar"
+            f32::from(tab_bar.origin.y) >= f32::from(title.origin.y)
+                && f32::from(tab_bar.origin.y) + f32::from(tab_bar.size.height)
+                    <= f32::from(title.origin.y) + f32::from(title.size.height) + 1.0,
+            "tab strip sits inside the title bar"
         );
         assert!(
             cx.debug_bounds(super::tab_bar::HOME_ENTRY_SELECTOR)

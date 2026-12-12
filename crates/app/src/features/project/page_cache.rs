@@ -976,10 +976,11 @@ fn decoded_bytes(page: &DecodedPage) -> u64 {
 }
 
 /// Convert a decoded page into a GPU-ready render image
-/// (ownership transfer of the RGBA buffer, no pixel copy;
-/// the New Project thumbnails precedent).
+/// (ownership transfer of the RGBA buffer; the one channel swap into
+/// GPUI's BGRA frame format happens in `bgra::image_from_rgba`).
 fn to_render_image(page: DecodedPage) -> Option<Arc<RenderImage>> {
-    let buffer = image::RgbaImage::from_raw(page.width(), page.height(), page.into_rgba())?;
+    let buffer =
+        crate::bgra::image_from_rgba(page.width(), page.height(), page.into_rgba())?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 

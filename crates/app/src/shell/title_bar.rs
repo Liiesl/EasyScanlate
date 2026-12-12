@@ -9,21 +9,23 @@
 //! Windows via WindowControlArea, traffic lights on macOS) as part of
 //! its layout, so no hand-rolled window controls live here.
 //!
-//! This module owns only the bar content: the application title, a
-//! menu placeholder, and the Settings button (P3-06, #109) that opens
-//! the Root-hosted SettingsView dialog. Real menus arrive with the
-//! menu-bar issue this one blocks; the menu placeholder stays a
-//! disabled button so it reads as chrome in place without offering
-//! behavior that does not exist yet. The Settings button is live
-//! chrome, not a placeholder: its click handler and tracked focus
-//! handle come from the shell, which owns opening the dialog and
+//! The bar's content is the legacy Iced tab strip: the pinned
+//! `easyscanlate` Home tab, the document tabs and the New Tab button
+//! all sit in the same 34px row as the caption buttons (see
+//! tab_bar.rs), with the Settings gear at the end of the strip. The
+//! separate second chrome row the first port rendered is gone.
+//!
+//! This module owns only the bar composition: the tab strip is passed
+//! in by the shell as an element (it owns the selection and click
+//! handlers), and the Settings button reports its click through the
+//! handler the shell supplies. The shell owns the dialog lifecycle and
 //! restoring focus to this button on close.
 
 use std::rc::Rc;
 
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, IconName, TitleBar};
+use gpui_kit::component::{IconName, TitleBar};
 use gpui_kit::*;
 
 /// Debug selector for the title-bar content row, used by the shell chrome
@@ -36,30 +38,35 @@ pub(crate) const SETTINGS_BUTTON_ID: &str = "shell-settings";
 /// settings test to click the invoking control.
 pub(crate) const SETTINGS_BUTTON_SELECTOR: &str = "shell-settings-button";
 
-/// The custom title bar content: application title, menu
-/// placeholder, and the Settings button.
+/// The custom title bar content: the tab strip plus the Settings button.
 ///
-/// Value-like (RenderOnce): the shell passes the retained title string,
-/// the Settings button's tracked focus handle, and the open-settings
-/// click handler each frame and discards this value, per the coding
-/// guides ownership split. Dragging, double-click maximize, and the
-/// caption buttons are the kit TitleBar own behavior, not reimplemented
-/// here. The shell owns the dialog lifecycle; this bar only reports
-/// the Settings click (the tab-bar handler pattern in tab_bar.rs).
+/// Value-like (RenderOnce): the shell passes the retained tab strip
+/// element, the Settings button's tracked focus handle, and the
+/// open-settings click handler each frame and discards this value, per
+/// the coding guides ownership split. Dragging, double-click maximize,
+/// and the caption buttons are the kit TitleBar own behavior, not
+/// reimplemented here.
 #[derive(IntoElement)]
 pub(crate) struct ShellTitleBar {
-    title: SharedString,
+    tabs: Option<AnyElement>,
     settings_focus: FocusHandle,
     on_settings_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
 }
 
 impl ShellTitleBar {
-    pub(crate) fn new(title: SharedString, settings_focus: FocusHandle) -> Self {
+    pub(crate) fn new(settings_focus: FocusHandle) -> Self {
         Self {
-            title,
+            tabs: None,
             settings_focus,
             on_settings_click: None,
         }
+    }
+
+    /// The tab strip rendered inside the bar: Home tab, document tabs,
+    /// and the New Tab button (ShellTabBar).
+    pub(crate) fn tabs(mut self, tabs: impl IntoElement) -> Self {
+        self.tabs = Some(tabs.into_any_element());
+        self
     }
 
     /// Handler for the Settings button: the shell opens the
@@ -81,33 +88,40 @@ impl RenderOnce for ShellTitleBar {
         // this button on close (P3-06); the click handler is the
         // shell's open path, absent only in isolated renders.
         let mut settings = Button::new(SETTINGS_BUTTON_ID)
-            .label("Settings")
+            .icon(IconName::Settings)
+            .tooltip("Settings")
             .ghost()
             .small()
             .track_focus(&self.settings_focus);
         if let Some(handler) = self.on_settings_click.clone() {
             settings = settings.on_click(move |event, window, cx| handler(event, window, cx));
         }
-        TitleBar::new().child(
+
+        let mut content = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .w_full()
+            .min_w_0()
+            .h_full()
+            .debug_selector(|| TITLE_BAR_CONTENT_SELECTOR.to_string());
+        if let Some(tabs) = self.tabs {
+            content = content.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(tabs),
+            );
+        }
+        content = content.child(
             div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .debug_selector(|| TITLE_BAR_CONTENT_SELECTOR.to_string())
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(self.title))
-                .child(
-                    Button::new("shell-menu-placeholder")
-                        .label("Menu")
-                        .icon(IconName::Menu)
-                        .ghost()
-                        .small()
-                        .disabled(true),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| SETTINGS_BUTTON_SELECTOR.to_string())
-                        .child(settings),
-                ),
-        )
+                .flex_shrink_0()
+                .debug_selector(|| SETTINGS_BUTTON_SELECTOR.to_string())
+                .child(settings),
+        );
+
+        TitleBar::new().child(content)
     }
 }

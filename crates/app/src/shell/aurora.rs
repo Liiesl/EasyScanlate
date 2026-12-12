@@ -212,6 +212,9 @@ fn rasterize_aurora_rgba(
 /// Rasterize a cache key into a GPU-ready image. Runs only on a
 /// cache miss; the returned image is retained by the cache and
 /// cloned (refcount only) into each frame's backdrop element.
+///
+/// The rasterizer works in RGBA like the legacy Iced backdrop; the
+/// RGBA -> BGRA swap happens here, at the one `RenderImage` boundary.
 fn rasterize_image(key: &AuroraCacheKey) -> Arc<RenderImage> {
     let positions = blob_positions(key.blobs.len());
     let blobs: Vec<([u8; 4], f32, f32)> = key
@@ -227,7 +230,7 @@ fn rasterize_image(key: &AuroraCacheKey) -> Arc<RenderImage> {
         &blobs,
         key.is_dark,
     );
-    let buffer = image::RgbaImage::from_raw(key.tiny_width, key.tiny_height, pixels)
+    let buffer = crate::bgra::image_from_rgba(key.tiny_width, key.tiny_height, pixels)
         .unwrap_or_else(|| image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 255])));
     Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))
 }
