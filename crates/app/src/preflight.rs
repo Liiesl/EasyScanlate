@@ -48,6 +48,14 @@ pub(crate) fn run(args: Vec<String>) -> Option<PreflightOutcome> {
     if args.iter().any(|a| a == crash::CRASH_TEST_ARG) {
         panic!("crash-test: intentional panic to exercise the panic panel");
     }
+    // ---- Hidden "--error-test" self-test (legacy parity, #161): shows
+    // the sample non-panic error dialog sync, before GPUI starts, and
+    // exits. Kept in the legacy position (after the "--crash-test"
+    // panic check, before the CLI fast paths) so flag precedence
+    // matches the old binary exactly. ----
+    if error_test::run_error_test_if_requested(&args).is_some() {
+        return None;
+    }
     // ---- CLI flags (fast path: before Velopack / single-instance / GPUI) ----
     // Keep these above `VelopackApp::run()` so `--help`/`--version`/headless
     // never pay update-lifecycle init when called by another program.
@@ -510,6 +518,7 @@ mod assoc {
         fn prog_id_constants_match_original() {
             assert_eq!(PROG_ID, "EasyScanlate.MMTLFile");
             assert_eq!(EXT, ".mmtl");
+            assert_eq!(PROG_DESC, "EasyScanlate Project");
         }
     }
 }
@@ -820,6 +829,65 @@ mod single_instance {
             assert!(is_mmtl_path("a.MMTL"));
             assert!(is_mmtl_path("\"a.MmTl\""));
             assert!(!is_mmtl_path("a.png"));
+        }
+        #[test]
+        fn single_instance_port_matches_legacy() {
+            // Stable across releases so old + new builds still
+            // single-instance together (header doc, legacy parity #161).
+            assert_eq!(SINGLE_INSTANCE_PORT, 34763);
+        }
+        #[test]
+        fn parse_initial_first_mmtl_only() {
+            let args = vec![
+                "easyscanlate".to_string(),
+                "first.MMTL".to_string(),
+                "second.mmtl".to_string(),
+            ];
+            // First match wins, extension case-insensitive (#161 matrix).
+            assert_eq!(
+                parse_initial_mmtl(&args),
+                Some("first.MMTL".to_string())
+            );
+            assert_eq!(
+                parse_all_mmtl(&args),
+                vec!["first.MMTL".to_string(), "second.mmtl".to_string()]
+            );
+        }
+        #[test]
+        fn parse_initial_ignores_non_mmtl_bare_paths() {
+            let args = vec![
+                "easyscanlate".to_string(),
+                "notes.txt".to_string(),
+                "--headless".to_string(),
+                "a.png".to_string(),
+                "proj.mmtl".to_string(),
+            ];
+            assert_eq!(parse_initial_mmtl(&args), Some("proj.mmtl".to_string()));
+        }
+        #[test]
+        fn parse_initial_none_without_mmtl() {
+            assert_eq!(parse_initial_mmtl(&["easyscanlate".to_string()]), None);
+            let flags_only = vec![
+                "easyscanlate".to_string(),
+                "--no-single-instance".to_string(),
+                "--format".to_string(),
+                "json".to_string(),
+            ];
+            assert_eq!(parse_initial_mmtl(&flags_only), None);
+        }
+        #[test]
+        fn parse_initial_flag_value_quirk_is_legacy_parity() {
+            // Legacy parity pin (#161): the parser skips flag tokens but
+            // NOT their values, so a ".mmtl" flag value is mistaken for
+            // the bare project path. Copied verbatim from the legacy
+            // parser; fixing it would change the old binary's surface.
+            let args = vec![
+                "easyscanlate".to_string(),
+                "--output".to_string(),
+                "x.mmtl".to_string(),
+                "y.mmtl".to_string(),
+            ];
+            assert_eq!(parse_initial_mmtl(&args), Some("x.mmtl".to_string()));
         }
     }
 }
@@ -1296,6 +1364,139 @@ mod crash {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Error-test self-test (ported from legacy "src/app/error.rs")
+// ---------------------------------------------------------------------------
+
+mod error_test {
+    //! Hidden "--error-test" self-test: shows the sample non-panic
+    //! error dialog sync, before GPUI starts, and exits (legacy
+    //! "run_error_test_if_requested" with Iced types stripped; the
+    //! in-window error dialogs themselves live in the shell, #160).
+    //! Kept in the legacy position in "run" -- after the
+    //! "--crash-test" panic check, before the CLI fast paths -- so
+    //! precedence matches the old binary exactly. This was the one
+    //! legacy "main" step the #87 port dropped (#161 parity audit).
+
+    /// Hidden self-test flag: "easyscanlate --error-test" shows a sample
+    /// non-panic error dialog (sync, before GPUI starts — safe) and exits.
+    pub const ERROR_TEST_ARG: &str = "--error-test";
+    /// "Copy details" custom button label.
+    const COPY_BUTTON: &str = "Copy details";
+    /// Dismiss button label.
+    const DISMISS_BUTTON: &str = "OK";
+    /// Native dialog text must stay short; full details go to stderr.
+    /// Mirrors legacy error.rs (and crash.rs MAX_DIALOG_CHARS).
+    const MAX_DIALOG_CHARS: usize = 900;
+
+    /// Whether "--error-test" was passed (pure predicate; the dialog
+    /// itself blocks on a native window and never runs in CI).
+    pub fn requested(args: &[String]) -> bool {
+        args.iter().any(|a| a == ERROR_TEST_ARG)
+    }
+
+    /// Early CLI handling for "--error-test". Called in "run" after the
+    /// crash-test check, before GPUI starts (sync dialog is safe there —
+    /// no event loop to deadlock). Returns "Some" when the flag was
+    /// present (the caller then exits without starting the shell).
+    pub fn run_error_test_if_requested(args: &[String]) -> Option<()> {
+        if !requested(args) {
+            return None;
+        }
+        let title = "Sample error";
+        let body = dialog_body(
+            title,
+            "This is what a failure dialog looks like. Real details appear here.",
+        );
+        let choice = rfd::MessageDialog::new()
+            .set_title(title)
+            .set_description(&body)
+            .set_level(rfd::MessageLevel::Error)
+            .set_buttons(rfd::MessageButtons::OkCancelCustom(
+                COPY_BUTTON.to_string(),
+                DISMISS_BUTTON.to_string(),
+            ))
+            .show();
+        if matches!(
+            choice,
+            rfd::MessageDialogResult::Custom(ref label) if label == COPY_BUTTON
+        ) {
+            eprintln!("[error-test] Copy pressed (no clipboard before GPUI starts)");
+        }
+        Some(())
+    }
+
+    /// Dialog body: details only (the title is already in the title
+    /// bar); a truncation note appears only when the text was cut.
+    /// Ported from legacy "src/app/error.rs" dialog_body.
+    fn dialog_body(title: &str, details: &str) -> String {
+        let base = if details.trim().is_empty() {
+            title
+        } else {
+            details
+        };
+        if base.chars().count() <= MAX_DIALOG_CHARS {
+            return base.to_string();
+        }
+        format!(
+            "{}\n\nTruncated — “{COPY_BUTTON}” has the rest.",
+            truncate_chars(base, MAX_DIALOG_CHARS)
+        )
+    }
+
+    fn truncate_chars(s: &str, max: usize) -> String {
+        if s.chars().count() <= max {
+            return s.to_string();
+        }
+        let truncated: String = s.chars().take(max.saturating_sub(1)).collect();
+        format!("{truncated}…")
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn error_test_arg_matches_legacy() {
+            assert_eq!(ERROR_TEST_ARG, "--error-test");
+        }
+
+        #[test]
+        fn requested_detects_flag_anywhere() {
+            let with = vec!["easyscanlate".to_string(), "--error-test".to_string()];
+            assert!(requested(&with));
+            let without = vec!["easyscanlate".to_string(), "--help".to_string()];
+            assert!(!requested(&without));
+        }
+
+        #[test]
+        fn dialog_body_short_details_pass_through() {
+            // Legacy dialog_body: short details are the body verbatim.
+            assert_eq!(
+                dialog_body("Sample error", "Real details appear here."),
+                "Real details appear here."
+            );
+            // Empty/blank details fall back to the title.
+            assert_eq!(dialog_body("Sample error", "  "), "Sample error");
+        }
+
+        #[test]
+        fn dialog_body_truncation_note_only_when_cut() {
+            let long = "x".repeat(MAX_DIALOG_CHARS + 10);
+            let body = dialog_body("Sample error", &long);
+            // Legacy dialog_body verbatim: truncate_chars keeps
+            // MAX_DIALOG_CHARS - 1 chars plus the ellipsis, then the
+            // truncation note (which can make the body longer than a
+            // barely-over-limit input — that is the legacy shape).
+            let expected = format!(
+                "{}…\n\nTruncated — “{COPY_BUTTON}” has the rest.",
+                "x".repeat(MAX_DIALOG_CHARS - 1)
+            );
+            assert_eq!(body, expected);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1372,5 +1573,65 @@ mod tests {
             headless_error_json("x.mmtl", "bad zip"),
             "{\"ok\":false,\"input\":\"x.mmtl\",\"error\":\"bad zip\"}"
         );
+    }
+
+    #[test]
+    fn flag_value_missing_and_empty_values() {
+        // "--input" as the last token has no value (legacy get_value
+        // returned the next token or None); "--input=" is Some("").
+        let trailing: Vec<String> = ["easyscanlate", "--input"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(flag_value(&trailing, "--input"), None);
+        let empty_eq: Vec<String> = ["easyscanlate", "--input="]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(flag_value(&empty_eq, "--input").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn flag_value_consumes_next_token_even_if_flag_like() {
+        // Legacy parity pin (#161): values are the next token verbatim,
+        // even when it looks like another flag. The old binary's
+        // get_value closure behaved exactly this way.
+        let args: Vec<String> = ["easyscanlate", "--input", "--output", "x"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            flag_value(&args, "--input").as_deref(),
+            Some("--output")
+        );
+    }
+
+    #[test]
+    fn headless_result_json_existing_but_unreadable_is_not_ok() {
+        // ok requires exists AND a loaded image_count (#161 matrix):
+        // an existing file whose load failed the probe is not ok.
+        let out = headless_result_json("proj.mmtl", true, None, &None, "json");
+        assert_eq!(
+            out,
+            format!(
+                "{{\"ok\":false,\"input\":\"proj.mmtl\",\"exists\":true,\"image_count\":null,\"output\":null,\"format\":\"json\",\"version\":\"{}\"}}",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+    }
+
+    #[test]
+    fn headless_result_json_escapes_input() {
+        let out = headless_result_json("a\"b.mmtl", false, None, &None, "json");
+        assert!(
+            out.contains("\"input\":\"a\\\"b.mmtl\""),
+            "input must be JSON-escaped: {out}"
+        );
+    }
+
+    #[test]
+    fn crash_hidden_arg_constants_match_legacy() {
+        assert_eq!(crash::CRASH_REPORT_ARG, "--crash-report");
+        assert_eq!(crash::CRASH_TEST_ARG, "--crash-test");
     }
 }
