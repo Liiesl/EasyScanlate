@@ -887,15 +887,18 @@ mod tests {
         let (model, run, all) = setup(cx);
         // Gate-blocked classifier: the producer thread parks
         // inside the first unit until the test releases it.
+        let entered = Arc::new(AtomicBool::new(false));
         let released = Arc::new(AtomicBool::new(false));
         let gate = Arc::new((
             Mutex::new(false),
             std::sync::Condvar::new(),
         ));
         let classifier: StyleClassifier = {
+            let entered = entered.clone();
             let gate = gate.clone();
             let released = released.clone();
             Arc::new(move |_job: &StyleJob| {
+                entered.store(true, Ordering::SeqCst);
                 let (lock, cvar) = &*gate;
                 let mut open = lock.lock().expect("gate poisoned");
                 while !*open {
@@ -922,6 +925,21 @@ mod tests {
             })
             .expect("single run started");
         assert!(run.update(cx, |run, _cx| run.is_running()));
+
+        // Wait until the producer has actually entered the
+        // gated classifier. Cancelling first lets the producer
+        // observe the cancel flag in its loop and skip the unit
+        // entirely, so the late-result path would never be
+        // exercised; the new bound then times out on a loaded
+        // runner (the pre-existing 500->10_000 widening cannot
+        // absorb that race).
+        for _ in 0..10_000 {
+            if entered.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(entered.load(Ordering::SeqCst), "producer entered the unit");
 
         run.update(cx, |run, cx| run.cancel(cx));
         assert_eq!(
