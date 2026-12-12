@@ -188,7 +188,21 @@ jobs:
           # file ... because --locked was passed'), and the lockfile
           # is outside this issue's owned paths. Mirrors the legacy
           # release build command exactly.
-          cargo build --release -p easyscanlate-gpui --features file-assoc
+          # Tee the build log: GitHub truncates the multi-KB rustc
+          # linker note (smoke run 48954866871 showed only 'linking
+          # with rust-lld.exe failed' + '|'), so on failure print the
+          # short diagnostic lines and keep the full log as an
+          # artifact (upload step below runs always()).
+          set +e
+          cargo build --release -p easyscanlate-gpui --features file-assoc 2>&1 | tee "$RUNNER_TEMP/gpui-build.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            cp "$RUNNER_TEMP/gpui-build.log" gpui-build.log || true
+            echo '--- linker/build diagnostics ---'
+            grep -E 'lld-link: error|LINK : error|error: linking|undefined symbol|cannot open|failed to run|panicked' "$RUNNER_TEMP/gpui-build.log" | head -50 || true
+            exit "$status"
+          fi
 
       - name: Stage GPUI binary as EasyScanlate.exe
         shell: pwsh
@@ -372,5 +386,6 @@ jobs:
             gpui-smoke/setup-v2.exe
             gpui-smoke/EasyScanlate-Installer.exe
             staging-gpui/EasyScanlate.exe
+            gpui-build.log
           if-no-files-found: warn
           retention-days: 7
