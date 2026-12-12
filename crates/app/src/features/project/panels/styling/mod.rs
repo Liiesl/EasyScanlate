@@ -1592,6 +1592,9 @@ mod tests {
 
     use easyscanlate_settings::InpaintBackend;
 
+    use super::sections::{
+        STYLING_ALIGN_GROUP_SELECTOR, STYLING_CASE_GROUP_SELECTOR, STYLING_FORMAT_GROUP_SELECTOR,
+    };
     use super::{HexField, NumberField, StylingPanel, fmt_num, normalize_angle};
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
@@ -1719,6 +1722,42 @@ mod tests {
         recorder: &Entity<StylingEventRecorder>,
     ) -> Vec<super::StylingPanelEvent> {
         recorder.update(cx, |recorder, _cx| recorder.events.clone())
+    }
+
+    /// TH-04: the styling toggles sit in Iced's bordered segmented
+    /// wells (bold/italic 1 portion, alignment 2 portions, caps under
+    /// the Case caption) instead of floating button rows.
+    #[gpui_kit::test]
+    fn styling_toggles_use_the_bordered_segment_groups(cx: &mut TestAppContext) {
+        let (model, _image, _ids) = model_with_two_entries(cx);
+        let (_panel, mut vcx) = panel_on(cx, model);
+        draw(&mut vcx);
+
+        let format = vcx
+            .debug_bounds(STYLING_FORMAT_GROUP_SELECTOR)
+            .expect("bold/italic segment group is drawn");
+        let align = vcx
+            .debug_bounds(STYLING_ALIGN_GROUP_SELECTOR)
+            .expect("alignment segment group is drawn");
+        let case = vcx
+            .debug_bounds(STYLING_CASE_GROUP_SELECTOR)
+            .expect("case segment group is drawn");
+        for (name, bounds) in [
+            ("format", &format),
+            ("alignment", &align),
+            ("case", &case),
+        ] {
+            assert!(
+                f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0,
+                "{name} group well has a drawn surface: {bounds:?}"
+            );
+        }
+        // Legacy FillPortion(1) / FillPortion(2) row.
+        let ratio = f32::from(align.size.width) / f32::from(format.size.width);
+        assert!(
+            (ratio - 2.0).abs() < 0.2,
+            "alignment group keeps the legacy 2x portion: {ratio}"
+        );
     }
 
     /// Acceptance: edits accumulate in the working copy

@@ -28,9 +28,11 @@ use std::rc::Rc;
 use easyscanlate_model::{ProfileId, Profiles};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::*;
 
+use crate::shell::segmented::SegmentedGroup;
 use crate::shell::theme::design_rems;
 
 /// The mode of the results panel.
@@ -138,6 +140,10 @@ pub(crate) fn normalized_target_for_translate(
 
 /// Debug selector for the mode switch.
 pub(crate) const MODE_SWITCH_SELECTOR: &str = "results-mode-switch";
+/// Debug selector for the bordered segmented well in the switch.
+pub(crate) const MODE_SWITCH_GROUP_SELECTOR: &str = "results-mode-switch-group";
+/// Legacy switcher width (`ui/src/panel/results.rs`: `scale::s(180)`).
+pub(crate) const MODE_SWITCH_WIDTH: Rems = design_rems(180.0);
 
 /// Segmented Edit/Translate switch: a value-like `RenderOnce`
 /// built from the panel's current mode each frame (plan
@@ -180,24 +186,41 @@ impl RenderOnce for ModeSwitch {
         };
         div()
             .debug_selector(|| MODE_SWITCH_SELECTOR.to_string())
+            .w(MODE_SWITCH_WIDTH)
             .child(
-                TabBar::new("results-mode-switch")
-                    .segmented()
-                    .selected_index(active_ix)
-                    .on_click(move |ix, window, cx| {
-                        if let Some(mode) = mode_for_index(*ix) {
-                            handler(mode, window, cx);
-                        }
-                    })
+                SegmentedGroup::new()
+                    .debug_selector(MODE_SWITCH_GROUP_SELECTOR)
                     .child(
-                        Tab::new()
-                            .aria_label("Edit")
-                            .child(tab_label(0, IconName::Pencil, "Edit")),
-                    )
-                    .child(
-                        Tab::new()
-                            .aria_label("Translate")
-                            .child(tab_label(1, IconName::Languages, "Translate")),
+                        TabBar::new("results-mode-switch")
+                            .w_full()
+                            // Iced's icon+label segment is the compact
+                            // 4px-padding cell, not the 8px text pill.
+                            .small()
+                            .segmented()
+                            // The shared well is the only group surface
+                            // (legacy segmented_group), so the bar is
+                            // transparent inside it.
+                            .bg(cx.theme().transparent)
+                            .px(px(0.0))
+                            .last_empty_space(div())
+                            .selected_index(active_ix)
+                            .on_click(move |ix, window, cx| {
+                                if let Some(mode) = mode_for_index(*ix) {
+                                    handler(mode, window, cx);
+                                }
+                            })
+                            .child(
+                                Tab::new()
+                                    .flex_1()
+                                    .aria_label("Edit")
+                                    .child(tab_label(0, IconName::Pencil, "Edit")),
+                            )
+                            .child(
+                                Tab::new()
+                                    .flex_1()
+                                    .aria_label("Translate")
+                                    .child(tab_label(1, IconName::Languages, "Translate")),
+                            ),
                     ),
             )
     }

@@ -169,6 +169,15 @@ pub(crate) fn panel_border() -> Hsla {
     hsla(PANEL_BORDER_RGBA)
 }
 
+/// Iced `INPUT_BG` (ui/src/segmented.rs): the segmented pill well
+/// is darker than the panel it sits on (TH-04).
+const INPUT_BG_RGBA: [u8; 4] = [20, 20, 25, 255];
+
+/// Fill of inputs and segmented groups (legacy `INPUT_BG`).
+pub(crate) fn input_bg() -> Hsla {
+    hsla(INPUT_BG_RGBA)
+}
+
 /// Iced loading/export splash dim: 45% black over the covered area
 /// (`src/app/view.rs` used the same alpha for the title strip and the
 /// content card backdrop).
@@ -863,10 +872,11 @@ mod tests {
 
     use crate::shell::theme::{
         FALLBACK_ACCENT_DARK, FALLBACK_ACCENT_LIGHT, INNER_CARD_BG_RGBA, INNER_CARD_BORDER_RGBA,
-        TAB_INACTIVE_LIGHT_RGBA, TAB_INACTIVE_RGBA, TEXT_LABEL, TEXT_SMALL, AuroraSchema,
-        AuroraSettings, aurora_accent_color, aurora_accent_hover_color, aurora_base_color,
-        aurora_label_color, clamped_font_size, color_to_hsv, design_rems,
-        generate_aurora_palette, hsla, hsv_to_color, parse_hex_color, row_hover, sync_theme,
+        INPUT_BG_RGBA, TAB_INACTIVE_LIGHT_RGBA, TAB_INACTIVE_RGBA, TEXT_LABEL, TEXT_SMALL,
+        AuroraSchema, AuroraSettings, aurora_accent_color, aurora_accent_hover_color,
+        aurora_base_color, aurora_label_color, clamped_font_size, color_to_hsv, design_rems,
+        generate_aurora_palette, hsla, hsv_to_color, input_bg, parse_hex_color, row_hover,
+        sync_theme,
     };
 
     fn luminance(color: [u8; 4]) -> f32 {
@@ -922,6 +932,14 @@ mod tests {
             [255, 255, 255, 20],
             "8% white card border and heading rule"
         );
+    }
+
+    /// TH-04: the segmented pill's well keeps Iced's `INPUT_BG`
+    /// (#141419) on top of the #32323e group border.
+    #[test]
+    fn segmented_group_tokens_match_legacy_input_well() {
+        assert_eq!(INPUT_BG_RGBA, [20, 20, 25, 255]);
+        assert_eq!(input_bg(), hsla([20, 20, 25, 255]));
     }
 
     #[test]
