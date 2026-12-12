@@ -1028,8 +1028,9 @@ impl Render for ResultsPanel {
                 // reach the panel root (chrome, padding,
                 // controls that do not stop propagation)
                 // commit any open draft. Row presses stop
-                // propagation in their handler; clicks inside
-                // the textarea are stopped by the editor.
+                // propagation in their handler; presses
+                // inside the editor are stopped by the
+                // editor wrapper (see edit.rs).
                 if this.edit_session.is_some() {
                     this.commit_edit_session_deferred(cx);
                 }

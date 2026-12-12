@@ -43,9 +43,11 @@
 //!   list, so the deterministic paths are interaction
 //!   commits owned by this panel: picker applies, row
 //!   presses, mode switches, and panel-root mouse-down
-//!   (row presses and editor clicks stop propagation
-//!   before it). Focusing the panel root itself (clicked
-//!   panel chrome) likewise delivers no blur callbacks,
+//!   (row presses stop propagation in their handler and
+//!   the editor wrapper stops presses inside the editor
+//!   before they bubble to the root). Focusing the panel
+//!   root itself (clicked panel chrome) likewise delivers
+//!   no blur callbacks,
 //!   so Enter/Escape at panel level commit/cancel the
 //!   deferred draft instead (see the guard in mod.rs).
 //!   Selecting or opening a different entry
@@ -269,6 +271,14 @@ pub(super) fn render_edit_row(
             });
             cx.stop_propagation();
         })
+        .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+            // Presses inside the editor (caret placement,
+            // the profile label) belong to the session: stop
+            // them here so the panel-root click-away commit
+            // never sees editor clicks (the textarea itself
+            // does not stop propagation - CI pinned this).
+            cx.stop_propagation();
+        })
         .child(
             div()
                 .text_xs()
@@ -480,8 +490,8 @@ mod tests {
 
     /// Clicking inside the editor itself does not commit:
     /// the panel-root click-away handler never sees the
-    /// press (the textarea stops propagation), so caret
-    /// placement keeps the session and draft alive.
+    /// press (the editor wrapper stops propagation), so
+    /// caret placement keeps the session and draft alive.
     #[gpui_kit::test]
     fn clicking_the_editor_keeps_editing(cx: &mut TestAppContext) {
         let (model, ids) = model_with_entries(cx, &[("alpha", 0.0)]);
