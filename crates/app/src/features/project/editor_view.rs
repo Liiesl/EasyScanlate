@@ -5322,6 +5322,25 @@ mod tests {
         click_selector(&mut vcx, static_selector(layer_row_selector(patch)));
         redraw(&mut vcx);
 
+        // TEMP DEBUG (removed before merge): read the geometry behind
+        // the failing centre click and try the row's top edge.
+        let row_b = vcx.debug_bounds(static_selector(layer_row_selector(patch)));
+        let panel_b = vcx.debug_bounds(LAYERS_PANEL_SELECTOR);
+        let selected_center =
+            editor.read_with(vcx, |editor, cx| editor.layers_panel().read(cx).selected_patch());
+        if let Some(b) = row_b {
+            let top = b.origin + point(b.size.width.half(), px(6.0));
+            vcx.simulate_mouse_down(top, MouseButton::Left, Modifiers::default());
+            vcx.simulate_mouse_up(top, MouseButton::Left, Modifiers::default());
+            redraw(&mut vcx);
+        }
+        let selected_top =
+            editor.read_with(vcx, |editor, cx| editor.layers_panel().read(cx).selected_patch());
+        assert!(
+            false,
+            "DEBUG row={row_b:?} panel={panel_b:?} selected_center={selected_center:?} selected_top={selected_top:?}"
+        );
+
         editor.read_with(vcx, |editor, cx| {
             assert_eq!(
                 editor.layers_panel().read(cx).selected_patch(),
