@@ -4463,8 +4463,14 @@ mod tests {
 
     fn click_selector(cx: &mut VisualTestContext, selector: &'static str) {
         let bounds = cx.debug_bounds(selector).expect("click target is drawn");
-        cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
-        cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        // Press 4px below the top edge instead of at the centre: at the
+        // 1024x600 test window the Layers list is short enough to clip
+        // its last row, so the element's centre can fall outside the
+        // list's content mask while the visible top still presses
+        // (LY-04's 6px slot rhythm moved the row down by one gap).
+        let target = bounds.origin + point(px(f32::from(bounds.size.width) / 2.0), px(4.0));
+        cx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
     }
 
     /// Click the manual-OCR entry of the now-vertical rail group.
@@ -5321,27 +5327,6 @@ mod tests {
 
         click_selector(&mut vcx, static_selector(layer_row_selector(patch)));
         redraw(&mut vcx);
-
-        // TEMP DEBUG (removed before merge): read the geometry behind
-        // the failing centre click and try the row's top edge.
-        let row_b = vcx.debug_bounds(static_selector(layer_row_selector(patch)));
-        let list_b = vcx.debug_bounds("ly04-list-debug");
-        let panel_b = vcx.debug_bounds(LAYERS_PANEL_SELECTOR);
-        let selected_center =
-            editor.read_with(vcx, |editor, cx| editor.layers_panel().read(cx).selected_patch());
-        let mut selected_top = None;
-        if let Some(b) = row_b {
-            let top = b.origin + point(px(f32::from(b.size.width) / 2.0), px(6.0));
-            vcx.simulate_mouse_down(top, MouseButton::Left, Modifiers::default());
-            vcx.simulate_mouse_up(top, MouseButton::Left, Modifiers::default());
-            redraw(&mut vcx);
-            selected_top =
-                editor.read_with(vcx, |editor, cx| editor.layers_panel().read(cx).selected_patch());
-        }
-        assert!(
-            false,
-            "DEBUG row={row_b:?} list={list_b:?} panel={panel_b:?} selected_center={selected_center:?} selected_top={selected_top:?}"
-        );
 
         editor.read_with(vcx, |editor, cx| {
             assert_eq!(
