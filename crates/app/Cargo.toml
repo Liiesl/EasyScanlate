@@ -16,7 +16,7 @@ path = "src/main.rs"
 # them. Both optional deps are Windows-target-only, so a default
 # (feature-on) build on Linux still compiles the stub paths.
 [features]
-default = ["file-assoc", "updates", "models", "segment", "inpaint"]
+default = ["file-assoc", "updates", "models", "segment", "inpaint", "ocr", "styling"]
 # Engine-backed inpaint runs (features/project/runs/inpaint.rs, issue
 # #152): the pool's inpaint engines (all five backends) linked into
 # the GPUI binary. Lean builds (`--no-default-features --features
@@ -42,6 +42,15 @@ models = ["dep:easyscanlate-models", "dep:tokio"]
 # SegmentRun producer thread can build/cache/stream grids.
 # The engine still loads lazily at dispatch, never at boot.
 segment = ["easyscanlate-engine-pool/segment"]
+# OCR pipeline producer (issue #154): enables the pool's ocr
+# feature (easyscanlate-ocr ParallelEngine) so the pipeline's
+# real producer can build canvases and pump RunSession. The
+# engine still loads lazily at dispatch, never at boot.
+ocr = ["easyscanlate-engine-pool/ocr"]
+# Style classifier (issue #154): enables the pool's styling
+# feature (easyscanlate-styling Engine) for the pipeline's
+# real classifier closure. Lazy at dispatch like segment.
+styling = ["easyscanlate-engine-pool/styling"]
 
 [dependencies]
 gpui-kit = { workspace = true }

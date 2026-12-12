@@ -46,7 +46,11 @@
 //! project translation glue: batch/retranslate planning,
 //! provider snapshots, coherent apply, offline listing
 //! cache) and runs/translate.rs (the editor-owned
-//! TranslateRun entity). P4-04 (#123) adds autosave.rs
+//! TranslateRun entity). P6-07 (#154) adds pipeline.rs
+//! (the editor-owned PipelineRun chaining OCR/segment/
+//! style/inpaint/export) and progress.rs (the legacy
+//! pipeline weighting as a pure fn over run snapshots).
+//! P4-04 (#123) adds autosave.rs
 //! (the legacy autosave delta write/check/recover port).
 
 pub(crate) mod autosave;
@@ -62,6 +66,8 @@ pub(crate) mod model;
 pub(crate) mod page_cache;
 pub(crate) mod page_list;
 pub(crate) mod panels;
+pub(crate) mod pipeline;
+pub(crate) mod progress;
 pub(crate) mod project_settings;
 pub(crate) mod runs;
 pub(crate) mod toolbar;

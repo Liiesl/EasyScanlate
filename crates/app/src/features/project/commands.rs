@@ -164,10 +164,9 @@ pub(crate) struct ProjectCommandSnapshot {
     pub has_selection: bool,
     pub selection_has_transform: bool,
     pub manual_mode: ManualToolMode,
-    /// Run-state inputs. No run entity exists yet, so the
-    /// editor-derived snapshot always carries false here; the
-    /// fields (and the Stop-command rules they enable) are the
-    /// one seam run snapshots will feed when runs land.
+    /// Run-state inputs, derived from the editor-owned run
+    /// entities (translation #133, OCR/export via the
+    /// pipeline entities #149/#153/#154).
     pub ocr_running: bool,
     pub translate_running: bool,
     pub export_running: bool,
@@ -362,11 +361,13 @@ impl ProjectEditor {
                 selection_has_transform: selected
                     .is_some_and(|(_, entry_id)| project.has_view_quad(entry_id)),
                 manual_mode: self.manual_mode(),
-                // OCR/export runs have no entity yet; the
-                // translation run does (issue #133).
-                ocr_running: false,
+                // Run states from the editor-owned run
+                // entities (translation #133; OCR/export
+                // #149/#153/#154 - the Stop/export rules
+                // read live run state now).
+                ocr_running: self.ocr_running(cx),
                 translate_running: self.translate_running(cx),
-                export_running: false,
+                export_running: self.export_running(cx),
                 show_overlay_text: self.show_overlay_text(),
                 show_inpaint_layer: self.show_inpaint_layer(),
                 view_mode: self.view_mode(),
