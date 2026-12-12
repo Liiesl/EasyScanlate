@@ -22,9 +22,10 @@ pub(crate) mod styling;
 /// 12px (the Iced `GAP`), and the editor's own 4px outer padding brings
 /// the outer frame to the Iced `OUTER_PADDING` of 10px.
 pub(crate) const EDITOR_CARD_MARGIN: f32 = 6.0;
-/// Top inset of the cards that sit below the viewer's Start OCR row:
-/// 30px action row + 6px gap + 6px card margin = the card top every
-/// column shares in the Iced shell.
+/// Top inset of the Styling card, which sits below the viewer's
+/// Start OCR row: 30px action row + 6px gap + 6px card margin. The
+/// left column (Results over Layers) starts at the 10px outer
+/// padding instead, like the Iced shell.
 pub(crate) const EDITOR_CARD_TOP: f32 = 42.0;
 /// Iced `CARD_RADIUS`.
 pub(crate) const EDITOR_CARD_RADIUS: f32 = 12.0;

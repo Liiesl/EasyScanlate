@@ -132,7 +132,7 @@ use modes::{
 };
 use row::{EntryDeleteHandler, EntryMouseDownHandler, EntryRetranslateHandler, row_height};
 use translate_bar::{TranslateBar, build_payload};
-use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, EDITOR_CARD_TOP, PANEL_LABEL_SIZE};
+use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, PANEL_LABEL_SIZE};
 
 /// Stable persisted name of the Results panel. Once chosen,
 /// never change it: saved Dock layouts key on it (owned by
@@ -140,6 +140,10 @@ use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, EDITOR_CARD_TOP, PANEL_LABEL
 pub(crate) const RESULTS_PANEL_NAME: &str = "ResultsPanel";
 /// Debug selector for the Results panel body.
 pub(crate) const RESULTS_PANEL_SELECTOR: &str = "project-editor-results-panel";
+/// Debug selector for the outer gutter wrapper around the Results
+/// card; its top edge is the Dock slot top, one card margin above
+/// the drawn card (audit ED-02 pins that inset).
+pub(crate) const RESULTS_SLOT_SELECTOR: &str = "project-editor-results-slot";
 /// Stable id of the virtualized entry list element.
 const RESULTS_LIST_ID: &str = "results-entries";
 /// Empty-list copy when the project has no visible entries.
@@ -1496,12 +1500,17 @@ impl Render for ResultsPanel {
         let card = root
             .rounded(px(EDITOR_CARD_RADIUS))
             .bg(crate::shell::theme::panel_bg());
+        // Iced's left column starts at the 10px outer padding
+        // (4px editor frame + this 6px card margin): Results and
+        // Layers share one top edge. The 42px inset belongs only
+        // to the Styling column, which sits under the viewer's
+        // actions row (audit ED-02).
         div()
+            .debug_selector(|| RESULTS_SLOT_SELECTOR.to_string())
             .flex()
             .flex_col()
             .size_full()
             .p(px(EDITOR_CARD_MARGIN))
-            .pt(px(EDITOR_CARD_TOP))
             .child(card)
     }
 }
@@ -1518,9 +1527,10 @@ mod tests {
     use super::translate_bar::{TRANSLATE_BUTTON_SELECTOR, TranslatePayload};
     use super::{
         FAILURES_ROW_SELECTOR, NEW_PROFILE_SELECTOR, RESULTS_PANEL_SELECTOR,
-        RETRY_FAILED_BUTTON_SELECTOR, ResultsPanel, ResultsPanelEvent, ResultsPanelMode,
-        TargetProfileSelection, entry_row_selector, profile_created_status,
+        RESULTS_SLOT_SELECTOR, RETRY_FAILED_BUTTON_SELECTOR, ResultsPanel, ResultsPanelEvent,
+        ResultsPanelMode, TargetProfileSelection, entry_row_selector, profile_created_status,
     };
+    use crate::features::project::panels::EDITOR_CARD_MARGIN;
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
     use crate::features::project::runs::translate::EntryFailure;
@@ -1713,6 +1723,42 @@ mod tests {
             vec!["updated alpha", "beta", "gamma\nsecond line"]
         );
         assert!(row_drawn(&mut vcx, ids[0]));
+    }
+
+    /// Iced's left column starts at the 10px outer padding: the
+    /// Results card sits one card margin inside its Dock slot with
+    /// no extra top inset (audit ED-02), so it shares its top edge
+    /// with the Layers card instead of leaving a 42px blank strip.
+    #[gpui_kit::test]
+    fn card_sits_at_the_dock_slot_top_with_no_extra_inset(cx: &mut TestAppContext) {
+        let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let (_panel, mut vcx) = panel_on(cx, model);
+        draw(&mut vcx);
+
+        let slot = vcx
+            .debug_bounds(RESULTS_SLOT_SELECTOR)
+            .expect("results slot drawn");
+        let card = vcx
+            .debug_bounds(RESULTS_PANEL_SELECTOR)
+            .expect("results card drawn");
+        let top = f32::from(card.origin.y) - f32::from(slot.origin.y);
+        let left = f32::from(card.origin.x) - f32::from(slot.origin.x);
+        assert!(
+            (top - EDITOR_CARD_MARGIN).abs() < 1.0,
+            "card top inset is the card margin, got {top}"
+        );
+        assert!(
+            (left - EDITOR_CARD_MARGIN).abs() < 1.0,
+            "card left inset is the card margin, got {left}"
+        );
+        assert!(
+            (f32::from(slot.size.height)
+                - f32::from(card.size.height)
+                - 2.0 * EDITOR_CARD_MARGIN)
+                .abs()
+                < 1.0,
+            "card fills the slot minus both margins"
+        );
     }
 
     /// Acceptance: selection is stable across reorder (it is
