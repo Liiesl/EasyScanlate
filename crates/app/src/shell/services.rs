@@ -21,7 +21,8 @@
 //! Background jobs receive owned snapshots, never these handles
 //! into GPUI state: settings go out as SettingsSnapshot clones
 //! (see crate::settings_state), and engine work runs the pool's
-//! plain structs on background executors (later dispatch issues).
+//! plain structs on background executors through the dispatch
+//! service (crate::services::engine_dispatch, issue #148).
 //! No Arc<Mutex<Receiver>> polling field lives here: the updater
 //! handle is stateless and starts no threads or tasks.
 
@@ -32,6 +33,7 @@ use gpui_kit::{App, AppContext as _, Entity};
 use easyscanlate_engine_pool::EnginePool;
 use easyscanlate_translation_session::TranslationSession;
 
+use crate::services::engine_dispatch::EngineDispatch;
 use crate::settings_state::{SettingsSnapshot, SettingsState};
 
 /// Cloneable handle to the one engine pool.
@@ -211,6 +213,11 @@ pub(crate) struct ShellServices {
     settings: Entity<SettingsState>,
     translation_session: Entity<TranslationSession>,
     engines: EngineHandle,
+    /// EngineQueue dispatch service (issue #148): built over a
+    /// clone of the one EngineHandle above, so dispatch and
+    /// direct handle clones lock the same pool. Declared after
+    /// engines so it drops after the handle at shutdown.
+    engine_dispatch: EngineDispatch,
     updater: UpdaterHandle,
 }
 
@@ -228,10 +235,15 @@ impl ShellServices {
         let boot_settings = settings.read(cx).settings().clone();
         let translation_session =
             cx.new(move |_| TranslationSession::from_settings(&boot_settings));
+        let engines = EngineHandle::new();
+        // Dispatch service over a clone of the one handle:
+        // clones of this bundle share the pool through both.
+        let engine_dispatch = EngineDispatch::new(engines.clone());
         Self {
             settings,
             translation_session,
-            engines: EngineHandle::new(),
+            engines,
+            engine_dispatch,
             updater: UpdaterHandle::new(),
         }
     }
@@ -249,6 +261,13 @@ impl ShellServices {
     /// Handle to the one engine pool.
     pub(crate) fn engines(&self) -> &EngineHandle {
         &self.engines
+    }
+
+    /// The EngineQueue dispatch service over the one pool
+    /// (issue #148): run entities submit jobs here instead of
+    /// touching the queue through the raw handle.
+    pub(crate) fn engine_dispatch(&self) -> &EngineDispatch {
+        &self.engine_dispatch
     }
 
     /// Handle to the updater (stateless; clone freely).
@@ -316,7 +335,15 @@ mod tests {
             clone.translation_session().entity_id()
         );
         assert!(Arc::ptr_eq(services.engines().pool(), clone.engines().pool()));
-        assert_eq!(Arc::strong_count(services.engines().pool()), 2);
+        // The dispatch service (issue #148) holds its own clone
+        // of the same EngineHandle in each bundle, so the pool
+        // Arc has four strong refs here (2 bundles x handle +
+        // dispatch) and drops to two when the clone bundle goes.
+        assert!(Arc::ptr_eq(
+            services.engines().pool(),
+            services.engine_dispatch().engines().pool()
+        ));
+        assert_eq!(Arc::strong_count(services.engines().pool()), 4);
 
         // A replacement through the settings clone is visible
         // through the original bundle, and snapshots carry it.
@@ -348,7 +375,7 @@ mod tests {
         let weak_settings = services.settings().downgrade();
         let weak_session = services.translation_session().downgrade();
         drop(clone);
-        assert_eq!(Arc::strong_count(services.engines().pool()), 1);
+        assert_eq!(Arc::strong_count(services.engines().pool()), 2);
         assert!(weak_settings.upgrade().is_some());
         assert!(weak_session.upgrade().is_some());
 
