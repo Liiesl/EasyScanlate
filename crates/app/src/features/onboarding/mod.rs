@@ -52,6 +52,7 @@ use crate::features::settings_ui::connect::{
     CUSTOM_PROVIDER_IDS, build_connection, fields_for_provider,
 };
 use crate::settings_state::SettingsState;
+use crate::shell::theme::TEXT_SMALL;
 
 pub(crate) mod downloads;
 pub(crate) mod state;
@@ -655,7 +656,7 @@ impl OnboardingView {
         if self.step == OnboardingStep::Models && !self.downloads.is_all_done() {
             nav = nav.child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().danger)
                     .child("Download all models to continue"),
             );
@@ -729,11 +730,11 @@ impl Render for OnboardingView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_xs().text_color(muted).child("Setup"))
+                    .child(div().text_size(TEXT_SMALL).text_color(muted).child("Setup"))
                     .child(div().flex_1())
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child(format!(
                                 "{}/{}",
@@ -761,7 +762,7 @@ impl Render for OnboardingView {
                     .child(step_content),
             );
         if let Some(error) = &self.error {
-            card = card.child(div().text_xs().text_color(danger).child(error.clone()));
+            card = card.child(div().text_size(TEXT_SMALL).text_color(danger).child(error.clone()));
         }
         card = card.child(self.render_nav(cx));
 

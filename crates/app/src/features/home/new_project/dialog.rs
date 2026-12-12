@@ -71,6 +71,9 @@ use super::inputs::{
     validate_new_project,
 };
 use super::series::SeriesPicker;
+use super::summary;
+
+use crate::shell::theme::TEXT_LABEL;
 
 /// Semantic events emitted by the dialog entity. Subscribers
 /// retain their Subscription for their own lifetime (guide:
@@ -107,6 +110,14 @@ pub(crate) const NEW_PROJECT_EMPTY_ACTIONS_SELECTOR: &str = "new-project-empty-a
 pub(crate) const NEW_PROJECT_EMPTY_PATH_SELECTOR: &str = "new-project-empty-path";
 /// Debug selector of the filled form body (NP-03).
 pub(crate) const NEW_PROJECT_FORM_SELECTOR: &str = "new-project-form";
+/// Debug selector of the filled form's source summary card (NP-04).
+pub(crate) const NEW_PROJECT_SOURCE_SUMMARY_SELECTOR: &str = "new-project-source-summary";
+/// Debug selector of the summary card's folder·count title (NP-04).
+pub(crate) const NEW_PROJECT_SUMMARY_TITLE_SELECTOR: &str = "new-project-summary-title";
+/// Debug selector of the summary card's pages·size·path line (NP-04).
+pub(crate) const NEW_PROJECT_SUMMARY_SUBTITLE_SELECTOR: &str = "new-project-summary-subtitle";
+/// Debug selector of the Change control that re-picks the source folder (NP-04).
+pub(crate) const NEW_PROJECT_CHANGE_SOURCE_SELECTOR: &str = "new-project-change-source";
 
 /// Requested card width (NP-02): Iced draws the modal at a fixed
 /// 640x520 (ui/src/new_project.rs:19-20,624-626). The Dialog
@@ -154,6 +165,11 @@ pub(crate) struct NewProjectDialog {
     attempted: bool,
     existing_project_names: Vec<SharedString>,
     image_paths: Vec<PathBuf>,
+    /// Source summary metadata (NP-04, legacy refresh_source_meta):
+    /// summed page size and the folder shown in the summary card.
+    /// Recomputed only when the candidate list changes.
+    source_total_bytes: u64,
+    source_dir: Option<PathBuf>,
     /// Chosen .mmtl save path (NP-01, legacy project_location).
     /// None leaves Create gated and fails submit validation.
     destination: Option<PathBuf>,
@@ -217,6 +233,8 @@ impl NewProjectDialog {
             attempted: false,
             existing_project_names,
             image_paths: Vec::new(),
+            source_total_bytes: 0,
+            source_dir: None,
             destination: None,
             destination_focus: cx.focus_handle(),
             intake: NewProjectIntake::default(),
@@ -342,6 +360,10 @@ impl NewProjectDialog {
     pub(crate) fn set_image_paths(&mut self, images: Vec<PathBuf>, cx: &mut Context<Self>) {
         if images != self.image_paths {
             self.image_paths = images;
+            // NP-04: the summary card's folder and size follow the
+            // candidate list exactly like legacy refresh_source_meta.
+            self.source_total_bytes = summary::total_bytes(&self.image_paths);
+            self.source_dir = summary::source_dir(&self.image_paths);
             self.errors.clear(NewProjectField::Images);
             self.errors.clear(NewProjectField::Path);
             super::thumbnails::spawn_decode(self, cx);
@@ -415,6 +437,7 @@ impl NewProjectDialog {
             }
             let for_ok = dialog_for_ok.clone();
             let for_cancel = dialog_for_cancel.clone();
+            let content_dialog = dialog_for_builder.clone();
             // NP-02 parity: Iced centers a fixed 640x520 card
             // (new_project.rs:19-20,624-626). Size and placement
             // are dialog props, so they apply on every rebuild;
@@ -423,7 +446,15 @@ impl NewProjectDialog {
                 .w(NEW_PROJECT_DIALOG_WIDTH)
                 .h(NEW_PROJECT_DIALOG_HEIGHT)
                 .centered()
-                .child(dialog_for_builder.clone())
+                // NP-04: the kit body is a scroll container whose
+                // content height is indefinite, so the taller form
+                // stretched the card and pushed the pinned action row
+                // out. The content slot is flex-constrained, giving
+                // the dialog's h_full root a definite height to scroll
+                // inside (ui/src/new_project.rs:302-388).
+                .content(move |content, _window, _cx| {
+                    content.min_h_0().child(content_dialog.clone())
+                })
                 .on_ok(move |_event, window, cx| {
                     for_ok.update(cx, |this, cx| this.submit(window, cx))
                 })
@@ -602,12 +633,12 @@ impl NewProjectDialog {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_sm().child(SharedString::from(label)))
+            .child(div().text_size(TEXT_LABEL).child(SharedString::from(label)))
             .child(Input::new(input));
         if let Some(error) = error {
             field = field.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().danger)
                     .child(error.clone()),
             );
@@ -635,7 +666,7 @@ impl NewProjectDialog {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_sm().child("Save to"))
+            .child(div().text_size(TEXT_LABEL).child("Save to"))
             .child(
                 div()
                     .id("new-project-destination")
@@ -654,7 +685,7 @@ impl NewProjectDialog {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_sm()
+                            .text_size(TEXT_LABEL)
                             .text_color(color)
                             .child(label),
                     )
@@ -674,12 +705,75 @@ impl NewProjectDialog {
         if let Some(error) = self.errors.destination.as_ref() {
             field = field.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().danger)
                     .child(error.clone()),
             );
         }
         field
+    }
+
+    /// Filled-state source summary card (NP-04): Iced wraps the
+    /// candidate strip in a card with the first folder's name and
+    /// page count, the `N pages · size · full path` line, and a
+    /// Change control that picks a new folder
+    /// (ui/src/new_project.rs:302-388). The port had only the bare
+    /// strip. Legacy card: 12px padding, 8px gap, radius 8, 1px
+    /// border, and the 55% slate fill.
+    fn render_source_summary(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = self.image_paths.len();
+        let folder = summary::folder_name(self.source_dir.as_deref());
+        let title = summary::summary_title(folder, count);
+        let subtitle =
+            summary::summary_subtitle(count, self.source_total_bytes, self.source_dir.as_deref());
+        div()
+            .id("new-project-source-summary")
+            .debug_selector(|| NEW_PROJECT_SOURCE_SUMMARY_SELECTOR.to_string())
+            .flex()
+            .flex_col()
+            .gap(crate::shell::theme::design_rems(8.))
+            .w_full()
+            .p(crate::shell::theme::design_rems(12.))
+            .bg(crate::shell::theme::summary_bg())
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(crate::shell::theme::design_rems(8.))
+                    .child(
+                        div()
+                            .id("new-project-summary-title")
+                            .debug_selector(|| NEW_PROJECT_SUMMARY_TITLE_SELECTOR.to_string())
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(crate::shell::theme::design_rems(14.))
+                            .text_color(cx.theme().foreground)
+                            .child(title),
+                    )
+                    .child(
+                        Button::new("new-project-change-source")
+                            .debug_selector(|| NEW_PROJECT_CHANGE_SOURCE_SELECTOR.to_string())
+                            .ghost()
+                            .small()
+                            .label("Change")
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                super::intake::pick_folder(this, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("new-project-summary-subtitle")
+                    .debug_selector(|| NEW_PROJECT_SUMMARY_SUBTITLE_SELECTOR.to_string())
+                    .text_size(crate::shell::theme::design_rems(11.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(subtitle),
+            )
+            .child(self.intake.thumbnails.render(cx))
     }
 
     /// Empty-state drop zone (NP-03): until intake produced candidate
@@ -788,7 +882,7 @@ impl NewProjectDialog {
         if let Some(error) = self.errors.path.as_ref() {
             zone = zone.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(danger)
                     .child(error.clone()),
             );
@@ -811,6 +905,7 @@ impl NewProjectDialog {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .child(self.render_source_summary(cx))
             .child(Self::render_text_field(
                 "Project name",
                 self.inputs.name(),
@@ -857,7 +952,6 @@ impl NewProjectDialog {
                             })),
                     ),
             )
-            .child(self.intake.thumbnails.render(cx))
             .child(Self::render_text_field(
                 "Original language",
                 self.inputs.language(),
@@ -869,7 +963,7 @@ impl NewProjectDialog {
         if let Some(images_error) = self.errors.images.clone() {
             fields = fields.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().danger)
                     .child(images_error),
             );
@@ -1730,6 +1824,12 @@ mod tests {
             "prompt, buttons, and path row keep Iced's order"
         );
 
+        assert!(
+            vcx.debug_bounds(NEW_PROJECT_SOURCE_SUMMARY_SELECTOR)
+                .is_none(),
+            "the empty state has no source summary card"
+        );
+
         // Intake candidates swap the empty state for the full form.
         dialog.update(cx, |dialog, cx| {
             dialog.set_image_paths(vec![PathBuf::from("pages/001.png")], cx);
@@ -1748,6 +1848,86 @@ mod tests {
         assert!(
             vcx.debug_bounds("new-project-thumb-0").is_some(),
             "the candidate thumbnail keeps the strip painted"
+        );
+
+        // NP-04: the strip sits in a source summary card with the
+        // folder·count title, the pages·size·path line, and a Change
+        // control (ui/src/new_project.rs:302-388).
+        let form = vcx
+            .debug_bounds(NEW_PROJECT_FORM_SELECTOR)
+            .expect("the filled form is painted");
+        let card = vcx
+            .debug_bounds(NEW_PROJECT_SOURCE_SUMMARY_SELECTOR)
+            .expect("the source summary card is painted");
+        let title = vcx
+            .debug_bounds(NEW_PROJECT_SUMMARY_TITLE_SELECTOR)
+            .expect("the folder·count title is painted");
+        let subtitle = vcx
+            .debug_bounds(NEW_PROJECT_SUMMARY_SUBTITLE_SELECTOR)
+            .expect("the pages·size·path line is painted");
+        let change = vcx
+            .debug_bounds(NEW_PROJECT_CHANGE_SOURCE_SELECTOR)
+            .expect("the Change control is painted");
+        let first = vcx
+            .debug_bounds("new-project-thumb-0")
+            .expect("the first strip cell is painted");
+
+        // The card spans the form width and starts the filled form,
+        // matching Iced's FillLength summary above the fields.
+        assert_eq!(card.left(), form.left(), "the card spans the form width");
+        assert_eq!(card.right(), form.right(), "the card spans the form width");
+        assert!(
+            card.top() >= form.top() && card.top() <= form.top() + px(1.),
+            "the card leads the filled form: {card:?} vs {form:?}"
+        );
+        assert!(card.bottom() <= form.bottom());
+
+        // Title row: padded 12px, Change on the trailing edge and
+        // centered on the title line.
+        assert!(
+            title.top() >= card.top() + px(12.) && title.top() <= card.top() + px(14.),
+            "the title keeps the 12px top padding: {title:?} vs {card:?}"
+        );
+        assert!(
+            title.left() >= card.left() + px(12.) && title.left() <= card.left() + px(14.),
+            "the title keeps the 12px side padding: {title:?} vs {card:?}"
+        );
+        assert!(
+            change.left() >= title.right(),
+            "Change trails the title on its row: {change:?} vs {title:?}"
+        );
+        assert!(
+            change.right() <= card.right() - px(12.),
+            "Change keeps the 12px trailing padding: {change:?} vs {card:?}"
+        );
+        assert!(
+            (change.center().y - title.center().y).abs() <= px(2.),
+            "Change centers on the title line: {change:?} vs {title:?}"
+        );
+
+        // Subtitle sits under the title row; the strip follows it
+        // inside the same card (Iced's summary column).
+        assert!(
+            subtitle.top() > title.bottom(),
+            "the pages line follows the title: {subtitle:?} vs {title:?}"
+        );
+        assert!(
+            first.top() > subtitle.bottom(),
+            "the strip follows the pages line: {first:?} vs {subtitle:?}"
+        );
+        let strip_left = first.left() - card.left();
+        assert!(
+            strip_left >= px(12.) && strip_left <= px(14.),
+            "the strip keeps the 12px side padding: {first:?} vs {card:?}"
+        );
+        let strip_bottom = card.bottom() - first.bottom();
+        assert!(
+            strip_bottom >= px(12.) && strip_bottom <= px(14.),
+            "the strip keeps the 12px bottom padding: {first:?} vs {card:?}"
+        );
+        assert!(
+            first.right() <= card.right() - px(12.),
+            "the strip stays inside the card: {first:?} vs {card:?}"
         );
     }
 }

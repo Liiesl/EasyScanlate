@@ -126,6 +126,7 @@ use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
 };
 use super::super::write::{SettingsWriteOutcome, write_settings};
+use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
 /// Section heading.
 pub(crate) const TAB_TITLE: &str = "Styling";
@@ -595,7 +596,7 @@ impl FontOption {
     fn row(&self, cx: &App) -> gpui_kit::Div {
         if self.header {
             div()
-                .text_xs()
+                .text_size(TEXT_SMALL)
                 .text_color(cx.theme().muted_foreground)
                 .child(self.title())
         } else {
@@ -1813,7 +1814,7 @@ impl StylingTab {
             .child(div().child(title))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().muted_foreground)
                     .child(subtitle),
             )
@@ -1854,7 +1855,7 @@ impl StylingTab {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(help),
             )
@@ -1863,7 +1864,7 @@ impl StylingTab {
     /// Muted caption above a paired control.
     fn caption(&self, label: &'static str, cx: &App) -> impl IntoElement {
         div()
-            .text_xs()
+            .text_size(TEXT_SMALL)
             .text_color(cx.theme().muted_foreground)
             .child(label)
     }
@@ -1890,7 +1891,7 @@ impl StylingTab {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(helper),
             )
@@ -1964,7 +1965,7 @@ impl StylingTab {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(helper.to_string()),
             )
@@ -2036,7 +2037,7 @@ impl StylingTab {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(helper.to_string()),
             )
@@ -2104,7 +2105,7 @@ impl StylingTab {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(helper.to_string()),
             );
@@ -2132,7 +2133,7 @@ impl StylingTab {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(cx.theme().muted_foreground)
                             .child(hint),
                     ),
@@ -2283,7 +2284,7 @@ impl StylingTab {
             .on_click(cx.listener(move |this, _event, window, cx| {
                 this.select_preset(index, window, cx);
             }))
-            .child(div().text_sm().child(glyph))
+            .child(div().text_size(TEXT_LABEL).child(glyph))
     }
 
     fn render_presets_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2320,7 +2321,7 @@ impl StylingTab {
                 .on_click(cx.listener(|this, _event, window, cx| {
                     this.add_preset(window, cx);
                 }))
-                .child(div().text_sm().child("+"))
+                .child(div().text_size(TEXT_LABEL).child("+"))
                 .into_any_element(),
         );
         // Two rows of columns, matching the editor's preset strip.
@@ -2359,7 +2360,7 @@ impl StylingTab {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child(format!("Editing {selected_label}")),
             )
@@ -2394,7 +2395,7 @@ impl StylingTab {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child(
                         "Click a swatch to edit that slot; editing an empty slot fills it. \
@@ -2536,7 +2537,7 @@ impl StylingTab {
             .child(self.number_row(NumberField::BgRadius, cx))
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(
                         "Gradients are edited here; a preset with a gradient keeps its \
@@ -2576,7 +2577,7 @@ impl Render for StylingTab {
                     .flex_col()
                     .gap_1()
                     .child(div().text_xl().child(TAB_TITLE))
-                    .child(div().text_sm().text_color(muted).child(TAB_SUBTITLE)),
+                    .child(div().text_size(TEXT_LABEL).text_color(muted).child(TAB_SUBTITLE)),
             );
         }
         if self.search_matches(&["style_preset", "style_preset_add", "style_preset_remove"]) {
@@ -2632,7 +2633,7 @@ impl Render for StylingTab {
         if let Some(error) = &self.write_error {
             body = body.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child(SharedString::from(format!(
                         "Could not save settings: {error}"
