@@ -110,7 +110,8 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Background, Context, Entity, Focusable as _, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Rgba, SharedString,
-    Styled as _, Subscription, Window, div, linear_color_stop, linear_gradient, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, linear_color_stop,
+    linear_gradient, px,
 };
 
 use easyscanlate_model::{
@@ -3251,7 +3252,7 @@ mod tests {
                 tab.set_gradient(ColorField::Text, true, cx);
             });
         });
-        assert!(
+        assert_eq!(
             persisted(vcx, &settings)
                 .style_presets
                 .get(0)
