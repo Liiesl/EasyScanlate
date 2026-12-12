@@ -51,6 +51,16 @@
 //! events carry no Window, so their opens are deferred to
 //! the top of the next render, where editors can be built.
 //!
+//! External file drop (P7-02, #157): the shell root registers
+//! the GPUI ExternalPaths drag listeners (`platform/file_drop.rs`
+//! owns the pure routing). A drop anywhere on the main window
+//! opens every dropped .mmtl through the same pending-open
+//! funnel as HomeEvent::OpenProject (dedup-activate plus the
+//! P4-02 loader); images and folders outside the New Project
+//! dialog are ignored (legacy parity -- the dialog intake owns
+//! them, #107), and the hover state paints a primary drop ring
+//! over the window while an external drag hovers.
+//!
 //! Commands and menus (P4-05, #124): shell/commands.rs owns
 //! the document-tab Actions and their handlers on the shell
 //! root; shell/menus.rs builds the native File/Edit/Run/View/
@@ -325,6 +335,11 @@ pub(crate) struct AppShell {
     /// at the top of the next render, where editors can be
     /// built (P4-03).
     pending_open_paths: Vec<PathBuf>,
+    /// App-level Explorer-drop hover highlight (P7-02, #157):
+    /// true while an ExternalPaths drag hovers the shell root.
+    /// Cleared on drop and on file-drop-exit; painted as a
+    /// primary border ring in render.
+    file_drop_hovered: bool,
     /// Blocked close awaiting the confirm dialog (P4-04,
     /// plan section 3.3): the shell-owned state machine in
     /// close_guard.rs. Window closes and per-tab closes land
@@ -595,6 +610,7 @@ impl AppShell {
             active_document_ix: None,
             next_document_tab_id: 1,
             pending_open_paths: Vec::new(),
+            file_drop_hovered: false,
             close_pending: None,
             close_dialog_id: None,
             ready_close: None,
@@ -759,6 +775,55 @@ impl AppShell {
                 self.set_active_view(ActiveView::Editor, cx);
             }
         }
+    }
+
+    /// Set or clear the app-level drop highlight, notifying
+    /// once on a real change (P7-02, #157; the drop_zone
+    /// set_drop_hovered pattern).
+    fn set_file_drop_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.file_drop_hovered != hovered {
+            self.file_drop_hovered = hovered;
+            cx.notify();
+        }
+    }
+
+    /// Drag-move over the shell root: highlight exactly while
+    /// an ExternalPaths drag is over the window. The event
+    /// bounds are the root element's bounds; containment
+    /// decides hover (drop_zone::on_drag_move parity).
+    fn on_app_drag_move(
+        &mut self,
+        event: &DragMoveEvent<ExternalPaths>,
+        cx: &mut Context<Self>,
+    ) {
+        let hovered = event.bounds.contains(&event.event.position);
+        self.set_file_drop_hovered(hovered, cx);
+    }
+
+    /// App-level drop (P7-02, #157): open every dropped .mmtl
+    /// through the pending-open funnel process_pending_open_paths
+    /// drains at render-top -- the same dedup-activate plus
+    /// io::open_path load as HomeEvent::OpenProject and the CLI
+    /// initial path. Images/folders and junk extract no project
+    /// and are ignored here (legacy parity: the New Project
+    /// dialog intake owns images, #107). Always clears the
+    /// highlight. Suppressed under test-ui, whose fake model
+    /// must stay fake (the initial-path guard precedent).
+    fn on_app_drop_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        self.set_file_drop_hovered(false, cx);
+        if self.is_test_ui() {
+            return;
+        }
+        let projects = crate::platform::file_drop::project_paths_in(paths);
+        if projects.is_empty() {
+            return;
+        }
+        for project in projects {
+            self.opened_project_path =
+                Some(SharedString::from(project.to_string_lossy().into_owned()));
+            self.pending_open_paths.push(project);
+        }
+        self.set_active_view(ActiveView::Editor, cx);
     }
 
     pub(crate) fn active_view(&self) -> ActiveView {
@@ -1903,7 +1968,7 @@ impl Render for AppShell {
             logical_size(window.viewport_size()),
             window.rem_size(),
         );
-        div()
+        let mut root = div()
             .relative()
             .size_full()
             .bg(cx.theme().background)
@@ -1919,6 +1984,25 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::on_action_next_tab))
             .on_action(cx.listener(Self::on_action_prev_tab))
             .on_action(cx.listener(Self::on_action_select_tab))
+            // External file drop (P7-02, #157): drag-move paints
+            // the hover ring, drop opens dropped .mmtl projects
+            // (platform::file_drop routing), exit clears. The
+            // New Project dialog form registers its own intake
+            // listeners in its Root overlay tree (#107); those
+            // drops never reach this root.
+            .on_drag_move(cx.listener(
+                |this, event: &DragMoveEvent<ExternalPaths>, _window, cx| {
+                    this.on_app_drag_move(event, cx);
+                },
+            ))
+            .on_drop(cx.listener(
+                |this, paths: &ExternalPaths, _window, cx| {
+                    this.on_app_drop_paths(paths.paths(), cx);
+                },
+            ))
+            .on_file_drop_exit(cx.listener(|this, _event, _window, cx| {
+                this.set_file_drop_hovered(false, cx);
+            }))
             .child(
                 div()
                     .absolute()
@@ -1935,7 +2019,25 @@ impl Render for AppShell {
                     .child(self.render_title_bar(cx))
                     .child(self.render_tab_bar(cx))
                     .child(self.render_active_view(cx)),
-            )
+            );
+        // External-drop hover ring (P7-02, #157): a primary
+        // border over the window edges while an Explorer drag
+        // hovers the shell; dropped .mmtl opening is the
+        // on_drop path above. Painted last (topmost) and only
+        // during the drag, so it never sits in the click path
+        // at rest.
+        if self.file_drop_hovered {
+            root = root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .border_1()
+                    .border_color(cx.theme().primary),
+            );
+        }
+        root
     }
 }
 
@@ -3166,4 +3268,76 @@ mod tests {
             1,
             "cancel keeps the dirty tab (and the window)"
         );
-    }}
+    }
+
+    /// App-level Explorer drop (P7-02, #157): a dropped .mmtl
+    /// opens through the pending-open funnel (a second drop of
+    /// the same path dedup-activates instead of a new tab), an
+    /// image-only drop opens nothing, and the hover flag
+    /// toggles and clears on drop.
+    #[gpui_kit::test]
+    fn app_drop_opens_mmtl_and_ignores_images(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        cx.update(|window, cx| window.render_frame(cx));
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-shell-drop-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let file = dir.join("dropped.mmtl");
+        std::fs::write(&file, b"x").expect("temp project file");
+
+        // Hover on, then an image-only drop clears it and opens
+        // nothing (images belong to the dialog intake, #107).
+        shell.update(cx, |shell, cx| shell.set_file_drop_hovered(true, cx));
+        assert!(shell.read_with(cx, |shell, _cx| shell.file_drop_hovered));
+        shell.update(cx, |shell, cx| {
+            shell.on_app_drop_paths(&[dir.join("page.png")], cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(!shell.read_with(cx, |shell, _cx| shell.file_drop_hovered));
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            0
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_view()),
+            ActiveView::Onboarding
+        );
+
+        // A .mmtl drop queues the open; the render-top pass
+        // creates the tab and hosts the editor.
+        shell.update(cx, |shell, cx| {
+            shell.on_app_drop_paths(std::slice::from_ref(&file), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            1
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_view()),
+            ActiveView::Editor
+        );
+
+        // A second drop of the same path dedup-activates.
+        shell.update(cx, |shell, cx| {
+            shell.on_app_drop_paths(std::slice::from_ref(&file), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            1,
+            "re-dropping an open project must not add a tab"
+        );
+
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
+    }
+}
