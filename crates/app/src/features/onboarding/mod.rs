@@ -933,7 +933,7 @@ mod tests {
             )
         });
         assert_eq!(stored_key.as_deref(), Some("sk-wizard-1"));
-        assert_eq!(last_provider.as_deref(), Some("deepseek".to_string()));
+        assert_eq!(last_provider.as_deref(), Some("deepseek"));
         let (provider, key_value) = view.read_with(vcx, |view, cx| {
             (
                 view.connect_provider().map(str::to_string),
