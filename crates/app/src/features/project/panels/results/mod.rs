@@ -1617,7 +1617,7 @@ impl Render for ResultsPanel {
                 self.model_combobox.clone(),
                 self.lang_select.clone(),
                 can_translate,
-                Rc::new(move |window, cx| {
+                Rc::new(move |_window, cx| {
                     bar_panel.update(cx, |this, cx| this.request_translate(cx));
                 }),
             ));
