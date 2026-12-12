@@ -102,7 +102,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::InteractiveElement as _;
 use gpui_kit::*;
@@ -857,9 +857,9 @@ impl AdvancedTab {
 impl Render for AdvancedTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.section == SettingsTab::Updates {
-            self.render_updates(cx)
+            self.render_updates(cx).into_any_element()
         } else {
-            self.render_advanced(cx)
+            self.render_advanced(cx).into_any_element()
         }
     }
 }
