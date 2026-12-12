@@ -640,6 +640,14 @@ impl OnboardingView {
     }
 }
 
+/// Display-only Stepper items, one per wizard step in
+/// `OnboardingStep::ALL` order. `OnboardingStep::label` is the
+/// single owner of the step names so the Stepper cannot drift
+/// from the state machine's wording (P8 dead-code audit).
+fn stepper_items() -> [StepperItem; OnboardingStep::ALL.len()] {
+    OnboardingStep::ALL.map(|step| StepperItem::new().child(step.label()))
+}
+
 impl Render for OnboardingView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
@@ -668,20 +676,18 @@ impl Render for OnboardingView {
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child(format!("{}/5", self.step.index() + 1)),
+                            .child(format!(
+                                "{}/{}",
+                                self.step.index() + 1,
+                                OnboardingStep::ALL.len()
+                            )),
                     ),
             )
             .child(
                 Stepper::new("onboarding-stepper")
                     .selected_index(self.step.index())
                     .disabled(true)
-                    .items([
-                        StepperItem::new().child("Welcome"),
-                        StepperItem::new().child("Preferences"),
-                        StepperItem::new().child("Models"),
-                        StepperItem::new().child("Translation"),
-                        StepperItem::new().child("Done"),
-                    ]),
+                    .items(stepper_items()),
             )
             // .id() first: overflow_y_scroll/track_scroll live on
             // the Stateful wrapper (SettingsView body precedent).
@@ -761,6 +767,14 @@ mod tests {
             description: format!("{id} description"),
             status,
         }
+    }
+
+    /// Acceptance: the Stepper owns exactly one item per wizard
+    /// step, so its labels and order cannot drift from the
+    /// `OnboardingStep::ALL` state machine.
+    #[test]
+    fn stepper_has_one_item_per_step() {
+        assert_eq!(stepper_items().len(), OnboardingStep::ALL.len());
     }
 
     /// Acceptance: the flow walks welcome -> preferences ->

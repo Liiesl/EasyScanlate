@@ -7,9 +7,10 @@
 //! frame it hands the current row data to a fresh LayerRow and
 //! discards it (gpui-guide coding-guides: RenderOnce for
 //! value-like elements). The row itself owns no state beyond
-//! the press and delete handlers the panel supplies: clicks
-//! report back to the panel entity, which alone decides what
-//! a press means and performs the model mutation.
+//! the press, delete, and repaint handlers the panel
+//! supplies: clicks report back to the panel entity, which
+//! alone decides what a press means and performs the model
+//! mutation (or forwards the repaint intent to its owner).
 //!
 //! Stable identity (issue #129 acceptance, guide: Stable
 //! identity): the element id is the ("layer-row", InpaintId)
@@ -26,18 +27,22 @@
 //! carries bounds only; runtime pixels belong to the Phase 5
 //! PageCache, out of scope here), the "Inpaint N" title, the
 //! "image • WxH @ X,Y" subtitle, and - only while selected -
-//! the Delete action. Repaint is inpaint execution and stays
-//! out of scope (#129). The eye in the legacy row only
-//! reflected the panel-global show/hide state; here the same
-//! panel-global visibility dims the thumbnail and title, and
-//! the header switch is the one toggle (controlled value,
-//! coding-guides).
+//! the Delete and Repaint actions. Repaint reports intent to
+//! the panel (LayersPanelEvent::RepaintRequested); the editor
+//! owns the engine wiring and the InpaintRun. Repaint dims
+//! and disables while a bulk run owns the project, the legacy
+//! enabled state (issue #293). The eye in the legacy
+//! row only reflected the panel-global show/hide state; here
+//! the same panel-global visibility dims the thumbnail and
+//! title, and the header switch is the one toggle
+//! (controlled value, coding-guides).
 
 use std::rc::Rc;
 
 use easyscanlate_model::{ImageId, InpaintId};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::*;
@@ -56,6 +61,13 @@ pub(crate) type LayerMouseDownHandler =
 pub(crate) type LayerDeleteHandler =
     Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
+/// Repaint report contract: the panel supplies one handler per
+/// selected row that forwards the button click to the panel's
+/// run-backed repaint request. The row decides nothing about
+/// what a press means.
+pub(crate) type LayerRepaintHandler =
+    Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
 /// Uniform row height in rem units (see row_height).
 const ROW_HEIGHT_REM: f32 = 3.5;
 
@@ -70,6 +82,12 @@ pub(crate) fn layer_row_selector(id: InpaintId) -> String {
 /// derived from the same InpaintId.
 pub(crate) fn layer_delete_selector(id: InpaintId) -> String {
     format!("layer-delete-{}", id.0)
+}
+
+/// Stable debug selector for a row's Repaint button wrapper,
+/// derived from the same InpaintId.
+pub(crate) fn layer_repaint_selector(id: InpaintId) -> String {
+    format!("layer-repaint-{}", id.0)
 }
 
 /// Uniform row height at the given rem size: vertical padding
@@ -147,9 +165,12 @@ pub(crate) struct LayerRow {
     data: LayerRowData,
     selected: bool,
     visible: bool,
+    /// Bulk-run gate pushed by the panel (legacy bulk_busy).
+    busy: bool,
     height: Pixels,
     on_mouse_down: LayerMouseDownHandler,
     on_delete: LayerDeleteHandler,
+    on_repaint: LayerRepaintHandler,
 }
 
 impl LayerRow {
@@ -160,15 +181,25 @@ impl LayerRow {
         height: Pixels,
         on_mouse_down: LayerMouseDownHandler,
         on_delete: LayerDeleteHandler,
+        on_repaint: LayerRepaintHandler,
     ) -> Self {
         Self {
             data,
             selected,
             visible,
+            busy: false,
             height,
             on_mouse_down,
             on_delete,
+            on_repaint,
         }
+    }
+
+    /// Gate the selected row's Repaint action on the panel's
+    /// bulk-busy mirror (legacy: disabled, tooltip "Busy").
+    pub(crate) fn bulk_busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
     }
 }
 
@@ -178,9 +209,11 @@ impl RenderOnce for LayerRow {
         let rem = f32::from(window.rem_size());
         let on_mouse_down = self.on_mouse_down.clone();
         let on_delete = self.on_delete.clone();
+        let on_repaint = self.on_repaint.clone();
         let id = self.data.id;
         let selector = layer_row_selector(id);
         let delete_selector = layer_delete_selector(id);
+        let repaint_selector = layer_repaint_selector(id);
         let title_color = if self.selected {
             theme.accent_foreground
         } else if self.visible {
@@ -278,26 +311,60 @@ impl RenderOnce for LayerRow {
         if self.selected {
             row = row.text_color(theme.accent_foreground);
         }
-        // Legacy parity: the Delete action appears only on the
-        // selected row. The wrapper carries the stable debug
-        // selector (the settings-tab pattern) so tests click
-        // the button by identity.
+        // Legacy parity: Delete and Repaint appear only on the
+        // selected row, Delete first. Both wrappers carry stable
+        // debug selectors (the settings-tab pattern) so tests
+        // click the buttons by identity. Repaint disables and
+        // reports "Busy" while a bulk run owns the project; the
+        // legacy tooltip swaps to the same word.
         if self.selected {
-            row = row.child(
-                div()
-                    .debug_selector(move || delete_selector.clone())
-                    .child(
-                        Button::new(format!("layers-delete-{}", id.0))
-                            .danger()
-                            .xsmall()
-                            .icon(IconName::Trash)
-                            .tooltip("Delete patch")
-                            .accessibility_label("Delete patch")
-                            .on_click(move |event, window, cx| {
-                                on_delete(event, window, cx);
-                            }),
-                    ),
-            );
+            row = row
+                .child(
+                    div()
+                        .debug_selector(move || delete_selector.clone())
+                        // The action owns presses inside it: keep the
+                        // row's select/deselect toggle from seeing the
+                        // press that activates Delete (the legacy row's
+                        // buttons captured clicks before the outer
+                        // mouse_area; #295).
+                        .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            Button::new(format!("layers-delete-{}", id.0))
+                                .danger()
+                                .xsmall()
+                                .icon(IconName::Trash)
+                                .tooltip("Delete patch")
+                                .accessibility_label("Delete patch")
+                                .on_click(move |event, window, cx| {
+                                    on_delete(event, window, cx);
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .debug_selector(move || repaint_selector.clone())
+                        // Same press ownership as Delete: activating
+                        // Repaint must not toggle the row selection
+                        // (the legacy buttons captured clicks before
+                        // the outer mouse_area; #295).
+                        .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            Button::new(format!("layers-repaint-{}", id.0))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::RefreshCw)
+                                .tooltip(if self.busy { "Busy" } else { "Repaint" })
+                                .accessibility_label("Repaint patch")
+                                .disabled(self.busy)
+                                .on_click(move |event, window, cx| {
+                                    on_repaint(event, window, cx);
+                                }),
+                        ),
+                );
         }
         row
     }
@@ -307,7 +374,10 @@ impl RenderOnce for LayerRow {
 mod tests {
     use easyscanlate_model::InpaintId;
 
-    use super::{LayerRowData, layer_delete_selector, layer_row_selector, row_height};
+    use super::{
+        LayerRowData, layer_delete_selector, layer_repaint_selector, layer_row_selector,
+        row_height,
+    };
     use gpui_kit::{Pixels, px};
 
     #[test]
@@ -353,6 +423,7 @@ mod tests {
         // never the key.
         assert_eq!(layer_row_selector(InpaintId(7)), "layer-row-7");
         assert_eq!(layer_delete_selector(InpaintId(7)), "layer-delete-7");
+        assert_eq!(layer_repaint_selector(InpaintId(7)), "layer-repaint-7");
         assert_eq!(
             layer_row_selector(InpaintId(7)),
             layer_row_selector(InpaintId(7))

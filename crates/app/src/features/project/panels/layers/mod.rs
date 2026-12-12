@@ -32,7 +32,9 @@
 //!   parity: ui/src/panel/inpaint.rs selected delete ->
 //!   None, unlike the Results panel's advance-to-successor),
 //!   and reports SelectionChanged(None) once. Deleting any
-//!   other patch leaves the selection on its id.
+//!   other patch leaves the selection on its id. A press on
+//!   the already-selected row likewise clears the selection
+//!   (legacy InpaintClicked(None), inpaint.rs:264-271).
 //!
 //! Observation (coding-guides: retained panel entity):
 //! - observe(ProjectModel) redraws on every notification and
@@ -79,12 +81,17 @@
 //! panel and rail switches can never disagree. Rows dim
 //! while hidden (legacy eye-off parity) but stay listed.
 //!
-//! Out of scope here (issue #129): inpaint execution (the
-//! legacy Repaint action), viewer layer painting and
-//! thumbnails from runtime pixels (Phase 5 PageCache), and
-//! busy-state gating of row actions until the run entities
-//! land. Delete is the one row action, exactly as the
-//! legacy selected row offers it first.
+//! Row actions: Delete and Repaint, the legacy selected-row
+//! pair (delete first). Delete stays panel-owned (the editor
+//! drops the cache layer and retained save file); Repaint
+//! reports intent through RepaintRequested because execution
+//! needs the editor's EngineDispatch and run entity. The
+//! panel mirrors the editor's bulk-busy predicate
+//! (set_bulk_busy, a one-way render-time push) and disables
+//! Repaint while any bulk run owns the project, the legacy
+//! enabled state (issue #293). Viewer layer painting and
+//! thumbnails from runtime pixels (Phase 5 PageCache) remain
+//! out of scope.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -105,8 +112,10 @@ use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, PANEL_LABEL_SIZE, PANEL_SMAL
 mod row;
 
 #[allow(unused_imports)]
-pub(crate) use row::{LayerRow, LayerRowData, layer_delete_selector, layer_row_selector};
-use row::{LayerDeleteHandler, LayerMouseDownHandler, row_height};
+pub(crate) use row::{
+    LayerRow, LayerRowData, layer_delete_selector, layer_repaint_selector, layer_row_selector,
+};
+use row::{LayerDeleteHandler, LayerMouseDownHandler, LayerRepaintHandler, row_height};
 
 /// Stable persisted name of the Layers panel. Once chosen,
 /// never change it: saved Dock layouts key on it (owned by
@@ -162,6 +171,16 @@ pub(crate) enum LayersPanelEvent {
         image_id: ImageId,
         bounds: [f32; 4],
     },
+    /// The selected row's Repaint action requested a fresh
+    /// inpaint over that patch's bounds. The editor owns the
+    /// engine wiring and run entity; the patch is replaced only
+    /// when the fresh unit commits. Addressed by stable id plus
+    /// the owning page and per-page ordinal the run consumes.
+    RepaintRequested {
+        id: InpaintId,
+        image_id: ImageId,
+        ordinal: usize,
+    },
 }
 
 /// File name of an image path, the legacy subtitle source.
@@ -190,6 +209,10 @@ pub(crate) struct LayersPanel {
     /// renders it for the header Switch and rows, written
     /// solely by sync_show_inpaint.
     show_inpaint: bool,
+    /// Bulk-run gate mirror (legacy bulk_busy): Repaint is
+    /// disabled while any editor run owns the project. Written
+    /// solely by set_bulk_busy at render time.
+    bulk_busy: bool,
     /// Cached VirtualList size table keyed by (row count,
     /// rem size): rebuilt only when either changes.
     cached_sizes: Option<(usize, Pixels, Rc<Vec<Size<Pixels>>>)>,
@@ -217,6 +240,7 @@ impl LayersPanel {
             has_images,
             selected: None,
             show_inpaint: true,
+            bulk_busy: false,
             cached_sizes: None,
             _subscriptions: vec![observed, subscribed],
         }
@@ -248,6 +272,54 @@ impl LayersPanel {
     /// Whether the panel-global inpaint layer is shown.
     pub(crate) fn show_inpaint(&self) -> bool {
         self.show_inpaint
+    }
+
+    /// Whether the editor's bulk-busy predicate currently gates
+    /// row actions.
+    pub(crate) fn bulk_busy(&self) -> bool {
+        self.bulk_busy
+    }
+
+    /// Mirror the editor-owned bulk-busy predicate into the
+    /// panel. One-way render-time push (the StylingPanel
+    /// set_inpaint_state pattern): no event, no second source of
+    /// truth, and no notify because the editor is already
+    /// building this frame.
+    pub(crate) fn set_bulk_busy(&mut self, busy: bool) {
+        self.bulk_busy = busy;
+    }
+
+    /// Whether a patch's Repaint action can start: the patch
+    /// must be the selection and no bulk run may be in flight
+    /// (legacy: selected row only, bulk_busy disables).
+    pub(crate) fn can_repaint(&self, id: InpaintId) -> bool {
+        self.selected == Some(id) && self.row_ix(id).is_some() && !self.bulk_busy
+    }
+
+    /// Report the selected row's Repaint intent. The panel does
+    /// not run inpaint itself: the editor owns the engine wiring
+    /// and InpaintRun, and the job replaces the patch only when
+    /// the fresh unit commits. Emits RepaintRequested with the
+    /// stable id, owning page, and the per-page ordinal the run
+    /// addresses; refuses without the selection or while busy.
+    pub(crate) fn request_repaint(&mut self, id: InpaintId, cx: &mut Context<Self>) -> bool {
+        if !self.can_repaint(id) {
+            return false;
+        }
+        let Some(row_ix) = self.row_ix(id) else {
+            return false;
+        };
+        let image_id = self.rows[row_ix].image_id;
+        let ordinal = self.rows[..row_ix]
+            .iter()
+            .filter(|row| row.image_id == image_id)
+            .count();
+        cx.emit(LayersPanelEvent::RepaintRequested {
+            id,
+            image_id,
+            ordinal,
+        });
+        true
     }
 
     /// Snapshot position of a patch, if present. Positions
@@ -494,9 +566,17 @@ impl LayersPanel {
         }
     }
 
-    /// Row press reported by LayerRow: left press selects.
+    /// Row press reported by LayerRow: left press selects,
+    /// and a press on the already-selected row clears the
+    /// selection (legacy row toggle, ui/src/panel/inpaint.rs:
+    /// 264-271; Iced sends InpaintClicked(None) for the
+    /// selected row).
     fn handle_row_mouse_down(&mut self, id: InpaintId, cx: &mut Context<Self>) {
-        self.select_patch(id, cx);
+        if self.selected == Some(id) {
+            self.clear_selection(cx);
+        } else {
+            self.select_patch(id, cx);
+        }
     }
 
     /// Select the snapshot row at `ix` (clamped) and scroll
@@ -713,6 +793,7 @@ impl Render for LayersPanel {
                     let data = this.rows[row_ix].clone();
                     let selected = this.selected == Some(data.id);
                     let visible = this.show_inpaint;
+                    let busy = this.bulk_busy();
                     let height = row_height(window.rem_size());
                     let entity = list_panel.clone();
                     let id = data.id;
@@ -729,8 +810,24 @@ impl Render for LayersPanel {
                                 this.delete_patch(id, cx);
                             });
                         });
-                            LayerRow::new(data, selected, visible, height, handler, on_delete)
-                                .into_any_element()
+                    let entity = list_panel.clone();
+                    let on_repaint: LayerRepaintHandler =
+                        Rc::new(move |_event: &ClickEvent, _window, cx| {
+                            entity.update(cx, |this, cx| {
+                                this.request_repaint(id, cx);
+                            });
+                        });
+                            LayerRow::new(
+                                data,
+                                selected,
+                                visible,
+                                height,
+                                handler,
+                                on_delete,
+                                on_repaint,
+                            )
+                            .bulk_busy(busy)
+                            .into_any_element()
                         }
                     };
                 })
@@ -771,7 +868,7 @@ mod tests {
 
     use super::{
         LAYERS_PANEL_SELECTOR, LAYERS_VISIBILITY_SELECTOR, LayersPanel, LayersPanelEvent,
-        layer_delete_selector, layer_row_selector,
+        layer_delete_selector, layer_repaint_selector, layer_row_selector,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
@@ -863,16 +960,21 @@ mod tests {
         })
     }
 
-    /// `debug_bounds` requires a `'static` selector; row and
-    /// delete selectors are runtime strings, so tests leak
-    /// one per row assertion (test-only, bounded by the row
-    /// count each test creates; the ResultsPanel precedent).
+    /// `debug_bounds` requires a `'static` selector; row,
+    /// delete, and repaint selectors are runtime strings, so
+    /// tests leak one per row assertion (test-only, bounded by
+    /// the row count each test creates; the ResultsPanel
+    /// precedent).
     fn row_selector_static(id: InpaintId) -> &'static str {
         Box::leak(layer_row_selector(id).into_boxed_str())
     }
 
     fn delete_selector_static(id: InpaintId) -> &'static str {
         Box::leak(layer_delete_selector(id).into_boxed_str())
+    }
+
+    fn repaint_selector_static(id: InpaintId) -> &'static str {
+        Box::leak(layer_repaint_selector(id).into_boxed_str())
     }
 
     fn row_drawn(vcx: &mut VisualTestContext, id: InpaintId) -> bool {
@@ -1062,6 +1164,143 @@ mod tests {
         assert!(!removed);
         cx.run_until_parked();
         assert_eq!(model_patch_ids(cx, &model), vec![ids[0], ids[2]]);
+        assert_eq!(events(cx, &recorder).len(), 3);
+    }
+
+    /// Acceptance (#295): clicking the already-selected row
+    /// deselects it (legacy row toggle, ui/src/panel/inpaint.rs:
+    /// 264-271), and the painted selection affordance - the
+    /// Delete action the row draws only while selected - agrees
+    /// with the retained selection in both directions.
+    #[gpui_kit::test]
+    fn clicking_the_selected_row_deselects_it(cx: &mut TestAppContext) {
+        let (model, _image1, _image2, ids) = model_with_patches(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        let recorder = recorder_on(cx, &panel);
+        draw(&mut vcx);
+
+        click_row(&mut vcx, ids[1]);
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.selected_patch()),
+            Some(ids[1])
+        );
+        assert!(
+            vcx.debug_bounds(delete_selector_static(ids[1])).is_some(),
+            "selected row paints the Delete action"
+        );
+
+        // A second press on the same row deselects; the painted
+        // affordance disappears with the selection.
+        click_row(&mut vcx, ids[1]);
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.selected_patch()),
+            None,
+            "second press clears the selection"
+        );
+        assert!(
+            vcx.debug_bounds(delete_selector_static(ids[1])).is_none(),
+            "deselected row paints no Delete action"
+        );
+        assert_eq!(
+            events(cx, &recorder),
+            vec![
+                LayersPanelEvent::SelectionChanged(Some(ids[1])),
+                LayersPanelEvent::SelectionChanged(None),
+            ]
+        );
+
+        // The row stays listed and a later press selects again.
+        assert!(row_drawn(&mut vcx, ids[1]));
+        click_row(&mut vcx, ids[1]);
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.selected_patch()),
+            Some(ids[1])
+        );
+        assert_eq!(events(cx, &recorder).len(), 3);
+    }
+
+    /// Acceptance (#293): Repaint is a selected-row action gated
+    /// by the editor's bulk-busy mirror. Without a selection the
+    /// control is absent and the request refuses; selecting shows
+    /// it and a click reports RepaintRequested with the stable
+    /// id, owning page, and per-page ordinal. While busy the
+    /// button stays drawn but disabled, and the direct seam
+    /// refuses as well.
+    #[gpui_kit::test]
+    fn repaint_requires_the_selection_and_the_bulk_idle_state(cx: &mut TestAppContext) {
+        let (model, image1, _image2, ids) = model_with_patches(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        let recorder = recorder_on(cx, &panel);
+        draw(&mut vcx);
+
+        // No selection: no Repaint control, no request.
+        assert!(
+            vcx.debug_bounds(repaint_selector_static(ids[0])).is_none(),
+            "unselected rows offer Delete only"
+        );
+        assert!(!panel.update(cx, |panel, cx| panel.request_repaint(ids[0], cx)));
+        cx.run_until_parked();
+        assert!(events(cx, &recorder).is_empty());
+
+        // Selected row: the control appears in the idle state.
+        panel.update(cx, |panel, cx| panel.select_patch(ids[1], cx));
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds(repaint_selector_static(ids[1])).is_some());
+        assert!(
+            vcx.debug_bounds(repaint_selector_static(ids[0])).is_none(),
+            "sibling rows stay Delete-only"
+        );
+        assert!(panel.update(cx, |panel, _cx| panel.can_repaint(ids[1])));
+        click_selector(&mut vcx, repaint_selector_static(ids[1]));
+        cx.run_until_parked();
+        assert_eq!(
+            events(cx, &recorder),
+            vec![
+                LayersPanelEvent::SelectionChanged(Some(ids[1])),
+                LayersPanelEvent::RepaintRequested {
+                    id: ids[1],
+                    image_id: image1,
+                    ordinal: 1,
+                },
+            ]
+        );
+
+        // Busy: the control stays drawn but disabled; a click
+        // emits nothing and the direct seam refuses.
+        panel.update(cx, |panel, _cx| panel.set_bulk_busy(true));
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert!(panel.update(cx, |panel, _cx| panel.bulk_busy()));
+        assert!(!panel.update(cx, |panel, _cx| panel.can_repaint(ids[1])));
+        assert!(vcx.debug_bounds(repaint_selector_static(ids[1])).is_some());
+        click_selector(&mut vcx, repaint_selector_static(ids[1]));
+        cx.run_until_parked();
+        assert_eq!(events(cx, &recorder).len(), 2, "disabled click emits nothing");
+        assert!(!panel.update(cx, |panel, cx| panel.request_repaint(ids[1], cx)));
+        cx.run_until_parked();
+        assert_eq!(events(cx, &recorder).len(), 2);
+
+        // Idle again: the same action reports once more.
+        panel.update(cx, |panel, _cx| panel.set_bulk_busy(false));
+        cx.run_until_parked();
+        draw(&mut vcx);
+        click_selector(&mut vcx, repaint_selector_static(ids[1]));
+        cx.run_until_parked();
+        assert_eq!(
+            events(cx, &recorder).last(),
+            Some(&LayersPanelEvent::RepaintRequested {
+                id: ids[1],
+                image_id: image1,
+                ordinal: 1,
+            })
+        );
         assert_eq!(events(cx, &recorder).len(), 3);
     }
 

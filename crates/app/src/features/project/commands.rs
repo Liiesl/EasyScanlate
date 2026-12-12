@@ -51,7 +51,8 @@ use super::editor_view::ProjectEditor;
 use super::runs::availability::{FeatureSet, Subsystem, availability};
 use super::toolbar::ManualToolMode;
 use super::viewer::focus::{
-    NUDGE_LARGE_STEP, NUDGE_STEP, NudgeSelection, VIEWER_KEY_CONTEXT, nudged_quad,
+    CancelDrag, NUDGE_LARGE_STEP, NUDGE_STEP, NudgeSelection, VIEWER_DRAG_ACTIVE_PREDICATE,
+    VIEWER_KEY_CONTEXT, nudged_quad,
 };
 
 /// Key context carried by the focused editor region. Bindings
@@ -401,6 +402,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
             Some(VIEWER_KEY_CONTEXT),
         ),
         KeyBinding::new("delete", DeleteEntry, Some(VIEWER_KEY_CONTEXT)),
+        // Escape cancels an in-flight viewer drag (#307). The
+        // predicate needs the panel root's drag=active fact,
+        // which it declares only while a drag machine owns the
+        // gesture, so Escape keeps its menu/overlay/ancestor
+        // meaning when the viewer is idle.
+        KeyBinding::new("escape", CancelDrag, Some(VIEWER_DRAG_ACTIVE_PREDICATE)),
     ]);
 }
 

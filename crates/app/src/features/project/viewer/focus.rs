@@ -2,9 +2,11 @@
 //! guide: focus.md, keybinding.md, action.md): the
 //! retained ViewerPanel FocusHandle tracked on the
 //! panel root, the "Viewer" key context carried by
-//! that same region, and the one new viewer-local
-//! command the project_editor action set does not
-//! already own (arrow nudge of the selected entry).
+//! that same region, and the viewer-local commands the
+//! project_editor action set does not already own: the
+//! arrow nudge of the selected entry (#146) and the
+//! Escape drag cancel (#307, eligible only while a drag
+//! machine owns the gesture).
 //!
 //! Delete, revert, and the view-mode switches stay
 //! the existing project_editor Actions (commands.rs,
@@ -39,12 +41,36 @@ use super::input::HitRegion;
 /// panel root the ProjectEditor handlers ancestor.
 pub(crate) const VIEWER_KEY_CONTEXT: &str = "Viewer";
 
+/// The same viewer context plus the drag=active fact, declared by the panel root
+/// while any drag machine owns the gesture (#307). The Escape binding's predicate
+/// requires that fact, so an idle viewer never shadows the Escape handling of an
+/// open menu, the inline editor, or an ancestor.
+pub(crate) const VIEWER_DRAG_KEY_CONTEXT: &str = "Viewer drag=active";
+
+/// Binding predicate for the Escape drag cancel: the Viewer context (an ancestor
+/// or the panel root) and the drag=active fact on that same focused region.
+pub(crate) const VIEWER_DRAG_ACTIVE_PREDICATE: &str = "Viewer && drag == active";
+
 /// Image-space nudge distance for one arrow press.
 /// Image px (not window px) so the step is the same
 /// at every zoom, like the #141 drag commits.
 pub(crate) const NUDGE_STEP: f32 = 1.0;
 /// Image-space nudge distance for Shift+arrow.
 pub(crate) const NUDGE_LARGE_STEP: f32 = 10.0;
+
+/// Escape while a viewer drag is in flight (#307):
+/// the panel cancels the machine that owns the
+/// gesture (move/resize, transform, or manual
+/// marquee), so the later release cannot commit and
+/// the live preview clears. Unit Action: the handler
+/// reads the in-flight machine from the retained
+/// viewer state; the binding is eligible only while
+/// the root declares VIEWER_DRAG_KEY_CONTEXT, so an
+/// idle viewer leaves Escape to overlays and
+/// ancestors.
+#[derive(Action, Clone, PartialEq, Debug)]
+#[action(namespace = viewer_focus, no_json)]
+pub(crate) struct CancelDrag;
 
 /// Arrow-key nudge of the selected entry, in image
 /// px. Data-carrying Action (dx/dy are the command

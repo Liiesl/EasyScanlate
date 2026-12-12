@@ -220,6 +220,9 @@ fn pick_button_down() -> bool {
 
 /// Convert a Win32 `COLORREF` (`0x00BBGGRR`) to RGBA
 /// bytes with full alpha. Pure; unit-tested everywhere.
+/// Gate: only the Windows eyedropper and the tests call it
+/// (#291).
+#[cfg(any(windows, test))]
 fn colorref_to_rgba(value: u32) -> [u8; 4] {
     [
         (value & 0xFF) as u8,

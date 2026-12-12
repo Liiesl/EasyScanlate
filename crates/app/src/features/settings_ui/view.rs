@@ -428,10 +428,13 @@ impl SettingsView {
     /// Close the dialog programmatically: emits Closed once,
     /// closes this dialog by its stored DialogId (even below
     /// a nested dialog), and restores focus to the stored
-    /// invoking control when one was given. Safe to call when
-    /// no dialog layer is open (a no-op, and it never calls
-    /// window.close_dialog speculatively, which would panic
-    /// on a window without the Root layer).
+    /// invoking control when one was given. The shell calls
+    /// this from its project-open funnel (#308), so a project
+    /// opened while Settings is up closes the dialog instead
+    /// of leaving it stacked over the new editor. Safe to call
+    /// when no dialog layer is open (a no-op, and it never
+    /// calls window.close_dialog speculatively, which would
+    /// panic on a window without the Root layer).
     pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.dialog_id.take() else {
             return;
@@ -906,6 +909,36 @@ mod tests {
         assert!(
             vcx.debug_bounds(super::super::tabs::advanced::ADVANCED_SECTION_SELECTOR).is_some(),
             "paths section must draw on the Advanced tab"
+        );
+    }
+
+    /// #303: the four independent booleans render as checkboxes
+    /// in the mounted settings view (General, then Updates) --
+    /// the legacy Iced `checkbox` control, not `Switch`.
+    #[gpui_kit::test]
+    fn independent_booleans_render_as_checkboxes(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let settings = default_settings(cx);
+            let translation_session = default_translation_session(cx);
+            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        for selector in [
+            "general-auto-style-detect",
+            "general-auto-sfx-filter",
+            "general-autosave-enabled",
+        ] {
+            assert!(vcx.debug_bounds(selector).is_some(), "{selector} must draw");
+        }
+
+        assert!(view.update(vcx, |view, cx| view.select_tab(SettingsTab::Updates, cx)));
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds(super::super::tabs::advanced::AUTO_CHECK_SELECTOR)
+                .is_some(),
+            "the Updates auto-check checkbox must draw"
         );
     }
 

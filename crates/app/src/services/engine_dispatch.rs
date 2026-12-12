@@ -21,15 +21,13 @@
 //! tail, minus the Iced Task batching. No polling: completion
 //! of a consumer task drives the next dispatch directly.
 //!
-//! Execution: a submitted job runs either on background_spawn
-//! (a future built by the caller's factory from the popped
-//! QueuedJob and the submit-time SettingsSnapshot) or on a
-//! dedicated bridge thread (a producer closure feeding
-//! EngineOutcomes over the bridge channel while the dispatch
-//! consumer delivers them). Blocking engine work therefore
-//! never runs on the foreground executor: the factory itself
-//! only captures payloads and builds the future; the future
-//! body is polled on the background executor.
+//! Execution: a submitted job runs on a dedicated bridge
+//! thread: a producer closure feeds EngineOutcomes over the
+//! bridge channel while the dispatch consumer delivers them.
+//! Blocking engine work therefore never runs on the foreground
+//! executor, and streaming engines (the OCR recv loop) send
+//! each outcome as it lands instead of returning one result at
+//! the end of the job.
 //!
 //! Snapshots (ADR-0001 D7): submit takes a SettingsSnapshot by
 //! value and stores it with the job. The snapshot is taken on
@@ -43,7 +41,11 @@
 //! WeakEntity captured at register_owner time. If the entity is
 //! gone (tab closed mid-run), the outcome is dropped and the
 //! queue slot still completes - weight is never leaked by a
-//! dead owner. Delivery happens before the slot completes, so
+//! dead owner. A threaded producer's channel close is itself
+//! delivered as the terminal `EngineOutcome::StreamClosed`
+//! before the slot completes, so a run whose producer exits
+//! early fails instead of waiting for units that never come.
+//! Delivery happens before the slot completes, so
 //! a handler may submit follow-up pipeline jobs into the freed
 //! capacity pattern legacy handlers used (complete-then-next
 //! dispatch runs after delivery returns).
@@ -58,8 +60,6 @@
 //! explicit dispatch_pending call that has an App context.
 
 use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -76,17 +76,6 @@ use crate::shell::services::EngineHandle;
 type OwnerSink =
     Arc<Mutex<Box<dyn FnMut(EngineOutcome, &mut AsyncApp) -> bool + Send + 'static>>>;
 
-/// Caller work factory for the background_spawn path: given the
-/// popped job and the submit-time snapshot, build the future to
-/// run off-foreground. The factory runs on the foreground at
-/// dispatch time and must only capture payloads / build the
-/// future - blocking work belongs in the future body.
-type WorkFactory = Box<
-    dyn FnOnce(QueuedJob, SettingsSnapshot) -> Pin<Box<dyn Future<Output = EngineOutcome> + Send>>
-        + Send
-        + 'static,
->;
-
 /// Caller producer for the bridge-thread path: runs wholly on a
 /// dedicated std thread, sending outcomes over the bridge. It
 /// receives the popped job and submit-time snapshot clones plus
@@ -97,38 +86,20 @@ type ThreadProducer = Box<
         + 'static,
 >;
 
-enum PendingWork {
-    Future(WorkFactory),
-    Threaded(ThreadProducer),
-}
-
-/// One popped job ready to run: a future for the background
-/// executor, or the receiver of its bridge-thread producer.
-enum Launch {
-    Future {
-        job_id: u64,
-        future: Pin<Box<dyn Future<Output = EngineOutcome> + Send>>,
-    },
-    Threaded {
-        job_id: u64,
-        owner: OwnerId,
-        rx: crate::services::bridge::BridgeReceiver<EngineOutcome>,
-    },
-}
-
-impl Launch {
-    fn job_id(&self) -> u64 {
-        match self {
-            Launch::Future { job_id, .. } => *job_id,
-            Launch::Threaded { job_id, .. } => *job_id,
-        }
-    }
+/// One popped job ready to run: the receiver of its bridge-thread
+/// producer plus the owner its outcomes deliver to and the kind
+/// carried by the terminal channel-close outcome.
+struct Launch {
+    job_id: u64,
+    owner: OwnerId,
+    kind: JobKind,
+    rx: crate::services::bridge::BridgeReceiver<EngineOutcome>,
 }
 
 struct JobSlot {
     owner: OwnerId,
     snapshot: SettingsSnapshot,
-    work: Option<PendingWork>,
+    work: Option<ThreadProducer>,
     cancel: Arc<AtomicBool>,
     task: Option<Task<()>>,
 }
@@ -218,33 +189,17 @@ impl EngineDispatch {
 
     /// Enqueue a job for owner and dispatch what fits.
     ///
-    /// The factory is stored with the job until the queue pops
+    /// The producer is stored with the job until the queue pops
     /// it; the snapshot travels with the slot, so queued jobs
     /// run against submit-time settings (see module docs).
+    /// Work runs on a dedicated bridge thread: the producer
+    /// streams EngineOutcomes over the bridge channel and the
+    /// job completes when the channel closes (producer returned
+    /// or every sender dropped). Streaming engines (OCR recv
+    /// loop parity) send each outcome as it lands; one-shot
+    /// stages send one outcome and return.
     /// Returns the queued job (its id correlates every delivered
     /// outcome) and the guard the run keeps in its task field.
-    pub(crate) fn submit<Fut>(
-        &self,
-        cx: &mut App,
-        owner: OwnerId,
-        kind: JobKind,
-        snapshot: SettingsSnapshot,
-        work: impl FnOnce(QueuedJob, SettingsSnapshot) -> Fut + Send + 'static,
-    ) -> (QueuedJob, JobGuard)
-    where
-        Fut: Future<Output = EngineOutcome> + Send + 'static,
-    {
-        let factory: WorkFactory =
-            Box::new(move |job, snap| Box::pin(work(job, snap)) as Pin<Box<dyn Future<Output = EngineOutcome> + Send>>);
-        self.submit_work(cx, owner, kind, snapshot, PendingWork::Future(factory))
-    }
-
-    /// Enqueue a job whose work runs on a dedicated bridge
-    /// thread: the producer streams EngineOutcomes over the
-    /// bridge channel and the job completes when the channel
-    /// closes (producer returned or every sender dropped).
-    /// Streaming engines (OCR recv loop parity) use this path;
-    /// one-shot builds use submit.
     pub(crate) fn submit_threaded(
         &self,
         cx: &mut App,
@@ -260,7 +215,7 @@ impl EngineDispatch {
         + 'static,
     ) -> (QueuedJob, JobGuard) {
         let boxed: ThreadProducer = Box::new(producer);
-        self.submit_work(cx, owner, kind, snapshot, PendingWork::Threaded(boxed))
+        self.submit_work(cx, owner, kind, snapshot, boxed)
     }
 
     fn submit_work(
@@ -269,7 +224,7 @@ impl EngineDispatch {
         owner: OwnerId,
         kind: JobKind,
         snapshot: SettingsSnapshot,
-        work: PendingWork,
+        work: ThreadProducer,
     ) -> (QueuedJob, JobGuard) {
         let job = self.engines.lock().queue.enqueue(owner, kind);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -299,25 +254,19 @@ impl EngineDispatch {
     /// fits the remaining weight or no work slot exists (a
     /// cancelled queued job is completed and skipped here).
     pub(crate) fn dispatch_pending(&self, cx: &mut App) {
-        while let Some(launch) = self.launch_next() {
-            let job_id = launch.job_id();
+        while let Some(Launch { job_id, owner, kind, mut rx }) = self.launch_next() {
             let this = self.clone();
-            let task = match launch {
-                Launch::Future { future, .. } => {
-                    cx.spawn(async move |cx| {
-                        let outcome = cx.background_spawn(future).await;
-                        this.finish_job(cx, job_id, Some(outcome));
-                    })
+            let task = cx.spawn(async move |cx| {
+                while let Some(outcome) = rx.recv().await {
+                    this.deliver(cx, owner, outcome);
                 }
-                Launch::Threaded { owner, mut rx, .. } => {
-                    cx.spawn(async move |cx| {
-                        while let Some(outcome) = rx.recv().await {
-                            this.deliver(cx, owner, outcome);
-                        }
-                        this.finish_job(cx, job_id, None);
-                    })
-                }
-            };
+                // The producer returned (or panicked): the
+                // channel close is this job's terminal outcome,
+                // so a run still waiting on units fails instead
+                // of hanging at pending > 0.
+                this.deliver(cx, owner, EngineOutcome::StreamClosed { job_id, owner, kind });
+                this.finish_job(cx, job_id);
+            });
             self.store_task(job_id, task);
         }
     }
@@ -327,43 +276,37 @@ impl EngineDispatch {
     /// foreground task, whose context is AsyncApp, not App).
     /// Same loop as dispatch_pending over the async context.
     fn dispatch_pending_async(&self, cx: &mut AsyncApp) {
-        while let Some(launch) = self.launch_next() {
-            let job_id = launch.job_id();
+        while let Some(Launch { job_id, owner, kind, mut rx }) = self.launch_next() {
             let this = self.clone();
-            let task = match launch {
-                Launch::Future { future, .. } => {
-                    cx.spawn(async move |cx| {
-                        let outcome = cx.background_spawn(future).await;
-                        this.finish_job(cx, job_id, Some(outcome));
-                    })
+            let task = cx.spawn(async move |cx| {
+                while let Some(outcome) = rx.recv().await {
+                    this.deliver(cx, owner, outcome);
                 }
-                Launch::Threaded { owner, mut rx, .. } => {
-                    cx.spawn(async move |cx| {
-                        while let Some(outcome) = rx.recv().await {
-                            this.deliver(cx, owner, outcome);
-                        }
-                        this.finish_job(cx, job_id, None);
-                    })
-                }
-            };
+                // The producer returned (or panicked): the
+                // channel close is this job's terminal outcome,
+                // so a run still waiting on units fails instead
+                // of hanging at pending > 0.
+                this.deliver(cx, owner, EngineOutcome::StreamClosed { job_id, owner, kind });
+                this.finish_job(cx, job_id);
+            });
             self.store_task(job_id, task);
         }
     }
 
-    /// Pop the next dispatchable job and prepare its launch:
-    /// the work future ready for background_spawn, or the
-    /// bridge receiver for a threaded producer (spawned here).
-    /// Returns None when no pending job fits the remaining
-    /// weight; cancelled queued jobs are completed and skipped.
+    /// Pop the next dispatchable job, spawn its bridge-thread
+    /// producer, and return the receiver for the dispatch
+    /// consumer. Returns None when no pending job fits the
+    /// remaining weight; cancelled queued jobs are completed and
+    /// skipped.
     fn launch_next(&self) -> Option<Launch> {
         loop {
             let job = self.engines.lock().queue.try_pop_dispatchable()?;
             let taken = {
                 let mut inner = self.lock_inner();
                 match inner.jobs.get_mut(&job.id) {
-                    Some(slot) => slot.work.take().map(|work| {
+                    Some(slot) => slot.work.take().map(|producer| {
                         (
-                            work,
+                            producer,
                             slot.snapshot.clone(),
                             slot.owner,
                             slot.cancel.clone(),
@@ -372,7 +315,7 @@ impl EngineDispatch {
                     None => None,
                 }
             };
-            let Some((work, snapshot, owner, cancel)) = taken else {
+            let Some((producer, snapshot, owner, cancel)) = taken else {
                 // Cancelled while queued (or never submitted
                 // through this service): free the reserved
                 // weight and keep scanning, legacy parity.
@@ -380,19 +323,12 @@ impl EngineDispatch {
                 continue;
             };
             let job_id = job.id;
-            return Some(match work {
-                PendingWork::Future(factory) => {
-                    let future = factory(job.clone(), snapshot);
-                    Launch::Future { job_id, future }
-                }
-                PendingWork::Threaded(producer) => {
-                    let rx = spawn_thread_with_cancel(
-                        move |tx, flag| producer(job.clone(), snapshot, tx, flag),
-                        cancel,
-                    );
-                    Launch::Threaded { job_id, owner, rx }
-                }
-            });
+            let kind = job.kind;
+            let rx = spawn_thread_with_cancel(
+                move |tx, flag| producer(job, snapshot, tx, flag),
+                cancel,
+            );
+            return Some(Launch { job_id, owner, kind, rx });
         }
     }
 
@@ -419,17 +355,11 @@ impl EngineDispatch {
         }
     }
 
-    /// Completion tail for one job: deliver its final outcome
-    /// (future path), detach its own consumer task handle,
-    /// complete the queue slot, and backfill dispatch.
-    fn finish_job(&self, cx: &mut AsyncApp, job_id: u64, outcome: Option<EngineOutcome>) {
-        let owner = {
-            let inner = self.lock_inner();
-            inner.jobs.get(&job_id).map(|slot| slot.owner)
-        };
-        if let (Some(outcome), Some(owner)) = (outcome, owner) {
-            self.deliver(cx, owner, outcome);
-        }
+    /// Completion tail for one job: detach its own consumer task
+    /// handle, complete the queue slot, and backfill dispatch.
+    /// Every outcome, including the terminal StreamClosed, was
+    /// delivered by the consumer loop before this runs.
+    fn finish_job(&self, cx: &mut AsyncApp, job_id: u64) {
         let slot = self.lock_inner().jobs.remove(&job_id);
         if let Some(mut slot) = slot {
             if let Some(task) = slot.task.take() {
@@ -550,10 +480,11 @@ mod tests {
 
     use gpui_kit::{AppContext as _, TestAppContext};
 
-    use easyscanlate_engine_pool::{EngineOutcome, JobKind, OcrMode, OwnerId};
+    use easyscanlate_engine_pool::{EngineOutcome, JobKind, OcrMode, OwnerId, QueuedJob};
     use easyscanlate_settings::InpaintBackend;
 
-    use crate::services::engine_dispatch::EngineDispatch;
+    use crate::services::bridge::BridgeSender;
+    use crate::services::engine_dispatch::{EngineDispatch, JobGuard};
     use crate::settings_state::{SettingsSnapshot, SettingsState};
     use crate::shell::services::EngineHandle;
 
@@ -589,60 +520,118 @@ mod tests {
         (probe, registration)
     }
 
+    /// Threaded producer that parks until a cancel path (guard
+    /// drop or owner cancel) sets its flag, so a dispatched job
+    /// holds its weight for as long as the test needs. Bounded so
+    /// a broken cancel cannot hang the test process.
+    fn park_until_cancelled(
+        _job: QueuedJob,
+        _snap: SettingsSnapshot,
+        _tx: BridgeSender<EngineOutcome>,
+        cancel: Arc<AtomicBool>,
+    ) {
+        for _ in 0..5_000 {
+            if cancel.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Wait (bounded) for a producer to finish before the test
+    /// polls its consumer: the deterministic test scheduler treats
+    /// a cross-thread wake as non-determinism.
+    fn wait_for(flag: &AtomicBool) {
+        for _ in 0..5_000 {
+            if flag.load(Ordering::SeqCst) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("producer thread never finished");
+    }
+
+    /// Submit one threaded job whose producer sends a unit
+    /// outcome, closes its channel, and flags completion. Callers
+    /// wait on the flag before polling, so no wake crosses threads.
+    fn submit_finished_thread_job(
+        cx: &mut TestAppContext,
+        dispatch: &EngineDispatch,
+        owner: OwnerId,
+        kind: JobKind,
+    ) -> (QueuedJob, JobGuard, Arc<AtomicBool>) {
+        let done = Arc::new(AtomicBool::new(false));
+        let done_in_producer = done.clone();
+        let (job, guard) = cx.update(|cx| {
+            dispatch.submit_threaded(
+                cx,
+                owner,
+                kind,
+                font_snapshot(18),
+                move |job, _snap, tx, _cancel| {
+                    let _ = tx.send(unit_outcome(&job));
+                    drop(tx);
+                    done_in_producer.store(true, Ordering::SeqCst);
+                },
+            )
+        });
+        (job, guard, done)
+    }
+
     #[gpui_kit::test]
     fn dispatch_respects_queue_priority_and_weight(cx: &mut TestAppContext) {
         let handle = EngineHandle::new();
         let dispatch = EngineDispatch::new(handle.clone());
         let owner = OwnerId(1);
-        let (probe, _registration) = register_probe(cx, &dispatch, owner);
+        let (_probe, _registration) = register_probe(cx, &dispatch, owner);
 
-        // A blocker job (OCR w4, never finishes) fills capacity
-        // so the remaining jobs are genuinely pending and the
-        // queue priority scan decides between them.
+        // Every producer parks on its cancel flag, so a dispatched
+        // job holds its weight until its guard drops. Dispatch
+        // decisions are then observed purely through the queue: no
+        // consumer is polled and no wake crosses threads.
         let (_blocker, blocker_guard) = cx.update(|cx| {
-            dispatch.submit(cx, owner, JobKind::Ocr(OcrMode::Auto), font_snapshot(18),
-                |_job, _snap| async move {
-                    std::future::pending::<EngineOutcome>().await
-                })
+            dispatch.submit_threaded(
+                cx,
+                owner,
+                JobKind::Ocr(OcrMode::Auto),
+                font_snapshot(18),
+                park_until_cancelled,
+            )
         });
-        let lama = cx.update(|cx| {
-            let (job, guard) = dispatch.submit(
+        let (lama, lama_guard) = cx.update(|cx| {
+            dispatch.submit_threaded(
                 cx,
                 owner,
                 JobKind::Inpaint(InpaintBackend::Lama),
                 font_snapshot(18),
-                |job, _snap| async move { unit_outcome(&job) },
-            );
-            (job, guard)
+                park_until_cancelled,
+            )
         });
-        let telea = cx.update(|cx| {
-            let (job, guard) = dispatch.submit(
+        // Telea (w1, prio 0) backfills the one free slot as it
+        // submits, ahead of the older Lama (w4, prio 5): the queue
+        // picks what fits, not FIFO.
+        let (_telea, telea_guard) = cx.update(|cx| {
+            dispatch.submit_threaded(
                 cx,
                 owner,
                 JobKind::Inpaint(InpaintBackend::Telea),
                 font_snapshot(18),
-                |job, _snap| async move { unit_outcome(&job) },
-            );
-            (job, guard)
+                park_until_cancelled,
+            )
         });
-        let styling = cx.update(|cx| {
-            let (job, guard) = dispatch.submit(
+        let (styling, styling_guard) = cx.update(|cx| {
+            dispatch.submit_threaded(
                 cx,
                 owner,
                 JobKind::Styling,
                 font_snapshot(18),
-                |job, _snap| async move { unit_outcome(&job) },
-            );
-            (job, guard)
+                park_until_cancelled,
+            )
         });
-        let _guards = (lama.1, telea.1, styling.1);
-        let lama = lama.0;
-        let telea = telea.0;
-        let styling = styling.0;
 
         // Synchronous submit-time state: blocker (w4) + backfilled
-        // Telea (w1, prio 0 despite Lama enqueued before it) fill
-        // the pool; Lama (w4) and Styling (w2) stay pending.
+        // Telea (w1) fill the pool; Lama (w4) and Styling (w2)
+        // stay pending in enqueue order.
         {
             let pool = handle.lock();
             assert_eq!(pool.queue.used_weight(), 5);
@@ -653,31 +642,40 @@ mod tests {
         }
 
         // Freeing the blocker backfills by priority, not FIFO:
-        // Styling (prio 1) runs before the older Lama (prio 5).
+        // Styling (prio 1) dispatches before the older Lama
+        // (prio 5), which then misses the w2 left behind.
         drop(blocker_guard);
         cx.update(|cx| dispatch.dispatch_pending(cx));
         {
             let pool = handle.lock();
+            assert_eq!(pool.queue.used_weight(), 3, "telea w1 + styling w2");
             assert_eq!(pool.queue.pending_len(), 1);
             assert_eq!(pool.queue.pending_jobs()[0].id, lama.id);
-            assert_eq!(pool.queue.used_weight(), 3, "telea w1 + styling w2");
         }
 
-        cx.run_until_parked();
+        // Telea's weight frees next; Lama (w4) still does not fit
+        // the w2 Styling holds.
+        drop(telea_guard);
+        cx.update(|cx| dispatch.dispatch_pending(cx));
+        {
+            let pool = handle.lock();
+            assert_eq!(pool.queue.used_weight(), 2, "styling w2");
+            assert_eq!(pool.queue.pending_len(), 1);
+            assert_eq!(pool.queue.pending_jobs()[0].id, lama.id);
+        }
 
-        // Lama, enqueued first among the three, delivers last:
-        // Telea backfilled ahead of it and Styling outranked it.
-        let delivered = probe.read_with(cx, |p, _cx| p.delivered.clone());
-        assert_eq!(delivered.len(), 3);
-        assert_eq!(delivered[2], lama.id, "lowest priority job delivers last");
-        let mut first_two = delivered[..2].to_vec();
-        first_two.sort_unstable();
-        let mut expected = vec![telea.id, styling.id];
-        expected.sort_unstable();
-        assert_eq!(first_two, expected);
-        let pool = handle.lock();
-        assert_eq!(pool.queue.used_weight(), 0);
-        assert_eq!(pool.queue.pending_len(), 0);
+        // With the pool empty, the lowest-priority job finally
+        // fits and dispatches.
+        drop(styling_guard);
+        cx.update(|cx| dispatch.dispatch_pending(cx));
+        {
+            let pool = handle.lock();
+            assert_eq!(pool.queue.used_weight(), 4, "lama w4");
+            assert_eq!(pool.queue.pending_len(), 0);
+        }
+
+        drop(lama_guard);
+        assert_eq!(handle.lock().queue.used_weight(), 0);
     }
 
     #[gpui_kit::test]
@@ -707,31 +705,37 @@ mod tests {
         });
 
         let recorded: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
-        let recorded_in_work = recorded.clone();
+        let recorded_in_producer = recorded.clone();
+        let done = Arc::new(AtomicBool::new(false));
+        let done_in_producer = done.clone();
         let (job, _guard) = cx.update(|cx| {
-            dispatch.submit(
+            dispatch.submit_threaded(
                 cx,
                 owner,
                 JobKind::Styling,
                 snapshot,
-                move |job, snap| {
-                    let recorded = recorded_in_work.clone();
-                    async move {
-                        *recorded.lock().expect("record poisoned") =
-                            Some(snap.settings().ui_font_size);
-                        unit_outcome(&job)
-                    }
+                move |job, snap, tx, _cancel| {
+                    *recorded_in_producer.lock().expect("record poisoned") =
+                        Some(snap.settings().ui_font_size);
+                    let _ = tx.send(unit_outcome(&job));
+                    drop(tx);
+                    done_in_producer.store(true, Ordering::SeqCst);
                 },
             )
         });
 
+        wait_for(&done);
         cx.run_until_parked();
         assert_eq!(
             *recorded.lock().expect("record poisoned"),
             Some(20),
             "background work reads the submit-time snapshot, never live GPUI state"
         );
-        assert_eq!(probe.read_with(cx, |p, _cx| p.delivered.clone()), vec![job.id]);
+        assert_eq!(
+            probe.read_with(cx, |p, _cx| p.delivered.clone()),
+            vec![job.id, job.id],
+            "the unit outcome and the terminal channel-close outcome deliver"
+        );
     }
 
     #[gpui_kit::test]
@@ -778,62 +782,101 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn closed_thread_channel_completes_the_job_and_dispatches_the_next(cx: &mut TestAppContext) {
+    fn closed_thread_channel_completes_the_job_and_frees_its_slot(cx: &mut TestAppContext) {
         let handle = EngineHandle::new();
         let dispatch = EngineDispatch::new(handle.clone());
         let owner = OwnerId(4);
         let (probe, _registration) = register_probe(cx, &dispatch, owner);
 
-        // First OCR job (w4) runs on a bridge thread that streams
-        // its outcome, closes its channel, and signals BEFORE
-        // the consumer is ever polled - deterministic under the
-        // GPUI test scheduler, which panics on cross-thread
-        // wake activity (the wake-on-close path itself is pinned
-        // by the pure bridge tests). The second OCR job (w4)
-        // stays queued until the first slot completes.
+        let (first, _guard1, first_done) = submit_finished_thread_job(
+            cx,
+            &dispatch,
+            owner,
+            JobKind::Ocr(OcrMode::Auto),
+        );
+        assert_eq!(handle.lock().queue.used_weight(), 4);
+        wait_for(&first_done);
+        cx.run_until_parked();
+        assert_eq!(
+            probe.read_with(cx, |p, _cx| p.delivered.clone()),
+            vec![first.id, first.id],
+            "streamed outcome delivers, channel closure completes the job"
+        );
+        {
+            let pool = handle.lock();
+            assert_eq!(pool.queue.used_weight(), 0);
+            assert_eq!(pool.queue.pending_len(), 0);
+        }
+
+        // The freed slot accepts the next submit immediately.
+        let (second, _guard2, second_done) = submit_finished_thread_job(
+            cx,
+            &dispatch,
+            owner,
+            JobKind::Ocr(OcrMode::Manual),
+        );
+        assert_eq!(handle.lock().queue.used_weight(), 4);
+        wait_for(&second_done);
+        cx.run_until_parked();
+        assert_eq!(
+            probe.read_with(cx, |p, _cx| p.delivered.clone()),
+            vec![first.id, first.id, second.id, second.id],
+            "each streamed outcome and its channel-close outcome deliver, and the next job reuses the freed slot"
+        );
+        assert_eq!(handle.lock().queue.used_weight(), 0);
+        assert_eq!(handle.lock().queue.pending_len(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn channel_close_delivers_the_terminal_stream_outcome(cx: &mut TestAppContext) {
+        struct CloseProbe {
+            closed: Vec<u64>,
+        }
+
+        let handle = EngineHandle::new();
+        let dispatch = EngineDispatch::new(handle.clone());
+        let owner = OwnerId(5);
+        let probe = cx.new(|_| CloseProbe { closed: Vec::new() });
+        let _registration = dispatch.register_owner(
+            owner,
+            probe.downgrade(),
+            |probe, outcome, _cx| {
+                if let EngineOutcome::StreamClosed { job_id, .. } = outcome {
+                    probe.closed.push(job_id);
+                }
+            },
+        );
+
+        // The producer exits before sending any unit: the channel
+        // close is the only terminal signal the owner receives.
         let done = Arc::new(AtomicBool::new(false));
         let done_in_producer = done.clone();
-        let (first, _guard1) = cx.update(|cx| {
+        let (job, _guard) = cx.update(|cx| {
             dispatch.submit_threaded(
                 cx,
                 owner,
-                JobKind::Ocr(OcrMode::Auto),
+                JobKind::Segment,
                 font_snapshot(18),
-                move |job, _snap, tx, _cancel| {
-                    let _ = tx.send(unit_outcome(&job));
+                move |_job, _snap, tx, _cancel| {
+                    // Close the channel before signaling so the
+                    // consumer never parks on an open channel
+                    // (the test scheduler forbids cross-thread
+                    // wake activity).
                     drop(tx);
                     done_in_producer.store(true, Ordering::SeqCst);
                 },
             )
         });
-        let (second, _guard2) = cx.update(|cx| {
-            dispatch.submit(
-                cx,
-                owner,
-                JobKind::Ocr(OcrMode::Manual),
-                font_snapshot(18),
-                |job, _snap| async move { unit_outcome(&job) },
-            )
-        });
-        assert_eq!(handle.lock().queue.pending_len(), 1);
-        for _ in 0..5_000 {
-            if done.load(Ordering::SeqCst) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert!(done.load(Ordering::SeqCst), "producer closed its channel");
+        wait_for(&done);
 
         cx.run_until_parked();
         assert_eq!(
-            probe.read_with(cx, |p, _cx| p.delivered.clone()),
-            vec![first.id, second.id],
-            "streamed outcome delivers, closed channel completes job one, job two dispatches"
+            probe.read_with(cx, |probe, _cx| probe.closed.clone()),
+            vec![job.id],
+            "the closed bridge channel delivers the terminal StreamClosed outcome"
         );
         let pool = handle.lock();
         assert_eq!(pool.queue.used_weight(), 0);
         assert_eq!(pool.queue.pending_len(), 0);
     }
-
-
 }

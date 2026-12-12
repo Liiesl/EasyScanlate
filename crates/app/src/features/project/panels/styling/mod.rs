@@ -27,6 +27,14 @@
 //! silent no-op (no event, no dirty change). With no
 //! entry bound the controls are inert, as in legacy.
 //!
+//! Save and close (issue #309): the editor commits this
+//! working copy before every save, save-all, autosave and
+//! close decision, and its dirty flag includes
+//! `has_uncommitted_edits` until that commit lands, so an
+//! edit made without a selection change can neither be left
+//! out of the written `.mmtl` nor dropped by a clean-looking
+//! close.
+//!
 //! External style changes to the bound entry (engine runs,
 //! undo) are adopted on model observation: the committed
 //! snapshot refreshes and the control states re-sync on
@@ -85,6 +93,8 @@ use sections::{
 pub(crate) const STYLING_PANEL_NAME: &str = "StylingPanel";
 /// Debug selector for the Styling panel body.
 pub(crate) const STYLING_PANEL_SELECTOR: &str = "project-editor-styling-panel";
+/// Debug selector for the Auto Detect button (issue #292).
+pub(crate) const STYLING_AUTO_DETECT_SELECTOR: &str = "project-editor-styling-auto-detect";
 /// Empty-selection hint (legacy panel copy).
 const NO_SELECTION_HINT: &str = "Select a text entry in the image to style it.";
 
@@ -95,6 +105,10 @@ pub(crate) enum StylingPanelEvent {
     /// The Inpaint Background action half was pressed with a
     /// bound entry and no busy run (issue #263).
     InpaintBackgroundRequested,
+    /// The Auto Detect action was pressed with a bound entry
+    /// and no busy run (issue #292). The editor owns the
+    /// engine wiring and the StyleRun entity.
+    AutoDetectRequested,
 }
 
 /// Retained per-control states, created once in
@@ -248,7 +262,8 @@ pub(crate) struct StylingPanel {
     preset_menu_index: Option<usize>,
     /// Inpaint Background control state (issue #263), pushed
     /// by the editor before it renders the dock: the default
-    /// backend and whether a bulk run gates the action.
+    /// backend and whether a bulk run gates the action. The
+    /// same bulk flag gates Auto Detect (#292).
     inpaint_backend: InpaintBackend,
     inpaint_busy: bool,
     /// Shell settings entity for persisting the backend menu
@@ -517,6 +532,24 @@ impl StylingPanel {
         true
     }
 
+    /// Whether Auto Detect can start: an entry must be bound
+    /// and no bulk run may be in flight (legacy header_row's
+    /// can_auto = selected && !is_bulk_busy).
+    pub(crate) fn can_auto_detect(&self) -> bool {
+        self.bound_entry.is_some() && !self.inpaint_busy
+    }
+
+    /// Auto Detect press handler: gate on the bound entry and
+    /// bulk-busy state, then report the intent to the editor,
+    /// which owns the EngineWiring and the StyleRun entity.
+    pub(crate) fn request_auto_detect(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.can_auto_detect() {
+            return false;
+        }
+        cx.emit(StylingPanelEvent::AutoDetectRequested);
+        true
+    }
+
     /// Backend menu selection (legacy select-only): remember
     /// the backend and persist it, so the editor's next submit
     /// snapshot starts the chosen backend. Writes through the
@@ -567,7 +600,9 @@ impl StylingPanel {
     }
 
     /// Whether the working copy differs from the bound
-    /// entry's committed style.
+    /// entry's committed style. The editor routes this into
+    /// its dirty/close-guard input and commits it before every
+    /// save snapshot (issue #309).
     pub(crate) fn has_uncommitted_edits(&self) -> bool {
         self.bound_entry.is_some() && self.working != self.committed
     }
@@ -1053,7 +1088,9 @@ impl Render for StylingPanel {
             self.sync_controls(window, cx);
         }
         let enabled = self.bound_entry.is_some();
+        let auto_enabled = self.can_auto_detect();
         let panel = cx.entity();
+        let auto_panel = panel.clone();
         let style = self.working.clone();
         let controls = self.controls.clone();
         let mut body = div()
@@ -1075,12 +1112,21 @@ impl Render for StylingPanel {
                     )
                     .child(div().flex_1())
                     .child(
-                        Button::new("styling-auto-detect")
-                            .small()
-                            .icon(IconName::Sparkles)
-                            .label("Auto Detect")
-                            .tooltip("Auto detect style")
-                            .disabled(!enabled),
+                        div()
+                            .debug_selector(|| STYLING_AUTO_DETECT_SELECTOR.to_string())
+                            .child(
+                                Button::new("styling-auto-detect")
+                                    .small()
+                                    .icon(IconName::Sparkles)
+                                    .label("Auto Detect")
+                                    .tooltip("Auto detect style")
+                                    .disabled(!auto_enabled)
+                                    .on_click(move |_event, _window, cx| {
+                                        auto_panel.update(cx, |this, cx| {
+                                            this.request_auto_detect(cx);
+                                        });
+                                    }),
+                            ),
                     )
                     .child(
                         Button::new("styling-reset")
@@ -1593,6 +1639,45 @@ mod tests {
             panel.set_inpaint_state(InpaintBackend::Harmonic, false, None);
         });
         assert!(panel.update(cx, |panel, cx| panel.request_inpaint_background(cx)));
+        assert_eq!(styling_events(cx, &recorder).len(), 2);
+    }
+
+    /// Acceptance (#292): Auto Detect only reports a start
+    /// intent with a bound entry, and the pushed bulk-busy
+    /// state gates it until the run finishes.
+    #[gpui_kit::test]
+    fn auto_detect_press_requires_selection_and_idle(cx: &mut TestAppContext) {
+        let (model, _image, ids) = model_with_two_entries(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+        let recorder = cx.new(|cx| StylingEventRecorder::new(&panel, cx));
+
+        // No selection: the press is inert like the legacy
+        // disabled header action.
+        assert!(!panel.update(cx, |panel, cx| panel.request_auto_detect(cx)));
+        assert!(styling_events(cx, &recorder).is_empty());
+
+        // A bound entry with no busy run reports the intent once.
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[0]), cx));
+        assert!(panel.update(cx, |panel, cx| panel.request_auto_detect(cx)));
+        assert_eq!(
+            styling_events(cx, &recorder),
+            vec![super::StylingPanelEvent::AutoDetectRequested]
+        );
+
+        // A bulk run gates the action (legacy is_bulk_busy).
+        panel.update(cx, |panel, _cx| {
+            panel.set_inpaint_state(InpaintBackend::Harmonic, true, None);
+        });
+        assert!(!panel.update(cx, |panel, _cx| panel.can_auto_detect()));
+        assert!(!panel.update(cx, |panel, cx| panel.request_auto_detect(cx)));
+        assert_eq!(styling_events(cx, &recorder).len(), 1);
+
+        // Idle again: the press resumes.
+        panel.update(cx, |panel, _cx| {
+            panel.set_inpaint_state(InpaintBackend::Harmonic, false, None);
+        });
+        assert!(panel.update(cx, |panel, cx| panel.request_auto_detect(cx)));
         assert_eq!(styling_events(cx, &recorder).len(), 2);
     }
 

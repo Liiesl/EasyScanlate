@@ -41,9 +41,8 @@
 //! the base URL, exactly like the legacy rows. Nothing here
 //! logs a key.
 //!
-//! Descriptors: the registry accessors are settings-snapshot
-//! functions (registry.rs contract), so this slice covers the
-//! settings-backed fields -- 'last_provider' (the selected
+//! Descriptors: static search metadata only (#302), covering
+//! the settings-backed fields -- 'last_provider' (the selected
 //! provider the session boots from) and 'free_models_only'.
 //! The selected model lives only in the session entity (it is
 //! picker state, not a persisted setting), so it has no
@@ -84,7 +83,7 @@ use crate::settings_state::SettingsState;
 
 use super::super::connect::{CUSTOM_PROVIDER_IDS, ConnectDialog, ConnectDialogEvent};
 use super::super::navigation::SettingsTab;
-use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation, FieldValue};
+use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
 
 /// Tab heading (legacy stub title, kept).
 pub(crate) const TAB_TITLE: &str = "Translation";
@@ -147,14 +146,6 @@ pub(crate) fn connected_reconnect_selector(id: &str) -> String {
     format!("translation-connected-reconnect:{id}")
 }
 
-fn last_provider_value(settings: &Settings) -> FieldValue {
-    FieldValue::Choice(settings.last_provider.clone().unwrap_or_default())
-}
-
-fn free_models_only_value(settings: &Settings) -> FieldValue {
-    FieldValue::Bool(settings.free_models_only)
-}
-
 /// Field descriptors owned by this tab (see module docs):
 /// the settings-backed provider selection and free-only
 /// filter, in legacy card order.
@@ -166,7 +157,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["provider", "gateway", "service", "connect", "translation"],
         control_kind: ControlKind::Select,
         validation: FieldValidation::NonEmpty,
-        value_accessor: last_provider_value,
     },
     FieldDescriptor {
         id: "free_models_only",
@@ -175,7 +165,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["free", "paid", "filter", "models"],
         control_kind: ControlKind::Switch,
         validation: FieldValidation::None,
-        value_accessor: free_models_only_value,
     },
 ];
 
@@ -941,22 +930,8 @@ mod tests {
         assert_eq!(DESCRIPTORS[0].validation, FieldValidation::NonEmpty);
         assert_eq!(DESCRIPTORS[1].control_kind, ControlKind::Switch);
         assert_eq!(DESCRIPTORS[1].validation, FieldValidation::None);
-
-        let mut settings = Settings::default();
-        assert_eq!(
-            DESCRIPTORS[0].value(&settings),
-            FieldValue::Choice(String::new())
-        );
-        assert!(
-            !DESCRIPTORS[0].validation.permits(&FieldValue::Choice(String::new()))
-        );
-        settings.last_provider = Some("deepseek".to_string());
-        settings.free_models_only = true;
-        assert_eq!(
-            DESCRIPTORS[0].value(&settings),
-            FieldValue::Choice("deepseek".to_string())
-        );
-        assert_eq!(DESCRIPTORS[1].value(&settings), FieldValue::Bool(true));
+        // #302: descriptors carry metadata only; the tab
+        // reads and commits through the settings entity.
     }
 
     #[test]

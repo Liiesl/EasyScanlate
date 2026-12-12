@@ -689,8 +689,10 @@ mod tests {
     use easyscanlate_translation::{CompatKind, Model, ModelWire};
     use easyscanlate_translation_session::TranslationSession as SessionEntity;
     use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt as _;
 
     use super::super::editor_view::ProjectEditor;
+    use super::super::runs::translate::TranslateRunStatus;
     use super::*;
 
     fn quad() -> Quad {
@@ -859,6 +861,23 @@ mod tests {
         (model, image_id, entry_id)
     }
 
+    /// Two entries on one image, so a partial batch failure can
+    /// retain exactly one failure and leave one success.
+    fn model_with_two_entries(
+        cx: &mut TestAppContext,
+    ) -> (Entity<ProjectModel>, ImageId, Vec<EntryId>) {
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let image_id = model.update(cx, |model, cx| {
+            model.add_image("page1.png", 100.0, 200.0, cx)
+        });
+        let ids = model
+            .update(cx, |model, cx| {
+                model.append_ocr_for_image(image_id, vec![new_entry("one"), new_entry("two")], cx)
+            })
+            .expect("two entries");
+        (model, image_id, ids)
+    }
+
     fn custom_payload(session: &Entity<SessionEntity>, cx: &mut TestAppContext) -> TranslatePayload {
         let (provider_id, model_id) = cx.update(|cx| {
             let session = session.read(cx);
@@ -1025,5 +1044,106 @@ mod tests {
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].entry_id, entry_id);
         assert!(failures[0].reason.contains("base URL"));
+    }
+
+    /// Acceptance (#297): a partial batch failure retains one
+    /// entry failure; the panel's Retry failed action
+    /// re-dispatches exactly that entry under the run's
+    /// retained target. The busy gate clears when the retry
+    /// completes, even though the retry failed again, so a
+    /// second retry stays available and the successful sibling
+    /// is never re-translated.
+    #[gpui_kit::test]
+    fn editor_panel_retry_failed_redispatches_only_failures_and_clears_busy(
+        cx: &mut TestAppContext,
+    ) {
+        let (model, _image_id, ids) = model_with_two_entries(cx);
+        let session = custom_session(cx);
+        cx.update(crate::bootstrap::init_app);
+        let (editor, mut vcx) = cx.add_window_view(|window, cx| {
+            ProjectEditor::new_with_session(window, model.clone(), session.clone(), cx)
+        });
+
+        let panel = editor.read_with(vcx, |editor, _cx| editor.results_panel().clone());
+        panel.update(vcx, |panel, cx| panel.request_translate(cx));
+
+        let run = editor.read_with(vcx, |editor, _cx| editor.translate_run().clone());
+        let first_run = run.read_with(vcx, |run, _cx| run.run_id());
+        let accepted = run.update(vcx, |run, cx| {
+            run.finish_batch(
+                first_run,
+                Ok(vec![String::new(), "dos".to_string()]),
+                &model,
+                cx,
+            )
+        });
+        assert!(accepted, "the first batch completes with one failure");
+
+        // The editor pushes the run's retained failures into the
+        // results panel at the top of its render.
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+        panel.read_with(vcx, |panel, _cx| {
+            assert_eq!(panel.translation_failures().len(), 1);
+            assert!(panel.retry_failed_enabled(), "idle retry is available");
+        });
+
+        panel.update(vcx, |panel, cx| panel.request_retry_failed(cx));
+        let retry_run = run.read_with(vcx, |run, _cx| run.run_id());
+        assert_eq!(retry_run, first_run + 1);
+        assert_eq!(
+            run.read_with(vcx, |run, _cx| run.status().clone()),
+            TranslateRunStatus::Running {
+                run_id: retry_run,
+                total: 1,
+            },
+            "only the retained failure re-dispatches"
+        );
+
+        // Complete the retry as a second failure so the retained
+        // row survives to prove the busy gate released.
+        let accepted = run.update(vcx, |run, cx| {
+            run.finish_batch(retry_run, Ok(vec![String::new()]), &model, cx)
+        });
+        assert!(accepted, "the retry completes");
+        assert!(
+            !editor.read_with(vcx, |editor, cx| editor.translate_running(cx)),
+            "the translation run is no longer busy"
+        );
+
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+        panel.read_with(vcx, |panel, _cx| {
+            assert_eq!(panel.translation_failures().len(), 1);
+            assert!(
+                panel.retry_failed_enabled(),
+                "busy cleared, so retry is available again"
+            );
+        });
+
+        let target_profile = run.read_with(vcx, |run, _cx| {
+            run.target()
+                .map(|target| target.target_profile_name.clone())
+                .expect("retained target")
+        });
+        model.read_with(vcx, |model, _cx| {
+            let project = model.project();
+            let profile_id = project
+                .profiles
+                .find_by_name(&target_profile)
+                .expect("target profile");
+            let profile = project
+                .profiles
+                .iter()
+                .find(|profile| profile.id == profile_id)
+                .expect("profile");
+            assert_eq!(profile.translation_of(ids[0]), None);
+            assert_eq!(
+                profile.translation_of(ids[1]),
+                Some("dos"),
+                "the successful sibling is never re-translated"
+            );
+        });
+        run.update(vcx, |run, cx| run.cancel(cx));
     }
 }

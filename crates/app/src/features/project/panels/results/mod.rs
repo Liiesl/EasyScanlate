@@ -34,7 +34,9 @@
 //! no per-row entities. There is no custom scroll-measurement
 //! operation: scrolling to an entry goes through the scroll
 //! handle's scroll_to_item, whose offsets come from the size
-//! table.
+//! table. Revealing a row (scroll_to_entry) centers it only
+//! when it is not fully on screen, the legacy scroll_to_row
+//! policy, so a row the user can already see never jumps.
 //!
 //! Selection is an Option<EntryId>, never an index, so it is
 //! stable across reorder: the snapshot rebuild keeps the
@@ -49,7 +51,9 @@
 //! the editor (consumers arrive with #126 and later). The
 //! editor can also mirror a selection it owns (a viewer
 //! click) into the highlight through set_selected_entry,
-//! which never emits, so the two owners cannot loop.
+//! which never emits, so the two owners cannot loop; a
+//! changed mirror also reveals the row (issue #296), like
+//! the legacy handle_entry_clicked scroll.
 //!
 //! The controls slice (#126) mounts on this panel: the
 //! header mode switch (Edit/Translate in modes.rs), the
@@ -69,6 +73,15 @@
 //! shared TranslationSession, each in the same subscription
 //! that reports the pick.
 //!
+//! Translation failures (#297) land here too: the editor
+//! pushes the run's retained per-entry failures and its
+//! bulk-busy gate down before painting the panel, which
+//! renders a compact failed-count row with a Retry failed
+//! action. The action reports through RetryFailedRequested;
+//! the editor owns the retry dispatch under the failed run's
+//! retained target snapshot. The panel never reads the run
+//! entity (it stays editor-owned).
+//!
 //! Out of scope here: translation execution (#133) and
 //! the per-row action buttons (#130). Inline editing
 //! lands in edit.rs (#131): one retained PanelEditSession
@@ -84,6 +97,7 @@ use std::rc::Rc;
 use easyscanlate_model::{EntryId, ModelEvent, ProfileId};
 use easyscanlate_translation_session::{ModelGroup, TranslationSession};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::combobox::{ComboboxEvent, ComboboxState};
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
@@ -97,6 +111,7 @@ use gpui_kit::*;
 
 use crate::features::project::edit_session::PanelEditSession;
 use crate::features::project::model::ProjectModel;
+use crate::features::project::runs::translate::EntryFailure;
 
 mod controls;
 mod edit;
@@ -137,6 +152,10 @@ pub(crate) const NEW_PROFILE_SELECTOR: &str = "results-new-profile";
 pub(crate) const BASE_PICKER_SELECTOR: &str = "results-base-picker";
 /// Debug selector for the translate-mode target picker wrapper.
 pub(crate) const TARGET_PICKER_SELECTOR: &str = "results-target-picker";
+/// Debug selector for the compact translation-failure row.
+pub(crate) const FAILURES_ROW_SELECTOR: &str = "results-translation-failures";
+/// Debug selector wrapping the Retry failed action.
+pub(crate) const RETRY_FAILED_BUTTON_SELECTOR: &str = "results-retry-failed";
 
 /// Semantic events the panel reports to its owner (the
 /// editor). Selection is reported by stable EntryId, never
@@ -164,6 +183,11 @@ pub(crate) enum ResultsPanelEvent {
         /// The dispatch snapshot for the run.
         payload: TranslatePayload,
     },
+    /// The failed-count row's Retry failed action was pressed
+    /// (#297). The editor retries exactly the last run's
+    /// retained failures under its retained target snapshot;
+    /// the panel owns no dispatch state for it.
+    RetryFailedRequested,
 }
 
 /// The Results panel entity: retained list state over the
@@ -221,6 +245,16 @@ pub(crate) struct ResultsPanel {
     rows: Vec<EntryRowData>,
     /// Selected entry by stable id (never an index).
     selected: Option<EntryId>,
+    /// Per-entry failures of the last translation run,
+    /// pushed by the editor before it paints this panel (the
+    /// run is editor-owned; the panel never reads it). Drives
+    /// the compact failed-count row and its retry action.
+    failures: Vec<EntryFailure>,
+    /// Whole-project bulk-busy gate for the retry action,
+    /// pushed alongside the failures: true while any OCR,
+    /// pipeline, translate, segment, style, inpaint, or
+    /// export run owns the project (legacy bulk-action gate).
+    bulk_busy: bool,
     /// Open panel edit session, if any (#131): the single
     /// draft buffer for this panel, created on open and
     /// taken out on close (see edit.rs). Never created in
@@ -452,6 +486,8 @@ impl ResultsPanel {
             scroll_handle: VirtualListScrollHandle::new(),
             rows,
             selected: None,
+            failures: Vec::new(),
+            bulk_busy: false,
             edit_session: None,
             snapshot_version: 0,
             cached_sizes: None,
@@ -531,7 +567,10 @@ impl ResultsPanel {
     /// already owns that update and a second event would
     /// loop back into it; ids outside the visible snapshot
     /// are ignored, like select_entry, and None always
-    /// clears the highlight.
+    /// clears the highlight. A changed mirror reveals the
+    /// row too (issue #296): the viewer selected an entry,
+    /// so its Results row must be reachable without the user
+    /// hunting for it, exactly like legacy scroll_to_row.
     pub(crate) fn set_selected_entry(
         &mut self,
         selected: Option<EntryId>,
@@ -541,6 +580,9 @@ impl ResultsPanel {
         if self.selected != selected {
             self.selected = selected;
             cx.notify();
+            if let Some(id) = selected {
+                self.scroll_to_entry(id);
+            }
         }
     }
 
@@ -651,13 +693,48 @@ impl ResultsPanel {
         cx.notify();
     }
 
-    /// Scroll an entry into the viewport through the scroll
-    /// handle (offsets come from the size table; no custom
-    /// measurement). Unknown ids are silent no-ops.
+    /// Reveal an entry through the scroll handle (offsets
+    /// come from the size table; no custom measurement). A
+    /// fully visible row never moves; an off-screen row
+    /// centers in the viewport. This is the legacy
+    /// scroll_to_row policy (measure, no jump when visible,
+    /// otherwise center), so the viewer can reveal a row
+    /// without disorienting a list the user is reading.
+    /// Unknown ids are silent no-ops.
     pub(crate) fn scroll_to_entry(&self, id: EntryId) {
-        if let Some(ix) = self.row_ix(id) {
-            self.scroll_handle.scroll_to_item(ix, ScrollStrategy::Top);
+        let Some(ix) = self.row_ix(id) else {
+            return;
+        };
+        if self.row_is_fully_visible(ix) {
+            return;
         }
+        self.scroll_handle.scroll_to_item(ix, ScrollStrategy::Center);
+    }
+
+    /// Whether the snapshot row at `ix` is fully inside the
+    /// list viewport. The size table is the same one the
+    /// virtual list scrolls against, so row origin + current
+    /// scroll offset + viewport height is the geometry the
+    /// legacy measurement read from the row and panel bounds.
+    /// Offsets are negative as the list scrolls down.
+    fn row_is_fully_visible(&self, ix: usize) -> bool {
+        let Some((_, _, sizes)) = &self.cached_sizes else {
+            return false;
+        };
+        let Some(row) = sizes.get(ix) else {
+            return false;
+        };
+        let viewport_height = self.scroll_handle.bounds().size.height;
+        if viewport_height <= px(0.0) {
+            return false;
+        }
+        let mut top = px(0.0);
+        for size in &sizes[..ix] {
+            top += size.height;
+        }
+        let bottom = top + row.height;
+        let offset = self.scroll_handle.offset().y;
+        top + offset >= px(0.0) && bottom + offset <= viewport_height
     }
 
     /// Switch the panel mode. Entering Translate seeds the
@@ -839,6 +916,82 @@ impl ResultsPanel {
         if let Some(payload) = self.translate_payload(cx) {
             cx.emit(ResultsPanelEvent::RetranslateRequested { entry, payload });
         }
+    }
+
+    /// Replace the failure snapshot and bulk-busy gate pushed
+    /// by the editor before painting this panel. Notifies only
+    /// on an actual change; the editor calls this every frame,
+    /// so an unchanged run must stay write-free.
+    pub(crate) fn set_translation_failures(
+        &mut self,
+        failures: Vec<EntryFailure>,
+        bulk_busy: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.failures != failures || self.bulk_busy != bulk_busy {
+            self.failures = failures;
+            self.bulk_busy = bulk_busy;
+            cx.notify();
+        }
+    }
+
+    /// Retained per-entry failures of the last translation run.
+    pub(crate) fn translation_failures(&self) -> &[EntryFailure] {
+        &self.failures
+    }
+
+    /// The Retry failed action is available while the run has
+    /// retained failures and no bulk run owns the project.
+    pub(crate) fn retry_failed_enabled(&self) -> bool {
+        !self.failures.is_empty() && !self.bulk_busy
+    }
+
+    /// Dispatch the Retry failed intent through the panel event
+    /// seam. The editor re-checks the run's busy state and
+    /// retained target at dispatch, so a stale click is safe.
+    pub(crate) fn request_retry_failed(&mut self, cx: &mut Context<Self>) {
+        if self.retry_failed_enabled() {
+            cx.emit(ResultsPanelEvent::RetryFailedRequested);
+        }
+    }
+
+    /// Compact failed-count row: how many lines the last run
+    /// could not store, plus the bulk-busy-gated Retry failed
+    /// action. Rendered whenever failures are retained, in
+    /// either mode, above the list.
+    fn render_failure_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let failed = self.translation_failures().len();
+        let retry_enabled = self.retry_failed_enabled();
+        let panel = cx.entity();
+        let retry = Button::new("results-retry-failed")
+            .small()
+            .label("Retry failed")
+            .disabled(!retry_enabled)
+            .on_click(move |_event, _window, cx| {
+                panel.update(cx, |this, cx| this.request_retry_failed(cx));
+            });
+        div()
+            .debug_selector(|| FAILURES_ROW_SELECTOR.to_string())
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded(cx.theme().radius)
+            .bg(crate::shell::theme::panel_field_bg())
+            .px_2()
+            .py_1()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .text_color(cx.theme().warning)
+                    .child(format!("{failed} line(s) failed to translate.")),
+            )
+            .child(
+                div()
+                    .debug_selector(|| RETRY_FAILED_BUTTON_SELECTOR.to_string())
+                    .child(retry),
+            )
     }
 
     /// Delete one visible entry through the model (the per-row
@@ -1220,6 +1373,9 @@ impl Render for ResultsPanel {
                     ),
             );
         }
+        if !self.failures.is_empty() {
+            root = root.child(self.render_failure_row(cx));
+        }
         if self.rows.is_empty() {
             root = root.child(
                 div()
@@ -1354,11 +1510,13 @@ mod tests {
     use super::controls::ModelValue;
     use super::translate_bar::{TRANSLATE_BUTTON_SELECTOR, TranslatePayload};
     use super::{
-        NEW_PROFILE_SELECTOR, RESULTS_PANEL_SELECTOR, ResultsPanel, ResultsPanelEvent,
-        ResultsPanelMode, TargetProfileSelection, entry_row_selector, profile_created_status,
+        FAILURES_ROW_SELECTOR, NEW_PROFILE_SELECTOR, RESULTS_PANEL_SELECTOR,
+        RETRY_FAILED_BUTTON_SELECTOR, ResultsPanel, ResultsPanelEvent, ResultsPanelMode,
+        TargetProfileSelection, entry_row_selector, profile_created_status,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
+    use crate::features::project::runs::translate::EntryFailure;
 
     /// Test observer for the panel's semantic events.
     struct Recorder {
@@ -1666,6 +1824,72 @@ mod tests {
         );
     }
 
+    /// Acceptance (#296): a mirrored viewer selection
+    /// reveals its Results row through scroll_to_entry - an
+    /// off-screen row centers, an already visible row never
+    /// moves - matching the legacy scroll_to_row policy.
+    #[gpui_kit::test]
+    fn mirrored_selection_reveals_off_screen_rows_only(cx: &mut TestAppContext) {
+        let specs: Vec<(String, f32)> = (0..200)
+            .map(|i| (format!("entry {i}"), i as f32 * 20.0))
+            .collect();
+        let spec_refs: Vec<(&str, f32)> =
+            specs.iter().map(|(text, y)| (text.as_str(), *y)).collect();
+        let (model, _image, ids) = model_with_entries(cx, &spec_refs);
+        let (panel, mut vcx) = panel_on(cx, model);
+        draw(&mut vcx);
+
+        let target: usize = 100;
+        assert!(
+            !row_drawn(&mut vcx, ids[target]),
+            "target row starts outside the drawn range"
+        );
+        let before = panel.update(cx, |panel, _cx| panel.scroll_handle.offset().y);
+
+        // The editor mirrors a viewer click through
+        // set_selected_entry, so this is the viewer path.
+        panel.update(cx, |panel, cx| {
+            panel.set_selected_entry(Some(ids[target]), cx);
+        });
+        for _ in 0..4 {
+            draw(&mut vcx);
+        }
+        assert!(row_drawn(&mut vcx, ids[target]), "revealed row drawn");
+        let (offset, viewport, origin, row_height) = panel.update(cx, |panel, _cx| {
+            let (_, _, sizes) = panel
+                .cached_sizes
+                .as_ref()
+                .expect("render built the size table");
+            let origin: f32 = sizes[..target].iter().map(|size| f32::from(size.height)).sum();
+            (
+                f32::from(panel.scroll_handle.offset().y),
+                f32::from(panel.scroll_handle.bounds().size.height),
+                origin,
+                f32::from(sizes[target].height),
+            )
+        });
+        assert!(
+            offset < f32::from(before),
+            "the list scrolled to the revealed row: {before:?} -> {offset}"
+        );
+        let row_center = origin + row_height / 2.0 + offset;
+        assert!(
+            (row_center - viewport / 2.0).abs() <= 1.0,
+            "an off-screen row centers in the viewport: row center {row_center}, viewport center {}",
+            viewport / 2.0
+        );
+
+        // A row already on screen never moves the list.
+        panel.update(cx, |panel, cx| {
+            panel.set_selected_entry(Some(ids[target - 1]), cx);
+        });
+        for _ in 0..2 {
+            draw(&mut vcx);
+        }
+        let after = panel.update(cx, |panel, _cx| f32::from(panel.scroll_handle.offset().y));
+        assert_eq!(after, offset, "an already-visible row does not jump");
+    }
+
     /// Acceptance (#126): the mode switch preserves the
     /// retained language/base/target across an
     /// Edit -> Translate -> Edit round trip.
@@ -1925,6 +2149,71 @@ mod tests {
                     target: TargetProfileSelection::AutoPlaceholder("English(auto)".to_string()),
                 },
             }]
+        );
+    }
+
+    /// Acceptance (#297): retained failures render a compact
+    /// count row; the Retry failed action is disabled while a
+    /// bulk run owns the project and emits RetryFailedRequested
+    /// when idle.
+    #[gpui_kit::test]
+    fn retry_failed_row_gates_on_bulk_busy_and_emits(cx: &mut TestAppContext) {
+        let (model, image_id, ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let session = session_on(cx);
+        let (panel, mut vcx) = panel_with_session_on(cx, model, session);
+        let recorder = recorder_on(cx, &panel);
+        let failure = EntryFailure {
+            image_id,
+            entry_id: ids[0],
+            reason: "empty translation".to_string(),
+        };
+
+        panel.update(cx, |panel, cx| {
+            panel.set_translation_failures(vec![failure.clone()], true, cx);
+        });
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds(FAILURES_ROW_SELECTOR).is_some(),
+            "failures draw the compact row"
+        );
+        assert!(
+            !panel.update(cx, |panel, _cx| panel.retry_failed_enabled()),
+            "a bulk run disables retry"
+        );
+        let bounds = vcx
+            .debug_bounds(RETRY_FAILED_BUTTON_SELECTOR)
+            .expect("retry button drawn with failures");
+        vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            recorder.update(cx, |recorder, _cx| recorder.events.clone()).is_empty(),
+            "busy retry dispatches nothing"
+        );
+
+        panel.update(cx, |panel, cx| {
+            panel.set_translation_failures(vec![failure], false, cx);
+        });
+        draw(&mut vcx);
+        assert!(panel.update(cx, |panel, _cx| panel.retry_failed_enabled()));
+        let bounds = vcx
+            .debug_bounds(RETRY_FAILED_BUTTON_SELECTOR)
+            .expect("retry button drawn after busy clears");
+        vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            recorder.update(cx, |recorder, _cx| recorder.events.clone()),
+            vec![ResultsPanelEvent::RetryFailedRequested]
+        );
+
+        panel.update(cx, |panel, cx| {
+            panel.set_translation_failures(Vec::new(), false, cx);
+        });
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds(FAILURES_ROW_SELECTOR).is_none(),
+            "the row disappears when no failures remain"
         );
     }
 }

@@ -1651,6 +1651,18 @@ mod tests {
         }
     }
 
+    fn tiny_layer(bounds: [f32; 4]) -> PageInpaintLayer {
+        PageInpaintLayer::new(
+            bounds,
+            None,
+            Arc::new(RenderImage::new(vec![image::Frame::new(
+                RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 0, 255])),
+            )])),
+            2,
+            2,
+        )
+    }
+
     /// Model + cache + run with a hand-armed Running manual
     /// state and buffer, ready for synchronous on_outcome
     /// drives (no producer thread polling in tests).
@@ -1831,6 +1843,130 @@ mod tests {
             0
         );
         assert!(run.update(cx, |run, _cx| run.is_running()));
+    }
+
+    /// Acceptance (#293): a repaint commit installs the fresh
+    /// patch in the model and PageCache, then drops the
+    /// superseded layer by its captured bounds - one coherent
+    /// foreground step, leaving one patch and one layer with
+    /// the fresh identity/coordinates.
+    #[gpui_kit::test]
+    fn repaint_commit_replaces_model_and_cache_together(cx: &mut TestAppContext) {
+        let (model, cache, run, image_id) = armed_run(cx);
+        let old_bounds = [1.0, 1.0, 2.0, 2.0];
+        let old_id = model.update(cx, |model, cx| {
+            model.add_inpaint_patch_with_bounds_and_quad(image_id, old_bounds, None, cx)
+        });
+        cache.update(cx, |cache, cx| {
+            cache.append_inpaint_layer(image_id, tiny_layer(old_bounds), cx);
+        });
+        run.update(cx, |run, _cx| {
+            run.repaint_replaces = Some((image_id, old_id, old_bounds));
+        });
+
+        let fresh_bounds = [4.0, 5.0, 6.0, 7.0];
+        push_items(
+            &run,
+            cx,
+            vec![
+                PatchItem::Patches(vec![tiny_patch(image_id, fresh_bounds)]),
+                PatchItem::Done,
+            ],
+        );
+        run.update(cx, |run, cx| run.on_outcome(outcome(55), cx));
+
+        let patches = model.update(cx, |model, _cx| {
+            model.project().inpaint_patches().to_vec()
+        });
+        assert_eq!(patches.len(), 1, "the superseded patch is gone");
+        assert_ne!(patches[0].id, old_id, "the fresh patch has its own id");
+        assert_eq!(patches[0].bounds, fresh_bounds);
+        cache.update(cx, |cache, _cx| {
+            let layers = cache.get(image_id).expect("page").inpaint_layers();
+            assert_eq!(layers.len(), 1, "old layer replaced, not stacked");
+            assert_eq!(layers[0].bounds(), fresh_bounds);
+        });
+        assert!(
+            run.update(cx, |run, _cx| run.repaint_replaces.is_none()),
+            "replacement registered once"
+        );
+    }
+
+    /// Acceptance (#293): a cancelled or failed repaint keeps the
+    /// original patch and its cached pixels (the module's
+    /// replace-on-commit hardening over the legacy delete-first
+    /// order).
+    #[gpui_kit::test]
+    fn failed_repaint_keeps_the_original_patch_and_layer(cx: &mut TestAppContext) {
+        let (model, cache, run, image_id) = armed_run(cx);
+        let old_bounds = [1.0, 1.0, 2.0, 2.0];
+        let old_id = model.update(cx, |model, cx| {
+            model.add_inpaint_patch_with_bounds_and_quad(image_id, old_bounds, None, cx)
+        });
+        cache.update(cx, |cache, cx| {
+            cache.append_inpaint_layer(image_id, tiny_layer(old_bounds), cx);
+        });
+        run.update(cx, |run, _cx| {
+            run.repaint_replaces = Some((image_id, old_id, old_bounds));
+        });
+
+        push_items(
+            &run,
+            cx,
+            vec![PatchItem::Failed("model file missing".to_string())],
+        );
+        run.update(cx, |run, cx| run.on_outcome(outcome(55), cx));
+
+        let patches = model.update(cx, |model, _cx| {
+            model.project().inpaint_patches().to_vec()
+        });
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches[0].id, old_id, "the original keeps its identity");
+        assert_eq!(patches[0].bounds, old_bounds);
+        cache.update(cx, |cache, _cx| {
+            let layers = cache.get(image_id).expect("page").inpaint_layers();
+            assert_eq!(layers.len(), 1);
+            assert_eq!(layers[0].bounds(), old_bounds);
+        });
+        assert!(run.update(cx, |run, _cx| run.repaint_replaces.is_none()));
+    }
+
+    /// Acceptance (#293): the run seam refuses repaint while
+    /// another run owns it and when no patch sits at the
+    /// ordinal, minting no new run either time.
+    #[gpui_kit::test]
+    fn repaint_requests_refuse_without_a_patch_or_while_busy(cx: &mut TestAppContext) {
+        let (model, _cache, run, image_id) = armed_run(cx);
+        let dispatch = dispatch();
+        let snapshot = snapshot();
+        assert_eq!(
+            run.update(cx, |run, cx| run.repaint_patch(image_id, 0, &dispatch, &snapshot, cx)),
+            None,
+            "busy run rejects the repaint"
+        );
+        run.update(cx, |run, _cx| run.status = InpaintRunStatus::Idle);
+        assert_eq!(
+            run.update(cx, |run, cx| run.repaint_patch(image_id, 0, &dispatch, &snapshot, cx)),
+            None,
+            "no patch at the ordinal"
+        );
+        model.update(cx, |model, cx| {
+            model.add_inpaint_patch_with_bounds_and_quad(
+                image_id,
+                [1.0, 1.0, 2.0, 2.0],
+                None,
+                cx,
+            );
+        });
+        assert_eq!(
+            run.update(cx, |run, cx| run.repaint_patch(image_id, 9, &dispatch, &snapshot, cx)),
+            None,
+            "out-of-range ordinal"
+        );
+        assert!(matches!(
+            run.update(cx, |run, _cx| run.status().clone()),
+            InpaintRunStatus::Idle
+        ));
     }
 
     #[gpui_kit::test]

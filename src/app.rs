@@ -644,6 +644,10 @@ fn handle_engine_pool_message(
             }
         },
         EngineOutcome::UnitFinished { .. } => Task::none(),
+        // Only the GPUI dispatch service emits the terminal
+        // stream-close outcome; the legacy Iced stream reports
+        // its failure through TabMessage::SegmentStreamFailed.
+        EngineOutcome::StreamClosed { .. } => Task::none(),
     }
 }
 
