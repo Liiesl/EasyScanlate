@@ -16,7 +16,7 @@ path = "src/main.rs"
 # them. Both optional deps are Windows-target-only, so a default
 # (feature-on) build on Linux still compiles the stub paths.
 [features]
-default = ["file-assoc", "updates", "models"]
+default = ["file-assoc", "updates", "models", "segment"]
 file-assoc = ["dep:winreg"]
 updates = ["dep:velopack"]
 # UI-dev fake project tab (issue #94): empty on purpose, mirroring the
@@ -31,6 +31,11 @@ test-ui = []
 # run on. Default-on like the legacy root package's `models` switch;
 # lean test-ui builds skip both and the wizard's model list is empty.
 models = ["dep:easyscanlate-models", "dep:tokio"]
+# SFX segment filter (issue #150): enables the pool's segment
+# feature (easyscanlate-segment + run_segment_grid) so the
+# SegmentRun producer thread can build/cache/stream grids.
+# The engine still loads lazily at dispatch, never at boot.
+segment = ["easyscanlate-engine-pool/segment"]
 
 [dependencies]
 gpui-kit = { workspace = true }
