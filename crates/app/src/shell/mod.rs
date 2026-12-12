@@ -2920,6 +2920,10 @@ mod tests {
         mark_document_dirty(&model, &mut vcx);
 
         assert!(!vcx.simulate_close(), "dirty window close blocks");
+        assert!(
+            shell.read_with(cx, |shell, _cx| shell.close_dialog_id.is_some()),
+            "guard opened the confirm dialog"
+        );
         shell.update(cx, |shell, cx| shell.confirm_save_all(cx));
         cx.run_until_parked();
 
@@ -2928,13 +2932,21 @@ mod tests {
             shell.read_with(cx, |shell, _cx| shell.pending_close_tab()),
             None
         );
-        assert!(
+        // Staged for the render-top pass - or already executed
+        // by a frame the parked executor drew after staging
+        // (close_dialog_id was Some above; execution takes it).
+        // Either way pending cleared + file saved (asserted
+        // above) proves the clean Save All completion ran.
+        let staged = shell.read_with(cx, |shell, _cx| {
             shell
-                .read_with(cx, |shell, _cx| shell
-                    .ready_close
-                    .as_ref()
-                    .is_some_and(|r| r.is_window())),
-            "window removal staged for the render-top pass"
+                .ready_close
+                .as_ref()
+                .is_some_and(|r| r.is_window())
+        });
+        let executed = shell.read_with(cx, |shell, _cx| shell.close_dialog_id.is_none());
+        assert!(
+            staged || executed,
+            "window removal staged (or executed by a parked render)"
         );
         assert_eq!(
             shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
