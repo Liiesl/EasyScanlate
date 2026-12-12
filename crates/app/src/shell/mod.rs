@@ -3382,6 +3382,27 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// Topmost non-transparent fill painted over a button's center.
+    /// Kit buttons paint their variant background on the root quad,
+    /// and painted quads stay unclipped in scaled pixels, so a
+    /// dialog choice's fill can be asserted without rasterizing
+    /// the frame.
+    fn painted_button_fill(
+        cx: &mut gpui_kit::VisualTestContext,
+        bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+    ) -> gpui_kit::Background {
+        cx.update(|window, _cx| {
+            let center = bounds.center().scale(window.scale_factor());
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.bounds.contains(&center) && !quad.background.is_transparent())
+                .max_by_key(|quad| quad.order)
+                .map(|quad| quad.background)
+                .unwrap_or_else(|| panic!("a button fill is painted at {bounds:?}"))
+        })
+    }
+
     /// Document tab close actions (P4-03, #122): the tab-bar
     /// close button, context menu, and keyboard actions land on
     /// the shell close methods - clean tabs remove immediately
@@ -4166,6 +4187,8 @@ mod tests {
     /// Discard deletes the backup and notes the tab.
     #[gpui_kit::test]
     fn autosave_prompt_load_recovers_and_discard_clears(cx: &mut TestAppContext) {
+        use gpui_kit::component::ActiveTheme as _;
+
         use super::tab_bar::DocumentTabId;
         use crate::features::project::autosave::{
             AutosaveFound, write_autosave_in_root,
@@ -4225,6 +4248,23 @@ mod tests {
         assert!(
             later.left() - body.left() > body.right() - load.right(),
             "the footer group sits at the trailing edge: body {body:?}, Later {later:?}"
+        );
+
+        // DL-02: Discard keeps Iced's danger fill; Later stays neutral.
+        let discard = vcx
+            .debug_bounds(super::close_guard::AUTOSAVE_DISCARD_SELECTOR)
+            .expect("Discard button is drawn");
+        let danger_fill: gpui_kit::Background =
+            vcx.update(|_window, cx| cx.theme().tokens.button_danger.into());
+        assert_eq!(
+            painted_button_fill(&mut vcx, discard),
+            danger_fill,
+            "Discard paints the kit danger fill"
+        );
+        assert_ne!(
+            painted_button_fill(&mut vcx, later),
+            danger_fill,
+            "Later stays a neutral outline"
         );
 
         shell.update(cx, |shell, cx| shell.load_autosave(cx));
@@ -4357,6 +4397,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         use gpui_kit::AppContext as _;
+        use gpui_kit::component::ActiveTheme as _;
         use gpui_kit::{Modifiers, MouseButton, VisualTestContext, WindowOptions};
 
         fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
@@ -4412,11 +4453,9 @@ mod tests {
         let save_all = vcx
             .debug_bounds(super::close_guard::CLOSE_SAVE_ALL_SELECTOR)
             .expect("Save All button is drawn");
-        assert!(
-            vcx.debug_bounds(super::close_guard::CLOSE_WITHOUT_SELECTOR)
-                .is_some(),
-            "Close Without Saving button is drawn"
-        );
+        let discard = vcx
+            .debug_bounds(super::close_guard::CLOSE_WITHOUT_SELECTOR)
+            .expect("Close Without Saving button is drawn");
         let cancel = vcx
             .debug_bounds(super::close_guard::CLOSE_CANCEL_SELECTOR)
             .expect("Cancel button is drawn");
@@ -4429,6 +4468,20 @@ mod tests {
         assert!(
             cancel.left() - body.left() > body.right() - save_all.right(),
             "the footer group sits at the trailing edge: body {body:?}, Cancel {cancel:?}"
+        );
+        // DL-02: Close Without Saving keeps Iced's danger fill;
+        // Cancel stays neutral.
+        let danger_fill: gpui_kit::Background =
+            vcx.update(|_window, cx| cx.theme().tokens.button_danger.into());
+        assert_eq!(
+            painted_button_fill(&mut vcx, discard),
+            danger_fill,
+            "Close Without Saving paints the kit danger fill"
+        );
+        assert_ne!(
+            painted_button_fill(&mut vcx, cancel),
+            danger_fill,
+            "Cancel stays a neutral outline"
         );
         vcx.simulate_mouse_down(cancel.center(), MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_up(cancel.center(), MouseButton::Left, Modifiers::default());
