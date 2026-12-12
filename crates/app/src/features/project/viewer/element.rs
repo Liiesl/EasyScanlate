@@ -23,8 +23,9 @@
 //! - paint delegates each visible tile to
 //!   paint_pages::paint_tile (#139): the resolved tier
 //!   image (full when ready, else thumb, in place at the
-//!   same rect so the swap never blanks), a placeholder
-//!   quad before any tier lands, then inpaint patches in
+//!   same rect so the swap never blanks), an opaque
+//!   placeholder tile with its legacy centered label
+//!   before any tier lands, then inpaint patches in
 //!   layer order clipped to tile intersect viewport;
 //!   transformed overlay text (#140) paints atop each
 //!   tile under the same mask (text.rs placements shaped
@@ -851,10 +852,19 @@ impl Element for ViewerElement {
         // under the tile-intersect-pane mask. In View the
         // single pane is the element bounds, so this is
         // the pre-#144 paint exactly.
-        let muted = Theme::global(cx).muted_foreground;
+        let theme = Theme::global(cx);
+        let muted = theme.muted_foreground;
+        let placeholders = paint_pages::PlaceholderTokens {
+            background: theme.background,
+            muted: theme.muted,
+            muted_foreground: theme.muted_foreground,
+            danger: theme.danger,
+            danger_foreground: theme.danger_foreground,
+        };
         for tile in &prepaint.tiles {
             super::compare::paint_pane_tile(
                 window,
+                cx,
                 tile.pane_bounds,
                 tile.bounds,
                 tile.source_width,
@@ -863,7 +873,7 @@ impl Element for ViewerElement {
                 tile.thumb_failed,
                 &tile.inpaint_layers,
                 tile.layers,
-                muted,
+                placeholders,
             );
             // Transformed overlay text (#140) atop the
             // page and inpaint layers (legacy order),
