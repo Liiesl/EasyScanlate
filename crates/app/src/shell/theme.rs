@@ -188,15 +188,6 @@ pub(crate) fn panel_border() -> Hsla {
     hsla(PANEL_BORDER_RGBA)
 }
 
-/// Iced `INPUT_BG` (ui/src/segmented.rs): the segmented pill well
-/// is darker than the panel it sits on (TH-04).
-const INPUT_BG_RGBA: [u8; 4] = [20, 20, 25, 255];
-
-/// Fill of inputs and segmented groups (legacy `INPUT_BG`).
-pub(crate) fn input_bg() -> Hsla {
-    hsla(INPUT_BG_RGBA)
-}
-
 /// Iced loading/export splash dim: 45% black over the covered area
 /// (`src/app/view.rs` used the same alpha for the title strip and the
 /// content card backdrop).

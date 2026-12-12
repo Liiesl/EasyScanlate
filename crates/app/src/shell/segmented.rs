@@ -93,7 +93,7 @@ pub(crate) fn segment_button(
     } else {
         panel_text()
     };
-    Button::new(id)
+    let button = Button::new(id)
         .custom(
             ButtonCustomVariant::new(cx)
                 .foreground(foreground)
@@ -106,8 +106,14 @@ pub(crate) fn segment_button(
         .rounded(px(0.0))
         .selected(active)
         .disabled(!enabled)
-        .text_color(foreground)
-        .when(active, |this| this.bg(panel_bg()))
+        .text_color(foreground);
+    if active {
+        // The selected segment keeps Iced's PANEL_BG fill instead of
+        // the kit's stock selected-button token.
+        button.bg(panel_bg())
+    } else {
+        button
+    }
 }
 
 #[cfg(test)]
@@ -181,7 +187,7 @@ mod tests {
         cx.update(init_app);
         let hits = Rc::new(RefCell::new(Vec::new()));
         let host_hits = hits.clone();
-        let (_host, mut vcx) = cx.add_window_view(move |_, _cx| GroupHost { hits: host_hits });
+        let (_host, vcx) = cx.add_window_view(move |_, _cx| GroupHost { hits: host_hits });
         // Design rems resolve against the app's 12pt base font.
         vcx.update(|window, _cx| window.set_rem_size(px(12.0)));
         vcx.update(|window, cx| window.render_frame(cx));
