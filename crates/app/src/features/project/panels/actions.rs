@@ -35,6 +35,7 @@ use gpui_kit::component::progress::Progress;
 
 use gpui_kit::*;
 
+use crate::features::project::runs::availability::Availability;
 use crate::features::project::toolbar::tooltip_text;
 
 /// Debug selector for the whole actions bar surface.
@@ -59,6 +60,10 @@ pub(crate) struct ActionsBarSnapshot {
     pub(crate) ocr_running: bool,
     pub(crate) progress: Option<f32>,
     pub(crate) status: SharedString,
+    /// This build's OCR availability (#267): a feature-off
+    /// build disables Start and explains the limitation in the
+    /// button tooltip instead of offering a dead action.
+    pub(crate) ocr_availability: Availability,
     pub(crate) start_shortcut: Option<SharedString>,
     pub(crate) stop_shortcut: Option<SharedString>,
 }
@@ -73,6 +78,7 @@ impl ActionsBarSnapshot {
             ocr_running: false,
             progress: None,
             status: status.into(),
+            ocr_availability: Availability::Available,
             start_shortcut: None,
             stop_shortcut: None,
         }
@@ -85,10 +91,13 @@ impl ActionsBarSnapshot {
     }
 
     /// Legacy parity: starting needs images and no bulk run
-    /// (pipeline/translate/inpaint/manual work) and no run
-    /// already active.
+    /// (pipeline/translate/inpaint/manual work), no run already
+    /// active, and the OCR subsystem in this build (#267).
     pub(crate) fn can_start_ocr(&self) -> bool {
-        self.has_images && !self.bulk_busy && !self.ocr_running
+        self.has_images
+            && !self.bulk_busy
+            && !self.ocr_running
+            && self.ocr_availability.is_available()
     }
 
     /// Stop stays enabled whenever a run is active, even if a
@@ -122,10 +131,12 @@ impl ActionsBarSnapshot {
 
     pub(crate) fn ocr_tooltip(&self) -> SharedString {
         if self.is_stop_ocr() {
-            tooltip_text("Stop OCR", self.stop_shortcut.as_ref())
-        } else {
-            tooltip_text("Start OCR", self.start_shortcut.as_ref())
+            return tooltip_text("Stop OCR", self.stop_shortcut.as_ref());
         }
+        if let Some(message) = self.ocr_availability.message() {
+            return message.into();
+        }
+        tooltip_text("Start OCR", self.start_shortcut.as_ref())
     }
 }
 
@@ -292,6 +303,7 @@ mod tests {
         OCR_PROGRESS_SELECTOR,
     };
     use crate::bootstrap::init_app;
+    use crate::features::project::runs::availability::{Availability, Subsystem};
 
     fn snapshot() -> ActionsBarSnapshot {
         ActionsBarSnapshot::new(true, "Ready")
@@ -358,6 +370,38 @@ mod tests {
         assert_eq!(bar.ocr_tooltip().as_str(), "Stop OCR (Ctrl+Shift+X)");
     }
 
+    /// #267 acceptance: a feature-off build disables the
+    /// Start button and puts the legacy "not available in
+    /// this build" sentence in its tooltip, while Stop stays
+    /// usable for a run that can only exist with the feature.
+    #[test]
+    fn unavailable_ocr_disables_start_and_explains_the_build_limit() {
+        let mut bar = snapshot();
+        bar.ocr_availability =
+            Availability::Unavailable(Subsystem::Ocr.unavailable_message());
+        assert!(!bar.can_start_ocr());
+        assert!(!bar.is_stop_ocr());
+        assert!(bar.is_ocr_button_disabled());
+        assert_eq!(
+            bar.ocr_tooltip().as_str(),
+            Subsystem::Ocr.unavailable_message()
+        );
+
+        // A shortcut hint must not replace the build limitation.
+        bar.start_shortcut = Some("Ctrl+Shift+O".into());
+        assert_eq!(
+            bar.ocr_tooltip().as_str(),
+            Subsystem::Ocr.unavailable_message()
+        );
+
+        // Stop mode takes precedence; a running OCR implies the
+        // subsystem exists.
+        bar.ocr_running = true;
+        assert!(bar.is_stop_ocr());
+        assert!(!bar.is_ocr_button_disabled());
+        assert_eq!(bar.ocr_tooltip().as_str(), "Stop OCR");
+    }
+
     /// Test host: renders the bar over a fixed snapshot and
     /// records Start/Stop intents in order.
     struct BarHost {
@@ -394,6 +438,32 @@ mod tests {
                 "{selector} has positive size: {bounds:?}"
             );
         }
+    }
+
+    /// #267: a feature-off snapshot's Start button is
+    /// disabled at the component level, so a click dispatches
+    /// nothing (the tooltip carries the build limitation).
+    #[gpui_kit::test]
+    fn unavailable_start_button_dispatches_nothing(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let mut bar = snapshot();
+        bar.ocr_availability =
+            Availability::Unavailable(Subsystem::Ocr.unavailable_message());
+        let recorded: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+        let host_recorded = recorded.clone();
+        let (_host, mut vcx) = cx.add_window_view(move |_, _cx| BarHost {
+            snapshot: bar,
+            recorded: host_recorded,
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+        assert_drawn(&mut vcx);
+        click_selector(&mut vcx, OCR_BUTTON_SELECTOR);
+        vcx.run_until_parked();
+        assert!(
+            recorded.borrow().is_empty(),
+            "feature-off Start OCR dispatches nothing"
+        );
     }
 
     /// Visual dispatch: idle+images reports Start, running

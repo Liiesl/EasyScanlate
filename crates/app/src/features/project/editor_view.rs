@@ -95,6 +95,9 @@ pub(crate) use super::panels::layers::{LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR}
 pub(crate) use super::panels::results::{RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR};
 use super::panels::styling::StylingPanel;
 use super::pipeline::{PipelineProducers, PipelineRun};
+use super::runs::availability::{
+    FeatureSet, Subsystem, availability, first_unavailable,
+};
 use super::runs::export::{ExportRun, ExportRunEvent, build_export_plan};
 use super::runs::inpaint::InpaintRun;
 use super::runs::ocr::OcrRun;
@@ -144,6 +147,19 @@ pub(crate) const EDITOR_SELECTOR: &str = "project-editor";
 
 /// Debug selector for the Viewer placeholder panel body.
 pub(crate) const VIEWER_PANEL_SELECTOR: &str = "project-editor-viewer-panel";
+
+/// Subsystems the project editor's own run commands start, in
+/// Subsystem::ALL order (#267). Export has no build switch and
+/// DirectML is never forwarded by the GPUI binary, so neither
+/// is listed; first_unavailable names the first missing one in
+/// an otherwise empty status line.
+const EDITOR_RUN_SUBSYSTEMS: [Subsystem; 5] = [
+    Subsystem::Ocr,
+    Subsystem::Inpaint,
+    Subsystem::Styling,
+    Subsystem::Translation,
+    Subsystem::Segment,
+];
 
 /// One of the remaining editor placeholder panels. The macro is
 /// the skeleton seam: a later issue replaces the invocation
@@ -2841,16 +2857,30 @@ impl ProjectEditor {
     /// Image presence and the status line come from the
     /// model; run-derived fields (bulk busy, OCR running,
     /// pipeline progress) come from the editor-owned run
-    /// entities and the pipeline (issue #154).
+    /// entities and the pipeline (issue #154); OCR availability
+    /// comes from the build's feature matrix (#267).
     fn chrome_snapshots(&self, cx: &App) -> (ToolRailSnapshot, ActionsBarSnapshot) {
-        let (has_images, status) = {
+        let features = FeatureSet::current();
+        let ocr_availability = availability(features, Subsystem::Ocr);
+        let (has_images, mut status) = {
             let model = self.model.read(cx);
             (
                 model.project().image_count() > 0,
                 model.status().clone(),
             )
         };
+        // A feature-off build names the first missing editor
+        // subsystem in the otherwise empty status line as soon
+        // as a project with pages is open; the Start button is
+        // separately disabled with the OCR sentence as its
+        // tooltip.
+        if has_images && status.is_empty() {
+            if let Some(message) = first_unavailable(features, &EDITOR_RUN_SUBSYSTEMS) {
+                status = message.into();
+            }
+        }
         let mut actions = ActionsBarSnapshot::new(has_images, status);
+        actions.ocr_availability = ocr_availability;
         actions.bulk_busy = self.pipeline_running(cx)
             || self.ocr_running(cx)
             || self.translate_running(cx)
