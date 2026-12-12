@@ -2235,6 +2235,10 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::on_action_next_tab))
             .on_action(cx.listener(Self::on_action_prev_tab))
             .on_action(cx.listener(Self::on_action_select_tab))
+            // File > Open Project from shell chrome while Home is
+            // hosted (issue #252): the editor's own handler stays
+            // authoritative whenever an editor holds focus.
+            .on_action(cx.listener(Self::on_action_open_project))
             // External file drop (P7-02, #157): drag-move paints
             // the hover ring, drop opens dropped .mmtl projects
             // (platform::file_drop routing), exit clears. The
@@ -2450,6 +2454,78 @@ mod tests {
 
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// Issue #252 acceptance: an Open Project picker result from Home
+    /// routes through the shell's `open_document_path` as a new
+    /// document tab, and an existing dirty tab keeps its identity,
+    /// model, and dirty state.
+    #[gpui_kit::test]
+    fn home_open_project_pick_opens_new_tab_and_keeps_dirty_tab(cx: &mut TestAppContext) {
+        use super::tab_bar::DocumentTabId;
+        use crate::features::home::home_view::picker_returning;
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        // One existing document tab, edited so it is dirty.
+        let shell_focus = shell.read_with(&vcx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(&mut vcx, &shell_focus);
+        let dirty_model = shell
+            .read_with(&vcx, |shell, _cx| shell.document_tab_model(0))
+            .expect("dirty tab model exists");
+        mark_document_dirty(&dirty_model, &mut vcx);
+        assert!(dirty_model.read_with(&vcx, |model, _cx| model.is_dirty()));
+
+        // Home runs its picker; the scripted result stands in for the
+        // native dialog so CI never opens one.
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-home-pick-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let picked = dir.join("picked.mmtl");
+        std::fs::write(&picked, b"x").expect("temp project file");
+
+        let home_view = shell.read_with(&vcx, |shell, _cx| shell.home_view.clone());
+        home_view.update(&mut vcx, |home, cx| {
+            home.set_project_picker(picker_returning(picked.clone()));
+            home.request_open_project(cx);
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert_eq!(
+            shell.read_with(&vcx, |shell, _cx| shell.document_tab_count()),
+            2,
+            "the picker result opens one new document tab"
+        );
+        assert_eq!(
+            shell.read_with(&vcx, |shell, _cx| shell.document_tab_id(0)),
+            Some(DocumentTabId(1)),
+            "the existing tab keeps its stable id"
+        );
+        assert!(
+            dirty_model.read_with(&vcx, |model, _cx| model.is_dirty()),
+            "the existing dirty tab is untouched"
+        );
+        assert_eq!(
+            shell.read_with(&vcx, |shell, _cx| shell.active_document_ix()),
+            Some(1),
+            "the new tab becomes active"
+        );
+        let expected = crate::features::project::io::normalize_mmtl_path(&picked);
+        assert_eq!(
+            shell.read_with(&vcx, |shell, cx| {
+                shell.document_tabs[1].effective_path(cx)
+            }),
+            Some(expected),
+            "the picked path lands in the new tab"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The shell owns the one services bundle: a bundle cloned out
