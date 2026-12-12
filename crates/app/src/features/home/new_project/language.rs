@@ -33,8 +33,15 @@ pub(crate) const LANGUAGE_LABEL_SELECTOR: &str = "new-project-language-label";
 pub(crate) const LANGUAGE_ROW_SELECTOR: &str = "new-project-language";
 
 /// Debug selector of one pill, keyed by the stable language name.
-pub(crate) fn language_pill_selector(language: &str) -> String {
-    format!("new-project-language-{}", language.to_ascii_lowercase())
+/// Returns a 'static selector because the test lookup and the
+/// debug-selector closure both need one stable string.
+pub(crate) fn language_pill_selector(language: &str) -> &'static str {
+    match language {
+        "Korean" => "new-project-language-korean",
+        "Japanese" => "new-project-language-japanese",
+        "Chinese" => "new-project-language-chinese",
+        _ => "new-project-language-other",
+    }
 }
 
 /// One Original language pill. `accent` is the live brand accent
@@ -49,7 +56,7 @@ pub(crate) fn language_pill(
 ) -> impl IntoElement {
     let mut pill = div()
         .id(language)
-        .debug_selector(move || language_pill_selector(language))
+        .debug_selector(move || language_pill_selector(language).to_string())
         .role(gpui_kit::Role::Button)
         .aria_label(language)
         .aria_selected(active)

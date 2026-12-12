@@ -1226,7 +1226,7 @@ mod tests {
     ) {
         cx.update(|window, cx| window.render_frame(cx));
         let bounds = cx
-            .debug_bounds(&language_pill_selector(language))
+            .debug_bounds(language_pill_selector(language))
             .unwrap_or_else(|| panic!("{language} pill is drawn"));
         let target = bounds.center();
         cx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
@@ -1452,13 +1452,13 @@ mod tests {
             .debug_bounds(LANGUAGE_ROW_SELECTOR)
             .expect("the language pill row is painted");
         let korean = cx
-            .debug_bounds(&language_pill_selector("Korean"))
+            .debug_bounds(language_pill_selector("Korean"))
             .expect("the Korean pill is painted");
         let japanese = cx
-            .debug_bounds(&language_pill_selector("Japanese"))
+            .debug_bounds(language_pill_selector("Japanese"))
             .expect("the Japanese pill is painted");
         let chinese = cx
-            .debug_bounds(&language_pill_selector("Chinese"))
+            .debug_bounds(language_pill_selector("Chinese"))
             .expect("the Chinese pill is painted");
 
         assert!(
