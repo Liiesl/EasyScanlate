@@ -3386,16 +3386,23 @@ impl Render for ProjectEditor {
         viewer_panel.update(cx, |panel, _cx| {
             panel.set_chrome_snapshots(rail_snapshot, bar_snapshot);
         });
-        // Translation failures (#297): the results panel cannot
-        // read the editor-owned run, so push the retained
-        // per-entry failures and the bulk-busy gate down before
-        // the dock paints it. The panel renders the compact
-        // failed-count row and reports Retry failed back here.
+        // Translation failures (#297) and run state (#381): the
+        // results panel cannot read the editor-owned run, so push
+        // the retained per-entry failures, the bulk-busy gate and
+        // the translating flag down before the dock paints it.
+        // The panel renders the compact failed-count row and the
+        // animated loading bar, and reports Retry failed back here.
         let translation_failures = self.translate_run.read(cx).failures().to_vec();
         let results_busy = self.bulk_busy(cx);
+        let results_translating = self.translate_running(cx);
         let results_panel = self.results_panel.clone();
         results_panel.update(cx, |panel, cx| {
-            panel.set_translation_failures(translation_failures, results_busy, cx);
+            panel.set_translation_failures(
+                translation_failures,
+                results_busy,
+                results_translating,
+                cx,
+            );
         });
         // Styling inpaint control (#263): the panel cannot read
         // this entity during its own render, so push the default
