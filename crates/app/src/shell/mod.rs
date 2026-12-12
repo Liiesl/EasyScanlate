@@ -148,6 +148,8 @@ pub(crate) mod settings_observer;
 mod state;
 pub(crate) mod tab_bar;
 pub(crate) mod test_ui;
+#[cfg(test)]
+mod engine_wiring_tests;
 pub(crate) mod theme;
 pub(crate) mod title_bar;
 pub(crate) mod window_state;
@@ -184,6 +186,7 @@ use crate::features::project::io::{
 };
 use crate::features::project::page_cache::{InpaintLayerPixels, PageInpaintLayer};
 use crate::features::project::editor_view::ProjectEditor;
+use crate::features::project::engine_wiring::EngineWiring;
 use crate::features::project::model::ProjectModel;
 use crate::features::project::project_settings::project_title;
 use crate::features::settings_ui::SettingsView;
@@ -331,6 +334,11 @@ pub(crate) struct AppShell {
     /// [`AppShell::new`] and cloned (as handles) into features.
     /// See services.rs for ownership and shutdown order.
     services: ShellServices,
+    /// Engine handoff (#250), built once from `services` and
+    /// cloned into every editor (boot and document tabs): the
+    /// dispatch service, the settings entity snapshotted at
+    /// submit time, and the real stage producers.
+    engine_wiring: EngineWiring,
     /// The one HomeView entity (P3-01, #104), constructed once here
     /// and hosted whenever the gated active view is Home. Its boot
     /// maintenance task and activation refreshes live in the
@@ -467,10 +475,6 @@ pub(crate) struct AppShell {
     /// the shell lifetime; dropping the shell cancels it -
     /// plan section 6.3 replaces the legacy 5 s poll with it).
     _autosave_task: Task<()>,
-    /// Latest project command event from the editor, retained
-    /// for its consumer (run entities / export), mirroring
-    /// opened_project_path above.
-    pending_project_command: Option<ProjectCommandEvent>,
     /// Policies the installed native menus were built from;
     /// refresh_menus reinstalls only when they change.
     installed_menu_policy: Option<(ProjectCommandPolicy, ShellTabPolicy)>,
@@ -633,6 +637,13 @@ impl AppShell {
         // already initialized, the translation session from that
         // same snapshot, the empty engine pool, the updater.
         let services = ShellServices::new(cx);
+        // Engine handoff (#250): one wiring over the shell's one
+        // pool/dispatch/settings, cloned into every editor below.
+        let engine_wiring = EngineWiring::real(
+            services.engine_dispatch().clone(),
+            services.engines(),
+            services.settings().clone(),
+        );
         // Update flow (P7-03, #158): the one flow entity,
         // built from the services updater handle. The shell
         // observes it so flow changes re-render for the
@@ -713,6 +724,12 @@ impl AppShell {
                 cx,
             )
         });
+        // Install the shell's engine handoff (#250) on the boot
+        // editor; document tabs get the same clone in
+        // add_document_tab.
+        project_editor.update(cx, |editor, _cx| {
+            editor.set_engine_wiring(Some(engine_wiring.clone()));
+        });
         // Initial .mmtl path from the CLI / file association
         // (issue #121): opened as the first document tab at the
         // construction tail below, once the shell fields exist
@@ -725,8 +742,8 @@ impl AppShell {
         };
         // Project command seam (P4-05): editor command events
         // are routed by on_project_command_event (opens defer to
-        // the pending-open funnel, #253), and editor changes
-        // refresh the native menu policies.
+        // the pending-open funnel, #253); engine commands run
+        // inside the editor through its wiring (#250).
         let project_command_subscription =
             cx.subscribe(&project_editor, |this, _editor, event: &ProjectCommandEvent, cx| {
                 this.on_project_command_event(event, cx);
@@ -804,6 +821,7 @@ impl AppShell {
             aurora_cache: AuroraCache::default(),
             _settings_subscription: settings_subscription,
             services,
+            engine_wiring,
             home_view,
             onboarding_view,
             _onboarding_subscription: onboarding_subscription,
@@ -837,7 +855,6 @@ impl AppShell {
             autosave_dialog_id: None,
             pending_autosave_found: Vec::new(),
             _autosave_task: autosave_task,
-            pending_project_command: None,
             installed_menu_policy: None,
             _project_command_subscription: project_command_subscription,
             _project_observe_subscription: project_observe_subscription,
@@ -978,21 +995,15 @@ impl AppShell {
         self.autosave_prompt.as_ref()
     }
 
-    /// Latest recorded project command event from the editor,
-    /// awaiting its consumer (run entities / export).
-    #[allow(dead_code)]
-    pub(crate) fn pending_project_command(&self) -> Option<&ProjectCommandEvent> {
-        self.pending_project_command.as_ref()
-    }
-
     /// ProjectEditor command events, shared by the boot editor
     /// and every document-tab editor (P4-05): an OpenProject
     /// request (#253) enters the same pending-open funnel as a
     /// Home open, so Ctrl+O opens a tab instead of replacing
-    /// the requesting model; Settings opens the Root dialog;
-    /// every other command lands in the pending-command seam.
-    /// The funnel is deferred to render because the subscription
-    /// carries no Window for building the tab editor.
+    /// the requesting model; Settings opens the Root dialog.
+    /// Engine commands run inside the editor through its wiring
+    /// (#250), so no other event is staged here. The open funnel
+    /// is deferred to render because the subscription carries no
+    /// Window for building the tab editor.
     fn on_project_command_event(&mut self, event: &ProjectCommandEvent, cx: &mut Context<Self>) {
         match event {
             ProjectCommandEvent::OpenProjectRequested { path } => {
@@ -1004,9 +1015,7 @@ impl AppShell {
             ProjectCommandEvent::OpenSettingsRequested => {
                 self.pending_settings_open = true;
             }
-            _ => {
-                self.pending_project_command = Some(event.clone());
-            }
+            _ => {}
         }
         cx.notify();
     }
@@ -1326,6 +1335,13 @@ impl AppShell {
             });
             (model, editor)
         };
+        // Engine handoff (#250): every tab editor starts runs
+        // through the shell's one dispatch/settings/producer
+        // wiring. Re-setting the adopted boot editor is harmless
+        // (it already holds the same clone).
+        editor.update(cx, |editor, _cx| {
+            editor.set_engine_wiring(Some(self.engine_wiring.clone()));
+        });
         let model_subscription = cx.observe(&model, |this, _model, cx| {
             this.refresh_menus(cx);
             cx.notify();

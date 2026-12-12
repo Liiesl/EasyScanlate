@@ -112,21 +112,11 @@ pub(crate) struct SetViewMode {
 /// already changed the state their consumers read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProjectCommandEvent {
-    /// Start the OCR run (run entities consume).
-    StartOcrRequested,
-    /// Stop the running OCR run (run entities consume).
-    StopOcrRequested,
     /// Translate visible entries (translation run consumes).
     TranslateRequested,
     /// Retranslate the selected entry (translation run
     /// consumes; carries the resolved selection).
     RetranslateEntryRequested { entry: (ImageId, EntryId) },
-    /// Run the pending manual selections (viewer/run sibling
-    /// consumes). Legacy parity: the manual mode stays active
-    /// after a start; only ManualCancel exits it.
-    ManualStartRequested { mode: ManualToolMode },
-    /// Export the project (export run consumes).
-    ExportProjectRequested,
     /// Open the shell-owned Settings dialog. The editor cannot reach
     /// the Root dialog layer itself, so the rail and actions-bar
     /// Settings buttons emit this and the shell opens the dialog at
@@ -668,10 +658,11 @@ impl ProjectEditor {
             return;
         }
         // Legacy parity: starting runs the pending selections
-        // but the mode stays active (the run consumer owns the
-        // selections; editor state does not change here).
+        // but the mode stays active (the editor-owned run takes
+        // the spans; only ManualCancel exits the mode). Since
+        // #250 this is real work, not a recorded request.
         let mode = self.manual_mode();
-        cx.emit(ProjectCommandEvent::ManualStartRequested { mode });
+        self.start_manual(mode, cx);
     }
 
     pub(crate) fn on_action_manual_cancel(
@@ -817,7 +808,9 @@ impl ProjectEditor {
             cx.propagate();
             return;
         }
-        cx.emit(ProjectCommandEvent::ExportProjectRequested);
+        // Real work since #250: pick a folder (foreground task)
+        // and start the editor-owned export run.
+        self.export_project(cx);
     }
 }
 
