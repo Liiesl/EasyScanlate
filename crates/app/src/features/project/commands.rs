@@ -649,13 +649,23 @@ impl ProjectEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.report_unavailable(ProjectCommand::ManualStart, cx) {
+        if !self.run_manual_start(cx) {
             cx.propagate();
-            return;
+        }
+    }
+
+    /// Run Manual Start after its command gates: the
+    /// ManualStart Action and the manual banner's Start button
+    /// (#407) share this path, so the menu and the banner
+    /// cannot disagree about availability or the build switch.
+    /// Returns whether the start ran (the Action declines when
+    /// it did not).
+    pub(crate) fn run_manual_start(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.report_unavailable(ProjectCommand::ManualStart, cx) {
+            return false;
         }
         if !self.is_enabled(ProjectCommand::ManualStart, cx) {
-            cx.propagate();
-            return;
+            return false;
         }
         // Legacy parity: starting runs the pending selections
         // but the mode stays active (the editor-owned run takes
@@ -663,6 +673,7 @@ impl ProjectEditor {
         // #250 this is real work, not a recorded request.
         let mode = self.manual_mode();
         self.start_manual(mode, cx);
+        true
     }
 
     pub(crate) fn on_action_manual_cancel(
