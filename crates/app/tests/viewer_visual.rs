@@ -1577,10 +1577,10 @@ fn viewer_placeholder_labels_and_failed_tint_are_visible() {
             (8..=48).contains(&height),
             "{name} label is 16px-scale text: {height} px tall"
         );
-        let centre_x = (i32::from(min_x) + i32::from(max_x)) / 2;
-        let centre_y = (i32::from(min_y) + i32::from(max_y)) / 2;
+        let centre_x = (min_x + max_x) / 2;
+        let centre_y = (min_y + max_y) / 2;
         assert!(
-            (centre_x - 250).abs() <= 20 && (centre_y - 250).abs() <= 20,
+            centre_x.abs_diff(250) <= 20 && centre_y.abs_diff(250) <= 20,
             "{name} label is centered on the tile: ({centre_x},{centre_y})"
         );
     }
