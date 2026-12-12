@@ -36,9 +36,8 @@
 //! choice for rotated patches: the patch image covers
 //! its AABB with transparent pixels outside the quad
 //! (ui/src/loaded.rs InpaintLayer), so painting the AABB
-//! rect is equivalent to clipping to the quad, and the
-//! scaled quad is still carried on the placement for
-//! the selection/decor seams (#138/#140). Clipping to
+//! rect already clips rotated patches to their quad and
+//! no quad geometry is carried here (#306). Clipping to
 //! the tile rect (not just the viewport) is what stops a
 //! patch at a viewport-straddling tile from bleeding
 //! into the neighbouring tile below it.
@@ -53,7 +52,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    Bounds, Corners, Hsla, Pixels, Point, RenderImage, Window, fill, point, px, size,
+    Bounds, Corners, Hsla, Pixels, RenderImage, Window, fill, point, px, size,
 };
 
 use super::super::page_cache::PageInpaintLayer;
@@ -131,8 +130,7 @@ fn has_area(bounds: Bounds<Pixels>) -> bool {
 
 /// One inpaint layer placed on a tile: the window-space
 /// AABB rect the patch image paints into (unclipped;
-/// paint masks to tile intersect viewport), the scaled
-/// quad when the layer carries one, and the image.
+/// paint masks to tile intersect viewport) and the image.
 #[derive(Debug, Clone)]
 pub(crate) struct InpaintPlacement {
     /// Index of the layer in the page's retained order
@@ -141,9 +139,6 @@ pub(crate) struct InpaintPlacement {
     pub(crate) layer_index: usize,
     /// Window-space AABB rect, before clipping.
     pub(crate) bounds: Bounds<Pixels>,
-    /// The layer quad scaled into window coordinates,
-    /// when known and finite.
-    pub(crate) quad: Option<[Point<Pixels>; 4]>,
     /// The reconstructed patch pixels.
     pub(crate) image: Arc<RenderImage>,
 }
@@ -154,9 +149,9 @@ pub(crate) struct InpaintPlacement {
 /// 1px there; here a non-positive or non-finite source
 /// width or tile width places nothing, since no honest
 /// scale exists). Layers with non-finite or empty bounds
-/// are skipped; a non-finite quad degrades to no quad
-/// (the AABB rect and its transparent outside-quad
-/// pixels still paint correctly).
+/// are skipped. Rotated patches paint at their AABB: the
+/// patch pixels outside the quad are transparent, so the
+/// rect lands exactly where the quad would.
 pub(crate) fn inpaint_placements(
     tile_bounds: Bounds<Pixels>,
     source_width: f32,
@@ -176,19 +171,6 @@ pub(crate) fn inpaint_placements(
         {
             continue;
         }
-        let quad = layer.quad().and_then(|quad| {
-            let mut points = [point(px(0.0), px(0.0)); 4];
-            for (slot, [qx, qy]) in points.iter_mut().zip(quad.points.iter()) {
-                if !(qx.is_finite() && qy.is_finite()) {
-                    return None;
-                }
-                *slot = point(
-                    tile_bounds.origin.x + px(qx * scale),
-                    tile_bounds.origin.y + px(qy * scale),
-                );
-            }
-            Some(points)
-        });
         placements.push(InpaintPlacement {
             layer_index,
             bounds: Bounds {
@@ -198,7 +180,6 @@ pub(crate) fn inpaint_placements(
                 ),
                 size: size(px(w * scale), px(h * scale)),
             },
-            quad,
             image: Arc::clone(layer.image()),
         });
     }
@@ -416,7 +397,7 @@ mod tests {
         let placement = &placements[0];
         assert_eq!(placement.layer_index, 0);
         assert_eq!(placement.bounds, rect(35.0, 70.0, 100.0, 200.0));
-        assert!(placement.quad.is_none());
+        assert!(Arc::ptr_eq(&placement.image, layers[0].image()));
     }
 
     /// Acceptance: patch order is the retained layer
@@ -439,35 +420,26 @@ mod tests {
         assert_eq!(placements[2].bounds, rect(200.0, 0.0, 50.0, 50.0));
     }
 
-    /// The quad scales with the bounds (the decor seam),
-    /// and a non-finite quad corner drops the quad but
-    /// keeps the AABB placement.
+    /// A rotated patch places at its AABB, not at its
+    /// quad (#306): the patch pixels outside the quad are
+    /// transparent (ui/src/loaded.rs InpaintLayer), so the
+    /// rect clips the layer to the quad while painting and
+    /// the placement carries no quad geometry of its own.
     #[test]
-    fn inpaint_placement_scales_quad_when_finite() {
+    fn inpaint_placements_place_a_rotated_layer_at_its_aabb() {
         let tile = rect(10.0, 20.0, 250.0, 500.0);
-        let upright = Quad::from_xyxy(100.0, 200.0, 500.0, 1000.0);
-        let layers = vec![
-            layer([100.0, 200.0, 400.0, 800.0], Some(upright), 42),
-            layer(
-                [0.0, 0.0, 10.0, 10.0],
-                Some(Quad {
-                    points: [[f32::NAN, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
-                }),
-                43,
-            ),
-        ];
+        let rotated = Quad {
+            points: [[300.0, 500.0], [500.0, 300.0], [300.0, 100.0], [100.0, 300.0]],
+        };
+        let layers = vec![layer([100.0, 100.0, 400.0, 400.0], Some(rotated), 42)];
         let placements = inpaint_placements(tile, 1000.0, &layers);
-        assert_eq!(placements.len(), 2);
+        assert_eq!(placements.len(), 1);
         assert_eq!(
-            placements[0].quad,
-            Some([
-                point(px(35.0), px(70.0)),
-                point(px(135.0), px(70.0)),
-                point(px(135.0), px(270.0)),
-                point(px(35.0), px(270.0)),
-            ])
+            placements[0].bounds,
+            rect(35.0, 45.0, 100.0, 100.0),
+            "the diamond patch paints its scaled AABB"
         );
-        assert!(placements[1].quad.is_none(), "NaN quad drops to AABB only");
+        assert!(Arc::ptr_eq(&placements[0].image, layers[0].image()));
     }
 
     /// Degenerate geometry places nothing: no honest

@@ -286,6 +286,14 @@ impl RenderOnce for LayerRow {
             row = row.child(
                 div()
                     .debug_selector(move || delete_selector.clone())
+                    // The action owns presses inside it: keep the
+                    // row's select/deselect toggle from seeing the
+                    // press that activates Delete (the legacy row's
+                    // buttons captured clicks before the outer
+                    // mouse_area; #295).
+                    .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                        cx.stop_propagation();
+                    })
                     .child(
                         Button::new(format!("layers-delete-{}", id.0))
                             .danger()

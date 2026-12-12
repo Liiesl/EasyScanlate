@@ -98,14 +98,17 @@ impl SettingsState {
         }
     }
 
-    /// Replace the in-memory value without persisting, bump the
-    /// revision, notify observers, and emit
-    /// SettingsStateEvent::Changed.
+    /// The swap-only tail shared by every in-memory replacement:
+    /// it never touches the settings store. `commit` calls it
+    /// after the store write succeeds, and background completion
+    /// handlers call it directly for values a job already
+    /// persisted (plan section 10.3: the completion handler
+    /// refreshes the affected owners). Callers therefore pass a
+    /// value whose persisted form is already on disk; UI writes
+    /// that must reach disk use update instead.
     ///
-    /// Use after a background-thread store write completes on the
-    /// foreground (plan section 10.3: the completion handler
-    /// refreshes the affected owners), or in tests. UI writes that
-    /// must reach disk use update instead.
+    /// Bumps the revision, notifies observers, and emits
+    /// SettingsStateEvent::Changed exactly once.
     pub(crate) fn replace(
         &mut self,
         settings: easyscanlate_settings::Settings,
@@ -158,23 +161,20 @@ impl SettingsState {
     }
 
     /// Single commit tail shared by every persisted write:
-    /// persist through the store, swap the in-memory value, bump
-    /// the revision, then notify and emit Changed exactly once.
-    /// On a persist failure nothing is swapped and no revision is
-    /// claimed.
+    /// persist through the store, then apply the already-persisted
+    /// value through `replace`, whose one swap tail bumps the
+    /// revision, notifies, and emits Changed exactly once. The
+    /// store is written here and only here; `replace` cannot
+    /// write it again. On a persist failure nothing is swapped and
+    /// no revision is claimed.
     fn commit(
         &mut self,
         next: easyscanlate_settings::Settings,
         cx: &mut Context<Self>,
     ) -> Result<u64, String> {
-        let stored = next.clone();
-        easyscanlate_settings::modify(|s| *s = stored)?;
-        self.settings = next;
-        self.revision = self.revision.wrapping_add(1);
-        let revision = self.revision;
-        cx.notify();
-        cx.emit(SettingsStateEvent::Changed { revision });
-        Ok(revision)
+        easyscanlate_settings::modify(|s| *s = next.clone())?;
+        self.replace(next, cx);
+        Ok(self.revision)
     }
 }
 
@@ -250,9 +250,12 @@ impl SettingsSnapshot {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
     use gpui_kit::{AppContext as _, TestAppContext};
 
-    use super::SettingsState;
+    use super::{SettingsState, SettingsStateEvent};
 
     fn sample_settings(ui_font_size: u32) -> easyscanlate_settings::Settings {
         easyscanlate_settings::Settings {
@@ -311,8 +314,17 @@ mod tests {
         // store; restore it afterwards like the tab tests do.
         let original = easyscanlate_settings::get(|s| s.clone());
         let settings = cx.new(|_| SettingsState::new(sample_settings(14)));
+        let changed = Rc::new(Cell::new(0u64));
+        let counter = changed.clone();
+        let _subscription = cx.update(|app| {
+            app.subscribe(&settings, move |_, event: &SettingsStateEvent, _| {
+                if matches!(event, SettingsStateEvent::Changed { .. }) {
+                    counter.set(counter.get() + 1);
+                }
+            })
+        });
 
-        // No-op mutation: no revision claimed.
+        // No-op mutation: no revision claimed, no emission.
         let outcome = settings.update(cx, |state, cx| {
             state.update_if_changed(|s| s.ui_font_size = 14, cx)
         });
@@ -324,6 +336,7 @@ mod tests {
             state.update_if_changed(|s| s.ui_font_size = 22, cx)
         });
         assert_eq!(outcome, Ok(Some(1)));
+        assert_eq!(changed.get(), 1, "the persisted commit notifies exactly once");
         assert_eq!(
             settings.read_with(cx, |s, _cx| s.settings().ui_font_size),
             22
@@ -340,8 +353,50 @@ mod tests {
         });
         assert_eq!(outcome, Ok(None));
         assert_eq!(settings.read_with(cx, |s, _cx| s.revision()), 1);
+        assert_eq!(changed.get(), 1, "a no-op write must not notify again");
 
         let _ = easyscanlate_settings::modify(|s| *s = original);
+    }
+
+    /// Issue #300: `replace` is the swap-only tail of every
+    /// persisted commit (and the entry point for already-persisted
+    /// background completions). It applies the new value and
+    /// notifies exactly once without writing the store again:
+    /// `commit` persisted the value before calling it.
+    #[gpui_kit::test]
+    fn replace_is_swap_only_and_notifies_once(cx: &mut TestAppContext) {
+        // Work from a clone of whatever the process-wide store
+        // currently holds: the replacement differs from it, so a
+        // second write would be observable in the comparison.
+        let stored = easyscanlate_settings::get(|s| s.clone());
+        let stored_form = serde_json::to_string(&stored).expect("serialize store snapshot");
+        let mut replacement = stored.clone();
+        replacement.ui_font_size = replacement.ui_font_size.wrapping_add(1);
+
+        let settings = cx.new(|_| SettingsState::new(stored));
+        let changed = Rc::new(Cell::new(0u64));
+        let counter = changed.clone();
+        let _subscription = cx.update(|app| {
+            app.subscribe(&settings, move |_, event: &SettingsStateEvent, _| {
+                if matches!(event, SettingsStateEvent::Changed { .. }) {
+                    counter.set(counter.get() + 1);
+                }
+            })
+        });
+
+        settings.update(cx, |state, cx| state.replace(replacement.clone(), cx));
+
+        assert_eq!(
+            settings.read_with(cx, |s, _cx| s.settings().ui_font_size),
+            replacement.ui_font_size
+        );
+        assert_eq!(settings.read_with(cx, |s, _cx| s.revision()), 1);
+        assert_eq!(changed.get(), 1, "one swap, one Changed emission");
+        assert_eq!(
+            easyscanlate_settings::get(|s| serde_json::to_string(s).expect("serialize store")),
+            stored_form,
+            "replace is swap-only: the persisted store is untouched"
+        );
     }
 
     #[gpui_kit::test]

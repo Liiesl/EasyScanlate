@@ -304,7 +304,9 @@ pub(crate) struct AppShell {
     /// Which feature view is active (pure state, see state.rs).
     state: ShellState,
     /// First .mmtl path from the CLI (double-click association), if any.
-    /// Opened by a later Phase 1+ issue; stored here from boot.
+    /// AppShell::new opens it as the first document tab (issues
+    /// #121/#122) at the construction tail; the retained copy backs
+    /// the getter.
     initial_mmtl_path: Option<PathBuf>,
     /// Single-instance producer bridge (P7-01, #156): owns the
     /// listener thread polling the preflight primary socket
@@ -982,9 +984,11 @@ impl AppShell {
             .collect()
     }
 
-    /// First dirty tab blocking the pending close (legacy
-    /// 'pending_close' parity; the dialog state itself is
-    /// 'close_pending' in close_guard.rs).
+    /// First dirty tab blocking the pending close, read from
+    /// the close guard's request (legacy 'pending_close'
+    /// parity; shell tests assert the blocked tab through
+    /// here). The P4-04 (#123) dialog reads the pending
+    /// 'targets' from close_pending() in close_guard.rs.
     pub(crate) fn pending_close_tab(&self) -> Option<DocumentTabId> {
         self.close_pending
             .as_ref()
@@ -1273,6 +1277,16 @@ impl AppShell {
         path: PathBuf,
         cx: &mut Context<Self>,
     ) -> usize {
+        // Opening a project is the Settings dialog's production
+        // close path (#308). The dialog is modal over Home and the
+        // editor, so an open arriving from the picker, Ctrl+O, a
+        // drag-drop, or a forwarded CLI launch must not leave it
+        // stacked over the project it hides. close() emits Closed
+        // once, closes this dialog by id (safe below a nested
+        // dialog) and restores focus to the invoking title-bar
+        // Settings button; a closed dialog is a no-op.
+        let settings_view = self.settings_view.clone();
+        settings_view.update(cx, |view, cx| view.close(window, cx));
         let normalized = crate::features::project::io::normalize_mmtl_path(&path);
         if let Some(ix) = self.document_tabs.iter().position(|tab| {
             tab.effective_path(cx).as_deref() == Some(normalized.as_path())
@@ -3688,6 +3702,83 @@ mod tests {
                 "closing settings must restore focus to the Settings button"
             );
         });
+    }
+
+    /// #308 acceptance: opening a project is the Settings
+    /// dialog's production close path. The dialog closes before
+    /// the document tab opens, so a request that arrives while
+    /// Settings is up (Home picker, Ctrl+O, drag-drop, or a
+    /// forwarded CLI launch) never leaves the modal stacked over
+    /// the project it hides, and the close still restores focus
+    /// to the title-bar Settings button.
+    #[gpui_kit::test]
+    fn opening_a_project_closes_settings_and_restores_focus(cx: &mut TestAppContext) {
+        use gpui_kit::Focusable as _;
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let settings_view = shell.read_with(&vcx, |shell, _cx| shell.settings_view.clone());
+        let settings_focus = shell.read_with(&vcx, |shell, _cx| shell.settings_focus.clone());
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-settings-close-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let picked = dir.join("picked.mmtl");
+        std::fs::write(&picked, b"x").expect("temp project file");
+
+        // The first open builds the tab editor with Settings
+        // closed, so the new close path is a no-op here.
+        vcx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_document_path(window, picked.clone(), cx);
+            });
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            shell.read_with(&vcx, |shell, _cx| shell.document_tab_count()),
+            1,
+            "the project opens as one document tab"
+        );
+
+        // Re-open the same project with Settings up: the dedup
+        // path builds no editor, so the production close and its
+        // focus restore stay observable after the render.
+        vcx.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.open_settings(window, cx));
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            settings_view.read_with(&vcx, |view, _cx| view.is_open()),
+            "Settings is open before the project request"
+        );
+
+        vcx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_document_path(window, picked.clone(), cx);
+            });
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert!(
+            !settings_view.read_with(&vcx, |view, _cx| view.is_open()),
+            "opening a project closes the Settings dialog"
+        );
+        vcx.update(|window, _cx| {
+            assert!(
+                settings_focus.is_focused(window),
+                "the production close keeps restoring focus to the Settings button"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #262: opening Settings hands the Advanced tab's
