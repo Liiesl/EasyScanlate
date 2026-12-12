@@ -42,11 +42,15 @@
 //!
 //! Manage Models (#117, manage_models.rs) is retained on this
 //! entity and opens as a nested dialog above Settings; see
-//! that module. Out of scope here, by issue boundary: real
-//! tab fields (#111-#116, one tab module each) and the
-//! settings write helper (#119). The body below delegates
-//! to the #110 tab stubs (tabs/) and, while a search query
-//! is active, renders the registry descriptors it matches
+//! that module. The OCR (#112) and Inpaint (#113) tabs
+//! are likewise retained entities owned here like the
+//! search input. Out of scope here, by issue boundary:
+//! the other real tab fields (#111, #114-#116, one tab
+//! module each) and the settings write helper (#119).
+//! The body below delegates to the retained OCR/Inpaint
+//! entities and the #110 tab stubs (tabs/) for the
+//! remaining tabs, and, while a search query is active,
+//! renders the registry descriptors it matches
 //! (registry.rs) -- built lazily at render time, never
 //! pre-built or stored.
 
@@ -134,6 +138,11 @@ pub(crate) struct SettingsView {
     inpaint_tab: Entity<InpaintTab>,
     navigation: SettingsNavigation,
     search: SettingsSearch,
+    /// Retained OCR tab entity (#112): its field states
+    /// are created once in its 'new' (like the search
+    /// input) and it commits through the same settings
+    /// handle stored above.
+    ocr_tab: Entity<tabs::ocr::OcrTab>,
     invoking_focus: Option<FocusHandle>,
     dialog_id: Option<DialogId>,
     _search_subscription: Subscription,
@@ -159,6 +168,8 @@ impl SettingsView {
         let search = SettingsSearch::new(window, cx);
         let inpaint_tab =
             cx.new(|cx| InpaintTab::new(window, cx, settings.clone()));
+        let ocr_tab =
+            cx.new(|cx| tabs::ocr::OcrTab::new(window, cx, settings.clone()));
         let search_subscription = cx.subscribe_in(
             search.input(),
             window,
@@ -180,6 +191,7 @@ impl SettingsView {
             inpaint_tab,
             navigation: SettingsNavigation::new(),
             search,
+            ocr_tab,
             invoking_focus: None,
             dialog_id: None,
             _search_subscription: search_subscription,
@@ -235,6 +247,12 @@ impl SettingsView {
     /// Retained search input and query accessors.
     pub(crate) fn search(&self) -> &SettingsSearch {
         &self.search
+    }
+
+    /// The retained OCR tab entity (#112), rendered for
+    /// the OCR navigation tab in place of a tab stub.
+    pub(crate) fn ocr_tab(&self) -> &Entity<tabs::ocr::OcrTab> {
+        &self.ocr_tab
     }
 
     /// The active settings tab.
@@ -389,6 +407,8 @@ impl SettingsView {
     ///   no-match line when none do. No elements were
     ///   pre-built to search.
     /// - Inpaint: the retained InpaintTab entity (#113).
+    /// - OCR tab: the retained 'OcrTab' entity (#112),
+    ///   whose field states live on the entity.
     /// - Otherwise: the active tab's registered stub
     ///   (tabs/), which carries its own heading -- or, for
     ///   a navigation tab with no #110 module (Project),
@@ -452,6 +472,9 @@ impl SettingsView {
             // (Select/Input states created once), not a
             // value-like stub; render it directly.
             body = body.child(self.inpaint_tab.clone());
+        } else if active == SettingsTab::Ocr {
+            // #112: likewise a retained entity.
+            body = body.child(self.ocr_tab.clone());
         } else if let Some(stub) = tabs::render_tab_stub(active) {
             body = body.child(stub);
         } else {
