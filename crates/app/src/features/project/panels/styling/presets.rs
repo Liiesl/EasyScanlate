@@ -154,13 +154,36 @@ impl RenderOnce for PresetsGrid {
                 .child(div().text_sm().child("+"))
                 .into_any_element(),
         );
+        // Iced lays the presets out as two rows of columns inside a
+        // horizontal scroller (ui/src/panel/styling.rs presets_grid).
+        // One long wrapping row overflowed the panel and clipped the
+        // '+' tile.
+        let mut columns: Vec<AnyElement> = Vec::with_capacity(tiles.len().div_ceil(2));
+        while !tiles.is_empty() {
+            let top = tiles.remove(0);
+            let bottom = if tiles.is_empty() {
+                div().w(px(TILE_SIDE)).h(px(TILE_SIDE)).into_any_element()
+            } else {
+                tiles.remove(0)
+            };
+            columns.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(px(4.0))
+                    .child(top)
+                    .child(bottom)
+                    .into_any_element(),
+            );
+        }
         let mut root = div()
             .flex()
             .flex_col()
             .gap_2()
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(12.0))
                     .text_color(theme.muted_foreground)
                     .child("Presets"),
             )
@@ -169,10 +192,10 @@ impl RenderOnce for PresetsGrid {
                     .id("styling-presets-scroll")
                     .flex()
                     .flex_row()
-                    .gap_2()
+                    .gap(px(4.0))
                     .overflow_x_scroll()
                     .track_scroll(&self.scroll_handle)
-                    .children(tiles),
+                    .children(columns),
             );
         if let Some(index) = self.menu_index {
             let replace_panel = self.panel.clone();

@@ -653,7 +653,14 @@ impl AppShell {
         // editor changes refresh the native menu policies.
         let project_command_subscription =
             cx.subscribe(&project_editor, |this, _editor, event: &ProjectCommandEvent, cx| {
-                this.pending_project_command = Some(event.clone());
+                // The rail/actions Settings buttons report through the editor
+                // (render-top opens the Root dialog; #264). Every other
+                // command still lands in the pending-command seam.
+                if matches!(event, ProjectCommandEvent::OpenSettingsRequested) {
+                    this.pending_settings_open = true;
+                } else {
+                    this.pending_project_command = Some(event.clone());
+                }
                 cx.notify();
             });
         let project_observe_subscription =
@@ -1165,7 +1172,11 @@ impl AppShell {
         });
         let command_subscription =
             cx.subscribe(&editor, |this, _editor, event: &ProjectCommandEvent, cx| {
-                this.pending_project_command = Some(event.clone());
+                if matches!(event, ProjectCommandEvent::OpenSettingsRequested) {
+                    this.pending_settings_open = true;
+                } else {
+                    this.pending_project_command = Some(event.clone());
+                }
                 cx.notify();
             });
         let id = DocumentTabId(self.next_document_tab_id);

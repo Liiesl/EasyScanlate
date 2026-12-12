@@ -17,6 +17,26 @@ pub(crate) mod layers;
 pub(crate) mod results;
 pub(crate) mod styling;
 
+/// Gap between a floating editor card and its dock slot edge. Two
+/// adjacent panels contribute one margin each, so the drawn gutter is
+/// 12px (the Iced `GAP`), and the editor's own 4px outer padding brings
+/// the outer frame to the Iced `OUTER_PADDING` of 10px.
+pub(crate) const EDITOR_CARD_MARGIN: f32 = 6.0;
+/// Top inset of the cards that sit below the viewer's Start OCR row:
+/// 30px action row + 6px gap + 6px card margin = the card top every
+/// column shares in the Iced shell.
+pub(crate) const EDITOR_CARD_TOP: f32 = 42.0;
+/// Iced `CARD_RADIUS`.
+pub(crate) const EDITOR_CARD_RADIUS: f32 = 12.0;
+/// Iced section/overline label size (scale::s(11)).
+pub(crate) const PANEL_LABEL_SIZE: f32 = 11.0;
+/// Iced body text size (scale::s(12)).
+pub(crate) const PANEL_BODY_SIZE: f32 = 12.0;
+/// Iced small subtitle size (scale::s(10)).
+pub(crate) const PANEL_SMALL_SIZE: f32 = 10.0;
+/// Height of the Start OCR/actions strip above the centre card.
+pub(crate) const ACTIONS_ROW_HEIGHT: f32 = 30.0;
+
 #[allow(unused_imports)]
 pub(crate) use layers::LayersPanel;
 #[allow(unused_imports)]

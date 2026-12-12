@@ -46,10 +46,15 @@ use easyscanlate_model::{
     CapsMode, EntryId, EntryStyle, TextAlign, format_hex_rgba, parse_hex_rgba,
 };
 use easyscanlate_settings::StylePresets;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Disableable as _;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::combobox::ComboboxEvent;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::*;
 
 use crate::features::project::color_library::ColorLibrary;
@@ -62,6 +67,7 @@ pub(crate) mod sections;
 
 use color_field::ColorPickerView;
 use font::FontComboboxState;
+use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, EDITOR_CARD_TOP};
 use sections::{ColorKind, ColorSection, FormatAlignRow, ShadowSection, TrailingNumber, TypographySection};
 
 /// Stable persisted name of the Styling panel. Once
@@ -921,6 +927,16 @@ impl Panel for StylingPanel {
     fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div().child("Styling")
     }
+
+    /// The card itself carries the Typography header (with Auto
+    /// Detect/reset), so no dock title row is drawn.
+    fn title_bar(&self, _cx: &App) -> bool {
+        false
+    }
+
+    fn inner_padding(&self, _cx: &App) -> bool {
+        false
+    }
 }
 
 impl Render for StylingPanel {
@@ -942,24 +958,36 @@ impl Render for StylingPanel {
         let mut body = div()
             .flex()
             .flex_col()
-            .gap_3()
-            .p_3()
+            .gap(px(10.0))
+            .p(px(10.0))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(div().child("Typography"))
                     .child(
                         div()
-                            .flex_1()
+                            .text_size(px(12.0))
                             .text_color(cx.theme().muted_foreground)
-                            .child(if enabled {
-                                SharedString::from("")
-                            } else {
-                                SharedString::from(NO_SELECTION_HINT)
-                            }),
+                            .child("Typography"),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("styling-auto-detect")
+                            .small()
+                            .icon(IconName::Sparkles)
+                            .label("Auto Detect")
+                            .tooltip("Auto detect style")
+                            .disabled(!enabled),
+                    )
+                    .child(
+                        Button::new("styling-reset")
+                            .ghost()
+                            .small()
+                            .icon(IconName::RotateCcw)
+                            .tooltip("Reset style")
+                            .disabled(!enabled),
                     ),
             )
             .child(font::FontField::new(controls.font_combobox.clone(), enabled))
@@ -1012,6 +1040,15 @@ impl Render for StylingPanel {
                     state: controls.bg_radius.clone(),
                 }),
             ))
+            .child(
+                Button::new("styling-inpaint-background")
+                    .small()
+                    .icon(IconName::Eraser)
+                    .label("Inpaint Background (LaMa)")
+                    .tooltip("Inpaint background")
+                    .disabled(!enabled)
+                    .w_full(),
+            )
             .child(presets::PresetsGrid::new(
                 self.presets.as_slice().to_vec(),
                 enabled,
@@ -1022,11 +1059,36 @@ impl Render for StylingPanel {
         if !enabled {
             body = body.child(
                 div()
-                    .text_xs()
+                    .text_size(px(12.0))
                     .text_color(cx.theme().muted_foreground)
                     .child(NO_SELECTION_HINT),
             );
         }
+        let card = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .rounded(px(EDITOR_CARD_RADIUS))
+            .bg(crate::shell::theme::panel_bg())
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("styling-panel-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            .child(body),
+                    )
+                    .child(Scrollbar::vertical(&self.scroll_handle)),
+            );
         div()
             .id(STYLING_PANEL_SELECTOR)
             .track_focus(&self.focus_handle)
@@ -1035,15 +1097,9 @@ impl Render for StylingPanel {
             .flex_col()
             .size_full()
             .min_h_0()
-            .child(
-                div()
-                    .id("styling-panel-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll_handle)
-                    .child(body),
-            )
+            .p(px(EDITOR_CARD_MARGIN))
+            .pt(px(EDITOR_CARD_TOP))
+            .child(card)
     }
 }
 

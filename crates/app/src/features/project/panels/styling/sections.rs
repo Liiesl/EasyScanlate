@@ -38,6 +38,7 @@
 //! (inpaint runs are the Actions issues' scope, #124).
 
 use easyscanlate_model::{CapsMode, EntryStyle, TextAlign};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Selectable as _;
@@ -54,7 +55,7 @@ use super::color_field::{ColorValue, StyleColorField, value_for_kind};
 /// Muted section caption ("Fill", "Stroke", ...).
 fn section_title(label: &'static str, cx: &App) -> impl IntoElement {
     div()
-        .text_xs()
+        .text_size(px(super::super::PANEL_LABEL_SIZE))
         .text_color(cx.theme().muted_foreground)
         .child(label)
 }
@@ -68,6 +69,7 @@ pub(crate) struct NumberField {
     label: SharedString,
     state: Entity<InputState>,
     enabled: bool,
+    icon: Option<IconName>,
 }
 
 impl NumberField {
@@ -80,28 +82,41 @@ impl NumberField {
             label: label.into(),
             state,
             enabled,
+            icon: None,
         }
+    }
+
+    /// Muted leading glyph, matching the Iced number pills.
+    pub(crate) fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
     }
 }
 
 impl RenderOnce for NumberField {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut input = NumberInput::new(&self.state)
+            .small()
+            .disabled(!self.enabled)
+            .accessibility_label(self.label.clone());
+        if let Some(icon) = self.icon {
+            input = input.prefix(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(icon),
+            );
+        }
         div()
             .flex()
             .flex_col()
             .gap_1()
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(10.0))
                     .text_color(cx.theme().muted_foreground)
                     .child(self.label.clone()),
             )
-            .child(
-                NumberInput::new(&self.state)
-                    .small()
-                    .disabled(!self.enabled)
-                    .accessibility_label(self.label.clone()),
-            )
+            .child(input)
     }
 }
 
@@ -148,81 +163,126 @@ impl FormatAlignRow {
 
 impl RenderOnce for FormatAlignRow {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let align_button = |id: &'static str,
-                             label: &'static str,
-                             align: TextAlign,
-                             active: bool,
-                             panel: Entity<StylingPanel>| {
+        // Iced format row: a wide B|I pill, then a separate four-cell
+        // icon group (left/center/right/circular). Text labels made the
+        // old GPUI row overflow ("Cen…", "Circ…"); icons keep each
+        // cell compact and legible.
+        let icon_button = |id: &'static str,
+                           icon: IconName,
+                           tooltip: &'static str,
+                           active: bool,
+                           panel: Entity<StylingPanel>,
+                           set: fn(&mut StylingPanel, &mut Context<StylingPanel>)| {
             div().flex_1().min_w_0().child(
-                toggle_button(id, label, active, self.enabled, panel, move |this, cx| {
-                    this.set_text_align(align, cx);
-                })
-                .w_full(),
+                Button::new(id)
+                    .small()
+                    .icon(icon)
+                    .tooltip(tooltip)
+                    .accessibility_label(tooltip)
+                    .selected(active)
+                    .disabled(!self.enabled)
+                    .text_color(if active {
+                        _cx.theme().primary
+                    } else {
+                        _cx.theme().foreground
+                    })
+                    .on_click(move |_event, _window, cx| {
+                        panel.update(cx, |this, cx| set(this, cx));
+                    })
+                    .w_full(),
+            )
+        };
+        let text_button = |id: &'static str,
+                           label: &'static str,
+                           tooltip: &'static str,
+                           active: bool,
+                           panel: Entity<StylingPanel>,
+                           set: fn(&mut StylingPanel, &mut Context<StylingPanel>)| {
+            div().flex_1().min_w_0().child(
+                Button::new(id)
+                    .small()
+                    .label(label)
+                    .tooltip(tooltip)
+                    .accessibility_label(tooltip)
+                    .selected(active)
+                    .disabled(!self.enabled)
+                    .text_color(if active {
+                        _cx.theme().primary
+                    } else {
+                        _cx.theme().foreground
+                    })
+                    .on_click(move |_event, _window, cx| {
+                        panel.update(cx, |this, cx| set(this, cx));
+                    })
+                    .w_full(),
             )
         };
         div()
             .flex()
             .flex_row()
-            .gap_2()
+            .gap(px(8.0))
             .child(
-                div().flex_1().min_w_0().child(
-                    toggle_button(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(2.0))
+                    .flex_1()
+                    .min_w_0()
+                    .child(text_button(
                         "styling-bold",
+                        "B",
                         "Bold",
                         self.style.bold,
-                        self.enabled,
                         self.panel.clone(),
                         |this, cx| this.toggle_bold(cx),
-                    )
-                    .w_full(),
-                ),
-            )
-            .child(
-                div().flex_1().min_w_0().child(
-                    toggle_button(
+                    ))
+                    .child(text_button(
                         "styling-italic",
+                        "I",
                         "Italic",
                         self.style.italic,
-                        self.enabled,
                         self.panel.clone(),
                         |this, cx| this.toggle_italic(cx),
-                    )
-                    .w_full(),
-                ),
+                    )),
             )
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .gap_2()
+                    .gap(px(2.0))
                     .flex_1()
-                    .child(align_button(
+                    .min_w_0()
+                    .child(icon_button(
                         "styling-align-left",
+                        IconName::TextAlignStart,
                         "Left",
-                        TextAlign::Left,
                         self.style.text_align == TextAlign::Left,
                         self.panel.clone(),
+                        |this, cx| this.set_text_align(TextAlign::Left, cx),
                     ))
-                    .child(align_button(
+                    .child(icon_button(
                         "styling-align-center",
+                        IconName::TextAlignCenter,
                         "Center",
-                        TextAlign::Center,
                         self.style.text_align == TextAlign::Center,
                         self.panel.clone(),
+                        |this, cx| this.set_text_align(TextAlign::Center, cx),
                     ))
-                    .child(align_button(
+                    .child(icon_button(
                         "styling-align-right",
+                        IconName::TextAlignEnd,
                         "Right",
-                        TextAlign::Right,
                         self.style.text_align == TextAlign::Right,
                         self.panel.clone(),
+                        |this, cx| this.set_text_align(TextAlign::Right, cx),
                     ))
-                    .child(align_button(
+                    .child(icon_button(
                         "styling-align-circular",
+                        IconName::Circle,
                         "Circular",
-                        TextAlign::Circular,
                         self.style.text_align == TextAlign::Circular,
                         self.panel.clone(),
+                        |this, cx| this.set_text_align(TextAlign::Circular, cx),
                     )),
             )
     }
@@ -284,11 +344,14 @@ impl RenderOnce for TypographySection {
                         ),
                     )
                     .child(
-                        div().flex_1().min_w_0().child(NumberField::new(
-                            "Size",
-                            self.controls.font_size.clone(),
-                            size_enabled,
-                        )),
+                        div().flex_1().min_w_0().child(
+                            NumberField::new(
+                                "Size",
+                                self.controls.font_size.clone(),
+                                size_enabled,
+                            )
+                            .icon(IconName::Type),
+                        ),
                     )
                     .child(
                         div().flex_1().min_w_0().child(
@@ -298,7 +361,8 @@ impl RenderOnce for TypographySection {
                                 .gap_1()
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(10.0))
+                                        .text_color(_cx.theme().muted_foreground)
                                         .child("Case"),
                                 )
                                 .child(
@@ -341,18 +405,24 @@ impl RenderOnce for TypographySection {
                     .items_end()
                     .gap_2()
                     .child(
-                        div().flex_1().min_w_0().child(NumberField::new(
-                            "Line height",
-                            self.controls.line_height.clone(),
-                            self.enabled,
-                        )),
+                        div().flex_1().min_w_0().child(
+                            NumberField::new(
+                                "Line height",
+                                self.controls.line_height.clone(),
+                                self.enabled,
+                            )
+                            .icon(IconName::TextAlignCenter),
+                        ),
                     )
                     .child(
-                        div().flex_1().min_w_0().child(NumberField::new(
-                            "Letter spacing",
-                            self.controls.letter_spacing.clone(),
-                            self.enabled,
-                        )),
+                        div().flex_1().min_w_0().child(
+                            NumberField::new(
+                                "Letter spacing",
+                                self.controls.letter_spacing.clone(),
+                                self.enabled,
+                            )
+                            .icon(IconName::Minus),
+                        ),
                     ),
             )
     }
@@ -446,65 +516,39 @@ impl ColorSection {
 
 impl RenderOnce for ColorSection {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let gradient = self.kind.gradient_enabled(&self.style);
         let kind = self.kind;
         let panel = self.panel.clone();
         let value = value_for_kind(kind, &self.style);
         let picker = panel.read(cx).color_picker(kind);
+        // Iced has no separate Gradient checkbox: the unified
+        // swatch/hex/alpha field opens the picker, whose Solid|Gradient
+        // tabs switch the representation.
         let color_area = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Checkbox::new(match kind {
-                            ColorKind::Fill => "styling-fill-gradient",
-                            ColorKind::Stroke => "styling-stroke-gradient",
-                            ColorKind::Background => "styling-bg-gradient",
-                            ColorKind::Shadow => "styling-shadow-gradient",
-                        })
-                        .label("Gradient")
-                        .checked(gradient)
-                        .disabled(!self.enabled)
-                        .on_change(move |checked, _window, cx| {
-                            panel.update(cx, |this, cx| match kind {
-                                ColorKind::Fill => this.set_fill_gradient(*checked, cx),
-                                ColorKind::Stroke => this.set_stroke_gradient(*checked, cx),
-                                ColorKind::Background => this.set_bg_gradient(*checked, cx),
-                                ColorKind::Shadow => {}
-                            });
-                        }),
-                    ),
-            )
-            .child(
-                div().flex_1().min_w_0().child(StyleColorField::new(
-                    kind,
-                    None,
-                    value,
-                    self.enabled,
-                    picker,
-                )),
-            );
+            .flex_1()
+            .min_w_0()
+            .child(StyleColorField::new(
+                kind,
+                None,
+                value,
+                self.enabled,
+                picker,
+            ));
         let mut body_row = div()
             .flex()
             .flex_row()
             .items_end()
             .gap_2()
-            .child(div().flex_1().min_w_0().child(color_area));
+            .child(color_area);
         if let Some(trailing) = self.trailing {
             // Trailing number appended beside the color
             // (stroke width / background corner radius).
             body_row = body_row.child(
-                div().flex_1().min_w_0().child(NumberField::new(
-                    trailing.label,
-                    trailing.state,
-                    self.enabled,
-                )),
+                div().flex_1().min_w_0().child(
+                    NumberField::new(trailing.label, trailing.state, self.enabled).icon(match kind {
+                        ColorKind::Background => IconName::SquareRoundCorner,
+                        _ => IconName::Minus,
+                    }),
+                ),
             );
         }
         div()
@@ -584,25 +628,34 @@ impl RenderOnce for ShadowSection {
                     .items_end()
                     .gap_2()
                     .child(
-                        div().flex_1().min_w_0().child(NumberField::new(
-                            "Distance",
-                            self.controls.shadow_distance.clone(),
-                            self.enabled,
-                        )),
+                        div().flex_1().min_w_0().child(
+                            NumberField::new(
+                                "Distance",
+                                self.controls.shadow_distance.clone(),
+                                self.enabled,
+                            )
+                            .icon(IconName::Move),
+                        ),
                     )
                     .child(
-                        div().flex_1().min_w_0().child(NumberField::new(
-                            "Direction",
-                            self.controls.shadow_angle.clone(),
-                            self.enabled,
-                        )),
+                        div().flex_1().min_w_0().child(
+                            NumberField::new(
+                                "Direction",
+                                self.controls.shadow_angle.clone(),
+                                self.enabled,
+                            )
+                            .icon(IconName::Compass),
+                        ),
                     )
                     .child(
-                        div().flex_1().min_w_0().child(NumberField::new(
-                            "Feather",
-                            self.controls.shadow_blur.clone(),
-                            self.enabled,
-                        )),
+                        div().flex_1().min_w_0().child(
+                            NumberField::new(
+                                "Feather",
+                                self.controls.shadow_blur.clone(),
+                                self.enabled,
+                            )
+                            .icon(IconName::Feather),
+                        ),
                     ),
             )
     }

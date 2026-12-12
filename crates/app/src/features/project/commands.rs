@@ -119,6 +119,11 @@ pub(crate) enum ProjectCommandEvent {
     ManualStartRequested { mode: ManualToolMode },
     /// Export the project (export run consumes).
     ExportProjectRequested,
+    /// Open the shell-owned Settings dialog. The editor cannot reach
+    /// the Root dialog layer itself, so the rail and actions-bar
+    /// Settings buttons emit this and the shell opens the dialog at
+    /// its next render-top pass (#264).
+    OpenSettingsRequested,
 }
 
 impl EventEmitter<ProjectCommandEvent> for ProjectEditor {}

@@ -39,7 +39,11 @@
 use std::rc::Rc;
 
 use easyscanlate_model::EntryId;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Disableable as _;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::Button;
 use gpui_kit::*;
 
 /// Conservative characters-per-line estimate for wrapped row
@@ -55,6 +59,15 @@ const CHARS_PER_LINE: usize = 26;
 /// press means.
 pub(crate) type EntryMouseDownHandler =
     Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
+
+/// Per-row retranslate button contract (the panel's payload + run
+/// seam owns what a click means).
+pub(crate) type EntryRetranslateHandler =
+    Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// Per-row delete button contract.
+pub(crate) type EntryDeleteHandler =
+    Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// Stable debug selector for a row, derived from its
 /// EntryId exactly like the element id: two snapshots that
@@ -76,15 +89,16 @@ pub(crate) fn estimated_text_lines(text: &str) -> usize {
 }
 
 /// Row height for `lines` estimated text lines at the given
-/// rem size: vertical padding (1 rem) + profile label line
-/// (1 rem) + gap (0.25 rem) + text lines (1.25 rem each,
-/// the text_sm leading). Keyed by `rem` so application zoom
-/// re-measures instead of clipping (coding-guides: cached
-/// layout must include window.rem_size() in its key).
+/// rem size. The Iced row is an outer 12px-radius card with 14px
+/// vertical padding around a label plus a 6px-padded inner text box;
+/// at the 12px base font that fixed chrome is 4.5rem, and each text
+/// line adds 1.25rem. Keyed by `rem` so application zoom re-measures
+/// instead of clipping (coding-guides: cached layout must include
+/// window.rem_size() in its key).
 pub(crate) fn row_height(lines: usize, rem: Pixels) -> Pixels {
     let rem = f32::from(rem);
     let lines = lines.max(1) as f32;
-    px(rem * (1.0 + 1.0 + 0.25 + lines * 1.25))
+    px(rem * (4.5 + lines * 1.25))
 }
 
 /// One entry's snapshot row, retained by the panel across
@@ -130,28 +144,41 @@ pub(crate) struct EntryRow {
     selected: bool,
     height: Pixels,
     on_mouse_down: EntryMouseDownHandler,
+    on_retranslate: EntryRetranslateHandler,
+    on_delete: EntryDeleteHandler,
+    retranslate_enabled: bool,
 }
 
 impl EntryRow {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         data: EntryRowData,
         selected: bool,
         height: Pixels,
         on_mouse_down: EntryMouseDownHandler,
+        on_retranslate: EntryRetranslateHandler,
+        on_delete: EntryDeleteHandler,
+        retranslate_enabled: bool,
     ) -> Self {
         Self {
             data,
             selected,
             height,
             on_mouse_down,
+            on_retranslate,
+            on_delete,
+            retranslate_enabled,
         }
     }
 }
 
 impl RenderOnce for EntryRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let rem = f32::from(window.rem_size());
         let on_mouse_down = self.on_mouse_down.clone();
+        let on_retranslate = self.on_retranslate.clone();
+        let on_delete = self.on_delete.clone();
         let id = self.data.id;
         let selector = entry_row_selector(id);
         let label_color = if self.selected {
@@ -159,35 +186,90 @@ impl RenderOnce for EntryRow {
         } else {
             theme.muted_foreground
         };
+        let text_color = if self.selected {
+            theme.accent_foreground
+        } else {
+            theme.foreground
+        };
+        let background = if self.selected {
+            crate::shell::theme::selected_bg()
+        } else {
+            crate::shell::theme::panel_bg()
+        };
+        let mut retranslate = Button::new(("entry-retranslate", id.0))
+            .small()
+            .icon(IconName::RefreshCw)
+            .tooltip("Retranslate")
+            .accessibility_label("Retranslate entry")
+            .disabled(!self.retranslate_enabled)
+            .w(px(24.0))
+            .h(px(24.0));
+        retranslate = retranslate.on_click(move |event, window, cx| {
+            on_retranslate(event, window, cx);
+        });
+        let delete = Button::new(("entry-delete", id.0))
+            .small()
+            .icon(IconName::Trash)
+            .tooltip("Delete entry")
+            .accessibility_label("Delete entry")
+            .on_click(move |event, window, cx| {
+                on_delete(event, window, cx);
+            })
+            .w(px(24.0))
+            .h(px(24.0));
         let mut row = div()
             .id(("entry-row", id.0))
             .debug_selector(move || selector.clone())
             .h(self.height)
             .w_full()
-            .px_3()
-            .py_2()
-            .rounded(theme.radius)
+            .px(px(16.0 / 12.0 * rem))
+            .py(px(14.0 / 12.0 * rem))
+            .rounded(px(12.0))
+            .bg(background)
             .flex()
-            .flex_col()
-            .gap_1()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 on_mouse_down(event, window, cx)
             })
             .child(
                 div()
-                    .text_xs()
-                    .text_color(label_color)
-                    .child(self.data.profile_name.clone()),
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(label_color)
+                            .child(self.data.profile_name.clone()),
+                    )
+                    .child(
+                        div()
+                            .bg(crate::shell::theme::panel_field_bg())
+                            .rounded(px(4.0))
+                            .p(px(6.0))
+                            .text_size(px(12.0))
+                            .text_color(text_color)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(self.data.text.clone()),
+                    ),
             )
             .child(
                 div()
-                    .text_sm()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(self.data.text.clone()),
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(retranslate)
+                    .child(delete),
             );
         if self.selected {
-            row = row.bg(theme.accent).text_color(theme.accent_foreground);
+            row = row.text_color(theme.accent_foreground);
         }
         row
     }
