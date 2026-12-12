@@ -81,7 +81,7 @@ impl PageList {
         let observation = cx.observe(&model, |this, _model, cx| {
             this.on_model_changed(cx);
         });
-        let mut page_list = Self {
+        let page_list = Self {
             model,
             cache,
             _observation: observation,

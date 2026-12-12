@@ -67,7 +67,7 @@ use easyscanlate_model::{ImageId, ImageMeta, Quad};
 use easyscanlate_page_decode::{
     DecodedPage, MAX_DECODE_EDGE, SETTLE_DEBOUNCE, THUMB_DECODE_EDGE, decode_page,
 };
-use gpui_kit::{Context, RenderImage, Task};
+use gpui_kit::{AppContext as _, Context, RenderImage, Task};
 
 use super::decode_scheduler::DecodeScheduler;
 
@@ -683,7 +683,7 @@ impl PageCache {
                 .filter(|(_, e)| e.image_id() != keep && e.full().is_some())
                 .max_by_key(|(pos, e)| {
                     let distance = centre
-                        .map(|c| ((**pos as f64 - c).abs() * 1000.0) as u64)
+                        .map(|c| ((*pos as f64 - c).abs() * 1000.0) as u64)
                         .unwrap_or(0);
                     (distance, std::cmp::Reverse(e.full_seq))
                 })
