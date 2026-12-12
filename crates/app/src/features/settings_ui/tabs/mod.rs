@@ -184,14 +184,23 @@ mod tests {
     use crate::features::settings_ui::navigation::SettingsTab;
 
     #[test]
-    fn all_six_tab_modules_are_registered_in_order() {
+    fn all_seven_tab_modules_are_registered_in_order() {
         // Registry completeness (#110 acceptance): exactly the
-        // six owned modules, ids distinct, order pinned for
-        // #111-#116 (never reorder or rename).
+        // seven owned modules, ids distinct, order pinned for
+        // #111-#116 and #356's Project module (never reorder or
+        // rename).
         let ids: Vec<&str> = REGISTERED_TABS.iter().map(|tab| tab.id).collect();
         assert_eq!(
             ids,
-            ["general", "ocr", "inpaint", "styling", "translation", "advanced"]
+            [
+                "general",
+                "ocr",
+                "inpaint",
+                "styling",
+                "translation",
+                "project",
+                "advanced"
+            ]
         );
         let mut sorted = ids.clone();
         sorted.sort_unstable();
@@ -222,6 +231,15 @@ mod tests {
                 assert!(
                     render_stub_by_id(tab.id).is_none(),
                     "styling has no RenderOnce stub (#114 entity)"
+                );
+                continue;
+            }
+            if tab.id == "project" {
+                // #261/#356: entity-backed, rendered by
+                // SettingsView.
+                assert!(
+                    render_stub_by_id(tab.id).is_none(),
+                    "project has no RenderOnce stub (#261 entity)"
                 );
                 continue;
             }
@@ -256,6 +274,7 @@ mod tests {
         );
         assert_eq!(registered_id_for(SettingsTab::Advanced), Some("advanced"));
         assert_eq!(registered_id_for(SettingsTab::Updates), Some("advanced"));
+        assert_eq!(registered_id_for(SettingsTab::Project), Some("project"));
         // descriptors_for returns the serving module's
         // slice (empty for the remaining #110 stubs; General
         // is filled by #111, OCR by #112, Inpaint by #113,
@@ -322,9 +341,13 @@ mod tests {
         // OCR (#112): filled slice, no stub (entity-rendered).
         assert_eq!(descriptors_for(SettingsTab::Ocr).len(), 7);
         assert!(render_tab_stub(SettingsTab::Ocr).is_none());
-        // Project has no #110 module: empty slice, no stub.
-        assert_eq!(registered_id_for(SettingsTab::Project), None);
-        assert!(descriptors_for(SettingsTab::Project).is_empty());
+        // Project (#261/#356): filled series slice, no stub
+        // (entity-rendered).
+        assert_eq!(
+            descriptors_for(SettingsTab::Project),
+            super::project::DESCRIPTORS
+        );
+        assert!(!descriptors_for(SettingsTab::Project).is_empty());
         assert!(render_tab_stub(SettingsTab::Project).is_none());
     }
 
@@ -368,6 +391,12 @@ mod tests {
                 assert!(!tab.descriptors.is_empty(), "styling slice is filled by #114");
             } else if tab.id == "translation" {
                 assert_eq!(tab.descriptors.len(), 2, "translation slice is filled by #115");
+            } else if tab.id == "project" {
+                assert_eq!(
+                    tab.descriptors.len(),
+                    1,
+                    "project series slice is filled by #356"
+                );
             } else {
                 assert!(tab.descriptors.is_empty(), "{} stub slice is empty", tab.id);
             }
