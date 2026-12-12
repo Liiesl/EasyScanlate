@@ -279,19 +279,16 @@ pub(crate) fn show_close_dialog(
                     Button::new("shell-close-cancel").debug_selector(|| CLOSE_CANCEL_SELECTOR.to_string())
                         .outline()
                         .label("Cancel")
-                        .disabled(saving)
                         .on_click(on_cancel_btn)
                         .into_any_element(),
                     Button::new("shell-close-without-saving").debug_selector(|| CLOSE_WITHOUT_SELECTOR.to_string())
                         .outline()
                         .label("Close Without Saving")
-                        .disabled(saving)
                         .on_click(on_discard)
                         .into_any_element(),
                     Button::new("shell-close-save-all").debug_selector(|| CLOSE_SAVE_ALL_SELECTOR.to_string())
                         .primary()
                         .label(save_label)
-                        .disabled(saving)
                         .on_click(on_save)
                         .into_any_element(),
                 ]
@@ -382,19 +379,16 @@ pub(crate) fn show_autosave_dialog(
                     Button::new("shell-autosave-later").debug_selector(|| AUTOSAVE_LATER_SELECTOR.to_string())
                         .outline()
                         .label("Later")
-                        .disabled(loading)
                         .on_click(on_later)
                         .into_any_element(),
                     Button::new("shell-autosave-discard").debug_selector(|| AUTOSAVE_DISCARD_SELECTOR.to_string())
                         .outline()
                         .label("Discard")
-                        .disabled(loading)
                         .on_click(on_discard)
                         .into_any_element(),
                     Button::new("shell-autosave-load").debug_selector(|| AUTOSAVE_LOAD_SELECTOR.to_string())
                         .primary()
                         .label(load_label)
-                        .disabled(loading)
                         .on_click(on_load)
                         .into_any_element(),
                 ]
