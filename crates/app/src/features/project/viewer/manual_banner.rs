@@ -21,8 +21,8 @@ use std::rc::Rc;
 
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::*;
+use gpui_kit::component::button::Button;
+use gpui_kit::{InteractiveElement as _, *};
 
 use crate::features::project::toolbar::ManualToolMode;
 use crate::shell::theme::{manual_banner_border, manual_banner_muted, panel_bg, panel_text};
@@ -218,7 +218,7 @@ mod tests {
 
     use gpui_kit::{
         AppContext as _, Context, IntoElement, Modifiers, MouseButton, ParentElement as _,
-        Render, TestAppContext, VisualTestContext, Window, div, px,
+        Render, Styled as _, TestAppContext, VisualTestContext, Window, div, px,
     };
     use gpui_kit::test::TestWindowExt as _;
 

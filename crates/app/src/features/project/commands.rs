@@ -449,7 +449,7 @@ impl ProjectEditor {
     /// command declines the Action (propagates, per action.md)
     /// so an ancestor/global handler may still claim it, and
     /// nothing in this editor acts.
-    fn is_enabled(&self, command: ProjectCommand, cx: &App) -> bool {
+    pub(crate) fn is_enabled(&self, command: ProjectCommand, cx: &App) -> bool {
         self.command_policy(cx).is_enabled(command)
     }
 
@@ -459,7 +459,7 @@ impl ProjectEditor {
     /// in this build" sentence and return true. Returns false
     /// when the command is not gated by a build switch, so the
     /// caller keeps its normal policy path.
-    fn report_unavailable(&mut self, command: ProjectCommand, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn report_unavailable(&mut self, command: ProjectCommand, cx: &mut Context<Self>) -> bool {
         let Some(message) = self.command_policy(cx).unavailable_message(command) else {
             return false;
         };
