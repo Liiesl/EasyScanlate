@@ -94,6 +94,7 @@ use super::toolbar::{TOOL_RAIL_WIDTH_REM, ManualToolMode, ToolRail, ToolRailSnap
 use super::viewer::text::EntryTextData;
 use super::viewer::{CompareConfig, ModePill, PageView, ViewerElement, ViewerState};
 use super::viewer::interaction::manual::ManualEvent;
+use super::viewer::interaction::move_resize::MoveResizeEvent;
 use super::viewer::marquee::{ManualSpan, normalize_spans};
 
 /// DockArea id recorded in serialized layouts (the host's own
@@ -254,6 +255,11 @@ pub(crate) struct ViewerPanel {
     /// the PageView list, never a second source).
     manual_mode: ManualToolMode,
     manual_selections: Rc<Vec<ManualSpan>>,
+    /// Selected-entry snapshot for the viewer element
+    /// (#141): the editor-owned selection forwarded
+    /// one-way (the manual snapshot pattern above);
+    /// the panel only renders it, never owns it.
+    selected_snapshot: Option<EntryId>,
 }
 
 impl ViewerPanel {
@@ -277,6 +283,7 @@ impl ViewerPanel {
             _viewer_state_observation: viewer_state_observation,
             manual_mode: ManualToolMode::None,
             manual_selections: Rc::new(Vec::new()),
+            selected_snapshot: None,
         }
     }
 
@@ -309,6 +316,22 @@ impl ViewerPanel {
         if self.manual_mode != mode || self.manual_selections != selections {
             self.manual_mode = mode;
             self.manual_selections = selections;
+            cx.notify();
+        }
+    }
+
+    /// Replace the selected-entry snapshot the viewer
+    /// element paints handles from (#141). Called only
+    /// from ProjectEditor::sync_selected_to_viewer, so
+    /// the snapshot can never drift from the editor's
+    /// selection (the set_manual_snapshot pattern).
+    pub(crate) fn set_selected_snapshot(
+        &mut self,
+        selected: Option<EntryId>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_snapshot != selected {
+            self.selected_snapshot = selected;
             cx.notify();
         }
     }
@@ -450,6 +473,7 @@ impl Render for ViewerPanel {
                 self.manual_selections.clone(),
             )
             .with_compare_config(self.compare_config)
+            .with_selected_entry(self.selected_snapshot)
             .into_any_element()
         };
         let mut root = div()
@@ -602,6 +626,41 @@ fn subscribe_viewer_manual(
         if let ManualEvent::SelectionCompleted { spans, .. } = event {
             let spans = spans.clone();
             this.append_manual_spans(spans, cx);
+        }
+    })
+}
+
+/// Forward viewer selection and move/resize commits
+/// (#141, plan 7.4): EntryClicked sets the editor's
+/// stable selection (EntryId is project-unique, so the
+/// image resolves from the model); EntryMoved /
+/// EntryResized commit exactly once per finished drag
+/// through ProjectModel::set_view_quad, which emits
+/// the domain EntryMoved. Re-created whenever a dock
+/// load rebuilds the viewer panel (restore path),
+/// mirroring subscribe_viewer_manual.
+fn subscribe_viewer_move_resize(
+    viewer_panel: &Entity<ViewerPanel>,
+    cx: &mut Context<ProjectEditor>,
+) -> Subscription {
+    let viewer_state = viewer_panel.read(cx).viewer_state().clone();
+    cx.subscribe(&viewer_state, |this, _state, event: &MoveResizeEvent, cx| {
+        match event {
+            MoveResizeEvent::EntryClicked { id, .. } => {
+                let resolved = this
+                    .model
+                    .read(cx)
+                    .project()
+                    .entry(*id)
+                    .map(|entry| (entry.image_id, *id));
+                this.set_selected_entry(resolved, cx);
+            }
+            MoveResizeEvent::EntryMoved { id, quad, .. }
+            | MoveResizeEvent::EntryResized { id, quad, .. } => {
+                let (id, quad) = (*id, *quad);
+                this.model()
+                    .update(cx, |model, cx| model.set_view_quad(id, quad, cx));
+            }
         }
     })
 }
@@ -793,6 +852,12 @@ pub(crate) struct ProjectEditor {
     /// (#143); re-created on dock restore like
     /// _results_selection.
     _viewer_manual_subscription: Subscription,
+    /// Viewer selection/move-resize forwarding (#141):
+    /// EntryClicked sets selected_entry, finished
+    /// drags commit through the model once at release.
+    /// Re-created on dock restore like
+    /// _viewer_manual_subscription.
+    _viewer_move_resize_subscription: Subscription,
     /// Mode-pill forwarding to the Viewer panel (#144):
     /// recreated in restore_dock_state when a load
     /// rebuilds the panel, like _results_selection.
@@ -912,6 +977,7 @@ impl ProjectEditor {
             });
         let results_selection = subscribe_results_selection(&results_panel, cx);
         let viewer_manual_subscription = subscribe_viewer_manual(&viewer_panel, cx);
+        let viewer_move_resize_subscription = subscribe_viewer_move_resize(&viewer_panel, cx);
         let viewer_mode_request = subscribe_viewer_mode(&viewer_panel, cx);
 
         // Translation runs (issue #133): the editor-owned
@@ -974,6 +1040,7 @@ impl ProjectEditor {
             _dock_subscription: dock_subscription,
             _results_selection: results_selection,
             _viewer_manual_subscription: viewer_manual_subscription,
+            _viewer_move_resize_subscription: viewer_move_resize_subscription,
             _viewer_mode_request: viewer_mode_request,
             translate_run,
             _translate_run_observation: translate_run_observation,
@@ -1122,7 +1189,19 @@ impl ProjectEditor {
         if self.selected_entry != selected {
             self.selected_entry = selected;
             cx.notify();
+            self.sync_selected_to_viewer(cx);
         }
+    }
+
+    /// Push the editor-owned selection into the viewer
+    /// panel's render snapshot (#141, the
+    /// sync_manual_to_viewer pattern): the element
+    /// paints handles from the snapshot and never
+    /// mirrors selection into ViewerState.
+    fn sync_selected_to_viewer(&self, cx: &mut Context<Self>) {
+        let selected = self.selected_entry.map(|(_, id)| id);
+        self.viewer_panel
+            .update(cx, |panel, cx| panel.set_selected_snapshot(selected, cx));
     }
 
     /// Whether overlay text is shown over the pages.
@@ -1481,6 +1560,9 @@ impl ProjectEditor {
         // subscription and the current manual snapshot.
         self._viewer_manual_subscription = subscribe_viewer_manual(&self.viewer_panel, cx);
         self.sync_manual_to_viewer(cx);
+        self._viewer_move_resize_subscription =
+            subscribe_viewer_move_resize(&self.viewer_panel, cx);
+        self.sync_selected_to_viewer(cx);
         self._viewer_mode_request = subscribe_viewer_mode(&self.viewer_panel, cx);
         self.sync_viewer_compare(cx);
         let selected = self.results_panel.read(cx).selected_entry();
