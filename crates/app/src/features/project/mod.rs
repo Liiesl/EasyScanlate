@@ -55,11 +55,15 @@
 //! makes Start OCR, Manual Start and Export run real work.
 //! P4-04 (#123) adds autosave.rs
 //! (the legacy autosave delta write/check/recover port).
+//! P8-17 (#299) adds dock_layout.rs, the per-project
+//! DockAreaState snapshot store the editor debounces writes to
+//! and restores from on open.
 
 pub(crate) mod autosave;
 pub(crate) mod color_library;
 pub mod commands;
 pub(crate) mod decode_scheduler;
+pub(crate) mod dock_layout;
 pub(crate) mod edit_session;
 pub(crate) mod editor_view;
 // The shell-to-editor engine handoff (#250): dispatch, the

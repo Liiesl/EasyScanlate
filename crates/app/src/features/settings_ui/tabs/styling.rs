@@ -28,10 +28,11 @@
 //! empty slot fills it. Only the edited field mutates, so
 //! untouched fields of the stored preset -- including the
 //! gradient fields below -- round-trip verbatim. The
-//! registry descriptors are static 'fn(&Settings)' readers,
-//! so they describe the default preset (slot 0, falling
-//! back to 'EntryStyle::default()' when slot 0 is empty):
-//! the slot the factory ships as the default style.
+//! registry descriptors are static search metadata only
+//! (#302); the entity's controls render and edit the default
+//! preset (slot 0, falling back to 'EntryStyle::default()'
+//! when slot 0 is empty), the slot the factory ships as the
+//! default style.
 //!
 //! Fields ported (legacy panel sections, minus gradients):
 //! font, alignment, case, auto-size, bold/italic, size,
@@ -92,12 +93,11 @@ use gpui_kit::{
 use easyscanlate_model::{
     BUNDLED_FONTS, DEFAULT_FONT_FAMILY, EntryStyle, TextAlign, format_hex_rgba, parse_hex_rgba,
 };
-use easyscanlate_settings::Settings;
 
 use crate::settings_state::{SettingsState, SettingsStateEvent};
 
 use super::super::navigation::SettingsTab;
-use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation, FieldValue};
+use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
 use super::super::write::{SettingsWriteOutcome, write_settings};
 
 /// Section heading.
@@ -423,114 +423,6 @@ impl SearchableListItem for PresetOption {
     }
 }
 
-/// The default preset the registry descriptors summarize:
-/// slot 0 when filled, else the model fallback style
-/// entries without an override already use.
-fn default_preset_style(settings: &Settings) -> EntryStyle {
-    settings.style_presets.get(0).unwrap_or_default()
-}
-
-fn filled_preset_count(settings: &Settings) -> usize {
-    settings
-        .style_presets
-        .as_slice()
-        .iter()
-        .filter(|slot| slot.is_some())
-        .count()
-}
-
-// Descriptor value accessors: static readers over the
-// default preset (see module docs).
-
-fn font_family_value(settings: &Settings) -> FieldValue {
-    FieldValue::Choice(display_font_family(&default_preset_style(settings)))
-}
-
-fn text_align_value(settings: &Settings) -> FieldValue {
-    FieldValue::Choice(default_preset_style(settings).text_align.label().to_string())
-}
-
-fn caps_value(settings: &Settings) -> FieldValue {
-    FieldValue::Choice(effective_caps(default_preset_style(settings).caps).label().to_string())
-}
-
-fn auto_size_value(settings: &Settings) -> FieldValue {
-    FieldValue::Bool(default_preset_style(settings).auto_size)
-}
-
-fn bold_value(settings: &Settings) -> FieldValue {
-    FieldValue::Bool(default_preset_style(settings).bold)
-}
-
-fn italic_value(settings: &Settings) -> FieldValue {
-    FieldValue::Bool(default_preset_style(settings).italic)
-}
-
-fn font_size_value(settings: &Settings) -> FieldValue {
-    FieldValue::Number(f64::from(default_preset_style(settings).font_size))
-}
-
-fn line_height_value(settings: &Settings) -> FieldValue {
-    FieldValue::Number(f64::from(default_preset_style(settings).line_height))
-}
-
-fn letter_spacing_value(settings: &Settings) -> FieldValue {
-    FieldValue::Number(f64::from(default_preset_style(settings).letter_spacing))
-}
-
-fn text_color_value(settings: &Settings) -> FieldValue {
-    FieldValue::Text(format_hex_rgba(default_preset_style(settings).text_color))
-}
-
-fn stroke_color_value(settings: &Settings) -> FieldValue {
-    FieldValue::Text(format_hex_rgba(default_preset_style(settings).stroke_color))
-}
-
-fn stroke_width_value(settings: &Settings) -> FieldValue {
-    FieldValue::Number(f64::from(default_preset_style(settings).stroke_width))
-}
-
-fn bg_color_value(settings: &Settings) -> FieldValue {
-    FieldValue::Text(format_hex_rgba(default_preset_style(settings).bg_color))
-}
-
-fn bg_radius_value(settings: &Settings) -> FieldValue {
-    FieldValue::Number(f64::from(default_preset_style(settings).bg_radius))
-}
-
-fn shadow_enabled_value(settings: &Settings) -> FieldValue {
-    FieldValue::Bool(default_preset_style(settings).shadow_enabled)
-}
-
-fn shadow_color_value(settings: &Settings) -> FieldValue {
-    FieldValue::Text(format_hex_rgba(default_preset_style(settings).shadow_color))
-}
-
-fn shadow_angle_value(settings: &Settings) -> FieldValue {
-    FieldValue::Number(f64::from(default_preset_style(settings).shadow_angle))
-}
-
-fn shadow_distance_value(settings: &Settings) -> FieldValue {
-    FieldValue::Number(f64::from(default_preset_style(settings).shadow_distance))
-}
-
-fn shadow_blur_value(settings: &Settings) -> FieldValue {
-    FieldValue::Number(f64::from(default_preset_style(settings).shadow_blur))
-}
-
-fn preset_value(settings: &Settings) -> FieldValue {
-    FieldValue::Choice(preset_label(0, settings.style_presets.get(0).is_some()))
-}
-
-fn preset_count_value(settings: &Settings) -> FieldValue {
-    let count = filled_preset_count(settings);
-    FieldValue::Choice(if count == 1 {
-        "1 preset".to_string()
-    } else {
-        format!("{count} presets")
-    })
-}
-
 /// Field descriptors owned by this tab, in render order
 /// (typography, fill/stroke, background, shadow, presets).
 /// Home tab is Appearance: 'SettingsView' hosts this
@@ -543,7 +435,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "font", "family", "typeface", "default"],
         control_kind: ControlKind::Select,
         validation: FieldValidation::None,
-        value_accessor: font_family_value,
     },
     FieldDescriptor {
         id: "style_text_align",
@@ -552,7 +443,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "align", "alignment", "circular", "center", "left", "right"],
         control_kind: ControlKind::Select,
         validation: FieldValidation::None,
-        value_accessor: text_align_value,
     },
     FieldDescriptor {
         id: "style_caps",
@@ -561,7 +451,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "caps", "case", "uppercase", "allcaps", "titlecase"],
         control_kind: ControlKind::Select,
         validation: FieldValidation::None,
-        value_accessor: caps_value,
     },
     FieldDescriptor {
         id: "style_auto_size",
@@ -570,7 +459,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "auto", "size", "fit", "automatic"],
         control_kind: ControlKind::Switch,
         validation: FieldValidation::None,
-        value_accessor: auto_size_value,
     },
     FieldDescriptor {
         id: "style_bold",
@@ -579,7 +467,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "bold", "weight"],
         control_kind: ControlKind::Switch,
         validation: FieldValidation::None,
-        value_accessor: bold_value,
     },
     FieldDescriptor {
         id: "style_italic",
@@ -588,7 +475,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "italic", "slant"],
         control_kind: ControlKind::Switch,
         validation: FieldValidation::None,
-        value_accessor: italic_value,
     },
     FieldDescriptor {
         id: "style_font_size",
@@ -597,7 +483,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "font", "size", "fixed", "pixels"],
         control_kind: ControlKind::NumberInput,
         validation: FieldValidation::Range { min: 1.0, max: 500.0 },
-        value_accessor: font_size_value,
     },
     FieldDescriptor {
         id: "style_line_height",
@@ -606,7 +491,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "line", "height", "spacing", "leading"],
         control_kind: ControlKind::NumberInput,
         validation: FieldValidation::Range { min: 0.5, max: 3.0 },
-        value_accessor: line_height_value,
     },
     FieldDescriptor {
         id: "style_letter_spacing",
@@ -615,7 +499,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "letter", "spacing", "tracking", "glyph"],
         control_kind: ControlKind::NumberInput,
         validation: FieldValidation::Range { min: 0.0, max: 20.0 },
-        value_accessor: letter_spacing_value,
     },
     FieldDescriptor {
         id: "style_text_color",
@@ -624,7 +507,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "fill", "text", "color", "hex"],
         control_kind: ControlKind::ColorField,
         validation: FieldValidation::NonEmpty,
-        value_accessor: text_color_value,
     },
     FieldDescriptor {
         id: "style_stroke_color",
@@ -633,7 +515,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "stroke", "outline", "color", "hex"],
         control_kind: ControlKind::ColorField,
         validation: FieldValidation::NonEmpty,
-        value_accessor: stroke_color_value,
     },
     FieldDescriptor {
         id: "style_stroke_width",
@@ -642,7 +523,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "stroke", "outline", "width", "thickness"],
         control_kind: ControlKind::NumberInput,
         validation: FieldValidation::Range { min: 0.0, max: 50.0 },
-        value_accessor: stroke_width_value,
     },
     FieldDescriptor {
         id: "style_bg_color",
@@ -651,7 +531,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "background", "bg", "color", "hex", "bubble"],
         control_kind: ControlKind::ColorField,
         validation: FieldValidation::NonEmpty,
-        value_accessor: bg_color_value,
     },
     FieldDescriptor {
         id: "style_bg_radius",
@@ -660,7 +539,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "background", "corner", "radius", "rounded"],
         control_kind: ControlKind::NumberInput,
         validation: FieldValidation::Range { min: 0.0, max: 100.0 },
-        value_accessor: bg_radius_value,
     },
     FieldDescriptor {
         id: "style_shadow_enabled",
@@ -669,7 +547,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "shadow", "enabled", "drop"],
         control_kind: ControlKind::Switch,
         validation: FieldValidation::None,
-        value_accessor: shadow_enabled_value,
     },
     FieldDescriptor {
         id: "style_shadow_color",
@@ -678,7 +555,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "shadow", "color", "hex"],
         control_kind: ControlKind::ColorField,
         validation: FieldValidation::NonEmpty,
-        value_accessor: shadow_color_value,
     },
     FieldDescriptor {
         id: "style_shadow_angle",
@@ -687,7 +563,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "shadow", "direction", "angle", "degrees"],
         control_kind: ControlKind::NumberInput,
         validation: FieldValidation::Range { min: 0.0, max: 360.0 },
-        value_accessor: shadow_angle_value,
     },
     FieldDescriptor {
         id: "style_shadow_distance",
@@ -696,7 +571,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "shadow", "distance", "offset"],
         control_kind: ControlKind::NumberInput,
         validation: FieldValidation::Range { min: 0.0, max: 50.0 },
-        value_accessor: shadow_distance_value,
     },
     FieldDescriptor {
         id: "style_shadow_blur",
@@ -705,7 +579,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "shadow", "feather", "blur", "softness"],
         control_kind: ControlKind::NumberInput,
         validation: FieldValidation::Range { min: 0.0, max: 20.0 },
-        value_accessor: shadow_blur_value,
     },
     FieldDescriptor {
         id: "style_preset",
@@ -714,7 +587,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "preset", "slot", "saved"],
         control_kind: ControlKind::Select,
         validation: FieldValidation::None,
-        value_accessor: preset_value,
     },
     FieldDescriptor {
         id: "style_preset_add",
@@ -723,7 +595,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "preset", "add", "save", "new", "plus"],
         control_kind: ControlKind::Action,
         validation: FieldValidation::None,
-        value_accessor: preset_count_value,
     },
     FieldDescriptor {
         id: "style_preset_remove",
@@ -732,7 +603,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["styling", "style", "preset", "remove", "delete", "clear", "empty"],
         control_kind: ControlKind::Action,
         validation: FieldValidation::None,
-        value_accessor: preset_count_value,
     },
 ];
 
@@ -1888,9 +1758,9 @@ mod tests {
     use gpui_kit::{TestAppContext, VisualTestContext};
 
     use easyscanlate_model::CapsMode;
-    use easyscanlate_settings::StylePresets;
+    use easyscanlate_settings::{Settings, StylePresets};
 
-    use super::super::super::registry::{FieldValue, filter_fields};
+    use super::super::super::registry::filter_fields;
     use super::*;
 
     fn ids() -> Vec<&'static str> {
@@ -1952,37 +1822,10 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_values_match_entry_style_default() {
-        let settings = Settings::default();
-        let values: Vec<FieldValue> =
-            DESCRIPTORS.iter().map(|field| field.value(&settings)).collect();
-        assert_eq!(
-            values,
-            [
-                FieldValue::Choice("Anime Ace".to_string()),
-                FieldValue::Choice("Circular".to_string()),
-                FieldValue::Choice("None".to_string()),
-                FieldValue::Bool(true),
-                FieldValue::Bool(false),
-                FieldValue::Bool(false),
-                FieldValue::Number(14.0),
-                FieldValue::Number(f64::from(1.2f32)),
-                FieldValue::Number(0.0),
-                FieldValue::Text("#000000".to_string()),
-                FieldValue::Text("#000000".to_string()),
-                FieldValue::Number(0.0),
-                FieldValue::Text("#FFFFFF".to_string()),
-                FieldValue::Number(0.0),
-                FieldValue::Bool(false),
-                FieldValue::Text("#000000BF".to_string()),
-                FieldValue::Number(135.0),
-                FieldValue::Number(0.0),
-                FieldValue::Number(0.0),
-                FieldValue::Choice("Preset 1".to_string()),
-                FieldValue::Choice("5 presets".to_string()),
-                FieldValue::Choice("5 presets".to_string()),
-            ]
-        );
+    fn number_field_placeholders_match_entry_style_default() {
+        // #302 removed the descriptor value readers; the
+        // entity renders and starts from these model
+        // defaults.
         for field in NumberField::ALL {
             assert_eq!(
                 field.placeholder(),
@@ -1990,48 +1833,6 @@ mod tests {
                 "{field:?} placeholder is the model default"
             );
         }
-    }
-
-    #[test]
-    fn descriptor_accessors_read_slot_zero_and_fall_back_to_default() {
-        let mut custom = EntryStyle::default();
-        custom.font_size = 22.0;
-        custom.font_family = Some("Komika Boo".to_string());
-        custom.caps = CapsMode::SmallCaps;
-        let mut presets = StylePresets::default_presets();
-        presets.replace(0, custom.clone());
-        let mut later = EntryStyle::default();
-        later.font_size = 30.0;
-        presets.replace(1, later);
-        let settings = Settings {
-            style_presets: presets,
-            ..Settings::default()
-        };
-        assert_eq!(DESCRIPTORS[6].value(&settings), FieldValue::Number(22.0));
-        assert_eq!(
-            DESCRIPTORS[0].value(&settings),
-            FieldValue::Choice("Komika Boo".to_string())
-        );
-        assert_eq!(
-            DESCRIPTORS[2].value(&settings),
-            FieldValue::Choice("AllCaps".to_string())
-        );
-
-        let mut presets = StylePresets::default_presets();
-        presets.remove(0);
-        let settings = Settings {
-            style_presets: presets,
-            ..Settings::default()
-        };
-        assert_eq!(DESCRIPTORS[6].value(&settings), FieldValue::Number(14.0));
-        assert_eq!(
-            DESCRIPTORS[19].value(&settings),
-            FieldValue::Choice("Preset 1 (empty)".to_string())
-        );
-        assert_eq!(
-            DESCRIPTORS[20].value(&settings),
-            FieldValue::Choice("4 presets".to_string())
-        );
     }
 
     #[test]

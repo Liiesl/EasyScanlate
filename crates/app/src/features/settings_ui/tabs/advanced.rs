@@ -14,9 +14,9 @@
 //!
 //! - 'auto_check_updates: bool' (default true) -- legacy
 //!   Updates-card checkbox "Check for updates on startup".
-//!   Switch here; each change writes once through the
-//!   shell-owned 'Entity<SettingsState>' (ADR-0001 D7).
-//!   Yes.
+//!   Checkbox here too (#303); each change writes once
+//!   through the shell-owned 'Entity<SettingsState>'
+//!   (ADR-0001 D7). Yes.
 //! - Current version + manual check -- legacy Updates
 //!   card lines ("Current version: ...", "Check again" /
 //!   "Check for updates", "Checks GitHub for new
@@ -94,7 +94,7 @@
 //! is 'auto_check_updates', through 'SettingsState::update'
 //! (one call persists once, notifies once; a no-change
 //! toggle writes nothing). The tab subscribes to settings
-//! Changed and re-renders; the Switch is controlled from
+//! Changed and re-renders; each control is controlled from
 //! the snapshot at render time, so external changes show
 //! up without retained control state to sync.
 //!
@@ -109,6 +109,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -132,7 +133,7 @@ use crate::settings_state::{SettingsState, SettingsStateEvent};
 use crate::shell::services::UpdaterHandle;
 
 use super::super::navigation::SettingsTab;
-use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation, FieldValue};
+use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
 
 /// Tab heading (legacy Advanced card title).
 pub(crate) const TAB_TITLE: &str = "Advanced";
@@ -188,6 +189,8 @@ pub(crate) const AUTOSAVE_PATH_SELECTOR: &str = "advanced-autosave-path";
 pub(crate) const CONFIG_PATH_SELECTOR: &str = "advanced-config-path";
 /// Debug selector for the Updates card.
 pub(crate) const UPDATES_CARD_SELECTOR: &str = "advanced-updates-card";
+/// Debug selector for the Updates auto-check checkbox.
+pub(crate) const AUTO_CHECK_SELECTOR: &str = "advanced-auto-check-updates";
 /// Debug selector for the flow Download action (Updates card).
 pub(crate) const DOWNLOAD_UPDATE_SELECTOR: &str = "advanced-download-update";
 /// Debug selector for the flow Restart action (Updates card).
@@ -415,48 +418,6 @@ fn diagnostics_text(
     )
 }
 
-// Descriptor value accessors for the registry. The path
-// accessors ignore the snapshot: the locations are derived
-// by the settings crate, not stored in it (see module
-// parity notes).
-
-fn models_dir_value(_settings: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Text(
-        easyscanlate_settings::models_dir()
-            .to_string_lossy()
-            .into_owned(),
-    )
-}
-
-fn autosave_root_value(_settings: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Text(
-        easyscanlate_settings::autosave_root()
-            .to_string_lossy()
-            .into_owned(),
-    )
-}
-
-fn config_file_value(_settings: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Text(
-        easyscanlate_settings::config_file_path()
-            .to_string_lossy()
-            .into_owned(),
-    )
-}
-
-/// File-association descriptor reader. The live state is
-/// not in 'Settings' (it is the preflight assoc seam's
-/// registry state, read by the entity), so this constant
-/// exists only so search can discover the field; the
-/// entity Switch never reads it.
-fn file_association_value(_settings: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Bool(false)
-}
-
-fn auto_check_updates_value(settings: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Bool(settings.auto_check_updates)
-}
-
 /// Field descriptors owned by this tab, in render order
 /// (Advanced section first, then Updates -- legacy order).
 pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
@@ -467,7 +428,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["advanced", "paths", "models", "model", "folder", "download"],
         control_kind: ControlKind::PathInput,
         validation: FieldValidation::NonEmpty,
-        value_accessor: models_dir_value,
     },
     FieldDescriptor {
         id: "autosave_root",
@@ -476,7 +436,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["advanced", "paths", "autosave", "cache", "folder"],
         control_kind: ControlKind::PathInput,
         validation: FieldValidation::NonEmpty,
-        value_accessor: autosave_root_value,
     },
     FieldDescriptor {
         id: "config_file_path",
@@ -485,7 +444,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["advanced", "paths", "config", "settings", "file"],
         control_kind: ControlKind::PathInput,
         validation: FieldValidation::NonEmpty,
-        value_accessor: config_file_value,
     },
     FieldDescriptor {
         id: "file_association",
@@ -502,7 +460,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         ],
         control_kind: ControlKind::Switch,
         validation: FieldValidation::None,
-        value_accessor: file_association_value,
     },
     FieldDescriptor {
         id: "export_translation",
@@ -520,9 +477,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         ],
         control_kind: ControlKind::Action,
         validation: FieldValidation::None,
-        // Action fields point at their nearest value field
-        // (registry contract); the button reads no value.
-        value_accessor: file_association_value,
     },
     FieldDescriptor {
         id: "import_translation",
@@ -540,9 +494,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         ],
         control_kind: ControlKind::Action,
         validation: FieldValidation::None,
-        // Action fields point at their nearest value field
-        // (registry contract); the button reads no value.
-        value_accessor: file_association_value,
     },
     FieldDescriptor {
         id: "auto_check_updates",
@@ -558,9 +509,8 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
             "github",
             "release",
         ],
-        control_kind: ControlKind::Switch,
+        control_kind: ControlKind::Checkbox,
         validation: FieldValidation::None,
-        value_accessor: auto_check_updates_value,
     },
     FieldDescriptor {
         id: "check_for_updates",
@@ -580,9 +530,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         ],
         control_kind: ControlKind::Action,
         validation: FieldValidation::None,
-        // Action fields point at their nearest value field
-        // (registry contract); the button reads no value.
-        value_accessor: auto_check_updates_value,
     },
 ];
 
@@ -1476,12 +1423,16 @@ impl AdvancedTab {
                             .child("Get the latest version of EasyScanlate"),
                     )
                     .child(
-                        Switch::new("advanced-auto-check-updates")
-                            .label(AUTO_CHECK_LABEL)
-                            .checked(auto_check)
-                            .on_change(cx.listener(|this, checked, _window, cx| {
-                                this.set_auto_check_updates(*checked, cx);
-                            })),
+                        div()
+                            .debug_selector(|| AUTO_CHECK_SELECTOR.to_string())
+                            .child(
+                                Checkbox::new("advanced-auto-check-updates")
+                                    .label(AUTO_CHECK_LABEL)
+                                    .checked(auto_check)
+                                    .on_change(cx.listener(|this, checked, _window, cx| {
+                                        this.set_auto_check_updates(*checked, cx);
+                                    })),
+                            ),
                     )
                     .child(div().text_sm().text_color(muted).child(AUTO_CHECK_HELPER))
                     .child(
@@ -1582,7 +1533,7 @@ mod tests {
         UpdateCheckStatus, AdvancedTab, diagnostics_text, transfer_status_is_error,
         transfer_status_line, update_status_text, validate_path, validation_message,
     };
-    use super::super::super::registry::{ControlKind, FieldValidation, FieldValue};
+    use super::super::super::registry::{ControlKind, FieldValidation};
 
     fn custom_settings(auto_check_updates: bool) -> easyscanlate_settings::Settings {
         easyscanlate_settings::Settings {
@@ -1699,55 +1650,11 @@ mod tests {
         assert_eq!(DESCRIPTORS[3].control_kind, ControlKind::Switch);
         assert_eq!(DESCRIPTORS[4].control_kind, ControlKind::Action);
         assert_eq!(DESCRIPTORS[5].control_kind, ControlKind::Action);
-        assert_eq!(DESCRIPTORS[6].control_kind, ControlKind::Switch);
+        assert_eq!(DESCRIPTORS[6].control_kind, ControlKind::Checkbox);
         assert_eq!(DESCRIPTORS[7].control_kind, ControlKind::Action);
         for field in &DESCRIPTORS[..3] {
             assert_eq!(field.validation, FieldValidation::NonEmpty, "{}", field.id);
         }
-    }
-
-    #[test]
-    fn descriptor_accessors_read_snapshot_and_derived_paths() {
-        let settings = custom_settings(false);
-        assert_eq!(
-            DESCRIPTORS[0].value(&settings),
-            FieldValue::Text(
-                easyscanlate_settings::models_dir()
-                    .to_string_lossy()
-                    .into_owned()
-            ),
-            "models path derives from the settings crate, not the snapshot"
-        );
-        assert_eq!(
-            DESCRIPTORS[1].value(&settings),
-            FieldValue::Text(
-                easyscanlate_settings::autosave_root()
-                    .to_string_lossy()
-                    .into_owned()
-            )
-        );
-        assert_eq!(
-            DESCRIPTORS[2].value(&settings),
-            FieldValue::Text(
-                easyscanlate_settings::config_file_path()
-                    .to_string_lossy()
-                    .into_owned()
-            )
-        );
-        // Live association state comes from the preflight
-        // seam, never the snapshot; the descriptor reader
-        // is the documented constant. The transfer actions
-        // read the same constant (no stored value).
-        assert_eq!(DESCRIPTORS[3].value(&settings), FieldValue::Bool(false));
-        assert_eq!(DESCRIPTORS[4].value(&settings), FieldValue::Bool(false));
-        assert_eq!(DESCRIPTORS[5].value(&settings), FieldValue::Bool(false));
-        let settings = custom_settings(true);
-        assert_eq!(DESCRIPTORS[6].value(&settings), FieldValue::Bool(true));
-        assert_eq!(
-            DESCRIPTORS[7].value(&settings),
-            FieldValue::Bool(true),
-            "action descriptor reads its nearest value field"
-        );
     }
 
     #[test]

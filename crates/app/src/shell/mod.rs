@@ -286,8 +286,13 @@ impl DocumentTab {
         project_title(self.model.read(cx).mmtl_path().or(self.open_path.as_deref()))
     }
 
+    /// A tab is dirty when the model has unsaved changes or
+    /// its Styling panel holds a working-copy edit that has not
+    /// reached the model yet (issue #309): the close guard must
+    /// never drop a style edit just because the model is clean.
     fn is_dirty(&self, cx: &App) -> bool {
         self.model.read(cx).is_dirty()
+            || self.editor.read(cx).has_uncommitted_style_edits(cx)
     }
 }
 
@@ -299,7 +304,9 @@ pub(crate) struct AppShell {
     /// Which feature view is active (pure state, see state.rs).
     state: ShellState,
     /// First .mmtl path from the CLI (double-click association), if any.
-    /// Opened by a later Phase 1+ issue; stored here from boot.
+    /// AppShell::new opens it as the first document tab (issues
+    /// #121/#122) at the construction tail; the retained copy backs
+    /// the getter.
     initial_mmtl_path: Option<PathBuf>,
     /// Single-instance producer bridge (P7-01, #156): owns the
     /// listener thread polling the preflight primary socket
@@ -981,9 +988,11 @@ impl AppShell {
             .collect()
     }
 
-    /// First dirty tab blocking the pending close (legacy
-    /// 'pending_close' parity; the dialog state itself is
-    /// 'close_pending' in close_guard.rs).
+    /// First dirty tab blocking the pending close, read from
+    /// the close guard's request (legacy 'pending_close'
+    /// parity; shell tests assert the blocked tab through
+    /// here). The P4-04 (#123) dialog reads the pending
+    /// 'targets' from close_pending() in close_guard.rs.
     #[cfg(test)]
     pub(crate) fn pending_close_tab(&self) -> Option<DocumentTabId> {
         self.close_pending
@@ -1273,6 +1282,16 @@ impl AppShell {
         path: PathBuf,
         cx: &mut Context<Self>,
     ) -> usize {
+        // Opening a project is the Settings dialog's production
+        // close path (#308). The dialog is modal over Home and the
+        // editor, so an open arriving from the picker, Ctrl+O, a
+        // drag-drop, or a forwarded CLI launch must not leave it
+        // stacked over the project it hides. close() emits Closed
+        // once, closes this dialog by id (safe below a nested
+        // dialog) and restores focus to the invoking title-bar
+        // Settings button; a closed dialog is a no-op.
+        let settings_view = self.settings_view.clone();
+        settings_view.update(cx, |view, cx| view.close(window, cx));
         let normalized = crate::features::project::io::normalize_mmtl_path(&path);
         if let Some(ix) = self.document_tabs.iter().position(|tab| {
             tab.effective_path(cx).as_deref() == Some(normalized.as_path())
@@ -1390,6 +1409,7 @@ impl AppShell {
         let Some(ix) = self.document_tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
+        self.commit_styling_edits(cx);
         if self.document_tabs[ix].is_dirty(cx) {
             self.begin_close_request(close_guard::CloseRequest::Tab(id), cx);
             return;
@@ -1415,6 +1435,7 @@ impl AppShell {
         if !self.document_tabs.iter().any(|tab| tab.id == keep) {
             return;
         }
+        self.commit_styling_edits(cx);
         let dirty: Vec<DocumentTabId> = self
             .document_tabs
             .iter()
@@ -1441,6 +1462,7 @@ impl AppShell {
     /// close_pending for P4-04 (#123); otherwise every tab
     /// is removed and Home becomes the hosted view.
     pub(crate) fn close_all_document_tabs(&mut self, cx: &mut Context<Self>) {
+        self.commit_styling_edits(cx);
         let dirty = self.dirty_document_tab_ids(cx);
         if !dirty.is_empty() {
             self.begin_close_request(close_guard::CloseRequest::All { dirty }, cx);
@@ -1538,6 +1560,12 @@ impl AppShell {
         self._close_save_task = Some(cx.spawn(async move |this, cx| {
             let mut failures: Vec<(SharedString, String)> = Vec::new();
             for (_id, title, model, editor) in targets {
+                // The dialog can sit open while the user keeps
+                // editing style controls; commit the working
+                // copy right before the snapshot (issue #309).
+                editor.update(cx, |editor, cx| {
+                    editor.commit_styling_edits(cx);
+                });
                 let model_weak = model.downgrade();
                 let recorded = model_weak
                     .update(cx, |m, _cx| m.mmtl_path().map(Path::to_path_buf))
@@ -1748,6 +1776,9 @@ impl AppShell {
         if !easyscanlate_settings::autosave_enabled() {
             return;
         }
+        // Flush pending Styling edits so the backup carries
+        // them and the dirty gate below sees them (issue #309).
+        self.commit_styling_edits(cx);
         let interval = easyscanlate_settings::autosave_interval_secs();
         let now = now_unix();
         let mut writes: Vec<(
@@ -2392,6 +2423,9 @@ impl AppShell {
     /// every dirty tab. An autosave prompt yields to the close
     /// (legacy: one prompt at a time, close wins).
     pub(crate) fn on_should_close(&mut self, cx: &mut Context<Self>) -> bool {
+        // Pending Styling edits must be visible to the guard
+        // before it decides the window is clean (issue #309).
+        self.commit_styling_edits(cx);
         let dirty: Vec<DocumentTabId> = self.dirty_document_tab_ids(cx);
         if dirty.is_empty() {
             return true;
@@ -2404,6 +2438,20 @@ impl AppShell {
             self.begin_close_request(close_guard::CloseRequest::Window { dirty }, cx);
         }
         false
+    }
+
+    /// Commit every tab editor's Styling working copy (issue
+    /// #309) before a close decision or a shell-owned save
+    /// snapshot. The panel's own commit points are selection
+    /// changes and preset applies, so an edit made while the
+    /// selection held still must be flushed here or it never
+    /// reaches the model the save/guard reads.
+    fn commit_styling_edits(&self, cx: &mut Context<Self>) {
+        for tab in &self.document_tabs {
+            tab.editor.update(cx, |editor, cx| {
+                editor.commit_styling_edits(cx);
+            });
+        }
     }
 
     /// Ids of every dirty document tab, in display order.
@@ -3661,6 +3709,83 @@ mod tests {
         });
     }
 
+    /// #308 acceptance: opening a project is the Settings
+    /// dialog's production close path. The dialog closes before
+    /// the document tab opens, so a request that arrives while
+    /// Settings is up (Home picker, Ctrl+O, drag-drop, or a
+    /// forwarded CLI launch) never leaves the modal stacked over
+    /// the project it hides, and the close still restores focus
+    /// to the title-bar Settings button.
+    #[gpui_kit::test]
+    fn opening_a_project_closes_settings_and_restores_focus(cx: &mut TestAppContext) {
+        use gpui_kit::Focusable as _;
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let settings_view = shell.read_with(&vcx, |shell, _cx| shell.settings_view.clone());
+        let settings_focus = shell.read_with(&vcx, |shell, _cx| shell.settings_focus.clone());
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-settings-close-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let picked = dir.join("picked.mmtl");
+        std::fs::write(&picked, b"x").expect("temp project file");
+
+        // The first open builds the tab editor with Settings
+        // closed, so the new close path is a no-op here.
+        vcx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_document_path(window, picked.clone(), cx);
+            });
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            shell.read_with(&vcx, |shell, _cx| shell.document_tab_count()),
+            1,
+            "the project opens as one document tab"
+        );
+
+        // Re-open the same project with Settings up: the dedup
+        // path builds no editor, so the production close and its
+        // focus restore stay observable after the render.
+        vcx.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.open_settings(window, cx));
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            settings_view.read_with(&vcx, |view, _cx| view.is_open()),
+            "Settings is open before the project request"
+        );
+
+        vcx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_document_path(window, picked.clone(), cx);
+            });
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert!(
+            !settings_view.read_with(&vcx, |view, _cx| view.is_open()),
+            "opening a project closes the Settings dialog"
+        );
+        vcx.update(|window, _cx| {
+            assert!(
+                settings_focus.is_focused(window),
+                "the production close keeps restoring focus to the Settings button"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// #262: opening Settings hands the Advanced tab's
     /// translation transfer card the active document project,
     /// so its export/import actions always act on the project
@@ -3769,6 +3894,86 @@ mod tests {
             shell.read_with(cx, |shell, _cx| shell.pending_close_tab()),
             None
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Acceptance (#309): a Styling edit that never changed the
+    /// selection leaves the model clean until commit, but the
+    /// close guard still blocks the close - the tab is dirty
+    /// through the editor's pending-edit seam, and the guard's
+    /// commit keeps the edit instead of dropping it.
+    #[gpui_kit::test]
+    fn close_guard_blocks_on_uncommitted_styling_edits(cx: &mut TestAppContext) {
+        use easyscanlate_model::{EntrySource, NewEntry, Quad};
+
+        use super::tab_bar::DocumentTabId;
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(&mut vcx, &shell_focus);
+
+        let model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("tab model exists");
+        let (image_id, entry_id) = model.update(cx, |model, cx| {
+            let image_id = model.add_image("page.png", 900.0, 1200.0, cx);
+            let ids = model
+                .append_ocr_for_image(
+                    image_id,
+                    vec![NewEntry {
+                        source: EntrySource::AutoOcr,
+                        text: "style me".to_string(),
+                        score: 0.9,
+                        quad: Quad {
+                            points: [[10.0, 10.0], [110.0, 10.0], [110.0, 60.0], [10.0, 60.0]],
+                        },
+                    }],
+                    cx,
+                )
+                .expect("entry appended");
+            (image_id, ids[0])
+        });
+        let editor = shell.read_with(cx, |shell, _cx| shell.project_editor().clone());
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-style-guard-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        model.update(cx, |model, cx| {
+            model.mark_saved(dir.join("chapter.mmtl"), cx);
+        });
+
+        editor.update(cx, |editor, cx| {
+            editor.set_selected_entry(Some((image_id, entry_id)), cx);
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+        let styling = editor.read_with(cx, |editor, _cx| editor.styling_panel().clone());
+        styling.update(cx, |panel, cx| panel.set_font_size(48.0, cx));
+        vcx.run_until_parked();
+
+        assert!(
+            !model.read_with(cx, |model, _cx| model.is_dirty()),
+            "only the Styling working copy changed"
+        );
+        assert!(editor.read_with(cx, |editor, cx| editor.has_uncommitted_style_edits(cx)));
+
+        assert!(
+            !vcx.simulate_close(),
+            "a pending style edit must block the window close"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.pending_close_tab()),
+            Some(DocumentTabId(1)),
+            "the close guard records the tab as dirty"
+        );
+        assert!(
+            model.read_with(cx, |model, _cx| model.is_dirty()),
+            "the guard's commit moved the edit into the model"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

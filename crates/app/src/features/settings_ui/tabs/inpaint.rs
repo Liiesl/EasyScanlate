@@ -94,7 +94,7 @@ use easyscanlate_settings::{AutoInpaintModel, InpaintBackend};
 use crate::settings_state::{SettingsState, SettingsStateEvent};
 
 use super::super::navigation::SettingsTab;
-use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation, FieldValue};
+use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
 
 /// Tab heading (legacy card title).
 pub(crate) const TAB_TITLE: &str = "Inpaint";
@@ -235,25 +235,6 @@ fn backend_options() -> Vec<BackendOption> {
     ]
 }
 
-fn auto_inpaint_value(settings: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Bool(settings.auto_inpaint)
-}
-
-fn auto_inpaint_model_value(settings: &easyscanlate_settings::Settings) -> FieldValue {
-    // The stored model, truthfully: display fallback for
-    // an unavailable Mixed is a picker concern, not a
-    // value rewrite (see effective_auto_model).
-    FieldValue::Choice(settings.auto_inpaint_model.to_string())
-}
-
-fn inpaint_backend_value(settings: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Choice(settings.inpaint_backend.to_string())
-}
-
-fn inpaint_radius_value(settings: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Number(f64::from(parse_radius(&settings.inpaint_radius)))
-}
-
 /// Field descriptors owned by this tab, in render order
 /// (auto card, then manual card -- legacy order).
 pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
@@ -272,7 +253,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         ],
         control_kind: ControlKind::Switch,
         validation: FieldValidation::None,
-        value_accessor: auto_inpaint_value,
     },
     FieldDescriptor {
         id: "auto_inpaint_model",
@@ -294,7 +274,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         ],
         control_kind: ControlKind::Select,
         validation: FieldValidation::None,
-        value_accessor: auto_inpaint_model_value,
     },
     FieldDescriptor {
         id: "inpaint_backend",
@@ -315,7 +294,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         ],
         control_kind: ControlKind::Select,
         validation: FieldValidation::None,
-        value_accessor: inpaint_backend_value,
     },
     FieldDescriptor {
         id: "inpaint_radius",
@@ -329,7 +307,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
             min: 1.0,
             max: 2_147_483_647.0,
         },
-        value_accessor: inpaint_radius_value,
     },
 ];
 
@@ -761,9 +738,7 @@ mod tests {
         DESCRIPTORS, InpaintTab, available_auto_models, canonical_radius,
         effective_auto_model, parse_radius, radius_applies,
     };
-    use crate::features::settings_ui::registry::{
-        ControlKind, FieldValidation, FieldValue,
-    };
+    use crate::features::settings_ui::registry::{ControlKind, FieldValidation};
 
     fn custom_settings() -> easyscanlate_settings::Settings {
         easyscanlate_settings::Settings {
@@ -812,22 +787,6 @@ mod tests {
         assert_eq!(DESCRIPTORS[1].control_kind, ControlKind::Select);
         assert_eq!(DESCRIPTORS[2].control_kind, ControlKind::Select);
         assert_eq!(DESCRIPTORS[3].control_kind, ControlKind::NumberInput);
-    }
-
-    #[test]
-    fn descriptor_accessors_read_the_settings_snapshot() {
-        let settings = custom_settings();
-        assert_eq!(DESCRIPTORS[0].value(&settings), FieldValue::Bool(false));
-        assert_eq!(
-            DESCRIPTORS[1].value(&settings),
-            FieldValue::Choice("Mixed (bg-aware)".to_string()),
-            "accessor reads the stored model, not the display fallback"
-        );
-        assert_eq!(
-            DESCRIPTORS[2].value(&settings),
-            FieldValue::Choice("LaMa (ONNX)".to_string())
-        );
-        assert_eq!(DESCRIPTORS[3].value(&settings), FieldValue::Number(9.0));
     }
 
     #[test]

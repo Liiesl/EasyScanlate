@@ -77,9 +77,9 @@
 //! dialog reopen cycles. It holds only a clone of the
 //! shell-owned settings handle (ADR-0001 D7); it never
 //! reads the static store directly and never starts
-//! OCR. Descriptor 'value_accessor's below read the
-//! *effective* value through the legacy parsers
-//! (fallbacks and clamps included) for the registry.
+//! OCR. Its descriptors below are search metadata only
+//! (#302); the controls read and commit the persisted
+//! strings through the entity's parsers.
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::IndexPath;
@@ -97,7 +97,7 @@ use easyscanlate_settings::{OcrLanguage, Settings};
 use crate::settings_state::SettingsState;
 
 use super::super::navigation::SettingsTab;
-use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation, FieldValue};
+use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
 
 /// Tab heading (legacy card header).
 pub(crate) const TAB_TITLE: &str = "OCR";
@@ -294,68 +294,6 @@ fn parse_finite(text: &str) -> Option<f32> {
     text.parse::<f32>().ok().filter(|value| value.is_finite())
 }
 
-// Effective-value accessors for the registry: the value
-// the legacy engine parsers derive from the stored raw
-// string (fallbacks and clamps included), so search and
-// any descriptor consumer see the running semantics,
-// not the half-typed storage form.
-
-fn language_value(settings: &Settings) -> FieldValue {
-    FieldValue::Choice(settings.ocr_language.to_string())
-}
-
-fn workers_value(settings: &Settings) -> FieldValue {
-    // Legacy app parsers parse without trimming and
-    // fall back to 2, floored at 1. Committed values are
-    // canonical, so the no-trim quirk only matters for
-    // legacy-persisted strings with spaces.
-    let workers = settings.ocr_workers.parse::<usize>().unwrap_or(2).max(1);
-    FieldValue::Number(workers as f64)
-}
-
-fn text_score_value(settings: &Settings) -> FieldValue {
-    let score = settings.ocr_text_score.trim().parse::<f32>().unwrap_or(0.5);
-    FieldValue::Number(f64::from(score))
-}
-
-fn min_text_height_value(settings: &Settings) -> FieldValue {
-    let height = settings
-        .ocr_min_text_height
-        .trim()
-        .parse::<f32>()
-        .unwrap_or(10.0);
-    FieldValue::Number(f64::from(height))
-}
-
-fn max_text_height_value(settings: &Settings) -> FieldValue {
-    let height = settings
-        .ocr_max_text_height
-        .trim()
-        .parse::<f32>()
-        .unwrap_or(100.0);
-    FieldValue::Number(f64::from(height))
-}
-
-fn merge_threshold_value(settings: &Settings) -> FieldValue {
-    // MergeConfig::from_threshold_str semantics for the
-    // scalar: parsed finite values clamp to 0.0..=2.0,
-    // anything else uses the 0.4 default threshold.
-    let threshold = match settings.ocr_merge_threshold.trim().parse::<f32>() {
-        Ok(t) if t.is_finite() => t.clamp(0.0, 2.0),
-        _ => 0.4,
-    };
-    FieldValue::Number(f64::from(threshold))
-}
-
-fn max_side_length_value(settings: &Settings) -> FieldValue {
-    let side = settings
-        .ocr_max_side_len
-        .trim()
-        .parse::<u32>()
-        .unwrap_or(2000);
-    FieldValue::Number(f64::from(side))
-}
-
 /// Field descriptors owned by this tab, in legacy card
 /// order. Keyword lists carry the legacy
 /// 'matches_any' search terms verbatim (plus the field
@@ -368,7 +306,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["ocr", "language", "korean", "chinese", "japanese", "recognition", "engine"],
         control_kind: ControlKind::Select,
         validation: FieldValidation::None,
-        value_accessor: language_value,
     },
     FieldDescriptor {
         id: "ocr_workers",
@@ -377,7 +314,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["ocr", "workers", "parallel", "detection", "engine"],
         control_kind: ControlKind::NumberInput,
         validation: FieldValidation::Range { min: 1.0, max: f64::INFINITY },
-        value_accessor: workers_value,
     },
     FieldDescriptor {
         id: "ocr_text_score",
@@ -386,7 +322,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["ocr", "tuning", "confidence", "recognition", "score", "threshold"],
         control_kind: ControlKind::NumberInput,
         validation: FieldValidation::Range { min: 0.0, max: 1.0 },
-        value_accessor: text_score_value,
     },
     FieldDescriptor {
         id: "ocr_min_text_height",
@@ -395,7 +330,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["ocr", "height", "bbox", "minimum", "min", "text"],
         control_kind: ControlKind::NumberInput,
         validation: FieldValidation::Range { min: 0.0, max: f64::INFINITY },
-        value_accessor: min_text_height_value,
     },
     FieldDescriptor {
         id: "ocr_max_text_height",
@@ -404,7 +338,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["ocr", "height", "bbox", "maximum", "max", "text"],
         control_kind: ControlKind::NumberInput,
         validation: FieldValidation::Range { min: 0.0, max: f64::INFINITY },
-        value_accessor: max_text_height_value,
     },
     FieldDescriptor {
         id: "ocr_merge_threshold",
@@ -413,7 +346,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["ocr", "merge", "distance", "threshold", "gap"],
         control_kind: ControlKind::NumberInput,
         validation: FieldValidation::Range { min: 0.0, max: 2.0 },
-        value_accessor: merge_threshold_value,
     },
     FieldDescriptor {
         id: "ocr_max_side_len",
@@ -422,7 +354,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["ocr", "side", "len", "max", "resize", "length", "image"],
         control_kind: ControlKind::NumberInput,
         validation: FieldValidation::Range { min: 0.0, max: f64::INFINITY },
-        value_accessor: max_side_length_value,
     },
 ];
 
@@ -813,7 +744,7 @@ mod tests {
 
     use easyscanlate_settings::OcrLanguage;
 
-    use super::super::super::registry::{FieldValue, filter_fields};
+    use super::super::super::registry::filter_fields;
     use super::*;
 
     fn ids() -> Vec<&'static str> {
@@ -876,27 +807,12 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_values_match_settings_defaults() {
-        // Defaults round-trip: accessor effective values
-        // and raw persisted strings equal both the
-        // settings defaults and the legacy placeholders.
+    fn number_field_placeholders_match_settings_defaults() {
+        // Defaults round-trip: raw persisted strings equal
+        // both the settings defaults and the legacy
+        // placeholders. #302 removed the descriptor value
+        // readers; the tab renders these persisted strings.
         let settings = Settings::default();
-        let values: Vec<FieldValue> =
-            DESCRIPTORS.iter().map(|field| field.value(&settings)).collect();
-        assert_eq!(
-            values,
-            [
-                FieldValue::Choice("Korean".to_string()),
-                FieldValue::Number(2.0),
-                // f32 effective value: the legacy parser
-                // is f32, so 0.7 widens to its f32 value.
-                FieldValue::Number(f64::from(0.7f32)),
-                FieldValue::Number(10.0),
-                FieldValue::Number(100.0),
-                FieldValue::Number(0.5),
-                FieldValue::Number(2000.0),
-            ]
-        );
         for field in NumberField::ALL {
             assert_eq!(
                 field.placeholder(),
@@ -905,51 +821,6 @@ mod tests {
             );
         }
         assert_eq!(settings.ocr_language, OcrLanguage::Korean);
-    }
-
-    #[test]
-    fn descriptor_accessors_use_legacy_parser_fallbacks() {
-        // Unparseable legacy-persisted strings: the
-        // effective values the engine would run with.
-        // Note text score (0.5) and merge (0.4) fall
-        // back differently from their defaults above.
-        let settings = Settings {
-            ocr_workers: "abc".to_string(),
-            ocr_text_score: "abc".to_string(),
-            ocr_min_text_height: "abc".to_string(),
-            ocr_max_text_height: "abc".to_string(),
-            ocr_merge_threshold: "abc".to_string(),
-            ocr_max_side_len: "abc".to_string(),
-            ocr_language: OcrLanguage::Japanese,
-            ..Settings::default()
-        };
-        assert_eq!(DESCRIPTORS[0].value(&settings), FieldValue::Choice("Japanese".to_string()));
-        assert_eq!(DESCRIPTORS[1].value(&settings), FieldValue::Number(2.0));
-        assert_eq!(DESCRIPTORS[2].value(&settings), FieldValue::Number(0.5));
-        assert_eq!(DESCRIPTORS[3].value(&settings), FieldValue::Number(10.0));
-        assert_eq!(DESCRIPTORS[4].value(&settings), FieldValue::Number(100.0));
-        assert_eq!(
-            DESCRIPTORS[5].value(&settings),
-            FieldValue::Number(f64::from(0.4f32))
-        );
-        assert_eq!(DESCRIPTORS[6].value(&settings), FieldValue::Number(2000.0));
-
-        // Parser clamps/floors on legacy-persisted text.
-        let clamped = Settings {
-            ocr_workers: "0".to_string(),
-            ocr_merge_threshold: "3".to_string(),
-            ..Settings::default()
-        };
-        assert_eq!(DESCRIPTORS[1].value(&clamped), FieldValue::Number(1.0), "workers floor at use");
-        assert_eq!(DESCRIPTORS[5].value(&clamped), FieldValue::Number(2.0), "merge clamps at use");
-        // Workers legacy parsers do not trim (pinned
-        // quirk): a spaced value falls back to 2. New
-        // commits always persist the trimmed canonical.
-        let spaced = Settings {
-            ocr_workers: " 3".to_string(),
-            ..Settings::default()
-        };
-        assert_eq!(DESCRIPTORS[1].value(&spaced), FieldValue::Number(2.0));
     }
 
     #[test]
