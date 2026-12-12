@@ -159,7 +159,7 @@ fn visible_tile_budget_sweep_100_pages(cx: &mut gpui_kit::TestAppContext) {
     let mut previous_start = 0_usize;
     let mut max_len = 0_usize;
     for step in 0..=20_u32 {
-        let offset = px(max_offset * f32::from(step) / 20.0);
+        let offset = px(max_offset * step as f32 / 20.0);
         vcx.update(|_window, cx| {
             state.update(cx, |state, cx| state.set_scroll_offset_y(offset, cx));
         });
