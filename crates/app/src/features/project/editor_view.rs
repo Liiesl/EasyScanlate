@@ -105,7 +105,7 @@ use super::runs::export::{ExportRun, ExportRunEvent, build_export_plan};
 use super::runs::inpaint::InpaintRun;
 use super::runs::ocr::OcrRun;
 use super::runs::segment::SegmentRun;
-use super::runs::style::StyleRun;
+use super::runs::style::{StyleRun, StyleRunEvent};
 use super::runs::translate::{EntryFailure, TranslateRun};
 use crate::platform::errors::{ErrorDialogSpec, show_error_dialog_on_active_window};
 use crate::services::engine_dispatch::EngineDispatch;
@@ -1429,10 +1429,10 @@ fn subscribe_results_selection(
     })
 }
 
-/// Forward the Styling panel's Inpaint Background intent
-/// (issue #263): the panel owns only the control, the editor
-/// owns the engine wiring and the run entity, so the action
-/// half reports here and the start runs through the same
+/// Forward the Styling panel's run intents (issues #263 and
+/// #292): the panel owns only the controls, the editor owns
+/// the engine wiring and the run entities, so the action
+/// halves report here and each start runs through the same
 /// submit-time snapshot path as every other run. Re-created
 /// on dock restore like subscribe_results_selection.
 fn subscribe_styling_event(
@@ -1440,8 +1440,13 @@ fn subscribe_styling_event(
     cx: &mut Context<ProjectEditor>,
 ) -> Subscription {
     cx.subscribe(styling, |this, _panel, event: &StylingPanelEvent, cx| {
-        if matches!(event, StylingPanelEvent::InpaintBackgroundRequested) {
-            this.start_styling_background_inpaint(cx);
+        match event {
+            StylingPanelEvent::InpaintBackgroundRequested => {
+                this.start_styling_background_inpaint(cx);
+            }
+            StylingPanelEvent::AutoDetectRequested => {
+                this.start_style_auto_detect(cx);
+            }
         }
     })
 }
@@ -1712,6 +1717,10 @@ pub(crate) struct ProjectEditor {
     /// by the pipeline/editor wiring (#154).
     style_run: Entity<StyleRun>,
     _style_run_observation: Subscription,
+    /// Style-run progress/refusal lines on the model status
+    /// line (#292): a manual Auto Detect start has no pipeline
+    /// stage to write them, so the editor subscribes once here.
+    _style_run_events: Subscription,
     /// The editor-owned SFX-filter run entity (issue
     /// #150): one segment run at a time, submitted through
     /// EngineDispatch by the pipeline (#154).
@@ -1921,6 +1930,28 @@ impl ProjectEditor {
         let style_run = cx.new(|_| StyleRun::new());
         let style_run_observation =
             cx.observe(&style_run, |_this, _run, cx| cx.notify());
+        // Style status lines (#292): the run writes its
+        // terminal line itself, so the editor reports the
+        // start progress and start refusals here.
+        let style_run_events =
+            cx.subscribe(&style_run, |this, _run, event: &StyleRunEvent, cx| {
+                let status = match event {
+                    StyleRunEvent::Started { total, .. } => Some(if *total == 1 {
+                        "Detecting text style...".to_string()
+                    } else {
+                        format!("Detecting text styles for {total} entries...")
+                    }),
+                    StyleRunEvent::Failed { message, .. } => Some(message.clone()),
+                    StyleRunEvent::Cancelled { .. } => {
+                        Some("Style detection cancelled.".to_string())
+                    }
+                    StyleRunEvent::Finished { .. } => None,
+                };
+                if let Some(status) = status {
+                    this.model
+                        .update(cx, |model, cx| model.set_status(status, cx));
+                }
+            });
         // SFX-filter runs (issue #150): created and observed
         // like the translation run; dispatch starts land with
         // the pipeline wiring (#154).
@@ -2114,6 +2145,7 @@ impl ProjectEditor {
             _translate_run_observation: translate_run_observation,
             style_run,
             _style_run_observation: style_run_observation,
+            _style_run_events: style_run_events,
             segment_run,
             _segment_run_observation: segment_run_observation,
             inpaint_run,
@@ -2198,6 +2230,58 @@ impl ProjectEditor {
     /// flight (feeds the command policy snapshot).
     pub(crate) fn style_running(&self, cx: &App) -> bool {
         self.style_run.read(cx).is_running()
+    }
+
+    /// Start a manual single-entry auto style detection for the
+    /// current selection (Styling panel Auto Detect, #292;
+    /// legacy handle_auto_detect). The editor resolves the
+    /// stable ids, then submits one JobKind::Styling job with
+    /// the shell wiring's dispatch, submit-time settings
+    /// snapshot, and style classifier. Without wiring or a
+    /// styling classifier this build cannot dispatch: the run
+    /// records the refusal (StyleRunEvent::Failed) and the
+    /// editor subscription reports it on the status line. A
+    /// selection that no longer exists refuses the same way.
+    pub(crate) fn start_style_auto_detect(&mut self, cx: &mut Context<Self>) {
+        let Some((image_id, entry_id)) = self.selected_entry else {
+            return;
+        };
+        let run = self.style_run.clone();
+        let unavailable = Subsystem::Styling.unavailable_message().to_string();
+        let Some(wiring) = self.engine_wiring.clone() else {
+            run.update(cx, |run, cx| run.record_start_failure(unavailable, cx));
+            return;
+        };
+        let Some(classifier) = wiring.style_classifier() else {
+            run.update(cx, |run, cx| run.record_start_failure(unavailable, cx));
+            return;
+        };
+        let snapshot = wiring.snapshot(cx);
+        let owner = easyscanlate_engine_pool::OwnerId(self.model.entity_id().as_u64().max(1));
+        let model = self.model.clone();
+        let started = run.update(cx, |run, cx| {
+            run.start_single(
+                image_id,
+                entry_id,
+                owner,
+                wiring.dispatch(),
+                snapshot,
+                classifier,
+                &model,
+                cx,
+            )
+        });
+        if started.is_none() {
+            // Only a missing/stale entry reaches here idle: a
+            // busy run ignores record_start_failure (the
+            // running dispatch owns the state).
+            run.update(cx, |run, cx| {
+                run.record_start_failure(
+                    "That text entry no longer exists.".to_string(),
+                    cx,
+                );
+            });
+        }
     }
 
     /// The editor-owned inpaint run entity (issue #152).
@@ -4946,6 +5030,205 @@ mod tests {
                 model.status().to_string(),
                 "Inpaint is not available in this build."
             );
+        });
+    }
+
+    /// Acceptance (#292): clicking the Styling panel's Auto
+    /// Detect button starts one StyleRun for the selected
+    /// entry through the shell wiring's dispatch, snapshot and
+    /// classifier, and the start progress reaches the status
+    /// line. The run is cancelled before the gated producer
+    /// streams: the click pumps the executor, so a late bridge
+    /// send would wake a parked foreground task from the
+    /// producer thread and trip the gpui test scheduler.
+    #[gpui_kit::test]
+    fn styling_auto_detect_starts_single_run_for_selected_entry(cx: &mut TestAppContext) {
+        use std::sync::Mutex;
+        use std::sync::atomic::AtomicBool;
+
+        use easyscanlate_model::EntryStyle;
+
+        use crate::features::project::engine_wiring::EngineWiring;
+        use crate::features::project::panels::styling::STYLING_AUTO_DETECT_SELECTOR;
+        use crate::features::project::pipeline::PipelineProducers;
+        use crate::features::project::runs::style::{StyleClassifier, StyleJob, StyleRunStatus};
+        use crate::services::engine_dispatch::EngineDispatch;
+        use crate::settings_state::SettingsState;
+        use crate::shell::services::EngineHandle;
+
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        // Build the settings entity before the window: the
+        // VisualTestContext borrows the test app for its lifetime.
+        let settings = cx.new(|_| SettingsState::new(easyscanlate_settings::Settings::default()));
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        redraw(&mut vcx);
+        editor.update(vcx, |editor, cx| {
+            editor.set_selected_entry(Some((fake.image_id, fake.entry_ids[0])), cx);
+        });
+        redraw(&mut vcx);
+
+        // Gated fake classifier: records the dispatched entry,
+        // then parks until the test releases it so the run is
+        // observably in flight before the outcome streams.
+        let gate = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let classifier: StyleClassifier = {
+            let gate = gate.clone();
+            let calls = calls.clone();
+            Arc::new(move |job: &StyleJob| {
+                calls
+                    .lock()
+                    .expect("style calls poisoned")
+                    .push(job.entry_id);
+                while !gate.load(Ordering::SeqCst) {
+                    std::thread::park_timeout(std::time::Duration::from_millis(1));
+                }
+                Ok(EntryStyle {
+                    bold: true,
+                    font_size: 33.0,
+                    ..EntryStyle::default()
+                })
+            })
+        };
+        let engines = EngineHandle::new();
+        let wiring = EngineWiring::with_producers(
+            EngineDispatch::new(engines.clone()),
+            settings,
+            PipelineProducers::new(None, Some(classifier)),
+        );
+        editor.update(vcx, |editor, _cx| editor.set_engine_wiring(Some(wiring)));
+
+        click_selector(&mut vcx, STYLING_AUTO_DETECT_SELECTOR);
+        editor.read_with(vcx, |editor, cx| {
+            assert!(
+                editor.style_running(cx),
+                "Auto Detect starts the editor-owned style run"
+            );
+        });
+        model.read_with(vcx, |model, _cx| {
+            assert_eq!(
+                model.status().to_string(),
+                "Detecting text style...",
+                "the run's Started event reaches the status line"
+            );
+        });
+
+        // The producer received exactly the selected entry.
+        for _ in 0..10_000 {
+            if !calls.lock().expect("style calls poisoned").is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(
+            calls.lock().expect("style calls poisoned").as_slice(),
+            &[fake.entry_ids[0]],
+            "the single run snapshotted the selected entry"
+        );
+
+        // Cancel while the producer is still parked so the bridge
+        // consumer and its waker drop first; the producer's late
+        // send is then rejected instead of waking across threads.
+        let run = editor.read_with(vcx, |editor, _cx| editor.style_run().clone());
+        run.update(vcx, |run, cx| run.cancel(cx));
+        editor.read_with(vcx, |editor, cx| {
+            assert!(!editor.style_running(cx));
+            assert_eq!(
+                editor.style_run.read(cx).status().clone(),
+                StyleRunStatus::Cancelled { run_id: 1 }
+            );
+        });
+        model.read_with(vcx, |model, _cx| {
+            assert_eq!(model.status().to_string(), "Style detection cancelled.");
+        });
+
+        gate.store(true, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        vcx.run_until_parked();
+        assert_eq!(
+            model.read_with(vcx, |model, _cx| model
+                .project()
+                .entry_style(fake.entry_ids[0])),
+            EntryStyle::default(),
+            "the cancelled run never commits the late result"
+        );
+    }
+
+    /// Acceptance (#292): without wiring or a styling classifier
+    /// the editor records the refusal on the StyleRun (status
+    /// line, no dispatch) instead of pretending to start.
+    #[gpui_kit::test]
+    fn styling_auto_detect_refuses_without_classifier_without_dispatch(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::features::project::engine_wiring::EngineWiring;
+        use crate::features::project::panels::styling::STYLING_AUTO_DETECT_SELECTOR;
+        use crate::features::project::pipeline::PipelineProducers;
+        use crate::features::project::runs::style::StyleRunStatus;
+        use crate::services::engine_dispatch::EngineDispatch;
+        use crate::settings_state::SettingsState;
+        use crate::shell::services::EngineHandle;
+
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        // Build the settings entity before the window: the
+        // VisualTestContext borrows the test app for its lifetime.
+        let settings = cx.new(|_| SettingsState::new(easyscanlate_settings::Settings::default()));
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        redraw(&mut vcx);
+        editor.update(vcx, |editor, cx| {
+            editor.set_selected_entry(Some((fake.image_id, fake.entry_ids[0])), cx);
+        });
+        redraw(&mut vcx);
+
+        let message = "Style detection is not available in this build.";
+        let failed = StyleRunStatus::Failed { run_id: 0, message: message.to_string() };
+
+        // No shell wiring at all: the editor reports the build
+        // refusal through the run instead of dispatching.
+        click_selector(&mut vcx, STYLING_AUTO_DETECT_SELECTOR);
+        editor.read_with(vcx, |editor, cx| {
+            let run = editor.style_run.read(cx);
+            assert!(!run.is_running());
+            assert_eq!(run.status().clone(), failed.clone());
+        });
+        model.read_with(vcx, |model, _cx| {
+            assert_eq!(model.status().to_string(), message);
+        });
+
+        // Wiring without a styling classifier: same refusal and
+        // still nothing submitted to the dispatch queue.
+        let engines = EngineHandle::new();
+        let wiring = EngineWiring::with_producers(
+            EngineDispatch::new(engines.clone()),
+            settings,
+            PipelineProducers::new(None, None),
+        );
+        editor.update(vcx, |editor, _cx| editor.set_engine_wiring(Some(wiring)));
+        redraw(&mut vcx);
+        click_selector(&mut vcx, STYLING_AUTO_DETECT_SELECTOR);
+        editor.read_with(vcx, |editor, cx| {
+            let run = editor.style_run.read(cx);
+            assert!(!run.is_running());
+            assert_eq!(run.status().clone(), failed);
+        });
+        assert_eq!(
+            engines
+                .pool()
+                .lock()
+                .expect("engine pool poisoned")
+                .queue
+                .used_weight(),
+            0,
+            "an unavailable classifier never submits a styling job"
+        );
+        model.read_with(vcx, |model, _cx| {
+            assert_eq!(model.status().to_string(), message);
         });
     }
 

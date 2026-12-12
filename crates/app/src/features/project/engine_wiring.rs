@@ -27,6 +27,7 @@ use crate::settings_state::{SettingsSnapshot, SettingsState};
 use crate::shell::services::EngineHandle;
 
 use super::pipeline::PipelineProducers;
+use super::runs::style::StyleClassifier;
 
 /// The shell-owned engine services a ProjectEditor needs to
 /// start real runs. Cloneable: clones share the one dispatch
@@ -79,6 +80,15 @@ impl EngineWiring {
     /// The injected stage producers for a pipeline start.
     pub(crate) fn producers(&self) -> &PipelineProducers {
         &self.producers
+    }
+
+    /// The styling classifier a manual Auto Detect start
+    /// (#292) submits: the same producer closure the
+    /// pipeline's style stage uses. None when this build has
+    /// no styling engine (the run then records the build
+    /// refusal instead of dispatching).
+    pub(crate) fn style_classifier(&self) -> Option<StyleClassifier> {
+        self.producers.style_classifier.clone()
     }
 
     /// The shell-owned settings entity every start snapshots.
