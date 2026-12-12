@@ -67,8 +67,8 @@
 //! once in 'new' and survive re-renders. SettingsView
 //! owns the one handle. Values live in the shell-owned
 //! Entity<SettingsState>; every write goes through
-//! 'SettingsState::update' (the #102 write path until the
-//! #119 helper lands): one call persists once, notifies
+//! 'SettingsState::update' (the #102 write path; adopting the
+//! shared `write_settings` helper is still pending): one call persists once, notifies
 //! the entity once, and emits Changed once. This tab
 //! subscribes to Changed and syncs its controls from the
 //! settings snapshot (skipping the radius input while it
@@ -455,19 +455,16 @@ impl InpaintTab {
     }
 
     /// Retained backend select handle.
-    #[allow(dead_code)]
     pub(crate) fn backend_select(&self) -> &Entity<SelectState<Vec<BackendOption>>> {
         &self.backend_select
     }
 
     /// Retained auto-model select handle.
-    #[allow(dead_code)]
     pub(crate) fn auto_model_select(&self) -> &Entity<SelectState<Vec<AutoModelOption>>> {
         &self.auto_model_select
     }
 
     /// Retained radius input handle.
-    #[allow(dead_code)]
     pub(crate) fn radius_input(&self) -> &Entity<InputState> {
         &self.radius_input
     }

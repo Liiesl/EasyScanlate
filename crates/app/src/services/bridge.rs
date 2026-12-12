@@ -159,7 +159,6 @@ impl<T> Drop for BridgeReceiver<T> {
 /// Create a bridge channel pair without spawning any thread: for
 /// producers that already own their thread (or receiver) and only
 /// need the async consumer side.
-#[allow(dead_code)]
 pub(crate) fn channel<T>() -> (BridgeSender<T>, BridgeReceiver<T>) {
     let (tx, rx) = mpsc::channel();
     let shared = Arc::new(BridgeShared {
@@ -179,7 +178,6 @@ pub(crate) fn channel<T>() -> (BridgeSender<T>, BridgeReceiver<T>) {
 /// fresh bridge receiver. The thread owns the sender it is
 /// handed; when the closure returns, its sender drops and the
 /// consumer sees channel closure after draining queued items.
-#[allow(dead_code)]
 pub(crate) fn spawn_thread<T: Send + 'static>(
     producer: impl FnOnce(BridgeSender<T>) + Send + 'static,
 ) -> BridgeReceiver<T> {
@@ -191,7 +189,6 @@ pub(crate) fn spawn_thread<T: Send + 'static>(
 /// Spawn the producer closure on a dedicated std thread with a
 /// caller-supplied cancel flag (the engine dispatch service
 /// shares one flag between its job guard and the thread).
-#[allow(dead_code)]
 pub(crate) fn spawn_thread_with_cancel<T: Send + 'static>(
     producer: impl FnOnce(BridgeSender<T>, Arc<AtomicBool>) + Send + 'static,
     cancel: Arc<AtomicBool>,
@@ -226,14 +223,12 @@ pub(crate) fn spawn_thread_cancellable<T: Send + 'static>(
 /// replace or drop it to cancel.
 pub(crate) struct BridgeHandle {
     cancel: Arc<AtomicBool>,
-    #[allow(dead_code)]
     task: Task<()>,
 }
 
 impl BridgeHandle {
     /// The flag shared with the producer thread: blocking loops
     /// poll it to stop promptly instead of only failing on send.
-    #[allow(dead_code)]
     pub(crate) fn cancel_flag(&self) -> &Arc<AtomicBool> {
         &self.cancel
     }
@@ -253,7 +248,6 @@ impl Drop for BridgeHandle {
 /// returned Task is the cancellation handle: the caller stores
 /// it (dropping it cancels the consumer and drops the receiver).
 /// The consumer ends when the channel closes.
-#[allow(dead_code)]
 pub(crate) fn spawn_consumer<T: Send + 'static>(
     cx: &mut App,
     mut rx: BridgeReceiver<T>,
@@ -272,7 +266,6 @@ pub(crate) fn spawn_consumer<T: Send + 'static>(
 /// the entity goes away (weak update fails). Returns the
 /// BridgeHandle the run entity stores: dropping it cancels the
 /// producer (flag + closed receiver) and the consumer task.
-#[allow(dead_code)]
 pub(crate) fn spawn_into_entity<E, T: Send + 'static>(
     cx: &mut App,
     entity: WeakEntity<E>,

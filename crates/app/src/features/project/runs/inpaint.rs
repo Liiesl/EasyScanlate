@@ -786,12 +786,10 @@ impl InpaintRun {
     /// The current (or last) run id. Zero before the first
     /// dispatch; a completion is current only while the run
     /// is Running under this id.
-    #[allow(dead_code)]
     pub(crate) fn run_id(&self) -> u64 {
         self.run_id
     }
 
-    #[allow(dead_code)]
     pub(crate) fn status(&self) -> &InpaintRunStatus {
         &self.status
     }
@@ -801,25 +799,21 @@ impl InpaintRun {
     }
 
     /// Patches committed by the current/last run.
-    #[allow(dead_code)]
     pub(crate) fn applied(&self) -> usize {
         self.applied
     }
 
     /// Units that failed in the current/last run.
-    #[allow(dead_code)]
     pub(crate) fn failed(&self) -> usize {
         self.failed
     }
 
     /// Per-unit failures of the current/last dispatch.
-    #[allow(dead_code)]
     pub(crate) fn failures(&self) -> &[InpaintJobFailure] {
         &self.failures
     }
 
     /// The typed pending queues (diagnostics and tests).
-    #[allow(dead_code)]
     pub(crate) fn queues(&self) -> &BackendQueues {
         &self.queues
     }

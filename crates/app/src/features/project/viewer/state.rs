@@ -416,7 +416,7 @@ impl ViewerState {
     /// the prepaint shaping pass (which needs &mut
     /// Window) and restores it before paint; read access
     /// serves tests/diagnostics.
-    #[allow(dead_code)] // test/diagnostic reads
+    // test/diagnostic reads
     pub fn text_cache(&self) -> &TextCache {
         &self.text_cache
     }

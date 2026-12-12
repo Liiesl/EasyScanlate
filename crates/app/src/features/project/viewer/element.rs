@@ -213,7 +213,6 @@ struct ScrollbarHitboxes {
 /// overflows the viewport, the frame hitboxes (#138),
 /// plus the frame range and content height for the
 /// phases and tests that read measurements back.
-#[allow(dead_code)]
 pub struct ViewerPrepaint {
     tiles: Vec<ViewerTile>,
     /// The effective panes this frame (#144), carried

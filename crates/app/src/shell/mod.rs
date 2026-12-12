@@ -5,9 +5,10 @@
 //! The shell is a thin composition layer: it owns the P1-02 preflight
 //! outcome for the process lifetime (the primary single-instance listener
 //! must stay alive or a second launch would also become primary), the
-//! active placeholder view, and the window close guard. Feature logic
-//! stays in the feature views it hosts; today those are placeholders
-//! dispatched from [`ActiveView`].
+//! active feature view, and the window close guard. Feature logic
+//! stays in the feature views it hosts; today those are Home, the
+//! onboarding wizard, and project-editor document tabs dispatched
+//! from [`ActiveView`].
 //!
 //! Onboarding gate (P1-08, plan section 4.3): each render reads the
 //! onboarding completion flag from the settings store and maps the
@@ -15,7 +16,7 @@
 //! the retained onboarding wizard (#118), complete hosts Home unless the editor
 //! is explicitly active. The gate lives in the shell
 //! dispatch only, so the raw active view and its notify-once switch
-//! (P1-04) are unchanged for the placeholder tab bar scaffold.
+//! (P1-04) are unchanged for the document tab bar scaffold.
 //!
 //! test-ui fake tab (#94): constructed with the test-ui
 //! constructor flag (the default `new` sets it from the empty
@@ -141,7 +142,6 @@ pub(crate) mod menus;
 // dispatch, #119 settings UI); allow dead code until then so the
 // check build stays warning-free without fake callers (same
 // seam as features::project in features/mod.rs).
-#[allow(dead_code)]
 pub(crate) mod services;
 pub(crate) mod update_dialog;
 pub(crate) mod settings_observer;
@@ -291,12 +291,12 @@ impl DocumentTab {
     }
 }
 
-/// Shell entity: owns startup state and the active placeholder view,
+/// Shell entity: owns startup state and the active feature view,
 /// composes the custom title bar and document tab bar chrome (issue
 /// #90, tab_bar.rs/title_bar.rs) and the active feature view, and hosts
 /// Root overlays by delegation (see module docs).
 pub(crate) struct AppShell {
-    /// Which placeholder feature view is active (pure state, see state.rs).
+    /// Which feature view is active (pure state, see state.rs).
     state: ShellState,
     /// First .mmtl path from the CLI (double-click association), if any.
     /// Opened by a later Phase 1+ issue; stored here from boot.
@@ -320,8 +320,9 @@ pub(crate) struct AppShell {
     ipc_focus_requested: bool,
     /// P1-06 observer: diffs the persisted aurora/font snapshot each
     /// render and re-applies the theme on change (see
-    /// settings_observer.rs; replaced by a D7 entity subscription in
-    /// a later phase).
+    /// settings_observer.rs). The D7 settings-entity subscription
+    /// calls the same sync for committed writes; this poll is the
+    /// store backstop for feature-owned readers.
     settings_observer: SettingsObserver,
     /// P1-07 aurora raster cache: retained across frames (elements
     /// are frame-local), keyed by (config, tiny size, rem_size).
@@ -757,8 +758,8 @@ impl AppShell {
             });
         let mut shell_state = ShellState::new();
         if test_ui_enabled {
-            // Start on the editor placeholder whose tab-bar entry
-            // is the pre-existing fake project placeholder tab.
+            // Start on the editor whose tab-bar entry is the
+            // pre-existing fake project tab.
             let _ = shell_state.set_active_view(ActiveView::Editor);
         }
         // Settings dialog shell (P3-06, #109): constructed once
@@ -799,7 +800,7 @@ impl AppShell {
         // bound as the one SelectTab action by
         // shell/commands.rs bind_keys below (both the shell
         // chrome context tracked on the root and the editor
-        // context, P4-03 #122; the #90 placeholder-only actions
+        // context, P4-03 #122; the #90 placeholder-era actions
         // are consolidated into TabSelect per plan section 5.2).
         // Project-editor and shell tab commands (P4-05, #124):
         // registered here, before the first menus install in
@@ -962,7 +963,6 @@ impl AppShell {
     /// Model of the document tab at index, if any (tests and
     /// dirty inspection read through here; the editor is the
     /// usual door).
-    #[allow(dead_code)]
     pub(crate) fn document_tab_model(&self, ix: usize) -> Option<Entity<ProjectModel>> {
         self.document_tabs.get(ix).map(|tab| tab.model.clone())
     }
@@ -980,7 +980,6 @@ impl AppShell {
     /// First dirty tab blocking the pending close (legacy
     /// 'pending_close' parity; the dialog state itself is
     /// 'close_pending' in close_guard.rs).
-    #[allow(dead_code)]
     pub(crate) fn pending_close_tab(&self) -> Option<DocumentTabId> {
         self.close_pending
             .as_ref()
@@ -1196,7 +1195,7 @@ impl AppShell {
         gated_view(self.active_view(), self.onboarding_completed())
     }
 
-    /// Switch the hosted placeholder view. Notifies exactly once when the
+    /// Switch the hosted feature view. Notifies exactly once when the
     /// view actually changes; a same-view switch is a no-op.
     pub(crate) fn set_active_view(&mut self, view: ActiveView, cx: &mut Context<Self>) {
         if self.state.set_active_view(view) {
@@ -1229,7 +1228,7 @@ impl AppShell {
         )
     }
 
-    /// Select the Home entry: hosts the Home placeholder view. A
+    /// Select the Home entry: hosts the Home view. A
     /// same-view selection is a no-op through set_active_view.
     pub(crate) fn select_home(&mut self, cx: &mut Context<Self>) {
         self.set_active_view(ActiveView::Home, cx);

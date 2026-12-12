@@ -7,7 +7,6 @@
 // day one, but its editor consumer lands in a later Phase 2/3
 // issue; allow dead code on the feature until then so the
 // check build stays warning-free without fake callers.
-#[allow(dead_code)]
 pub mod project;
 
 // P1-08 (#93) placeholder views, hosted by the shell onboarding
@@ -22,5 +21,4 @@ pub mod onboarding;
 // bodies and field descriptors land in #110+ behind this
 // boundary. Allow dead code on internal seams (accessors the
 // later issues consume) until then (project precedent).
-#[allow(dead_code)]
 pub mod settings_ui;

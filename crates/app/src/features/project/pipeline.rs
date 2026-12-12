@@ -222,7 +222,6 @@ pub(crate) struct PipelineProducers {
 impl PipelineProducers {
     /// Explicit producers (tests, and callers that already
     /// hold closures for their own reasons).
-    #[allow(dead_code)]
     pub(crate) fn new(
         ocr: Option<PipelineOcrProducer>,
         style_classifier: Option<StyleClassifier>,
@@ -237,7 +236,6 @@ impl PipelineProducers {
     /// the real ParallelEngine OCR pump and the pool-cached
     /// styling engine, each present only when its crates/app
     /// engine feature is built in.
-    #[allow(dead_code)]
     pub(crate) fn real(engines: &EngineHandle) -> Self {
         #[cfg(feature = "ocr")]
         let ocr = Some(real_ocr_producer(engines.clone()));
@@ -282,7 +280,6 @@ struct StageRunIds {
 /// editor. Data-only (no Render): the editor observes it
 /// for command policy/chrome and reads its progress through
 /// the editor handle.
-#[allow(dead_code)]
 pub(crate) struct PipelineRun {
     model: Entity<ProjectModel>,
     cache: Entity<PageCache>,
@@ -306,7 +303,6 @@ pub(crate) struct PipelineRun {
 
 impl EventEmitter<PipelineEvent> for PipelineRun {}
 
-#[allow(dead_code)]
 impl PipelineRun {
     /// Wire the pipeline to its run entities. Subscriptions
     /// live as long as the pipeline entity (the run entities
@@ -1529,7 +1525,6 @@ mod tests {
         }
     }
 
-    #[allow(dead_code)]
     struct Setup {
         model: Entity<ProjectModel>,
         cache: Entity<PageCache>,

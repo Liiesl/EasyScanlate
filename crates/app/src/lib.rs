@@ -1,8 +1,8 @@
 //! Library surface of the GPUI binary (issue #147 test seam).
 //!
-//! The binary target in main.rs keeps its own module
-//! declarations, exactly as before. This lib target mirrors
-//! the same module tree with public visibility so the
+//! The binary target in main.rs is a thin entry point and
+//! declares no modules. This lib target owns the module tree
+//! and widens visibility so the
 //! integration suites under tests/ can link the production
 //! viewer surface: an integration test crate links the lib
 //! built WITHOUT cfg(test), so the modules' inner unit
@@ -24,8 +24,6 @@ pub mod features;
 pub mod fonts;
 pub mod platform;
 pub mod preflight;
-#[allow(dead_code)]
 pub mod services;
-#[allow(dead_code)]
 pub mod settings_state;
 pub mod shell;

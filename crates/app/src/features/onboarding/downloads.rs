@@ -44,7 +44,6 @@ pub(crate) const OPTIONAL_MODEL_ID: &str = "aot-inpaint";
 
 /// Consumer poll cadence while a download runs (legacy
 /// onboarding poll subscription parity).
-#[allow(dead_code)]
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Progress tuple forwarded by the model-store sender API:
@@ -397,7 +396,6 @@ impl ModelDownloads {
 /// download; the cancel flag drops that future (and, on
 /// runtime shutdown, the underlying download tasks).
 #[cfg(feature = "models")]
-#[allow(dead_code)]
 pub(crate) fn spawn_producer(
     id: &str,
     cancel: Arc<AtomicBool>,

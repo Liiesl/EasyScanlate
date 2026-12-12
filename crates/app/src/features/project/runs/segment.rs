@@ -231,7 +231,6 @@ impl SegmentRun {
         self.run_id
     }
 
-    #[allow(dead_code)]
     pub(crate) fn status(&self) -> &SegmentRunStatus {
         &self.status
     }
@@ -247,28 +246,23 @@ impl SegmentRun {
         self.is_running()
     }
 
-    #[allow(dead_code)]
     pub(crate) fn total(&self) -> usize {
         self.total
     }
 
-    #[allow(dead_code)]
     pub(crate) fn pending(&self) -> usize {
         self.pending
     }
 
-    #[allow(dead_code)]
     pub(crate) fn removed(&self) -> usize {
         self.removed
     }
 
-    #[allow(dead_code)]
     pub(crate) fn failed(&self) -> usize {
         self.failed
     }
 
     /// The most recent grid error of the current/last run.
-    #[allow(dead_code)]
     pub(crate) fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
     }
@@ -314,7 +308,6 @@ impl SegmentRun {
     /// auto_sfx_filter is off in the submit snapshot, the
     /// grid plan is empty, or this build has no segment
     /// feature (all legacy parity, no status touched).
-    #[allow(dead_code)]
     pub(crate) fn start(
         &mut self,
         pages: Vec<SegmentPageInput>,
@@ -580,7 +573,6 @@ impl SegmentRun {
     /// handle_stream_failed): every remaining grid counts as
     /// failed, the run finishes once with the running totals,
     /// and already-committed deletions stay committed.
-    #[allow(dead_code)]
     pub(crate) fn fail_stream(
         &mut self,
         run_id: u64,

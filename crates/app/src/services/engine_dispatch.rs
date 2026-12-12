@@ -157,7 +157,6 @@ pub(crate) struct EngineDispatch {
 
 impl EngineDispatch {
     /// Build the service over the shell's one engine handle.
-    #[allow(dead_code)]
     pub(crate) fn new(engines: EngineHandle) -> Self {
         Self {
             engines,
@@ -166,7 +165,6 @@ impl EngineDispatch {
     }
 
     /// The shared engine pool handle this service dispatches on.
-    #[allow(dead_code)]
     pub(crate) fn engines(&self) -> &EngineHandle {
         &self.engines
     }
@@ -183,7 +181,6 @@ impl EngineDispatch {
     /// token no longer matches). Keep the returned guard in the
     /// run owner for the run's lifetime: dropping it unregisters
     /// the sink and cancels the owner's queued and running jobs.
-    #[allow(dead_code)]
     pub(crate) fn register_owner<E>(
         &self,
         owner: OwnerId,
@@ -214,7 +211,6 @@ impl EngineDispatch {
     /// Remove an owner's sink without cancelling its jobs (the
     /// queued/running jobs then complete with outcomes dropped).
     /// Dropping the OwnerRegistration instead also cancels them.
-    #[allow(dead_code)]
     pub(crate) fn unregister_owner(&self, owner: OwnerId) {
         self.lock_inner().owners.remove(&owner);
     }
@@ -234,7 +230,6 @@ impl EngineDispatch {
     /// run against submit-time settings (see module docs).
     /// Returns the queued job (its id correlates every delivered
     /// outcome) and the guard the run keeps in its task field.
-    #[allow(dead_code)]
     pub(crate) fn submit<Fut>(
         &self,
         cx: &mut App,
@@ -257,7 +252,6 @@ impl EngineDispatch {
     /// closes (producer returned or every sender dropped).
     /// Streaming engines (OCR recv loop parity) use this path;
     /// one-shot builds use submit.
-    #[allow(dead_code)]
     pub(crate) fn submit_threaded(
         &self,
         cx: &mut App,
@@ -311,7 +305,6 @@ impl EngineDispatch {
     /// safe to call any time - it is a no-op when no pending job
     /// fits the remaining weight or no work slot exists (a
     /// cancelled queued job is completed and skipped here).
-    #[allow(dead_code)]
     pub(crate) fn dispatch_pending(&self, cx: &mut App) {
         while let Some(launch) = self.launch_next() {
             let job_id = launch.job_id();
@@ -463,7 +456,6 @@ impl EngineDispatch {
     /// remove its work slot, and free queue weight if running.
     /// Idempotent: a finished or unknown id is a no-op apart
     /// from a harmless complete_by_id miss.
-    #[allow(dead_code)]
     pub(crate) fn cancel_job(&self, job_id: u64) {
         let slot = self.lock_inner().jobs.remove(&job_id);
         if let Some(slot) = slot {
@@ -478,7 +470,6 @@ impl EngineDispatch {
 
     /// Cancel every queued and running job for owner and remove
     /// its sink (OwnerRegistration drop path).
-    #[allow(dead_code)]
     pub(crate) fn cancel_owner(&self, owner: OwnerId) {
         self.lock_inner().owners.remove(&owner);
         let pending = self.engines.lock().queue.cancel_pending_for_owner(owner);
@@ -516,7 +507,6 @@ pub(crate) struct OwnerRegistration {
 
 impl OwnerRegistration {
     /// Unregister without cancelling jobs (outcomes then drop).
-    #[allow(dead_code)]
     pub(crate) fn unregister(self) {
         self.dispatch.unregister_owner_token(self.owner, self.token);
         std::mem::forget(self);
@@ -555,14 +545,12 @@ pub(crate) struct JobGuard {
 
 impl JobGuard {
     /// The queue job id correlating this run's outcomes.
-    #[allow(dead_code)]
     pub(crate) fn job_id(&self) -> u64 {
         self.job_id
     }
 
     /// The job's cancel flag (shared with its producer thread
     /// on the threaded path; also set by any cancel path).
-    #[allow(dead_code)]
     pub(crate) fn cancel_flag(&self) -> &Arc<AtomicBool> {
         &self.cancel
     }

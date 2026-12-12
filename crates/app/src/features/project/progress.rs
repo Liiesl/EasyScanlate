@@ -90,7 +90,6 @@ pub(crate) struct PipelineProgressSnapshot {
 /// pipeline work is in flight (the Start button stays plain).
 /// Byte-for-byte the legacy `pipeline_progress_for_tab`
 /// arithmetic over the snapshot counters.
-#[allow(dead_code)]
 pub(crate) fn pipeline_progress(snapshot: &PipelineProgressSnapshot) -> Option<f32> {
     // Pipeline-originated busy only (exclude manual
     // translate/inpaint and manual single style detect so

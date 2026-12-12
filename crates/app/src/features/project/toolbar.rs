@@ -8,15 +8,14 @@
 //! state from that snapshot and reports intents out through the
 //! builder callbacks. No command state is duplicated here.
 //!
-//! The callbacks are the placeholder dispatch seam until issue
-//! #124 lands the canonical GPUI Actions and keybindings: the
-//! editor wires them to its own handler methods today, and #124
-//! replaces those bodies with Action dispatch/handlers without
-//! changing this surface. Shortcut hints therefore arrive
-//! through the snapshot as already-formatted text (the
-//! Kbd::binding_for_action seam #124 owns); while no binding
-//! exists the hint is None and the tooltip is the plain legacy
-//! label, exactly as in the legacy rail.
+//! The callbacks are the rail's dispatch seam: commands.rs
+//! (#124) owns the canonical GPUI Actions, keybindings, and
+//! enabled-state policy, and the editor wires these callbacks
+//! to the same handlers the Actions invoke. Shortcut hints
+//! therefore arrive through the snapshot as already-formatted
+//! text (the Kbd::binding_for_action seam commands.rs owns);
+//! when a binding is absent the hint is None and the tooltip is
+//! the plain legacy label, exactly as in the legacy rail.
 //!
 //! Icons use the component subset the app's bundled asset source
 //! actually serves (bootstrap installs Assets, the default

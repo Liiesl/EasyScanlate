@@ -74,7 +74,6 @@ use crate::services::bridge::spawn_thread_cancellable;
 /// D7 snapshot rule: the background work never reads the live
 /// model).
 #[derive(Clone)]
-#[allow(dead_code)]
 pub(crate) struct ExportEntrySnapshot {
     pub(crate) id: EntryId,
     pub(crate) image_id: ImageId,
@@ -89,7 +88,6 @@ pub(crate) struct ExportEntrySnapshot {
 /// on both neighbouring pages), owner widths, and every
 /// visible entry. Ported from the legacy ExportSnapshot.
 #[derive(Clone)]
-#[allow(dead_code)]
 pub(crate) struct ExportSnapshot {
     global_offsets: Vec<f32>,
     owner_to_idx: HashMap<ImageId, usize>,
@@ -102,7 +100,6 @@ impl ExportSnapshot {
     /// Build from the project (legacy build, unchanged:
     /// visible entries with view quad, display text, and
     /// entry style resolved here on the foreground).
-    #[allow(dead_code)]
     pub(crate) fn build(project: &Project) -> Self {
         let images = project.images();
         let mut global_offsets = Vec::with_capacity(images.len());
@@ -206,7 +203,6 @@ impl ExportSnapshot {
 /// fails per-page at export time (legacy parity: one bad
 /// source never aborts the whole export).
 #[derive(Clone)]
-#[allow(dead_code)]
 pub(crate) struct ExportPageJob {
     pub(crate) idx: usize,
     pub(crate) image_id: ImageId,
@@ -222,7 +218,6 @@ pub(crate) struct ExportPageJob {
 /// job in model order, and the project snapshot the
 /// rasterizer maps entries through.
 #[derive(Clone)]
-#[allow(dead_code)]
 pub(crate) struct ExportPlan {
     pub(crate) folder: PathBuf,
     pub(crate) pages: Vec<ExportPageJob>,
@@ -231,13 +226,11 @@ pub(crate) struct ExportPlan {
 
 impl ExportPlan {
     /// Number of pages in this export.
-    #[allow(dead_code)]
     pub(crate) fn total(&self) -> usize {
         self.pages.len()
     }
 
     /// Final output paths in page order.
-    #[allow(dead_code)]
     pub(crate) fn output_paths(&self) -> Vec<PathBuf> {
         self.pages.iter().map(|p| p.out_path.clone()).collect()
     }
@@ -245,7 +238,6 @@ impl ExportPlan {
 
 /// One streamed page result from the producer thread.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub(crate) struct ExportPageResult {
     pub(crate) run_id: u64,
     pub(crate) idx: usize,
@@ -263,7 +255,6 @@ pub(crate) struct ExportPageResult {
 /// absent), the mmtl extraction id prefix stripped from the
 /// stem, a "_export" suffix, and " (n)" dedup against both
 /// the filesystem and this batch's reservations.
-#[allow(dead_code)]
 pub(crate) fn resolve_out_path(
     folder: &Path,
     src_path: &str,
@@ -362,7 +353,6 @@ fn base_pixels_for(meta: &ImageMeta, cache: &PageCache) -> (RgbaImage, Option<St
 /// handle_export_picked folder semantics). Base pixels and
 /// inpaint patches are snapshotted here on the foreground;
 /// the producer thread only rasterizes and encodes.
-#[allow(dead_code)]
 pub(crate) fn build_export_plan(
     project: &Project,
     cache: &PageCache,
@@ -415,14 +405,12 @@ pub(crate) fn build_export_plan(
 /// Stateful rasterizer for one producer thread: owns the
 /// cosmic FontSystem (system fonts load once per export) and
 /// its swash glyph cache.
-#[allow(dead_code)]
 pub(crate) struct ExportRasterizer {
     font_system: FontSystem,
     swash_cache: SwashCache,
 }
 
 impl ExportRasterizer {
-    #[allow(dead_code)]
     pub(crate) fn new() -> Self {
         // Own cosmic database on the producer thread: system fonts plus the
         // same bundled bytes GPUI registered (issue #256), so export shapes
@@ -441,7 +429,6 @@ impl ExportRasterizer {
     /// base (legacy imageops overlay at rounded bounds), then
     /// draw every mapped entry background and text onto a
     /// tiny-skia pixmap and demultiply back to straight RGBA.
-    #[allow(dead_code)]
     pub(crate) fn rasterize_page(
         &mut self,
         base: RgbaImage,
@@ -943,7 +930,6 @@ fn encode_rgba_to_path(rgba: &RgbaImage, ext: &str, path: &Path) -> Result<(), S
 /// checked before rasterizing, before encoding, and again
 /// before the rename — a page cancelled at any point removes
 /// its temp file and never touches the final path.
-#[allow(dead_code)]
 pub(crate) fn export_page(
     job: &ExportPageJob,
     snapshot: &ExportSnapshot,
@@ -982,7 +968,6 @@ pub(crate) fn export_page(
 /// page in order, emitting one result per page, stopping at
 /// the next page boundary once cancelled or once the
 /// consumer goes away (emit returns false).
-#[allow(dead_code)]
 pub(crate) fn export_pages_streaming<F: FnMut(ExportPageResult) -> bool>(
     pages: Vec<ExportPageJob>,
     snapshot: &ExportSnapshot,
@@ -1018,7 +1003,6 @@ pub(crate) fn export_pages_streaming<F: FnMut(ExportPageResult) -> bool>(
 /// done minus failed). The previous outcome stays readable
 /// after completion or failure; a new dispatch replaces it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(crate) enum ExportRunStatus {
     #[default]
     Idle,
@@ -1048,7 +1032,6 @@ pub(crate) enum ExportRunStatus {
 /// Semantic facts emitted by the run for owners that react
 /// beyond redraws (status line, command policy, pipeline).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(crate) enum ExportRunEvent {
     Started {
         run_id: u64,
@@ -1091,7 +1074,6 @@ pub(crate) enum ExportRunEvent {
 /// byte-identical so the GPUI status reads like the Iced
 /// one; the pipeline progress bar in #154 consumes the
 /// counters, this feeds the text status).
-#[allow(dead_code)]
 pub(crate) fn export_status_line(status: &ExportRunStatus, folder: &Path) -> String {
     match status {
         ExportRunStatus::Idle => String::new(),
@@ -1122,7 +1104,6 @@ pub(crate) fn export_status_line(status: &ExportRunStatus, folder: &Path) -> Str
 /// events. Dropping the entity sets the producer cancel flag
 /// (see Drop) so a closed tab never leaves a producer thread
 /// rasterizing into a dead consumer.
-#[allow(dead_code)]
 pub(crate) struct ExportRun {
     run_id: u64,
     status: ExportRunStatus,
@@ -1148,7 +1129,6 @@ impl Drop for ExportRun {
 }
 
 impl ExportRun {
-    #[allow(dead_code)]
     pub(crate) fn new() -> Self {
         Self {
             run_id: 0,
@@ -1164,37 +1144,31 @@ impl ExportRun {
     /// The current (or last) run id. Zero before the first
     /// dispatch; a page result is current only while the run
     /// is Running under this id.
-    #[allow(dead_code)]
     pub(crate) fn run_id(&self) -> u64 {
         self.run_id
     }
 
-    #[allow(dead_code)]
     pub(crate) fn status(&self) -> &ExportRunStatus {
         &self.status
     }
 
     /// Destination folder of the current/last dispatch.
-    #[allow(dead_code)]
     pub(crate) fn folder(&self) -> Option<&Path> {
         self.folder.as_deref()
     }
 
     /// Final output paths of the current/last dispatch, in
     /// page order.
-    #[allow(dead_code)]
     pub(crate) fn output_paths(&self) -> &[PathBuf] {
         &self.output_paths
     }
 
     /// Per-page failure messages of the current/last
     /// dispatch, in arrival order (legacy export_errors).
-    #[allow(dead_code)]
     pub(crate) fn errors(&self) -> &[String] {
         &self.errors
     }
 
-    #[allow(dead_code)]
     pub(crate) fn is_running(&self) -> bool {
         matches!(self.status, ExportRunStatus::Running { .. })
     }
@@ -1214,7 +1188,6 @@ impl ExportRun {
     /// to export." failure under a fresh run id and also
     /// returns Some — no producer is spawned either way the
     /// caller can tell busy from dispatched by is_running.
-    #[allow(dead_code)]
     pub(crate) fn start(
         &mut self,
         plan: ExportPlan,
@@ -1277,7 +1250,6 @@ impl ExportRun {
     /// producer sends fail), and clear the pending counters
     /// into the Cancelled state. Late page results are stale
     /// and rejected. A no-op status-wise when not running.
-    #[allow(dead_code)]
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(flag) = &self.cancel {
             flag.store(true, Ordering::SeqCst);
@@ -1294,7 +1266,6 @@ impl ExportRun {
     /// Record a dispatch that never started. While a run is
     /// in flight this changes nothing (the caller reports
     /// busy separately), mirroring TranslateRun.
-    #[allow(dead_code)]
     pub(crate) fn record_start_failure(&mut self, message: String, cx: &mut Context<Self>) {
         if self.is_running() {
             return;
@@ -1313,7 +1284,6 @@ impl ExportRun {
     /// current Running run. Returns whether it was accepted.
     /// One failure never drops sibling successes (legacy
     /// envelope): the run finalizes when every page landed.
-    #[allow(dead_code)]
     pub(crate) fn record_page_result(
         &mut self,
         item: ExportPageResult,
@@ -1378,7 +1348,6 @@ impl ExportRun {
     /// never hangs at "Exporting..." (legacy
     /// handle_export_stream_failed). Returns whether it
     /// finalized anything.
-    #[allow(dead_code)]
     pub(crate) fn finish_stream(&mut self, run_id: u64, cx: &mut Context<Self>) -> bool {
         let (total, done, failed) = match self.status {
             ExportRunStatus::Running {

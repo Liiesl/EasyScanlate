@@ -282,7 +282,6 @@ impl ProjectTab {
 
     /// The model currently edited, when the project handle is
     /// still alive.
-    #[allow(dead_code)]
     pub(crate) fn model(&self) -> Option<Entity<ProjectModel>> {
         self.upgrade_model()
     }
@@ -292,7 +291,6 @@ impl ProjectTab {
     }
 
     /// Retained series select handle.
-    #[allow(dead_code)]
     pub(crate) fn series_select(
         &self,
     ) -> &Entity<SelectState<SearchableVec<SeriesOption>>> {
@@ -300,25 +298,21 @@ impl ProjectTab {
     }
 
     /// Retained target-profile select handle.
-    #[allow(dead_code)]
     pub(crate) fn profile_select(&self) -> &Entity<SelectState<Vec<ProfileOption>>> {
         &self.profile_select
     }
 
     /// Retained inline new-series name input handle.
-    #[allow(dead_code)]
     pub(crate) fn create_input(&self) -> &Entity<InputState> {
         &self.create_input
     }
 
     /// Whether the inline new-series field is shown.
-    #[allow(dead_code)]
     pub(crate) fn is_creating(&self) -> bool {
         self.creating
     }
 
     /// Current new-series error, if any.
-    #[allow(dead_code)]
     pub(crate) fn create_error(&self) -> Option<&SharedString> {
         self.create_error.as_ref()
     }

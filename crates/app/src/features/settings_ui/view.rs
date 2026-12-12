@@ -301,7 +301,6 @@ impl SettingsView {
     }
 
     /// Retained Inpaint tab entity handle.
-    #[allow(dead_code)]
     pub(crate) fn inpaint_tab(&self) -> &Entity<InpaintTab> {
         &self.inpaint_tab
     }
@@ -348,7 +347,6 @@ impl SettingsView {
     }
 
     /// The retained Project settings tab entity (#261).
-    #[allow(dead_code)]
     pub(crate) fn project_tab(&self) -> &Entity<ProjectTab> {
         &self.project_tab
     }

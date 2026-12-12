@@ -387,7 +387,6 @@ impl GeneralTab {
     }
 
     /// The shell-owned settings entity this tab edits.
-    #[allow(dead_code)]
     pub(crate) fn settings(&self) -> &Entity<SettingsState> {
         &self.settings
     }
@@ -398,19 +397,16 @@ impl GeneralTab {
     }
 
     /// Retained font-size slider state (tests/debug seams).
-    #[allow(dead_code)]
     pub(crate) fn font_slider(&self) -> &Entity<SliderState> {
         &self.font_slider
     }
 
     /// Retained aurora hex input state.
-    #[allow(dead_code)]
     pub(crate) fn aurora_color_input(&self) -> &Entity<InputState> {
         &self.aurora_color_input
     }
 
     /// Retained autosave-interval input state.
-    #[allow(dead_code)]
     pub(crate) fn autosave_input(&self) -> &Entity<InputState> {
         &self.autosave_input
     }

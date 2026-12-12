@@ -10,7 +10,6 @@
 // exchange, Save All, pipeline engine failures) and its
 // mounted tests; the direct-window entry points are test-only,
 // so the allow stays (the settings_state seam precedent).
-#[allow(dead_code)]
 pub(crate) mod errors;
 pub(crate) mod file_drop;
 pub(crate) mod single_instance;

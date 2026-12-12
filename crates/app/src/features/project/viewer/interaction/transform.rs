@@ -76,7 +76,7 @@ impl EventEmitter<TransformEvent> for ViewerState {}
 /// Distort and skew reuse the resize handles under the
 /// command modifier (legacy), hence the handle payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // gradient field/endpoint also live in GradientState
+// gradient field/endpoint also live in GradientState
 pub(crate) enum TransformKind {
     Rotate,
     Distort { corner: usize },
@@ -187,7 +187,7 @@ pub(crate) struct ActiveTransform {
 }
 
 impl ActiveTransform {
-    #[allow(dead_code)] // test/diagnostic reads
+    // test/diagnostic reads
     pub(crate) fn page_index(&self) -> usize {
         self.page_index
     }
@@ -196,7 +196,7 @@ impl ActiveTransform {
         self.id
     }
 
-    #[allow(dead_code)] // test/diagnostic reads
+    // test/diagnostic reads
     pub(crate) fn kind(&self) -> TransformKind {
         self.kind
     }
@@ -623,7 +623,6 @@ impl TransformInput {
     /// Cancel the in-flight drag without committing
     /// (the keyboard/escape twin of a release; the
     /// keyboard wiring itself is #146).
-    #[allow(dead_code)]
     pub(crate) fn cancel(&mut self) -> bool {
         self.active.take().is_some()
     }
