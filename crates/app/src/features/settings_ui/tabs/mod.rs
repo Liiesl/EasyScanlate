@@ -25,18 +25,21 @@
 //!   stub is retained for by-id dispatch), and
 //!   'translation' serves its namesake.
 //! - 'advanced' serves Advanced *and* Updates (#116 owns
+//! - 'advanced' serves Advanced *and* Updates (#116 owns
 //!   both in advanced.rs); since #116 its body is a
 //!   retained entity rendered by SettingsView for both
 //!   tabs (its stub is retained for by-id dispatch), with
 //!   the entity's section following the active tab.
-//! - 'styling' serves no navigation tab yet. The legacy
-//!   sidebar has no Styling tab (Appearance is theme/font,
-//!   owned by general/#111), while #114 owns styling
-//!   defaults/presets in styling.rs. The module is fully
-//!   registered and renderable by id ('render_stub_by_id');
-//!   giving it a sidebar home is #114's shared-file call,
-//!   not this stub's. It must not be silently mapped onto
-//!   Appearance here, or #111 and #114 would both claim it.
+//! - 'styling' serves no navigation tab (the #114
+//!   mapping decision): the legacy sidebar has no Styling
+//!   tab and Appearance navigation stays owned by
+//!   general/#111, so this module remains registered by
+//!   id with no sidebar entry invented. #114's retained
+//!   'styling::StylingTab' entity is hosted by
+//!   SettingsView as a section on the Appearance page
+//!   below the General entity, and its descriptors home
+//!   on Appearance; the stub dispatch below returns None
+//!   for styling (entity-rendered, like OCR/General).
 //! - 'project' (navigation only) has no #110 module and no
 //!   #111-#116 owner; 'render_tab_stub' returns None for it
 //!   and SettingsView keeps its shell placeholder. No stub is
@@ -130,7 +133,11 @@ pub(crate) fn render_stub_by_id(id: &str) -> Option<AnyElement> {
         // #112: OCR is entity-rendered by SettingsView.
         "ocr" => None,
         "inpaint" => Some(inpaint::InpaintTabStub::new().into_any_element()),
-        "styling" => Some(styling::StylingTabStub::new().into_any_element()),
+        // #114: styling is a retained entity hosted by
+        // SettingsView on the Appearance page (it owns
+        // preset-slot component state), so there is no
+        // RenderOnce stub to hand out here.
+        "styling" => None,
         "translation" => Some(translation::TranslationTabStub::new().into_any_element()),
         "advanced" => Some(advanced::AdvancedTabStub::new().into_any_element()),
         _ => None,
@@ -189,6 +196,15 @@ mod tests {
                 assert!(
                     render_stub_by_id(tab.id).is_none(),
                     "general has no RenderOnce stub (#111 entity)"
+                );
+                continue;
+            }
+            if tab.id == "styling" {
+                // #114: entity-backed, hosted by SettingsView
+                // on the Appearance page.
+                assert!(
+                    render_stub_by_id(tab.id).is_none(),
+                    "styling has no RenderOnce stub (#114 entity)"
                 );
                 continue;
             }
@@ -286,20 +302,28 @@ mod tests {
 
     #[test]
     fn styling_is_registered_without_a_navigation_tab_yet() {
-        // Pinned deliberately (see module docs): #114 owns
-        // styling.rs and any future sidebar wiring; #110 must
-        // not claim Appearance for it over #111's general.rs.
+        // Pinned deliberately (see module docs): the #114
+        // mapping decision keeps styling registered by id
+        // with no sidebar tab (legacy parity; Appearance
+        // navigation remains #111's general.rs), hosted as
+        // a section on the Appearance page instead.
         let styling_tab = REGISTERED_TABS
             .iter()
             .find(|tab| tab.id == "styling")
             .expect("styling is registered");
         assert!(styling_tab.navigation_tabs.is_empty());
-        assert!(styling_tab.descriptors.is_empty(), "styling stub slice is empty");
-        assert!(render_stub_by_id("styling").is_some());
+        assert!(
+            !styling_tab.descriptors.is_empty(),
+            "styling slice is filled by #114"
+        );
+        assert!(
+            render_stub_by_id("styling").is_none(),
+            "styling renders via its retained entity (#114)"
+        );
         // Every registered slice is still the empty #110 stub
-        // except General (#111), OCR (#112), and Inpaint
-        // (#113), filled in place; the remaining tab issues
-        // do the same.
+        // except General (#111), OCR (#112), Inpaint (#113),
+        // and Styling (#114), filled in place; the remaining
+        // tab issues do the same.
         for tab in REGISTERED_TABS {
             if tab.id == "general" {
                 assert!(!tab.descriptors.is_empty(), "general #111 slice is filled");
@@ -311,6 +335,8 @@ mod tests {
                 assert!(!tab.descriptors.is_empty(), "inpaint slice is filled by #113");
             } else if tab.id == "advanced" {
                 assert!(!tab.descriptors.is_empty(), "advanced slice is filled by #116");
+            } else if tab.id == "styling" {
+                assert!(!tab.descriptors.is_empty(), "styling slice is filled by #114");
             } else {
                 assert!(tab.descriptors.is_empty(), "{} stub slice is empty", tab.id);
             }

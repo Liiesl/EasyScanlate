@@ -44,10 +44,14 @@
 //! entity and opens as a nested dialog above Settings; see
 //! that module. The OCR (#112), Inpaint (#113), and
 //! Advanced (#116) tabs are likewise retained entities
-//! owned here like the search input. Out of scope here, by
-//! issue boundary:
-//! the other real tab fields (#111, #114-#115, one tab
-//! module each) and the settings write helper (#119).
+//! owned here like the search input, as are
+//! General/Appearance (#111) and the Styling section
+//! (#114), which SettingsView hosts on the Appearance
+//! page below the General entity (the legacy sidebar
+//! has no Styling tab; see tabs/mod.rs). Out of scope
+//! here, by issue boundary: the remaining real tab
+//! fields (#115, one tab module) and the settings
+//! write helper (#119).
 //! The body below delegates to the retained OCR/Inpaint
 //! entities and the #110 tab stubs (tabs/) for the
 //! remaining tabs, and, while a search query is active,
@@ -156,6 +160,11 @@ pub(crate) struct SettingsView {
     /// both the Advanced and Updates navigation tabs
     /// (its section follows the active tab).
     advanced_tab: Entity<tabs::advanced::AdvancedTab>,
+    /// Retained Styling section entity (#114), created once
+    /// here with the settings handle; hosted on the
+    /// Appearance page below the General entity (styling
+    /// has no navigation tab of its own; see tabs/mod.rs).
+    styling_tab: Entity<super::tabs::styling::StylingTab>,
     invoking_focus: Option<FocusHandle>,
     dialog_id: Option<DialogId>,
     _search_subscription: Subscription,
@@ -203,6 +212,9 @@ impl SettingsView {
         let general_tab = cx.new(|cx| {
             super::tabs::general::GeneralTab::new(window, cx, settings.clone())
         });
+        let styling_tab = cx.new(|cx| {
+            super::tabs::styling::StylingTab::new(window, cx, settings.clone())
+        });
         Self {
             settings,
             translation_session,
@@ -214,6 +226,7 @@ impl SettingsView {
             ocr_tab,
             general_tab,
             advanced_tab,
+            styling_tab,
             invoking_focus: None,
             dialog_id: None,
             _search_subscription: search_subscription,
@@ -286,6 +299,12 @@ impl SettingsView {
     /// for the Advanced and Updates navigation tabs.
     pub(crate) fn advanced_tab(&self) -> &Entity<tabs::advanced::AdvancedTab> {
         &self.advanced_tab
+    }
+
+    /// Retained Styling section entity (#114), rendered on
+    /// the Appearance page below the General entity.
+    pub(crate) fn styling_tab(&self) -> &Entity<super::tabs::styling::StylingTab> {
+        &self.styling_tab
     }
 
     /// The active settings tab.
@@ -517,8 +536,13 @@ impl SettingsView {
             }
         } else if matches!(active, SettingsTab::General | SettingsTab::Appearance) {
             // #111: retained entity (owns field component
-            // state), not a RenderOnce stub.
+            // state), not a RenderOnce stub. On Appearance,
+            // the retained Styling section (#114) renders
+            // below it (styling has no navigation tab).
             body = body.child(self.general_tab.clone());
+            if active == SettingsTab::Appearance {
+                body = body.child(self.styling_tab.clone());
+            }
         } else if active == SettingsTab::Inpaint {
             // #113: the Inpaint tab is a retained entity
             // (Select/Input states created once), not a
