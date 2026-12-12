@@ -63,8 +63,12 @@
 //! shared TranslationSession, each in the same subscription
 //! that reports the pick.
 //!
-//! Out of scope here: translation execution (#133), the
-//! per-row action buttons (#130), and inline editing. The
+//! Out of scope here: translation execution (#133) and
+//! the per-row action buttons (#130). Inline editing
+//! lands in edit.rs (#131): one retained PanelEditSession
+//! owned by this panel, opened on double-click, Enter
+//! commits / Escape cancels / blur commits, focus
+//! restores to this panel's handle. The
 //! row shows the selected profile's name and display text
 //! in both modes; the legacy dual base/target row text
 //! lands with the row/editor issues that own row.rs.
@@ -84,9 +88,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
+use crate::features::project::edit_session::PanelEditSession;
 use crate::features::project::model::ProjectModel;
 
 mod controls;
+mod edit;
 mod modes;
 mod row;
 mod translate_bar;
@@ -205,6 +211,11 @@ pub(crate) struct ResultsPanel {
     rows: Vec<EntryRowData>,
     /// Selected entry by stable id (never an index).
     selected: Option<EntryId>,
+    /// Open panel edit session, if any (#131): the single
+    /// draft buffer for this panel, created on open and
+    /// taken out on close (see edit.rs). Never created in
+    /// render; the draft reaches the model only on commit.
+    edit_session: Option<PanelEditSession>,
     /// Bumped on every snapshot rebuild; the size-cache key
     /// half that is not the rem size.
     snapshot_version: u64,
@@ -427,6 +438,7 @@ impl ResultsPanel {
             scroll_handle: VirtualListScrollHandle::new(),
             rows,
             selected: None,
+            edit_session: None,
             snapshot_version: 0,
             cached_sizes: None,
             _subscriptions: subscriptions,
@@ -564,6 +576,16 @@ impl ResultsPanel {
         self.rows = new_rows;
         self.snapshot_version = self.snapshot_version.wrapping_add(1);
         self.cached_sizes = None;
+        // External invalidation (#131): an edit session
+        // whose entry left the snapshot (deleted, project
+        // replaced) is dropped uncommitted; focus-lost
+        // restore lands on this panel's root handle.
+        let orphaned = self.edit_session.as_ref().is_some_and(|session| {
+            !self.rows.iter().any(|row| row.id == session.entry())
+        });
+        if orphaned {
+            self.edit_session = None;
+        }
     }
 
     /// The VirtualList size table for the current snapshot,
@@ -634,6 +656,12 @@ impl ResultsPanel {
     pub(crate) fn set_mode(&mut self, mode: ResultsPanelMode, cx: &mut Context<Self>) {
         if self.mode == mode {
             return;
+        }
+        // Editing is forbidden in Translate mode
+        // (legacy parity): commit any open draft first
+        // (#131), focus follows the mode switch itself.
+        if mode == ResultsPanelMode::Translate && self.edit_session.is_some() {
+            self.commit_edit_session_deferred(cx);
         }
         if mode == ResultsPanelMode::Translate {
             let (has_images, selected_id, stored_base) = {
@@ -856,15 +884,22 @@ impl ResultsPanel {
     }
 
     /// Row press reported by EntryRow: left press selects,
-    /// double-click also activates.
+    /// double-click also activates and opens the panel
+    /// edit session (#131, Edit mode only). Pressing a
+    /// different row commits any open draft first.
     fn handle_row_mouse_down(
         &mut self,
         id: EntryId,
         event: &MouseDownEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.editing_entry() != Some(id) && self.edit_session.is_some() {
+            self.commit_edit_session_deferred(cx);
+        }
         if event.click_count >= 2 {
             self.activate_entry(id, cx);
+            self.start_panel_edit(id, window, cx);
         } else {
             self.select_entry(id, cx);
         }
@@ -902,6 +937,13 @@ impl ResultsPanel {
     /// it), Enter activates the selected entry. The panel is
     /// a Tab stop; rows themselves are not focus targets.
     fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        // While an edit session is open the textarea owns
+        // the keyboard (caret keys, Enter commit, Escape
+        // cancel - see edit.rs); panel navigation stands
+        // down so arrows never move selection mid-edit.
+        if self.edit_session.is_some() {
+            return;
+        }
         match event.keystroke.key.as_str() {
             "down" => self.move_selection(1, cx),
             "up" => self.move_selection(-1, cx),
@@ -1082,14 +1124,37 @@ impl Render for ResultsPanel {
                     let selected = this.selected == Some(data.id);
                     let height = row_height(data.lines, window.rem_size());
                     let entity = list_panel.clone();
+                    let edit_panel = list_panel.clone();
                     let id = data.id;
                     let handler: EntryMouseDownHandler =
-                        Rc::new(move |event: &MouseDownEvent, _window, cx| {
+                        Rc::new(move |event: &MouseDownEvent, window, cx| {
                             entity.update(cx, |this, cx| {
-                                this.handle_row_mouse_down(id, event, cx);
+                                this.handle_row_mouse_down(id, event, window, cx);
                             });
                         });
-                    EntryRow::new(data, selected, height, handler)
+                    // The editing row swaps its read-only
+                    // presentation for the retained
+                    // TextareaState (#131); other rows are
+                    // unchanged EntryRow values.
+                    let editing_state = match &this.edit_session {
+                        Some(session) if session.entry() == id => {
+                            Some(session.state().clone())
+                        }
+                        _ => None,
+                    };
+                    match editing_state {
+                        Some(state) => edit::render_edit_row(
+                            edit_panel,
+                            state,
+                            data.profile_name.clone(),
+                            height,
+                            id,
+                            cx,
+                        ),
+                        None => {
+                            EntryRow::new(data, selected, height, handler).into_any_element()
+                        }
+                    }
                 })
                 .collect()
         })

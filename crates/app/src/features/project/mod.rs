@@ -32,6 +32,11 @@
 //! PageList column while PageList keeps its sync seam.
 //! Real panels, the viewer, and runs follow in their own
 //! issues; they will depend on this module, never the reverse.
+//! P4-12 (#131) adds edit_session.rs, the shared retained
+//! panel edit session (open/commit/cancel with focus
+//! transfer/restore) consumed first by the Results panel
+//! (panels/results/edit.rs); see that module for the
+//! contract.
 //! P4-11 (#130) adds toolbar.rs (the vertical tool rail) and
 //! panels/actions.rs (the actions bar) as RenderOnce surfaces
 //! the editor mounts around the dock and feeds from snapshots;
@@ -39,6 +44,7 @@
 
 pub(crate) mod commands;
 pub(crate) mod decode_scheduler;
+pub(crate) mod edit_session;
 pub(crate) mod editor_view;
 pub(crate) mod fake;
 pub(crate) mod io;

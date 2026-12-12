@@ -1,0 +1,519 @@
+//! Results panel wiring for the shared panel edit session
+//! (issue #131, plan section 8.3): opening, rendering,
+//! commit/cancel keys, blur semantics, and focus return
+//! for in-place entry text editing.
+//!
+//! The session contract itself lives in
+//! crate::features::project::edit_session; this module is
+//! the Results-specific owner side. The panel holds at
+//! most one session (PanelEditSession in an Option field),
+//! created by start_panel_edit when editing starts -
+//! never in render - and taken out again on every close
+//! path, so late blur/enter events after close are no-ops.
+//!
+//! Open gestures (transitional seam, #125/#131):
+//! - Double-clicking a row selects it, emits the #125
+//!   EntryActivated event (unchanged; the editor does not
+//!   consume it yet, and the future overlay editor owns
+//!   the double-click in the viewer), and opens the panel
+//!   session for that entry.
+//! - Programmatic start_panel_edit is the seam the per-row
+//!   edit button (#130) and editor rename affordances will
+//!   use; it selects the entry first (legacy panel-edit
+//!   parity) and is a no-op outside Edit mode (legacy:
+//!   Translate mode forbids panel editing) or for entries
+//!   outside the visible snapshot.
+//!
+//! Close semantics (single writer: only the session writes
+//! entry text, and only on commit):
+//! - Enter commits: wrapper keydown and the textarea
+//!   PressEnter signal (submit_on_enter) both route here;
+//!   the take() guard makes the second a no-op. Focus
+//!   returns to the panel handle (rows are not focus
+//!   targets; the panel is - see #125).
+//! - Escape cancels: the draft is dropped with the
+//!   session, the model is untouched, focus returns to
+//!   the panel handle.
+//! - Blur commits: focus leaving the textarea (clicking a
+//!   picker, another row, or panel chrome) commits like
+//!   Enter, matching the settings inputs and the legacy
+//!   behaviour where clicked-away edits were already in
+//!   the model. Selecting or opening a different entry
+//!   commits the open session first (windowless path: the
+//!   triggering interaction owns focus after that point).
+//! - Switching to Translate mode commits the open session
+//!   (editing is forbidden there); deleting the edited
+//!   entry drops the session uncommitted in rebuild.
+//!
+//! While a session is open the panel's own keyboard
+//! contract (arrows/Enter activation in mod.rs) stands
+//! down: the wrapper stops key propagation and the panel
+//! handler early-returns, so caret keys never move the
+//! selection mid-edit.
+
+use easyscanlate_model::EntryId;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::*;
+
+use super::ResultsPanelMode;
+use crate::features::project::edit_session::PanelEditSession;
+
+/// Stable debug selector for the in-place editor of an
+/// entry, derived from its EntryId like the row selector:
+/// the same entry keeps the same selector across frames.
+pub(crate) fn panel_edit_selector(id: EntryId) -> String {
+    format!("panel-edit-{}", id.0)
+}
+
+impl super::ResultsPanel {
+    /// The entry currently being edited, if a session is
+    /// open.
+    pub(crate) fn editing_entry(&self) -> Option<EntryId> {
+        self.edit_session.as_ref().map(|session| session.entry())
+    }
+
+    /// The retained editor state of the open session (the
+    /// row render and tests read it; production callers
+    /// drive it only through the session).
+    pub(crate) fn edit_state(&self) -> Option<Entity<TextareaState>> {
+        self.edit_session
+            .as_ref()
+            .map(|session| session.state().clone())
+    }
+
+    /// Open a panel edit session for a visible entry:
+    /// commit any session open for another entry, select
+    /// this entry, seed a fresh session from its snapshot
+    /// display text, subscribe its commit signals, and
+    /// move focus into the editor. No-op outside Edit
+    /// mode, for invisible entries, or when this entry is
+    /// already being edited (the draft is preserved).
+    pub(crate) fn start_panel_edit(
+        &mut self,
+        entry: EntryId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode != ResultsPanelMode::Edit {
+            return;
+        }
+        let Some(ix) = self.row_ix(entry) else {
+            return;
+        };
+        if self.editing_entry() == Some(entry) {
+            return;
+        }
+        if self.edit_session.is_some() {
+            self.close_edit_session(Some(window), cx, true);
+        }
+        self.select_entry(entry, cx);
+        let seed = self.rows[ix].text.clone();
+        let mut session =
+            PanelEditSession::open(entry, seed.as_str(), self.focus_handle.clone(), window, cx);
+        let state = session.state().clone();
+        let subscription = cx.subscribe_in(
+            &state,
+            window,
+            |this, _state, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_edit_session(window, cx);
+                }
+            },
+        );
+        session.set_subscription(subscription);
+        self.edit_session = Some(session);
+        if let Some(session) = &self.edit_session {
+            session.focus_editor(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Commit the open session (Enter / PressEnter / blur):
+    /// restore focus to the panel handle, write the draft
+    /// through the ProjectModel once, close the session.
+    /// No-op when no session is open (late signals after
+    /// an Esc/Enter close land here harmlessly).
+    pub(crate) fn commit_edit_session(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_edit_session(Some(window), cx, true);
+    }
+
+    /// Cancel the open session (Escape): restore focus to
+    /// the panel handle and drop the draft uncommitted.
+    pub(crate) fn cancel_edit_session(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_edit_session(Some(window), cx, false);
+    }
+
+    /// Windowless commit for interactions that own focus
+    /// themselves (row presses, mode switches): the draft
+    /// lands in the model, focus is left to the trigger
+    /// (or to GPUI focus-lost restore on the panel root).
+    pub(crate) fn commit_edit_session_deferred(&mut self, cx: &mut Context<Self>) {
+        self.close_edit_session(None, cx, true);
+    }
+
+    /// The one close path: take the session out first (so
+    /// every later signal is a no-op), optionally restore
+    /// focus, then commit or drop.
+    fn close_edit_session(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+        commit: bool,
+    ) {
+        let Some(session) = self.edit_session.take() else {
+            return;
+        };
+        if let Some(window) = window {
+            session.restore_focus(window, cx);
+        }
+        if commit {
+            let model = self.model.clone();
+            session.commit(&model, cx);
+        }
+        cx.notify();
+    }
+
+    /// Editor wrapper keys: Escape cancels, Enter commits.
+    /// All other keys (caret movement, typing) belong to
+    /// the textarea. The wrapper stops propagation for
+    /// every key while editing (see render_edit_row), so
+    /// the panel keyboard contract never sees these.
+    pub(crate) fn on_edit_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event.keystroke.key.as_str() {
+            "escape" => self.cancel_edit_session(window, cx),
+            "enter" | "return" => self.commit_edit_session(window, cx),
+            _ => {}
+        }
+    }
+}
+
+/// The editor shown in place of an editing row inside the
+/// virtual list: profile label over the retained
+/// TextareaState, at the row's declared height (the list
+/// height table is built from snapshot text, so a growing
+/// draft scrolls inside the textarea instead of
+/// remeasuring the list mid-edit). Keydowns route to the
+/// panel session and stop propagation so caret keys stay
+/// in the editor.
+pub(super) fn render_edit_row(
+    panel: Entity<super::ResultsPanel>,
+    state: Entity<TextareaState>,
+    profile_name: SharedString,
+    height: Pixels,
+    entry: EntryId,
+    cx: &mut App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let selector = panel_edit_selector(entry);
+    let key_panel = panel.clone();
+    div()
+        .id(("panel-edit-row", entry.0))
+        .debug_selector(move || selector.clone())
+        .h(height)
+        .w_full()
+        .px_3()
+        .py_2()
+        .rounded(theme.radius)
+        .flex()
+        .flex_col()
+        .gap_1()
+        .bg(theme.accent)
+        .text_color(theme.accent_foreground)
+        .on_key_down(move |event, window, cx| {
+            let key_panel = key_panel.clone();
+            key_panel.update(cx, |this, cx| {
+                this.on_edit_key_down(event, window, cx);
+            });
+            cx.stop_propagation();
+        })
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.accent_foreground)
+                .child(profile_name),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(Textarea::new(&state).small().w_full()),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use easyscanlate_model::{EntryId, EntrySource, NewEntry, Project, Quad};
+    use gpui_kit::component::input::TextareaState;
+    use gpui_kit::{AppContext as _, Entity, Focusable, TestAppContext, VisualTestContext};
+
+    use super::panel_edit_selector;
+    use super::super::{ResultsPanel, ResultsPanelMode};
+    use crate::bootstrap::init_app;
+    use crate::features::project::model::ProjectModel;
+
+    fn quad_at(y: f32) -> Quad {
+        Quad {
+            points: [[0.0, y], [10.0, y], [10.0, y + 10.0], [0.0, y + 10.0]],
+        }
+    }
+
+    fn model_with_entries(
+        cx: &mut TestAppContext,
+        specs: &[(&str, f32)],
+    ) -> (Entity<ProjectModel>, Vec<EntryId>) {
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let image_id = model.update(cx, |model, cx| model.add_image("page.png", 900.0, 1200.0, cx));
+        let entries: Vec<NewEntry> = specs
+            .iter()
+            .map(|(text, y)| NewEntry {
+                source: EntrySource::AutoOcr,
+                text: text.to_string(),
+                score: 0.9,
+                quad: quad_at(*y),
+            })
+            .collect();
+        let ids = model
+            .update(cx, |model, cx| model.append_ocr_for_image(image_id, entries, cx))
+            .expect("non-empty entry batch");
+        (model, ids)
+    }
+
+    fn panel_on(
+        cx: &mut TestAppContext,
+        model: Entity<ProjectModel>,
+    ) -> (Entity<ResultsPanel>, VisualTestContext) {
+        cx.update(init_app);
+        let (panel, vcx) =
+            cx.add_window_view(|window, cx| ResultsPanel::new(window, model, cx));
+        (panel, vcx.clone())
+    }
+
+    fn draw(vcx: &mut VisualTestContext) {
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+    }
+
+    fn display_text(cx: &mut TestAppContext, model: &Entity<ProjectModel>, id: EntryId) -> String {
+        model.update(cx, |model, _cx| {
+            model.project().display_text_for(id).unwrap_or("").to_string()
+        })
+    }
+
+    fn open_edit(panel: &Entity<ResultsPanel>, vcx: &mut VisualTestContext, id: EntryId) {
+        vcx.update(|window, cx| {
+            panel.update(cx, |this, cx| this.start_panel_edit(id, window, cx));
+        });
+        draw(vcx);
+    }
+
+    fn set_draft(vcx: &mut VisualTestContext, state: &Entity<TextareaState>, text: &str) {
+        vcx.update(|window, cx| {
+            state.update(cx, |state, cx| state.set_value(text.to_string(), window, cx));
+        });
+    }
+
+    fn edit_state(
+        cx: &mut TestAppContext,
+        panel: &Entity<ResultsPanel>,
+    ) -> Entity<TextareaState> {
+        panel
+            .update(cx, |panel, _cx| panel.edit_state())
+            .expect("edit session open")
+    }
+
+    fn panel_focused(vcx: &mut VisualTestContext, panel: &Entity<ResultsPanel>) -> bool {
+        vcx.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.focus_handle(cx).is_focused(window))
+        })
+    }
+
+    fn editor_focused(vcx: &mut VisualTestContext, state: &Entity<TextareaState>) -> bool {
+        vcx.update(|window, cx| state.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    fn editing(
+        cx: &mut TestAppContext,
+        panel: &Entity<ResultsPanel>,
+    ) -> Option<EntryId> {
+        panel.update(cx, |panel, _cx| panel.editing_entry())
+    }
+
+    /// Acceptance: panel edit opens with the current text
+    /// selected all and focus in the editor; Enter commits
+    /// through the model (forking off the original profile,
+    /// OCR text untouched), closes the session, and focus
+    /// returns to the panel (the row owner).
+    #[gpui_kit::test]
+    fn open_seeds_selection_focus_then_enter_commits_with_fork(
+        cx: &mut TestAppContext,
+    ) {
+        let (model, ids) = model_with_entries(cx, &[("alpha", 0.0), ("beta", 20.0)]);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+
+        open_edit(&panel, &mut vcx, ids[0]);
+        assert_eq!(editing(cx, &panel), Some(ids[0]));
+        let state = edit_state(cx, &panel);
+        let (value, range) = state.update(cx, |state, _cx| {
+            (state.value().to_string(), state.selected_range())
+        });
+        assert_eq!(value, "alpha", "seeded from the model display text");
+        assert_eq!(range, 0..5, "seed text is selected all on open");
+        assert!(editor_focused(&mut vcx, &state), "focus moved into the editor");
+        assert!(!panel_focused(&mut vcx, &panel));
+        let selector: &'static str =
+            Box::leak(panel_edit_selector(ids[0]).into_boxed_str());
+        assert!(vcx.debug_bounds(selector).is_some(), "editor row drawn in place");
+
+        set_draft(&mut vcx, &state, "alpha edited");
+        vcx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        draw(&mut vcx);
+
+        assert_eq!(display_text(cx, &model, ids[0]), "alpha edited");
+        assert_eq!(editing(cx, &panel), None, "session closed on commit");
+        assert!(panel_focused(&mut vcx, &panel), "focus returns to the panel");
+        let (profiles, ocr) = model.update(cx, |model, _cx| {
+            let project = model.project();
+            (
+                project.profiles.len(),
+                project.entry(ids[0]).expect("entry").text.clone(),
+            )
+        });
+        assert_eq!(profiles, 2, "first edit off the original forks a profile");
+        assert_eq!(ocr, "alpha", "OCR source text stays untouched");
+    }
+
+    /// Acceptance: Escape cancels - the draft is dropped,
+    /// the model text stands, focus returns to the panel.
+    #[gpui_kit::test]
+    fn escape_cancels_without_touching_the_model(cx: &mut TestAppContext) {
+        let (model, ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+
+        open_edit(&panel, &mut vcx, ids[0]);
+        let state = edit_state(cx, &panel);
+        set_draft(&mut vcx, &state, "discard me");
+
+        vcx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        draw(&mut vcx);
+
+        assert_eq!(display_text(cx, &model, ids[0]), "alpha");
+        assert_eq!(editing(cx, &panel), None, "session closed on cancel");
+        assert!(panel_focused(&mut vcx, &panel), "focus returns to the panel");
+    }
+
+    /// Blur commits (the settings-input precedent): moving
+    /// focus back to the panel handle writes the draft.
+    #[gpui_kit::test]
+    fn blur_commits_the_draft(cx: &mut TestAppContext) {
+        let (model, ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+
+        open_edit(&panel, &mut vcx, ids[0]);
+        let state = edit_state(cx, &panel);
+        set_draft(&mut vcx, &state, "blurred write");
+
+        vcx.update(|window, cx| {
+            let handle = panel.update(cx, |panel, cx| panel.focus_handle(cx));
+            handle.focus(window, cx);
+        });
+        cx.run_until_parked();
+        draw(&mut vcx);
+        cx.run_until_parked();
+
+        assert_eq!(display_text(cx, &model, ids[0]), "blurred write");
+        assert_eq!(editing(cx, &panel), None, "session closed on blur");
+    }
+
+    /// An unchanged draft commits silently: no model write
+    /// (dirty stays clear), session still closes.
+    #[gpui_kit::test]
+    fn unchanged_enter_writes_nothing(cx: &mut TestAppContext) {
+        let (model, ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        model.update(cx, |model, cx| {
+            model.mark_saved(std::path::PathBuf::from("chapter.mmtl"), cx);
+        });
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+
+        open_edit(&panel, &mut vcx, ids[0]);
+        vcx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        assert_eq!(editing(cx, &panel), None);
+        let dirty = model.update(cx, |model, _cx| model.is_dirty());
+        assert!(!dirty, "unchanged commit must not dirty the model");
+        assert_eq!(display_text(cx, &model, ids[0]), "alpha");
+    }
+
+    /// Opening a different entry commits the previous
+    /// draft first and seeds the new session from its own
+    /// text; Translate mode refuses to open a session.
+    #[gpui_kit::test]
+    fn opening_another_entry_commits_previous_and_translate_refuses(
+        cx: &mut TestAppContext,
+    ) {
+        let (model, ids) = model_with_entries(cx, &[("alpha", 0.0), ("beta", 20.0)]);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+
+        open_edit(&panel, &mut vcx, ids[0]);
+        let state = edit_state(cx, &panel);
+        set_draft(&mut vcx, &state, "alpha v2");
+
+        open_edit(&panel, &mut vcx, ids[1]);
+        assert_eq!(display_text(cx, &model, ids[0]), "alpha v2");
+        assert_eq!(editing(cx, &panel), Some(ids[1]));
+        let state = edit_state(cx, &panel);
+        let value = state.update(cx, |state, _cx| state.value().to_string());
+        assert_eq!(value, "beta", "new session seeded from its own entry");
+
+        vcx.update(|window, cx| {
+            panel.update(cx, |this, cx| this.cancel_edit_session(window, cx));
+        });
+        panel.update(cx, |panel, cx| panel.set_mode(ResultsPanelMode::Translate, cx));
+        assert_eq!(editing(cx, &panel), None);
+        open_edit(&panel, &mut vcx, ids[0]);
+        assert_eq!(editing(cx, &panel), None, "Translate mode cannot open a session");
+    }
+
+    /// Deleting the edited entry drops the session without
+    /// committing (external invalidation wins).
+    #[gpui_kit::test]
+    fn deleting_the_edited_entry_drops_the_session(cx: &mut TestAppContext) {
+        let (model, ids) = model_with_entries(cx, &[("alpha", 0.0), ("beta", 20.0)]);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+
+        open_edit(&panel, &mut vcx, ids[0]);
+        let state = edit_state(cx, &panel);
+        set_draft(&mut vcx, &state, "gone soon");
+
+        model.update(cx, |model, cx| model.delete_entry(ids[0], cx));
+        cx.run_until_parked();
+        draw(&mut vcx);
+
+        assert_eq!(editing(cx, &panel), None, "session dropped with its entry");
+        assert_eq!(display_text(cx, &model, ids[1]), "beta");
+    }
+}
