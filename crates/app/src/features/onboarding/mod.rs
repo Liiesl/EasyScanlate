@@ -807,10 +807,12 @@ mod tests {
         assert_eq!(step, OnboardingStep::Models, "go_next must refuse to advance");
         assert_eq!(error.as_deref(), Some("Download all models to continue"));
 
-        view.update(vcx, |view, _cx| {
+        view.update(vcx, |view, cx| {
             view.downloads
                 .replace_rows(vec![test_row("a", DownloadStatus::Done)]);
+            cx.notify();
         });
+        vcx.update(|window, cx| window.render_frame(cx));
         click_selector(vcx, NEXT_SELECTOR);
         let step = view.read_with(vcx, |view, _cx| view.step());
         assert_eq!(step, OnboardingStep::Translation);

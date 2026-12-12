@@ -863,9 +863,9 @@ mod tests {
         let total: usize = partition.connected.len()
             + partition.recommended.len()
             + partition.available.len();
-        // Connections counted once: catalog providers plus the
-        // custom slot are the full universe.
-        let universe = SUPPORTED_PROVIDERS.len() + 1;
+        // Connections counted once: catalog providers plus both
+        // custom slots are the full universe.
+        let universe = SUPPORTED_PROVIDERS.len() + CUSTOM_PROVIDER_IDS.len();
         assert_eq!(total, universe);
     }
 
