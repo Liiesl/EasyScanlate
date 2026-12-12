@@ -1,10 +1,12 @@
 //! New Project dialog entity: retained inputs, validation, and
 //! the Root-hosted modal lifecycle (issue #106, plan section 8.4).
 //!
-//! Ownership: this entity belongs to the Home feature, which owns
-//! the "create a project" workflow. The reusable Dialog primitive
-//! stays in GPUI Kit; the window's single Root hosts the dialog
-//! layer. This module never creates a second Root and never
+//! Ownership: this entity is constructed and retained by the shell
+//! (the Home feature owns the "create a project" workflow; #251),
+//! opened from Home's New Project event and subscribed by the shell
+//! for CreateRequested/ProjectDropped/Cancelled. The reusable Dialog
+//! primitive stays in GPUI Kit; the window's single Root hosts the
+//! dialog layer. This module never creates a second Root and never
 //! renders overlay layers itself -- open() delegates to
 //! window.open_dialog, closed through the same window APIs.
 //!
@@ -27,9 +29,10 @@
 //! per-field errors, and focuses the first invalid field. It
 //! emits NewProjectDialogEvent::CreateRequested only when the
 //! form is valid; it never creates a project, picks files, or
-//! touches the series index. The Home/create flow owns those
-//! steps and subscribes to the event (guide: entity/event docs:
-//! cx.emit for the semantic request, cx.notify for observers).
+//! touches the series index. The shell's create flow
+//! (super::create) owns those steps and subscribes to the event
+//! (guide: entity/event docs: cx.emit for the semantic request,
+//! cx.notify for observers).
 //!
 //! Intake landed in #107 (intake.rs/thumbnails.rs/drop_zone.rs):
 //! pickers, pasted-path validation, background thumbnails, and
@@ -376,6 +379,21 @@ impl NewProjectDialog {
         let request = self.create_request(cx);
         cx.emit(NewProjectDialogEvent::CreateRequested(request));
         true
+    }
+
+    /// Close this dialog from the owner side (#251: a created
+    /// project or a dropped .mmtl consumes the dialog). Same
+    /// close path as the Cancel/Create buttons; safe when the
+    /// dialog already closed itself or was never opened.
+    pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_dialog(window, cx);
+    }
+
+    /// Whether this entity currently has a Root-hosted dialog
+    /// layer open (tests and owner diagnostics).
+    #[cfg(test)]
+    pub(crate) fn is_open(&self) -> bool {
+        self.dialog_id.is_some()
     }
 
     /// Close this dialog through the window by the id open()

@@ -51,6 +51,19 @@
 //! events carry no Window, so their opens are deferred to
 //! the top of the next render, where editors can be built.
 //!
+//! New Project workflow (P3-03, #251): the shell owns the one
+//! retained `NewProjectDialog` and opens it from Home's New Project
+//! event at render-top (HomeEvent carries no Window), passing the
+//! sidebar button focus for Cancel restoration. CreateRequested
+//! queues a background worker (`features::home::new_project::create`)
+//! that resolves the source images, probes dimensions, assigns the
+//! series, and writes the `.mmtl`; the completion opens it through
+//! the normal `open_document_path` funnel. ProjectDropped on the
+//! dialog routes through the same pending-open funnel. Destination is
+//! derived from the source (the dialog has no location field): beside
+//! the source folder/image, named from the project name, never
+//! overwriting an existing file.
+//!
 //! External file drop (P7-02, #157): the shell root registers
 //! the GPUI ExternalPaths drag listeners (`platform/file_drop.rs`
 //! owns the pure routing). A drop anywhere on the main window
@@ -139,15 +152,22 @@ pub(crate) mod theme;
 pub(crate) mod title_bar;
 pub(crate) mod window_state;
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use easyscanlate_model::{ImageId, Project};
 
 use crate::features::home::HomeView;
+use crate::features::home::home_view::HomeSnapshot;
 use crate::features::home::interactions::HomeEvent;
+use crate::features::home::new_project::{
+    CreatedProject, NewProjectCreateRequest, NewProjectDialog, NewProjectDialogEvent,
+    create_project,
+};
 use crate::features::onboarding::{OnboardingEvent, OnboardingView};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dialog::DialogId;
@@ -343,6 +363,33 @@ pub(crate) struct AppShell {
     /// the gated view to the editor. Declared after home_view
     /// so it drops (unsubscribes) before home_view.
     _home_subscription: Subscription,
+    /// The one retained New Project dialog entity (#251, P3-03),
+    /// constructed here because it owns window-bound InputStates
+    /// and the shell owns the create flow it feeds. Opened from
+    /// HomeEvent::NewProject at render-top, where the Root layer
+    /// is reachable.
+    new_project_dialog: Entity<NewProjectDialog>,
+    /// Subscription to NewProjectDialogEvent (#251): CreateRequested
+    /// queues project creation, ProjectDropped routes into the
+    /// document-tab open funnel, Cancelled needs no shell state
+    /// (the dialog restores the invoking focus itself). Declared
+    /// after new_project_dialog so it drops first.
+    _new_project_subscription: Subscription,
+    /// Home asked to open the New Project dialog; consumed at
+    /// render-top (the Home subscription carries no Window).
+    pending_new_project_open: bool,
+    /// A produced or dropped project consumes the dialog: close it
+    /// at render-top before opening/creating anything.
+    pending_new_project_close: bool,
+    /// Validated create requests awaiting a background worker.
+    pending_project_creations: VecDeque<NewProjectCreateRequest>,
+    /// Finished background creations awaiting their render-top
+    /// document-tab open (Ok) or error notification (Err).
+    pending_created_projects: Vec<Result<CreatedProject, String>>,
+    /// A create worker is in flight; requests queue behind it.
+    creating_project: bool,
+    /// Retained create worker task (dropping the shell cancels it).
+    _new_project_task: Option<Task<()>>,
     /// The boot ProjectEditor entity (P4-01, #120): the
     /// three-pane Dock skeleton, constructed once here
     /// (its DockArea needs the window). It hosts whenever
@@ -450,6 +497,12 @@ pub(crate) struct AppShell {
     /// the chrome selection lines up when onboarding is
     /// complete (P4-03).
     test_ui_view: Option<Entity<TestUiView>>,
+    /// Test-only onboarding gate override: the shell tests exercise
+    /// Home-hosted flows (New Project, #251) without writing the
+    /// process-global persisted settings store. Absent in production
+    /// builds, where the gate always reads the store.
+    #[cfg(test)]
+    onboarding_completed_override: Option<bool>,
 }
 
 impl AppShell {
@@ -605,6 +658,26 @@ impl AppShell {
             })
         };
         let home_view = cx.new(|cx| HomeView::new(cx));
+        // New Project dialog (#251, P3-03): one retained entity,
+        // seeded from the current projects/series so the dialog's
+        // duplicate-name check and series picker are honest on the
+        // first open. The render-top open refreshes both lists.
+        let new_project_dialog = {
+            let snapshot = HomeSnapshot::from_store();
+            let existing_names = snapshot.project_names();
+            let available_series = snapshot
+                .series_names()
+                .into_iter()
+                .map(|name| name.to_string())
+                .collect();
+            cx.new(|cx| NewProjectDialog::new(window, cx, existing_names, available_series))
+        };
+        let new_project_subscription = cx.subscribe(
+            &new_project_dialog,
+            |this, _dialog, event: &NewProjectDialogEvent, cx| {
+                this.on_new_project_event(event, cx);
+            },
+        );
         // test-ui fake tab (#94): retained only under the flag.
         // Its model is populated through the ProjectModel event
         // path inside TestUiView::new (features/project/fake.rs).
@@ -745,6 +818,14 @@ impl AppShell {
             update_flow,
             update_dialog_id: None,
             _home_subscription: home_subscription,
+            new_project_dialog,
+            _new_project_subscription: new_project_subscription,
+            pending_new_project_open: false,
+            pending_new_project_close: false,
+            pending_project_creations: VecDeque::new(),
+            pending_created_projects: Vec::new(),
+            creating_project: false,
+            _new_project_task: None,
             project_editor,
             opened_project_path: None,
             document_tabs: Vec::new(),
@@ -768,6 +849,8 @@ impl AppShell {
             shell_focus,
             tab_bar_scroll: ScrollHandle::new(),
             test_ui_view,
+            #[cfg(test)]
+            onboarding_completed_override: None,
         };
         // Initial .mmtl document tab (issues #121/#122): the
         // window is available at construction, so the tab and
@@ -920,10 +1003,45 @@ impl AppShell {
                 self.pending_open_paths.push(PathBuf::from(path.as_ref()));
                 self.set_active_view(ActiveView::Editor, cx);
             }
+            HomeEvent::NewProject => {
+                // The subscription carries no Window; the dialog
+                // opens at the next render-top pass (#251).
+                self.pending_new_project_open = true;
+                cx.notify();
+            }
             HomeEvent::OpenSettings => {
                 self.pending_settings_open = true;
                 cx.notify();
             }
+        }
+    }
+
+    /// NewProjectDialogEvent consumer (#251). CreateRequested queues
+    /// the blocking create worker and closes the dialog; ProjectDropped
+    /// enters the same pending-open funnel as a Home/drop/CLI open and
+    /// hosts the editor; Cancelled needs no shell state (the dialog
+    /// already restored the New Project button focus).
+    fn on_new_project_event(
+        &mut self,
+        event: &NewProjectDialogEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            NewProjectDialogEvent::CreateRequested(request) => {
+                self.pending_project_creations.push_back(request.clone());
+                self.pending_new_project_close = true;
+                cx.notify();
+            }
+            NewProjectDialogEvent::ProjectDropped(path) => {
+                self.opened_project_path = Some(SharedString::from(
+                    path.to_string_lossy().into_owned(),
+                ));
+                self.pending_open_paths.push(path.clone());
+                self.pending_new_project_close = true;
+                self.set_active_view(ActiveView::Editor, cx);
+                cx.notify();
+            }
+            NewProjectDialogEvent::Cancelled => {}
         }
     }
 
@@ -1012,12 +1130,37 @@ impl AppShell {
         self.state.active_view()
     }
 
+    /// Onboarding completion as the gate consumes it: the
+    /// persisted store in production; shell tests may pin a value
+    /// so Home-hosted flows do not mutate the shared settings file.
+    fn onboarding_completed(&self) -> bool {
+        #[cfg(test)]
+        {
+            if let Some(completed) = self.onboarding_completed_override {
+                return completed;
+            }
+        }
+        onboarding_completed_from_store()
+    }
+
+    /// Test-only gate override (see the field docs): re-renders so
+    /// the gated view switches immediately.
+    #[cfg(test)]
+    pub(crate) fn set_onboarding_completed_override(
+        &mut self,
+        completed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.onboarding_completed_override = Some(completed);
+        cx.notify();
+    }
+
     /// Active view after the onboarding gate: the raw switch state
     /// mapped through the stored completion flag (see [`gated_view`]).
     /// Render dispatch and the tab-bar selection both read this, so
     /// the chrome never advertises a view the gate would not host.
     fn gated_active_view(&self) -> ActiveView {
-        gated_view(self.active_view(), onboarding_completed_from_store())
+        gated_view(self.active_view(), self.onboarding_completed())
     }
 
     /// Switch the hosted placeholder view. Notifies exactly once when the
@@ -1918,7 +2061,7 @@ impl AppShell {
         // popup closes by id when dismissed or suppressed.
         {
             let popup_requested = self.update_flow.read(cx).popup_requested();
-            let onboarding_completed = onboarding_completed_from_store();
+            let onboarding_completed = self.onboarding_completed();
             let suppressed = self.close_pending.is_some()
                 || self.autosave_prompt.is_some()
                 || !onboarding_completed;
@@ -2027,6 +2170,92 @@ impl AppShell {
         if self.pending_settings_open {
             self.pending_settings_open = false;
             self.open_settings(window, cx);
+        }
+    }
+
+    /// Open the retained New Project dialog for HomeEvent::NewProject
+    /// at render-top (#251): refresh its duplicate-name and series
+    /// lists from the store first, then open with the sidebar button
+    /// as the invoking focus so Cancel restores it.
+    fn process_pending_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.pending_new_project_open {
+            return;
+        }
+        self.pending_new_project_open = false;
+        let snapshot = HomeSnapshot::from_store();
+        let existing_names = snapshot.project_names();
+        let available_series = snapshot
+            .series_names()
+            .into_iter()
+            .map(|name| name.to_string())
+            .collect();
+        let invoking_focus = self.home_view.read(cx).new_project_focus().clone();
+        let dialog = self.new_project_dialog.clone();
+        dialog.update(cx, |dialog, cx| {
+            dialog.set_existing_project_names(existing_names, cx);
+            dialog.set_available_series(available_series, window, cx);
+        });
+        NewProjectDialog::open(&dialog, Some(invoking_focus), window, cx);
+    }
+
+    /// Consume dialog events staged by the subscription (#251): close
+    /// the dialog once a request or dropped project consumes it, and
+    /// start the next background create worker when idle. The worker's
+    /// blocking work (dimension probes + .mmtl write) runs on the
+    /// background executor; its result lands in
+    /// pending_created_projects for the render-top open.
+    fn process_new_project_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_new_project_close {
+            self.pending_new_project_close = false;
+            let dialog = self.new_project_dialog.clone();
+            dialog.update(cx, |dialog, cx| dialog.close(window, cx));
+        }
+        if self.creating_project {
+            return;
+        }
+        let Some(request) = self.pending_project_creations.pop_front() else {
+            return;
+        };
+        self.creating_project = true;
+        self._new_project_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { create_project(&request) })
+                .await;
+            _ = this.update(cx, |shell, cx| {
+                shell.creating_project = false;
+                shell.pending_created_projects.push(result);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Open finished project creations as document tabs (#251): the
+    /// save already wrote the .mmtl, so the normal loader / recents /
+    /// series bookkeeping owns the rest. Failures surface through the
+    /// Root notification layer and create no tab.
+    fn process_created_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some(result) = self.pending_created_projects.pop() {
+            match result {
+                Ok(created) => {
+                    let title = project_title(Some(created.path.as_path()));
+                    self.open_document_path(window, created.path, cx);
+                    window.push_notification(
+                        Notification::success(format!(
+                            "Created {} ({} image(s), {})",
+                            &*title, created.image_count, created.language
+                        )),
+                        cx,
+                    );
+                }
+                Err(error) => {
+                    window.push_notification(
+                        Notification::error(format!(
+                            "Couldn't create the project: {error}"
+                        )),
+                        cx,
+                    );
+                }
+            }
         }
     }
 
@@ -2194,6 +2423,12 @@ impl Render for AppShell {
         // the tab bar or the hosted editor renders.
         self.process_pending_open_paths(window, cx);
         self.process_pending_settings(window, cx);
+        // New Project workflow (#251): open the dialog a Home button
+        // click requested, close it when a create request or dropped
+        // project consumed it, and open finished creations as tabs.
+        self.process_pending_new_project(window, cx);
+        self.process_new_project_requests(window, cx);
+        self.process_created_projects(window, cx);
         // Single-instance focus (P7-01, #156): a forwarded
         // secondary launch activates this window at the same
         // render-top pass (guide window.md: activate_window on
@@ -3682,5 +3917,237 @@ mod tests {
 
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// New Project end-to-end (#251 acceptance): click the Home
+    /// sidebar button, fill the retained dialog, submit the form,
+    /// and the created .mmtl opens as a document tab with every
+    /// source image. Verification is the real UI path: the button
+    /// click, the dialog's Load path intake, and submit (the Create
+    /// button's handler body); the background creation and tab load
+    /// then settle through the shell's render-top passes.
+    #[gpui_kit::test]
+    fn new_project_button_creates_saves_and_opens_a_project_tab(
+        cx: &mut TestAppContext,
+    ) {
+        use std::path::{Path, PathBuf};
+
+        use gpui_kit::{Modifiers, MouseButton};
+
+        fn write_png(path: &Path) {
+            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                4,
+                3,
+                image::Rgba([90, 120, 180, 255]),
+            ))
+            .save(path)
+            .expect("write png");
+        }
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx)
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        // Click the real Home sidebar button.
+        let button = vcx
+            .debug_bounds(crate::features::home::sidebar::NEW_PROJECT_BUTTON_ID)
+            .expect("New Project button is drawn on Home");
+        vcx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let dialog = shell.read_with(cx, |shell, _cx| shell.new_project_dialog.clone());
+        assert!(
+            dialog.read_with(cx, |dialog, _cx| dialog.is_open()),
+            "the retained dialog must open from the sidebar button"
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-new-project-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        write_png(&dir.join("1.png"));
+        write_png(&dir.join("2.png"));
+
+        // Fill the form: name + typed source folder, then the same
+        // Load path intake the dialog button runs.
+        let name_input =
+            dialog.read_with(cx, |dialog, _cx| dialog.inputs().name().clone());
+        let path_input =
+            dialog.read_with(cx, |dialog, _cx| dialog.inputs().path().clone());
+        let folder = dir.to_string_lossy().into_owned();
+        // Unique per process so a persisted project name on a
+        // developer machine cannot trip the duplicate-name check.
+        let name = format!("Issue 251 Chapter {}", std::process::id());
+        let name_for_input = name.clone();
+        vcx.update(|window, cx| {
+            name_input.update(cx, |state, cx| {
+                state.set_value(name_for_input.clone(), window, cx)
+            });
+            path_input.update(cx, |state, cx| state.set_value(folder, window, cx));
+        });
+        dialog.update(cx, |dialog, cx| {
+            crate::features::home::new_project::intake::load_typed_path(dialog, cx)
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            dialog.read_with(cx, |dialog, _cx| dialog.image_paths().len()),
+            2,
+            "the folder intake must supply both pages"
+        );
+
+        // Create: submit is the Create button's handler body.
+        vcx.update(|window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                assert!(dialog.submit(window, cx), "the filled form must submit");
+            });
+        });
+
+        // Settle the dialog close, the background save, the
+        // render-top tab open, and the off-thread load.
+        for _ in 0..3 {
+            cx.run_until_parked();
+            vcx.update(|window, cx| window.render_frame(cx));
+        }
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert!(!dialog.read_with(cx, |dialog, _cx| dialog.is_open()));
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            1,
+            "creating must produce one document tab"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_view()),
+            ActiveView::Editor
+        );
+        let tab_id = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_id(0))
+            .expect("document tab exists");
+        assert!(
+            selector_bounds(
+                &mut vcx,
+                super::tab_bar::document_tab_selector(tab_id)
+            )
+            .is_some(),
+            "the project tab is drawn in the tab bar"
+        );
+        let model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("tab model exists");
+        assert_eq!(
+            model.read_with(cx, |model, _cx| model.project().image_count()),
+            2,
+            "the opened project carries every source image"
+        );
+        let mmtl: PathBuf = model
+            .read_with(cx, |model, _cx| model.mmtl_path().map(Path::to_path_buf))
+            .expect("created project records its .mmtl path");
+        assert!(mmtl.exists(), "the .mmtl was saved");
+        assert_eq!(
+            mmtl.file_stem().and_then(|stem| stem.to_str()),
+            Some(name.as_str())
+        );
+        assert_eq!(mmtl.parent(), Some(dir.as_path()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// New Project dialog ownership (#251): Cancel restores focus to
+    /// the sidebar button, and a .mmtl dropped on the dialog is
+    /// handed to the shell, which closes the dialog and opens the
+    /// project through the document-tab funnel.
+    #[gpui_kit::test]
+    fn new_project_cancel_restores_focus_and_dropped_project_opens_tab(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{Modifiers, MouseButton};
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx)
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let new_project_focus = shell.read_with(cx, |shell, cx| {
+            shell.home_view.read(cx).new_project_focus().clone()
+        });
+        let button = vcx
+            .debug_bounds(crate::features::home::sidebar::NEW_PROJECT_BUTTON_ID)
+            .expect("New Project button is drawn on Home");
+        vcx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        let dialog = shell.read_with(cx, |shell, _cx| shell.new_project_dialog.clone());
+        assert!(dialog.read_with(cx, |dialog, _cx| dialog.is_open()));
+
+        // Cancel (the same method the Cancel button and on_cancel
+        // call) closes the dialog and restores the invoking focus.
+        vcx.update(|window, cx| {
+            dialog.update(cx, |dialog, cx| dialog.cancel(window, cx));
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(!dialog.read_with(cx, |dialog, _cx| dialog.is_open()));
+        vcx.update(|window, _cx| {
+            assert!(
+                new_project_focus.is_focused(window),
+                "cancel must restore focus to the New Project button"
+            );
+        });
+
+        // Reopen and drop a .mmtl project file onto the dialog: the
+        // dialog emits ProjectDropped and the shell opens it.
+        let button = vcx
+            .debug_bounds(crate::features::home::sidebar::NEW_PROJECT_BUTTON_ID)
+            .expect("New Project button is drawn on Home");
+        vcx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(dialog.read_with(cx, |dialog, _cx| dialog.is_open()));
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-new-project-drop-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let project = dir.join("dropped.mmtl");
+        std::fs::write(&project, b"x").expect("temp project file");
+        dialog.update(cx, |dialog, cx| {
+            crate::features::home::new_project::drop_zone::on_drop_paths(
+                dialog,
+                std::slice::from_ref(&project),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert!(!dialog.read_with(cx, |dialog, _cx| dialog.is_open()));
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            1,
+            "a project dropped on the dialog opens one document tab"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_view()),
+            ActiveView::Editor
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

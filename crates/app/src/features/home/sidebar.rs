@@ -89,6 +89,7 @@ pub(crate) struct HomeSidebar {
     selection: HomeSelection,
     series_collapsed: bool,
     series_group_focused: bool,
+    new_project_focus: FocusHandle,
     scroll_handle: ScrollHandle,
     on_select_recent: SidebarClickHandler,
     on_toggle_series: SidebarClickHandler,
@@ -105,6 +106,7 @@ impl HomeSidebar {
         selection: HomeSelection,
         series_collapsed: bool,
         series_group_focused: bool,
+        new_project_focus: FocusHandle,
         scroll_handle: ScrollHandle,
         on_select_recent: SidebarClickHandler,
         on_toggle_series: SidebarClickHandler,
@@ -118,6 +120,7 @@ impl HomeSidebar {
             selection,
             series_collapsed,
             series_group_focused,
+            new_project_focus,
             scroll_handle,
             on_select_recent,
             on_toggle_series,
@@ -194,9 +197,10 @@ fn footer_button(
     id: &'static str,
     label: SharedString,
     icon: IconName,
+    focus_handle: Option<&FocusHandle>,
     handler: SidebarClickHandler,
 ) -> impl IntoElement {
-    div()
+    let mut button = div()
         .id(id)
         .flex()
         .items_center()
@@ -210,7 +214,11 @@ fn footer_button(
         .text_size(NAV_TEXT_SIZE)
         .text_color(panel_text())
         .hover(|style| style.bg(panel_pressed()))
-        .on_click(move |event, window, cx| handler(event, window, cx))
+        .on_click(move |event, window, cx| handler(event, window, cx));
+    if let Some(handle) = focus_handle {
+        button = button.track_focus(handle);
+    }
+    button
         .child(Icon::new(icon).with_size(px(14.)))
         .child(label)
 }
@@ -264,6 +272,7 @@ impl RenderOnce for HomeSidebar {
             NEW_PROJECT_BUTTON_ID,
             NEW_PROJECT_LABEL.into(),
             IconName::Plus,
+            Some(&self.new_project_focus),
             new_project_handler,
         );
 
@@ -272,6 +281,7 @@ impl RenderOnce for HomeSidebar {
             "home-open-project",
             OPEN_PROJECT_LABEL.into(),
             IconName::FolderOpen,
+            None,
             open_project_handler,
         );
 

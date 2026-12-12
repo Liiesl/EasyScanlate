@@ -17,9 +17,12 @@
 //! retry), wired through `home_view.rs` and `rows.rs`.
 //!
 //! The New Project dialog (`new_project/`, #106) is retained
-//! there as a sibling; HomeView's New Project button still
-//! routes through the seam described in `home_view.rs` (its
-//! consumer wiring lands with the dialog's create flow).
+//! there as a sibling; #251 wires the workflow. HomeView's New
+//! Project button emits `HomeEvent::NewProject`; the shell owns
+//! the one retained dialog, its `CreateRequested` consumer
+//! (`new_project/create.rs` builds and saves the project), the
+//! dialog's dropped-project routing, and the document tab that
+//! opens the result.
 
 pub(crate) mod home_view;
 pub(crate) mod interactions;
@@ -31,9 +34,8 @@ pub(crate) mod states;
 // the one HomeView entity and mounts it for the Home view.
 pub(crate) use home_view::HomeView;
 
-// P3-03 (#106) New Project dialog entity, retained under
-// new_project/ as the sibling #104 anticipated. HomeView's
-// New Project button consumer wiring lands with the create
-// flow; allow dead code until then (project precedent).
-#[allow(dead_code)]
+// P3-03 (#106) New Project dialog entity and its #251 create
+// consumer, retained under new_project/ as the sibling #104
+// anticipated. The shell owns the dialog instance and subscribes
+// to its events (see new_project/mod.rs).
 pub(crate) mod new_project;
