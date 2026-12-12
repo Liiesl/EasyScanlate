@@ -41,6 +41,7 @@ use std::ops::Range;
 
 use gpui_kit::{Bounds, Context, Pixels, px};
 
+use super::input::PointerInput;
 use super::scroll::{self, ScrollbarGeometry};
 
 /// A reveal target in content coordinates, held until a
@@ -65,6 +66,7 @@ pub(crate) struct ViewerState {
     pending_reveal: Option<PendingReveal>,
     last_rem_size: Option<Pixels>,
     layout_revision: u64,
+    pointer: PointerInput,
 }
 
 impl Default for ViewerState {
@@ -95,6 +97,7 @@ impl ViewerState {
             pending_reveal: None,
             last_rem_size: None,
             layout_revision: 0,
+            pointer: PointerInput::new(),
         }
     }
 
@@ -297,6 +300,26 @@ impl ViewerState {
     /// application zoom invalidates them.
     pub(crate) fn layout_revision(&self) -> u64 {
         self.layout_revision
+    }
+
+    /// Retained pointer input state (#138: hover region,
+    /// active press, latest modifiers, in input.rs).
+    /// The element listeners mutate it through
+    /// pointer_mut and apply the returned outcomes
+    /// (scroll targets via the scroll seams above,
+    /// events via cx.emit); paint reads it for the
+    /// active-press cursor. Scroll resolution in
+    /// prepaint never touches it.
+    pub(crate) fn pointer(&self) -> &PointerInput {
+        &self.pointer
+    }
+
+    /// Mutable pointer state for the element listeners
+    /// (#138). The input.rs transitions own all gesture
+    /// invariants; this accessor is the only mutation
+    /// path.
+    pub(crate) fn pointer_mut(&mut self) -> &mut PointerInput {
+        &mut self.pointer
     }
 
     /// Resolve the effective scroll offset for a new

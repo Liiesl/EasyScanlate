@@ -2,9 +2,17 @@
 //! the Phase 5 viewer that owns its viewport, computes the
 //! visible page range, paints visible pages and its
 //! scrollbar, and resolves scroll geometry per frame.
-//! Hitboxes and pointer input (#138), painting tiers beyond
-//! the cache best-tier image (#139), and transformed
-//! overlay text (#140) remain later Phase 5 issues.
+//! Hitboxes and pointer input (#138: pure maths in
+//! hit_test.rs, the drag/hover state machine in
+//! input.rs, listeners plus per-region hitboxes in
+//! the element) cover the regions painted today (page
+//! tiles, scrollbar). Entry, transform-handle, and
+//! toolbar hit regions resolve through the same pure
+//! maths and resolver once those layers paint
+//! (#139/#140); their model updates are #141. Painting
+//! tiers beyond the cache best-tier image (#139) and
+//! transformed overlay text (#140) remain later
+//! Phase 5 issues.
 //!
 //! Ownership follows plan 7.2 and the guide retained vs
 //! fresh split (gpui-guide coding-guides.md, element.md):
@@ -17,6 +25,9 @@
 //! - ViewerState (state.rs) is the retained Entity holding
 //!   the scroll offset, the last measurement, the resolved
 //!   scrollbar geometry, and the rem-keyed layout revision.
+//!   Pointer hover/press/modifier state (#138) also
+//!   lives there, mutated only through the input.rs
+//!   transitions the element listeners drive.
 //!   Scroll anchoring, reveal, clamping, and rem
 //!   invalidation live there over the pure maths in
 //!   scroll.rs. The element reads the offset at
@@ -31,6 +42,8 @@
 //!   whole-list window (#135 seam).
 
 pub(crate) mod element;
+pub(crate) mod hit_test;
+pub(crate) mod input;
 pub(crate) mod scroll;
 pub(crate) mod state;
 
