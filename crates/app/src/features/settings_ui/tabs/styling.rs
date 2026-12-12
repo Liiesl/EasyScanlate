@@ -22,7 +22,8 @@
 //! slot's 'EntryStyle' (or 'EntryStyle::default()' for an
 //! empty slot), every control commits one field of that
 //! copy, and the copy is written back to the same slot
-//! through one 'SettingsState::update' call (persist,
+//! through the one foreground write helper
+//! ('write_settings', #119/P3-16: persist,
 //! revision bump, notify/emit exactly once). Editing an
 //! empty slot fills it. Only the edited field mutates, so
 //! untouched fields of the stored preset -- including the
@@ -97,6 +98,7 @@ use crate::settings_state::{SettingsState, SettingsStateEvent};
 
 use super::super::navigation::SettingsTab;
 use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation, FieldValue};
+use super::super::write::{SettingsWriteOutcome, write_settings};
 
 /// Section heading.
 pub(crate) const TAB_TITLE: &str = "Styling";
@@ -1068,21 +1070,22 @@ impl StylingTab {
     }
 
     /// Persist the working copy into the selected slot
-    /// through the settings entity: one update call
+    /// through the settings write helper (#119): one call
     /// persists once and notifies/emits once. Returns
-    /// whether the write persisted.
+    /// whether the write persisted (an unchanged persisted
+    /// form counts as persisted: the copy already matches
+    /// the store).
     fn persist_working(&mut self, cx: &mut Context<Self>) -> bool {
         let index = self.selected_preset;
         let style = self.working.clone();
-        let result = self.settings.update(cx, |state, cx| {
-            state.update(|s| s.style_presets.replace(index, style), cx)
-        });
-        match result {
-            Ok(()) => {
+        match write_settings(&self.settings, cx, |s| {
+            s.style_presets.replace(index, style)
+        }) {
+            SettingsWriteOutcome::Written { .. } | SettingsWriteOutcome::Unchanged => {
                 self.write_error = None;
                 true
             }
-            Err(error) => {
+            SettingsWriteOutcome::Failed { error } => {
                 self.write_error = Some(error);
                 cx.notify();
                 false
@@ -1294,11 +1297,9 @@ impl StylingTab {
             slots.iter().position(|slot| slot.is_none()).unwrap_or(slots.len())
         };
         let style = self.working.clone();
-        let result = self.settings.update(cx, |state, cx| {
-            state.update(|s| s.style_presets.add(style), cx)
-        });
+        let result = write_settings(&self.settings, cx, |s| s.style_presets.add(style));
         match result {
-            Ok(()) => {
+            SettingsWriteOutcome::Written { .. } | SettingsWriteOutcome::Unchanged => {
                 self.selected_preset = target;
                 self.write_error = None;
                 self.refresh_preset_options(window, cx);
@@ -1306,7 +1307,7 @@ impl StylingTab {
                 cx.notify();
                 true
             }
-            Err(error) => {
+            SettingsWriteOutcome::Failed { error } => {
                 self.write_error = Some(error);
                 cx.notify();
                 false
@@ -1331,11 +1332,9 @@ impl StylingTab {
             return true;
         }
         let index = self.selected_preset;
-        let result = self.settings.update(cx, |state, cx| {
-            state.update(|s| s.style_presets.remove(index), cx)
-        });
+        let result = write_settings(&self.settings, cx, |s| s.style_presets.remove(index));
         match result {
-            Ok(()) => {
+            SettingsWriteOutcome::Written { .. } | SettingsWriteOutcome::Unchanged => {
                 self.working = EntryStyle::default();
                 self.write_error = None;
                 self.refresh_preset_options(window, cx);
@@ -1343,7 +1342,7 @@ impl StylingTab {
                 cx.notify();
                 true
             }
-            Err(error) => {
+            SettingsWriteOutcome::Failed { error } => {
                 self.write_error = Some(error);
                 cx.notify();
                 false
