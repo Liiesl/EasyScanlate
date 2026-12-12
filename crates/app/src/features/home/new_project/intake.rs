@@ -39,6 +39,9 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::{AppContext as _, ClipboardEntry, ClipboardItem, Context, Task, Window};
 
+use crate::features::project::io::normalize_mmtl_path;
+
+use super::create::safe_project_file_stem;
 use super::dialog::NewProjectDialog;
 use super::drop_zone::DropZoneState;
 use super::inputs::{NewProjectField, SUPPORTED_IMAGE_EXTENSIONS, is_supported_image_path};
@@ -62,6 +65,9 @@ pub(crate) struct NewProjectIntake {
     /// Thumbnail decode task (owned here, spawned from
     /// thumbnails.rs through set_image_paths).
     pub(crate) thumb_task: Option<Task<()>>,
+    /// Native save-location picker task (NP-01), retained so a
+    /// second Change click replaces (cancels) the first.
+    pub(crate) destination_task: Option<Task<()>>,
 }
 
 impl NewProjectIntake {
@@ -236,6 +242,80 @@ pub(crate) fn spawn_scan(
     dialog.intake_mut().scan_task = Some(task);
 }
 
+/// Normalize a picked save location to a `.mmtl` path (legacy
+/// handle_create appended the extension; a native save filter does
+/// not enforce it on every platform).
+pub(crate) fn normalize_destination(path: PathBuf) -> PathBuf {
+    normalize_mmtl_path(&path)
+}
+
+/// Default file name shown by the save-location picker: the typed
+/// project name sanitized to a file stem plus `.mmtl`, or
+/// `project.mmtl` when the name is blank (legacy
+/// handle_location_browse).
+pub(crate) fn destination_file_name(project_name: &str) -> String {
+    format!("{}.mmtl", safe_project_file_stem(project_name))
+}
+
+/// Directory the save-location picker starts in: the first source
+/// image's folder, else the typed path's folder (legacy
+/// handle_location_browse used the first source file's parent).
+pub(crate) fn destination_start_directory(
+    images: &[PathBuf],
+    typed_path: &str,
+) -> Option<PathBuf> {
+    if let Some(parent) = images
+        .first()
+        .and_then(|image| image.parent())
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        return Some(parent.to_path_buf());
+    }
+    let typed = clean_path_text(typed_path);
+    if typed.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(typed);
+    if path.is_dir() {
+        return Some(path);
+    }
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+}
+
+/// Pick the `.mmtl` save location with rfd from a spawned
+/// foreground task (NP-01). Cancelling keeps the previous
+/// destination. The picked path lands in the dialog through
+/// set_destination, which also fills an untouched name.
+pub(crate) fn pick_destination(
+    dialog: &mut NewProjectDialog,
+    window: &mut Window,
+    cx: &mut Context<NewProjectDialog>,
+) {
+    let name = dialog.inputs().name_value(cx).to_string();
+    let typed_path = dialog.inputs().path_value(cx).to_string();
+    let file_name = destination_file_name(&name);
+    let start_dir = destination_start_directory(dialog.image_paths(), &typed_path);
+    let task = cx.spawn_in(window, async move |this, cx| {
+        let mut picker = rfd::AsyncFileDialog::new()
+            .add_filter("Manga Translation (.mmtl)", &["mmtl"])
+            .set_file_name(file_name.as_str());
+        if let Some(dir) = start_dir.filter(|dir| dir.is_dir()) {
+            picker = picker.set_directory(dir);
+        }
+        let picked = picker.save_file().await;
+        let Some(file) = picked else {
+            return;
+        };
+        let destination = file.path().to_path_buf();
+        let _ = this.update_in(cx, |dialog, window, cx| {
+            dialog.set_destination(destination, window, cx);
+        });
+    });
+    dialog.intake_mut().destination_task = Some(task);
+}
+
 /// Pick image files with rfd from a spawned foreground task.
 /// The native dialog itself is non-blocking (AsyncFileDialog);
 /// no decode work happens on the foreground thread. Cancelling
@@ -406,6 +486,33 @@ mod tests {
         assert_eq!(clean_path_text("' pages '"), "pages");
         assert_eq!(clean_path_text("   "), "");
         assert_eq!(clean_path_text("\"\""), "");
+    }
+
+    #[test]
+    fn destination_defaults_name_and_start_directory() {
+        assert_eq!(destination_file_name("Chapter 1"), "Chapter 1.mmtl");
+        assert_eq!(destination_file_name("  "), "project.mmtl");
+        assert_eq!(destination_file_name("a/b"), "a_b.mmtl");
+
+        let images = vec![PathBuf::from("C:/books/vol1/001.png")];
+        assert_eq!(
+            destination_start_directory(&images, ""),
+            Some(PathBuf::from("C:/books/vol1"))
+        );
+        assert_eq!(
+            destination_start_directory(&[], "C:/books/vol2/002.png"),
+            Some(PathBuf::from("C:/books/vol2"))
+        );
+        assert_eq!(destination_start_directory(&[], "  "), None);
+
+        assert_eq!(
+            normalize_destination(PathBuf::from("C:/books/out")),
+            PathBuf::from("C:/books/out.mmtl")
+        );
+        assert_eq!(
+            normalize_destination(PathBuf::from("C:/books/out.MMTL")),
+            PathBuf::from("C:/books/out.MMTL")
+        );
     }
 
     #[test]

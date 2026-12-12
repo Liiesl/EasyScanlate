@@ -249,11 +249,34 @@ pub(crate) fn search_fields(query: &str) -> Vec<&'static FieldDescriptor> {
     out
 }
 
+/// Whether the registered field `id` matches `query`. Blank
+/// queries match everything (the normal tab body), so the
+/// search-filtered tab renderers can gate card visibility on
+/// their descriptors without special-casing the empty query.
+/// Unknown ids never match a non-blank query.
+pub(crate) fn field_matches_query(id: &str, query: &str) -> bool {
+    let query = query.trim();
+    if query.is_empty() {
+        return true;
+    }
+    search_fields(query).iter().any(|field| field.id == id)
+}
+
+/// Whether any of `ids` matches `query` (see
+/// `field_matches_query`). The search-filtered tab renderers
+/// use this per card: a card is shown when at least one of its
+/// fields survives the filter, exactly like the legacy
+/// per-tab `*_cards(query)` builders.
+pub(crate) fn any_field_matches(ids: &[&str], query: &str) -> bool {
+    ids.iter().any(|id| field_matches_query(id, query))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        ControlKind, FieldDescriptor, FieldValidation, filter_fields, matches_query,
-        normalize_for_search, search_fields,
+        ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
+        field_matches_query, filter_fields, matches_query, normalize_for_search,
+        search_fields,
     };
     use crate::features::settings_ui::navigation::SettingsTab;
 
@@ -351,6 +374,32 @@ mod tests {
         assert_eq!(fields[0].control_kind, ControlKind::NumberInput);
         assert_eq!(fields[1].control_kind, ControlKind::TextInput);
         assert_eq!(fields[2].control_kind, ControlKind::Switch);
+    }
+
+    #[test]
+    fn field_matches_helpers_gate_cards_on_the_same_filter() {
+        // Blank queries are the normal tab body: every field
+        // (and therefore every card) stays visible.
+        assert!(field_matches_query("autosave_enabled", ""));
+        assert!(any_field_matches(
+            &["autosave_enabled", "autosave_interval_secs"],
+            "   "
+        ));
+        // Per-card gating follows the descriptor filter, so a
+        // query that matches one field keeps its card and
+        // leaves unrelated cards out.
+        assert!(field_matches_query("autosave_enabled", "back up open"));
+        assert!(!field_matches_query("ui_font_size", "back up open"));
+        assert!(any_field_matches(
+            &["style_shadow_enabled", "style_shadow_color"],
+            "shadow"
+        ));
+        assert!(!any_field_matches(
+            &["style_bg_color", "style_bg_radius"],
+            "shadow"
+        ));
+        // Unknown ids never match a non-blank query.
+        assert!(!field_matches_query("not_a_field", "shadow"));
     }
 
     #[test]

@@ -61,6 +61,10 @@ pub(crate) const TOOL_RAIL_MANUAL_OCR_SELECTOR: &str =
 /// Debug selector wrapping the Settings button.
 pub(crate) const TOOL_RAIL_SETTINGS_SELECTOR: &str = "project-editor-tool-rail-settings";
 
+/// Fixed rail width (Iced `TOOLBAR_WIDTH`): the rail is never resizable
+/// and the editor reserves exactly this lane for it.
+pub(crate) const TOOL_RAIL_WIDTH: f32 = 36.0;
+
 /// The exclusive manual tool mode the rail edits, one enum so
 /// the two manual entries can never both be active at once.
 /// Mirrors the legacy ManualMode (without its Reset/Start
@@ -383,7 +387,7 @@ impl RenderOnce for ToolRail {
             .items_center()
             .gap_1()
             .p_1()
-            .w(px(36.0))
+            .w(px(TOOL_RAIL_WIDTH))
             .h_full()
             .flex_shrink_0()
             .child(self.render_overlay_toggle())
