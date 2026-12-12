@@ -4,6 +4,21 @@ on:
   push:
     tags:
       - 'v*.*.*'
+  # P7-07 (#162): the GPUI packaging-smoke job below also runs on PRs
+  # that can affect the packaged binary, so a broken icon/manifest,
+  # Velopack pack, NSIS wrapper compile, or install/update/uninstall
+  # cycle fails before merge instead of at the next tag. The legacy
+  # publish job stays tag/dispatch-only (gated on the event below).
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - '.github/scripts/EasyScanlate-Installer.nsi'
+      - 'crates/app/build.rs'
+      - 'crates/app/Cargo.toml'
+      - 'crates/app/src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'assets/app_icon.ico'
   workflow_dispatch:
 
 env:
@@ -11,6 +26,10 @@ env:
 
 jobs:
   build-and-package:
+    # Legacy publish flow (unchanged): PRs must never pack/upload a
+    # release. The GPUI binary becomes the shipped exe only at the
+    # Phase 8 cutover; until then this job ships the Iced binary.
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     permissions:
       contents: write
@@ -88,3 +107,265 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # P7-07 (#162) GPUI packaging smoke: build the GPUI release binary
+  # on Windows, run the SAME Velopack + NSIS flow as the legacy job
+  # above (same package id/title/author/icon, exe staged under the
+  # shipped name EasyScanlate.exe), then exercise silent
+  # install -> update -> uninstall on the runner and verify the PE
+  # metadata (exe name, icon, version, product name) and the
+  # Start-menu shortcut / uninstall registry entry Velopack creates.
+  #
+  # What this job cannot prove (needs an interactive desktop; see the
+  # manual checklist in the #162 PR body): the GUI window launching,
+  # the NSIS wrapper's UAC elevation path (compiled here, not run),
+  # and a delta update from the currently published release (the
+  # update step here applies a second locally packed smoke package).
+  # Nothing is published from this job: no vpk upload, no release
+  # assets, read-only token.
+  gpui-packaging-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    concurrency:
+      group: gpui-packaging-smoke-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      GPUI_SMOKE_V1: 0.1.0-smoke.1
+      GPUI_SMOKE_V2: 0.1.0-smoke.2
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-gpui-packaging-smoke-${{ hashFiles('.github/workflows/release.yml', 'Cargo.lock') }}
+
+      - name: Install vpk
+        shell: pwsh
+        run: |
+          dotnet tool install -g vpk
+          echo "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install NSIS
+        run: choco install nsis -y
+
+      - name: Add NSIS to PATH
+        shell: pwsh
+        run: echo "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      # PE version resource comes from build.rs env injection: the tag
+      # version on tag runs, the workspace package version otherwise.
+      - name: Determine GPUI build version
+        id: gpui-version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = '0.1.0'
+          if ('${{ github.ref_type }}' -eq 'tag') {
+            $ver = '${{ github.ref_name }}' -replace '^v', ''
+          }
+          # build.rs drops any prerelease suffix for the PE resource.
+          $ver = ($ver -split '[-+]')[0]
+          Write-Output "GPUI build version: $ver"
+          echo "VERSION=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Build GPUI release
+        shell: bash
+        run: |
+          export VELPK_VERSION="${{ steps.gpui-version.outputs.VERSION }}"
+          export VPK_PACK_VERSION="${{ steps.gpui-version.outputs.VERSION }}"
+          export VERSION="${{ steps.gpui-version.outputs.VERSION }}"
+          cargo build --release --locked -p easyscanlate-gpui --features file-assoc
+
+      - name: Stage GPUI binary as EasyScanlate.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $src = 'target/release/easyscanlate-gpui.exe'
+          if (-not (Test-Path $src)) { Write-Error "GPUI release exe not found at $src"; exit 1 }
+          if (Test-Path staging-gpui) { Remove-Item -Recurse -Force staging-gpui }
+          New-Item -ItemType Directory -Path staging-gpui | Out-Null
+          Copy-Item $src staging-gpui/EasyScanlate.exe
+          $item = Get-Item staging-gpui/EasyScanlate.exe
+          Write-Output ("Staged EasyScanlate.exe: {0} bytes" -f $item.Length)
+          if ($item.Length -lt 1MB) { Write-Error "Staged exe implausibly small ($($item.Length) bytes)"; exit 1 }
+
+      # Icon/manifest/version proof: PE VersionInfo must carry the
+      # build.rs resource block (ProductName/FileVersion/CompanyName)
+      # and an embedded icon must be extractable from the exe.
+      - name: Verify GPUI exe metadata (name/icon/version)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path staging-gpui/EasyScanlate.exe).Path
+          $vi = (Get-Item $exe).VersionInfo
+          Write-Output "FileName=$($vi.FileName)"
+          Write-Output "FileVersion=$($vi.FileVersion) ProductVersion=$($vi.ProductVersion)"
+          Write-Output "ProductName=$($vi.ProductName) CompanyName=$($vi.CompanyName)"
+          Write-Output "FileDescription=$($vi.FileDescription)"
+          $expected = '${{ steps.gpui-version.outputs.VERSION }}'
+          if ($vi.ProductName -ne 'EasyScanlate') { Write-Error "ProductName is '$($vi.ProductName)', expected 'EasyScanlate'"; exit 1 }
+          if ($vi.CompanyName -ne 'Liie') { Write-Error "CompanyName is '$($vi.CompanyName)', expected 'Liie'"; exit 1 }
+          if (-not $vi.FileVersion.StartsWith($expected)) { Write-Error "FileVersion '$($vi.FileVersion)' does not start with expected '$expected'"; exit 1 }
+          if (-not $vi.FileDescription.Contains('EasyScanlate')) { Write-Error "FileDescription missing: $($vi.FileDescription)"; exit 1 }
+          Add-Type -AssemblyName System.Drawing
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
+          if ($null -eq $icon) { Write-Error "No embedded icon extractable from $exe"; exit 1 }
+          Write-Output "Embedded icon present: $($icon.Width)x$($icon.Height)"
+
+      # Launch smoke without a window: the preflight fast paths exit
+      # before GPUI starts (same paths crates/app/tests/smoke.rs
+      # covers in the Ubuntu test job). GUI launch itself needs an
+      # interactive desktop and is checklist-only (see job comment).
+      - name: Smoke-launch staged exe (--version and --headless)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $exe = (Resolve-Path staging-gpui/EasyScanlate.exe).Path
+          $outFile = Join-Path $env:RUNNER_TEMP 'gpui-version.txt'
+          $p = Start-Process -FilePath $exe -ArgumentList '--version' -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $outFile
+          Write-Output "--version exit code: $($p.ExitCode)"
+          if (Test-Path $outFile) { Write-Output '--version stdout:'; Get-Content $outFile }
+          if ($p.ExitCode -ne 0) { Write-Error "--version exited $($p.ExitCode)"; exit 1 }
+          $errFile = Join-Path $env:RUNNER_TEMP 'gpui-headless.txt'
+          $p2 = Start-Process -FilePath $exe -ArgumentList '--headless','--input','definitely-missing-packaging-smoke.mmtl' -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $errFile
+          $json = Get-Content $errFile -Raw
+          Write-Output "--headless exit code: $($p2.ExitCode), stdout: $json"
+          if ($p2.ExitCode -eq 0) { Write-Error '--headless on missing input must exit nonzero'; exit 1 }
+          if ($json -notlike '*"ok":false*') { Write-Error "--headless stdout is not the JSON failure schema: $json"; exit 1 }
+
+      - name: Velopack pack GPUI (smoke v1)
+        shell: bash
+        run: |
+          set -euo pipefail
+          vpk pack -u EasyScanlate -v ${{ env.GPUI_SMOKE_V1 }} -p ./staging-gpui -e EasyScanlate.exe --packTitle EasyScanlate --packAuthors Liie --icon assets/app_icon.ico
+          test -f Releases/EasyScanlate-win-Setup.exe
+          mkdir -p gpui-smoke
+          cp Releases/EasyScanlate-win-Setup.exe gpui-smoke/setup-v1.exe
+
+      # Compile (do not run: it requests elevation for the old-admin
+      # migration cleanup) the exact wrapper the legacy job publishes,
+      # against the GPUI Velopack Setup produced above.
+      - name: Compile NSIS wrapper over GPUI Setup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path "Releases/EasyScanlate-win-Setup.exe")) { Write-Error "Releases/EasyScanlate-win-Setup.exe not found — vpk pack failed"; exit 1 }
+          makensis /DVERSION=${{ steps.gpui-version.outputs.VERSION }} .github/scripts/EasyScanlate-Installer.nsi
+          if (-not (Test-Path "EasyScanlate-Installer.exe")) { Write-Error "EasyScanlate-Installer.exe not produced by NSIS"; exit 1 }
+          Copy-Item EasyScanlate-Installer.exe gpui-smoke/EasyScanlate-Installer.exe
+          Write-Output 'NSIS wrapper compiled against GPUI Velopack Setup'
+
+      - name: Velopack pack GPUI update (smoke v2)
+        shell: bash
+        run: |
+          set -euo pipefail
+          vpk pack -u EasyScanlate -v ${{ env.GPUI_SMOKE_V2 }} -p ./staging-gpui -e EasyScanlate.exe --packTitle EasyScanlate --packAuthors Liie --icon assets/app_icon.ico
+          cp Releases/EasyScanlate-win-Setup.exe gpui-smoke/setup-v2.exe
+
+      # Silent install of v1: exe under %LocalAppData%\EasyScanlate\current,
+      # uninstall registry entry at the smoke version, Start-menu
+      # shortcut present, installed exe passes the headless smoke.
+      - name: Silent-install GPUI v1 and verify
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $setup = (Resolve-Path gpui-smoke/setup-v1.exe).Path
+          $p = Start-Process -FilePath $setup -ArgumentList '--silent' -Wait -PassThru
+          Write-Output "setup v1 exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Write-Error "Velopack Setup v1 exited $($p.ExitCode)"; exit 1 }
+          $installed = Join-Path $env:LOCALAPPDATA 'EasyScanlate\current\EasyScanlate.exe'
+          $deadline = (Get-Date).AddSeconds(60)
+          while (-not (Test-Path $installed) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+          if (-not (Test-Path $installed)) { Write-Error "Installed exe not found at $installed"; Get-ChildItem "$env:LOCALAPPDATA\EasyScanlate" -Recurse -ErrorAction SilentlyContinue | Select-Object FullName; exit 1 }
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\EasyScanlate'
+          $props = Get-ItemProperty $key -ErrorAction Stop
+          Write-Output "DisplayVersion=$($props.DisplayVersion) UninstallString=$($props.UninstallString)"
+          if ($props.DisplayVersion -ne '${{ env.GPUI_SMOKE_V1 }}') { Write-Error "DisplayVersion is '$($props.DisplayVersion)', expected '${{ env.GPUI_SMOKE_V1 }}'"; exit 1 }
+          $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\EasyScanlate.lnk'
+          if (-not (Test-Path $shortcut)) { Write-Error "Start-menu shortcut not found at $shortcut"; exit 1 }
+          Write-Output "Start-menu shortcut present: $shortcut"
+          $outFile = Join-Path $env:RUNNER_TEMP 'gpui-installed-headless.txt'
+          $p2 = Start-Process -FilePath $installed -ArgumentList '--headless','--input','definitely-missing-packaging-smoke.mmtl' -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $outFile
+          $json = Get-Content $outFile -Raw
+          Write-Output "installed --headless exit: $($p2.ExitCode), stdout: $json"
+          if ($p2.ExitCode -eq 0 -or $json -notlike '*"ok":false*') { Write-Error 'Installed exe headless smoke failed'; exit 1 }
+
+      - name: Silent-update GPUI to v2 and verify
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $setup = (Resolve-Path gpui-smoke/setup-v2.exe).Path
+          $p = Start-Process -FilePath $setup -ArgumentList '--silent' -Wait -PassThru
+          Write-Output "setup v2 exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Write-Error "Velopack Setup v2 exited $($p.ExitCode)"; exit 1 }
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\EasyScanlate'
+          $deadline = (Get-Date).AddSeconds(60)
+          $displayVersion = $null
+          while ((Get-Date) -lt $deadline) {
+            $displayVersion = (Get-ItemProperty $key -ErrorAction SilentlyContinue).DisplayVersion
+            if ($displayVersion -eq '${{ env.GPUI_SMOKE_V2 }}') { break }
+            Start-Sleep -Seconds 2
+          }
+          Write-Output "DisplayVersion after update: $displayVersion"
+          if ($displayVersion -ne '${{ env.GPUI_SMOKE_V2 }}') { Write-Error "Update did not land: DisplayVersion is '$displayVersion'"; exit 1 }
+          $installed = Join-Path $env:LOCALAPPDATA 'EasyScanlate\current\EasyScanlate.exe'
+          if (-not (Test-Path $installed)) { Write-Error "Installed exe missing after update at $installed"; exit 1 }
+
+      # Uninstall through the registered UninstallString (whatever
+      # entry point Velopack recorded), then verify the registry key
+      # and install directory are gone.
+      - name: Uninstall GPUI via registered uninstaller and verify
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\EasyScanlate'
+          $uninst = (Get-ItemProperty $key -ErrorAction Stop).UninstallString
+          Write-Output "UninstallString: $uninst"
+          Get-ChildItem (Join-Path $env:LOCALAPPDATA 'EasyScanlate') -ErrorAction SilentlyContinue | Select-Object Name
+          if ($uninst -match '^"([^"]+)"\s*(.*)$') {
+            $unExe = $Matches[1]; $unArgs = $Matches[2]
+          } else {
+            $parts = $uninst -split ' ', 2
+            $unExe = $parts[0]; $unArgs = ''
+            if ($parts.Count -gt 1) { $unArgs = $parts[1] }
+          }
+          Write-Output "Running uninstaller: $unExe $unArgs"
+          if ($unArgs) {
+            $p = Start-Process -FilePath $unExe -ArgumentList $unArgs -Wait -PassThru
+          } else {
+            $p = Start-Process -FilePath $unExe -Wait -PassThru
+          }
+          Write-Output "Uninstaller exit code: $($p.ExitCode)"
+          $installDir = Join-Path $env:LOCALAPPDATA 'EasyScanlate'
+          $deadline = (Get-Date).AddSeconds(60)
+          while (((Test-Path $key) -or (Test-Path $installDir)) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+          if (Test-Path $key) { Write-Error 'Uninstall registry key still present after uninstall'; exit 1 }
+          if (Test-Path $installDir) {
+            Write-Output 'Install dir still present, contents:'
+            Get-ChildItem $installDir -Recurse -ErrorAction SilentlyContinue | Select-Object FullName
+            Write-Error "Install directory still present after uninstall: $installDir"
+            exit 1
+          }
+          Write-Output 'Uninstall verified: registry key and install dir gone'
+
+      - name: Upload GPUI packaging smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gpui-packaging-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            gpui-smoke/setup-v1.exe
+            gpui-smoke/setup-v2.exe
+            gpui-smoke/EasyScanlate-Installer.exe
+            staging-gpui/EasyScanlate.exe
+          if-no-files-found: warn
+          retention-days: 7

@@ -11,6 +11,16 @@
 ; Velopack Setup (per-user %LocalAppData%\EasyScanlate).
 ; Result: one published installer satisfies both old and new clients and
 ; fully replaces the $PROGRAMFILES install.
+;
+; P7-07 (#162): this wrapper is binary-agnostic - it embeds whatever
+; Releases/EasyScanlate-win-Setup.exe vpk pack produced and never
+; names the app exe beyond APP_EXE. The gpui-packaging-smoke job in
+; release.yml compiles this same script against a Setup packed from
+; the GPUI binary (staged as EasyScanlate.exe) to prove the Velopack
+; flow is unchanged for the new binary; the legacy publish job still
+; ships the Iced binary until the Phase 8 cutover. No functional
+; change here: GPUI preflight re-registers the HKCU .mmtl association
+; in its Velopack after-install hook, after this wrapper cleanup.
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
