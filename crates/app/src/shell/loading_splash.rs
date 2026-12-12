@@ -64,7 +64,12 @@ fn scaled(rem: Pixels, base: f32) -> Pixels {
 /// stages; a failed status is rendered verbatim by the caller, not
 /// through this helper.
 pub(crate) fn splash_status(phase: f32, is_creating: bool) -> &'static str {
-    let idx = ((phase.rem_euclid(LOOP_SECONDS) / STAGE_SECONDS) as usize).min(STAGES - 1);
+    // Round to whole milliseconds before splitting the loop: f32
+    // stores 3.6 as 3.5999999, so a raw division would call the
+    // fourth stage the third one. The animation feeds exact step
+    // fractions (0, 1/5, ...), which land cleanly after rounding.
+    let phase_ms = (phase.rem_euclid(LOOP_SECONDS) * 1000.0).round() as u32;
+    let idx = ((phase_ms / (STAGE_SECONDS * 1000.0) as u32) as usize).min(STAGES - 1);
     if is_creating {
         match idx {
             0 => "Collecting sources\u{2026}",
