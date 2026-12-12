@@ -1434,14 +1434,19 @@ mod tests {
     #[gpui_kit::test]
     fn wired_flow_drives_the_updates_card(cx: &mut TestAppContext) {
         let (tab, _settings, vcx) = mount_tab!(cx, true);
-        let flow = cx.new(|_| UpdateFlow::new(UpdaterHandle::new()));
+        // vcx borrows cx for the mount's lifetime, so flow
+        // creation/seeding go through vcx.update (existing
+        // lifecycle-test precedent).
+        let flow = vcx.update(|_window, cx| cx.new(|_| UpdateFlow::new(UpdaterHandle::new())));
         vcx.update(|_window, cx| {
             tab.update(cx, |tab, cx| tab.set_update_flow(flow.clone(), cx));
         });
-        flow.update(cx, |flow, _cx| {
-            flow.seed_available_for_test(UpdateDescriptor {
-                version: "9.9.9".to_string(),
-                notes: None,
+        vcx.update(|_window, cx| {
+            flow.update(cx, |flow, _cx| {
+                flow.seed_available_for_test(UpdateDescriptor {
+                    version: "9.9.9".to_string(),
+                    notes: None,
+                });
             });
         });
         vcx.update(|window, cx| window.render_frame(cx));
@@ -1458,7 +1463,7 @@ mod tests {
                 assert!(!started, "stub flow refuses the delegated check");
             });
             assert_eq!(
-                flow.read_with(cx, |flow, _cx| flow.phase().clone()),
+                flow.read_with(vcx, |flow, _cx| flow.phase().clone()),
                 UpdatePhase::Disabled
             );
         }
