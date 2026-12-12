@@ -29,12 +29,12 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::*;
 
 use super::home_view::HomeSelection;
 use super::interactions::RowAction;
+use crate::shell::theme::{header_bg, panel_muted, panel_text, row_hover, selected_bg};
 
 /// Column labels, mirroring the legacy Home table header.
 const HEADER_NAME: &str = "Name";
@@ -42,6 +42,20 @@ const HEADER_SIZE: &str = "Size";
 const HEADER_PATH: &str = "Path";
 const HEADER_SERIES: &str = "Series";
 const HEADER_LAST_OPENED: &str = "Last Opened";
+
+/// Fixed column widths, legacy `ui/src/home.rs` parity (SIZE_W,
+/// SERIES_W, REL_W). Name and Path split the remaining width 1:2.
+const SIZE_W: Pixels = px(80.);
+const SERIES_W: Pixels = px(150.);
+const LAST_OPENED_W: Pixels = px(140.);
+/// Text size shared by the header and the row cells.
+const TABLE_TEXT_SIZE: Pixels = px(12.);
+/// Row padding and gap (legacy row padding 10, spacing 8).
+const ROW_PADDING_X: Pixels = px(10.);
+const ROW_PADDING_Y: Pixels = px(10.);
+const COLUMN_GAP: Pixels = px(8.);
+const ROW_RADIUS: Pixels = px(6.);
+const HEADER_RADIUS: Pixels = px(8.);
 
 /// Empty-state copy for the Recent view (legacy wording).
 pub(crate) const EMPTY_RECENTS: &str = "No recent projects. Create or open one to begin.";
@@ -158,32 +172,28 @@ impl ProjectRow {
     }
 }
 impl RenderOnce for ProjectRow {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
-        let secondary = if self.selected {
-            theme.accent_foreground
-        } else {
-            theme.muted_foreground
-        };
+        let secondary = panel_muted();
         let on_mouse_down = self.handlers.on_mouse_down.clone();
         let mut row = div()
             .id(project_row_id(&self.data.path))
             .track_focus(&self.focus_handle)
             .flex()
             .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .rounded(theme.radius)
-            .text_sm()
+            .gap(COLUMN_GAP)
+            .px(ROW_PADDING_X)
+            .py(ROW_PADDING_Y)
+            .rounded(ROW_RADIUS)
+            .text_size(TABLE_TEXT_SIZE)
+            .text_color(panel_text())
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 on_mouse_down(event, window, cx)
             })
             .child(div().flex_1().min_w_0().truncate().child(self.data.name.clone()))
             .child(
                 div()
-                    .w_20()
+                    .w(SIZE_W)
                     .flex_shrink_0()
                     .truncate()
                     .text_color(secondary)
@@ -192,6 +202,7 @@ impl RenderOnce for ProjectRow {
             .child(
                 div()
                     .flex_1()
+                    .flex_grow(2.)
                     .min_w_0()
                     .truncate()
                     .text_color(secondary)
@@ -200,7 +211,7 @@ impl RenderOnce for ProjectRow {
         if self.show_series {
             row = row.child(
                 div()
-                    .w_32()
+                    .w(SERIES_W)
                     .flex_shrink_0()
                     .truncate()
                     .text_color(secondary)
@@ -209,26 +220,23 @@ impl RenderOnce for ProjectRow {
         }
         row = row.child(
             div()
-                .w_32()
+                .w(LAST_OPENED_W)
                 .flex_shrink_0()
                 .truncate()
                 .text_color(secondary)
                 .child(self.data.last_opened.clone()),
         );
         if self.selected {
-            row = row.bg(theme.accent).text_color(theme.accent_foreground);
+            row = row.bg(selected_bg());
+        } else {
+            row = row.hover(|style| style.bg(row_hover()));
         }
         if focused {
             // Visible keyboard focus (guide: render a visible
-            // `focus_visible` state): a one-pixel ring in the
-            // foreground (or accent-foreground on the selected
-            // row, where the accent fill would swallow it).
-            let ring = if self.selected {
-                theme.accent_foreground
-            } else {
-                theme.foreground
-            };
-            row = row.border_1().border_color(ring);
+            // `focus_visible` state): a one-pixel ring in the panel
+            // text color, readable on both the selected fill and the
+            // transparent row.
+            row = row.border_1().border_color(panel_text());
         }
         // Standard kit context menu (guide: compose from the
         // standard semantic component): right-click and Shift+F10
@@ -273,27 +281,34 @@ impl ProjectListHeader {
 }
 
 impl RenderOnce for ProjectListHeader {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let mut header = div()
             .flex()
             .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .text_sm()
-            .text_color(theme.muted_foreground)
+            .gap(COLUMN_GAP)
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(HEADER_RADIUS)
+            .bg(header_bg())
+            .text_size(TABLE_TEXT_SIZE)
+            .text_color(panel_text())
             .child(div().flex_1().min_w_0().truncate().child(HEADER_NAME))
-            .child(div().w_20().flex_shrink_0().truncate().child(HEADER_SIZE))
-            .child(div().flex_1().min_w_0().truncate().child(HEADER_PATH));
+            .child(div().w(SIZE_W).flex_shrink_0().truncate().child(HEADER_SIZE))
+            .child(
+                div()
+                    .flex_1()
+                    .flex_grow(2.)
+                    .min_w_0()
+                    .truncate()
+                    .child(HEADER_PATH),
+            );
         if self.show_series {
-            header = header.child(div().w_32().flex_shrink_0().truncate().child(HEADER_SERIES));
+            header =
+                header.child(div().w(SERIES_W).flex_shrink_0().truncate().child(HEADER_SERIES));
         }
         header.child(
             div()
-                .w_32()
+                .w(LAST_OPENED_W)
                 .flex_shrink_0()
                 .truncate()
                 .child(HEADER_LAST_OPENED),
@@ -321,14 +336,15 @@ impl HomeEmptyState {
 }
 
 impl RenderOnce for HomeEmptyState {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         div()
             .flex()
             .flex_1()
             .min_h_0()
             .items_center()
             .justify_center()
-            .text_color(cx.theme().muted_foreground)
+            .text_size(px(13.))
+            .text_color(panel_muted())
             .child(self.message)
     }
 }

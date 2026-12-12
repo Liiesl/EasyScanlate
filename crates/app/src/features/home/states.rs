@@ -20,10 +20,11 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::button::Button;
 use gpui_kit::*;
+
+use crate::shell::theme::{panel_muted, panel_text};
 
 /// Loading placeholder copy.
 pub(crate) const LOADING_MESSAGE: &str = "Loading projects\u{2026}";
@@ -89,7 +90,7 @@ impl HomeLoadingState {
 }
 
 impl RenderOnce for HomeLoadingState {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         div()
             .flex()
             .flex_1()
@@ -98,7 +99,7 @@ impl RenderOnce for HomeLoadingState {
             .items_center()
             .justify_center()
             .gap_2()
-            .text_color(cx.theme().muted_foreground)
+            .text_color(panel_muted())
             .child(Spinner::new())
             .child(LOADING_MESSAGE)
     }
@@ -120,7 +121,7 @@ impl HomeErrorState {
 }
 
 impl RenderOnce for HomeErrorState {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let on_retry = self.on_retry.clone();
         div()
             .flex()
@@ -130,8 +131,8 @@ impl RenderOnce for HomeErrorState {
             .items_center()
             .justify_center()
             .gap_2()
-            .text_color(cx.theme().muted_foreground)
-            .child(div().text_color(cx.theme().foreground).child(ERROR_TITLE))
+            .text_color(panel_muted())
+            .child(div().text_color(panel_text()).child(ERROR_TITLE))
             .child(self.message)
             .child(
                 Button::new(RETRY_ID)

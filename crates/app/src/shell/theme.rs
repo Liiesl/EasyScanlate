@@ -73,6 +73,84 @@ pub(crate) const DEFAULT_FONT_SIZE: u32 = 12;
 /// Default aurora color bytes ("#3b0600", legacy QSettings default).
 const DEFAULT_AURORA_COLOR: [u8; 4] = [0x3b, 0x06, 0x00, 255];
 
+// ---------------------------------------------------------------------------
+// Iced panel palette
+// ---------------------------------------------------------------------------
+//
+// The legacy Iced screens paint every card, button and table row from
+// these constants (ui/src/panel/mod.rs, ui/src/segmented.rs,
+// ui/src/home.rs) on top of the aurora backdrop. The GPUI port used
+// aurora-tinted surfaces instead, which turned the sidebars/cards red
+// and the selected row muddy. These helpers are the single definition
+// site for that fixed palette; feature code reads them, never raw
+// bytes.
+
+/// Iced `PANEL_BG`: rgba(34, 36, 44, 0.70).
+const PANEL_BG_RGBA: [u8; 4] = [34, 36, 44, 178];
+/// Iced panel hover: rgba(46, 48, 62, 0.82).
+const PANEL_HOVER_RGBA: [u8; 4] = [46, 48, 62, 209];
+/// Iced panel pressed: rgba(55, 57, 72, 0.87).
+const PANEL_PRESSED_RGBA: [u8; 4] = [55, 57, 72, 222];
+/// Iced selected nav/row: rgba(52, 58, 76, 0.90).
+const SELECTED_BG_RGBA: [u8; 4] = [52, 58, 76, 230];
+/// Iced table header: rgba(60, 60, 65, 0.90).
+const HEADER_BG_RGBA: [u8; 4] = [60, 60, 65, 230];
+/// Iced `TEXT_MAIN`: #f3f4f6.
+const PANEL_TEXT_RGBA: [u8; 4] = [243, 244, 246, 255];
+/// Iced `MUTED_FG`: #999999.
+const PANEL_MUTED_RGBA: [u8; 4] = [153, 153, 153, 255];
+/// Iced `BORDER`: #32323e.
+const PANEL_BORDER_RGBA: [u8; 4] = [50, 50, 62, 255];
+/// Iced inactive tab text in dark mode: #dcdce1.
+const TAB_INACTIVE_RGBA: [u8; 4] = [220, 220, 225, 255];
+/// Iced hover fill for transparent rows: 8% white.
+const ROW_HOVER_RGBA: [u8; 4] = [255, 255, 255, 20];
+
+/// Card/sidebar surface over the aurora backdrop.
+pub(crate) fn panel_bg() -> Hsla {
+    hsla(PANEL_BG_RGBA)
+}
+
+/// Raised button fill (legacy `button_style` hover/active family).
+pub(crate) fn panel_hover() -> Hsla {
+    hsla(PANEL_HOVER_RGBA)
+}
+
+/// Pressed button fill.
+pub(crate) fn panel_pressed() -> Hsla {
+    hsla(PANEL_PRESSED_RGBA)
+}
+
+/// Selected sidebar item / table row.
+pub(crate) fn selected_bg() -> Hsla {
+    hsla(SELECTED_BG_RGBA)
+}
+
+/// Table header bar.
+pub(crate) fn header_bg() -> Hsla {
+    hsla(HEADER_BG_RGBA)
+}
+
+/// Primary text on a panel.
+pub(crate) fn panel_text() -> Hsla {
+    hsla(PANEL_TEXT_RGBA)
+}
+
+/// Secondary text on a panel.
+pub(crate) fn panel_muted() -> Hsla {
+    hsla(PANEL_MUTED_RGBA)
+}
+
+/// Panel border / separator.
+pub(crate) fn panel_border() -> Hsla {
+    hsla(PANEL_BORDER_RGBA)
+}
+
+/// Transparent row hover fill.
+pub(crate) fn row_hover() -> Hsla {
+    hsla(ROW_HOVER_RGBA)
+}
+
 /// Achromatic fallback accents (legacy `accent.rs`): sky blue in dark
 /// mode, darkened sky in light mode.
 const FALLBACK_ACCENT_DARK: [u8; 4] = [92, 190, 255, 255];
@@ -475,27 +553,62 @@ pub(crate) fn apply_aurora_theme(theme: &mut Theme, settings: &AuroraSettings) {
     let hover = aurora_accent_hover_color(settings.color, settings.is_dark);
     let active = aurora_accent_active_color(settings.color, settings.is_dark);
     let on_accent = hsla(on_accent_color(accent));
-    let surface = hsla(blend(
-        base,
-        accent,
-        if settings.is_dark { 0.12 } else { 0.08 },
-    ));
-    let tint = hsla(blend(base, accent, 0.22));
     let base_h = hsla(base);
     let accent_h = hsla(accent);
 
-    // Surfaces over the (future) aurora backdrop.
+    // Surfaces over the aurora backdrop: the fixed Iced panel palette,
+    // not aurora-tinted cards. Only the backdrop and the title strip
+    // carry the aurora base.
     theme.background = base_h;
-    theme.group_box = surface;
-    theme.sidebar = surface;
-    theme.status_bar = surface;
-    theme.tab_active = surface;
+    theme.group_box = panel_bg();
+    theme.sidebar = panel_bg();
+    theme.status_bar = panel_bg();
+    theme.tab_active = panel_bg();
     theme.tab_bar = base_h;
     theme.title_bar = base_h;
+    theme.title_bar_border = base_h;
+    theme.group_box_foreground = panel_text();
+    theme.sidebar_foreground = panel_text();
+    theme.sidebar_border = panel_border();
+    theme.sidebar_accent = selected_bg();
+    theme.sidebar_accent_foreground = panel_text();
+    theme.selection = selected_bg();
 
-    // Kit hover-surface roles (not the brand accent).
-    theme.accent = tint;
-    theme.sidebar_accent = tint;
+    // Neutral hover/selected roles now read as the Iced slate fills.
+    theme.accent = row_hover();
+    theme.accent_foreground = panel_text();
+
+    // Button family: legacy panel::button_style (panel fill, lighter
+    // hover/pressed, white text).
+    theme.button = panel_bg();
+    theme.button_hover = panel_hover();
+    theme.button_active = panel_pressed();
+    theme.button_foreground = panel_text();
+    theme.secondary = panel_hover();
+    theme.secondary_hover = panel_hover();
+    theme.secondary_active = panel_pressed();
+    theme.secondary_foreground = panel_text();
+    theme.border = panel_border();
+
+    // Table/list roles used by the home surface.
+    theme.table = panel_bg();
+    theme.table_head = header_bg();
+    theme.table_head_foreground = panel_text();
+    theme.table_hover = row_hover();
+    theme.table_active = selected_bg();
+    theme.table_active_border = panel_bg();
+    theme.table_row_border = panel_bg();
+    theme.table_even = panel_bg();
+    theme.list = panel_bg();
+    theme.list_hover = row_hover();
+    theme.list_active = selected_bg();
+    theme.list_active_border = panel_bg();
+    theme.list_head = header_bg();
+
+    // Tab strip: inactive text is the legacy light gray, active is
+    // main text.
+    theme.tab_foreground = hsla(TAB_INACTIVE_RGBA);
+    theme.tab_active_foreground = panel_text();
 
     // Brand accent family.
     theme.primary = accent_h;
@@ -506,8 +619,8 @@ pub(crate) fn apply_aurora_theme(theme: &mut Theme, settings: &AuroraSettings) {
     theme.button_primary_hover = hsla(hover);
     theme.button_primary_active = hsla(active);
     theme.button_primary_foreground = on_accent;
-    theme.sidebar_primary = accent_h;
-    theme.sidebar_primary_foreground = on_accent;
+    theme.sidebar_primary = selected_bg();
+    theme.sidebar_primary_foreground = panel_text();
     theme.link = accent_h;
     theme.link_hover = hsla(hover);
     theme.link_active = hsla(active);
@@ -515,7 +628,6 @@ pub(crate) fn apply_aurora_theme(theme: &mut Theme, settings: &AuroraSettings) {
     theme.caret = accent_h;
     theme.progress_bar = accent_h;
     theme.slider_bar = accent_h;
-    theme.selection = hsla(blend(base, accent, 0.35));
 
     // Palette blobs as chart series colors.
     if let Some(first) = blobs.first() {

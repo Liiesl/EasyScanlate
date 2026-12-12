@@ -59,7 +59,6 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
@@ -77,6 +76,7 @@ use super::rows::{
 };
 use super::sidebar::HomeSidebar;
 use super::states::{HomeErrorState, HomeListState, HomeLoadingState};
+use crate::shell::theme::{panel_bg, panel_text};
 
 /// Max rows shown in the Recent view (legacy `.take(10)`; the store
 /// caps recents at the same bound).
@@ -254,6 +254,8 @@ pub(crate) struct HomeView {
     series_collapsed: bool,
     /// Scroll owner for the project list column.
     list_scroll: ScrollHandle,
+    /// Scroll owner for the sidebar navigation column.
+    sidebar_scroll: ScrollHandle,
     /// Root focus handle for the whole Home surface (tab stop):
     /// keyboard traversal starts here when no row is focused,
     /// and sidebar stops keep focus on it (guide: retain the
@@ -278,6 +280,9 @@ pub(crate) struct HomeView {
     /// snapshot apply paths. Retained so dropping the entity
     /// cancels unfinished work.
     _background_task: Option<Task<()>>,
+    /// Open Project picker task, separate from the snapshot load so
+    /// browsing for a file cannot cancel an in-flight refresh.
+    _open_project_task: Option<Task<()>>,
 }
 
 impl EventEmitter<HomeEvent> for HomeView {}
@@ -303,12 +308,14 @@ impl HomeView {
             selected_path: None,
             series_collapsed: false,
             list_scroll: ScrollHandle::new(),
+            sidebar_scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle().tab_stop(true),
             row_focus_handles: HashMap::new(),
             focus_target: None,
             list_state: HomeListState::Loading,
             click_counter: ClickCounter::default(),
             _background_task: Some(maintenance_task),
+            _open_project_task: None,
         }
     }
 
@@ -324,12 +331,14 @@ impl HomeView {
             selected_path: None,
             series_collapsed: false,
             list_scroll: ScrollHandle::new(),
+            sidebar_scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle().tab_stop(true),
             row_focus_handles: HashMap::new(),
             focus_target: None,
             list_state: HomeListState::Ready,
             click_counter: ClickCounter::default(),
             _background_task: None,
+            _open_project_task: None,
         }
     }
 
@@ -919,8 +928,33 @@ impl HomeView {
         window.push_notification(NEW_PROJECT_STUB_MESSAGE, cx);
     }
 
+    /// Open Project footer action: pick an `.mmtl` through the native
+    /// dialog on the foreground executor, then route it through the
+    /// same window-free open path the rows use. Cancelling the picker
+    /// is a no-op.
+    fn request_open_project(&mut self, cx: &mut Context<Self>) {
+        self._open_project_task = Some(cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .add_filter("Manga Translation (.mmtl)", &["mmtl"])
+                .pick_file()
+                .await;
+            let Some(file) = picked else {
+                return;
+            };
+            let path = SharedString::from(file.path().to_string_lossy().to_string());
+            _ = this.update(cx, |view, cx| {
+                view.open_project_path(&path, cx);
+            });
+        }));
+    }
+
+    /// Settings footer action: the shell owns the dialog, so Home only
+    /// reports the semantic request (same seam as OpenProject).
+    fn request_settings(&mut self, cx: &mut Context<Self>) {
+        cx.emit(HomeEvent::OpenSettings);
+    }
+
     fn render_main_column(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let rows = self.snapshot.visible_rows(&self.selection);
         let show_series = matches!(self.selection, HomeSelection::Recent);
         let title: SharedString = match &self.selection {
@@ -1009,7 +1043,7 @@ impl HomeView {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .gap_1()
+                .gap(px(2.))
                 .overflow_y_scroll()
                 .track_scroll(&self.list_scroll)
                 .children(row_elements)
@@ -1020,11 +1054,28 @@ impl HomeView {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .gap_3()
-            .p_4()
-            .child(div().text_xl().text_color(theme.foreground).child(title))
-            .child(ProjectListHeader::new(show_series))
-            .child(body)
+            .h_full()
+            .gap(px(16.))
+            .p(px(16.))
+            .rounded(px(12.))
+            .overflow_hidden()
+            .bg(panel_bg())
+            .child(
+                div()
+                    .text_size(px(22.))
+                    .text_color(panel_text())
+                    .child(title),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(6.))
+                    .child(ProjectListHeader::new(show_series))
+                    .child(body),
+            )
     }
 }
 
@@ -1059,6 +1110,14 @@ impl Render for HomeView {
             Rc::new(cx.listener(|this, _event, window, cx| {
                 this.request_new_project(window, cx);
             }));
+        let on_open_project: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
+            Rc::new(cx.listener(|this, _event, _window, cx| {
+                this.request_open_project(cx);
+            }));
+        let on_settings: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
+            Rc::new(cx.listener(|this, _event, _window, cx| {
+                this.request_settings(cx);
+            }));
         // The Series-group stop is visibly focused only while
         // the root handle holds focus (sidebar stops sync focus
         // there); the selected filter's own highlight covers
@@ -1075,15 +1134,20 @@ impl Render for HomeView {
             .flex()
             .items_stretch()
             .size_full()
+            .p(px(16.))
+            .gap(px(12.))
             .child(HomeSidebar::new(
                 self.snapshot.recents().len(),
                 series_items,
                 self.selection.clone(),
                 self.series_collapsed,
                 series_group_focused,
+                self.sidebar_scroll.clone(),
                 on_select_recent,
                 on_toggle_series,
                 on_new_project,
+                on_open_project,
+                on_settings,
             ))
             .child(self.render_main_column(cx))
     }

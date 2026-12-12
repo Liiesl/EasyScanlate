@@ -107,6 +107,8 @@ impl ClickCounter {
 pub(crate) enum HomeEvent {
     /// Open the project at this `.mmtl` path in the editor.
     OpenProject(SharedString),
+    /// Open the shell-owned settings dialog (Home footer gear).
+    OpenSettings,
 }
 
 /// One context-menu action on a project row. The menu (rows.rs),

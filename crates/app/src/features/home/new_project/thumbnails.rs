@@ -164,11 +164,11 @@ impl ThumbnailStrip {
 }
 
 /// Convert a decoded page into a GPU-ready render image.
-/// Pure buffer ownership transfer (no pixel copy beyond the
-/// RgbaImage wrapper), matching the aurora raster precedent.
+/// Pure buffer ownership transfer plus the RGBA -> BGRA swap the
+/// `RenderImage` format requires (the aurora raster precedent).
 pub(crate) fn render_image(page: DecodedPage) -> Option<Arc<RenderImage>> {
     let buffer =
-        image::RgbaImage::from_raw(page.width(), page.height(), page.into_rgba())?;
+        crate::bgra::image_from_rgba(page.width(), page.height(), page.into_rgba())?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
