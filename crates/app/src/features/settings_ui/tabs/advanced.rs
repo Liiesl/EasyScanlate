@@ -2323,7 +2323,7 @@ mod tests {
 
         // Download starts the flow's download (legacy
         // UpdateDownload), it does not merely request the popup.
-        click_selector(&mut vcx, DOWNLOAD_UPDATE_SELECTOR);
+        click_selector(vcx, DOWNLOAD_UPDATE_SELECTOR);
         vcx.update(|window, cx| window.render_frame(cx));
         assert_eq!(
             flow.read_with(vcx, |flow, _cx| flow.phase().clone()),
@@ -2384,7 +2384,7 @@ mod tests {
         );
 
         // First Dismiss: hide the popup, keep the offer.
-        click_selector(&mut vcx, DISMISS_UPDATE_SELECTOR);
+        click_selector(vcx, DISMISS_UPDATE_SELECTOR);
         vcx.update(|window, cx| window.render_frame(cx));
         assert!(!flow.read_with(vcx, |flow, _cx| flow.popup_requested()));
         assert!(
@@ -2393,7 +2393,7 @@ mod tests {
         );
 
         // Second Dismiss: no popup showing, so clear the offer.
-        click_selector(&mut vcx, DISMISS_UPDATE_SELECTOR);
+        click_selector(vcx, DISMISS_UPDATE_SELECTOR);
         vcx.update(|window, cx| window.render_frame(cx));
         assert_eq!(
             flow.read_with(vcx, |flow, _cx| flow.phase().clone()),
@@ -2423,7 +2423,7 @@ mod tests {
         ] {
             assert!(vcx.debug_bounds(selector).is_some(), "{selector} must draw");
         }
-        click_selector(&mut vcx, LATER_UPDATE_SELECTOR);
+        click_selector(vcx, LATER_UPDATE_SELECTOR);
         vcx.update(|window, cx| window.render_frame(cx));
         assert_eq!(
             flow.read_with(vcx, |flow, _cx| flow.phase().clone()),
