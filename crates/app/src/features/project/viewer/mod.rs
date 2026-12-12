@@ -53,7 +53,9 @@
 pub(crate) mod element;
 pub(crate) mod hit_test;
 pub(crate) mod input;
-pub(crate) mod interaction;
+pub(crate) mod interaction {
+    pub(crate) mod manual;
+}
 pub(crate) mod marquee;
 pub(crate) mod paint_pages;
 pub(crate) mod scroll;
