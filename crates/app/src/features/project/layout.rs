@@ -17,10 +17,12 @@
 //! Results over Layers, the Viewer in the middle, and Styling
 //! on the right. Slot sizes in a DockLayout are pixels along
 //! the split axis, so the shares are resolved to pixels against
-//! the viewport the editor is constructed in (the reference
-//! window for the acceptance ratios is 1024x600); the Dock then
-//! rescales slots proportionally on window resize and writes
-//! resolved pixels into the serialized state.
+//! the Dock's available space in the constructed window (the
+//! viewport minus the editor chrome: the rail lane on the left
+//! and the actions row on top, ED-01; the reference window for
+//! the acceptance ratios is 1024x600); the Dock then rescales
+//! slots proportionally on window resize and writes resolved
+//! pixels into the serialized state.
 //!
 //! This module is pure arrangement math plus the DockLayout
 //! builder fed with already-created panel handles. It owns no
