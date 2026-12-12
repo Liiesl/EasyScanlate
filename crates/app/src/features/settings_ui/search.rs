@@ -47,6 +47,15 @@ impl SettingsSearch {
         self.input.read(cx).focus_handle(cx).focus(window, cx);
     }
 
+    /// Clear the retained query (the #265 search-result
+    /// navigation path): the real tab body replaces the result
+    /// index, and the same InputState stays mounted for the
+    /// next search.
+    pub(crate) fn clear(&self, window: &mut Window, cx: &mut App) {
+        self.input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+    }
+
     /// The raw typed query (untrimmed; filtering normalizes it
     /// in the #110 registry).
     pub(crate) fn query(&self, cx: &App) -> SharedString {
