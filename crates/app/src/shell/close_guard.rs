@@ -255,19 +255,19 @@ pub(crate) fn show_close_dialog(
             .child(content)
             .footer({
                 let s1 = shell_save.clone();
-                let on_save = move |_ev, _window: &mut Window, cx: &mut App| {
+                let on_save = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
                     s1.downgrade().update(cx, |shell, cx| {
                         shell.confirm_save_all(cx);
                     });
                 };
                 let s2 = shell_discard.clone();
-                let on_discard = move |_ev, _window: &mut Window, cx: &mut App| {
+                let on_discard = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
                     s2.downgrade().update(cx, |shell, cx| {
                         shell.confirm_close_without_saving(cx);
                     });
                 };
                 let s3 = shell_cancel.clone();
-                let on_cancel_btn = move |_ev, _window: &mut Window, cx: &mut App| {
+                let on_cancel_btn = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
                     s3.downgrade().update(cx, |shell, cx| {
                         shell.cancel_close(cx);
                     });
@@ -362,19 +362,19 @@ pub(crate) fn show_autosave_dialog(
             .child(content)
             .footer({
                 let s1 = shell_load.clone();
-                let on_load = move |_ev, _window: &mut Window, cx: &mut App| {
+                let on_load = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
                     s1.downgrade().update(cx, |shell, cx| {
                         shell.load_autosave(cx);
                     });
                 };
                 let s2 = shell_discard.clone();
-                let on_discard = move |_ev, _window: &mut Window, cx: &mut App| {
+                let on_discard = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
                     s2.downgrade().update(cx, |shell, cx| {
                         shell.discard_autosave(cx);
                     });
                 };
                 let s3 = shell_later.clone();
-                let on_later = move |_ev, _window: &mut Window, cx: &mut App| {
+                let on_later = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
                     let _ = s3.downgrade().update(cx, |shell, cx| {
                         shell.dismiss_autosave_prompt(cx);
                     });
