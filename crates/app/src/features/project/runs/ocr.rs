@@ -1335,9 +1335,9 @@ mod tests {
                 total: 2,
             }
         );
-        // Late duplicate of a committed unit is accepted as a
-        // no-op, never re-committed.
-        assert!(feed(
+        // Late duplicate after finalize is stale: rejected,
+        // never re-committed.
+        assert!(!feed(
             cx,
             &run,
             run_id,
