@@ -59,7 +59,7 @@ pub(crate) mod fake;
 pub(crate) mod io;
 pub(crate) mod layout;
 pub(crate) mod model;
-pub(crate) mod page_cache;
+pub mod page_cache;
 pub(crate) mod page_list;
 pub(crate) mod panels;
 pub(crate) mod project_settings;

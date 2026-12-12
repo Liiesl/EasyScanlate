@@ -74,11 +74,11 @@ use super::decode_scheduler::DecodeScheduler;
 /// Default aggregate bound for retained full tiers: 64 MiB,
 /// roughly a handful of full-resolution pages. Thumbs are
 /// not counted against it (see the module memory contract).
-pub(crate) const DEFAULT_MAX_FULL_BYTES: u64 = 64 * 1024 * 1024;
+pub const DEFAULT_MAX_FULL_BYTES: u64 = 64 * 1024 * 1024;
 
 /// One planned decode of a single tier of a single page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DecodeTier {
+pub enum DecodeTier {
     /// Low-resolution retained tier (THUMB_DECODE_EDGE).
     Thumb,
     /// Display-resolution tier (MAX_DECODE_EDGE), decoded
@@ -92,7 +92,7 @@ pub(crate) enum DecodeTier {
 /// apply_decode rejects a job whose path or revision no
 /// longer matches the entry it would land on.
 #[derive(Debug, Clone)]
-pub(crate) struct DecodeJob {
+pub struct DecodeJob {
     /// Stable identity of the page being decoded.
     pub image_id: ImageId,
     /// Which tier to decode.
@@ -111,7 +111,7 @@ pub(crate) struct DecodeJob {
 /// the inpaint feature (Phase 6 runs) and retained here per
 /// page, keyed by the page's ImageId like the tiers.
 #[derive(Debug, Clone)]
-pub(crate) struct PageInpaintLayer {
+pub struct PageInpaintLayer {
     /// The covered range [x, y, w, h] in image pixels.
     bounds: [f32; 4],
     /// The actual quad in image pixels, when known.
@@ -123,7 +123,7 @@ pub(crate) struct PageInpaintLayer {
 }
 
 impl PageInpaintLayer {
-    pub(crate) fn new(
+    pub fn new(
         bounds: [f32; 4],
         quad: Option<Quad>,
         image: Arc<RenderImage>,
@@ -140,27 +140,27 @@ impl PageInpaintLayer {
     }
 
     /// The covered range [x, y, w, h] in image pixels.
-    pub(crate) fn bounds(&self) -> [f32; 4] {
+    pub fn bounds(&self) -> [f32; 4] {
         self.bounds
     }
 
     /// The actual quad in image pixels, when known.
-    pub(crate) fn quad(&self) -> Option<&Quad> {
+    pub fn quad(&self) -> Option<&Quad> {
         self.quad.as_ref()
     }
 
     /// The reconstructed patch pixels.
-    pub(crate) fn image(&self) -> &Arc<RenderImage> {
+    pub fn image(&self) -> &Arc<RenderImage> {
         &self.image
     }
 
     /// Patch width in pixels.
-    pub(crate) fn width(&self) -> u32 {
+    pub fn width(&self) -> u32 {
         self.width
     }
 
     /// Patch height in pixels.
-    pub(crate) fn height(&self) -> u32 {
+    pub fn height(&self) -> u32 {
         self.height
     }
 }
@@ -170,7 +170,7 @@ impl PageInpaintLayer {
 /// The best available tier for drawing is the full tier when
 /// ready, otherwise the thumb (mirrors PageDecode::image in
 /// page-decode).
-pub(crate) struct PageEntry {
+pub struct PageEntry {
     image_id: ImageId,
     path: PathBuf,
     width: f32,
@@ -234,70 +234,70 @@ impl PageEntry {
     }
 
     /// Stable identity of this page.
-    pub(crate) fn image_id(&self) -> ImageId {
+    pub fn image_id(&self) -> ImageId {
         self.image_id
     }
 
     /// Source image path the decodes read from.
-    pub(crate) fn path(&self) -> &Path {
+    pub fn path(&self) -> &Path {
         &self.path
     }
 
     /// Page width in model (source image) coordinates.
-    pub(crate) fn width(&self) -> f32 {
+    pub fn width(&self) -> f32 {
         self.width
     }
 
     /// Page height in model (source image) coordinates.
-    pub(crate) fn height(&self) -> f32 {
+    pub fn height(&self) -> f32 {
         self.height
     }
 
     /// Source revision of this entry (see the field docs).
-    pub(crate) fn revision(&self) -> u64 {
+    pub fn revision(&self) -> u64 {
         self.revision
     }
 
     /// Decoded thumb tier, when ready.
-    pub(crate) fn thumb(&self) -> Option<&Arc<RenderImage>> {
+    pub fn thumb(&self) -> Option<&Arc<RenderImage>> {
         self.thumb.as_ref()
     }
 
     /// Decoded full tier, when ready.
-    pub(crate) fn full(&self) -> Option<&Arc<RenderImage>> {
+    pub fn full(&self) -> Option<&Arc<RenderImage>> {
         self.full.as_ref()
     }
 
     /// Whether the thumb decode failed. A failed thumb also
     /// blocks the full tier (legacy parity: the page is
     /// broken, no full decode is requested for it).
-    pub(crate) fn thumb_failed(&self) -> bool {
+    pub fn thumb_failed(&self) -> bool {
         self.thumb_failed
     }
 
     /// Whether the full decode failed.
-    pub(crate) fn full_failed(&self) -> bool {
+    pub fn full_failed(&self) -> bool {
         self.full_failed
     }
 
     /// Bytes held by the thumb tier (0 when absent/failed).
-    pub(crate) fn thumb_bytes(&self) -> u64 {
+    pub fn thumb_bytes(&self) -> u64 {
         self.thumb_bytes
     }
 
     /// Bytes held by the full tier (0 when absent/failed).
-    pub(crate) fn full_bytes(&self) -> u64 {
+    pub fn full_bytes(&self) -> u64 {
         self.full_bytes
     }
 
     /// Inpaint layers retained over this page.
-    pub(crate) fn inpaint_layers(&self) -> &[PageInpaintLayer] {
+    pub fn inpaint_layers(&self) -> &[PageInpaintLayer] {
         &self.inpaint_layers
     }
 
     /// The best tier currently available for drawing: full
     /// when ready, otherwise the thumb.
-    pub(crate) fn image(&self) -> Option<&Arc<RenderImage>> {
+    pub fn image(&self) -> Option<&Arc<RenderImage>> {
         self.full().or_else(|| self.thumb())
     }
 }
@@ -310,7 +310,7 @@ impl PageEntry {
 /// loop and settle timer run as this entity's own Task
 /// handles, so dropping the last strong handle cancels all
 /// decode work with the entity.
-pub(crate) struct PageCache {
+pub struct PageCache {
     entries: Vec<PageEntry>,
     max_full_bytes: u64,
     generation: u64,
@@ -340,12 +340,12 @@ impl Default for PageCache {
 impl PageCache {
     /// An empty cache with the DEFAULT_MAX_FULL_BYTES
     /// full-tier bound.
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::with_max_full_bytes(DEFAULT_MAX_FULL_BYTES)
     }
 
     /// An empty cache with a custom aggregate full-tier bound.
-    pub(crate) fn with_max_full_bytes(max_full_bytes: u64) -> Self {
+    pub fn with_max_full_bytes(max_full_bytes: u64) -> Self {
         Self {
             entries: Vec::new(),
             max_full_bytes,
@@ -362,18 +362,18 @@ impl PageCache {
     }
 
     /// Entries in display (model) order.
-    pub(crate) fn entries(&self) -> &[PageEntry] {
+    pub fn entries(&self) -> &[PageEntry] {
         &self.entries
     }
 
     /// Whether the cache holds no pages.
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
     /// The entry for image_id, wherever it currently sits in
     /// display order.
-    pub(crate) fn get(&self, image_id: ImageId) -> Option<&PageEntry> {
+    pub fn get(&self, image_id: ImageId) -> Option<&PageEntry> {
         self.entries.iter().find(|e| e.image_id() == image_id)
     }
 
@@ -389,7 +389,7 @@ impl PageCache {
     /// ordinals line up between the two. Notifies once when a
     /// layer landed; a missing page is a silent no-op (the
     /// page was deleted while the run was in flight).
-    pub(crate) fn append_inpaint_layer(
+    pub fn append_inpaint_layer(
         &mut self,
         image_id: ImageId,
         layer: PageInpaintLayer,
@@ -405,7 +405,7 @@ impl PageCache {
 
     /// Remove the layer at per-page ordinal (legacy patch-index
     /// delete parity, issue #152). Notifies once when removed.
-    pub(crate) fn remove_inpaint_layer(
+    pub fn remove_inpaint_layer(
         &mut self,
         image_id: ImageId,
         ordinal: usize,
@@ -427,7 +427,7 @@ impl PageCache {
     /// fresh patch, then drops the superseded layer by the
     /// bounds it captured at dispatch). Notifies once when
     /// removed.
-    pub(crate) fn remove_inpaint_layer_by_bounds(
+    pub fn remove_inpaint_layer_by_bounds(
         &mut self,
         image_id: ImageId,
         bounds: [f32; 4],
@@ -449,14 +449,14 @@ impl PageCache {
     }
 
     /// The current decode generation.
-    pub(crate) fn generation(&self) -> u64 {
+    pub fn generation(&self) -> u64 {
         self.generation
     }
 
     /// Mint a fresh decode generation. Every previously
     /// minted generation becomes stale: its late results are
     /// rejected by apply_decode. Returns the new generation.
-    pub(crate) fn begin_generation(&mut self) -> u64 {
+    pub fn begin_generation(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.generation
     }
@@ -468,7 +468,7 @@ impl PageCache {
 
     /// The visible page ids of the settled window, when any
     /// settle has landed (identity snapshot, not positions).
-    pub(crate) fn settled_page_ids(&self) -> Option<&[ImageId]> {
+    pub fn settled_page_ids(&self) -> Option<&[ImageId]> {
         self.scheduler.settled_ids()
     }
 
@@ -483,7 +483,7 @@ impl PageCache {
     /// a pure reorder returns false but still reorders.
     /// A change also mints a new generation, orphaning any
     /// in-flight decode results for the old membership.
-    pub(crate) fn sync(&mut self, images: &[ImageMeta]) -> bool {
+    pub fn sync(&mut self, images: &[ImageMeta]) -> bool {
         let mut old: Vec<Option<PageEntry>> = self.entries.drain(..).map(Some).collect();
         let mut changed = false;
         let mut next: Vec<PageEntry> = Vec::with_capacity(images.len());
@@ -522,18 +522,18 @@ impl PageCache {
     }
 
     /// Bytes held by all thumb tiers.
-    pub(crate) fn thumb_bytes(&self) -> u64 {
+    pub fn thumb_bytes(&self) -> u64 {
         self.entries.iter().map(PageEntry::thumb_bytes).sum()
     }
 
     /// Bytes held by all full tiers (the bounded quantity).
-    pub(crate) fn full_bytes(&self) -> u64 {
+    pub fn full_bytes(&self) -> u64 {
         self.entries.iter().map(PageEntry::full_bytes).sum()
     }
 
     /// Total decoded tier bytes retained (thumbs + fulls;
     /// inpaint layers are not counted, see the module docs).
-    pub(crate) fn total_bytes(&self) -> u64 {
+    pub fn total_bytes(&self) -> u64 {
         self.thumb_bytes() + self.full_bytes()
     }
 
@@ -596,7 +596,7 @@ impl PageCache {
     /// one job at a time and replans after each apply, so a
     /// full tier is only ever requested after its thumb
     /// landed.
-    pub(crate) fn decode_plan(&self) -> Vec<DecodeJob> {
+    pub fn decode_plan(&self) -> Vec<DecodeJob> {
         let len = self.entries.len();
         let priority = self.priority_positions();
         let ordered: Vec<usize> = match (priority.first(), priority.last()) {
@@ -665,7 +665,7 @@ impl PageCache {
     /// changed under it), or a full tier whose thumb is not
     /// ready. Applying a full tier enforces the aggregate
     /// bound (see the module memory contract).
-    pub(crate) fn apply_decode(
+    pub fn apply_decode(
         &mut self,
         generation: u64,
         job: &DecodeJob,
@@ -797,7 +797,7 @@ impl PageCache {
     /// to the entry list and translated to an ImageId
     /// snapshot immediately, so later reorders cannot
     /// retarget it.
-    pub(crate) fn note_visible_range(&mut self, range: Range<usize>) -> Option<u64> {
+    pub fn note_visible_range(&mut self, range: Range<usize>) -> Option<u64> {
         let len = self.entries.len();
         let start = range.start.min(len);
         let end = range.end.min(len).max(start);
@@ -827,7 +827,7 @@ impl PageCache {
     /// no-op returning false. On promotion, a changed settled
     /// window clears bound-eviction suppression and evicts
     /// full tiers outside the new keep range.
-    pub(crate) fn accept_elapsed(&mut self, seq: u64) -> bool {
+    pub fn accept_elapsed(&mut self, seq: u64) -> bool {
         if !self.scheduler.accept_elapsed(seq) {
             return false;
         }
@@ -851,7 +851,7 @@ impl PageCache {
     /// starts or keeps the decode loop, which plans the new
     /// window's thumbs immediately and its fulls once the
     /// settle lands.
-    pub(crate) fn set_visible_range(
+    pub fn set_visible_range(
         &mut self,
         range: Range<usize>,
         cx: &mut Context<Self>,
@@ -896,7 +896,7 @@ impl PageCache {
     /// continues under the new generation. A running loop
     /// picks up sync/settle changes by itself; this only
     /// (re)starts it.
-    pub(crate) fn ensure_decoded(&mut self, cx: &mut Context<Self>) {
+    pub fn ensure_decoded(&mut self, cx: &mut Context<Self>) {
         if self.decode_task.is_some() || self.decode_plan().is_empty() {
             return;
         }
@@ -961,7 +961,7 @@ impl PageCache {
     /// placeholders). The settled window survives, so a later
     /// ensure_decoded / set_visible_range resumes decoding
     /// the same neighbourhood.
-    pub(crate) fn cancel_decode(&mut self, cx: &mut Context<Self>) {
+    pub fn cancel_decode(&mut self, cx: &mut Context<Self>) {
         self.decode_task = None;
         self.settle_task = None;
         self.settle_task_seq = 0;
@@ -985,13 +985,13 @@ fn to_render_image(page: DecodedPage) -> Option<Arc<RenderImage>> {
 
 /// Decode the retained thumb tier of path (blocking; call on
 /// the background executor). None on any failure.
-pub(crate) fn decode_thumb(path: &Path) -> Option<DecodedPage> {
+pub fn decode_thumb(path: &Path) -> Option<DecodedPage> {
     decode_page(path, THUMB_DECODE_EDGE).ok()
 }
 
 /// Decode the full tier of path (blocking; call on the
 /// background executor). None on any failure.
-pub(crate) fn decode_full(path: &Path) -> Option<DecodedPage> {
+pub fn decode_full(path: &Path) -> Option<DecodedPage> {
     decode_page(path, MAX_DECODE_EDGE).ok()
 }
 
