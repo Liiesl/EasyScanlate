@@ -22,8 +22,9 @@
 //!
 //! The Window project entries are generated for the eight
 //! Ctrl+2..9 document slots and disabled past the current
-//! project count; P4-03 feeds the real count through
-//! ShellTabPolicy without changing this builder.
+//! project count; since P4-03 (#122) that count is the real
+//! open document tab count, fed through ShellTabPolicy
+//! without changing this builder.
 
 use gpui_kit::*;
 
@@ -139,7 +140,7 @@ fn window_menu(tabs: &ShellTabPolicy) -> Menu {
         MenuItem::action("Home", SelectTab { selection: TabSelect::Home }),
     ];
     // ctrl+2..9 slots: eight document positions, disabled past
-    // the current project count (placeholder tabs today).
+    // the current project count (open document tabs, P4-03).
     for ix in 0..8 {
         items.push(
             MenuItem::action(
