@@ -205,6 +205,10 @@ mod tests {
             config,
             recorded: host_recorded,
         });
+        // Production mounts the pill under Root, whose rem anchor is
+        // the 12pt ui_font_size default. Pin the host to the same
+        // anchor so the scaled Iced geometry matches the click maths.
+        vcx.update(|window, _cx| window.set_rem_size(px(12.)));
         vcx.update(|window, cx| window.render_frame(cx));
         vcx.run_until_parked();
         (recorded, vcx)

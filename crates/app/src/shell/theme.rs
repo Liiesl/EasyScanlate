@@ -886,9 +886,11 @@ mod tests {
                     crate::shell::scale::s(crate::shell::scale::TEXT_LABEL),
                 )
                 .to_pixels(theme.font_size);
-                assert_eq!(
-                    label,
-                    px(11.0 * size as f32 / crate::shell::scale::BASE_FONT_SIZE)
+                let expected =
+                    px(11.0 * size as f32 / crate::shell::scale::BASE_FONT_SIZE);
+                assert!(
+                    (f32::from(label) - f32::from(expected)).abs() < 0.001,
+                    "label {label:?} should resolve to {expected:?}"
                 );
 
                 assert_eq!(theme.mode, settings.theme_mode());
