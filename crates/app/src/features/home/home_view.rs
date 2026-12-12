@@ -81,6 +81,7 @@ use super::rows::{
 use super::sidebar::HomeSidebar;
 use super::states::{HomeErrorState, HomeListState, HomeLoadingState};
 use crate::features::project::commands::OpenProject;
+use crate::shell::scale::{self, TEXT_TITLE};
 use crate::shell::theme::{panel_bg, panel_text};
 
 /// Max rows shown in the Recent view (legacy `.take(10)`; the store
@@ -1153,7 +1154,7 @@ impl HomeView {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .gap(px(2.))
+                .gap(scale::s(2.))
                 .overflow_y_scroll()
                 .track_scroll(&self.list_scroll)
                 .children(row_elements)
@@ -1165,14 +1166,14 @@ impl HomeView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .gap(px(16.))
-            .p(px(16.))
-            .rounded(px(12.))
+            .gap(scale::s(16.))
+            .p(scale::s(16.))
+            .rounded(scale::s(12.))
             .overflow_hidden()
             .bg(panel_bg())
             .child(
                 div()
-                    .text_size(px(22.))
+                    .text_size(scale::s(TEXT_TITLE))
                     .text_color(panel_text())
                     .child(title),
             )
@@ -1182,7 +1183,7 @@ impl HomeView {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .gap(px(6.))
+                    .gap(scale::s(6.))
                     .child(ProjectListHeader::new(show_series))
                     .child(body),
             )

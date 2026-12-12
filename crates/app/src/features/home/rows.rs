@@ -34,6 +34,7 @@ use gpui_kit::*;
 
 use super::home_view::HomeSelection;
 use super::interactions::RowAction;
+use crate::shell::scale::{self, TEXT_BODY, TEXT_NAV};
 use crate::shell::theme::{header_bg, panel_muted, panel_text, row_hover, selected_bg};
 
 /// Column labels, mirroring the legacy Home table header.
@@ -45,17 +46,18 @@ const HEADER_LAST_OPENED: &str = "Last Opened";
 
 /// Fixed column widths, legacy `ui/src/home.rs` parity (SIZE_W,
 /// SERIES_W, REL_W). Name and Path split the remaining width 1:2.
-const SIZE_W: Pixels = px(80.);
-const SERIES_W: Pixels = px(150.);
-const LAST_OPENED_W: Pixels = px(140.);
-/// Text size shared by the header and the row cells.
-const TABLE_TEXT_SIZE: Pixels = px(12.);
-/// Row padding and gap (legacy row padding 10, spacing 8).
-const ROW_PADDING_X: Pixels = px(10.);
-const ROW_PADDING_Y: Pixels = px(10.);
-const COLUMN_GAP: Pixels = px(8.);
-const ROW_RADIUS: Pixels = px(6.);
-const HEADER_RADIUS: Pixels = px(8.);
+const SIZE_W: Rems = scale::s(80.);
+const SERIES_W: Rems = scale::s(150.);
+const LAST_OPENED_W: Rems = scale::s(140.);
+/// Text size shared by the header and the row cells (legacy scale::s(12)).
+const TABLE_TEXT_SIZE: Rems = scale::s(TEXT_BODY);
+/// Row padding and gap (legacy row padding 10, spacing 8), in rem so
+/// they follow the ui_font_size rem anchor (P8 TH-01).
+const ROW_PADDING_X: Rems = scale::s(10.);
+const ROW_PADDING_Y: Rems = scale::s(10.);
+const COLUMN_GAP: Rems = scale::s(8.);
+const ROW_RADIUS: Rems = scale::s(6.);
+const HEADER_RADIUS: Rems = scale::s(8.);
 
 /// Empty-state copy for the Recent view (legacy wording).
 pub(crate) const EMPTY_RECENTS: &str = "No recent projects. Create or open one to begin.";
@@ -286,8 +288,8 @@ impl RenderOnce for ProjectListHeader {
             .flex()
             .items_center()
             .gap(COLUMN_GAP)
-            .px(px(12.))
-            .py(px(10.))
+            .px(scale::s(12.))
+            .py(scale::s(10.))
             .rounded(HEADER_RADIUS)
             .bg(header_bg())
             .text_size(TABLE_TEXT_SIZE)
@@ -343,7 +345,7 @@ impl RenderOnce for HomeEmptyState {
             .min_h_0()
             .items_center()
             .justify_center()
-            .text_size(px(13.))
+            .text_size(scale::s(TEXT_NAV))
             .text_color(panel_muted())
             .child(self.message)
     }
@@ -353,9 +355,13 @@ impl RenderOnce for HomeEmptyState {
 mod tests {
     use super::{
         EMPTY_RECENTS, EMPTY_SERIES, HEADER_LAST_OPENED, HEADER_NAME, HEADER_PATH, HEADER_SERIES,
-        HEADER_SIZE, HomeEmptyState, file_size_display, format_size, project_row_id,
+        HEADER_SIZE, HomeEmptyState, LAST_OPENED_W, SERIES_W, SIZE_W, TABLE_TEXT_SIZE,
+        file_size_display, format_size, project_row_id,
     };
+    use gpui_kit::px;
+
     use crate::features::home::home_view::HomeSelection;
+    use crate::shell::scale::{self, TEXT_BODY};
 
     #[test]
     fn row_id_is_stable_and_path_based() {
@@ -392,6 +398,28 @@ mod tests {
         assert_eq!(format_size(340 * 1024), "340 KB");
         assert_eq!(format_size(1024 * 1024 + 1024 * 1024 / 5), "1.2 MB");
         assert_eq!(format_size(3 * 1024 * 1024 * 1024), "3.0 GB");
+    }
+
+    #[test]
+    fn home_columns_and_text_follow_the_iced_scale() {
+        // P8 TH-01: these were literal px; Iced scaled SIZE_W,
+        // SERIES_W, REL_W and the 12pt table text through scale::s.
+        assert_eq!(SIZE_W, scale::s(80.));
+        assert_eq!(SERIES_W, scale::s(150.));
+        assert_eq!(LAST_OPENED_W, scale::s(140.));
+        assert_eq!(TABLE_TEXT_SIZE, scale::s(TEXT_BODY));
+        // The rem length resolves back to the Iced design px at the
+        // default 12pt anchor and grows with the zoom setting.
+        let default_rem = px(12.);
+        assert_eq!(
+            gpui_kit::AbsoluteLength::from(TABLE_TEXT_SIZE).to_pixels(default_rem),
+            px(12.)
+        );
+        let zoomed_rem = px(24.);
+        assert_eq!(
+            gpui_kit::AbsoluteLength::from(TABLE_TEXT_SIZE).to_pixels(zoomed_rem),
+            px(24.)
+        );
     }
 
     #[test]

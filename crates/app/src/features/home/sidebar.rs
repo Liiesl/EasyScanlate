@@ -28,6 +28,7 @@ use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::*;
 
 use super::home_view::HomeSelection;
+use crate::shell::scale::{self, TEXT_NAV};
 use crate::shell::theme::{
     panel_bg, panel_hover, panel_muted, panel_pressed, panel_text, row_hover, selected_bg,
 };
@@ -49,19 +50,20 @@ pub(crate) const OPEN_PROJECT_BUTTON_ID: &str = "home-open-project";
 /// Open Project button label (legacy wording).
 pub(crate) const OPEN_PROJECT_LABEL: &str = "Open Project";
 
-/// Sidebar width / card geometry, matching the legacy Iced values.
-const SIDEBAR_WIDTH: Pixels = px(200.);
-const PANEL_RADIUS: Pixels = px(12.);
-const PANEL_PADDING: Pixels = px(12.);
-const NAV_GAP: Pixels = px(4.);
-const NAV_ITEM_RADIUS: Pixels = px(4.);
-const NAV_ITEM_PADDING_X: Pixels = px(10.);
-const NAV_ITEM_PADDING_Y: Pixels = px(8.);
-const NAV_TEXT_SIZE: Pixels = px(13.);
-const FOOTER_GAP: Pixels = px(8.);
-const FOOTER_BUTTON_RADIUS: Pixels = px(4.);
-const FOOTER_BUTTON_PADDING: Pixels = px(12.);
-const GEAR_BUTTON_SIZE: Pixels = px(36.);
+/// Sidebar width / card geometry, matching the legacy Iced values
+/// through scale::s so the card and its text follow ui_font_size (P8 TH-01).
+const SIDEBAR_WIDTH: Rems = scale::s(200.);
+const PANEL_RADIUS: Rems = scale::s(12.);
+const PANEL_PADDING: Rems = scale::s(12.);
+const NAV_GAP: Rems = scale::s(4.);
+const NAV_ITEM_RADIUS: Rems = scale::s(4.);
+const NAV_ITEM_PADDING_X: Rems = scale::s(10.);
+const NAV_ITEM_PADDING_Y: Rems = scale::s(8.);
+const NAV_TEXT_SIZE: Rems = scale::s(TEXT_NAV);
+const FOOTER_GAP: Rems = scale::s(8.);
+const FOOTER_BUTTON_RADIUS: Rems = scale::s(4.);
+const FOOTER_BUTTON_PADDING: Rems = scale::s(12.);
+const GEAR_BUTTON_SIZE: Rems = scale::s(36.);
 
 /// Stable navigation id for one series filter, derived from the
 /// series name (its identity in the settings index).
@@ -176,16 +178,16 @@ fn series_header(
         .id(SERIES_TOGGLE_ID)
         .flex()
         .items_center()
-        .gap(px(4.))
+        .gap(scale::s(4.))
         .w_full()
-        .px(px(8.))
-        .py(px(6.))
+        .px(scale::s(8.))
+        .py(scale::s(6.))
         .rounded(NAV_ITEM_RADIUS)
         .text_size(NAV_TEXT_SIZE)
         .text_color(text_color)
         .hover(|style| style.text_color(panel_text()))
         .on_click(move |event, window, cx| handler(event, window, cx))
-        .child(Icon::new(icon).with_size(px(14.)))
+        .child(Icon::new(icon).with_size(scale::s(14.)))
         .child(div().child("Series"));
     if focused {
         header = header.bg(row_hover());
@@ -208,9 +210,9 @@ fn footer_button(
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(8.))
+        .gap(scale::s(8.))
         .w_full()
-        .px(px(12.))
+        .px(scale::s(12.))
         .py(FOOTER_BUTTON_PADDING)
         .rounded(FOOTER_BUTTON_RADIUS)
         .bg(panel_hover())
@@ -222,7 +224,7 @@ fn footer_button(
         button = button.track_focus(handle);
     }
     button
-        .child(Icon::new(icon).with_size(px(14.)))
+        .child(Icon::new(icon).with_size(scale::s(14.)))
         .child(label)
 }
 
@@ -302,7 +304,7 @@ impl RenderOnce for HomeSidebar {
             .text_color(panel_text())
             .hover(|style| style.bg(panel_pressed()))
             .on_click(move |event, window, cx| settings_handler(event, window, cx))
-            .child(Icon::new(IconName::Settings).with_size(px(16.)));
+            .child(Icon::new(IconName::Settings).with_size(scale::s(16.)));
 
         let footer = div()
             .flex()
@@ -327,7 +329,7 @@ impl RenderOnce for HomeSidebar {
             .flex_shrink_0()
             .w(SIDEBAR_WIDTH)
             .h_full()
-            .gap(px(12.))
+            .gap(scale::s(12.))
             .p(PANEL_PADDING)
             .rounded(PANEL_RADIUS)
             .overflow_hidden()
@@ -340,9 +342,19 @@ impl RenderOnce for HomeSidebar {
 #[cfg(test)]
 mod tests {
     use super::{
-        NEW_PROJECT_BUTTON_ID, NEW_PROJECT_LABEL, OPEN_PROJECT_BUTTON_ID, OPEN_PROJECT_LABEL,
-        RECENT_ITEM_ID, SIDEBAR_ID, SERIES_TOGGLE_ID, recent_label, series_item_id,
+        NAV_TEXT_SIZE, NEW_PROJECT_BUTTON_ID, NEW_PROJECT_LABEL, OPEN_PROJECT_BUTTON_ID,
+        OPEN_PROJECT_LABEL, RECENT_ITEM_ID, SIDEBAR_ID, SERIES_TOGGLE_ID, SIDEBAR_WIDTH,
+        recent_label, series_item_id,
     };
+    use crate::shell::scale;
+
+    #[test]
+    fn sidebar_geometry_follows_the_iced_scale() {
+        // P8 TH-01: the Iced sidebar was scale::s(200) wide with
+        // scale::s(13) navigation text; both now follow the rem anchor.
+        assert_eq!(SIDEBAR_WIDTH, scale::s(200.));
+        assert_eq!(NAV_TEXT_SIZE, scale::s(13.));
+    }
 
     #[test]
     fn recent_label_includes_count_only_when_nonempty() {

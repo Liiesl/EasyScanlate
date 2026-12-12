@@ -36,6 +36,7 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::*;
 
 use crate::features::project::runs::availability::Availability;
+use crate::shell::scale;
 use crate::features::project::toolbar::tooltip_text;
 
 /// Debug selector for the whole actions bar surface.
@@ -278,7 +279,7 @@ impl RenderOnce for ActionsBar {
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(super::PANEL_BODY_SIZE))
+                .text_size(scale::s(super::PANEL_BODY_SIZE))
                 .text_color(cx.theme().foreground)
                 .truncate()
                 .child(status),

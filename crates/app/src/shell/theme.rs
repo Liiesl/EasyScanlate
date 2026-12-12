@@ -53,7 +53,10 @@
 //! component Root plugin copies `theme.font_size` into the window rem
 //! size before rendering, so setting `font_size` here re-scales every
 //! rem-based helper (`p_2`, `gap_3`, `text_sm`, ...) with no
-//! per-view scaling math. This replaces legacy `scale::s(x)`.
+//! per-view scaling math. Panel/Home design-time sizes that came from
+//! legacy `scale::s(x)` go through [`crate::shell::scale::s`], which
+//! divides by the same 12pt default and therefore reproduces the Iced
+//! pixel value at every zoom (P8 TH-01/TH-03).
 //!
 //! All edits go through `Theme::update` only (guide rule), which
 //! reconciles `colors`/`tokens` and the Base projection and
@@ -721,7 +724,7 @@ mod tests {
     // recursing during expansion (kit lib.rs test-support note).
     use gpui_kit::TestAppContext;
     use gpui_kit::component::Theme;
-    use gpui_kit::px;
+    use gpui_kit::{Pixels, px};
 
     use crate::shell::theme::{
         FALLBACK_ACCENT_DARK, FALLBACK_ACCENT_LIGHT, AuroraSchema, AuroraSettings,
@@ -874,6 +877,18 @@ mod tests {
                 assert_eq!(
                     theme.semantic_tokens().typography.md.size,
                     px(size as f32)
+                );
+                // The P8 TH-01/TH-03 contract: design-time Iced roles
+                // resolve through the same rem anchor as the theme, so
+                // the panel label grows with ui_font_size instead of
+                // staying a literal pixel size.
+                let label: Pixels = gpui_kit::AbsoluteLength::from(
+                    crate::shell::scale::s(crate::shell::scale::TEXT_LABEL),
+                )
+                .to_pixels(theme.font_size);
+                assert_eq!(
+                    label,
+                    px(11.0 * size as f32 / crate::shell::scale::BASE_FONT_SIZE)
                 );
 
                 assert_eq!(theme.mode, settings.theme_mode());

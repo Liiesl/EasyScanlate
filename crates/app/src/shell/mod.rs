@@ -142,6 +142,7 @@ pub(crate) mod menus;
 // dispatch, #119 settings UI); allow dead code until then so the
 // check build stays warning-free without fake callers (same
 // seam as features::project in features/mod.rs).
+pub(crate) mod scale;
 pub(crate) mod services;
 pub(crate) mod update_dialog;
 pub(crate) mod settings_observer;

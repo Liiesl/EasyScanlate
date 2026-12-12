@@ -132,6 +132,7 @@ use modes::{
 };
 use row::{EntryDeleteHandler, EntryMouseDownHandler, EntryRetranslateHandler, row_height};
 use translate_bar::{TranslateBar, build_payload};
+use crate::shell::scale::{self, TEXT_SMALL};
 use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, EDITOR_CARD_TOP, PANEL_LABEL_SIZE};
 
 /// Stable persisted name of the Results panel. Once chosen,
@@ -1283,7 +1284,12 @@ impl Render for ResultsPanel {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().text_size(px(PANEL_LABEL_SIZE)).text_color(muted).child("TRANSLATION"))
+                .child(
+                    div()
+                        .text_size(scale::s(PANEL_LABEL_SIZE))
+                        .text_color(muted)
+                        .child("TRANSLATION"),
+                )
                 .child(div().flex_1())
                 .child(ModeSwitch::new(
                     self.mode,
@@ -1298,7 +1304,12 @@ impl Render for ResultsPanel {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_size(px(PANEL_LABEL_SIZE)).text_color(muted).child("Profile"))
+                    .child(
+                        div()
+                            .text_size(scale::s(PANEL_LABEL_SIZE))
+                            .text_color(muted)
+                            .child("Profile"),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -1345,7 +1356,12 @@ impl Render for ResultsPanel {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_size(px(10.0)).text_color(muted).child("Base"))
+                            .child(
+                                div()
+                                    .text_size(scale::s(TEXT_SMALL))
+                                    .text_color(muted)
+                                    .child("Base"),
+                            )
                             .child(
                                 div()
                                     .debug_selector(|| BASE_PICKER_SELECTOR.to_string())
@@ -1365,7 +1381,12 @@ impl Render for ResultsPanel {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_size(px(10.0)).text_color(muted).child("Target"))
+                            .child(
+                                div()
+                                    .text_size(scale::s(TEXT_SMALL))
+                                    .text_color(muted)
+                                    .child("Target"),
+                            )
                             .child(
                                 div()
                                     .debug_selector(|| TARGET_PICKER_SELECTOR.to_string())

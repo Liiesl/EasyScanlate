@@ -43,6 +43,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::*;
 
+use crate::shell::scale::{self, TEXT_BODY};
 use super::super::commands::EditorViewMode;
 use super::compare::CompareConfig;
 
@@ -101,7 +102,7 @@ impl RenderOnce for ModePill {
         if self.config.manual_active {
             return div()
                 .debug_selector(|| MODE_PILL_SELECTOR.to_string())
-                .w(px(MODE_PILL_WIDTH))
+                .w(scale::s(MODE_PILL_WIDTH))
                 .into_any_element();
         }
         let handler = self.on_mode_change.clone();
@@ -110,14 +111,14 @@ impl RenderOnce for ModePill {
         let idle = cx.theme().foreground;
         let tab_label = |ix: usize, label: &'static str| {
             div()
-                .text_size(px(12.0))
+                .text_size(scale::s(TEXT_BODY))
                 .text_color(if ix == active_ix { active } else { idle })
                 .child(label)
         };
         div()
             .debug_selector(|| MODE_PILL_SELECTOR.to_string())
-            .w(px(MODE_PILL_WIDTH))
-            .p(px(MODE_PILL_PADDING))
+            .w(scale::s(MODE_PILL_WIDTH))
+            .p(scale::s(MODE_PILL_PADDING))
             .child(
                 TabBar::new("viewer-mode-pill")
                     .segmented()

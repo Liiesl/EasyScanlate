@@ -107,6 +107,7 @@ use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::*;
 
 use crate::features::project::model::ProjectModel;
+use crate::shell::scale::{self, TEXT_BODY, TEXT_SMALL};
 use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, PANEL_LABEL_SIZE, PANEL_SMALL_SIZE};
 
 mod row;
@@ -681,20 +682,20 @@ impl Render for LayersPanel {
         let header = div()
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(scale::s(6.0))
             .child(
                 div()
-                    .text_size(px(PANEL_LABEL_SIZE))
+                    .text_size(scale::s(PANEL_LABEL_SIZE))
                     .text_color(muted)
                     .child("LAYERS"),
             )
             .child(
                 div()
-                    .rounded(px(10.0))
+                    .rounded(scale::s(10.0))
                     .bg(cx.theme().muted.opacity(0.35))
-                    .px(px(6.0))
-                    .py(px(1.0))
-                    .text_size(px(PANEL_SMALL_SIZE))
+                    .px(scale::s(6.0))
+                    .py(scale::s(1.0))
+                    .text_size(scale::s(PANEL_SMALL_SIZE))
                     .child(SharedString::from(format!("{}", self.rows.len()))),
             )
             .child(div().flex_1())
@@ -712,8 +713,8 @@ impl Render for LayersPanel {
                             })
                             .checked(self.show_inpaint)
                             .tooltip("Show inpaint layers")
-                            .w(px(24.0))
-                            .h(px(24.0))
+                            .w(scale::s(24.0))
+                            .h(scale::s(24.0))
                             .on_click(cx.listener(|this, checked, _window, cx| {
                                 this.request_show_inpaint(*checked, cx);
                             })),
@@ -754,8 +755,13 @@ impl Render for LayersPanel {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().text_size(px(12.0)).child(primary))
-                        .child(div().text_size(px(10.0)).text_color(muted).child(secondary)),
+                        .child(div().text_size(scale::s(TEXT_BODY)).child(primary))
+                        .child(
+                            div()
+                                .text_size(scale::s(TEXT_SMALL))
+                                .text_color(muted)
+                                .child(secondary),
+                        ),
                 ),
             );
         }
@@ -774,18 +780,18 @@ impl Render for LayersPanel {
                                 .w_full()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
-                                .px(px(4.0))
+                                .gap(scale::s(6.0))
+                                .px(scale::s(4.0))
                                 .child(
                                     div()
-                                        .text_size(px(PANEL_LABEL_SIZE))
+                                        .text_size(scale::s(PANEL_LABEL_SIZE))
                                         .text_color(cx.theme().muted_foreground)
                                         .child(name),
                                 )
                                 .child(div().flex_1())
                                 .child(
                                     div()
-                                        .text_size(px(PANEL_SMALL_SIZE))
+                                        .text_size(scale::s(PANEL_SMALL_SIZE))
                                         .text_color(cx.theme().muted_foreground)
                                         .child(SharedString::from(format!(
                                             "{count} patch{}",
@@ -857,7 +863,7 @@ impl Render for LayersPanel {
         );
         card = card.child(
             div()
-                .text_size(px(9.0))
+                .text_size(scale::s(9.0))
                 .text_color(cx.theme().muted_foreground)
                 .child("Inpaint • Notes (layers)"),
         );
