@@ -3749,8 +3749,8 @@ mod tests {
             "actions row starts at the Viewer slot: actions {actions:?}, viewer {viewer:?}"
         );
         assert!(
-            right(&actions) >= right(&styling) - 0.5,
-            "actions row spans through the Styling column: actions {actions:?}, styling {styling:?}"
+            (right(&styling) - right(&actions) - 6.0).abs() < 1.0,
+            "actions row spans the Styling card (to its 6px dock margin): actions {actions:?}, styling {styling:?}"
         );
         assert!(
             bottom(&actions) <= top(&viewer) + 0.5,
