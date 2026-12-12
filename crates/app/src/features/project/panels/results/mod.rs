@@ -71,7 +71,11 @@
 //! runs). Picker writes go straight through: profile picks
 //! select on the ProjectModel, model picks select on the
 //! shared TranslationSession, each in the same subscription
-//! that reports the pick.
+//! that reports the pick. Every pick and mode switch reports
+//! the legacy status line through ProjectModel::set_status,
+//! and a base/target collision is refused with Iced's
+//! "Base and target must differ." instead of rewriting the
+//! target (RES-06, #383).
 //!
 //! Translation failures (#297) land here too: the editor
 //! pushes the run's retained per-entry failures and its
@@ -273,8 +277,9 @@ pub(crate) struct ResultsPanel {
     /// Model selection last pushed to the combobox.
     synced_model_selection: Option<ModelValue>,
     /// Set by the session observer (selection changes carry
-    /// no session event); the next frame's sync guard
-    /// consumes it.
+    /// no session event) and by refused or base-changing
+    /// picks (no model event re-derives the target options);
+    /// the next frame's sync guard consumes it.
     controls_dirty: bool,
     focus_handle: FocusHandle,
     scroll_handle: VirtualListScrollHandle,
@@ -334,6 +339,31 @@ fn current_model_selection(
 /// selected, then reported as `Profile: {name} (created)`.
 pub(crate) fn profile_created_status(name: &str) -> String {
     format!("Profile: {name} (created)")
+}
+
+/// The refusal Iced writes when a pick would make the base and
+/// target the same profile (`handle_base_select` /
+/// `handle_target_select` in `src/app/translation.rs`): the
+/// pick is dropped and the previous selection kept.
+pub(crate) const BASE_TARGET_CONFLICT_STATUS: &str = "Base and target must differ.";
+
+/// Legacy status line after a successful base pick
+/// (`handle_base_select`): `Base: {name}`.
+pub(crate) fn base_selected_status(name: &str) -> String {
+    format!("Base: {name}")
+}
+
+/// Legacy status line after a successful target pick
+/// (`handle_target_select`): `Target: {resolved label}`.
+pub(crate) fn target_selected_status(label: &str) -> String {
+    format!("Target: {label}")
+}
+
+/// Legacy status line after the Edit-mode profile picker
+/// selects (`src/app/profile.rs` `handle_select`):
+/// `Profile: {name}`.
+pub(crate) fn profile_selected_status(name: &str) -> String {
+    format!("Profile: {name}")
 }
 
 impl ResultsPanel {
@@ -564,6 +594,18 @@ impl ResultsPanel {
     #[cfg(test)]
     pub(crate) fn profile_select(&self) -> &Entity<ProfileSelectState> {
         &self.profile_select
+    }
+
+    /// The retained translate-mode base picker state.
+    #[cfg(test)]
+    pub(crate) fn base_select(&self) -> &Entity<ProfileSelectState> {
+        &self.base_select
+    }
+
+    /// The retained translate-mode target picker state.
+    #[cfg(test)]
+    pub(crate) fn target_select(&self) -> &Entity<TargetSelectState> {
+        &self.target_select
     }
 
     /// The retained merged model combobox state.
@@ -876,6 +918,11 @@ impl ResultsPanel {
     /// language, base, and target are retained fields and
     /// survive the switch unchanged in either direction.
     pub(crate) fn set_mode(&mut self, mode: ResultsPanelMode, cx: &mut Context<Self>) {
+        // Legacy handle_panel_mode reports the mode before it
+        // checks for a real switch, so re-clicking the active
+        // tab still writes the status line (RES-06, #383).
+        self.model
+            .update(cx, |model, cx| model.set_status(mode.status_line(), cx));
         if self.mode == mode {
             return;
         }
@@ -935,37 +982,151 @@ impl ResultsPanel {
         cx.notify();
     }
 
-    /// Base picker commitment: store the choice, and move a
-    /// target that now equals the base back to the virtual
-    /// placeholder for the current language.
+    /// Base picker commitment (legacy `handle_base_select` in
+    /// `src/app/translation.rs`): store the choice and report
+    /// `Base: {name}`. A pick that would equal the current
+    /// target is refused with `Base and target must differ.`
+    /// and both selections are kept — a base pick never
+    /// rewrites the target (RES-06, #383). Unknown ids and a
+    /// project without images are silent no-ops, like Iced.
     pub(crate) fn apply_base_pick(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         // Picker interaction commits any open edit draft
         // first (#131 blur-by-interaction; see edit.rs).
         self.commit_edit_session_deferred(cx);
-        if self.base == Some(id) {
+        let picked = {
+            let state = self.model.read(cx);
+            let project = state.project();
+            if project.image_count() == 0 {
+                return;
+            }
+            let Some(picked) = project
+                .profiles
+                .iter()
+                .find(|profile| profile.id == id)
+                .map(|profile| profile.name.clone())
+            else {
+                return;
+            };
+            picked
+        };
+        let conflict = match &self.target {
+            TargetProfileSelection::Existing(target) => *target == id,
+            TargetProfileSelection::AutoPlaceholder(placeholder) => {
+                placeholder.as_str() == picked.as_str()
+            }
+        };
+        if conflict {
+            self.refuse_base_target_pick(cx);
             return;
         }
+        let changed = self.base != Some(id);
         self.base = Some(id);
-        let resolved = self.target_profile(cx);
-        if resolved == TargetProfileSelection::Existing(id) {
-            self.target = default_target(self.translate_lang.as_str());
+        self.model.update(cx, |model, cx| {
+            model.set_status(base_selected_status(&picked), cx)
+        });
+        if changed {
+            // The target options drop the new base and offer
+            // the previous one again; the drift guard
+            // re-derives them on the next frame.
+            self.controls_dirty = true;
+            self.rebuild(cx);
         }
-        self.rebuild(cx);
         cx.notify();
     }
 
-    /// Target picker commitment.
+    /// Target picker commitment (legacy `handle_target_select`
+    /// in `src/app/translation.rs`): resolve a virtual
+    /// placeholder that now names a real profile, refuse a
+    /// target that equals the base with the legacy status
+    /// line, and report every accepted pick as
+    /// `Target: {label}` (RES-06, #383). Unknown ids and a
+    /// project without images are silent no-ops, like Iced.
     pub(crate) fn apply_target_pick(
         &mut self,
         selection: TargetProfileSelection,
         cx: &mut Context<Self>,
     ) {
         self.commit_edit_session_deferred(cx);
-        if self.target != selection {
-            self.target = selection;
-            self.rebuild(cx);
-            cx.notify();
+        let Some(base) = self.base_profile(cx) else {
+            return;
+        };
+        let base_name = {
+            let state = self.model.read(cx);
+            state
+                .project()
+                .profiles
+                .iter()
+                .find(|profile| profile.id == base)
+                .map(|profile| profile.name.clone())
+        };
+        match &selection {
+            TargetProfileSelection::Existing(id) => {
+                if *id == base {
+                    self.refuse_base_target_pick(cx);
+                    return;
+                }
+                let exists = self
+                    .model
+                    .read(cx)
+                    .project()
+                    .profiles
+                    .iter()
+                    .any(|profile| profile.id == *id);
+                if !exists {
+                    return;
+                }
+            }
+            TargetProfileSelection::AutoPlaceholder(placeholder) => {
+                if base_name.as_deref() == Some(placeholder.as_str()) {
+                    self.refuse_base_target_pick(cx);
+                    return;
+                }
+            }
         }
+        let resolved = match &selection {
+            TargetProfileSelection::AutoPlaceholder(placeholder) => {
+                let state = self.model.read(cx);
+                match state.project().profiles.find_by_name(placeholder) {
+                    Some(id) if id != base => TargetProfileSelection::Existing(id),
+                    _ => selection.clone(),
+                }
+            }
+            _ => selection.clone(),
+        };
+        let label = match &resolved {
+            TargetProfileSelection::Existing(id) => self
+                .model
+                .read(cx)
+                .project()
+                .profiles
+                .iter()
+                .find(|profile| profile.id == *id)
+                .map(|profile| profile.name.clone())
+                .unwrap_or_default(),
+            TargetProfileSelection::AutoPlaceholder(name) => name.clone(),
+        };
+        let changed = self.target != resolved;
+        self.target = resolved;
+        self.model.update(cx, |model, cx| {
+            model.set_status(target_selected_status(&label), cx)
+        });
+        if changed {
+            self.rebuild(cx);
+        }
+        cx.notify();
+    }
+
+    /// Refuse a pick that would make base and target the same
+    /// profile, as Iced does: report the legacy line, keep both
+    /// selections, and re-align the retained pickers on the
+    /// next frame (a Select confirm has already moved the
+    /// rejected value into its own state).
+    fn refuse_base_target_pick(&mut self, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, cx| {
+            model.set_status(BASE_TARGET_CONFLICT_STATUS, cx)
+        });
+        self.controls_dirty = true;
+        cx.notify();
     }
 
     /// Language picker commitment.
@@ -998,13 +1159,32 @@ impl ResultsPanel {
 
     /// Profile picker commitment: commit any open edit
     /// draft first (it belongs to the pre-pick selected
-    /// profile), then select on the shared model. The
-    /// model event rebuilds the row snapshot and the sync
-    /// guard re-aligns this picker by value.
+    /// profile), then select on the shared model and report
+    /// the legacy `Profile: {name}` status (RES-06, #383).
+    /// The model event rebuilds the row snapshot and the sync
+    /// guard re-aligns this picker by value; unknown ids and a
+    /// project without images are silent no-ops, like Iced.
     pub(crate) fn apply_profile_pick(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         self.commit_edit_session_deferred(cx);
+        let picked = {
+            let state = self.model.read(cx);
+            let project = state.project();
+            if project.image_count() == 0 {
+                return;
+            }
+            let Some(picked) = project
+                .profiles
+                .iter()
+                .find(|profile| profile.id == id)
+                .map(|profile| profile.name.clone())
+            else {
+                return;
+            };
+            picked
+        };
         self.model.update(cx, |model, cx| {
             model.select_profile(id, cx);
+            model.set_status(profile_selected_status(&picked), cx);
         });
     }
 
@@ -1194,9 +1374,10 @@ impl ResultsPanel {
 
     /// Align the retained picker states with the model and
     /// session by value. Runs from the model/session
-    /// subscriptions (window in hand) and, for the
-    /// event-less session selection path, from the render
-    /// drift guard when controls_dirty is set. Snapshot
+    /// subscriptions (window in hand) and from the render
+    /// drift guard when controls_dirty is set (event-less
+    /// session selections and refused or base-changing
+    /// picks). Snapshot
     /// comparisons keep ordinary notifications write-free:
     /// items are replaced only when the underlying lists
     /// change, and selections only when the committed value
@@ -1857,6 +2038,11 @@ mod tests {
         vcx.run_until_parked();
     }
 
+    /// The retained status line the actions bar paints.
+    fn model_status(model: &Entity<ProjectModel>, cx: &mut TestAppContext) -> String {
+        model.update(cx, |model, _cx| model.status().to_string())
+    }
+
     fn row_texts(cx: &mut TestAppContext, panel: &Entity<ResultsPanel>) -> Vec<String> {
         panel.update(cx, |panel, _cx| {
             panel
@@ -2306,6 +2492,123 @@ mod tests {
             "Edit rows have no base/target columns"
         );
         assert_eq!(row_texts(cx, &panel)[0], "third alpha");
+    }
+
+    /// Acceptance (RES-06, #383): a pick that would make the
+    /// base and target the same profile is refused with Iced's
+    /// status line and keeps both selections instead of
+    /// rewriting the target, and every accepted pick and mode
+    /// switch writes the legacy status line. The retained
+    /// pickers snap back to the committed values after a
+    /// refused pick (a Select confirm already moved the
+    /// rejected value into its own state).
+    #[gpui_kit::test]
+    fn pickers_refuse_base_target_conflict_and_report_status(
+        cx: &mut TestAppContext,
+    ) {
+        let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let base = model.update(cx, |model, cx| model.create_profile("Base", cx));
+        let target = model.update(cx, |model, cx| model.create_profile("Target", cx));
+        let session = session_on(cx);
+        let (panel, mut vcx) = panel_with_session_on(cx, model.clone(), session);
+        draw(&mut vcx);
+
+        // Every mode switch reports the legacy wording, even a
+        // re-click of the already-active tab (handle_panel_mode
+        // writes the line before its no-op guard).
+        panel.update(cx, |panel, cx| panel.set_mode(ResultsPanelMode::Translate, cx));
+        assert_eq!(
+            model_status(&model, cx),
+            "Translate mode: base → target.",
+            "Translate mode reports the legacy status"
+        );
+        model.update(cx, |model, cx| model.set_status("scratch", cx));
+        panel.update(cx, |panel, cx| panel.set_mode(ResultsPanelMode::Translate, cx));
+        assert_eq!(
+            model_status(&model, cx),
+            "Translate mode: base → target.",
+            "a re-click of the active mode still reports it"
+        );
+
+        // Accepted picks report the chosen profile (legacy
+        // "Base: {name}" / "Target: {label}").
+        panel.update(cx, |panel, cx| panel.apply_base_pick(base, cx));
+        assert_eq!(model_status(&model, cx), "Base: Base");
+        panel.update(cx, |panel, cx| {
+            panel.apply_target_pick(TargetProfileSelection::Existing(target), cx)
+        });
+        assert_eq!(model_status(&model, cx), "Target: Target");
+
+        // Picking the current target as base is refused, not
+        // silently accepted with the target rewritten.
+        panel.update(cx, |panel, cx| panel.apply_base_pick(target, cx));
+        assert_eq!(model_status(&model, cx), "Base and target must differ.");
+        let (base_now, target_now) =
+            panel.update(cx, |panel, cx| (panel.base_profile(cx), panel.target_profile(cx)));
+        assert_eq!(base_now, Some(base), "the refused base pick keeps the base");
+        assert_eq!(
+            target_now,
+            TargetProfileSelection::Existing(target),
+            "the refused base pick never rewrites the target"
+        );
+
+        // The base picker already shows the rejected profile;
+        // the next frame re-aligns it to the committed base.
+        let base_select = panel.update(cx, |panel, _cx| panel.base_select().clone());
+        vcx.update(|window, cx| {
+            base_select.update(cx, |state, cx| {
+                state.set_selected_value(&target, window, cx);
+            });
+        });
+        draw(&mut vcx);
+        let shown = base_select.update(cx, |state, _cx| state.selected_value().copied());
+        assert_eq!(shown, Some(base), "the base picker snaps back");
+
+        // The same refusal applies to a target equal to the
+        // base (stale confirms still route through this seam).
+        panel.update(cx, |panel, cx| {
+            panel.apply_target_pick(TargetProfileSelection::Existing(base), cx)
+        });
+        assert_eq!(model_status(&model, cx), "Base and target must differ.");
+        let target_now = panel.update(cx, |panel, cx| panel.target_profile(cx));
+        assert_eq!(
+            target_now,
+            TargetProfileSelection::Existing(target),
+            "the refused target pick keeps the target"
+        );
+
+        // Unknown ids are silent no-ops with no status write.
+        panel.update(cx, |panel, cx| {
+            panel.apply_base_pick(ProfileId(999), cx);
+            panel.apply_target_pick(TargetProfileSelection::Existing(ProfileId(999)), cx);
+        });
+        assert_eq!(
+            model_status(&model, cx),
+            "Base and target must differ.",
+            "unknown ids leave the status untouched"
+        );
+        let (base_now, target_now) =
+            panel.update(cx, |panel, cx| (panel.base_profile(cx), panel.target_profile(cx)));
+        assert_eq!(base_now, Some(base));
+        assert_eq!(target_now, TargetProfileSelection::Existing(target));
+
+        // The Edit-mode profile pick reports "Profile: {name}"
+        // and selects on the model.
+        panel.update(cx, |panel, cx| panel.apply_profile_pick(base, cx));
+        assert_eq!(model_status(&model, cx), "Profile: Base");
+        let selected = model.update(cx, |model, _cx| model.project().profiles.selected_id());
+        assert_eq!(selected, base, "the profile pick writes through");
+
+        // Edit mode reports its legacy line on every switch.
+        panel.update(cx, |panel, cx| panel.set_mode(ResultsPanelMode::Edit, cx));
+        assert_eq!(model_status(&model, cx), "Edit mode: single profile.");
+        model.update(cx, |model, cx| model.set_status("scratch", cx));
+        panel.update(cx, |panel, cx| panel.set_mode(ResultsPanelMode::Edit, cx));
+        assert_eq!(
+            model_status(&model, cx),
+            "Edit mode: single profile.",
+            "a re-click of the active mode still reports it"
+        );
     }
 
     /// Acceptance (#126): a language pick re-points a still
