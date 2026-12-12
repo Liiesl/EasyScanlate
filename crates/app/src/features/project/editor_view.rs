@@ -4343,6 +4343,9 @@ mod tests {
         cx.update(init_app);
         let model = cx.new(|_| ProjectModel::new(Project::new()));
         let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        // Build the settings entity before the window: the
+        // VisualTestContext borrows the test app for its lifetime.
+        let settings = cx.new(|_| SettingsState::new(easyscanlate_settings::Settings::default()));
         let (editor, mut vcx) =
             cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
         redraw(&mut vcx);
@@ -4375,7 +4378,6 @@ mod tests {
             })
         };
         let engines = EngineHandle::new();
-        let settings = cx.new(|_| SettingsState::new(easyscanlate_settings::Settings::default()));
         let wiring = EngineWiring::with_producers(
             EngineDispatch::new(engines.clone()),
             settings,
@@ -4459,6 +4461,9 @@ mod tests {
         cx.update(init_app);
         let model = cx.new(|_| ProjectModel::new(Project::new()));
         let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        // Build the settings entity before the window: the
+        // VisualTestContext borrows the test app for its lifetime.
+        let settings = cx.new(|_| SettingsState::new(easyscanlate_settings::Settings::default()));
         let (editor, mut vcx) =
             cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
         redraw(&mut vcx);
@@ -4485,7 +4490,6 @@ mod tests {
         // Wiring without a styling classifier: same refusal and
         // still nothing submitted to the dispatch queue.
         let engines = EngineHandle::new();
-        let settings = cx.new(|_| SettingsState::new(easyscanlate_settings::Settings::default()));
         let wiring = EngineWiring::with_producers(
             EngineDispatch::new(engines.clone()),
             settings,
