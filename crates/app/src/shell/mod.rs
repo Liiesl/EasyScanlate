@@ -649,19 +649,12 @@ impl AppShell {
             startup.initial_mmtl_path.clone()
         };
         // Project command seam (P4-05): editor command events
-        // are recorded for their consumer (P4-02/runs), and
-        // editor changes refresh the native menu policies.
+        // are routed by on_project_command_event (opens defer to
+        // the pending-open funnel, #253), and editor changes
+        // refresh the native menu policies.
         let project_command_subscription =
             cx.subscribe(&project_editor, |this, _editor, event: &ProjectCommandEvent, cx| {
-                // The rail/actions Settings buttons report through the editor
-                // (render-top opens the Root dialog; #264). Every other
-                // command still lands in the pending-command seam.
-                if matches!(event, ProjectCommandEvent::OpenSettingsRequested) {
-                    this.pending_settings_open = true;
-                } else {
-                    this.pending_project_command = Some(event.clone());
-                }
-                cx.notify();
+                this.on_project_command_event(event, cx);
             });
         let project_observe_subscription =
             cx.observe(&project_editor, |this, _editor, cx| {
@@ -905,6 +898,32 @@ impl AppShell {
     #[allow(dead_code)]
     pub(crate) fn pending_project_command(&self) -> Option<&ProjectCommandEvent> {
         self.pending_project_command.as_ref()
+    }
+
+    /// ProjectEditor command events, shared by the boot editor
+    /// and every document-tab editor (P4-05): an OpenProject
+    /// request (#253) enters the same pending-open funnel as a
+    /// Home open, so Ctrl+O opens a tab instead of replacing
+    /// the requesting model; Settings opens the Root dialog;
+    /// every other command lands in the pending-command seam.
+    /// The funnel is deferred to render because the subscription
+    /// carries no Window for building the tab editor.
+    fn on_project_command_event(&mut self, event: &ProjectCommandEvent, cx: &mut Context<Self>) {
+        match event {
+            ProjectCommandEvent::OpenProjectRequested { path } => {
+                self.opened_project_path =
+                    Some(SharedString::from(path.to_string_lossy().into_owned()));
+                self.pending_open_paths.push(path.clone());
+                self.set_active_view(ActiveView::Editor, cx);
+            }
+            ProjectCommandEvent::OpenSettingsRequested => {
+                self.pending_settings_open = true;
+            }
+            _ => {
+                self.pending_project_command = Some(event.clone());
+            }
+        }
+        cx.notify();
     }
 
     /// Home semantic events (P4-01): opening a project
@@ -1172,12 +1191,7 @@ impl AppShell {
         });
         let command_subscription =
             cx.subscribe(&editor, |this, _editor, event: &ProjectCommandEvent, cx| {
-                if matches!(event, ProjectCommandEvent::OpenSettingsRequested) {
-                    this.pending_settings_open = true;
-                } else {
-                    this.pending_project_command = Some(event.clone());
-                }
-                cx.notify();
+                this.on_project_command_event(event, cx);
             });
         let id = DocumentTabId(self.next_document_tab_id);
         self.next_document_tab_id += 1;
@@ -2486,6 +2500,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
+
         let picked = dir.join("picked.mmtl");
         std::fs::write(&picked, b"x").expect("temp project file");
 
@@ -2522,6 +2537,113 @@ mod tests {
             Some(expected),
             "the picked path lands in the new tab"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Open Project never replaces the active model (issue
+    /// #253): with tab A dirty, the Ctrl+O path (the editor
+    /// picker continuation requesting tab B) opens B alongside
+    /// A; A keeps its stable id, dirty flag, and content.
+    /// Picking A again dedups to its existing tab instead of
+    /// reloading over the edit.
+    #[gpui_kit::test]
+    fn open_project_request_opens_new_tab_and_keeps_dirty_tab(cx: &mut TestAppContext) {
+        use super::tab_bar::DocumentTabId;
+
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        cx.update(|window, cx| window.render_frame(cx));
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-shell-open-new-tab-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        let first_path = dir.join("first.mmtl");
+        let second_path = dir.join("second.mmtl");
+        let page_path = dir.join("page.png");
+        std::fs::write(&first_path, b"x").expect("first fixture");
+        std::fs::write(&second_path, b"x").expect("second fixture");
+        let page = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 255, 255, 255]));
+        image::DynamicImage::ImageRgba8(page)
+            .save(&page_path)
+            .expect("write tiny png");
+
+        // Tab A through the same shell seam every open funnels
+        // into once a path is at hand.
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_document_path(window, first_path.clone(), cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+
+        let first_model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("tab A model exists");
+        first_model.update(cx, |model, cx| {
+            model.add_image(page_path.to_string_lossy().into_owned(), 2.0, 2.0, cx);
+            let _ = model.set_series(Some("Keep Me".to_owned()), cx);
+        });
+        cx.run_until_parked();
+        assert!(first_model.read_with(cx, |model, _cx| model.is_dirty()));
+        let first_editor = shell.read_with(cx, |shell, _cx| shell.active_project_editor().clone());
+
+        // Ctrl+O on tab A: the picker would return second_path
+        // and its continuation requests the shell open it.
+        first_editor.update(cx, |editor, cx| editor.request_open_project_path(second_path, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            2,
+            "opening B adds a tab instead of replacing A"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_document_ix()),
+            Some(1),
+            "the newly opened tab is active"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_id(0)),
+            Some(DocumentTabId(1)),
+            "tab A keeps its stable id"
+        );
+        first_model.update(cx, |model, _cx| {
+            assert!(model.is_dirty(), "opening B leaves tab A dirty");
+            assert_eq!(model.project().series(), Some("Keep Me"));
+            assert_eq!(model.project().image_count(), 1, "content intact");
+        });
+
+        // Picking A again (same path) dedups to the existing
+        // tab: no third tab, A active again, edit intact.
+        first_editor.update(cx, |editor, cx| editor.request_open_project_path(first_path, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            2,
+            "same-path open dedups instead of adding a tab"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.active_document_ix()),
+            Some(0),
+            "dedup activates the existing tab"
+        );
+        first_model.update(cx, |model, _cx| {
+            assert!(model.is_dirty(), "dedup-open preserves dirty");
+            assert_eq!(model.project().series(), Some("Keep Me"));
+            assert_eq!(model.project().image_count(), 1);
+            assert_eq!(model.status().as_str(), "Already open: first");
+        });
 
         let _ = std::fs::remove_dir_all(&dir);
     }
