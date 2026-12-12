@@ -2167,14 +2167,23 @@ impl AppShell {
         {
             let popup_requested = self.update_flow.read(cx).popup_requested();
             let onboarding_completed = self.onboarding_completed();
+            let settings_open = self.settings_view.read(cx).is_open();
+            let new_project_open = self.new_project_dialog.read(cx).is_open();
+            let export_running = self.active_project_editor().read(cx).export_running(cx);
             let suppressed = self.close_pending.is_some()
                 || self.autosave_prompt.is_some()
-                || !onboarding_completed;
+                || !onboarding_completed
+                || settings_open
+                || new_project_open
+                || export_running;
             if update_dialog::update_popup_should_open(
                 popup_requested,
                 self.close_pending.is_some(),
                 self.autosave_prompt.is_some(),
                 onboarding_completed,
+                settings_open,
+                new_project_open,
+                export_running,
                 self.update_dialog_id.is_some(),
             ) {
                 let flow = self.update_flow.clone();

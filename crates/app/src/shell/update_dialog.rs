@@ -52,17 +52,31 @@ pub(crate) const UPDATE_CANCEL_SELECTOR: &str = "shell-update-cancel";
 pub(crate) const UPDATE_RETRY_SELECTOR: &str = "shell-update-retry";
 
 /// Pure popup gate (legacy should_show precedence): the flow
-/// requested the popup, no higher-precedence dialog state is
-/// pending (close confirm, autosave prompt, onboarding), and
-/// the dialog is not already open.
+/// requested the popup and no higher-precedence surface is up
+/// (close confirm, autosave prompt, onboarding, Settings, New
+/// Project, an export run), and the dialog is not already open.
+/// Manage Models and Connect are Settings-nested dialogs, so
+/// settings_open covers them. Legacy also suppressed over the
+/// project-open splash; this port loads a project synchronously,
+/// so there is no loading surface to defer to.
 pub(crate) fn update_popup_should_open(
     popup_requested: bool,
     close_pending: bool,
     autosave_prompt: bool,
     onboarding_completed: bool,
+    settings_open: bool,
+    new_project_open: bool,
+    export_running: bool,
     dialog_open: bool,
 ) -> bool {
-    popup_requested && !close_pending && !autosave_prompt && onboarding_completed && !dialog_open
+    popup_requested
+        && !close_pending
+        && !autosave_prompt
+        && onboarding_completed
+        && !settings_open
+        && !new_project_open
+        && !export_running
+        && !dialog_open
 }
 
 /// Snapshot of the flow fields the dialog renders, cloned out
@@ -375,14 +389,37 @@ mod tests {
 
     #[test]
     fn popup_gate_follows_precedence() {
-        // Requested, nothing pending, onboarding done, closed:
-        // the only opening combination.
-        assert!(update_popup_should_open(true, false, false, true, false));
-        assert!(!update_popup_should_open(false, false, false, true, false));
-        assert!(!update_popup_should_open(true, true, false, true, false));
-        assert!(!update_popup_should_open(true, false, true, true, false));
-        assert!(!update_popup_should_open(true, false, false, false, false));
-        assert!(!update_popup_should_open(true, false, false, true, true));
+        // Requested, nothing pending, onboarding done, no settings/New
+        // Project/export, closed: the only opening combination.
+        assert!(update_popup_should_open(
+            true, false, false, true, false, false, false, false
+        ));
+        assert!(!update_popup_should_open(
+            false, false, false, true, false, false, false, false
+        ));
+        assert!(!update_popup_should_open(
+            true, true, false, true, false, false, false, false
+        ));
+        assert!(!update_popup_should_open(
+            true, false, true, true, false, false, false, false
+        ));
+        assert!(!update_popup_should_open(
+            true, false, false, false, false, false, false, false
+        ));
+        assert!(!update_popup_should_open(
+            true, false, false, true, false, false, false, true
+        ));
+        // Legacy precedence also yields to Settings, New Project and an
+        // in-flight export (DL-06).
+        assert!(!update_popup_should_open(
+            true, false, false, true, true, false, false, false
+        ));
+        assert!(!update_popup_should_open(
+            true, false, false, true, false, true, false, false
+        ));
+        assert!(!update_popup_should_open(
+            true, false, false, true, false, false, true, false
+        ));
     }
 
     #[test]

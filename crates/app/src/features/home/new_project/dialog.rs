@@ -392,8 +392,7 @@ impl NewProjectDialog {
     }
 
     /// Whether this entity currently has a Root-hosted dialog
-    /// layer open (tests and owner diagnostics).
-    #[cfg(test)]
+    /// layer open (owner diagnostics and the update-popup gate).
     pub(crate) fn is_open(&self) -> bool {
         self.dialog_id.is_some()
     }
