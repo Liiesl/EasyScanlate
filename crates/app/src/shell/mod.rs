@@ -2183,16 +2183,30 @@ impl AppShell {
     /// dialog entity is retained by the shell; opening while it
     /// is already open is a no-op in SettingsView::open.
     ///
-    /// The Project tab is bound to the hosted editor's model
-    /// (#261): no project is passed while Home (or the
-    /// onboarding gate) is the active view, so the tab renders
-    /// its empty state instead of the boot editor's model.
+    /// The Project tab (#261) is bound to the hosted editor's
+    /// model; no project is passed while Home (or the onboarding
+    /// gate) is the active view, so the tab renders its empty
+    /// state instead of the boot editor's model. The Advanced
+    /// tab's translation transfer card (#282) receives the same
+    /// active model through its own set_project seam.
     fn open_settings(&self, window: &mut Window, cx: &mut App) {
-        let project = if matches!(self.gated_active_view(), ActiveView::Editor) {
+        // Hand the Advanced tab's translation transfer card the
+        // active project model (the settings shell owns none of
+        // its own); Home/Onboarding pass None so the card shows
+        // its open-a-project copy.
+        let project = if self.active_view() == ActiveView::Editor {
             Some(self.active_project_editor().read(cx).model().clone())
         } else {
             None
         };
+        let advanced_tab = self
+            .settings_view
+            .read(cx)
+            .advanced_tab()
+            .clone();
+        advanced_tab.update(cx, |tab, cx| {
+            tab.set_project(window, project.clone(), cx);
+        });
         let settings_view = self.settings_view.clone();
         settings_view.update(cx, |view, cx| view.set_project(project, window, cx));
         SettingsView::open(
@@ -3365,6 +3379,44 @@ mod tests {
             );
         });
     }
+
+    /// #262: opening Settings hands the Advanced tab's
+    /// translation transfer card the active document project,
+    /// so its export/import actions always act on the project
+    /// the editor is showing (Home/Onboarding pass None).
+    #[gpui_kit::test]
+    fn settings_open_wires_the_active_project_into_the_advanced_tab(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(&mut vcx, &shell_focus);
+        let model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("document tab model exists");
+
+        vcx.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.open_settings(window, cx));
+        });
+        cx.run_until_parked();
+        let settings_view = shell.read_with(cx, |shell, _cx| shell.settings_view.clone());
+        assert!(
+            settings_view.read_with(cx, |view, _cx| view.is_open()),
+            "settings dialog opens through Root"
+        );
+        let advanced = settings_view
+            .read_with(cx, |view, _cx| view.advanced_tab().clone());
+        assert_eq!(
+            advanced.read_with(cx, |tab, _cx| tab
+                .project()
+                .map(|project| project.entity_id())),
+            Some(model.entity_id()),
+            "the transfer card receives the active document model"
+        );
+    }
+
     /// Window close guard (P4-04, #123, plan section 3.3): a
     /// dirty window close blocks (simulate_close false) into a
     /// Window request naming the tab; Cancel clears it without

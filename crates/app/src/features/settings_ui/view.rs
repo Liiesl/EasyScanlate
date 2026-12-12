@@ -60,7 +60,11 @@
 //! query is active,
 //! renders the registry descriptors it matches
 //! (registry.rs) -- built lazily at render time, never
-//! pre-built or stored.
+//! pre-built or stored. Each match is a stable, clickable
+//! row (#265): choosing one switches to the field's owning
+//! tab, clears the query so that tab's real controls draw
+//! in place of the result index, and resets the tab body's
+//! retained scroll to its top.
 
 use std::cell::Cell;
 
@@ -108,6 +112,12 @@ pub(crate) const SETTINGS_DIALOG_HEIGHT: Pixels = px(600.);
 
 /// Debug selector for the tab body shell.
 pub(crate) const SETTINGS_BODY_SELECTOR: &str = "settings-tab-body";
+
+/// Prefix of each search-result row's stable element id and debug
+/// selector (#265). Rows are keyed by the descriptor id, so a
+/// result keeps the same identity across queries, renders, and
+/// tab switches; tests and the view use this prefix plus the id.
+pub(crate) const SEARCH_RESULT_SELECTOR_PREFIX: &str = "settings-search-result-";
 
 /// Debug selector / element id of the sidebar "Manage models..."
 /// button that opens the nested Manage Models dialog (#117).
@@ -522,15 +532,39 @@ impl SettingsView {
             .child(button)
     }
 
+    /// The stable debug selector of the search-result row for
+    /// `field` (#265): the shared prefix plus the descriptor id.
+    fn search_result_selector(field: &registry::FieldDescriptor) -> String {
+        format!("{SEARCH_RESULT_SELECTOR_PREFIX}{}", field.id)
+    }
+
+    /// Open one search result (#265): switch to the owning tab,
+    /// reset that tab's retained scroll to the top so its field
+    /// area is shown from the start, and clear the query so the
+    /// retained tab body -- with the matching real control --
+    /// replaces the result index. The search input stays mounted
+    /// for the next query.
+    fn open_search_result(
+        &mut self,
+        field: &'static registry::FieldDescriptor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_tab(field.tab, cx);
+        self.navigation.reset_scroll(field.tab);
+        self.search.clear(window, cx);
+        cx.notify();
+    }
+
     /// The tab body inside its retained per-tab scroll
     /// container (#110 registry/stubs):
     ///
     /// - Search active (non-blank retained query; legacy
     ///   parity): the global filtered view -- the registry
     ///   descriptors matching the query, rendered lazily
-    ///   here from static data (label + home tab), or a
-    ///   no-match line when none do. No elements were
-    ///   pre-built to search.
+    ///   here from static data as stable clickable rows
+    ///   (label + home tab, #265), or a no-match line when
+    ///   none do. No elements were pre-built to search.
     /// - Inpaint: the retained InpaintTab entity (#113).
     /// - OCR tab: the retained 'OcrTab' entity (#112),
     ///   whose field states live on the entity.
@@ -582,12 +616,39 @@ impl SettingsView {
                         .child("No settings match this search."),
                 );
             } else {
+                body = body.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child("Select a result to open its tab."),
+                );
                 for field in matches {
+                    let selector = Self::search_result_selector(field);
+                    let hover = cx.theme().accent;
                     body = body.child(
                         div()
+                            .id(selector.clone())
                             .flex()
+                            .items_center()
+                            .justify_between()
                             .gap_2()
-                            .child(field.label)
+                            .w_full()
+                            .min_w_0()
+                            .rounded(cx.theme().radius)
+                            .px_2()
+                            .py_1()
+                            .hover(move |style| style.bg(hover))
+                            .on_click(cx.listener(move |this, _event, window, cx| {
+                                this.open_search_result(field, window, cx);
+                            }))
+                            .debug_selector(move || selector.clone())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .child(field.label),
+                            )
                             .child(
                                 div()
                                     .text_sm()
@@ -788,6 +849,82 @@ mod tests {
         assert!(view.update(cx, |view, cx| view.select_tab(SettingsTab::General, cx)));
         let query = view.read_with(cx, |view, cx| view.search().query(cx).to_string());
         assert_eq!(query, "ocr engine");
+    }
+
+    /// Search navigation (#265): a non-blank query renders one
+    /// stable, clickable row per matching descriptor; opening a
+    /// result switches to the owning tab, clears the query so the
+    /// real tab body draws in place of the index, resets that
+    /// tab's retained scroll, and leaves its actual control on
+    /// screen.
+    #[gpui_kit::test]
+    fn search_result_click_opens_owning_tab_and_renders_control(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let settings = default_settings(cx);
+            let translation_session = default_translation_session(cx);
+            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        // Start on another tab so opening a General result must
+        // actually switch tabs.
+        assert!(view.update(vcx, |view, cx| view.select_tab(SettingsTab::Ocr, cx)));
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        // Pretend the General body was scrolled before searching;
+        // the result must reset that retained handle.
+        let general_scroll = view.read_with(vcx, |view, _cx| {
+            view.navigation().scroll_handle_for(SettingsTab::General)
+        });
+        general_scroll
+            .set_offset(gpui_kit::Point::new(gpui_kit::px(0.), gpui_kit::px(120.)));
+
+        let search_input = view.read_with(vcx, |view, _cx| view.search().input().clone());
+        vcx.update(|window, cx| {
+            search_input.update(cx, |state, cx| {
+                state.set_value("back up open", window, cx);
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(view.read_with(vcx, |view, cx| view.search().is_active(cx)));
+
+        // Descriptor-based filtering still decides the rows: only
+        // the autosave switch matches, under its stable row id.
+        let matches = registry::search_fields("back up open");
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].id, "autosave_enabled");
+        let result_selector: &'static str =
+            Box::leak(SettingsView::search_result_selector(matches[0]).into_boxed_str());
+        assert!(
+            vcx.debug_bounds(result_selector).is_some(),
+            "the matching descriptor must render a clickable result row"
+        );
+
+        click_selector(&mut *vcx, result_selector);
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert_eq!(
+            view.read_with(vcx, |view, _cx| view.active_tab()),
+            SettingsTab::General,
+            "clicking a result must select the owning tab"
+        );
+        assert_eq!(
+            view.read_with(vcx, |view, cx| view.search().query(cx).to_string()),
+            "",
+            "opening a result must clear the query"
+        );
+        assert!(!view.read_with(vcx, |view, cx| view.search().is_active(cx)));
+        assert!(
+            vcx.debug_bounds("general-autosave-enabled").is_some(),
+            "the owning tab's real control must render after navigating"
+        );
+        assert_eq!(
+            general_scroll.offset().y,
+            gpui_kit::px(0.),
+            "opening a result must reset the owning tab's scroll"
+        );
     }
 
     /// Advanced/Updates wiring (#116): selecting either
