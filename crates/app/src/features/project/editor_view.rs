@@ -2168,8 +2168,11 @@ impl ProjectEditor {
             _offline_cache_task: offline_cache_task,
             _translation_save_task: None,
         };
-        // Mirror the initial (legacy-shown) visibility into the
-        // panel so both switches start from the editor's value.
+        // Give the Layers panel the viewer-owned runtime pixels
+        // (LY-01), then mirror the initial (legacy-shown)
+        // visibility so both switches start from the editor's
+        // value.
+        editor.attach_layers_page_cache(cx);
         editor.sync_show_inpaint_to_layers(cx);
         editor
     }
@@ -2813,6 +2816,18 @@ impl ProjectEditor {
         }
     }
 
+    /// Mirror the viewer's PageCache into the Layers panel: row
+    /// thumbnails resolve the runtime patch crop from the cache
+    /// the viewer owns (LY-01). The panel observes it, so late
+    /// layer commits, removals and autosave restores repaint the
+    /// rows without a model event. Re-attaching the same cache
+    /// is a no-op in the panel.
+    fn attach_layers_page_cache(&self, cx: &mut App) {
+        let cache = self.page_cache(cx);
+        self.layers_panel
+            .update(cx, |panel, cx| panel.attach_page_cache(cache, cx));
+    }
+
     /// Push the editor-owned inpaint visibility into the Layers
     /// panel (the set_manual_snapshot pattern): the panel renders
     /// a mirror, never a second source of truth, so the rail and
@@ -3252,8 +3267,10 @@ impl ProjectEditor {
         self._results_selection = subscribe_results_selection(&self.results_panel, cx);
         self._styling_event = subscribe_styling_event(&self.styling_panel, cx);
         // The rebuilt Layers panel starts at its legacy default;
+        // re-attach the (possibly rebuilt) viewer cache, then
         // re-subscribe and mirror the editor-owned visibility so a
         // restored layout cannot disagree with the rail switch.
+        self.attach_layers_page_cache(cx);
         self._layers_events = subscribe_layers_events(&self.layers_panel, cx);
         self.sync_show_inpaint_to_layers(cx);
         // The rebuilt viewer panel gets a fresh marquee
