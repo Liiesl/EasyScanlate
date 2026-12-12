@@ -200,6 +200,7 @@ use crate::features::project::engine_wiring::EngineWiring;
 use crate::features::project::model::ProjectModel;
 use crate::features::project::project_settings::project_title;
 use crate::features::settings_ui::SettingsView;
+use crate::features::settings_ui::navigation::SettingsTab;
 use crate::platform::errors::{
     ErrorDialogSpec, ErrorRetry, show_error_dialog_with_retry_on_active_window,
 };
@@ -441,10 +442,14 @@ pub(crate) struct AppShell {
     /// at the top of the next render, where editors can be
     /// built (P4-03).
     pending_open_paths: Vec<PathBuf>,
-    /// Home footer gear requested the settings dialog; opened at
-    /// render-top where the Window is available (the HomeEvent
-    /// subscription carries no Window).
+    /// Home footer gear or an editor command requested the
+    /// settings dialog; opened at render-top where the Window is
+    /// available (the subscriptions carry no Window).
     pending_settings_open: bool,
+    /// Tab named by a pending open-settings request (RES-03; the
+    /// translate bar's not-connected gear asks for Translation).
+    /// None keeps the dialog's retained tab.
+    pending_settings_tab: Option<SettingsTab>,
     /// App-level Explorer-drop hover highlight (P7-02, #157):
     /// true while an ExternalPaths drag hovers the shell root.
     /// Cleared on drop and on file-drop-exit; painted as a
@@ -856,6 +861,7 @@ impl AppShell {
             next_document_tab_id: 1,
             pending_open_paths: Vec::new(),
             pending_settings_open: false,
+            pending_settings_tab: None,
             file_drop_hovered: false,
             close_pending: None,
             close_dialog_id: None,
@@ -1010,8 +1016,9 @@ impl AppShell {
                 self.pending_open_paths.push(path.clone());
                 self.set_active_view(ActiveView::Editor, cx);
             }
-            ProjectCommandEvent::OpenSettingsRequested => {
+            ProjectCommandEvent::OpenSettingsRequested { tab } => {
                 self.pending_settings_open = true;
+                self.pending_settings_tab = *tab;
             }
             _ => {}
         }
@@ -2290,6 +2297,10 @@ impl AppShell {
     fn process_pending_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending_settings_open {
             self.pending_settings_open = false;
+            if let Some(tab) = self.pending_settings_tab.take() {
+                self.settings_view
+                    .update(cx, |view, cx| view.select_tab(tab, cx));
+            }
             self.open_settings(window, cx);
         }
     }
@@ -4041,6 +4052,44 @@ mod tests {
                 .map(|project| project.entity_id())),
             Some(model.entity_id()),
             "the transfer card receives the active document model"
+        );
+    }
+
+    /// Acceptance (RES-03, #448): an editor command that names the
+    /// Translation tab opens the retained dialog there, so the
+    /// not-connected translate bar's gear jumps straight to the
+    /// connection controls instead of dead-ending.
+    #[gpui_kit::test]
+    fn translation_settings_request_opens_settings_on_that_tab(cx: &mut TestAppContext) {
+        use crate::features::settings_ui::navigation::SettingsTab;
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(&vcx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(&mut vcx, &shell_focus);
+        let editor = shell.read_with(&vcx, |shell, _cx| shell.active_project_editor().clone());
+        let settings_view = shell.read_with(&vcx, |shell, _cx| shell.settings_view.clone());
+        // Move away from Translation first so the jump is observable.
+        settings_view.update(&mut vcx, |view, cx| {
+            view.select_tab(SettingsTab::General, cx);
+        });
+        assert!(!settings_view.read_with(&vcx, |view, _cx| view.is_open()));
+
+        editor.update(&mut vcx, |editor, cx| {
+            editor.open_settings_on(Some(SettingsTab::Translation), cx);
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert!(
+            settings_view.read_with(&vcx, |view, _cx| view.is_open()),
+            "the gear request opens the shell-owned Settings dialog"
+        );
+        assert_eq!(
+            settings_view.read_with(&vcx, |view, _cx| view.active_tab()),
+            SettingsTab::Translation,
+            "the dialog lands on the Translation tab"
         );
     }
 
