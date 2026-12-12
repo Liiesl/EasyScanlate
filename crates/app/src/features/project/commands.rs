@@ -596,9 +596,8 @@ impl ProjectEditor {
             cx.propagate();
             return;
         }
-        self.toggle_inpaint_layer();
-        self.sync_viewer_compare(cx);
-        cx.notify();
+        let shown = !self.show_inpaint_layer();
+        self.set_show_inpaint_layer(shown, cx);
     }
 
     pub(crate) fn on_action_set_view_mode(

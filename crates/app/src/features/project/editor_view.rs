@@ -85,7 +85,7 @@ use super::layout::{self, DefaultLayoutSizes};
 use super::model::ProjectModel;
 use super::page_cache::{InpaintLayerPixels, PageCache};
 use super::page_list::PageList;
-use super::panels::layers::LayersPanel;
+use super::panels::layers::{LayersPanel, LayersPanelEvent};
 use super::panels::results::{ResultsPanel, ResultsPanelEvent};
 // The Results, Layers and Styling panels own their
 // stable persisted names and selectors (P4-06/P4-10/
@@ -263,9 +263,10 @@ macro_rules! placeholder_panel {
 // persisted name as the placeholder it replaces.
 // LayersPanel is the real panel entity
 // (super::panels::layers, P4-10), not macro-built here:
-// its body owns retained list/selection/visibility state
-// the placeholder shape cannot express. Same entity role
-// and persisted name as the placeholder it replaces.
+// its body owns retained list/selection state and mirrors
+// the editor-owned inpaint visibility; the placeholder shape
+// cannot express it. Same entity role and persisted name as
+// the placeholder it replaces.
 /// Viewer panel entity (issue #132; Phase 5 skeleton
 /// #136): hosts the custom ViewerElement over the same
 /// PageCache the static PageList syncs, keeping the
@@ -1477,6 +1478,43 @@ fn subscribe_results_selection(
     })
 }
 
+/// Forward the Layers panel's semantic events (issue #255):
+/// visibility requests apply to the editor-owned state (the
+/// single owner; set_show_inpaint_layer also mirrors back to
+/// the panel and the viewer), a row selection clears the OCR
+/// entry selection (legacy handle_inpaint_click parity), and
+/// a panel delete drops the patch's PageCache layer and its
+/// retained save file so the viewer stops painting it and a
+/// later save cannot resurrect it. Re-created whenever a dock
+/// restore rebuilds the panel, like subscribe_results_selection.
+fn subscribe_layers_events(
+    layers: &Entity<LayersPanel>,
+    cx: &mut Context<ProjectEditor>,
+) -> Subscription {
+    cx.subscribe(layers, |this, _panel, event: &LayersPanelEvent, cx| {
+        match event {
+            LayersPanelEvent::SelectionChanged(selected) => {
+                if selected.is_some() {
+                    // Legacy: selecting an inpaint patch clears the
+                    // OCR entry selection (the two selections are
+                    // exclusive).
+                    this.set_selected_entry(None, cx);
+                }
+            }
+            LayersPanelEvent::VisibilityChanged(shown) => {
+                this.set_show_inpaint_layer(*shown, cx);
+            }
+            LayersPanelEvent::PatchDeleted {
+                image_id,
+                bounds,
+                ..
+            } => {
+                this.on_inpaint_patch_deleted(*image_id, *bounds, cx);
+            }
+        }
+    })
+}
+
 /// Forward the Viewer panel's mode-pill requests
 /// (issue #144): the editor is the single owner of the
 /// presentation mode (menus, commands, and the pill
@@ -1628,6 +1666,12 @@ pub(crate) struct ProjectEditor {
     /// on selection change. Re-created in
     /// restore_dock_state when a load rebuilds the panels.
     _results_selection: Subscription,
+    /// Layers-panel forwarding (issue #255): visibility requests
+    /// apply to the editor-owned state (which mirrors back to the
+    /// panel and the viewer) and patch deletes drop the matching
+    /// PageCache layer and retained save file. Re-created in
+    /// restore_dock_state when a load rebuilds the panel.
+    _layers_events: Subscription,
     /// Viewer marquee forwarding to manual_selections
     /// (#143); re-created on dock restore like
     /// _results_selection.
@@ -1823,6 +1867,7 @@ impl ProjectEditor {
                 }
             });
         let results_selection = subscribe_results_selection(&results_panel, cx);
+        let layers_events = subscribe_layers_events(&layers_panel, cx);
         let viewer_manual_subscription = subscribe_viewer_manual(&viewer_panel, cx);
         let viewer_move_resize_subscription = subscribe_viewer_move_resize(&viewer_panel, cx);
         let viewer_transform_subscription = subscribe_viewer_transform(&viewer_panel, cx);
@@ -1982,7 +2027,7 @@ impl ProjectEditor {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
-        Self {
+        let mut editor = Self {
             model,
             engine_wiring: None,
             translation_session: session,
@@ -2004,6 +2049,7 @@ impl ProjectEditor {
             _model_observation: model_observation,
             _dock_subscription: dock_subscription,
             _results_selection: results_selection,
+            _layers_events: layers_events,
             _viewer_manual_subscription: viewer_manual_subscription,
             _viewer_move_resize_subscription: viewer_move_resize_subscription,
             _viewer_transform_subscription: viewer_transform_subscription,
@@ -2029,7 +2075,11 @@ impl ProjectEditor {
             _translation_session_subscription: translation_session_subscription,
             _offline_cache_task: offline_cache_task,
             _translation_save_task: None,
-        }
+        };
+        // Mirror the initial (legacy-shown) visibility into the
+        // panel so both switches start from the editor's value.
+        editor.sync_show_inpaint_to_layers(cx);
+        editor
     }
 
     /// The shared project model this editor renders.
@@ -2516,10 +2566,31 @@ impl ProjectEditor {
         self.show_inpaint_layer
     }
 
-    /// Flip inpaint-layer visibility. The command handler owns
-    /// the policy check and the notify.
-    pub(crate) fn toggle_inpaint_layer(&mut self) {
-        self.show_inpaint_layer = !self.show_inpaint_layer;
+    /// Apply a panel-side patch delete to the retained
+    /// pixels (issue #255): drop the PageCache layer covering
+    /// exactly these bounds (no-op when the patch had no
+    /// cached pixels) and forget the matching retained save
+    /// file (no-op for patches created in session, which have
+    /// no file yet). The model patch itself was removed by
+    /// the panel before this event, so the dirty flag is
+    /// already set; this only cleans the derived pixels and
+    /// reports the legacy status line.
+    fn on_inpaint_patch_deleted(
+        &mut self,
+        image_id: ImageId,
+        bounds: [f32; 4],
+        cx: &mut Context<Self>,
+    ) {
+        let page_list = self.viewer_panel.read(cx).page_list().clone();
+        let cache = page_list.read(cx).cache().clone();
+        cache.update(cx, |cache, cx| {
+            cache.remove_inpaint_layer_by_bounds(image_id, bounds, cx);
+        });
+        self.model.update(cx, |model, cx| {
+            model.forget_retained_inpaint_file(image_id, bounds);
+            model.set_status("Deleted inpaint patch.", cx);
+        });
+        cx.notify();
     }
 
     /// The current main-area presentation mode.
@@ -2571,13 +2642,29 @@ impl ProjectEditor {
         }
     }
 
-    /// Set inpaint-layer visibility from the rail toggle.
+    /// Set inpaint-layer visibility. The editor is the single
+    /// owner (issue #255): the rail Toggle, the Layers panel
+    /// header switch, and the menu command all land here, and
+    /// one write fans out to the viewer compare config and the
+    /// Layers panel mirror, so both switches always agree.
     pub(crate) fn set_show_inpaint_layer(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.show_inpaint_layer != shown {
             self.show_inpaint_layer = shown;
             self.sync_viewer_compare(cx);
+            self.sync_show_inpaint_to_layers(cx);
             cx.notify();
         }
+    }
+
+    /// Push the editor-owned inpaint visibility into the Layers
+    /// panel (the set_manual_snapshot pattern): the panel renders
+    /// a mirror, never a second source of truth, so the rail and
+    /// panel switches read the same value. Unchanged syncs are a
+    /// no-op in the panel (no redundant frame).
+    fn sync_show_inpaint_to_layers(&self, cx: &mut App) {
+        let layers = self.layers_panel.clone();
+        let shown = self.show_inpaint_layer;
+        layers.update(cx, |panel, cx| panel.sync_show_inpaint(shown, cx));
     }
 
     /// Set the exclusive manual mode from the rail group
@@ -2994,6 +3081,11 @@ impl ProjectEditor {
         // sync_selected_to_panels re-binds the rebuilt viewer/
         // Results/Styling panels to the editor-owned selection.
         self._results_selection = subscribe_results_selection(&self.results_panel, cx);
+        // The rebuilt Layers panel starts at its legacy default;
+        // re-subscribe and mirror the editor-owned visibility so a
+        // restored layout cannot disagree with the rail switch.
+        self._layers_events = subscribe_layers_events(&self.layers_panel, cx);
+        self.sync_show_inpaint_to_layers(cx);
         // The rebuilt viewer panel gets a fresh marquee
         // subscription and the current manual snapshot.
         self._viewer_manual_subscription = subscribe_viewer_manual(&self.viewer_panel, cx);
@@ -3085,14 +3177,19 @@ impl Render for ProjectEditor {
 
 #[cfg(test)]
 mod tests {
-    use easyscanlate_model::Project;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use easyscanlate_mmtl::InpaintImageData;
+    use easyscanlate_model::{ModelEvent, Project};
     use gpui_kit::component::dock::{
         DockAreaState, DockPlacement, InsertTarget, PanelId, PanelState,
     };
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point,
-        px, size,
+        AppContext as _, Entity, Modifiers, MouseButton, RenderImage, TestAppContext,
+        VisualTestContext, point, px, size,
     };
 
     use super::{
@@ -3102,12 +3199,21 @@ mod tests {
     };
     use crate::bootstrap::init_app;
     use crate::features::project::fake::populate_fake_project;
-    use crate::features::project::model::ProjectModel;
-    use crate::features::project::panels::actions::{ACTIONS_BAR_SELECTOR, OCR_BUTTON_SELECTOR};
-    use crate::features::project::toolbar::{
-        ManualToolMode, TOOL_RAIL_MANUAL_GROUP_SELECTOR, TOOL_RAIL_MANUAL_OCR_SELECTOR,
-        TOOL_RAIL_OVERLAY_TOGGLE_SELECTOR, TOOL_RAIL_SELECTOR, TOOL_RAIL_SETTINGS_SELECTOR,
+    use crate::features::project::io::{
+        InpaintSavePayload, load_project_from_disk, save_project_to_disk,
     };
+    use crate::features::project::model::ProjectModel;
+    use crate::features::project::page_cache::PageInpaintLayer;
+    use crate::features::project::panels::actions::{ACTIONS_BAR_SELECTOR, OCR_BUTTON_SELECTOR};
+    use crate::features::project::panels::layers::{
+        LAYERS_VISIBILITY_SELECTOR, layer_delete_selector, layer_row_selector,
+    };
+    use crate::features::project::toolbar::{
+        ManualToolMode, TOOL_RAIL_INPAINT_LAYER_SELECTOR, TOOL_RAIL_MANUAL_GROUP_SELECTOR,
+        TOOL_RAIL_MANUAL_OCR_SELECTOR, TOOL_RAIL_OVERLAY_TOGGLE_SELECTOR, TOOL_RAIL_SELECTOR,
+        TOOL_RAIL_SETTINGS_SELECTOR,
+    };
+    use crate::features::project::viewer::PageView;
 
     /// Leaf panel names of a serialized DockAreaState in
     /// traversal order (stack/tab containers have no leaf name
@@ -3154,6 +3260,28 @@ mod tests {
             populate_fake_project(model, cx);
         });
         model
+    }
+
+    /// Serial number so parallel tests never share scratch dirs.
+    static LAYERS_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    /// Unique scratch dir per #255 layers test, removed best-effort
+    /// by the caller.
+    fn layers_temp_dir(tag: &str) -> PathBuf {
+        let n = LAYERS_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-editor-layers-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    /// Leak a runtime selector for debug_bounds, which needs a
+    /// 'static key (the Layers panel tests' precedent: test-only,
+    /// bounded by the rows each test creates).
+    fn static_selector(selector: String) -> &'static str {
+        Box::leak(selector.into_boxed_str())
     }
 
     fn assert_all_panels_drawn(cx: &mut VisualTestContext) {
@@ -3741,6 +3869,288 @@ mod tests {
             0,
             "panel snapshot cleared on cancel"
         );
+    }
+
+    /// Acceptance (#255): the editor owns inpaint visibility.
+    /// The Layers header switch and the rail switch both
+    /// read/write the same editor field, and the viewer's
+    /// compare config follows, so neither control can drift.
+    #[gpui_kit::test]
+    fn layer_visibility_switches_share_the_editor_owner(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let model = fake_model(cx);
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        redraw(&mut vcx);
+
+        editor.read_with(vcx, |editor, cx| {
+            assert!(editor.show_inpaint_layer(), "legacy default: shown");
+            assert!(
+                editor.layers_panel().read(cx).show_inpaint(),
+                "panel mirrors the editor default"
+            );
+            assert!(
+                editor
+                    .viewer_panel()
+                    .read(cx)
+                    .compare_config()
+                    .show_inpaint_layer,
+                "viewer paints the editor value"
+            );
+        });
+
+        // The panel header switch asks; the editor applies and
+        // mirrors back into the panel and the viewer.
+        click_selector(&mut vcx, LAYERS_VISIBILITY_SELECTOR);
+        redraw(&mut vcx);
+        editor.read_with(vcx, |editor, cx| {
+            assert!(!editor.show_inpaint_layer(), "panel switch updates the owner");
+            assert!(
+                !editor.layers_panel().read(cx).show_inpaint(),
+                "panel mirror follows the owner"
+            );
+            assert!(
+                !editor
+                    .viewer_panel()
+                    .read(cx)
+                    .compare_config()
+                    .show_inpaint_layer,
+                "viewer follows the owner"
+            );
+        });
+
+        // The rail switch lands in the same field, and both
+        // switches agree again after the round trip.
+        click_selector(&mut vcx, TOOL_RAIL_INPAINT_LAYER_SELECTOR);
+        redraw(&mut vcx);
+        editor.read_with(vcx, |editor, cx| {
+            assert!(editor.show_inpaint_layer(), "rail switch updates the owner");
+            assert!(
+                editor.layers_panel().read(cx).show_inpaint(),
+                "panel mirror follows the rail switch"
+            );
+            assert!(
+                editor
+                    .viewer_panel()
+                    .read(cx)
+                    .compare_config()
+                    .show_inpaint_layer,
+                "viewer follows the rail switch"
+            );
+        });
+    }
+
+    /// Acceptance (#255): deleting a patch through the panel
+    /// drops the model patch, the cached PageInpaintLayer, and
+    /// the viewer's page snapshot together.
+    #[gpui_kit::test]
+    fn layer_panel_delete_drops_model_cache_and_viewer(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let image_id = model.update(cx, |model, cx| {
+            model.add_image("page.png", 900.0, 1200.0, cx)
+        });
+        let bounds = [10.0, 20.0, 30.0, 40.0];
+        let patch = model.update(cx, |model, cx| {
+            model.add_inpaint_patch(image_id, bounds, cx)
+        });
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        redraw(&mut vcx);
+
+        // Seed the cache exactly as the inpaint run commit does:
+        // a layer whose bounds match the model patch.
+        let cache = editor.read_with(vcx, |editor, cx| {
+            editor
+                .viewer_panel()
+                .read(cx)
+                .page_list()
+                .read(cx)
+                .cache()
+                .clone()
+        });
+        let layer = PageInpaintLayer::new(
+            bounds,
+            None,
+            Arc::new(RenderImage::new(vec![image::Frame::new(
+                image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255])),
+            )])),
+            2,
+            2,
+        );
+        vcx.update(|_window, cx| {
+            cache.update(cx, |cache, cx| {
+                cache.append_inpaint_layer(image_id, layer, cx);
+            });
+        });
+        redraw(&mut vcx);
+        cache.read_with(vcx, |cache, _cx| {
+            assert_eq!(
+                cache
+                    .get(image_id)
+                    .expect("page cached")
+                    .inpaint_layers()
+                    .len(),
+                1,
+                "layer seeded"
+            );
+        });
+
+        // Select the row, then delete through its button.
+        let row_selector = static_selector(layer_row_selector(patch));
+        let delete_selector = static_selector(layer_delete_selector(patch));
+        click_selector(&mut vcx, row_selector);
+        redraw(&mut vcx);
+        click_selector(&mut vcx, delete_selector);
+        redraw(&mut vcx);
+
+        assert!(
+            model.read_with(vcx, |model, _cx| model
+                .project()
+                .inpaint_patches()
+                .is_empty()),
+            "model dropped the patch"
+        );
+        cache.read_with(vcx, |cache, _cx| {
+            assert!(
+                cache
+                    .get(image_id)
+                    .expect("page cached")
+                    .inpaint_layers()
+                    .is_empty(),
+                "cache dropped the layer"
+            );
+        });
+        let snapshot = cache.read_with(vcx, |cache, _cx| {
+            PageView::from_entry(cache.get(image_id).expect("page cached"))
+        });
+        assert!(
+            snapshot.inpaint_layers.is_empty(),
+            "the viewer page snapshot no longer paints the patch"
+        );
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(
+                editor.layers_panel().read(cx).row_count(),
+                0,
+                "panel list dropped the row"
+            );
+        });
+        assert!(
+            vcx.debug_bounds(VIEWER_PANEL_SELECTOR).is_some(),
+            "viewer still renders after the delete"
+        );
+    }
+
+    /// Acceptance (#255): a deleted patch stays deleted across
+    /// save/reload. The loaded project retains its inpaint PNG
+    /// for save packaging; deleting the patch through the panel
+    /// must forget that file too, or the reload would pair the
+    /// orphan pixels with a patch again.
+    #[gpui_kit::test]
+    fn deleting_a_loaded_patch_does_not_resurrect_it_on_save(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let dir = layers_temp_dir("save-delete");
+        let page_path = dir.join("page.png");
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            8,
+            8,
+            image::Rgba([240, 240, 240, 255]),
+        ))
+        .save(&page_path)
+        .expect("write page png");
+
+        let mut project = Project::new();
+        let image_id = project.add_image(page_path.to_string_lossy().into_owned(), 8.0, 8.0);
+        let bounds = [1.0, 2.0, 3.0, 4.0];
+        let event = project.add_inpaint_patch(image_id, bounds);
+        let ModelEvent::InpaintAdded { id: patch_id, .. } = event else {
+            panic!("expected InpaintAdded, got {event:?}");
+        };
+        let source = dir.join("source.mmtl");
+        easyscanlate_mmtl::save_mmtl(
+            &project,
+            &[InpaintImageData {
+                image_id,
+                bounds,
+                width: 3,
+                height: 4,
+                rgba: vec![200; 3 * 4 * 4],
+            }],
+            &source,
+        )
+        .expect("seed mmtl");
+
+        let loaded = load_project_from_disk(&source).expect("load seed");
+        assert_eq!(
+            loaded.assets.inpaint_files().len(),
+            1,
+            "seed load retained one inpaint file"
+        );
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        model.update(cx, |model, cx| {
+            model.replace_loaded_project(
+                loaded.project,
+                loaded.path,
+                loaded.assets,
+                "Loaded seed".into(),
+                cx,
+            );
+        });
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        redraw(&mut vcx);
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(editor.layers_panel().read(cx).row_count(), 1);
+        });
+        assert_eq!(
+            model.read_with(vcx, |model, _cx| model.loaded_inpaint_files().len()),
+            1,
+            "loaded patch keeps its retained pixels until deleted"
+        );
+
+        let row_selector = static_selector(layer_row_selector(patch_id));
+        let delete_selector = static_selector(layer_delete_selector(patch_id));
+        click_selector(&mut vcx, row_selector);
+        redraw(&mut vcx);
+        click_selector(&mut vcx, delete_selector);
+        redraw(&mut vcx);
+
+        assert!(
+            model.read_with(vcx, |model, _cx| model
+                .project()
+                .inpaint_patches()
+                .is_empty()),
+            "model dropped the patch"
+        );
+        assert!(
+            model.read_with(vcx, |model, _cx| model.loaded_inpaint_files().is_empty()),
+            "delete forgot the retained inpaint file"
+        );
+
+        let saved_path = dir.join("saved.mmtl");
+        let (snapshot, files) = model.read_with(vcx, |model, _cx| {
+            (
+                model.project().clone(),
+                model.loaded_inpaint_files().to_vec(),
+            )
+        });
+        let payload = InpaintSavePayload::from_cache(files, Vec::new());
+        let written =
+            save_project_to_disk(&snapshot, &payload, &saved_path).expect("save after delete");
+        let reopened = load_project_from_disk(&written).expect("reopen saved project");
+        assert!(
+            reopened.project.inpaint_patches().is_empty(),
+            "deleted patch does not resurrect on reload"
+        );
+        assert!(
+            reopened.assets.inpaint_files().is_empty(),
+            "orphan inpaint pixels are not written"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Acceptance (#258): a viewer scroll publishes its
