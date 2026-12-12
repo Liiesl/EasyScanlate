@@ -91,7 +91,8 @@ use super::hit_test::{
     EntryHitRegion, ResizeHandle, handle_anchors, handle_rect, resolve_entry_region,
 };
 use super::input::{
-    HitContext, HitRegion, ScrollDragGeometry, SelectedHit, resolve_hit, wheel_scroll_delta,
+    HitContext, HitRegion, ScrollDragGeometry, SelectedHit, cursor_for_region, resolve_hit,
+    wheel_scroll_delta,
 };
 use super::interaction::manual::ManualEvent;
 use super::handles::{
@@ -1852,9 +1853,7 @@ mod tests {
         use crate::features::project::viewer::hit_test::{
             scrollbar_grab_offset, scrollbar_offset_for_pointer,
         };
-        use crate::features::project::viewer::input::{
-            HitRegion, ViewerDragKind, ViewerEvent, cursor_for_region,
-        };
+        use crate::features::project::viewer::input::{HitRegion, ViewerDragKind, ViewerEvent};
 
         cx.update(init_app);
         let image: Arc<RenderImage> = Arc::new(RenderImage::new(vec![image::Frame::new(
