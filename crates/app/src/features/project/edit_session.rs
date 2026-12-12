@@ -89,11 +89,11 @@ pub(crate) struct PanelEditSession {
     /// Focus target restored on close (the owning panel's
     /// handle). Retained for the session's whole life.
     restore_handle: FocusHandle,
-    /// The owner's InputEvent subscription for this state's
-    /// PressEnter/Blur commit signals, retained so dropping
-    /// the session unsubscribes. Set by the owner right
-    /// after open().
-    subscription: Option<Subscription>,
+    /// The owner's subscriptions for this state's commit
+    /// signals (InputEvent PressEnter/Blur plus the direct
+    /// on_blur guard), retained so dropping the session
+    /// unsubscribes. Set by the owner right after open().
+    subscriptions: Vec<Subscription>,
 }
 
 impl PanelEditSession {
@@ -123,14 +123,15 @@ impl PanelEditSession {
             state,
             seeded_text: seed_text.to_string(),
             restore_handle,
-            subscription: None,
+            subscriptions: Vec::new(),
         }
     }
 
-    /// Retain the owner's event subscription (created from
-    /// the returned state entity) for the session's life.
+    /// Retain one of the owner's event subscriptions
+    /// (created from the returned state entity) for the
+    /// session's life.
     pub(crate) fn set_subscription(&mut self, subscription: Subscription) {
-        self.subscription = Some(subscription);
+        self.subscriptions.push(subscription);
     }
 
     /// The entry being edited.
@@ -182,7 +183,7 @@ impl PanelEditSession {
         // lifetime (dropping the session unsubscribes);
         // this read keeps that intent explicit to the
         // dead-code lint.
-        let _ = self.subscription.as_ref();
+        let _ = &self.subscriptions;
         if self.is_unchanged(cx) {
             return false;
         }

@@ -34,8 +34,10 @@
 //! - Escape cancels: the draft is dropped with the
 //!   session, the model is untouched, focus returns to
 //!   the panel handle.
-//! - Blur commits: focus leaving the textarea (clicking a
-//!   picker, another row, or panel chrome) commits like
+//! - Blur commits: focus leaving the textarea (the kit
+//!   InputEvent::Blur plus a direct on_blur guard on the
+//!   textarea handle, take()-deduped; clicking a picker,
+//!   another row, or panel chrome) commits like
 //!   Enter, matching the settings inputs and the legacy
 //!   behaviour where clicked-away edits were already in
 //!   the model. Selecting or opening a different entry
@@ -123,6 +125,17 @@ impl super::ResultsPanel {
             },
         );
         session.set_subscription(subscription);
+        // Direct blur guard alongside InputEvent::Blur:
+        // GPUI on_blur on the textarea handle is the same
+        // transition the kit state observes, delivered
+        // straight to the panel so a blur commit does not
+        // depend on the kit's event emission reaching this
+        // subscription first (take() dedupes the pair).
+        let textarea_handle = state.read(cx).focus_handle(cx);
+        let blur_subscription = cx.on_blur(&textarea_handle, window, |this, window, cx| {
+            this.commit_edit_session(window, cx);
+        });
+        session.set_subscription(blur_subscription);
         self.edit_session = Some(session);
         if let Some(session) = &self.edit_session {
             session.focus_editor(window, cx);
@@ -262,10 +275,13 @@ mod tests {
     use easyscanlate_model::{EntryId, EntrySource, NewEntry, Project, Quad};
     use gpui_kit::component::input::TextareaState;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Entity, Focusable, TestAppContext, VisualTestContext};
+    use gpui_kit::{
+        AppContext as _, Entity, Focusable, Modifiers, MouseButton, TestAppContext,
+        VisualTestContext, point, px,
+    };
 
     use super::panel_edit_selector;
-    use super::super::{ResultsPanel, ResultsPanelMode};
+    use super::super::{RESULTS_PANEL_SELECTOR, ResultsPanel, ResultsPanelMode};
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
 
@@ -433,16 +449,24 @@ mod tests {
 
         open_edit(&panel, &mut vcx, ids[0]);
         let state = edit_state(cx, &panel);
+        assert!(editor_focused(&mut vcx, &state), "editor focused before blur");
         set_draft(&mut vcx, &state, "blurred write");
 
-        vcx.update(|window, cx| {
-            let handle = panel.update(cx, |panel, cx| panel.focus_handle(cx));
-            handle.focus(window, cx);
-        });
-        cx.run_until_parked();
+        // Click panel chrome (root padding, outside the
+        // textarea): focus transfers to the panel root and
+        // the textarea blurs - the realistic click-away path.
+        let bounds = vcx
+            .debug_bounds(RESULTS_PANEL_SELECTOR)
+            .expect("panel drawn");
+        let corner = bounds.origin + point(px(4.0), px(4.0));
+        vcx.simulate_mouse_down(corner, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(corner, MouseButton::Left, Modifiers::default());
+        vcx.run_until_parked();
         draw(&mut vcx);
-        cx.run_until_parked();
+        vcx.run_until_parked();
+        draw(&mut vcx);
 
+        assert!(panel_focused(&mut vcx, &panel), "click moved focus to the panel");
         assert_eq!(display_text(cx, &model, ids[0]), "blurred write");
         assert_eq!(editing(cx, &panel), None, "session closed on blur");
     }
