@@ -72,6 +72,7 @@
 use std::cell::Cell;
 
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Icon;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -79,8 +80,9 @@ use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement as _, Render, Rems, SharedString,
-    StatefulInteractiveElement, Styled as _, Subscription, Window, div,
+    Hsla, InteractiveElement, IntoElement, ParentElement as _, Render, Rems,
+    SharedString, StatefulInteractiveElement, Styled as _, Subscription, Window, div,
+    transparent_black, white,
 };
 
 use easyscanlate_translation_session::TranslationSession;
@@ -124,6 +126,47 @@ pub(crate) const SETTINGS_BODY_SELECTOR: &str = "settings-tab-body";
 /// Debug selector / element id of the sidebar "Manage models..."
 /// button that opens the nested Manage Models dialog (#117).
 pub(crate) const MANAGE_MODELS_BUTTON_SELECTOR: &str = "settings-manage-models";
+
+/// Legacy tab-row metrics (visual parity ST-04,
+/// `ui/src/settings.rs:129-190`). Iced authored them through
+/// `scale::s`, so they are design rems and follow `ui_font_size`:
+/// 32px row (18px content + 7px vertical padding), 8px horizontal
+/// padding, 6px radius, 3x18 accent bar at 2px radius, 7px gap,
+/// 14px icon and 13px label.
+const TAB_ROW_HEIGHT: Rems = design_rems(32.);
+const TAB_ROW_PADDING_X: Rems = design_rems(8.);
+const TAB_ROW_RADIUS: Rems = design_rems(6.);
+const TAB_ACCENT_WIDTH: Rems = design_rems(3.);
+const TAB_ACCENT_HEIGHT: Rems = design_rems(18.);
+const TAB_ACCENT_RADIUS: Rems = design_rems(2.);
+const TAB_ICON_GAP: Rems = design_rems(7.);
+const TAB_ICON_SIZE: Rems = design_rems(14.);
+const TAB_LABEL_SIZE: Rems = design_rems(13.);
+
+/// Legacy tab fills: 9% white on the selected row, 6% white on
+/// hover (`Color::from_rgba8(255, 255, 255, 0.09/0.06)`).
+const TAB_SELECTED_FILL: f32 = 0.09;
+const TAB_HOVER_FILL: f32 = 0.06;
+
+/// Colors of one tab row (legacy `tab_button`): the selected tab
+/// gets the accent bar and icon, a white label and the 9% fill;
+/// idle rows keep an invisible bar (so every icon lines up), a
+/// muted icon and label, and no resting fill (hover is the 6%).
+struct TabRowColors {
+    bar: Hsla,
+    icon: Hsla,
+    label: Hsla,
+    selected_fill: Option<Hsla>,
+}
+
+fn tab_row_colors(is_active: bool, accent: Hsla, muted: Hsla) -> TabRowColors {
+    TabRowColors {
+        bar: if is_active { accent } else { transparent_black() },
+        icon: if is_active { accent } else { muted },
+        label: if is_active { white() } else { muted },
+        selected_fill: is_active.then(|| white().opacity(TAB_SELECTED_FILL)),
+    }
+}
 
 /// Semantic events emitted by the settings shell. Subscribers
 /// retain their Subscription for their own lifetime (guide:
@@ -459,24 +502,75 @@ impl SettingsView {
         }
     }
 
-    /// One tab-list button: stable per-tab element id, selected
-    /// styling while active (the shell Home-entry pattern), and
-    /// a wrapper carrying the same string as its debug selector
+    /// One tab-list row in the legacy visual language (visual
+    /// parity ST-04, `ui/src/settings.rs:129-190`): a 3x18 accent
+    /// bar (reserved transparent width when idle), a 14px Lucide
+    /// icon, a 13px label, and the 32px row rhythm. The selected
+    /// row swaps the icon to the accent color, the label to white
+    /// and paints a 9% white fill; idle rows hover at 6% white.
+    /// The outer wrapper keeps the stable per-tab debug selector
     /// so tests click tabs by identity.
     fn render_tab_button(
         tab: SettingsTab,
         is_active: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let mut button = Button::new(tab.element_id()).label(tab.label());
-        button = if is_active {
-            button.selected(true)
-        } else {
-            button.ghost()
+        let colors = tab_row_colors(is_active, cx.theme().primary, cx.theme().muted_foreground);
+        let mut bar = div()
+            .w(TAB_ACCENT_WIDTH)
+            .h(TAB_ACCENT_HEIGHT)
+            .flex_shrink_0()
+            .rounded(TAB_ACCENT_RADIUS)
+            .bg(colors.bar);
+        if is_active {
+            // Only the selected row tags its bar, so the test can
+            // follow the marker from tab to tab.
+            let accent_selector = tab.accent_selector();
+            bar = bar.debug_selector(move || accent_selector.to_string());
+        }
+        let icon_selector = tab.icon_selector();
+        let content = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(TAB_ICON_GAP)
+            .child(bar)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .debug_selector(move || icon_selector.to_string())
+                    .child(
+                        Icon::new(tab.icon())
+                            .size(TAB_ICON_SIZE)
+                            .text_color(colors.icon),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(TAB_LABEL_SIZE)
+                    .text_color(colors.label)
+                    .child(tab.label()),
+            );
+        let mut button = Button::new(tab.element_id())
+            .ghost()
+            .selected(is_active)
+            // Custom content drops the implicit label, so keep the
+            // screen-reader name explicit (#246).
+            .accessibility_label(tab.label())
+            .w_full()
+            .h(TAB_ROW_HEIGHT)
+            .px(TAB_ROW_PADDING_X)
+            .child(content)
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.select_tab(tab, cx);
+            }));
+        // The kit's inherent `rounded` takes Pixels, so refine the
+        // style through the Styled trait to keep the design rem.
+        button = gpui_kit::Styled::rounded(button, TAB_ROW_RADIUS);
+        button = match colors.selected_fill {
+            Some(fill) => button.bg(fill),
+            None => button.hover(|style| style.bg(white().opacity(TAB_HOVER_FILL))),
         };
-        let button = button.w_full().on_click(cx.listener(move |this, _event, _window, cx| {
-            this.select_tab(tab, cx);
-        }));
         let selector = tab.element_id();
         div()
             .flex()
@@ -1392,6 +1486,140 @@ mod tests {
             });
             window.render_frame(cx);
         });
+    }
+
+    /// Visual parity ST-04 (#358): every settings tab row keeps the
+    /// legacy visual language -- a 32px row, an 8px inset, a 3x18
+    /// accent bar on the selected tab, a 14px leading Lucide icon
+    /// 18px from the row edge (8px padding + 3px bar + 7px gap),
+    /// and a 13px label -- and the accent marker follows the
+    /// active tab.
+    #[gpui_kit::test]
+    fn root_dialog_tab_rows_keep_legacy_accent_bar_icon_and_height(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::bootstrap::init_app);
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| HostView::new(window, cx))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, _host) = ready(opening).expect("host window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+
+        vcx.update(|window, cx| window.render_frame(cx));
+        click_selector(&mut vcx, "host-open-settings");
+        // Let the SlideDown entrance settle (the ST-03 sequence).
+        for _ in 0..3 {
+            cx.run_until_parked();
+            vcx.update(|window, cx| window.render_frame(cx));
+        }
+
+        // Every row is 32px high and carries a 14px icon wrapper,
+        // left-aligned after the 8px padding, 3px bar and 7px gap.
+        for tab in SettingsTab::ALL {
+            let row = vcx
+                .debug_bounds(tab.element_id())
+                .unwrap_or_else(|| panic!("row missing: {tab:?}"));
+            assert!(
+                (f32::from(row.size.height) - 32.0).abs() <= 0.5,
+                "{tab:?} row height is {}",
+                row.size.height
+            );
+            let icon = vcx
+                .debug_bounds(tab.icon_selector())
+                .unwrap_or_else(|| panic!("icon missing: {tab:?}"));
+            assert!(
+                (f32::from(icon.size.width) - 14.0).abs() <= 0.5
+                    && (f32::from(icon.size.height) - 14.0).abs() <= 0.5,
+                "{tab:?} icon is not 14px: {:?}",
+                icon.size
+            );
+            assert!(
+                (f32::from(icon.origin.x - row.origin.x) - 18.0).abs() <= 0.5,
+                "{tab:?} icon starts {}px into the row",
+                f32::from(icon.origin.x - row.origin.x)
+            );
+        }
+
+        // General starts selected: its 3x18 accent bar sits 8px in
+        // and vertically centered; no other tab tags a bar.
+        let general_row = vcx
+            .debug_bounds(SettingsTab::General.element_id())
+            .expect("General row is drawn");
+        let general_bar = vcx
+            .debug_bounds(SettingsTab::General.accent_selector())
+            .expect("the selected tab draws its accent bar");
+        assert!(
+            (f32::from(general_bar.size.width) - 3.0).abs() <= 0.5
+                && (f32::from(general_bar.size.height) - 18.0).abs() <= 0.5,
+            "the accent bar is not 3x18: {:?}",
+            general_bar.size
+        );
+        assert!(
+            (f32::from(general_bar.origin.x - general_row.origin.x) - 8.0).abs() <= 0.5,
+            "the accent bar is not inset by the 8px row padding"
+        );
+        assert!(
+            (f32::from(general_bar.origin.y - general_row.origin.y) - 7.0).abs() <= 0.5,
+            "the accent bar is not vertically centered in the row"
+        );
+        for tab in SettingsTab::ALL
+            .iter()
+            .filter(|tab| **tab != SettingsTab::General)
+        {
+            assert!(
+                vcx.debug_bounds(tab.accent_selector()).is_none(),
+                "{tab:?} must not draw the selected accent bar"
+            );
+        }
+
+        // Selecting Inpaint moves the marker with the active tab.
+        click_selector(&mut vcx, SettingsTab::Inpaint.element_id());
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds(SettingsTab::General.accent_selector())
+                .is_none(),
+            "the previous tab loses the accent bar"
+        );
+        let inpaint_row = vcx
+            .debug_bounds(SettingsTab::Inpaint.element_id())
+            .expect("Inpaint row is drawn");
+        let inpaint_bar = vcx
+            .debug_bounds(SettingsTab::Inpaint.accent_selector())
+            .expect("the selected accent bar moves to Inpaint");
+        assert!(
+            (f32::from(inpaint_bar.origin.x - inpaint_row.origin.x) - 8.0).abs() <= 0.5,
+            "the moved accent bar keeps the 8px inset"
+        );
+    }
+
+    /// ST-04: the selected row swaps its bar and icon to the accent
+    /// color, its label to white and its resting fill to 9% white;
+    /// idle rows are muted with no resting fill (hover is 6%).
+    #[test]
+    fn tab_row_colors_follow_the_legacy_selection_language() {
+        let accent = crate::shell::theme::hsla([92, 190, 255, 255]);
+        let muted = crate::shell::theme::hsla([153, 153, 153, 255]);
+        let selected = super::tab_row_colors(true, accent, muted);
+        assert_eq!(selected.bar.h, accent.h);
+        assert_eq!(selected.bar.a, accent.a);
+        assert_eq!(selected.icon.h, accent.h);
+        assert_eq!(selected.label.l, 1.0);
+        assert_eq!(selected.label.a, 1.0);
+        let fill = selected
+            .selected_fill
+            .expect("the selected row carries the 9% fill");
+        assert_eq!(fill.l, 1.0);
+        assert!((fill.a - 0.09).abs() < f32::EPSILON);
+        let idle = super::tab_row_colors(false, accent, muted);
+        assert_eq!(idle.bar.a, 0.0);
+        assert_eq!(idle.icon.h, muted.h);
+        assert_eq!(idle.label.h, muted.h);
+        assert_eq!(idle.label.a, muted.a);
+        assert!(idle.selected_fill.is_none());
     }
 
     /// Nested lifecycle (#117): Manage Models opens above
