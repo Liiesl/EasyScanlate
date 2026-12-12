@@ -59,6 +59,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
@@ -90,7 +91,10 @@ use super::panels::results::{ResultsPanel, ResultsPanelEvent};
 pub(crate) use super::panels::layers::{LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR};
 pub(crate) use super::panels::results::{RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR};
 use super::panels::styling::StylingPanel;
+use super::pipeline::{PipelineProducers, PipelineRun};
+use super::runs::export::ExportRun;
 use super::runs::inpaint::InpaintRun;
+use super::runs::ocr::OcrRun;
 use super::runs::segment::SegmentRun;
 use super::runs::style::StyleRun;
 use super::runs::translate::{EntryFailure, TranslateRun};
@@ -1449,6 +1453,21 @@ pub(crate) struct ProjectEditor {
     /// lazily on the first start (pipeline wiring, #154).
     inpaint_run: Entity<InpaintRun>,
     _inpaint_run_observation: Subscription,
+    /// The editor-owned OCR run entity (issue #149): one
+    /// pipeline/manual OCR run at a time, dispatched by
+    /// the pipeline (#154) through EngineDispatch.
+    ocr_run: Entity<OcrRun>,
+    _ocr_run_observation: Subscription,
+    /// The editor-owned raster export run entity (issue
+    /// #153): the pipeline's final stage / manual export.
+    export_run: Entity<ExportRun>,
+    _export_run_observation: Subscription,
+    /// The editor-owned pipeline orchestration entity
+    /// (issue #154): chains OCR -> segment -> style ->
+    /// auto-inpaint -> export over the run entities above,
+    /// fed by the editor's start_pipeline seam.
+    pipeline_run: Entity<PipelineRun>,
+    _pipeline_run_observation: Subscription,
     /// Translation-session subscription persisting fresh
     /// provider listings to the offline cache on refresh
     /// (None without a session).
@@ -1599,9 +1618,35 @@ impl ProjectEditor {
             .clone();
         let inpaint_owner =
             easyscanlate_engine_pool::OwnerId(model.entity_id().as_u64().max(1));
-        let inpaint_run = cx.new(|_| InpaintRun::new(model.clone(), page_cache, inpaint_owner));
+        let inpaint_run =
+            cx.new(|_| InpaintRun::new(model.clone(), page_cache.clone(), inpaint_owner));
         let inpaint_run_observation =
             cx.observe(&inpaint_run, |_this, _run, cx| cx.notify());
+        // OCR / export / pipeline runs (issues #149/#153/
+        // #154): created and observed like the runs above.
+        // The pipeline entity subscribes to every run once
+        // here; its dispatch owner derives from the model
+        // entity id, the same stable owner inpaint uses, so
+        // all of this editor's stages queue under one owner.
+        let ocr_run = cx.new(|_| OcrRun::new());
+        let ocr_run_observation = cx.observe(&ocr_run, |_this, _run, cx| cx.notify());
+        let export_run = cx.new(|_| ExportRun::new());
+        let export_run_observation = cx.observe(&export_run, |_this, _run, cx| cx.notify());
+        let pipeline_run = cx.new(|cx| {
+            PipelineRun::new(
+                model.clone(),
+                page_cache,
+                ocr_run.clone(),
+                segment_run.clone(),
+                style_run.clone(),
+                inpaint_run.clone(),
+                export_run.clone(),
+                inpaint_owner,
+                cx,
+            )
+        });
+        let pipeline_run_observation =
+            cx.observe(&pipeline_run, |_this, _run, cx| cx.notify());
         let (translation_session_subscription, offline_cache_task) = match &session {
             Some(session_entity) => {
                 let session_for_save = session_entity.clone();
@@ -1665,6 +1710,12 @@ impl ProjectEditor {
             _segment_run_observation: segment_run_observation,
             inpaint_run,
             _inpaint_run_observation: inpaint_run_observation,
+            ocr_run,
+            _ocr_run_observation: ocr_run_observation,
+            export_run,
+            _export_run_observation: export_run_observation,
+            pipeline_run,
+            _pipeline_run_observation: pipeline_run_observation,
             _translation_session_subscription: translation_session_subscription,
             _offline_cache_task: offline_cache_task,
             _translation_save_task: None,
@@ -1729,6 +1780,79 @@ impl ProjectEditor {
     /// Whether an inpaint run is currently in flight.
     pub(crate) fn inpaint_running(&self, cx: &App) -> bool {
         self.inpaint_run.read(cx).is_running()
+    }
+
+    /// The editor-owned OCR run entity (issue #149).
+    pub(crate) fn ocr_run(&self) -> &Entity<OcrRun> {
+        &self.ocr_run
+    }
+
+    /// Whether an OCR run is currently in flight (feeds
+    /// the command policy and the actions bar Stop state).
+    pub(crate) fn ocr_running(&self, cx: &App) -> bool {
+        self.ocr_run.read(cx).is_running()
+    }
+
+    /// The editor-owned raster export run entity (#153).
+    pub(crate) fn export_run(&self) -> &Entity<ExportRun> {
+        &self.export_run
+    }
+
+    /// Whether an export run is currently in flight.
+    pub(crate) fn export_running(&self, cx: &App) -> bool {
+        self.export_run.read(cx).is_running()
+    }
+
+    /// The editor-owned pipeline orchestration entity
+    /// (issue #154).
+    pub(crate) fn pipeline_run(&self) -> &Entity<PipelineRun> {
+        &self.pipeline_run
+    }
+
+    /// Whether the pipeline chain is currently in flight.
+    pub(crate) fn pipeline_running(&self, cx: &App) -> bool {
+        self.pipeline_run.read(cx).is_running()
+    }
+
+    /// The legacy-weighted pipeline progress fraction
+    /// (issue #154, progress.rs), or None when no pipeline
+    /// stage is in flight.
+    pub(crate) fn pipeline_progress(&self, cx: &App) -> Option<f32> {
+        self.pipeline_run.read(cx).progress(cx)
+    }
+
+    /// Start the full pipeline (issue #154) over the shell
+    /// dispatch service with a submit-time settings
+    /// snapshot and the caller's stage producers (real
+    /// engines via PipelineProducers::real, fakes in
+    /// tests). `export_folder` Some chains the raster
+    /// export last; None ends after auto-inpaint (legacy
+    /// parity). Returns the pipeline id, or None when a
+    /// run busy-guards the start (the pipeline entity
+    /// mirrors the legacy refusal on the status line).
+    /// The shell consumes StartOcrRequested and calls this
+    /// seam - the same pattern as start_auto_inpaint.
+    #[allow(dead_code)]
+    pub(crate) fn start_pipeline(
+        &mut self,
+        dispatch: &EngineDispatch,
+        snapshot: &SettingsSnapshot,
+        producers: PipelineProducers,
+        export_folder: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let pipeline = self.pipeline_run.clone();
+        pipeline.update(cx, |pipeline, cx| {
+            pipeline.start_pipeline(dispatch, snapshot, producers, export_folder, cx)
+        })
+    }
+
+    /// Cancel the whole pipeline chain (issue #154): every
+    /// stage run is cancelled and progress clears.
+    #[allow(dead_code)]
+    pub(crate) fn cancel_pipeline(&mut self, cx: &mut Context<Self>) {
+        let pipeline = self.pipeline_run.clone();
+        pipeline.update(cx, |pipeline, cx| pipeline.cancel_all(cx));
     }
 
     /// Start a whole-project auto inpaint (issue #152) over
@@ -2197,9 +2321,9 @@ impl ProjectEditor {
     /// Rail/bar snapshots for this frame (plan section 4.2:
     /// the editor is the narrow owner that derives them).
     /// Image presence and the status line come from the
-    /// model today; run-derived fields (bulk busy, OCR
-    /// running, progress) stay at the snapshots' idle
-    /// defaults until the run entities feed them.
+    /// model; run-derived fields (bulk busy, OCR running,
+    /// pipeline progress) come from the editor-owned run
+    /// entities and the pipeline (issue #154).
     fn chrome_snapshots(&self, cx: &App) -> (ToolRailSnapshot, ActionsBarSnapshot) {
         let (has_images, status) = {
             let model = self.model.read(cx);
@@ -2208,6 +2332,16 @@ impl ProjectEditor {
                 model.status().clone(),
             )
         };
+        let mut actions = ActionsBarSnapshot::new(has_images, status);
+        actions.bulk_busy = self.pipeline_running(cx)
+            || self.ocr_running(cx)
+            || self.translate_running(cx)
+            || self.segment_filtering(cx)
+            || self.style_running(cx)
+            || self.inpaint_running(cx)
+            || self.export_running(cx);
+        actions.ocr_running = self.ocr_running(cx);
+        actions.progress = self.pipeline_progress(cx);
         (
             ToolRailSnapshot::new(
                 has_images,
@@ -2215,7 +2349,7 @@ impl ProjectEditor {
                 self.show_inpaint_layer,
                 self.manual_mode,
             ),
-            ActionsBarSnapshot::new(has_images, status),
+            actions,
         )
     }
 
