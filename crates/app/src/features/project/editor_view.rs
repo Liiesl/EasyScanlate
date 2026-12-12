@@ -111,6 +111,7 @@ use super::runs::ocr::OcrRun;
 use super::runs::segment::SegmentRun;
 use super::runs::style::{StyleRun, StyleRunEvent};
 use super::runs::translate::{EntryFailure, TranslateRun};
+use crate::features::settings_ui::navigation::SettingsTab;
 use crate::platform::errors::{ErrorDialogSpec, show_error_dialog_on_active_window};
 use crate::services::engine_dispatch::EngineDispatch;
 use crate::settings_state::SettingsSnapshot;
@@ -1527,6 +1528,9 @@ fn subscribe_results_selection(
             }
             ResultsPanelEvent::RetryFailedRequested => {
                 this.retry_translation_failures(cx);
+            }
+            ResultsPanelEvent::TranslationSettingsRequested => {
+                this.open_settings_on(Some(SettingsTab::Translation), cx);
             }
             ResultsPanelEvent::EntryActivated(_) => {}
         }
@@ -3332,7 +3336,19 @@ impl ProjectEditor {
     /// render-top with the title-bar Settings button as the restoring
     /// control (#264 - the rail button used to be a silent no-op).
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
-        cx.emit(super::commands::ProjectCommandEvent::OpenSettingsRequested);
+        self.open_settings_on(None, cx);
+    }
+
+    /// Request the shell-owned Settings dialog on a named tab, or on
+    /// its retained tab when `tab` is None. RES-03: the not-connected
+    /// translate bar's gear passes Translation, matching the legacy
+    /// `SettingsOpenTab(SettingsTab::Translation)` jump.
+    pub(crate) fn open_settings_on(
+        &mut self,
+        tab: Option<SettingsTab>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(super::commands::ProjectCommandEvent::OpenSettingsRequested { tab });
     }
 
     /// Rail/bar snapshots for this frame (plan section 4.2:
@@ -4563,6 +4579,54 @@ mod tests {
     fn redraw(cx: &mut VisualTestContext) {
         cx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
+    }
+
+    /// Acceptance (RES-03, #448): the Results panel's
+    /// not-connected gear reaches the shell-bound command as an
+    /// open-settings request naming the Translation tab.
+    #[gpui_kit::test]
+    fn results_gear_requests_settings_on_the_translation_tab(cx: &mut TestAppContext) {
+        use crate::features::project::commands::ProjectCommandEvent;
+        use crate::features::project::panels::results::ResultsPanelEvent;
+        use crate::features::settings_ui::navigation::SettingsTab;
+
+        struct CommandRecorder {
+            events: Vec<ProjectCommandEvent>,
+            _subscription: gpui_kit::Subscription,
+        }
+
+        impl CommandRecorder {
+            fn new(editor: &Entity<ProjectEditor>, cx: &mut gpui_kit::Context<Self>) -> Self {
+                let subscription =
+                    cx.subscribe(editor, |this, _editor, event: &ProjectCommandEvent, _cx| {
+                        this.events.push(event.clone());
+                    });
+                Self {
+                    events: Vec::new(),
+                    _subscription: subscription,
+                }
+            }
+        }
+
+        cx.update(init_app);
+        let model = fake_model(cx);
+        let (editor, mut vcx) = cx.add_window_view(|window, cx| {
+            ProjectEditor::new(window, model.clone(), cx)
+        });
+        redraw(vcx);
+        let recorder = vcx.new(|cx| CommandRecorder::new(&editor, cx));
+        let results = editor.read_with(vcx, |editor, _cx| editor.results_panel().clone());
+        results.update(vcx, |_panel, cx| {
+            cx.emit(ResultsPanelEvent::TranslationSettingsRequested);
+        });
+        vcx.run_until_parked();
+
+        assert_eq!(
+            recorder.read_with(vcx, |recorder, _cx| recorder.events.clone()),
+            vec![ProjectCommandEvent::OpenSettingsRequested {
+                tab: Some(SettingsTab::Translation),
+            }]
+        );
     }
 
     /// Acceptance (#130): the actions bar and tool rail mount
