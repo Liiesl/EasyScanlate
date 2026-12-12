@@ -349,6 +349,7 @@ struct ViewerHost {
     manual_mode: ManualToolMode,
     compare: CompareConfig,
     selected: Option<EntryId>,
+    overlay_text_hidden: bool,
 }
 
 impl gpui_kit::Render for ViewerHost {
@@ -369,7 +370,8 @@ impl gpui_kit::Render for ViewerHost {
                     Rc::new(Vec::new()),
                 )
                 .with_compare_config(self.compare)
-                .with_selected_entry(self.selected),
+                .with_selected_entry(self.selected)
+                .with_overlay_text_hidden(self.overlay_text_hidden),
             )
     }
 }
@@ -406,6 +408,7 @@ fn reveal_then_click_selects_entry_on_second_page(cx: &mut gpui_kit::TestAppCont
         manual_mode: ManualToolMode::None,
         compare: CompareConfig::default(),
         selected: None,
+        overlay_text_hidden: false,
     });
     vcx.update(|window, cx| window.render_frame(cx));
 
@@ -453,6 +456,99 @@ fn reveal_then_click_selects_entry_on_second_page(cx: &mut gpui_kit::TestAppCont
     );
 }
 
+/// Acceptance (LY-02 interaction): while a patch selection hides
+/// the OCR overlays, an entry press in the old text hits nothing;
+/// clearing the hide restores both the painted text and its hit
+/// region, so the feedback cannot silently disable the canvas.
+#[gpui_kit::test]
+fn patch_selection_hides_entry_overlays_and_hits(cx: &mut gpui_kit::TestAppContext) {
+    use std::cell::RefCell;
+
+    use gpui_kit::{Modifiers, MouseButton, point};
+
+    cx.update(init_app);
+    let mut pages = vec![blank_page(0, 100.0, 300.0)];
+    pages[0].entries = vec![entry_data(9, Quad::from_xyxy(10.0, 10.0, 90.0, 90.0))];
+    let pages = Rc::new(pages);
+    let state = cx.new(|_| ViewerState::new());
+
+    let seen_events = Rc::new(RefCell::new(Vec::new()));
+    let seen = seen_events.clone();
+    let _subscription = cx.update(|app| {
+        app.subscribe(&state, move |_entity, event: &MoveResizeEvent, _app| {
+            seen.borrow_mut().push(*event);
+        })
+    });
+
+    let host_pages = pages.clone();
+    let host_state = state.clone();
+    let (host, vcx) = cx.add_window_view(move |_window, _cx| ViewerHost {
+        pages: host_pages,
+        state: host_state,
+        manual_mode: ManualToolMode::None,
+        compare: CompareConfig::default(),
+        selected: None,
+        overlay_text_hidden: false,
+    });
+    vcx.update(|window, cx| window.render_frame(cx));
+
+    let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
+    let pad = 0.75 * rem;
+    let (spans, _content, column_width) = layout_tiles(&pages, px(124.0), px(rem));
+    let viewport = state
+        .read_with(vcx, |state, _cx| state.viewport_bounds())
+        .expect("viewport published");
+    let offset = state.read_with(vcx, |state, _cx| state.scroll_offset_y());
+    let scale = f32::from(column_width) / 100.0;
+    let centre = point(
+        viewport.origin.x + px(pad + 50.0 * scale),
+        viewport.origin.y + px(f32::from(spans[0].y) - f32::from(offset) + 50.0 * scale),
+    );
+    let click = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.simulate_mouse_down(centre, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(centre, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    };
+
+    click(vcx);
+    assert_eq!(
+        *seen_events.borrow(),
+        vec![MoveResizeEvent::EntryClicked {
+            page_index: 0,
+            id: EntryId(9),
+        }],
+        "the entry receives presses while overlays are shown"
+    );
+
+    vcx.update(|_window, cx| {
+        host.update(cx, |host, cx| {
+            host.overlay_text_hidden = true;
+            cx.notify();
+        });
+    });
+    vcx.update(|window, cx| window.render_frame(cx));
+    click(vcx);
+    assert_eq!(
+        seen_events.borrow().len(),
+        1,
+        "a selected patch hides the entry hit region"
+    );
+
+    vcx.update(|_window, cx| {
+        host.update(cx, |host, cx| {
+            host.overlay_text_hidden = false;
+            cx.notify();
+        });
+    });
+    vcx.update(|window, cx| window.render_frame(cx));
+    click(vcx);
+    assert_eq!(
+        seen_events.borrow().len(),
+        2,
+        "clearing the patch selection restores the entry hits"
+    );
+}
+
 /// Acceptance (interaction sequence): a move drag keeps its
 /// press-time seed across a mid-drag scroll. The preview quad
 /// captured before the scroll is unchanged by the scroll
@@ -491,6 +587,7 @@ fn move_drag_preview_stable_across_mid_drag_scroll(cx: &mut gpui_kit::TestAppCon
         manual_mode: ManualToolMode::None,
         compare: CompareConfig::default(),
         selected: Some(EntryId(7)),
+        overlay_text_hidden: false,
     });
     vcx.update(|window, cx| window.render_frame(cx));
 
@@ -619,6 +716,7 @@ fn manual_marquee_with_stored_compare_uses_view_pane(cx: &mut gpui_kit::TestAppC
         manual_mode: ManualToolMode::Ocr,
         compare,
         selected: None,
+        overlay_text_hidden: false,
     });
     vcx.update(|window, cx| window.render_frame(cx));
 

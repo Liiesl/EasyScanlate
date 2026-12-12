@@ -14,6 +14,11 @@
 //! itself, so no owner retains the handle; a dropped model
 //! (app shutdown) turns the final update into a no-op.
 //!
+//! The loader also owns the model's in-flight state
+//! (`begin_load`/`finish_load`): `spawn_load` enters it before the
+//! worker starts and both result branches leave it, which gates the
+//! shell's blocking project-open splash (SH-01, #323).
+//!
 //! Dirty contract (acceptance): `dirty` clears only in
 //! `apply_save_result` on the success branch, after
 //! `save_mmtl` returned `Ok`. A failed or cancelled save
@@ -142,6 +147,10 @@ fn apply_open_result(
     match result {
         Ok(loaded) => apply_loaded(model, loaded, cx),
         Err(error) => {
+            // A failed load resolves: clear the in-flight flag (the
+            // splash leaves) before the status + error dialog report
+            // the failure; legacy `handle_loaded` cleared it too.
+            model.finish_load(cx);
             model.set_status(format!("Couldn't open the project: {error}"), cx);
             // Blocking failure: the status line stays the
             // persistent record, and the error service adds the
@@ -249,6 +258,13 @@ fn handle_open_decision(
 /// Spawn the off-thread load for an already-decided open and
 /// apply its result through the (weak) model handle.
 fn spawn_load(model: Entity<ProjectModel>, path: PathBuf, cx: &mut App) {
+    // Enter the loading state before the worker starts: the shell's
+    // project-open splash gates on it, and the legacy placeholder
+    // status is "Loading <path>..." until the load resolves
+    // (`src/app/tab.rs` loading_placeholder parity).
+    model.update(cx, |model, cx| {
+        model.begin_load(format!("Loading {}...", path.display()), cx);
+    });
     let weak = model.downgrade();
     cx.spawn(async move |cx| {
         let load_path = path.clone();
@@ -746,8 +762,12 @@ mod tests {
 
         let model = cx.new(|_| ProjectModel::new(Project::new()));
         cx.update(|cx| open_path(model.clone(), dest.clone(), cx));
+        // The load is in flight until the worker resolves: the shell
+        // splash gates on this flag (SH-01, #323).
+        assert!(model.update(cx, |model, _cx| model.is_loading()));
         cx.run_until_parked();
         model.update(cx, |model, _cx| {
+            assert!(!model.is_loading(), "a resolved load clears the flag");
             assert!(!model.is_dirty(), "freshly loaded project is clean");
             assert_eq!(model.mmtl_path(), Some(dest.as_path()));
             assert_eq!(model.project().image_count(), 1);
@@ -818,8 +838,13 @@ mod tests {
         });
 
         cx.update(|cx| open_path(model.clone(), invalid, cx));
+        assert!(model.update(cx, |model, _cx| model.is_loading()));
         cx.run_until_parked();
         model.update(cx, |model, _cx| {
+            assert!(
+                !model.is_loading(),
+                "a failed load also clears the in-flight flag"
+            );
             assert!(
                 model.status().as_str().starts_with("Couldn't open the project:"),
                 "load failure reported in status: {}",

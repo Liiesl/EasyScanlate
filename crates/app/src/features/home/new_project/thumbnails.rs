@@ -24,8 +24,8 @@ use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    App, AppContext as _, Context, IntoElement, ObjectFit, ParentElement as _, RenderImage,
-    Styled as _, StyledImage as _, div, img, px,
+    App, AppContext as _, Context, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, RenderImage, Styled as _, StyledImage as _, div, img, px,
 };
 use easyscanlate_page_decode::DecodedPage;
 
@@ -41,6 +41,11 @@ pub(crate) const THUMB_DISPLAY_HEIGHT: f32 = 64.0;
 
 /// How many candidate images get a decoded thumbnail.
 pub(crate) const MAX_THUMBS_SHOWN: usize = 8;
+
+/// Debug selector prefix of one strip cell; the NP-02 test reads
+/// the first and last cells to assert the strip's 48px geometry
+/// survives the card width.
+pub(crate) const THUMB_CELL_SELECTOR_PREFIX: &str = "new-project-thumb-";
 
 /// One strip entry: the decode outcome. image is None while
 /// pending or after a failed decode; the failed flag
@@ -133,8 +138,9 @@ impl ThumbnailStrip {
     pub(crate) fn render(&self, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
         let mut row = div().flex().items_center().gap_2();
-        for entry in &self.entries {
+        for (index, entry) in self.entries.iter().enumerate() {
             let cell = div()
+                .debug_selector(move || format!("{THUMB_CELL_SELECTOR_PREFIX}{index}"))
                 .w(px(THUMB_DISPLAY_WIDTH))
                 .h(px(THUMB_DISPLAY_HEIGHT))
                 .rounded(px(4.0))

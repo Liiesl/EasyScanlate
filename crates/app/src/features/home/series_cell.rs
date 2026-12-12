@@ -22,7 +22,7 @@ use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::{IndexPath, Sizable as _, Size};
 use gpui_kit::*;
 
-use crate::shell::theme::{panel_muted, panel_text, row_hover};
+use crate::shell::theme::{design_rems, panel_muted, panel_text, row_hover};
 
 /// Label of the standalone dropdown option (legacy `HomeSeriesOption`
 /// display for `None` in the menu).
@@ -228,7 +228,7 @@ impl Render for SeriesCell {
                     .appearance(false)
                     .with_size(Size::Small)
                     .w_full()
-                    .menu_width(px(240.))
+                    .menu_width(design_rems(240.))
                     .search_placeholder(SEARCH_PLACEHOLDER)
                     .render_trigger(|trigger, _window, _cx| {
                         let label: SharedString = trigger
@@ -240,7 +240,7 @@ impl Render for SeriesCell {
                         let mut cell = div()
                             .w_full()
                             .truncate()
-                            .text_size(px(12.))
+                            .text_size(design_rems(12.))
                             .text_color(panel_muted())
                             .child(label);
                         if trigger.is_open() {

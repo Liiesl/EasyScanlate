@@ -29,7 +29,8 @@ use gpui_kit::*;
 
 use super::home_view::HomeSelection;
 use crate::shell::theme::{
-    panel_bg, panel_hover, panel_muted, panel_pressed, panel_text, row_hover, selected_bg,
+    design_rems, panel_bg, panel_hover, panel_muted, panel_pressed, panel_text, row_hover,
+    selected_bg,
 };
 
 /// Stable id of the sidebar card.
@@ -49,19 +50,21 @@ pub(crate) const OPEN_PROJECT_BUTTON_ID: &str = "home-open-project";
 /// Open Project button label (legacy wording).
 pub(crate) const OPEN_PROJECT_LABEL: &str = "Open Project";
 
-/// Sidebar width / card geometry, matching the legacy Iced values.
-const SIDEBAR_WIDTH: Pixels = px(200.);
-const PANEL_RADIUS: Pixels = px(12.);
-const PANEL_PADDING: Pixels = px(12.);
-const NAV_GAP: Pixels = px(4.);
-const NAV_ITEM_RADIUS: Pixels = px(4.);
-const NAV_ITEM_PADDING_X: Pixels = px(10.);
-const NAV_ITEM_PADDING_Y: Pixels = px(8.);
-const NAV_TEXT_SIZE: Pixels = px(13.);
-const FOOTER_GAP: Pixels = px(8.);
-const FOOTER_BUTTON_RADIUS: Pixels = px(4.);
-const FOOTER_BUTTON_PADDING: Pixels = px(12.);
-const GEAR_BUTTON_SIZE: Pixels = px(36.);
+/// Sidebar width / card geometry, matching the legacy Iced values
+/// (all `scale::s`, so rems: the card widens with `ui_font_size`
+/// instead of squeezing zoomed text into a fixed 200px column).
+const SIDEBAR_WIDTH: Rems = design_rems(200.);
+const PANEL_RADIUS: Rems = design_rems(12.);
+const PANEL_PADDING: Rems = design_rems(12.);
+const NAV_GAP: Rems = design_rems(4.);
+const NAV_ITEM_RADIUS: Rems = design_rems(4.);
+const NAV_ITEM_PADDING_X: Rems = design_rems(10.);
+const NAV_ITEM_PADDING_Y: Rems = design_rems(8.);
+const NAV_TEXT_SIZE: Rems = design_rems(13.);
+const FOOTER_GAP: Rems = design_rems(8.);
+const FOOTER_BUTTON_RADIUS: Rems = design_rems(4.);
+const FOOTER_BUTTON_PADDING: Rems = design_rems(12.);
+const GEAR_BUTTON_SIZE: Rems = design_rems(36.);
 
 /// Stable navigation id for one series filter, derived from the
 /// series name (its identity in the settings index).
@@ -176,10 +179,10 @@ fn series_header(
         .id(SERIES_TOGGLE_ID)
         .flex()
         .items_center()
-        .gap(px(4.))
+        .gap(design_rems(4.))
         .w_full()
-        .px(px(8.))
-        .py(px(6.))
+        .px(design_rems(8.))
+        .py(design_rems(6.))
         .rounded(NAV_ITEM_RADIUS)
         .text_size(NAV_TEXT_SIZE)
         .text_color(text_color)
@@ -208,9 +211,9 @@ fn footer_button(
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(8.))
+        .gap(design_rems(8.))
         .w_full()
-        .px(px(12.))
+        .px(design_rems(12.))
         .py(FOOTER_BUTTON_PADDING)
         .rounded(FOOTER_BUTTON_RADIUS)
         .bg(panel_hover())
@@ -322,12 +325,13 @@ impl RenderOnce for HomeSidebar {
 
         div()
             .id(SIDEBAR_ID)
+            .debug_selector(|| SIDEBAR_ID.to_string())
             .flex()
             .flex_col()
             .flex_shrink_0()
             .w(SIDEBAR_WIDTH)
             .h_full()
-            .gap(px(12.))
+            .gap(design_rems(12.))
             .p(PANEL_PADDING)
             .rounded(PANEL_RADIUS)
             .overflow_hidden()
