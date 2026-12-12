@@ -45,6 +45,7 @@
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
@@ -58,7 +59,7 @@ use crate::settings_state::SettingsState;
 use crate::shell::theme::{MAX_FONT_SIZE, MIN_FONT_SIZE, clamped_font_size, parse_hex_color};
 
 use super::super::navigation::SettingsTab;
-use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation, FieldValue};
+use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
 use super::super::write::{SettingsWriteOutcome, write_settings};
 
 /// Autosave interval bounds (legacy \`autosave_interval_number\`:
@@ -113,68 +114,27 @@ pub(crate) fn normalized_aurora_color(text: &str) -> Option<String> {
     parse_hex_color(trimmed).map(|_| trimmed.to_string())
 }
 
-fn auto_style_detect_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Bool(s.auto_style_detect)
-}
-
-fn auto_sfx_filter_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Bool(s.auto_sfx_filter)
-}
-
-fn auto_inpaint_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Bool(s.auto_inpaint)
-}
-
-fn autosave_enabled_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Bool(s.autosave_enabled)
-}
-
-fn autosave_interval_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Number(s.autosave_interval_secs as f64)
-}
-
-fn aurora_is_dark_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Choice(if s.aurora_is_dark { "Dark" } else { "Light" }.to_string())
-}
-
-fn ui_font_size_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Number(f64::from(s.ui_font_size))
-}
-
-fn aurora_color_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Text(s.aurora_color.clone())
-}
-
-fn aurora_blob_count_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Number(f64::from(s.aurora_blob_count))
-}
-
-fn aurora_schema_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-    FieldValue::Choice(aurora_schema_label(s.aurora_schema).to_string())
-}
-
 /// Field descriptors owned by this tab (General first, then
-/// Appearance, each in legacy card order). Static data only --
-/// accessors read a settings snapshot; the entity below renders
-/// the matching controlled components.
+/// Appearance, each in legacy card order). Static search/render
+/// metadata only (#302); the entity below reads the shell
+/// settings snapshot and renders the matching controlled
+/// components.
 pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
     FieldDescriptor {
         id: "auto_style_detect",
         label: "Auto-detect entry styles",
         tab: SettingsTab::General,
         keywords: &["automation", "auto", "detect", "style", "classify", "onnx", "styling"],
-        control_kind: ControlKind::Switch,
+        control_kind: ControlKind::Checkbox,
         validation: FieldValidation::None,
-        value_accessor: auto_style_detect_value,
     },
     FieldDescriptor {
         id: "auto_sfx_filter",
         label: "Auto-filter SFX",
         tab: SettingsTab::General,
         keywords: &["automation", "auto", "sfx", "filter", "balloon", "segment", "manga"],
-        control_kind: ControlKind::Switch,
+        control_kind: ControlKind::Checkbox,
         validation: FieldValidation::None,
-        value_accessor: auto_sfx_filter_value,
     },
     FieldDescriptor {
         id: "auto_inpaint",
@@ -183,16 +143,14 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["automation", "auto", "inpaint", "background", "bg-aware"],
         control_kind: ControlKind::Switch,
         validation: FieldValidation::None,
-        value_accessor: auto_inpaint_value,
     },
     FieldDescriptor {
         id: "autosave_enabled",
         label: "Back up open projects automatically",
         tab: SettingsTab::General,
         keywords: &["autosave", "auto", "save", "backup", "recovery", "crash"],
-        control_kind: ControlKind::Switch,
+        control_kind: ControlKind::Checkbox,
         validation: FieldValidation::None,
-        value_accessor: autosave_enabled_value,
     },
     FieldDescriptor {
         id: "autosave_interval_secs",
@@ -204,7 +162,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
             min: AUTOSAVE_MIN_SECS as f64,
             max: AUTOSAVE_MAX_SECS as f64,
         },
-        value_accessor: autosave_interval_value,
     },
     FieldDescriptor {
         id: "aurora_is_dark",
@@ -213,7 +170,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["appearance", "theme", "mode", "light", "dark", "aurora", "background"],
         control_kind: ControlKind::RadioGroup,
         validation: FieldValidation::None,
-        value_accessor: aurora_is_dark_value,
     },
     FieldDescriptor {
         id: "ui_font_size",
@@ -225,7 +181,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
             min: MIN_FONT_SIZE as f64,
             max: MAX_FONT_SIZE as f64,
         },
-        value_accessor: ui_font_size_value,
     },
     FieldDescriptor {
         id: "aurora_color",
@@ -234,7 +189,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["appearance", "palette", "color", "primary", "hex", "aurora", "background"],
         control_kind: ControlKind::TextInput,
         validation: FieldValidation::NonEmpty,
-        value_accessor: aurora_color_value,
     },
     FieldDescriptor {
         id: "aurora_blob_count",
@@ -243,7 +197,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         keywords: &["appearance", "density", "blob", "count", "solid", "aurora"],
         control_kind: ControlKind::RadioGroup,
         validation: FieldValidation::Range { min: 1.0, max: 5.0 },
-        value_accessor: aurora_blob_count_value,
     },
     FieldDescriptor {
         id: "aurora_schema",
@@ -261,7 +214,6 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         ],
         control_kind: ControlKind::RadioGroup,
         validation: FieldValidation::None,
-        value_accessor: aurora_schema_value,
     },
 ];
 
@@ -644,6 +596,48 @@ impl GeneralTab {
             )
     }
 
+    /// One independent boolean row: the legacy General card
+    /// drew these with Iced \`checkbox\`, so they stay on
+    /// \`Checkbox\` here (plan section 8.5 control vocabulary)
+    /// while immediate-effect toggles keep \`Switch\`.
+    fn checkbox_row<F>(
+        &self,
+        cx: &mut Context<Self>,
+        id: &'static str,
+        label: &'static str,
+        help: &'static str,
+        checked: bool,
+        apply: F,
+    ) -> impl IntoElement
+    where
+        F: Fn(&mut Self, bool, &mut Context<Self>) -> bool + 'static,
+    {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .debug_selector(move || id.to_string())
+                    .child(
+                        Checkbox::new(id)
+                            .checked(checked)
+                            .label(label)
+                            .on_change(cx.listener(move |this, next, _window, cx| {
+                                apply(this, *next, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(help.to_string()),
+            )
+    }
+
     fn card(&self, cx: &mut App, title: &'static str, subtitle: &'static str) -> gpui_kit::Div {
         div()
             .flex()
@@ -677,7 +671,7 @@ impl GeneralTab {
 
         let automation = self
             .card(cx, "Automation", "Style & SFX filtering")
-            .child(self.switch_row(
+            .child(self.checkbox_row(
                 cx,
                 "general-auto-style-detect",
                 "Auto-detect entry styles",
@@ -685,7 +679,7 @@ impl GeneralTab {
                 auto_style_detect,
                 Self::set_auto_style_detect,
             ))
-            .child(self.switch_row(
+            .child(self.checkbox_row(
                 cx,
                 "general-auto-sfx-filter",
                 "Auto-filter SFX",
@@ -704,7 +698,7 @@ impl GeneralTab {
 
         let autosave = self
             .card(cx, "Autosave", "Recover your work after a crash")
-            .child(self.switch_row(
+            .child(self.checkbox_row(
                 cx,
                 "general-autosave-enabled",
                 "Back up open projects automatically",
@@ -1087,41 +1081,37 @@ mod tests {
             assert_eq!(descriptor.tab, SettingsTab::Appearance, "{}", descriptor.id);
         }
 
-        let settings = sample_settings();
+        // #302: descriptors are metadata only; the declared
+        // bounds must match what the renderers and commit
+        // handlers enforce (font slider, autosave parser,
+        // aurora blob picker).
         let by_id = |id: &str| DESCRIPTORS.iter().find(|d| d.id == id).unwrap();
-        assert_eq!(by_id("auto_style_detect").value(&settings), FieldValue::Bool(false));
-        assert_eq!(by_id("autosave_enabled").value(&settings), FieldValue::Bool(false));
-        assert_eq!(
-            by_id("autosave_interval_secs").value(&settings),
-            FieldValue::Number(120.0)
-        );
-        assert_eq!(
-            by_id("aurora_is_dark").value(&settings),
-            FieldValue::Choice("Light".to_string())
-        );
-        assert_eq!(by_id("ui_font_size").value(&settings), FieldValue::Number(18.0));
-        assert_eq!(
-            by_id("aurora_color").value(&settings),
-            FieldValue::Text("#112233".to_string())
-        );
-        assert_eq!(by_id("aurora_blob_count").value(&settings), FieldValue::Number(4.0));
-        assert_eq!(
-            by_id("aurora_schema").value(&settings),
-            FieldValue::Choice("Contrast".to_string())
-        );
-
+        // #303: the three General booleans are independent
+        // choices, so they declare the legacy checkbox kind.
+        assert_eq!(by_id("auto_style_detect").control_kind, ControlKind::Checkbox);
+        assert_eq!(by_id("auto_sfx_filter").control_kind, ControlKind::Checkbox);
+        assert_eq!(by_id("autosave_enabled").control_kind, ControlKind::Checkbox);
         let font = by_id("ui_font_size");
-        assert!(font.validation.permits(&FieldValue::Number(8.0)));
-        assert!(font.validation.permits(&FieldValue::Number(30.0)));
-        assert!(!font.validation.permits(&FieldValue::Number(7.0)));
-        assert!(!font.validation.permits(&FieldValue::Number(31.0)));
+        assert_eq!(
+            font.validation,
+            FieldValidation::Range {
+                min: MIN_FONT_SIZE as f64,
+                max: MAX_FONT_SIZE as f64,
+            }
+        );
         let autosave = by_id("autosave_interval_secs");
-        assert!(autosave.validation.permits(&FieldValue::Number(15.0)));
-        assert!(!autosave.validation.permits(&FieldValue::Number(14.0)));
-        assert!(!autosave.validation.permits(&FieldValue::Number(601.0)));
+        assert_eq!(
+            autosave.validation,
+            FieldValidation::Range {
+                min: AUTOSAVE_MIN_SECS as f64,
+                max: AUTOSAVE_MAX_SECS as f64,
+            }
+        );
         let blobs = by_id("aurora_blob_count");
-        assert!(blobs.validation.permits(&FieldValue::Number(1.0)));
-        assert!(!blobs.validation.permits(&FieldValue::Number(6.0)));
+        assert_eq!(
+            blobs.validation,
+            FieldValidation::Range { min: 1.0, max: 5.0 }
+        );
     }
 
     #[test]
@@ -1290,20 +1280,22 @@ mod tests {
         });
     }
 
-    /// End-to-end wiring smoke: clicking the autosave switch
+    /// End-to-end wiring smoke: clicking the autosave checkbox
     /// (rendered through the real listener) flips the
     /// persisted value; section switching only shows the two
     /// owned sections.
     #[gpui_kit::test]
-    fn autosave_switch_click_and_section_switch(cx: &mut TestAppContext) {
+    fn autosave_checkbox_click_and_section_switch(cx: &mut TestAppContext) {
         let original = easyscanlate_settings::get(|s| s.clone());
         let (settings, tab, vcx) = setup(cx, sample_settings());
         vcx.update(|window, cx| window.render_frame(cx));
         assert_eq!(tab.read_with(vcx, |t, _cx| t.section()), SettingsTab::General);
 
-        let bounds = vcx.debug_bounds("general-autosave-enabled").expect("autosave switch is drawn");
+        let bounds = vcx
+            .debug_bounds("general-autosave-enabled")
+            .expect("autosave checkbox is drawn");
         // The wrapper row spans the card; click near its start
-        // edge, where the switch track itself is.
+        // edge, where the checkbox indicator itself is.
         let click_point =
             gpui_kit::Point::new(bounds.origin.x + gpui_kit::px(12.), bounds.center().y);
         vcx.simulate_mouse_down(click_point, MouseButton::Left, Modifiers::default());

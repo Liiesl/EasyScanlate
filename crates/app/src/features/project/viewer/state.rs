@@ -411,6 +411,31 @@ impl ViewerState {
         &mut self.transform
     }
 
+    /// Whether any drag machine owns a gesture in flight (#307): a manual
+    /// marquee, an entry move/resize, or a transform handle drag. Drives
+    /// the panel root's drag=active key fact and the Escape CancelDrag
+    /// binding; the pointer press machine is excluded because it covers
+    /// scrolling, not entry drags.
+    pub fn drag_active(&self) -> bool {
+        self.manual.active().is_some()
+            || self.move_resize.active().is_some()
+            || self.transform.active().is_some()
+    }
+
+    /// Cancel the in-flight drag without committing (#307, the Escape
+    /// action's one funnel): every machine drops its press and live
+    /// preview, so the eventual release hands out no outcome. Returns
+    /// whether anything was in flight, so the caller can leave Escape to
+    /// other handlers when the viewer has nothing to cancel. One press
+    /// belongs to one machine; each is cleared regardless so a stale twin
+    /// can never survive.
+    pub fn cancel_drags(&mut self) -> bool {
+        let manual = self.manual.cancel();
+        let move_resize = self.move_resize.cancel();
+        let transform = self.transform.cancel();
+        manual || move_resize || transform
+    }
+
     /// Retained shaped-text cache (#140, text_cache.rs).
     /// The element snapshots it with mem::take around
     /// the prepaint shaping pass (which needs &mut

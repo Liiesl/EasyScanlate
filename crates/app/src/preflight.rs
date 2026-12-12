@@ -353,6 +353,10 @@ mod assoc {
     // Used in tests + future multi-drop; `dead_code` fires for `cargo clippy`
     // without `--all-targets` since `#[cfg(test)]` is excluded.
     pub const EXT: &str = ".mmtl";
+    /// ProgID description written by the Windows registration
+    /// path; stub builds never read it, and the tests assert it
+    /// (#291).
+    #[cfg(any(all(windows, feature = "file-assoc"), test))]
     pub const PROG_DESC: &str = "EasyScanlate Project";
 
     #[cfg(all(windows, feature = "file-assoc"))]

@@ -33,8 +33,12 @@
 //! entities they build, so the editor's retained panel
 //! handles are refreshed to the restored panels after a
 //! load. dump_dock_state / restore_dock_state are the
-//! serialize seam; writing the snapshot to disk (debounced,
-//! per the Dock guide) belongs to the open/save issue.
+//! serialize seam; dock_layout.rs writes the snapshot per
+//! project (debounced after DockEvent::LayoutChanged, per the
+//! Dock guide) under the settings config dir and restores it
+//! when the model records an existing .mmtl path. The state's
+//! schema version is checked on restore; a mismatch or an
+//! unreadable file leaves the default arrangement.
 //!
 //! The Viewer panel body replaced in place by issue
 //! #132 (static PageList over the basic PageCache) is
@@ -56,8 +60,9 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
@@ -76,6 +81,7 @@ use easyscanlate_model::{EntryId, ImageId};
 use easyscanlate_translation_session::{TranslationSession, TranslationSessionEvent};
 
 use super::commands::{EditorViewMode, PROJECT_EDITOR_KEY_CONTEXT, ProjectCommandEvent};
+use super::dock_layout::DockLayoutStore;
 use super::edit_session::PanelEditSession;
 use super::engine_wiring::EngineWiring;
 use super::layout::{self, DefaultLayoutSizes};
@@ -101,6 +107,7 @@ use super::runs::ocr::OcrRun;
 use super::runs::segment::SegmentRun;
 use super::runs::style::{StyleRun, StyleRunEvent};
 use super::runs::translate::{EntryFailure, TranslateRun};
+use crate::platform::errors::{ErrorDialogSpec, show_error_dialog_on_active_window};
 use crate::services::engine_dispatch::EngineDispatch;
 use crate::settings_state::SettingsSnapshot;
 // The Styling panel owns its stable persisted name and
@@ -113,7 +120,8 @@ use super::viewer::inline_editor;
 use super::viewer::input::ViewerEvent;
 use super::viewer::context_menu::{EntryMenuSnapshot, entry_menu, save_menu};
 use super::viewer::focus::{
-    VIEWER_KEY_CONTEXT, context_target, is_focus_visible, restore_focus,
+    CancelDrag, VIEWER_DRAG_KEY_CONTEXT, VIEWER_KEY_CONTEXT, context_target, is_focus_visible,
+    restore_focus,
 };
 use super::viewer::text::EntryTextData;
 use super::viewer::toolbar::{
@@ -135,6 +143,12 @@ pub(crate) const DOCK_AREA_ID: &str = "project-editor-dock";
 /// changes incompatibly; restore refuses other versions and
 /// installs the default arrangement instead.
 pub(crate) const DOCK_SCHEMA_VERSION: usize = 1;
+
+/// Quiet period between the last Dock layout change and the
+/// per-project snapshot write. A drag or resize emits a burst
+/// of LayoutChanged events; only the settled layout reaches
+/// disk.
+const DOCK_LAYOUT_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
 
 /// Stable persisted name of the Viewer panel.
 pub(crate) const VIEWER_PANEL_NAME: &str = "ViewerPanel";
@@ -342,6 +356,33 @@ impl ViewerPanel {
             self.selected_snapshot = selected;
             cx.notify();
         }
+    }
+
+    /// Escape while a viewer drag is in flight (#307): cancel the
+    /// machine that owns the gesture (move/resize, transform, or manual
+    /// marquee) through the one ViewerState funnel, so its release can
+    /// no longer commit and the live preview clears. The binding is
+    /// eligible only while the root declares the drag=active fact; the
+    /// handler still declines (propagates) when nothing is in flight, and
+    /// returns focus to the viewer handle after a real cancel.
+    pub(crate) fn on_action_cancel_drag(
+        &mut self,
+        _: &CancelDrag,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cancelled = self.viewer_state.update(cx, |state, cx| {
+            let cancelled = state.cancel_drags();
+            if cancelled {
+                cx.notify();
+            }
+            cancelled
+        });
+        if !cancelled {
+            cx.propagate();
+            return;
+        }
+        restore_focus(&self.focus_handle, window, cx);
     }
 
     /// The shared project model this panel renders from.
@@ -771,12 +812,24 @@ impl Render for ViewerPanel {
             .rounded(px(super::panels::EDITOR_CARD_RADIUS))
             .bg(crate::shell::theme::panel_bg())
             .child(body);
+        // Drag key fact (#307): while any drag machine owns
+        // the gesture the root declares drag=active alongside
+        // Viewer, which is what makes the Escape CancelDrag
+        // binding eligible. An idle viewer keeps plain Viewer,
+        // so Escape still closes menus/overlays and bubbles to
+        // ancestors.
+        let drag_active = self.viewer_state.read(cx).drag_active();
         let mut root = div()
             .id("viewer-panel")
             .aria_label(viewer_aria)
             .debug_selector(|| VIEWER_PANEL_SELECTOR.to_string())
             .track_focus(&self.focus_handle)
-            .key_context(VIEWER_KEY_CONTEXT)
+            .key_context(if drag_active {
+                VIEWER_DRAG_KEY_CONTEXT
+            } else {
+                VIEWER_KEY_CONTEXT
+            })
+            .on_action(cx.listener(Self::on_action_cancel_drag))
             .relative()
             .flex()
             .flex_col()
@@ -1368,6 +1421,9 @@ fn subscribe_results_selection(
                     ),
                 }
             }
+            ResultsPanelEvent::RetryFailedRequested => {
+                this.retry_translation_failures(cx);
+            }
             ResultsPanelEvent::EntryActivated(_) => {}
         }
     })
@@ -1399,11 +1455,17 @@ fn subscribe_styling_event(
 /// visibility requests apply to the editor-owned state (the
 /// single owner; set_show_inpaint_layer also mirrors back to
 /// the panel and the viewer), a row selection clears the OCR
-/// entry selection (legacy handle_inpaint_click parity), and
-/// a panel delete drops the patch's PageCache layer and its
+/// entry selection (legacy handle_inpaint_click parity), a
+/// panel delete drops the patch's PageCache layer and its
 /// retained save file so the viewer stops painting it and a
-/// later save cannot resurrect it. Re-created whenever a dock
-/// restore rebuilds the panel, like subscribe_results_selection.
+/// later save cannot resurrect it. The reverse direction -
+/// selecting an entry clears the patch selection - lives in
+/// sync_selected_to_panels (#295); this subscriber ignores
+/// SelectionChanged(None), so the two paths cannot loop. A
+/// selected-row Repaint (#293) starts the run-backed
+/// replacement through the same editor-owned wiring.
+/// Re-created whenever a dock restore rebuilds the panel, like
+/// subscribe_results_selection.
 fn subscribe_layers_events(
     layers: &Entity<LayersPanel>,
     cx: &mut Context<ProjectEditor>,
@@ -1427,6 +1489,11 @@ fn subscribe_layers_events(
                 ..
             } => {
                 this.on_inpaint_patch_deleted(*image_id, *bounds, cx);
+            }
+            LayersPanelEvent::RepaintRequested {
+                image_id, ordinal, ..
+            } => {
+                this.start_layers_repaint(*image_id, *ordinal, cx);
             }
         }
     })
@@ -1572,9 +1639,30 @@ pub(crate) struct ProjectEditor {
     /// intake; cleared on mode switch/exit/reset.
     manual_selections: Vec<ManualSpan>,
     /// Last serialized layout: dumped at construction and on
-    /// every DockEvent::LayoutChanged (in-memory only; disk
-    /// persistence debouncing lands with open/save).
+    /// every DockEvent::LayoutChanged, then written to the
+    /// per-project file after a short quiet period.
     dock_state: Option<DockAreaState>,
+    /// Per-project persisted layout store (the settings
+    /// config dir in production, an explicit test root in the
+    /// layout tests).
+    dock_layouts: DockLayoutStore,
+    /// The project path this editor's Dock is bound to. None
+    /// until the model records an existing .mmtl path; a path
+    /// change queues the new project's restore.
+    layout_path: Option<PathBuf>,
+    /// The model's last observed .mmtl path, existing or not;
+    /// lets sync_layout_binding skip repeat disk probes on
+    /// unrelated model events (pipelines notify per entry).
+    observed_layout_path: Option<PathBuf>,
+    /// Path whose saved layout is owed a restore at
+    /// render-top (the model observer carries no Window).
+    pending_layout_restore: Option<PathBuf>,
+    /// True while restore_dock_state runs, so the load's own
+    /// LayoutChanged echo does not schedule another write.
+    restoring_layout: bool,
+    /// Retained debounce timer for the pending snapshot
+    /// write; replacing it restarts the quiet period.
+    _layout_save_task: Option<Task<()>>,
     _model_observation: Subscription,
     _dock_subscription: Subscription,
     /// Results-selection forwarding to the Styling panel:
@@ -1659,9 +1747,12 @@ pub(crate) struct ProjectEditor {
     /// them, so the editor subscribes once here instead.
     _export_run_events: Subscription,
     /// Destination of a manually started export (#250), used for
-    /// the status subscription's terminal wording. None for a
-    /// pipeline-chained export, whose pipeline writes the same
-    /// folder line itself.
+    /// the status subscription's terminal wording and as the
+    /// manual-run marker that raises the total-failure dialog
+    /// (#310). None for a pipeline-chained export (its pipeline
+    /// writes the same folder line and raises its own dialog)
+    /// and for an empty manual plan, which keeps the legacy
+    /// status-only "Nothing to export." line.
     export_status_folder: Option<PathBuf>,
     /// Failed page count for the current export status line
     /// (legacy "(N failed)" wording); reset per start.
@@ -1751,6 +1842,24 @@ impl ProjectEditor {
         });
         let styling_panel = make_styling_panel(window, &model, cx);
 
+        // Per-project layout persistence (#299): an editor
+        // built for an already-pathed model restores that
+        // project's snapshot; later opens bind through the
+        // model observer. Only a real .mmtl (an existing file)
+        // is restorable, so fresh/fake test models stay in
+        // memory.
+        let dock_layouts = DockLayoutStore::config();
+        let observed_layout_path = model.read(cx).mmtl_path().map(Path::to_path_buf);
+        let layout_path = observed_layout_path
+            .as_deref()
+            .filter(|path| path.exists())
+            .map(Path::to_path_buf);
+        let saved = saved.or_else(|| {
+            layout_path
+                .as_deref()
+                .and_then(|path| dock_layouts.load(path))
+        });
+
         let restored = match saved.filter(|s| s.version == Some(DOCK_SCHEMA_VERSION)) {
             Some(state) => {
                 *sink.borrow_mut() = CreatedPanels::default();
@@ -1784,11 +1893,16 @@ impl ProjectEditor {
         let styling_panel = created.styling.unwrap_or(styling_panel);
 
         let dock_state = Some(dock_area.read(cx).dump(cx));
-        let model_observation = cx.observe(&model, |_this, _model, cx| cx.notify());
+        let model_observation = cx.observe(&model, |this, _model, cx| {
+            this.sync_layout_binding(cx);
+            cx.notify();
+        });
         let dock_subscription =
-            cx.subscribe(&dock_area, |this, area, event: &DockEvent, cx| {
+            cx.subscribe(&dock_area, |this, _area, event: &DockEvent, cx| {
                 if matches!(event, DockEvent::LayoutChanged) {
-                    this.dock_state = Some(area.read(cx).dump(cx));
+                    let state = this.dump_dock_state(cx);
+                    this.dock_state = Some(state);
+                    this.schedule_dock_layout_save(cx);
                 }
             });
         let results_selection = subscribe_results_selection(&results_panel, cx);
@@ -1916,8 +2030,25 @@ impl ProjectEditor {
                         })
                     }
                     ExportRunEvent::Failed { message, .. } => {
-                        this.export_status_folder = None;
+                        // Manual total failure interrupts with the
+                        // legacy "Couldn't export images" dialog
+                        // (#310) in addition to the status line.
+                        // The folder marker is only recorded for a
+                        // manual run that has pages, so pipeline
+                        // exports (dialogued by PipelineRun) and an
+                        // empty plan (legacy status-only "Nothing to
+                        // export.") do not duplicate it.
+                        let manual = this.export_status_folder.take().is_some();
                         this.export_failed = 0;
+                        if manual {
+                            show_error_dialog_on_active_window(
+                                cx,
+                                ErrorDialogSpec::new(
+                                    "Couldn't export images",
+                                    message.clone(),
+                                ),
+                            );
+                        }
                         Some(message.clone())
                     }
                     ExportRunEvent::Cancelled { .. } => {
@@ -1994,6 +2125,12 @@ impl ProjectEditor {
             manual_prev_view_mode: None,
             manual_selections: Vec::new(),
             dock_state,
+            dock_layouts,
+            layout_path,
+            observed_layout_path,
+            pending_layout_restore: None,
+            restoring_layout: false,
+            _layout_save_task: None,
             _model_observation: model_observation,
             _dock_subscription: dock_subscription,
             _results_selection: results_selection,
@@ -2286,6 +2423,38 @@ impl ProjectEditor {
         let _ = self.start_background_inpaint(wiring.dispatch(), &snapshot, cx);
     }
 
+    /// Start the Layers panel's Repaint for one patch
+    /// (issue #293). The panel reports only the stable address
+    /// (page + per-page ordinal); the editor owns the wiring,
+    /// takes the submit-time snapshot, and hands the job to the
+    /// run, which replaces the patch only after the fresh unit
+    /// commits (cancel/failure keeps the original). Without
+    /// engine wiring the build reports the run as unavailable
+    /// instead of pretending to start.
+    pub(crate) fn start_layers_repaint(
+        &mut self,
+        image_id: ImageId,
+        ordinal: usize,
+        cx: &mut Context<Self>,
+    ) {
+        // Legacy handler gate: any bulk run refuses the repaint
+        // before dispatch (the panel also disables the control).
+        if self.bulk_busy(cx) {
+            self.model.update(cx, |model, cx| {
+                model.set_status("Wait for current task to finish.", cx);
+            });
+            return;
+        }
+        let Some(wiring) = self.engine_wiring.clone() else {
+            self.model.update(cx, |model, cx| {
+                model.set_status("Inpaint is not available in this build.", cx);
+            });
+            return;
+        };
+        let snapshot = wiring.snapshot(cx);
+        let _ = self.repaint_inpaint_patch(image_id, ordinal, wiring.dispatch(), &snapshot, cx);
+    }
+
     /// Start a manual inpaint over the accumulated marquee
     /// selections: drains them through take_manual_selections
     /// (the #143 seam) into the run entity, which resolves
@@ -2416,9 +2585,11 @@ impl ProjectEditor {
 
     /// Retry exactly the last run's per-entry failures
     /// under its retained target snapshot, leaving every
-    /// successful entry untouched. Seam for the results /
-    /// actions UI; the row Retranslate button retries one
-    /// entry through start_retranslate today.
+    /// successful entry untouched. Called by the results
+    /// panel's Retry failed action (RetryFailedRequested);
+    /// the retained target and the session's provider
+    /// snapshot make the retry independent of the panel's
+    /// current picker state.
     pub(crate) fn retry_translation_failures(&mut self, cx: &mut Context<Self>) {
         super::translation::retry_failed_from_run(
             &self.model,
@@ -2470,16 +2641,42 @@ impl ProjectEditor {
 
     /// Save the project to its recorded path, falling through
     /// to the save-as picker when never saved (P4-02, io::save).
+    /// The Styling working copy commits first (issue #309): the
+    /// snapshot reads the model, so an edit that never changed
+    /// selection would otherwise be left out of the written
+    /// `.mmtl`.
     pub(crate) fn save_project(&self, cx: &mut App) {
+        self.commit_styling_edits(cx);
         let pixels = self.inpaint_cache_pixels(cx);
         super::io::save(self.model.clone(), pixels, cx);
     }
 
     /// Save the project under a picked new path (P4-02,
-    /// io::pick_and_save_as).
+    /// io::pick_and_save_as). Commits the Styling working copy
+    /// first, like `save_project` (issue #309).
     pub(crate) fn save_project_as(&self, cx: &mut App) {
+        self.commit_styling_edits(cx);
         let pixels = self.inpaint_cache_pixels(cx);
         super::io::pick_and_save_as(self.model.clone(), pixels, cx);
+    }
+
+    /// Commit the Styling panel's working copy to its bound
+    /// entry (issue #309). Save, save-all and autosave snapshot
+    /// the model, so a pending style edit must reach it before
+    /// the snapshot; close decisions commit for the same reason
+    /// so dirty tracking sees the edit. One
+    /// `EntryStyleUpdated` event when the copy differs, a no-op
+    /// otherwise. Returns whether a commit landed.
+    pub(crate) fn commit_styling_edits(&self, cx: &mut App) -> bool {
+        self.styling_panel
+            .update(cx, |panel, cx| panel.commit(cx))
+    }
+
+    /// Whether the Styling panel holds edits that have not
+    /// reached the model yet (the dirty/close-guard input,
+    /// issue #309): committing is what clears it.
+    pub(crate) fn has_uncommitted_style_edits(&self, cx: &App) -> bool {
+        self.styling_panel.read(cx).has_uncommitted_edits()
     }
 
     /// The viewer's PageCache entity, the owner of in-session
@@ -2514,8 +2711,9 @@ impl ProjectEditor {
     /// Set the selected entry (panel selection events write
     /// here). Notifies once when the selection actually changes
     /// and fans the new selection out to every consumer through
-    /// sync_selected_to_panels, so the viewer, Results, and
-    /// Styling can never disagree (issue #259).
+    /// sync_selected_to_panels: the viewer, Results, and Styling
+    /// mirror it, and selecting an entry clears the Layers patch
+    /// selection (issue #259, legacy exclusivity #295).
     pub(crate) fn set_selected_entry(
         &mut self,
         selected: Option<(ImageId, EntryId)>,
@@ -2535,9 +2733,20 @@ impl ProjectEditor {
     /// mirror here and never emit a selection event back, so
     /// a viewer click or a Results click lands as one coherent
     /// update (issue #259).
+    ///
+    /// Selecting an entry also clears the Layers patch selection
+    /// (issue #295, legacy handle_entry_clicked): the entry and
+    /// patch selections are exclusive, and both directions meet
+    /// here and in subscribe_layers_events. The clear emits
+    /// SelectionChanged(None), which the layers subscriber
+    /// ignores, so the funnel cannot feed back.
     fn sync_selected_to_panels(&self, cx: &mut Context<Self>) {
         self.sync_selected_to_viewer(cx);
         let selected = self.selected_entry.map(|(_, id)| id);
+        if selected.is_some() {
+            let layers = self.layers_panel.clone();
+            layers.update(cx, |panel, cx| panel.clear_selection(cx));
+        }
         self.results_panel
             .update(cx, |panel, cx| panel.set_selected_entry(selected, cx));
         self.styling_panel
@@ -2919,8 +3128,12 @@ impl ProjectEditor {
         match plan {
             Ok(plan) => {
                 // Recorded before run.start: the Started event
-                // reads it when the queued effect dispatches.
-                self.export_status_folder = Some(folder);
+                // reads it when the queued effect dispatches. An
+                // empty plan fails immediately with the legacy
+                // status-only "Nothing to export." line and has no
+                // terminal folder wording, so it leaves the marker
+                // unset and the failure stays dialog-free (#310).
+                self.export_status_folder = (plan.total() > 0).then_some(folder);
                 self.export_failed = 0;
                 self.export_run.update(cx, |run, cx| run.start(plan, cx))
             }
@@ -3130,6 +3343,79 @@ impl ProjectEditor {
         );
         self.dock_state = Some(self.dock_area.read(cx).dump(cx));
     }
+
+    /// Bind layout persistence to the model's current `.mmtl`
+    /// path. Only a real project file is persisted (a fresh or
+    /// fake path has no layout); a path this Dock is not bound
+    /// to yet queues its restore for the next render, because
+    /// the observer callback carries no Window.
+    fn sync_layout_binding(&mut self, cx: &mut Context<Self>) {
+        let observed = self.model.read(cx).mmtl_path().map(Path::to_path_buf);
+        if observed == self.observed_layout_path {
+            return;
+        }
+        self.observed_layout_path = observed;
+        let path = self
+            .observed_layout_path
+            .as_deref()
+            .filter(|path| path.exists())
+            .map(Path::to_path_buf);
+        if path == self.layout_path {
+            return;
+        }
+        self.layout_path = path.clone();
+        self.pending_layout_restore = path;
+        // A queued write belongs to the previous project; the
+        // new binding supersedes it.
+        self._layout_save_task = None;
+    }
+
+    /// Restore the layout persisted for the path bound since
+    /// the last frame, before the Dock paints. A state whose
+    /// schema version does not match falls back to the default
+    /// arrangement inside restore_dock_state; a missing or
+    /// corrupt file keeps the current (default) arrangement.
+    fn apply_pending_layout_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.pending_layout_restore.take() else {
+            return;
+        };
+        let Some(state) = self.dock_layouts.load(&path) else {
+            return;
+        };
+        self.restoring_layout = true;
+        self.restore_dock_state(state, window, cx);
+        self.restoring_layout = false;
+        // The load rewrote the live tree and re-dumped it; that
+        // echo must not be written back or re-scheduled.
+        self._layout_save_task = None;
+    }
+
+    /// Debounce the snapshot write: every LayoutChanged restarts
+    /// the quiet period, and only the settled state reaches
+    /// disk. The write itself runs on the background executor
+    /// so a slow filesystem never blocks the frame.
+    fn schedule_dock_layout_save(&mut self, cx: &mut Context<Self>) {
+        if self.restoring_layout {
+            return;
+        }
+        let Some(path) = self.layout_path.clone() else {
+            return;
+        };
+        let Some(state) = self.dock_state().cloned() else {
+            return;
+        };
+        let store = self.dock_layouts.clone();
+        self._layout_save_task = Some(cx.spawn(async move |_this, cx| {
+            cx.background_executor()
+                .timer(DOCK_LAYOUT_SAVE_DEBOUNCE)
+                .await;
+            // Best-effort: a failed write keeps the previous
+            // snapshot and must not interrupt editing.
+            let _ = cx
+                .background_spawn(async move { store.save(&path, &state) })
+                .await;
+        }));
+    }
 }
 
 impl Focusable for ProjectEditor {
@@ -3139,7 +3425,11 @@ impl Focusable for ProjectEditor {
 }
 
 impl Render for ProjectEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A project's persisted layout is restored before the
+        // Dock paints; the model observer only flags it because
+        // it carries no Window.
+        self.apply_pending_layout_restore(window, cx);
         // The Iced shell is a padded card grid. The rail + Start OCR
         // row belong to the centre Viewer column now, so the editor
         // root is just the 4px outer frame (with the 6px card margins,
@@ -3151,6 +3441,17 @@ impl Render for ProjectEditor {
         let viewer_panel = self.viewer_panel.clone();
         viewer_panel.update(cx, |panel, _cx| {
             panel.set_chrome_snapshots(rail_snapshot, bar_snapshot);
+        });
+        // Translation failures (#297): the results panel cannot
+        // read the editor-owned run, so push the retained
+        // per-entry failures and the bulk-busy gate down before
+        // the dock paints it. The panel renders the compact
+        // failed-count row and reports Retry failed back here.
+        let translation_failures = self.translate_run.read(cx).failures().to_vec();
+        let results_busy = self.bulk_busy(cx);
+        let results_panel = self.results_panel.clone();
+        results_panel.update(cx, |panel, cx| {
+            panel.set_translation_failures(translation_failures, results_busy, cx);
         });
         // Styling inpaint control (#263): the panel cannot read
         // this entity during its own render, so push the default
@@ -3166,6 +3467,13 @@ impl Render for ProjectEditor {
         let styling_panel = self.styling_panel.clone();
         styling_panel.update(cx, |panel, _cx| {
             panel.set_inpaint_state(styling_backend, styling_busy, styling_settings);
+        });
+        // Layers Repaint (#293): mirror the same bulk-busy gate
+        // so the selected row's action disables while any run is
+        // in flight (the legacy enabled state).
+        let layers_panel = self.layers_panel.clone();
+        layers_panel.update(cx, |panel, _cx| {
+            panel.set_bulk_busy(styling_busy);
         });
         div()
             .debug_selector(|| EDITOR_SELECTOR.to_string())
@@ -3208,6 +3516,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
 
     use easyscanlate_mmtl::InpaintImageData;
     use easyscanlate_model::{ModelEvent, Project};
@@ -3226,6 +3535,7 @@ mod tests {
         STYLING_PANEL_SELECTOR, VIEWER_PANEL_NAME, VIEWER_PANEL_SELECTOR, ViewerPanelEvent,
     };
     use crate::bootstrap::init_app;
+    use crate::features::project::dock_layout::{DockLayoutStore, layout_file_in_root};
     use crate::features::project::fake::populate_fake_project;
     use crate::features::project::io::{
         InpaintSavePayload, load_project_from_disk, save_project_to_disk,
@@ -3234,8 +3544,10 @@ mod tests {
     use crate::features::project::page_cache::PageInpaintLayer;
     use crate::features::project::panels::actions::{ACTIONS_BAR_SELECTOR, OCR_BUTTON_SELECTOR};
     use crate::features::project::panels::layers::{
-        LAYERS_VISIBILITY_SELECTOR, layer_delete_selector, layer_row_selector,
+        LAYERS_VISIBILITY_SELECTOR, layer_delete_selector, layer_repaint_selector,
+        layer_row_selector,
     };
+    use crate::features::project::runs::export::ExportPageResult;
     use crate::features::project::toolbar::{
         ManualToolMode, TOOL_RAIL_INPAINT_LAYER_SELECTOR, TOOL_RAIL_MANUAL_GROUP_SELECTOR,
         TOOL_RAIL_MANUAL_OCR_SELECTOR, TOOL_RAIL_OVERLAY_TOGGLE_SELECTOR, TOOL_RAIL_SELECTOR,
@@ -3305,11 +3617,75 @@ mod tests {
         dir
     }
 
+    /// Serial number so the Dock-layout persistence test never
+    /// shares a scratch dir with another test.
+    static LAYOUT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    /// Unique scratch dir for the Dock-layout persistence test,
+    /// removed best-effort by the caller.
+    fn layout_temp_dir(tag: &str) -> PathBuf {
+        let n = LAYOUT_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-editor-layout-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    /// The tab drag that moves Results into the Viewer group
+    /// (the edit a real tab drop applies), so the persisted
+    /// layout differs from the default order.
+    fn redock_results_beside_viewer(editor: &Entity<ProjectEditor>, vcx: &mut VisualTestContext) {
+        vcx.update(|window, cx| {
+            let (results_id, viewer_node) = editor.update(cx, |editor, cx| {
+                let results_id = PanelId::from(editor.results_panel().entity_id());
+                let viewer_id = PanelId::from(editor.viewer_panel().entity_id());
+                let area = editor.dock_area().read(cx);
+                let tree = area.layout(DockPlacement::Center).expect("center tree");
+                (results_id, tree.find_panel_node(viewer_id).expect("viewer node"))
+            });
+            editor.update(cx, |editor, cx| {
+                editor.dock_area().update(cx, |area, cx| {
+                    area.move_panel(
+                        results_id,
+                        InsertTarget::Tabs {
+                            node: viewer_node,
+                            ix: None,
+                            activate: true,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            });
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+    }
+
     /// Leak a runtime selector for debug_bounds, which needs a
     /// 'static key (the Layers panel tests' precedent: test-only,
     /// bounded by the rows each test creates).
     fn static_selector(selector: String) -> &'static str {
         Box::leak(selector.into_boxed_str())
+    }
+
+    /// Poll a completed task (open_window hands the view back
+    /// through one; the error-service fixture's pattern).
+    fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
+        use std::future::Future as _;
+        let mut task = std::pin::pin!(task);
+        match task
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        {
+            std::task::Poll::Ready(output) => output,
+            std::task::Poll::Pending => {
+                panic!("the task has not finished; run the executor first")
+            }
+        }
     }
 
     fn assert_all_panels_drawn(cx: &mut VisualTestContext) {
@@ -3578,6 +3954,109 @@ mod tests {
         assert_eq!(panel_names(&state), default_names());
     }
 
+    /// Acceptance (#299): a moved panel layout is debounced to
+    /// a per-project file under the layout store, reopening the
+    /// same project restores it, and a snapshot from another
+    /// schema version falls back to the default arrangement.
+    #[gpui_kit::test]
+    fn dock_layout_persists_and_restores_per_project(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let dir = layout_temp_dir("roundtrip");
+        let store_root = dir.join("layouts");
+        let project = dir.join("chapter.mmtl");
+        std::fs::write(&project, b"fixture").expect("project fixture");
+
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let (editor, vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        editor.update(vcx, |editor, _cx| {
+            editor.dock_layouts = DockLayoutStore::in_root(store_root.clone());
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        // Finishing an open (the model records the .mmtl path)
+        // binds persistence without changing the default layout.
+        model.update(vcx, |model, cx| model.mark_saved(project.clone(), cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        redock_results_beside_viewer(&editor, vcx);
+
+        // The move's LayoutChanged starts the debounce: no file
+        // until the quiet period passes, then the settled
+        // snapshot lands.
+        let file = layout_file_in_root(&store_root, &project);
+        assert!(
+            !file.exists(),
+            "the snapshot is debounced, not written on the event"
+        );
+        vcx.executor().advance_clock(Duration::from_millis(600));
+        vcx.run_until_parked();
+
+        let saved: DockAreaState =
+            serde_json::from_slice(&std::fs::read(&file).expect("snapshot written"))
+                .expect("snapshot parses");
+        assert_eq!(saved.version, Some(DOCK_SCHEMA_VERSION));
+        let moved_names = vec![
+            LAYERS_PANEL_NAME.to_string(),
+            VIEWER_PANEL_NAME.to_string(),
+            RESULTS_PANEL_NAME.to_string(),
+            STYLING_PANEL_NAME.to_string(),
+        ];
+        assert_eq!(
+            panel_names(&saved),
+            moved_names,
+            "the moved arrangement is what reached disk"
+        );
+
+        // Reopen: a fresh editor bound to the same project path
+        // restores the saved arrangement.
+        let reopened_model = cx.new(|_| ProjectModel::new(Project::new()));
+        let (reopened, rcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, reopened_model.clone(), cx));
+        reopened.update(rcx, |editor, _cx| {
+            editor.dock_layouts = DockLayoutStore::in_root(store_root.clone());
+        });
+        reopened_model.update(rcx, |model, cx| model.mark_saved(project.clone(), cx));
+        rcx.update(|window, cx| window.render_frame(cx));
+        rcx.run_until_parked();
+        reopened.read_with(rcx, |editor, cx| {
+            assert_eq!(
+                panel_names(&editor.dump_dock_state(cx)),
+                moved_names,
+                "the reopened editor restored the saved layout"
+            );
+        });
+
+        // A snapshot from another schema version is refused:
+        // the next open installs the default arrangement.
+        let mut foreign = reopened.read_with(rcx, |editor, cx| editor.dump_dock_state(cx));
+        foreign.version = Some(DOCK_SCHEMA_VERSION + 99);
+        DockLayoutStore::in_root(store_root.clone())
+            .save(&project, &foreign)
+            .expect("seed foreign layout");
+
+        let stale_model = cx.new(|_| ProjectModel::new(Project::new()));
+        let (stale, scx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, stale_model.clone(), cx));
+        stale.update(scx, |editor, _cx| {
+            editor.dock_layouts = DockLayoutStore::in_root(store_root.clone());
+        });
+        stale_model.update(scx, |model, cx| model.mark_saved(project.clone(), cx));
+        scx.update(|window, cx| window.render_frame(cx));
+        scx.run_until_parked();
+        stale.read_with(scx, |editor, cx| {
+            assert_eq!(
+                panel_names(&editor.dump_dock_state(cx)),
+                default_names(),
+                "a foreign schema version falls back to the default arrangement"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn click_selector(cx: &mut VisualTestContext, selector: &'static str) {
         let bounds = cx.debug_bounds(selector).expect("click target is drawn");
         cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
@@ -3751,6 +4230,168 @@ mod tests {
             "delete key removes the selected entry"
         );
         assert_eq!(editor.read_with(vcx, |e, _cx| e.selected_entry()), None);
+    }
+
+    /// Acceptance (#307): Escape reaches the focused viewer's
+    /// CancelDrag action only while a drag machine owns the
+    /// gesture, and drops that drag without a model commit.
+    /// Covers one drag from each machine - entry move, rotate
+    /// transform, manual marquee: the live preview clears, the
+    /// machine goes idle, and the release that follows commits
+    /// nothing.
+    #[gpui_kit::test]
+    fn escape_cancels_viewer_drags_without_model_mutation(cx: &mut TestAppContext) {
+        use gpui_kit::Bounds;
+
+        use crate::features::project::viewer::interaction::move_resize::MoveResizeSeed;
+        use crate::features::project::viewer::interaction::transform::TransformSeed;
+
+        cx.update(init_app);
+        cx.update(crate::features::project::commands::bind_keys);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        redraw(&mut vcx);
+
+        let entry_id = fake.entry_ids[0];
+        let viewer_state = editor.read_with(vcx, |editor, cx| {
+            editor.viewer_panel().read(cx).viewer_state().clone()
+        });
+        let viewer_handle = editor.read_with(vcx, |editor, cx| {
+            <super::ViewerPanel as gpui_kit::Focusable>::focus_handle(
+                editor.viewer_panel().read(cx),
+                cx,
+            )
+            .clone()
+        });
+        vcx.update(|window, cx| viewer_handle.focus(window, cx));
+        redraw(&mut vcx);
+
+        let quad_before = model.read_with(vcx, |model, _cx| {
+            let project = model.project();
+            project.view_quad(project.entry(entry_id).expect("fake entry exists"))
+        });
+        // A 1:1 tile frame makes window points image points, so the
+        // machines convert without depending on the dock geometry.
+        let tile = Bounds {
+            origin: point(px(0.0), px(0.0)),
+            size: size(px(900.0), px(1200.0)),
+        };
+        let press = point(px(100.0), px(100.0));
+        let moved = point(px(140.0), px(130.0));
+        let seed = MoveResizeSeed {
+            page_index: 0,
+            id: entry_id,
+            quad: quad_before,
+            tile_bounds: tile,
+            source_width: 900.0,
+        };
+        let model_quad = |vcx: &mut VisualTestContext| {
+            model.read_with(vcx, |model, _cx| {
+                let project = model.project();
+                project.view_quad(project.entry(entry_id).expect("entry survives"))
+            })
+        };
+
+        // Entry move: the preview lives in the machine, Escape
+        // drops it, and the release has nothing left to commit.
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |state, cx| {
+                assert!(state.move_resize_mut().begin_move(seed, press));
+                assert!(state.move_resize_mut().update(moved, Modifiers::default()));
+                assert_ne!(
+                    state.move_resize().active().map(|active| active.current_quad()),
+                    Some(quad_before),
+                    "move drag previews before Escape"
+                );
+                cx.notify();
+            });
+        });
+        redraw(&mut vcx);
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(
+            viewer_state.read_with(vcx, |state, _cx| state.move_resize().active().is_none()),
+            "Escape cancels the move drag"
+        );
+        assert!(
+            vcx.update(|window, cx| viewer_handle.is_focused(window)),
+            "the viewer keeps focus after cancelling"
+        );
+        vcx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(model_quad(&mut vcx), quad_before, "no move commit after Escape");
+
+        // Rotate: same contract through the transform machine.
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |state, cx| {
+                let transform_seed = TransformSeed {
+                    page_index: 0,
+                    id: entry_id,
+                    quad: quad_before,
+                    tile_bounds: tile,
+                    source_width: 900.0,
+                    gradient_box: None,
+                };
+                assert!(state.transform_mut().begin_rotate(transform_seed, press));
+                assert!(state.transform_mut().update(moved, Modifiers::default()));
+                assert!(
+                    state.transform().active().is_some(),
+                    "rotate drag previews before Escape"
+                );
+                cx.notify();
+            });
+        });
+        redraw(&mut vcx);
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(
+            viewer_state.read_with(vcx, |state, _cx| state.transform().active().is_none()),
+            "Escape cancels the transform drag"
+        );
+        vcx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(model_quad(&mut vcx), quad_before, "no transform commit after Escape");
+
+        // Manual marquee: Escape drops the rubber band without
+        // producing a selection; the mode itself stays active.
+        vcx.update(|_window, cx| {
+            editor.update(cx, |editor, cx| editor.enter_manual_mode(ManualToolMode::Ocr, cx));
+        });
+        redraw(&mut vcx);
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |state, cx| {
+                assert!(state.manual_mut().begin(0, press, Modifiers::default()));
+                assert!(state.manual_mut().update(moved, Modifiers::default()));
+                assert!(
+                    state.manual().active().is_some(),
+                    "manual marquee previews before Escape"
+                );
+                cx.notify();
+            });
+        });
+        redraw(&mut vcx);
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(
+            viewer_state.read_with(vcx, |state, _cx| state.manual().active().is_none()),
+            "Escape cancels the manual drag"
+        );
+        vcx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
+        vcx.run_until_parked();
+        assert!(
+            editor
+                .read_with(vcx, |editor, _cx| editor.manual_selections().to_vec())
+                .is_empty(),
+            "no manual selection after Escape"
+        );
+        assert_eq!(
+            editor.read_with(vcx, |editor, _cx| editor.manual_mode()),
+            ManualToolMode::Ocr,
+            "cancel drops the drag, not the manual mode"
+        );
+        assert!(!viewer_state.read_with(vcx, |state, _cx| state.drag_active()));
     }
 
     /// Acceptance (#143): viewer marquee completions
@@ -4068,6 +4709,77 @@ mod tests {
         assert!(
             vcx.debug_bounds(VIEWER_PANEL_SELECTOR).is_some(),
             "viewer still renders after the delete"
+        );
+    }
+
+    /// Acceptance (#295): the entry and patch selections are
+    /// exclusive in both directions. A patch press clears the
+    /// entry selection; selecting an entry through the viewer
+    /// clears the Layers patch selection and its painted
+    /// affordances, so the two mirrors cannot disagree.
+    #[gpui_kit::test]
+    fn entry_selection_clears_the_layers_patch_selection(cx: &mut TestAppContext) {
+        use crate::features::project::viewer::interaction::move_resize::MoveResizeEvent;
+
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        let patch = model.update(cx, |model, cx| {
+            model.add_inpaint_patch(fake.image_id, [10.0, 20.0, 30.0, 40.0], cx)
+        });
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        redraw(&mut vcx);
+
+        let row = static_selector(layer_row_selector(patch));
+        let delete = static_selector(layer_delete_selector(patch));
+
+        // A patch press selects the row and clears the entry side.
+        click_selector(&mut vcx, row);
+        redraw(&mut vcx);
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(editor.layers_panel().read(cx).selected_patch(), Some(patch));
+            assert_eq!(editor.selected_entry(), None);
+            assert_eq!(editor.results_panel().read(cx).selected_entry(), None);
+        });
+        assert!(
+            vcx.debug_bounds(delete).is_some(),
+            "selected row paints the Delete action"
+        );
+
+        // Selecting an entry through the viewer goes through the
+        // one funnel: the patch selection clears and the row's
+        // painted affordance follows.
+        let viewer_state = editor.read_with(vcx, |editor, cx| {
+            editor.viewer_panel().read(cx).viewer_state().clone()
+        });
+        let entry = fake.entry_ids[1];
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |_state, cx| {
+                cx.emit(MoveResizeEvent::EntryClicked {
+                    page_index: 0,
+                    id: entry,
+                });
+            });
+        });
+        vcx.run_until_parked();
+        redraw(&mut vcx);
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(editor.selected_entry(), Some((fake.image_id, entry)));
+            assert_eq!(
+                editor.layers_panel().read(cx).selected_patch(),
+                None,
+                "entry selection clears the patch selection"
+            );
+        });
+        assert!(
+            vcx.debug_bounds(delete).is_none(),
+            "deselected row paints no Delete action"
+        );
+        assert!(
+            vcx.debug_bounds(row).is_some(),
+            "the row stays listed after the clear"
         );
     }
 
@@ -4520,6 +5232,50 @@ mod tests {
         });
     }
 
+    /// Acceptance (#293): the selected Layers row's Repaint
+    /// reaches the editor-owned handler through the panel event;
+    /// a standalone editor (no shell wiring) reports the run as
+    /// unavailable instead of silently doing nothing.
+    #[gpui_kit::test]
+    fn layer_repaint_request_reports_unavailable_without_wiring(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let image_id = model.update(cx, |model, cx| {
+            model.add_image("page.png", 900.0, 1200.0, cx)
+        });
+        let patch = model.update(cx, |model, cx| {
+            model.add_inpaint_patch(image_id, [10.0, 20.0, 30.0, 40.0], cx)
+        });
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        redraw(&mut vcx);
+
+        let row_selector = static_selector(layer_row_selector(patch));
+        let repaint_selector = static_selector(layer_repaint_selector(patch));
+        assert!(
+            vcx.debug_bounds(repaint_selector).is_none(),
+            "Repaint waits for the row selection"
+        );
+        click_selector(&mut vcx, row_selector);
+        redraw(&mut vcx);
+        click_selector(&mut vcx, repaint_selector);
+        redraw(&mut vcx);
+
+        model.read_with(vcx, |model, _cx| {
+            assert_eq!(
+                model.status().to_string(),
+                "Inpaint is not available in this build."
+            );
+        });
+        editor.read_with(vcx, |editor, cx| {
+            assert!(
+                !editor.layers_panel().read(cx).bulk_busy(),
+                "the idle editor does not gate the row"
+            );
+        });
+    }
+
     /// Acceptance (#259): clicking an entry in the viewer is
     /// one coherent selection update - the Results highlight,
     /// the Styling binding, and the viewer snapshot all carry
@@ -4603,6 +5359,200 @@ mod tests {
                 "no other entry is touched"
             );
         });
+    }
+
+    /// Acceptance (#309): a Styling edit that never changed the
+    /// selection is committed by save before the model snapshot,
+    /// so the written `.mmtl` carries it. Before the save the
+    /// model stays clean and the editor reports the pending edit
+    /// (the dirty/close-guard input).
+    #[gpui_kit::test]
+    fn styling_edit_without_selection_change_commits_before_save(cx: &mut TestAppContext) {
+        use easyscanlate_model::{EntrySource, NewEntry, Quad};
+
+        cx.update(init_app);
+        let dir = layers_temp_dir("style-save");
+        let page_path = dir.join("page.png");
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            8,
+            8,
+            image::Rgba([240, 240, 240, 255]),
+        ))
+        .save(&page_path)
+        .expect("write page png");
+
+        let mut project = Project::new();
+        let image_id = project.add_image(page_path.to_string_lossy().into_owned(), 8.0, 8.0);
+        let event = project
+            .append_ocr_for_image_with_event(
+                image_id,
+                vec![NewEntry {
+                    source: EntrySource::AutoOcr,
+                    text: "style me".to_string(),
+                    score: 0.9,
+                    quad: Quad {
+                        points: [[1.0, 1.0], [5.0, 1.0], [5.0, 5.0], [1.0, 5.0]],
+                    },
+                }],
+            )
+            .expect("entry appended");
+        let ModelEvent::EntriesAdded { ids, .. } = event else {
+            panic!("expected EntriesAdded, got {event:?}");
+        };
+        let entry_id = ids[0];
+        let seed = dir.join("seed.mmtl");
+        easyscanlate_mmtl::save_mmtl(&project, &[], &seed).expect("seed mmtl");
+
+        let loaded = load_project_from_disk(&seed).expect("load seed");
+        let dest = loaded.path.clone();
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        model.update(cx, |model, cx| {
+            model.replace_loaded_project(
+                loaded.project,
+                loaded.path,
+                loaded.assets,
+                "Loaded seed".into(),
+                cx,
+            );
+        });
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        redraw(&mut vcx);
+
+        // Bind the entry through the editor (the real selection
+        // funnel): the panel loads its committed style.
+        editor.update(vcx, |editor, cx| {
+            editor.set_selected_entry(Some((image_id, entry_id)), cx);
+        });
+        redraw(&mut vcx);
+        let before = model.read_with(vcx, |model, _cx| model.project().entry_style(entry_id));
+
+        // Edit the style without changing selection.
+        let styling = editor.read_with(vcx, |editor, _cx| editor.styling_panel().clone());
+        styling.update(vcx, |panel, cx| panel.set_font_size(48.0, cx));
+        redraw(&mut vcx);
+
+        // The edit lives in the working copy only: the model
+        // still holds the old style and stays clean, while the
+        // editor reports the pending edit.
+        assert_eq!(
+            model.read_with(vcx, |model, _cx| model.project().entry_style(entry_id)),
+            before,
+            "the model is untouched until commit"
+        );
+        assert!(!model.read_with(vcx, |model, _cx| model.is_dirty()));
+        assert!(
+            editor.read_with(vcx, |editor, cx| editor.has_uncommitted_style_edits(cx)),
+            "the editor reports the pending style edit"
+        );
+
+        // Save commits the working copy, then writes the model.
+        editor.update(vcx, |editor, cx| editor.save_project(cx));
+        vcx.run_until_parked();
+        assert!(
+            !model.read_with(vcx, |model, _cx| model.is_dirty()),
+            "save clears dirty"
+        );
+        assert_eq!(
+            model.read_with(vcx, |model, _cx| model.project().entry_style(entry_id)).font_size,
+            48.0,
+            "save committed the working copy first"
+        );
+        assert!(
+            !editor.read_with(vcx, |editor, cx| editor.has_uncommitted_style_edits(cx)),
+            "nothing is left pending after save"
+        );
+
+        let reopened = load_project_from_disk(&dest).expect("reopen saved project");
+        assert_eq!(
+            reopened.project.entry_style(entry_id).font_size,
+            48.0,
+            "the edit persisted without a selection change"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Acceptance (#296): a viewer click reveals the clicked
+    /// entry's Results row. With more rows than the pane can
+    /// show, the row starts outside the virtual list's drawn
+    /// range and the Results list scrolls it into view, while
+    /// the editor selection and the Results highlight agree on
+    /// the same id.
+    #[gpui_kit::test]
+    fn viewer_click_reveals_off_screen_results_row(cx: &mut TestAppContext) {
+        use crate::features::project::panels::results::entry_row_selector;
+        use crate::features::project::viewer::interaction::move_resize::MoveResizeEvent;
+        use easyscanlate_model::{EntrySource, NewEntry, Quad};
+
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        // Overflow the Results pane so the last row is outside
+        // the drawn range before the click.
+        let extra: Vec<NewEntry> = (0..200)
+            .map(|i| NewEntry {
+                source: EntrySource::AutoOcr,
+                text: format!("overflow entry {i}"),
+                score: 0.9,
+                quad: Quad {
+                    points: [[10.0, 10.0], [110.0, 10.0], [110.0, 30.0], [10.0, 30.0]],
+                },
+            })
+            .collect();
+        let target = model
+            .update(cx, |model, cx| model.append_ocr_for_image(fake.image_id, extra, cx))
+            .expect("non-empty overflow batch")
+            .last()
+            .copied()
+            .expect("overflow batch has rows");
+
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.simulate_resize(size(px(1024.0), px(600.0)));
+        redraw(&mut vcx);
+        redraw(&mut vcx);
+
+        let row_selector: &'static str = Box::leak(entry_row_selector(target).into_boxed_str());
+        assert!(
+            vcx.debug_bounds(row_selector).is_none(),
+            "the target row starts outside the drawn range"
+        );
+
+        let viewer_state = editor.read_with(vcx, |editor, cx| {
+            editor.viewer_panel().read(cx).viewer_state().clone()
+        });
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |_state, cx| {
+                cx.emit(MoveResizeEvent::EntryClicked {
+                    page_index: 0,
+                    id: target,
+                });
+            });
+        });
+        vcx.run_until_parked();
+        redraw(&mut vcx);
+
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(editor.selected_entry(), Some((fake.image_id, target)));
+            assert_eq!(
+                editor.results_panel().read(cx).selected_entry(),
+                Some(target),
+                "Results highlights the viewer-selected entry"
+            );
+        });
+        let row = vcx
+            .debug_bounds(row_selector)
+            .expect("the revealed row is drawn");
+        let results = vcx
+            .debug_bounds(RESULTS_PANEL_SELECTOR)
+            .expect("results panel drawn");
+        assert!(
+            row.origin.y >= results.origin.y
+                && row.bottom_right().y <= results.bottom_right().y,
+            "the revealed row sits inside the Results pane: row {row:?}, panel {results:?}"
+        );
     }
 
     /// Acceptance (#259): entering a manual mode and deleting
@@ -4693,5 +5643,140 @@ mod tests {
             assert_eq!(editor.results_panel().read(cx).selected_entry(), None);
             assert_eq!(editor.styling_panel().read(cx).bound_entry(), None);
         });
+    }
+
+    /// Acceptance (#310): a manual export whose every page fails
+    /// interrupts with the legacy "Couldn't export images" dialog
+    /// (Copy details + OK) in addition to the status line. Copy
+    /// details carries the joined page errors, OK dismisses the
+    /// dialog, and the status line keeps the same detail.
+    #[gpui_kit::test]
+    fn manual_export_total_failure_opens_error_dialog(cx: &mut TestAppContext) {
+        use gpui_kit::WindowOptions;
+
+        use crate::platform::errors::test_support::{click, render_dialog};
+        use crate::platform::errors::{
+            ERROR_COPY_SELECTOR, ERROR_MESSAGE_SELECTOR, ERROR_OK_SELECTOR,
+        };
+
+        cx.update(init_app);
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-editor-export-dialog-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        model.update(cx, |model, cx| {
+            // Missing sources fail per page at export time, so
+            // every planned page lands in the joined detail.
+            for name in ["missing-a.png", "missing-b.png"] {
+                model.add_image(dir.join(name).display().to_string(), 10.0, 10.0, cx);
+            }
+        });
+
+        let editor_model = model.clone();
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| ProjectEditor::new(window, editor_model.clone(), cx))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, editor) = ready(opening).expect("editor window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        vcx.update(|window, _cx| window.activate_window());
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        let out = dir.join("out");
+        editor.update(cx, |editor, cx| {
+            let run_id = editor
+                .start_export(out.clone(), cx)
+                .expect("manual export starts");
+            let image_ids = editor
+                .model()
+                .read(cx)
+                .project()
+                .images()
+                .iter()
+                .map(|meta| meta.id)
+                .collect::<Vec<_>>();
+            assert_eq!(image_ids.len(), 2, "the plan covers both pages");
+            let out_paths = editor.export_run().read(cx).output_paths().to_vec();
+            for (idx, image_id) in image_ids.into_iter().enumerate() {
+                // Record the page outcomes on this thread: the
+                // real producer keeps running unpolled, and its
+                // results are stale once the run finalizes.
+                let accepted = editor.export_run().update(cx, |run, cx| {
+                    run.record_page_result(
+                        ExportPageResult {
+                            run_id,
+                            idx,
+                            image_id,
+                            out_path: out_paths[idx].clone(),
+                            result: Err(format!("page-{idx} failed")),
+                        },
+                        cx,
+                    )
+                });
+                assert!(accepted, "page {idx} result is accepted");
+            }
+            // Drop the producer's consumer before the executor
+            // runs; the run already finalized as Failed.
+            editor.export_run().update(cx, |run, cx| run.cancel(cx));
+        });
+
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_MESSAGE_SELECTOR).is_some(),
+            "total export failure draws the dialog body"
+        );
+        assert!(
+            vcx.debug_bounds(ERROR_COPY_SELECTOR).is_some(),
+            "total export failure draws Copy details"
+        );
+        assert!(
+            vcx.debug_bounds(ERROR_OK_SELECTOR).is_some(),
+            "total export failure draws OK"
+        );
+
+        let detail = "page-0 failed; page-1 failed";
+        model.read_with(&vcx, |model, _cx| {
+            assert_eq!(
+                model.status().as_str(),
+                detail,
+                "the status line keeps the joined detail"
+            );
+        });
+
+        click(&mut vcx, ERROR_COPY_SELECTOR);
+        render_dialog(&mut vcx);
+        let copied = vcx
+            .update(|_, cx| cx.read_from_clipboard())
+            .and_then(|item| item.text())
+            .expect("Copy details wrote the clipboard");
+        assert!(
+            copied.contains("Couldn't export images"),
+            "copy text carries the legacy title: {copied}"
+        );
+        assert!(
+            copied.contains(detail),
+            "copy text carries the joined page errors: {copied}"
+        );
+
+        click(&mut vcx, ERROR_OK_SELECTOR);
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_OK_SELECTOR).is_none(),
+            "OK dismisses the export dialog"
+        );
+        model.read_with(&vcx, |model, _cx| {
+            assert_eq!(
+                model.status().as_str(),
+                detail,
+                "OK leaves the status line intact"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

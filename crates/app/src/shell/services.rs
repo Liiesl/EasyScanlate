@@ -34,7 +34,7 @@ use easyscanlate_engine_pool::EnginePool;
 use easyscanlate_translation_session::TranslationSession;
 
 use crate::services::engine_dispatch::EngineDispatch;
-use crate::settings_state::{SettingsSnapshot, SettingsState};
+use crate::settings_state::SettingsState;
 
 /// Cloneable handle to the one engine pool.
 ///
@@ -274,7 +274,9 @@ impl ShellServices {
         }
     }
 
-    /// Handle to the one GPUI-owned settings entity.
+    /// Handle to the one GPUI-owned settings entity. Background
+    /// jobs snapshot it through the production submit seam
+    /// (EngineWiring::snapshot, #301), never through the bundle.
     pub(crate) fn settings(&self) -> &Entity<SettingsState> {
         &self.settings
     }
@@ -299,13 +301,6 @@ impl ShellServices {
     /// Handle to the updater (stateless; clone freely).
     pub(crate) fn updater(&self) -> &UpdaterHandle {
         &self.updater
-    }
-
-    /// Take a settings snapshot for a background job (ADR-0001 D7):
-    /// an owned clone of the entity's current value, with no entity
-    /// handle or store access carried into the job.
-    pub(crate) fn settings_snapshot(&self, cx: &App) -> SettingsSnapshot {
-        self.settings.read(cx).snapshot()
     }
 }
 
@@ -372,7 +367,9 @@ mod tests {
         assert_eq!(Arc::strong_count(services.engines().pool()), 4);
 
         // A replacement through the settings clone is visible
-        // through the original bundle, and snapshots carry it.
+        // through the original bundle, and a snapshot taken from
+        // the shared entity carries it (the production seam is
+        // EngineWiring::snapshot over this same entity, #301).
         let replacement = easyscanlate_settings::Settings {
             ui_font_size: 20,
             ..easyscanlate_settings::Settings::default()
@@ -384,7 +381,8 @@ mod tests {
             services.settings().read_with(cx, |s, _cx| s.revision()),
             1
         );
-        let snapshot = cx.update(|app| services.settings_snapshot(app));
+        let snapshot = services.settings().read_with(cx, |state, _cx| state.snapshot());
+        assert_eq!(snapshot.revision(), 1);
         assert_eq!(snapshot.settings().ui_font_size, 20);
 
         // Engine bookkeeping through the clone lands in the one pool.
