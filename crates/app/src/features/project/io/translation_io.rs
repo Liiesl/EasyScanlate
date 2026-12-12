@@ -487,9 +487,6 @@ pub(crate) fn export_translation_to(
     cx: &mut App,
 ) {
     let snapshot = model.update(cx, |model, _cx| export_snapshot(model, profile));
-    let Ok(snapshot) = snapshot else {
-        return;
-    };
     match snapshot {
         Err(status) => {
             let _ = model.update(cx, |model, cx| model.set_status(status, cx));
@@ -981,9 +978,9 @@ mod tests {
         });
 
         let mmtl_dest = dir.join("saved.mmtl");
-        cx.update(|cx| super::save_as_to(target_model.clone(), mmtl_dest.clone(), cx));
+        cx.update(|cx| super::super::save_as_to(target_model.clone(), mmtl_dest.clone(), cx));
         cx.run_until_parked();
-        let loaded = super::mmtl::load_project_from_disk(&mmtl_dest)
+        let loaded = super::super::mmtl::load_project_from_disk(&mmtl_dest)
             .expect("reopen saved .mmtl");
         let reopened_ids: Vec<EntryId> = loaded
             .project
