@@ -107,8 +107,9 @@ impl gpui_kit::Render for PerfHost {
 
 /// Budget (100 pages): no frame ever prepares more than the
 /// tiles intersecting the 224px viewport. Tile pitch at the
-/// fixture geometry is 112px (100px tile + 12px spacing at
-/// rem 16), so at most 3 tiles intersect any 224px window;
+/// fixture geometry is 114px (124px viewport minus the 10px
+/// scrollbar gutter, square pages, flush stacking), so at
+/// most 3 tiles intersect any 224px window;
 /// the sweep proves the bound at 21 offsets across the whole
 /// document and that the range walks monotonically to the
 /// last page. This is the draw-call budget: ViewerPrepaint

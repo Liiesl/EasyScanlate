@@ -73,7 +73,6 @@ use gpui_kit::{
 use super::compare::{CompareConfig, PaneKind};
 use super::element::{PageView, layout_tiles};
 use super::hit_test::resolve_entry_region;
-use super::viewer_page_padding;
 
 /// Stable debug selector for the inline overlay editor
 /// of an entry, derived from its EntryId like the panel
@@ -91,23 +90,21 @@ pub fn inline_editor_selector(entry: EntryId) -> String {
 /// doc): the per-frame page snapshot, the last
 /// measured viewport bounds (None before the first
 /// prepaint, which yields None so the overlay simply
-/// waits one frame), the retained scroll offset, the
-/// frame rem size, and the compare presentation (the
-/// editor lives in the current pane, right in Compare,
-/// mirroring the element measure pane).
+/// waits one frame), the retained scroll offset, and
+/// the compare presentation (the editor lives in the
+/// current pane, right in Compare, mirroring the
+/// element measure pane).
 ///
 /// Returns None when there is no measurement yet, the
 /// entry is not in the snapshot, or the tile/source
 /// geometry is degenerate (the resolve_entry_region
-/// rejects). Scroll and zoom are frame-accurate
-/// because the offset and rem are read this render;
-/// only a window resize lags one frame, until prepaint
-/// publishes the new bounds.
+/// rejects). Scroll is frame-accurate because the offset
+/// is read this render; only a window resize lags one
+/// frame, until prepaint publishes the new bounds.
 pub fn editing_rect(
     pages: &[PageView],
     viewport_bounds: Option<Bounds<Pixels>>,
     scroll_offset_y: Pixels,
-    rem_size: Pixels,
     compare: CompareConfig,
     entry: EntryId,
 ) -> Option<Bounds<Pixels>> {
@@ -119,9 +116,7 @@ pub fn editing_rect(
         .panes(viewport)
         .into_iter()
         .find(|pane| pane.kind == PaneKind::Current)?;
-    let (spans, _content_height, width) =
-        layout_tiles(pages, current.bounds.size.width, rem_size);
-    let padding = viewer_page_padding(rem_size);
+    let (spans, _content_height, width) = layout_tiles(pages, current.bounds.size.width);
     for (page_index, page) in pages.iter().enumerate() {
         let Some(data) = page.entries.iter().find(|data| data.id == entry) else {
             continue;
@@ -129,7 +124,7 @@ pub fn editing_rect(
         let span = &spans[page_index];
         let tile = Bounds {
             origin: point(
-                current.bounds.origin.x + padding,
+                current.bounds.origin.x,
                 current.bounds.origin.y + span.y - scroll_offset_y,
             ),
             size: size(width, span.height),
@@ -254,33 +249,32 @@ mod tests {
             page(1, vec![entry_data(2)]),
         ];
         let viewport = bounds(0.0, 0.0, 224.0, 300.0);
-        // Rem 16: padding 12, content width 200, tile
-        // height 200, second tile top at 224.
+        // VW-02 flush layout: content width 224 - 10
+        // scrollbar gutter = 214, so a 200px page scales
+        // by 1.07 and the second tile starts at y 214.
         let rect = editing_rect(
             &pages,
             Some(viewport),
             px(0.0),
-            px(16.0),
             CompareConfig::default(),
             EntryId(2),
         )
         .expect("second-page entry resolves");
-        assert!(approx(f32::from(rect.origin.x), 32.0), "x {rect:?}");
-        assert!(approx(f32::from(rect.origin.y), 264.0), "y {rect:?}");
-        assert!(approx(f32::from(rect.size.width), 100.0), "w {rect:?}");
-        assert!(approx(f32::from(rect.size.height), 40.0), "h {rect:?}");
+        assert!(approx(f32::from(rect.origin.x), 21.4), "x {rect:?}");
+        assert!(approx(f32::from(rect.origin.y), 256.8), "y {rect:?}");
+        assert!(approx(f32::from(rect.size.width), 107.0), "w {rect:?}");
+        assert!(approx(f32::from(rect.size.height), 42.8), "h {rect:?}");
 
         let scrolled = editing_rect(
             &pages,
             Some(viewport),
             px(100.0),
-            px(16.0),
             CompareConfig::default(),
             EntryId(2),
         )
         .expect("scrolled entry resolves");
         assert!(
-            approx(f32::from(scrolled.origin.y), 164.0),
+            approx(f32::from(scrolled.origin.y), 156.8),
             "scroll shifts the rect this render: {scrolled:?}"
         );
 
@@ -289,7 +283,6 @@ mod tests {
                 &pages,
                 Some(viewport),
                 px(0.0),
-                px(16.0),
                 CompareConfig::default(),
                 EntryId(99),
             ),
@@ -301,7 +294,6 @@ mod tests {
                 &pages,
                 None,
                 px(0.0),
-                px(16.0),
                 CompareConfig::default(),
                 EntryId(1),
             ),
@@ -322,28 +314,28 @@ mod tests {
         let viewport = bounds(10.0, 20.0, 224.0, 300.0);
         let mut compare = CompareConfig::default();
         compare.mode = crate::features::project::commands::EditorViewMode::Compare;
-        let rect = editing_rect(&pages, Some(viewport), px(0.0), px(16.0), compare, EntryId(1))
+        let rect = editing_rect(&pages, Some(viewport), px(0.0), compare, EntryId(1))
             .expect("compare entry resolves");
         // Right pane origin x 123, width 111, content
-        // 87 at scale 0.435: x 123+12+8.7, y 20+12+17.4.
-        assert!(approx(f32::from(rect.origin.x), 143.7), "pane x {rect:?}");
-        assert!(approx(f32::from(rect.origin.y), 49.4), "y {rect:?}");
-        assert!(approx(f32::from(rect.size.width), 43.5), "w {rect:?}");
+        // 101 after the scrollbar gutter at scale 0.505:
+        // x 123+10.1, y 20+20.2 (pages flush at 0).
+        assert!(approx(f32::from(rect.origin.x), 133.1), "pane x {rect:?}");
+        assert!(approx(f32::from(rect.origin.y), 40.2), "y {rect:?}");
+        assert!(approx(f32::from(rect.size.width), 50.5), "w {rect:?}");
 
         // Resize: new measured bounds (424 wide) give
-        // content 400 at scale 2.
+        // content 414 at scale 2.07.
         let resized = editing_rect(
             &pages,
             Some(bounds(0.0, 0.0, 424.0, 300.0)),
             px(0.0),
-            px(16.0),
             CompareConfig::default(),
             EntryId(1),
         )
         .expect("resized entry resolves");
-        assert!(approx(f32::from(resized.origin.x), 52.0), "resized x {resized:?}");
-        assert!(approx(f32::from(resized.origin.y), 92.0), "resized y {resized:?}");
-        assert!(approx(f32::from(resized.size.width), 200.0), "resized w {resized:?}");
+        assert!(approx(f32::from(resized.origin.x), 41.4), "resized x {resized:?}");
+        assert!(approx(f32::from(resized.origin.y), 82.8), "resized y {resized:?}");
+        assert!(approx(f32::from(resized.size.width), 207.0), "resized w {resized:?}");
     }
 
     fn model_with_entry(cx: &mut TestAppContext) -> (Entity<ProjectModel>, EntryId) {
@@ -445,12 +437,12 @@ mod tests {
         });
         assert!(editor_focused, "focus moved into the overlay editor");
 
-        let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
-        let padding = 0.75 * rem;
-        let scale = (324.0 - 2.0 * padding) / 200.0;
+        // VW-02: the page is flush at the panel origin and
+        // only the 10px scrollbar gutter is reserved.
+        let scale = (324.0 - 10.0) / 200.0;
         let expected = bounds(
-            padding + 20.0 * scale,
-            padding + 40.0 * scale,
+            20.0 * scale,
+            40.0 * scale,
             100.0 * scale,
             40.0 * scale,
         );
@@ -502,7 +494,7 @@ mod tests {
         draw(vcx);
         draw(vcx);
         let settled = vcx.debug_bounds(selector(id)).expect("overlay after resize");
-        let settled_scale = (424.0 - 2.0 * padding) / 200.0;
+        let settled_scale = (424.0 - 10.0) / 200.0;
         assert!(
             approx(
                 f32::from(settled.size.width),
