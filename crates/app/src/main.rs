@@ -8,6 +8,12 @@ mod preflight;
 // issue; allow dead code until then (same seam as features::project).
 #[allow(dead_code)]
 mod settings_state;
+// Thread-to-async bridge + EngineQueue dispatch service
+// (issue #148): consumed by the Phase 6 run entities landing
+// in later issues; allow dead code until then (same seam as
+// settings_state above).
+#[allow(dead_code)]
+mod services;
 mod shell;
 
 // P1-02 preflight runs before GPUI startup (crash reporter, CLI flags,
