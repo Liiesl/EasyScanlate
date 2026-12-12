@@ -689,6 +689,7 @@ mod tests {
     use easyscanlate_translation::{CompatKind, Model, ModelWire};
     use easyscanlate_translation_session::TranslationSession as SessionEntity;
     use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt as _;
 
     use super::super::editor_view::ProjectEditor;
     use super::super::runs::translate::TranslateRunStatus;

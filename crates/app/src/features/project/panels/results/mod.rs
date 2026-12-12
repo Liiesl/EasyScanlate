@@ -93,6 +93,7 @@ use std::rc::Rc;
 use easyscanlate_model::{EntryId, ModelEvent, ProfileId};
 use easyscanlate_translation_session::{ModelGroup, TranslationSession};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::combobox::{ComboboxEvent, ComboboxState};
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
