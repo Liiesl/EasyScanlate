@@ -120,7 +120,7 @@ mod row;
 mod translate_bar;
 
 pub(crate) use modes::{ResultsPanelMode, TargetProfileSelection};
-pub(crate) use row::{EntryRow, EntryRowData, entry_row_selector};
+pub(crate) use row::{EntryRow, EntryRowData, EntryRowSide, entry_row_selector};
 pub(crate) use translate_bar::TranslatePayload;
 use controls::{
     LangSelectState, ModelComboboxState, ModelValue, ProfileOption, ProfileSelectState,
@@ -264,10 +264,12 @@ pub(crate) struct ResultsPanel {
     /// half that is not the rem size.
     snapshot_version: u64,
     /// Cached VirtualList size table keyed by
-    /// (snapshot version, rem size): rebuilt only when a
-    /// model event changes the snapshot or the application
-    /// zoom changes, never per frame.
-    cached_sizes: Option<(u64, Pixels, Rc<Vec<Size<Pixels>>>)>,
+    /// (snapshot version, rem size, mode): rebuilt only when
+    /// a model event changes the snapshot, the application
+    /// zoom changes, or the row layout switches between
+    /// Edit's single column and Translate's two columns,
+    /// never per frame.
+    cached_sizes: Option<(u64, Pixels, ResultsPanelMode, Rc<Vec<Size<Pixels>>>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -318,7 +320,12 @@ impl ResultsPanel {
         session: Entity<TranslationSession>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let rows = Self::build_rows(&model, cx);
+        let rows = Self::build_rows(
+            &model,
+            None,
+            &default_target(controls::LANGUAGES[0]),
+            cx,
+        );
         let translate_lang = SharedString::from(controls::LANGUAGES[0]);
         let (profile_items, selected_id, base_id, target_items, target_resolved) = {
             let state = model.read(cx);
@@ -603,21 +610,68 @@ impl ResultsPanel {
     /// visible entry in model order, with the selected
     /// profile's name and display text (Project::display_text:
     /// profile translation, OCR fallback).
-    fn build_rows(model: &Entity<ProjectModel>, cx: &App) -> Vec<EntryRowData> {
+    fn build_rows(
+        model: &Entity<ProjectModel>,
+        base: Option<ProfileId>,
+        target: &TargetProfileSelection,
+        cx: &App,
+    ) -> Vec<EntryRowData> {
         let model = model.read(cx);
         let project = model.project();
-        let profile_name = SharedString::from(project.profiles.selected().name.clone());
+        let profiles = &project.profiles;
+        let profile_name = SharedString::from(profiles.selected().name.clone());
+        let base_id = resolve_base(base, profiles);
+        let resolved_target = resolve_target(target, profiles, base_id);
+        let base_profile = profiles.iter().find(|profile| profile.id == base_id);
+        let base_name = base_profile
+            .map(|profile| SharedString::from(profile.name.clone()))
+            .unwrap_or_else(|| SharedString::from("—"));
+        let (target_name, target_id): (SharedString, Option<ProfileId>) = match &resolved_target {
+            TargetProfileSelection::Existing(id) => (
+                profiles
+                    .iter()
+                    .find(|profile| profile.id == *id)
+                    .map(|profile| SharedString::from(profile.name.clone()))
+                    .unwrap_or_else(|| SharedString::from("—")),
+                Some(*id),
+            ),
+            TargetProfileSelection::AutoPlaceholder(name) => {
+                // A real profile carrying the placeholder name
+                // contributes its content even when it is also
+                // the base (legacy per-image fallback).
+                let found = profiles.find_by_name(name);
+                (
+                    found
+                        .and_then(|id| profiles.iter().find(|profile| profile.id == id))
+                        .map(|profile| SharedString::from(profile.name.clone()))
+                        .unwrap_or_else(|| SharedString::from(name.clone())),
+                    found,
+                )
+            }
+        };
         project
             .visible_entries()
             .map(|entry| {
+                let base_text: SharedString = base_profile
+                    .and_then(|profile| profile.translation_of(entry.id))
+                    .map(SharedString::from)
+                    .unwrap_or_else(|| SharedString::from(entry.text.clone()));
+                let target_text: SharedString = target_id
+                    .and_then(|id| profiles.iter().find(|profile| profile.id == id))
+                    .and_then(|profile| profile.translation_of(entry.id))
+                    .map(SharedString::from)
+                    .unwrap_or_default();
                 EntryRowData::new(
                     entry.id,
                     profile_name.clone(),
                     project.display_text(entry),
+                    EntryRowSide::new(base_name.clone(), base_text),
+                    EntryRowSide::new(target_name.clone(), target_text),
                 )
             })
             .collect()
     }
+
     /// Rebuild the snapshot from the model and reconcile the
     /// selection: a surviving selected id keeps the selection
     /// wherever it moved (stable across reorder); a deleted
@@ -625,7 +679,7 @@ impl ResultsPanel {
     /// position, else the last entry, else None.
     fn rebuild(&mut self, cx: &mut App) {
         let old_rows = std::mem::take(&mut self.rows);
-        let new_rows = Self::build_rows(&self.model, cx);
+        let new_rows = Self::build_rows(&self.model, self.base, &self.target, cx);
         if let Some(selected) = self.selected {
             if !new_rows.iter().any(|row| row.id == selected) {
                 let old_ix = old_rows.iter().position(|row| row.id == selected);
@@ -651,24 +705,29 @@ impl ResultsPanel {
 
     /// The VirtualList size table for the current snapshot,
     /// cached behind Rc and keyed by (snapshot version, rem
-    /// size) so ordinary frames clone the handle only. Only
-    /// heights are read by a vertical list; the width carries
-    /// one rem-scaled nominal value. A changed rem size
-    /// (application zoom) rebuilds the table.
+    /// size, mode) so ordinary frames clone the handle only.
+    /// Only heights are read by a vertical list; the width
+    /// carries one rem-scaled nominal value. A changed rem
+    /// size (application zoom) or mode (Edit's one column vs
+    /// Translate's two) rebuilds the table.
     fn item_sizes(&mut self, rem: Pixels) -> Rc<Vec<Size<Pixels>>> {
-        if let Some((version, cached_rem, sizes)) = &self.cached_sizes {
-            if *version == self.snapshot_version && *cached_rem == rem {
+        if let Some((version, cached_rem, cached_mode, sizes)) = &self.cached_sizes {
+            if *version == self.snapshot_version
+                && *cached_rem == rem
+                && *cached_mode == self.mode
+            {
                 return sizes.clone();
             }
         }
         let width = px(f32::from(rem) * 20.0);
+        let mode = self.mode;
         let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
             self.rows
                 .iter()
-                .map(|row| size(width, row_height(row.lines, rem)))
+                .map(|row| size(width, row_height(row.lines_for(mode), rem)))
                 .collect(),
         );
-        self.cached_sizes = Some((self.snapshot_version, rem, sizes.clone()));
+        self.cached_sizes = Some((self.snapshot_version, rem, mode, sizes.clone()));
         sizes
     }
 
@@ -725,7 +784,7 @@ impl ResultsPanel {
     /// legacy measurement read from the row and panel bounds.
     /// Offsets are negative as the list scrolls down.
     fn row_is_fully_visible(&self, ix: usize) -> bool {
-        let Some((_, _, sizes)) = &self.cached_sizes else {
+        let Some((_, _, _, sizes)) = &self.cached_sizes else {
             return false;
         };
         let Some(row) = sizes.get(ix) else {
@@ -782,6 +841,7 @@ impl ResultsPanel {
             );
         }
         self.mode = mode;
+        self.rebuild(cx);
         cx.notify();
     }
 
@@ -802,6 +862,7 @@ impl ResultsPanel {
         if matches!(self.target, TargetProfileSelection::AutoPlaceholder(_)) {
             self.target = default_target(self.translate_lang.as_str());
         }
+        self.rebuild(cx);
         cx.notify();
     }
 
@@ -820,6 +881,9 @@ impl ResultsPanel {
         if resolved == TargetProfileSelection::Existing(id) {
             self.target = default_target(self.translate_lang.as_str());
         }
+        // The Translate columns resolve the base profile per
+        // row (issue RES-01): a base change re-snapshots them.
+        self.rebuild(cx);
         cx.notify();
     }
 
@@ -832,6 +896,9 @@ impl ResultsPanel {
         self.commit_edit_session_deferred(cx);
         if self.target != selection {
             self.target = selection;
+            // The Translate target column follows the picker
+            // (issue RES-01): re-snapshot its name and text.
+            self.rebuild(cx);
             cx.notify();
         }
     }
@@ -1399,7 +1466,7 @@ impl Render for ResultsPanel {
                 .map(|ix| {
                     let data = this.rows[ix].clone();
                     let selected = this.selected == Some(data.id);
-                    let height = row_height(data.lines, window.rem_size());
+                    let height = row_height(data.lines_for(this.mode), window.rem_size());
                     let entity = list_panel.clone();
                     let edit_panel = list_panel.clone();
                     let retranslate_panel = list_panel.clone();
@@ -1451,6 +1518,7 @@ impl Render for ResultsPanel {
                         ),
                         None => EntryRow::new(
                             data,
+                            this.mode,
                             selected,
                             height,
                             handler,
@@ -1863,7 +1931,7 @@ mod tests {
         }
         assert!(row_drawn(&mut vcx, ids[target]), "revealed row drawn");
         let (offset, viewport, origin, row_height) = panel.update(cx, |panel, _cx| {
-            let (_, _, sizes) = panel
+            let (_, _, _, sizes) = panel
                 .cached_sizes
                 .as_ref()
                 .expect("render built the size table");
@@ -2157,6 +2225,92 @@ mod tests {
                 },
             }]
         );
+    }
+
+    /// Acceptance (RES-01, #380): Translate mode renders the
+    /// legacy two-column row - base profile name/text on the
+    /// left, target profile name/text on the right - and the
+    /// Base/Target pickers actually drive what the list shows.
+    /// Edit mode keeps the single labelled column.
+    #[gpui_kit::test]
+    fn translate_mode_rows_show_base_and_target_columns(cx: &mut TestAppContext) {
+        let (model, _image, ids) = model_with_entries(cx, &[("ocr alpha", 0.0)]);
+        let korean = model.update(cx, |model, cx| model.create_profile("Korean", cx));
+        let japanese = model.update(cx, |model, cx| model.create_profile("Japanese", cx));
+        model.update(cx, |model, cx| {
+            model.select_profile(korean, cx);
+            model.set_translation(ids[0], Some("base alpha".to_string()), cx);
+            model.select_profile(japanese, cx);
+            model.set_translation(ids[0], Some("target alpha".to_string()), cx);
+        });
+        let session = session_on(cx);
+        let (panel, mut vcx) = panel_with_session_on(cx, model.clone(), session);
+        panel.update(cx, |panel, cx| {
+            panel.apply_base_pick(korean, cx);
+            panel.apply_target_pick(TargetProfileSelection::Existing(japanese), cx);
+            panel.set_mode(ResultsPanelMode::Translate, cx);
+        });
+        cx.run_until_parked();
+        draw(&mut vcx);
+
+        let (base_name, base_text, target_name, target_text) = panel.update(cx, |panel, _cx| {
+            let row = &panel.rows()[0];
+            (
+                row.base.name.to_string(),
+                row.base.text.to_string(),
+                row.target.name.to_string(),
+                row.target.text.to_string(),
+            )
+        });
+        assert_eq!(base_name, "Korean");
+        assert_eq!(base_text, "base alpha");
+        assert_eq!(target_name, "Japanese");
+        assert_eq!(target_text, "target alpha");
+
+        let base_selector: &'static str =
+            Box::leak(super::row::entry_base_selector(ids[0]).into_boxed_str());
+        let target_selector: &'static str =
+            Box::leak(super::row::entry_target_selector(ids[0]).into_boxed_str());
+        let base = vcx
+            .debug_bounds(base_selector)
+            .expect("base column drawn in translate mode");
+        let target = vcx
+            .debug_bounds(target_selector)
+            .expect("target column drawn in translate mode");
+        assert!(
+            f32::from(base.origin.x) < f32::from(target.origin.x),
+            "base sits left of target"
+        );
+        assert!(
+            (f32::from(base.size.width) - f32::from(target.size.width)).abs() <= 1.0,
+            "the two columns share the row width: {} vs {}",
+            f32::from(base.size.width),
+            f32::from(target.size.width)
+        );
+
+        // The Base picker drives the list, not just the payload:
+        // Default has no translation, so its column falls back to
+        // the OCR text (legacy per-image fallback).
+        panel.update(cx, |panel, cx| panel.apply_base_pick(ProfileId(0), cx));
+        cx.run_until_parked();
+        draw(&mut vcx);
+        let (base_name, base_text) = panel.update(cx, |panel, _cx| {
+            let row = &panel.rows()[0];
+            (row.base.name.to_string(), row.base.text.to_string())
+        });
+        assert_eq!(base_name, "Default");
+        assert_eq!(base_text, "ocr alpha");
+
+        // Edit mode keeps the legacy single column and drops the
+        // Translate boxes.
+        panel.update(cx, |panel, cx| panel.set_mode(ResultsPanelMode::Edit, cx));
+        cx.run_until_parked();
+        draw(&mut vcx);
+        let edit_selector: &'static str =
+            Box::leak(super::row::entry_edit_text_selector(ids[0]).into_boxed_str());
+        assert!(vcx.debug_bounds(edit_selector).is_some());
+        assert!(vcx.debug_bounds(base_selector).is_none());
+        assert!(vcx.debug_bounds(target_selector).is_none());
     }
 
     /// Acceptance (#297): retained failures render a compact

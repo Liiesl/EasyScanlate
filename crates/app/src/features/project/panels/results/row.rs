@@ -17,16 +17,21 @@
 //! pointing at its EntryId. The debug selector mirrors the
 //! same stable key for tests.
 //!
-//! Row content is the Edit-mode slice of the legacy results
-//! row (ui/src/panel/results.rs): the selected profile's
-//! name over the entry's display text (selected-profile
-//! translation, OCR text as fallback - resolved by the panel
-//! snapshot through Project::display_text). The per-row
-//! delete/retranslate buttons and the panel editor are later
-//! issues (#130 actions bar; inline editing out of scope
-//! here); this row is read-only presentation plus selection
-//! and activation reporting. Profile/model pickers and the
-//! translation bar are #126 and do not live here.
+//! Row content follows the legacy results row
+//! (ui/src/panel/results.rs): Edit mode shows the selected
+//! profile's name over the entry's display text (selected-
+//! profile translation, OCR text as fallback); Translate mode
+//! shows two labelled columns - base and target - with the
+//! base translation (OCR fallback) on the left and the target
+//! translation on the right, exactly like Iced's two BOX_BG
+//! boxes. The panel snapshot resolves both sides so a base or
+//! target picker change re-renders the list (issue RES-01);
+//! the row remains read-only presentation plus selection and
+//! activation reporting. The per-row delete/retranslate
+//! buttons and the panel editor are later issues (#130 actions
+//! bar; inline editing out of scope here). Profile/model
+//! pickers and the translation bar are #126 and do not live
+//! here.
 //!
 //! Heights are variable: the panel's VirtualList needs every
 //! row height up front (gpui-guide/base/virtual-list.md), so
@@ -34,7 +39,8 @@
 //! and the panel converts the estimate to pixels against the
 //! window rem size. The estimate is deliberately conservative
 //! (few characters per line) so wrapped text fits; the row
-//! clips any remainder inside its declared height.
+//! clips any remainder inside its declared height. Translate
+//! rows estimate from the taller of their two columns.
 
 use std::rc::Rc;
 
@@ -45,6 +51,8 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::*;
+
+use super::modes::ResultsPanelMode;
 
 /// Conservative characters-per-line estimate for wrapped row
 /// heights. Panel widths vary with the Dock layout, so the
@@ -76,6 +84,21 @@ pub(crate) fn entry_row_selector(id: EntryId) -> String {
     format!("entry-row-{}", id.0)
 }
 
+/// Stable debug selector for the Edit-mode text box of a row.
+pub(crate) fn entry_edit_text_selector(id: EntryId) -> String {
+    format!("entry-text-{}", id.0)
+}
+
+/// Stable debug selector for the Translate-mode base box.
+pub(crate) fn entry_base_selector(id: EntryId) -> String {
+    format!("entry-base-{}", id.0)
+}
+
+/// Stable debug selector for the Translate-mode target box.
+pub(crate) fn entry_target_selector(id: EntryId) -> String {
+    format!("entry-target-{}", id.0)
+}
+
 /// Estimated wrapped line count of `text` at
 /// CHARS_PER_LINE characters per line. Explicit newlines
 /// always start a new line; empty text is one (empty) line.
@@ -101,6 +124,27 @@ pub(crate) fn row_height(lines: usize, rem: Pixels) -> Pixels {
     px(rem * (4.5 + lines * 1.25))
 }
 
+/// One labelled side of a Translate-mode row: the profile
+/// name shown above its text box (legacy base/target columns).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EntryRowSide {
+    pub(crate) name: SharedString,
+    pub(crate) text: SharedString,
+}
+
+impl EntryRowSide {
+    pub(crate) fn new(name: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
+        Self {
+            name: name.into(),
+            text: text.into(),
+        }
+    }
+
+    fn lines(&self) -> usize {
+        estimated_text_lines(self.text.as_str())
+    }
+}
+
 /// One entry's snapshot row, retained by the panel across
 /// frames. All text is `SharedString` (coding-guides: Own
 /// persistent UI text with SharedString): cloning row data
@@ -109,13 +153,21 @@ pub(crate) fn row_height(lines: usize, rem: Pixels) -> Pixels {
 pub(crate) struct EntryRowData {
     /// Stable entry identity; the row's element-id key.
     pub(crate) id: EntryId,
-    /// Selected profile name shown above the text.
+    /// Selected profile name shown above the Edit-mode text.
     pub(crate) profile_name: SharedString,
-    /// Display text: selected-profile translation with OCR
-    /// fallback, resolved by the panel snapshot.
+    /// Edit-mode display text: selected-profile translation
+    /// with OCR fallback, resolved by the panel snapshot.
     pub(crate) text: SharedString,
-    /// Estimated wrapped lines of `text` (see module docs).
+    /// Translate-mode base column (profile name + text).
+    pub(crate) base: EntryRowSide,
+    /// Translate-mode target column (profile name + text).
+    pub(crate) target: EntryRowSide,
+    /// Estimated wrapped lines of the Edit-mode text (see
+    /// module docs).
     pub(crate) lines: usize,
+    /// Estimated wrapped lines of the taller Translate-mode
+    /// column.
+    pub(crate) translate_lines: usize,
 }
 
 impl EntryRowData {
@@ -123,14 +175,28 @@ impl EntryRowData {
         id: EntryId,
         profile_name: SharedString,
         text: impl Into<SharedString>,
+        base: EntryRowSide,
+        target: EntryRowSide,
     ) -> Self {
         let text: SharedString = text.into();
         let lines = estimated_text_lines(text.as_str());
+        let translate_lines = base.lines().max(target.lines()).max(1);
         Self {
             id,
             profile_name,
             text,
+            base,
+            target,
             lines,
+            translate_lines,
+        }
+    }
+
+    /// Estimated wrapped lines this row needs in `mode`.
+    pub(crate) fn lines_for(&self, mode: ResultsPanelMode) -> usize {
+        match mode {
+            ResultsPanelMode::Edit => self.lines,
+            ResultsPanelMode::Translate => self.translate_lines,
         }
     }
 }
@@ -141,6 +207,7 @@ impl EntryRowData {
 #[derive(IntoElement)]
 pub(crate) struct EntryRow {
     data: EntryRowData,
+    mode: ResultsPanelMode,
     selected: bool,
     height: Pixels,
     on_mouse_down: EntryMouseDownHandler,
@@ -153,6 +220,7 @@ impl EntryRow {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         data: EntryRowData,
+        mode: ResultsPanelMode,
         selected: bool,
         height: Pixels,
         on_mouse_down: EntryMouseDownHandler,
@@ -162,6 +230,7 @@ impl EntryRow {
     ) -> Self {
         Self {
             data,
+            mode,
             selected,
             height,
             on_mouse_down,
@@ -170,6 +239,43 @@ impl EntryRow {
             retranslate_enabled,
         }
     }
+}
+
+/// One labelled column: the 10px profile name over the shaded
+/// BOX_BG text box. The debug selector keys the box to the
+/// stable row identity.
+fn side_column(
+    name: &SharedString,
+    text: &SharedString,
+    selector: String,
+    label_color: Hsla,
+    text_color: Hsla,
+) -> AnyElement {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .text_size(px(10.0))
+                .text_color(label_color)
+                .child(name.clone()),
+        )
+        .child(
+            div()
+                .debug_selector(move || selector)
+                .bg(crate::shell::theme::panel_field_bg())
+                .rounded(px(4.0))
+                .p(px(6.0))
+                .text_size(px(12.0))
+                .text_color(text_color)
+                .min_w_0()
+                .overflow_hidden()
+                .child(text.clone()),
+        )
+        .into_any_element()
 }
 
 impl RenderOnce for EntryRow {
@@ -217,6 +323,35 @@ impl RenderOnce for EntryRow {
             })
             .w(px(24.0))
             .h(px(24.0));
+        let content = match self.mode {
+            ResultsPanelMode::Edit => side_column(
+                &self.data.profile_name,
+                &self.data.text,
+                entry_edit_text_selector(id),
+                label_color,
+                text_color,
+            ),
+            ResultsPanelMode::Translate => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .gap(px(8.0))
+                .child(side_column(
+                    &self.data.base.name,
+                    &self.data.base.text,
+                    entry_base_selector(id),
+                    label_color,
+                    text_color,
+                ))
+                .child(side_column(
+                    &self.data.target.name,
+                    &self.data.target.text,
+                    entry_target_selector(id),
+                    label_color,
+                    text_color,
+                ))
+                .into_any_element(),
+        };
         let mut row = div()
             .id(("entry-row", id.0))
             .debug_selector(move || selector.clone())
@@ -233,31 +368,7 @@ impl RenderOnce for EntryRow {
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 on_mouse_down(event, window, cx)
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .text_color(label_color)
-                            .child(self.data.profile_name.clone()),
-                    )
-                    .child(
-                        div()
-                            .bg(crate::shell::theme::panel_field_bg())
-                            .rounded(px(4.0))
-                            .p(px(6.0))
-                            .text_size(px(12.0))
-                            .text_color(text_color)
-                            .min_w_0()
-                            .overflow_hidden()
-                            .child(self.data.text.clone()),
-                    ),
-            )
+            .child(content)
             .child(
                 div()
                     .flex_none()
@@ -279,7 +390,9 @@ impl RenderOnce for EntryRow {
 mod tests {
     use easyscanlate_model::EntryId;
 
-    use super::{estimated_text_lines, entry_row_selector, row_height};
+    use super::{
+        EntryRowSide, ResultsPanelMode, estimated_text_lines, entry_row_selector, row_height,
+    };
     use gpui_kit::{Pixels, px};
 
     #[test]
@@ -317,5 +430,18 @@ mod tests {
         assert_eq!(entry_row_selector(EntryId(7)), "entry-row-7");
         assert_eq!(entry_row_selector(EntryId(7)), entry_row_selector(EntryId(7)));
         assert_ne!(entry_row_selector(EntryId(7)), entry_row_selector(EntryId(8)));
+    }
+
+    #[test]
+    fn translate_rows_measure_the_taller_of_the_two_columns() {
+        let data = super::EntryRowData::new(
+            EntryId(1),
+            "Default".into(),
+            "one line".to_string(),
+            EntryRowSide::new("Korean", "a".repeat(27)),
+            EntryRowSide::new("Japanese", "short"),
+        );
+        assert_eq!(data.lines_for(ResultsPanelMode::Edit), 1);
+        assert_eq!(data.lines_for(ResultsPanelMode::Translate), 2);
     }
 }
