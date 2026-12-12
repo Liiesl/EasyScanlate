@@ -2938,7 +2938,9 @@ mod tests {
     };
     use crate::bootstrap::init_app;
     use crate::features::project::fake::populate_fake_project;
-    use crate::features::project::io::{load_project_from_disk, save_project_to_disk};
+    use crate::features::project::io::{
+        InpaintSavePayload, load_project_from_disk, save_project_to_disk,
+    };
     use crate::features::project::model::ProjectModel;
     use crate::features::project::page_cache::PageInpaintLayer;
     use crate::features::project::panels::actions::{ACTIONS_BAR_SELECTOR, OCR_BUTTON_SELECTOR};
@@ -3621,7 +3623,7 @@ mod tests {
         vcx.simulate_resize(size(px(1024.), px(600.)));
         redraw(&mut vcx);
 
-        editor.read_with(&vcx, |editor, cx| {
+        editor.read_with(vcx, |editor, cx| {
             assert!(editor.show_inpaint_layer(), "legacy default: shown");
             assert!(
                 editor.layers_panel().read(cx).show_inpaint(),
@@ -3641,7 +3643,7 @@ mod tests {
         // mirrors back into the panel and the viewer.
         click_selector(&mut vcx, LAYERS_VISIBILITY_SELECTOR);
         redraw(&mut vcx);
-        editor.read_with(&vcx, |editor, cx| {
+        editor.read_with(vcx, |editor, cx| {
             assert!(!editor.show_inpaint_layer(), "panel switch updates the owner");
             assert!(
                 !editor.layers_panel().read(cx).show_inpaint(),
@@ -3661,7 +3663,7 @@ mod tests {
         // switches agree again after the round trip.
         click_selector(&mut vcx, TOOL_RAIL_INPAINT_LAYER_SELECTOR);
         redraw(&mut vcx);
-        editor.read_with(&vcx, |editor, cx| {
+        editor.read_with(vcx, |editor, cx| {
             assert!(editor.show_inpaint_layer(), "rail switch updates the owner");
             assert!(
                 editor.layers_panel().read(cx).show_inpaint(),
@@ -3699,7 +3701,7 @@ mod tests {
 
         // Seed the cache exactly as the inpaint run commit does:
         // a layer whose bounds match the model patch.
-        let cache = editor.read_with(&vcx, |editor, cx| {
+        let cache = editor.read_with(vcx, |editor, cx| {
             editor
                 .viewer_panel()
                 .read(cx)
@@ -3723,7 +3725,7 @@ mod tests {
             });
         });
         redraw(&mut vcx);
-        cache.read_with(&vcx, |cache, _cx| {
+        cache.read_with(vcx, |cache, _cx| {
             assert_eq!(
                 cache
                     .get(image_id)
@@ -3744,13 +3746,13 @@ mod tests {
         redraw(&mut vcx);
 
         assert!(
-            model.read_with(&vcx, |model, _cx| model
+            model.read_with(vcx, |model, _cx| model
                 .project()
                 .inpaint_patches()
                 .is_empty()),
             "model dropped the patch"
         );
-        cache.read_with(&vcx, |cache, _cx| {
+        cache.read_with(vcx, |cache, _cx| {
             assert!(
                 cache
                     .get(image_id)
@@ -3760,14 +3762,14 @@ mod tests {
                 "cache dropped the layer"
             );
         });
-        let snapshot = cache.read_with(&vcx, |cache, _cx| {
+        let snapshot = cache.read_with(vcx, |cache, _cx| {
             PageView::from_entry(cache.get(image_id).expect("page cached"))
         });
         assert!(
             snapshot.inpaint_layers.is_empty(),
             "the viewer page snapshot no longer paints the patch"
         );
-        editor.read_with(&vcx, |editor, cx| {
+        editor.read_with(vcx, |editor, cx| {
             assert_eq!(
                 editor.layers_panel().read(cx).row_count(),
                 0,
@@ -3839,11 +3841,11 @@ mod tests {
             cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
         vcx.simulate_resize(size(px(1024.), px(600.)));
         redraw(&mut vcx);
-        editor.read_with(&vcx, |editor, cx| {
+        editor.read_with(vcx, |editor, cx| {
             assert_eq!(editor.layers_panel().read(cx).row_count(), 1);
         });
         assert_eq!(
-            model.read_with(&vcx, |model, _cx| model.loaded_inpaint_files().len()),
+            model.read_with(vcx, |model, _cx| model.loaded_inpaint_files().len()),
             1,
             "loaded patch keeps its retained pixels until deleted"
         );
@@ -3856,26 +3858,27 @@ mod tests {
         redraw(&mut vcx);
 
         assert!(
-            model.read_with(&vcx, |model, _cx| model
+            model.read_with(vcx, |model, _cx| model
                 .project()
                 .inpaint_patches()
                 .is_empty()),
             "model dropped the patch"
         );
         assert!(
-            model.read_with(&vcx, |model, _cx| model.loaded_inpaint_files().is_empty()),
+            model.read_with(vcx, |model, _cx| model.loaded_inpaint_files().is_empty()),
             "delete forgot the retained inpaint file"
         );
 
         let saved_path = dir.join("saved.mmtl");
-        let (snapshot, files) = model.read_with(&vcx, |model, _cx| {
+        let (snapshot, files) = model.read_with(vcx, |model, _cx| {
             (
                 model.project().clone(),
                 model.loaded_inpaint_files().to_vec(),
             )
         });
+        let payload = InpaintSavePayload::from_cache(files, Vec::new());
         let written =
-            save_project_to_disk(&snapshot, &files, &saved_path).expect("save after delete");
+            save_project_to_disk(&snapshot, &payload, &saved_path).expect("save after delete");
         let reopened = load_project_from_disk(&written).expect("reopen saved project");
         assert!(
             reopened.project.inpaint_patches().is_empty(),
