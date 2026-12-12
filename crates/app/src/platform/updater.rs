@@ -197,15 +197,6 @@ pub(crate) enum UpdatePhase {
 }
 
 impl UpdatePhase {
-    /// Whether work is in flight (a new check/download/apply
-    /// must not start).
-    pub(crate) fn is_busy(&self) -> bool {
-        matches!(
-            self,
-            UpdatePhase::Checking | UpdatePhase::Downloading { .. } | UpdatePhase::Restarting
-        )
-    }
-
     /// Whether a download is in flight.
     pub(crate) fn is_downloading(&self) -> bool {
         matches!(self, UpdatePhase::Downloading { .. })

@@ -1185,11 +1185,8 @@ mod tests {
         let tab = settings_view.read_with(cx, |view, _cx| view.translation_tab().clone());
         let dialog: Entity<ConnectDialog> =
             tab.read_with(cx, |tab, _cx| tab.connect_dialog().clone());
-        let session = settings_view.read_with(cx, |view, _cx| {
-            view.translation_session().clone()
-        });
-        let settings_state =
-            settings_view.read_with(cx, |view, _cx| view.settings().clone());
+        let session = tab.read_with(cx, |tab, _cx| tab.session().clone());
+        let settings_state = tab.read_with(cx, |tab, _cx| tab.settings().clone());
         let api_key_input = dialog.read_with(cx, |d, _cx| d.api_key_input().clone());
         let kilo_focus = tab
             .read_with(cx, |tab, _cx| {

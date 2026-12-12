@@ -298,9 +298,6 @@ impl DocumentTab {
 pub(crate) struct AppShell {
     /// Which feature view is active (pure state, see state.rs).
     state: ShellState,
-    /// First .mmtl path from the CLI (double-click association), if any.
-    /// Opened by a later Phase 1+ issue; stored here from boot.
-    initial_mmtl_path: Option<PathBuf>,
     /// Single-instance producer bridge (P7-01, #156): owns the
     /// listener thread polling the preflight primary socket
     /// off the UI thread (platform/single_instance.rs). Kept
@@ -412,11 +409,6 @@ pub(crate) struct AppShell {
     /// its model is clean and pathless (document_tabs
     /// adoption, P4-03 #122).
     project_editor: Entity<ProjectEditor>,
-    /// Last project path Home asked to open
-    /// (HomeEvent::OpenProject), retained as the record of
-    /// the last open request; the switch to Editor and the
-    /// P4-02 load (io::open_path) happen now.
-    opened_project_path: Option<SharedString>,
     /// Open document tabs in display order (P4-03, #122):
     /// one per open project. See DocumentTab above.
     document_tabs: Vec<DocumentTab>,
@@ -817,7 +809,6 @@ impl AppShell {
         shell_focus.focus(window, cx);
         let mut shell = Self {
             state: shell_state,
-            initial_mmtl_path: startup.initial_mmtl_path,
             _ipc_bridge: ipc_bridge,
             _ipc_task: ipc_task,
             ipc_focus_requested: false,
@@ -844,7 +835,6 @@ impl AppShell {
             creating_project: false,
             _new_project_task: None,
             project_editor,
-            opened_project_path: None,
             document_tabs: Vec::new(),
             active_document_ix: None,
             next_document_tab_id: 1,
@@ -902,15 +892,6 @@ impl AppShell {
         &self.services
     }
 
-    /// The shell-owned update flow (P7-03, #158).
-    pub(crate) fn update_flow(&self) -> &Entity<UpdateFlow> {
-        &self.update_flow
-    }
-
-    pub(crate) fn initial_mmtl_path(&self) -> Option<&Path> {
-        self.initial_mmtl_path.as_deref()
-    }
-
     /// Whether this shell was constructed with the test-ui
     /// flag and therefore hosts the fake project tab (#94).
     pub(crate) fn is_test_ui(&self) -> bool {
@@ -937,12 +918,6 @@ impl AppShell {
             .and_then(|ix| self.document_tabs.get(ix))
             .map(|tab| &tab.editor)
             .unwrap_or(&self.project_editor)
-    }
-
-    /// Last project path Home asked to open, awaiting the
-    /// P4-02 load consumer.
-    pub(crate) fn opened_project_path(&self) -> Option<&SharedString> {
-        self.opened_project_path.as_ref()
     }
 
     /// Number of open document tabs (P4-03, #122).
@@ -1009,8 +984,6 @@ impl AppShell {
     fn on_project_command_event(&mut self, event: &ProjectCommandEvent, cx: &mut Context<Self>) {
         match event {
             ProjectCommandEvent::OpenProjectRequested { path } => {
-                self.opened_project_path =
-                    Some(SharedString::from(path.to_string_lossy().into_owned()));
                 self.pending_open_paths.push(path.clone());
                 self.set_active_view(ActiveView::Editor, cx);
             }
@@ -1031,7 +1004,6 @@ impl AppShell {
     fn on_home_event(&mut self, event: &HomeEvent, cx: &mut Context<Self>) {
         match event {
             HomeEvent::OpenProject(path) => {
-                self.opened_project_path = Some(path.clone());
                 self.pending_open_paths.push(PathBuf::from(path.as_ref()));
                 self.set_active_view(ActiveView::Editor, cx);
             }
@@ -1065,9 +1037,6 @@ impl AppShell {
                 cx.notify();
             }
             NewProjectDialogEvent::ProjectDropped(path) => {
-                self.opened_project_path = Some(SharedString::from(
-                    path.to_string_lossy().into_owned(),
-                ));
                 self.pending_open_paths.push(path.clone());
                 self.pending_new_project_close = true;
                 self.set_active_view(ActiveView::Editor, cx);
@@ -1119,8 +1088,6 @@ impl AppShell {
             return;
         }
         for project in projects {
-            self.opened_project_path =
-                Some(SharedString::from(project.to_string_lossy().into_owned()));
             self.pending_open_paths.push(project);
         }
         self.set_active_view(ActiveView::Editor, cx);
@@ -1149,8 +1116,6 @@ impl AppShell {
         }
         if !forward.projects.is_empty() {
             for project in forward.projects {
-                self.opened_project_path =
-                    Some(SharedString::from(project.to_string_lossy().into_owned()));
                 self.pending_open_paths.push(project);
             }
             self.set_active_view(ActiveView::Editor, cx);
@@ -2806,12 +2771,6 @@ mod tests {
         assert_eq!(
             shell.read_with(cx, |shell, _cx| shell.active_view()),
             ActiveView::Editor
-        );
-        assert_eq!(
-            shell.read_with(cx, |shell, _cx| shell
-                .opened_project_path()
-                .map(|path| path.as_ref().to_owned())),
-            Some(path)
         );
         assert_eq!(
             shell.read_with(cx, |shell, _cx| shell.project_editor().entity_id()),

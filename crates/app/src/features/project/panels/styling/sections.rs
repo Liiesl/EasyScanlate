@@ -453,15 +453,6 @@ impl ColorKind {
         }
     }
 
-    fn gradient_enabled(self, style: &EntryStyle) -> bool {
-        match self {
-            ColorKind::Fill => style.text_gradient,
-            ColorKind::Stroke => style.stroke_gradient,
-            ColorKind::Background => style.bg_gradient,
-            ColorKind::Shadow => false,
-        }
-    }
-
     /// Stable index into the panel's per-kind picker
     /// array and the color-field element ids.
     pub(crate) fn ix(self) -> usize {
@@ -491,7 +482,6 @@ pub(crate) struct TrailingNumber {
 pub(crate) struct ColorSection {
     kind: ColorKind,
     style: EntryStyle,
-    controls: StyleControls,
     enabled: bool,
     panel: Entity<StylingPanel>,
     trailing: Option<TrailingNumber>,
@@ -502,7 +492,6 @@ impl ColorSection {
     pub(crate) fn new(
         kind: ColorKind,
         style: EntryStyle,
-        controls: StyleControls,
         enabled: bool,
         panel: Entity<StylingPanel>,
         trailing: Option<TrailingNumber>,
@@ -510,7 +499,6 @@ impl ColorSection {
         Self {
             kind,
             style,
-            controls,
             enabled,
             panel,
             trailing,

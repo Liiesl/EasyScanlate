@@ -449,11 +449,6 @@ impl InpaintTab {
         }
     }
 
-    /// The shell-owned settings entity this tab edits.
-    pub(crate) fn settings(&self) -> &Entity<SettingsState> {
-        &self.settings
-    }
-
     /// Retained backend select handle.
     pub(crate) fn backend_select(&self) -> &Entity<SelectState<Vec<BackendOption>>> {
         &self.backend_select

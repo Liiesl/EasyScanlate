@@ -26,9 +26,9 @@
 //! a document tab (#253). The remaining commands, whose consumers are
 //! later siblings (engine/translation runs, export), emit a
 //! ProjectCommandEvent instead of growing a parallel design in
-//! this module; the shell subscribes and retains the latest
-//! request for its consumer, mirroring the opened_project_path
-//! seam from P4-01. No panel bodies and no run engines land here.
+//! this module; the shell subscribes and routes each request to
+//! its owning consumer (an Open request enters the pending-open
+//! funnel). No panel bodies and no run engines land here.
 //!
 //! Enabled state is derived once, in ProjectCommandPolicy: the
 //! same snapshot drives shortcut handling (a declined command
@@ -221,11 +221,6 @@ pub(crate) struct ProjectCommandPolicy {
 impl ProjectCommandPolicy {
     pub(crate) fn from_snapshot(snapshot: ProjectCommandSnapshot) -> Self {
         Self { snapshot }
-    }
-
-    /// The snapshot this policy was derived from.
-    pub(crate) fn snapshot(&self) -> &ProjectCommandSnapshot {
-        &self.snapshot
     }
 
     pub(crate) fn show_overlay_text(&self) -> bool {

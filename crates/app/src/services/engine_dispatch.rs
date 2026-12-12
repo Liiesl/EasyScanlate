@@ -208,13 +208,6 @@ impl EngineDispatch {
         }
     }
 
-    /// Remove an owner's sink without cancelling its jobs (the
-    /// queued/running jobs then complete with outcomes dropped).
-    /// Dropping the OwnerRegistration instead also cancels them.
-    pub(crate) fn unregister_owner(&self, owner: OwnerId) {
-        self.lock_inner().owners.remove(&owner);
-    }
-
     fn unregister_owner_token(&self, owner: OwnerId, token: u64) {
         let mut inner = self.lock_inner();
         let current = inner.owners.get(&owner).map(|entry| entry.token);
@@ -505,14 +498,6 @@ pub(crate) struct OwnerRegistration {
     token: u64,
 }
 
-impl OwnerRegistration {
-    /// Unregister without cancelling jobs (outcomes then drop).
-    pub(crate) fn unregister(self) {
-        self.dispatch.unregister_owner_token(self.owner, self.token);
-        std::mem::forget(self);
-    }
-}
-
 impl Drop for OwnerRegistration {
     fn drop(&mut self) {
         let token_matches = {
@@ -544,11 +529,6 @@ pub(crate) struct JobGuard {
 }
 
 impl JobGuard {
-    /// The queue job id correlating this run's outcomes.
-    pub(crate) fn job_id(&self) -> u64 {
-        self.job_id
-    }
-
     /// The job's cancel flag (shared with its producer thread
     /// on the threaded path; also set by any cancel path).
     pub(crate) fn cancel_flag(&self) -> &Arc<AtomicBool> {

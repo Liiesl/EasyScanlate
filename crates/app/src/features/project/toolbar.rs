@@ -73,24 +73,6 @@ pub enum ManualToolMode {
     Inpaint,
 }
 
-/// Resolve the mode a ToggleGroup click selects from its
-/// next check vector. Group order is [ManualInpaint,
-/// ManualOcr] (the legacy column order); a single group checks
-/// at most one item, and clicking the checked item clears it
-/// back to None. Pure so the mapping is testable without a
-/// window; missing entries read as unchecked, and a defensive
-/// first-true wins if both arrive set.
-pub(crate) fn manual_mode_for_checks(checks: &[bool]) -> ManualToolMode {
-    match (
-        checks.first().copied().unwrap_or(false),
-        checks.get(1).copied().unwrap_or(false),
-    ) {
-        (true, _) => ManualToolMode::Inpaint,
-        (_, true) => ManualToolMode::Ocr,
-        (false, false) => ManualToolMode::None,
-    }
-}
-
 /// Tooltip text for label, with its formatted shortcut hint
 /// appended in parentheses when the binding owner (#124)
 /// supplied one: the ShellTabBar "Home (Ctrl+1)" shape. An
@@ -426,7 +408,7 @@ mod tests {
         ManualToolMode, TOOL_RAIL_INPAINT_LAYER_SELECTOR, TOOL_RAIL_MANUAL_GROUP_SELECTOR,
         TOOL_RAIL_MANUAL_INPAINT_SELECTOR, TOOL_RAIL_MANUAL_OCR_SELECTOR,
         TOOL_RAIL_OVERLAY_TOGGLE_SELECTOR, TOOL_RAIL_SELECTOR, TOOL_RAIL_SETTINGS_SELECTOR,
-        ToolRail, ToolRailSnapshot, manual_mode_for_checks, tooltip_text,
+        ToolRail, ToolRailSnapshot, tooltip_text,
     };
     use crate::bootstrap::init_app;
 
@@ -467,19 +449,6 @@ mod tests {
         empty_inpaint.bulk_busy = true;
         assert!(empty_inpaint.manual_inpaint_enabled());
         assert!(!empty_inpaint.manual_ocr_enabled());
-    }
-
-    /// Pure mapping: the single-group check vector resolves to
-    /// exactly one mode; clearing the active entry exits.
-    #[test]
-    fn manual_mode_for_checks_resolves_the_single_selection() {
-        assert_eq!(manual_mode_for_checks(&[true, false]), ManualToolMode::Inpaint);
-        assert_eq!(manual_mode_for_checks(&[false, true]), ManualToolMode::Ocr);
-        assert_eq!(manual_mode_for_checks(&[false, false]), ManualToolMode::None);
-        assert_eq!(manual_mode_for_checks(&[]), ManualToolMode::None);
-        assert_eq!(manual_mode_for_checks(&[true]), ManualToolMode::Inpaint);
-        // Defensive only: a single group never checks both.
-        assert_eq!(manual_mode_for_checks(&[true, true]), ManualToolMode::Inpaint);
     }
 
     /// Tooltips carry the legacy labels, flip to the exit

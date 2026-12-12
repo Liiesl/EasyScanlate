@@ -112,11 +112,6 @@ impl PageList {
         page_list
     }
 
-    /// The shared project model this list renders from.
-    pub(crate) fn model(&self) -> &Entity<ProjectModel> {
-        &self.model
-    }
-
     /// The PageCache entity (Phase 5 reads through the same
     /// handle).
     pub(crate) fn cache(&self) -> &Entity<PageCache> {

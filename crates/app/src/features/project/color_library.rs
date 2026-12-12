@@ -73,15 +73,6 @@ impl PickedColor {
             },
         }
     }
-
-    /// Representative color for a swatch: the solid
-    /// itself, or the gradient's first stop.
-    pub(crate) fn primary(self) -> [u8; 4] {
-        match self {
-            PickedColor::Solid(rgba) => rgba,
-            PickedColor::Gradient { a, .. } => a,
-        }
-    }
 }
 
 /// GPUI-global holder for the one shared library handle
@@ -236,8 +227,6 @@ mod tests {
         ] {
             assert_eq!(PickedColor::from_stored(&picked.to_stored()), Some(picked));
         }
-        assert_eq!(PickedColor::Solid(RED).primary(), RED);
-        assert_eq!(PickedColor::Gradient { a: RED, b: BLUE }.primary(), RED);
     }
 
     #[test]

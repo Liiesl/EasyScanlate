@@ -783,13 +783,6 @@ impl InpaintRun {
         }
     }
 
-    /// The current (or last) run id. Zero before the first
-    /// dispatch; a completion is current only while the run
-    /// is Running under this id.
-    pub(crate) fn run_id(&self) -> u64 {
-        self.run_id
-    }
-
     pub(crate) fn status(&self) -> &InpaintRunStatus {
         &self.status
     }
@@ -1381,28 +1374,6 @@ impl InpaintRun {
             .map(|p| (p.id, p.bounds))
     }
 
-    /// Delete one patch by per-page ordinal: model patch and
-    /// cache layer go together (legacy handle_inpaint_delete
-    /// parity, minus the tab-local selection bookkeeping the
-    /// editor owns). False when nothing sat at that ordinal.
-    pub(crate) fn delete_patch(
-        &mut self,
-        image_id: ImageId,
-        ordinal: usize,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some((patch_id, _bounds)) = self.patch_at(image_id, ordinal, cx) else {
-            return false;
-        };
-        self.model.update(cx, |model, cx| {
-            model.remove_inpaint_patch(patch_id, cx);
-        });
-        self.cache.update(cx, |cache, cx| {
-            cache.remove_inpaint_layer(image_id, ordinal, cx);
-        });
-        true
-    }
-
     /// Repaint the patch at per-page ordinal: capture its
     /// bounds, build the single manual job over them, and
     /// replace the patch only when the fresh unit commits
@@ -1860,44 +1831,6 @@ mod tests {
             0
         );
         assert!(run.update(cx, |run, _cx| run.is_running()));
-    }
-
-    #[gpui_kit::test]
-    fn delete_patch_removes_model_and_cache_together(cx: &mut TestAppContext) {
-        let (model, cache, run, image_id) = armed_run(cx);
-        model.update(cx, |model, cx| {
-            model.add_inpaint_patch_with_bounds_and_quad(image_id, [1.0, 1.0, 2.0, 2.0], None, cx)
-        });
-        cache.update(cx, |cache, cx| {
-            cache.append_inpaint_layer(
-                image_id,
-                PageInpaintLayer::new(
-                    [1.0, 1.0, 2.0, 2.0],
-                    None,
-                    Arc::new(RenderImage::new(vec![image::Frame::new(
-                        RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 0, 255])),
-                    )])),
-                    2,
-                    2,
-                ),
-                cx,
-            );
-        });
-        let deleted = run.update(cx, |run, cx| run.delete_patch(image_id, 0, cx));
-        assert!(deleted);
-        assert_eq!(
-            model.update(cx, |model, _cx| model.project().inpaint_patches().len()),
-            0
-        );
-        assert_eq!(
-            cache.update(cx, |cache, _cx| cache
-                .get(image_id)
-                .expect("page")
-                .inpaint_layers()
-                .len()),
-            0
-        );
-        assert!(!run.update(cx, |run, cx| run.delete_patch(image_id, 0, cx)));
     }
 
     #[gpui_kit::test]

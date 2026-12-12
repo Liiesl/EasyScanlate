@@ -43,15 +43,6 @@ impl ActiveView {
     pub(crate) fn from_index(index: usize) -> Option<Self> {
         Self::ALL.iter().find(|view| view.index() == index).copied()
     }
-
-    /// Short display name for the placeholder tab and view heading.
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Onboarding => "Onboarding",
-            Self::Home => "Home",
-            Self::Editor => "Editor",
-        }
-    }
 }
 
 /// Retained shell state: which view is active. Kept separate from the

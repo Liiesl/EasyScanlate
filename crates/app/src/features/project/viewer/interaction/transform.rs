@@ -187,18 +187,8 @@ pub(crate) struct ActiveTransform {
 }
 
 impl ActiveTransform {
-    // test/diagnostic reads
-    pub(crate) fn page_index(&self) -> usize {
-        self.page_index
-    }
-
     pub(crate) fn id(&self) -> EntryId {
         self.id
-    }
-
-    // test/diagnostic reads
-    pub(crate) fn kind(&self) -> TransformKind {
-        self.kind
     }
 
     /// Live preview quad (image space): the press quad

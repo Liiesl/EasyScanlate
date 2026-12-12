@@ -236,16 +236,6 @@ impl OnboardingView {
         &self.api_key_input
     }
 
-    /// Retained base-URL input handle.
-    pub(crate) fn base_url_input(&self) -> &Entity<InputState> {
-        &self.base_url_input
-    }
-
-    /// Retained model-id input handle.
-    pub(crate) fn model_input(&self) -> &Entity<InputState> {
-        &self.model_input
-    }
-
     /// Current inline connect validation error, if any.
     pub(crate) fn connect_error(&self) -> Option<&SharedString> {
         self.connect_error.as_ref()

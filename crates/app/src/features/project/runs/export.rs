@@ -206,7 +206,6 @@ impl ExportSnapshot {
 pub(crate) struct ExportPageJob {
     pub(crate) idx: usize,
     pub(crate) image_id: ImageId,
-    pub(crate) src_path: String,
     pub(crate) out_path: PathBuf,
     pub(crate) ext: String,
     pub(crate) base: RgbaImage,
@@ -229,11 +228,6 @@ impl ExportPlan {
     pub(crate) fn total(&self) -> usize {
         self.pages.len()
     }
-
-    /// Final output paths in page order.
-    pub(crate) fn output_paths(&self) -> Vec<PathBuf> {
-        self.pages.iter().map(|p| p.out_path.clone()).collect()
-    }
 }
 
 /// One streamed page result from the producer thread.
@@ -242,7 +236,6 @@ pub(crate) struct ExportPageResult {
     pub(crate) run_id: u64,
     pub(crate) idx: usize,
     pub(crate) image_id: ImageId,
-    pub(crate) out_path: PathBuf,
     pub(crate) result: Result<PathBuf, String>,
 }
 
@@ -383,7 +376,6 @@ pub(crate) fn build_export_plan(
         pages.push(ExportPageJob {
             idx,
             image_id: meta.id,
-            src_path: meta.path.clone(),
             out_path,
             ext,
             base,
@@ -985,7 +977,6 @@ pub(crate) fn export_pages_streaming<F: FnMut(ExportPageResult) -> bool>(
             run_id,
             idx: job.idx,
             image_id: job.image_id,
-            out_path: job.out_path.clone(),
             result,
         };
         if !emit(item) {
@@ -1108,7 +1099,6 @@ pub(crate) struct ExportRun {
     run_id: u64,
     status: ExportRunStatus,
     folder: Option<PathBuf>,
-    output_paths: Vec<PathBuf>,
     errors: Vec<String>,
     cancel: Option<Arc<AtomicBool>>,
     task: Option<Task<()>>,
@@ -1134,18 +1124,10 @@ impl ExportRun {
             run_id: 0,
             status: ExportRunStatus::Idle,
             folder: None,
-            output_paths: Vec::new(),
             errors: Vec::new(),
             cancel: None,
             task: None,
         }
-    }
-
-    /// The current (or last) run id. Zero before the first
-    /// dispatch; a page result is current only while the run
-    /// is Running under this id.
-    pub(crate) fn run_id(&self) -> u64 {
-        self.run_id
     }
 
     pub(crate) fn status(&self) -> &ExportRunStatus {
@@ -1155,12 +1137,6 @@ impl ExportRun {
     /// Destination folder of the current/last dispatch.
     pub(crate) fn folder(&self) -> Option<&Path> {
         self.folder.as_deref()
-    }
-
-    /// Final output paths of the current/last dispatch, in
-    /// page order.
-    pub(crate) fn output_paths(&self) -> &[PathBuf] {
-        &self.output_paths
     }
 
     /// Per-page failure messages of the current/last
@@ -1199,7 +1175,6 @@ impl ExportRun {
         let run_id = self.mint_run_id();
         let total = plan.pages.len();
         self.folder = Some(plan.folder.clone());
-        self.output_paths = plan.output_paths();
         self.errors.clear();
         if total == 0 {
             let message = "Nothing to export.".to_string();
@@ -1261,23 +1236,6 @@ impl ExportRun {
             cx.notify();
             cx.emit(ExportRunEvent::Cancelled { run_id });
         }
-    }
-
-    /// Record a dispatch that never started. While a run is
-    /// in flight this changes nothing (the caller reports
-    /// busy separately), mirroring TranslateRun.
-    pub(crate) fn record_start_failure(&mut self, message: String, cx: &mut Context<Self>) {
-        if self.is_running() {
-            return;
-        }
-        let run_id = self.run_id;
-        self.errors.clear();
-        self.status = ExportRunStatus::Failed {
-            run_id,
-            message: message.clone(),
-        };
-        cx.notify();
-        cx.emit(ExportRunEvent::Failed { run_id, message });
     }
 
     /// Apply one streamed page result iff it belongs to the
@@ -1479,7 +1437,6 @@ mod tests {
         ExportPageJob {
             idx,
             image_id,
-            src_path: "src.png".to_string(),
             out_path,
             ext: "png".to_string(),
             base,
@@ -1819,7 +1776,6 @@ mod tests {
             run_id,
             idx,
             image_id: ImageId(idx as u64 + 1),
-            out_path: dir.join(if idx == 0 { "a_export.png" } else { "b_export.png" }),
             result: Ok(dir.join(if idx == 0 { "a_export.png" } else { "b_export.png" })),
         }
     }
@@ -1845,7 +1801,6 @@ mod tests {
                 failed: 0,
             },
             folder: Some(folder.to_path_buf()),
-            output_paths: Vec::new(),
             errors: Vec::new(),
             cancel: None,
             task: None,
@@ -1902,7 +1857,6 @@ mod tests {
             run_id,
             idx: 1,
             image_id: ImageId(2),
-            out_path: dir.join("b_export.png"),
             result: Err("b_export.png: boom".to_string()),
         };
         let accepted = run.update(cx, |run, cx| run.record_page_result(failed_item, cx));
@@ -1933,7 +1887,6 @@ mod tests {
                 run_id,
                 idx,
                 image_id: ImageId(idx as u64 + 1),
-                out_path: dir.join("x.png"),
                 result: Err(format!("fail-{idx}")),
             };
             assert!(run.update(cx, |run, cx| run.record_page_result(item, cx)));
@@ -1995,7 +1948,10 @@ mod tests {
         let run = cx.new(|_| running_run(1, 2, &dir));
         let second = run.update(cx, |run, cx| run.start(two_page_plan(&dir), cx));
         assert_eq!(second, None, "a running export owns the entity");
-        assert_eq!(run.update(cx, |run, _cx| run.run_id()), 1);
+        assert_eq!(
+            run.update(cx, |run, _cx| run.status().clone()),
+            ExportRunStatus::Running { run_id: 1, total: 2, done: 0, failed: 0 }
+        );
         run.update(cx, |run, cx| run.cancel(cx));
     }
 

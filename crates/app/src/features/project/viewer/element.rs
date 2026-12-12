@@ -86,7 +86,7 @@ use gpui_kit::{
 
 use super::super::page_cache::{PageEntry, PageInpaintLayer};
 use super::super::toolbar::ManualToolMode;
-use super::compare::{CompareConfig, PaneLayout, PaneLayers};
+use super::compare::{CompareConfig, PaneLayers};
 use super::hit_test::{
     EntryHitRegion, ResizeHandle, handle_anchors, handle_rect, resolve_entry_region,
 };
@@ -211,15 +211,10 @@ struct ScrollbarHitboxes {
 /// Carried from prepaint into paint: only the visible
 /// tiles, the scrollbar geometry when the content
 /// overflows the viewport, the frame hitboxes (#138),
-/// plus the frame range and content height for the
-/// phases and tests that read measurements back.
+/// and the visible frame range for paint and tests.
 pub struct ViewerPrepaint {
     tiles: Vec<ViewerTile>,
-    /// The effective panes this frame (#144), carried
-    /// for the #140 text layer's per-pane seam.
-    panes: Vec<PaneLayout>,
     visible_range: Range<usize>,
-    content_height: Pixels,
     scrollbar: Option<ScrollbarGeometry>,
     viewport_hitbox: Hitbox,
     tile_hitboxes: Vec<(usize, Hitbox)>,
@@ -805,9 +800,7 @@ impl Element for ViewerElement {
             tile_spans: Rc::new(spans),
             content_width: width,
             padding,
-            panes,
             visible_range: range,
-            content_height,
             scrollbar,
             viewport_hitbox,
             tile_hitboxes,

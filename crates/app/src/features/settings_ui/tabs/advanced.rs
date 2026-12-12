@@ -901,11 +901,6 @@ impl AdvancedTab {
         self.sync_from_flow(cx);
     }
 
-    /// The wired update flow, when the shell provided one.
-    pub(crate) fn update_flow(&self) -> Option<&Entity<UpdateFlow>> {
-        self.update_flow.as_ref()
-    }
-
     /// Flow changed: re-read it at render; the only retained
     /// work is the re-render itself.
     fn sync_from_flow(&mut self, cx: &mut Context<Self>) {

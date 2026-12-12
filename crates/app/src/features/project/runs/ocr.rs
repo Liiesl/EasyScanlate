@@ -439,11 +439,6 @@ impl OcrRun {
         &self.status
     }
 
-    /// The plan snapshot of the current/last dispatch.
-    pub(crate) fn plan(&self) -> Option<&OcrRunPlan> {
-        self.plan.as_ref()
-    }
-
     /// Per-unit failures of the current/last dispatch.
     pub(crate) fn failures(&self) -> &[OcrUnitFailure] {
         &self.failures

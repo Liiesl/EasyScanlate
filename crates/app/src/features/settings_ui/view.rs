@@ -138,15 +138,6 @@ pub(crate) enum SettingsViewEvent {
 /// tab, and per-tab scroll handles are created once in new()
 /// and never recreated by render.
 pub(crate) struct SettingsView {
-    /// The one shell-owned settings entity (ADR-0001 D7).
-    /// Cloned in by the shell; tab issues read and write
-    /// settings through this handle (writes via the #119
-    /// helper), never a second construction.
-    settings: Entity<SettingsState>,
-    /// The one shared translation-session entity (#99), also
-    /// held by the retained Manage Models dialog; stored here
-    /// for the tab issues that read provider/model state.
-    translation_session: Entity<TranslationSession>,
     /// The retained Manage Models dialog entity (#117),
     /// constructed once here and opened nested above Settings.
     manage_models: Entity<ManageModelsDialog>,
@@ -247,8 +238,6 @@ impl SettingsView {
         });
         let project_tab = cx.new(|cx| ProjectTab::new(window, cx));
         Self {
-            settings,
-            translation_session,
             manage_models,
             manage_models_focus,
             inpaint_tab,
@@ -264,18 +253,6 @@ impl SettingsView {
             dialog_id: None,
             _search_subscription: search_subscription,
         }
-    }
-
-    /// The shell-owned settings entity handle this shell was
-    /// built with.
-    pub(crate) fn settings(&self) -> &Entity<SettingsState> {
-        &self.settings
-    }
-
-    /// The shared translation-session entity this shell was
-    /// built with (also held by the Manage Models dialog).
-    pub(crate) fn translation_session(&self) -> &Entity<TranslationSession> {
-        &self.translation_session
     }
 
     /// The retained Manage Models dialog entity (#117).
@@ -300,11 +277,6 @@ impl SettingsView {
         )
     }
 
-    /// Retained Inpaint tab entity handle.
-    pub(crate) fn inpaint_tab(&self) -> &Entity<InpaintTab> {
-        &self.inpaint_tab
-    }
-
     /// Retained navigation state (active tab + per-tab scroll
     /// handles).
     pub(crate) fn navigation(&self) -> &SettingsNavigation {
@@ -316,27 +288,10 @@ impl SettingsView {
         &self.search
     }
 
-    /// The retained OCR tab entity (#112), rendered for
-    /// the OCR navigation tab in place of a tab stub.
-    pub(crate) fn ocr_tab(&self) -> &Entity<tabs::ocr::OcrTab> {
-        &self.ocr_tab
-    }
-
-    /// Retained General/Appearance tab entity (#111).
-    pub(crate) fn general_tab(&self) -> &Entity<super::tabs::general::GeneralTab> {
-        &self.general_tab
-    }
-
     /// The retained Advanced tab entity (#116), rendered
     /// for the Advanced and Updates navigation tabs.
     pub(crate) fn advanced_tab(&self) -> &Entity<tabs::advanced::AdvancedTab> {
         &self.advanced_tab
-    }
-
-    /// Retained Styling section entity (#114), rendered on
-    /// the Appearance page below the General entity.
-    pub(crate) fn styling_tab(&self) -> &Entity<super::tabs::styling::StylingTab> {
-        &self.styling_tab
     }
 
     /// The retained Translation tab entity (#115), rendered
@@ -344,11 +299,6 @@ impl SettingsView {
     /// stub; it owns the retained Connect dialog.
     pub(crate) fn translation_tab(&self) -> &Entity<TranslationTab> {
         &self.translation_tab
-    }
-
-    /// The retained Project settings tab entity (#261).
-    pub(crate) fn project_tab(&self) -> &Entity<ProjectTab> {
-        &self.project_tab
     }
 
     /// Bind the Project tab to the active project model (`None`

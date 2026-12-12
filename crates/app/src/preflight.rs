@@ -559,7 +559,6 @@ mod single_instance {
 
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
-    use std::path::Path;
     use std::time::Duration;
 
     /// Stable localhost port for single-instance handshake.
@@ -756,13 +755,6 @@ mod single_instance {
             .trim_matches('"')
             .to_ascii_lowercase()
             .ends_with(".mmtl")
-    }
-
-    pub fn is_mmtl_pathbuf(p: &Path) -> bool {
-        p.extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("mmtl"))
-            .unwrap_or(false)
     }
 
     // --- window focus helper (best-effort, Windows only) ---------------------
