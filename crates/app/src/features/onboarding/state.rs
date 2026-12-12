@@ -11,18 +11,19 @@
 //! (ADR-0001 D7); the pure mutators here only shape the
 //! `Settings` value that store commits.
 
-/// One wizard step, in issue #118 order: welcome, preferences,
-/// models, translation, done. The Stepper in mod.rs renders
+/// One wizard step, in legacy Iced order: welcome, models,
+/// preferences, translation, done (ui/src/onboarding.rs:1119-1124,
+/// src/app/onboarding.rs:191-200). The Stepper in mod.rs renders
 /// these in the same order and drives its selected index from
 /// `index`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum OnboardingStep {
     /// Landing copy: what setup will do.
     Welcome,
-    /// Appearance + automation preferences.
-    Preferences,
     /// Mandatory model downloads (blocking gate).
     Models,
+    /// Appearance + automation preferences.
+    Preferences,
     /// Optional translation-provider connect (skippable).
     Translation,
     /// Completion summary; Finish persists the completion flag.
@@ -33,8 +34,8 @@ impl OnboardingStep {
     /// Every step in wizard order.
     pub(crate) const ALL: [Self; 5] = [
         Self::Welcome,
-        Self::Preferences,
         Self::Models,
+        Self::Preferences,
         Self::Translation,
         Self::Done,
     ];
@@ -49,8 +50,8 @@ impl OnboardingStep {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Welcome => "Welcome",
-            Self::Preferences => "Preferences",
             Self::Models => "Models",
+            Self::Preferences => "Preferences",
             Self::Translation => "Translation",
             Self::Done => "Done",
         }
@@ -196,13 +197,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn steps_are_in_issue_order_with_clamped_navigation() {
+    fn steps_are_in_legacy_order_with_clamped_navigation() {
         assert_eq!(OnboardingStep::ALL.len(), 5);
         assert_eq!(OnboardingStep::Welcome.index(), 0);
         assert_eq!(OnboardingStep::Done.index(), 4);
-        assert_eq!(OnboardingStep::Welcome.next(), OnboardingStep::Preferences);
-        assert_eq!(OnboardingStep::Preferences.next(), OnboardingStep::Models);
-        assert_eq!(OnboardingStep::Models.next(), OnboardingStep::Translation);
+        assert_eq!(OnboardingStep::Welcome.next(), OnboardingStep::Models);
+        assert_eq!(OnboardingStep::Models.next(), OnboardingStep::Preferences);
+        assert_eq!(OnboardingStep::Preferences.next(), OnboardingStep::Translation);
         assert_eq!(OnboardingStep::Translation.next(), OnboardingStep::Done);
         assert_eq!(OnboardingStep::Done.next(), OnboardingStep::Done, "next clamps at Done");
         assert_eq!(OnboardingStep::Done.previous(), OnboardingStep::Translation);
@@ -224,8 +225,8 @@ mod tests {
         let labels: Vec<&str> = OnboardingStep::ALL.iter().map(|step| step.label()).collect();
         assert_eq!(
             labels,
-            ["Welcome", "Preferences", "Models", "Translation", "Done"],
-            "the Stepper renders OnboardingStep::ALL labels in wizard order"
+            ["Welcome", "Models", "Preferences", "Translation", "Done"],
+            "the Stepper renders OnboardingStep::ALL labels in legacy Iced order"
         );
         for (index, step) in OnboardingStep::ALL.into_iter().enumerate() {
             assert_eq!(step.index(), index, "ALL order matches the Stepper index");
