@@ -105,7 +105,7 @@ use super::pipeline::{PipelineProducers, PipelineRun};
 use super::runs::availability::{
     FeatureSet, Subsystem, availability, first_unavailable,
 };
-use super::runs::export::{ExportRun, ExportRunEvent, build_export_plan};
+use super::runs::export::{ExportOverlayState, ExportRun, ExportRunEvent, build_export_plan};
 use super::runs::inpaint::InpaintRun;
 use super::runs::ocr::OcrRun;
 use super::runs::segment::SegmentRun;
@@ -2439,6 +2439,22 @@ impl ProjectEditor {
     /// Whether an export run is currently in flight.
     pub(crate) fn export_running(&self, cx: &App) -> bool {
         self.export_run.read(cx).is_running()
+    }
+
+    /// In-flight manual export counters and destination for the
+    /// shell progress overlay (SH-02, #324); None when idle or
+    /// terminal. The overlay's Cancel routes back through
+    /// [`cancel_export`](Self::cancel_export).
+    pub(crate) fn export_overlay(&self, cx: &App) -> Option<ExportOverlayState> {
+        self.export_run.read(cx).overlay_state()
+    }
+
+    /// Cancel the in-flight manual export (legacy `ExportCancel`,
+    /// SH-02): the run clears into Cancelled, its page results turn
+    /// stale, and the status-line subscriber reports the legacy
+    /// "Export cancelled." line.
+    pub(crate) fn cancel_export(&mut self, cx: &mut Context<Self>) {
+        self.export_run.update(cx, |run, cx| run.cancel(cx));
     }
 
     /// Whether the pipeline chain is currently in flight.
