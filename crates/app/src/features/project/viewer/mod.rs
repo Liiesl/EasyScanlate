@@ -73,7 +73,11 @@
 //!   range from its own observer path and forwards it to
 //!   the cache, so the cache settle/decode windows follow
 //!   the real scroll range instead of the static list
-//!   whole-list window (#135 seam).
+//!   whole-list window (#135 seam). A changed publish
+//!   schedules one deferred notify (end of the effect
+//!   cycle), so a scroll's new range reaches the cache on
+//!   the frame after the one that measured it - the
+//!   one-frame measurement lag plan 7.4 accepts (#258).
 
 pub mod compare;
 pub mod context_menu;
