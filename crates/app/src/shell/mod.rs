@@ -144,6 +144,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
+use easyscanlate_mmtl::InpaintImageData;
 use easyscanlate_model::{ImageId, Project};
 
 use crate::features::home::HomeView;
@@ -153,14 +154,15 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dialog::DialogId;
 
 use crate::features::project::autosave::{
-    AutosaveFound, clear_autosave, clear_autosave_dir, decode_inpaint_data,
-    find_fresher_autosave, format_saved_at, load_autosave_project, now_unix,
-    should_autosave, write_autosave,
+    AutosaveFound, clear_autosave, clear_autosave_dir, find_fresher_autosave,
+    format_saved_at, load_autosave_project, now_unix, should_autosave, write_autosave,
 };
 use crate::features::project::commands::{ProjectCommandEvent, ProjectCommandPolicy};
 use crate::features::project::io::{
-    normalize_mmtl_path, record_opened, save_project_to_disk,
+    inpaint_save_payload, normalize_mmtl_path, record_opened, resolve_inpaint_payload,
+    save_project_to_disk,
 };
+use crate::features::project::page_cache::{InpaintLayerPixels, PageInpaintLayer};
 use crate::features::project::editor_view::ProjectEditor;
 use crate::features::project::model::ProjectModel;
 use crate::features::project::project_settings::project_title;
@@ -1338,14 +1340,26 @@ impl AppShell {
         if pending.is_saving() {
             return;
         }
-        let targets: Vec<(DocumentTabId, SharedString, Entity<ProjectModel>)> = pending
+        let targets: Vec<(
+            DocumentTabId,
+            SharedString,
+            Entity<ProjectModel>,
+            Entity<ProjectEditor>,
+        )> = pending
             .targets
             .iter()
             .filter_map(|(id, title)| {
                 self.document_tabs
                     .iter()
                     .find(|tab| tab.id == *id)
-                    .map(|tab| (*id, title.clone(), tab.model.clone()))
+                    .map(|tab| {
+                        (
+                            *id,
+                            title.clone(),
+                            tab.model.clone(),
+                            tab.editor.clone(),
+                        )
+                    })
             })
             .collect();
         if targets.is_empty() {
@@ -1357,7 +1371,7 @@ impl AppShell {
         cx.notify();
         self._close_save_task = Some(cx.spawn(async move |this, cx| {
             let mut failures: Vec<(SharedString, String)> = Vec::new();
-            for (_id, title, model) in targets {
+            for (_id, title, model, editor) in targets {
                 let model_weak = model.downgrade();
                 let recorded = model_weak
                     .update(cx, |m, _cx| m.mmtl_path().map(Path::to_path_buf))
@@ -1383,6 +1397,8 @@ impl AppShell {
                 // Snapshot with save-as id semantics (io.rs
                 // 'begin_save_as' parity): fork when the dest
                 // diverges from the recorded path.
+                let cache_pixels =
+                    editor.read_with(cx, |editor, cx| editor.inpaint_cache_pixels(cx));
                 let snapshot = model_weak.update(cx, |m, cx| {
                     let dest = normalize_mmtl_path(&dest);
                     let is_new = m.mmtl_path().is_some_and(|old| old != dest.as_path());
@@ -1393,17 +1409,17 @@ impl AppShell {
                     }
                     (
                         m.project().clone(),
-                        m.loaded_inpaint_files().to_vec(),
+                        inpaint_save_payload(m, cache_pixels),
                         dest,
                     )
                 });
-                let Ok((project, inpaint_files, dest)) = snapshot else {
+                let Ok((project, payload, dest)) = snapshot else {
                     failures.push((title.clone(), "project closed while saving".into()));
                     continue;
                 };
                 let result = cx
                     .background_spawn(async move {
-                        save_project_to_disk(&project, &inpaint_files, &dest)
+                        save_project_to_disk(&project, &payload, &dest)
                     })
                     .await;
                 let applied = model_weak.update(cx, |m, cx| {
@@ -1545,7 +1561,12 @@ impl AppShell {
         }
         let interval = easyscanlate_settings::autosave_interval_secs();
         let now = now_unix();
-        let mut writes: Vec<(DocumentTabId, Entity<ProjectModel>, PathBuf)> = Vec::new();
+        let mut writes: Vec<(
+            DocumentTabId,
+            Entity<ProjectModel>,
+            PathBuf,
+            Vec<InpaintLayerPixels>,
+        )> = Vec::new();
         let mut clears: Vec<(PathBuf, Option<String>)> = Vec::new();
         for tab in &mut self.document_tabs {
             let (dirty, path, pid) = {
@@ -1580,7 +1601,8 @@ impl AppShell {
             }
             tab.autosave_busy = true;
             tab.last_autosave_unix = now;
-            writes.push((tab.id, tab.model.clone(), path));
+            let cache_pixels = tab.editor.read(cx).inpaint_cache_pixels(cx);
+            writes.push((tab.id, tab.model.clone(), path, cache_pixels));
         }
         for (path, pid) in clears {
             cx.spawn(async move |_this, cx| {
@@ -1589,16 +1611,16 @@ impl AppShell {
             })
             .detach();
         }
-        for (id, model, path) in writes {
-            let (project, inpaint_files) = model.update(cx, |m, cx| {
+        for (id, model, path, cache_pixels) in writes {
+            let (project, payload) = model.update(cx, |m, cx| {
                 m.ensure_project_id(cx);
-                (m.project().clone(), m.loaded_inpaint_files().to_vec())
+                (m.project().clone(), inpaint_save_payload(m, cache_pixels))
             });
             let shell_weak = cx.weak_entity();
             cx.spawn(async move |_this, cx| {
                 let result = cx
                     .background_spawn(async move {
-                        decode_inpaint_data(&inpaint_files)
+                        resolve_inpaint_payload(&project, &payload)
                             .and_then(|data| write_autosave(&project, &data, &path).map(|_| ()))
                     })
                     .await;
@@ -1790,18 +1812,42 @@ impl AppShell {
     fn finish_autosave_load(
         &mut self,
         tab_id: DocumentTabId,
-        result: Result<(Project, usize), String>,
+        result: Result<(Project, Vec<InpaintImageData>), String>,
         cx: &mut Context<Self>,
     ) {
         match result {
-            Ok((project, count)) => {
+            Ok((project, layers)) => {
                 let display = self
                     .autosave_prompt
                     .as_ref()
                     .map(|p| p.saved_at_display.to_string())
                     .unwrap_or_default();
+                let count = layers.len();
                 if let Some(tab) = self.document_tabs.iter().find(|tab| tab.id == tab_id) {
                     let model = tab.model.clone();
+                    let cache = tab.editor.read(cx).page_cache(cx);
+                    // Rebuild the cache layers from the recovered
+                    // pixels, grouped per page in manifest order;
+                    // the recovered patch quad (when the metadata
+                    // has one) rides along for clipped painting.
+                    let mut restored: Vec<(ImageId, Vec<PageInpaintLayer>)> = Vec::new();
+                    for data in &layers {
+                        let quad = project
+                            .inpaint_for(data.image_id)
+                            .find(|patch| patch.bounds == data.bounds)
+                            .and_then(|patch| patch.quad);
+                        let layer = PageInpaintLayer::from_rgba(
+                            data.bounds,
+                            quad,
+                            data.width,
+                            data.height,
+                            data.rgba.clone(),
+                        );
+                        match restored.iter_mut().find(|(id, _)| *id == data.image_id) {
+                            Some((_, group)) => group.push(layer),
+                            None => restored.push((data.image_id, vec![layer])),
+                        }
+                    }
                     model.update(cx, |m, cx| {
                         m.apply_autosave_recovery(
                             project,
@@ -1811,6 +1857,11 @@ impl AppShell {
                             .into(),
                             cx,
                         );
+                    });
+                    cache.update(cx, |cache, cx| {
+                        for (image_id, group) in restored {
+                            cache.set_inpaint_layers(image_id, group, cx);
+                        }
                     });
                 }
                 // Keep the autosave files until the next manual
@@ -2249,6 +2300,10 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::on_action_next_tab))
             .on_action(cx.listener(Self::on_action_prev_tab))
             .on_action(cx.listener(Self::on_action_select_tab))
+            // File > Open Project from shell chrome while Home is
+            // hosted (issue #252): the editor's own handler stays
+            // authoritative whenever an editor holds focus.
+            .on_action(cx.listener(Self::on_action_open_project))
             // External file drop (P7-02, #157): drag-move paints
             // the hover ring, drop opens dropped .mmtl projects
             // (platform::file_drop routing), exit clears. The
@@ -2466,6 +2521,77 @@ mod tests {
         let _ = std::fs::remove_dir(&dir);
     }
 
+    /// Issue #252 acceptance: an Open Project picker result from Home
+    /// routes through the shell's `open_document_path` as a new
+    /// document tab, and an existing dirty tab keeps its identity,
+    /// model, and dirty state.
+    #[gpui_kit::test]
+    fn home_open_project_pick_opens_new_tab_and_keeps_dirty_tab(cx: &mut TestAppContext) {
+        use super::tab_bar::DocumentTabId;
+        use crate::features::home::home_view::picker_returning;
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        // One existing document tab, edited so it is dirty.
+        let shell_focus = shell.read_with(&vcx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(&mut vcx, &shell_focus);
+        let dirty_model = shell
+            .read_with(&vcx, |shell, _cx| shell.document_tab_model(0))
+            .expect("dirty tab model exists");
+        mark_document_dirty(&dirty_model, &mut vcx);
+        assert!(dirty_model.read_with(&vcx, |model, _cx| model.is_dirty()));
+
+        // Home runs its picker; the scripted result stands in for the
+        // native dialog so CI never opens one.
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-home-pick-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        let picked = dir.join("picked.mmtl");
+        std::fs::write(&picked, b"x").expect("temp project file");
+
+        let home_view = shell.read_with(&vcx, |shell, _cx| shell.home_view.clone());
+        home_view.update(&mut vcx, |home, cx| {
+            home.set_project_picker(picker_returning(picked.clone()));
+            home.request_open_project(cx);
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert_eq!(
+            shell.read_with(&vcx, |shell, _cx| shell.document_tab_count()),
+            2,
+            "the picker result opens one new document tab"
+        );
+        assert_eq!(
+            shell.read_with(&vcx, |shell, _cx| shell.document_tab_id(0)),
+            Some(DocumentTabId(1)),
+            "the existing tab keeps its stable id"
+        );
+        assert!(
+            dirty_model.read_with(&vcx, |model, _cx| model.is_dirty()),
+            "the existing dirty tab is untouched"
+        );
+        assert_eq!(
+            shell.read_with(&vcx, |shell, _cx| shell.active_document_ix()),
+            Some(1),
+            "the new tab becomes active"
+        );
+        let expected = crate::features::project::io::normalize_mmtl_path(&picked);
+        assert_eq!(
+            shell.read_with(&vcx, |shell, cx| shell.document_tabs[1].effective_path(cx)),
+            Some(expected),
+            "the picked path lands in the new tab"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Open Project never replaces the active model (issue
     /// #253): with tab A dirty, the Ctrl+O path (the editor
     /// picker continuation requesting tab B) opens B alongside
@@ -2486,6 +2612,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
+
         let first_path = dir.join("first.mmtl");
         let second_path = dir.join("second.mmtl");
         let page_path = dir.join("page.png");
@@ -3550,6 +3677,80 @@ mod tests {
                 .read_with(cx, |m, _cx| m.status().as_str() == "Autosave discarded."),
             "discard notes the tab status"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #254: autosave recovery restores the in-session inpaint
+    /// pixels into the PageCache, not just the patch metadata.
+    #[gpui_kit::test]
+    fn autosave_recovery_restores_inpaint_layer_pixels(cx: &mut TestAppContext) {
+        use easyscanlate_mmtl::InpaintImageData;
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(&mut vcx, &shell_focus);
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-autosave-inpaint-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let page = dir.join("page.png");
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 255, 255, 255]))
+            .save(&page)
+            .expect("page fixture");
+
+        let (model, editor, tab_id) = shell.read_with(cx, |shell, _cx| {
+            let tab = &shell.document_tabs[0];
+            (tab.model.clone(), tab.editor.clone(), tab.id)
+        });
+        let bounds = [0.0, 0.0, 2.0, 1.0];
+        let image_id = model.update(cx, |m, cx| {
+            let image_id = m.add_image(page.to_string_lossy().into_owned(), 2.0, 2.0, cx);
+            let _ = m.add_inpaint_patch_with_bounds_and_quad(image_id, bounds, None, cx);
+            image_id
+        });
+        cx.run_until_parked();
+        let cache = editor.read_with(cx, |editor, cx| editor.page_cache(cx));
+        assert!(
+            cache.read_with(cx, |cache, _cx| cache
+                .get(image_id)
+                .is_none_or(|entry| entry.inpaint_layers().is_empty())),
+            "the cache starts without inpaint layers"
+        );
+
+        let source = vec![200u8, 30, 90, 255, 10, 20, 30, 255];
+        let project = model.read_with(cx, |m, _cx| m.project().clone());
+        let recovered = vec![InpaintImageData {
+            image_id,
+            bounds,
+            width: 2,
+            height: 1,
+            rgba: source.clone(),
+        }];
+        shell.update(cx, |shell, cx| {
+            shell.finish_autosave_load(tab_id, Ok((project, recovered)), cx);
+        });
+        cx.run_until_parked();
+
+        let layers = cache
+            .read_with(cx, |cache, _cx| {
+                cache.get(image_id).map(|entry| entry.inpaint_layers().to_vec())
+            })
+            .expect("page entry survives recovery");
+        assert_eq!(layers.len(), 1, "recovered pixels land in the cache");
+        assert_eq!(layers[0].bounds(), bounds);
+        assert_eq!(layers[0].width(), 2);
+        assert_eq!(layers[0].height(), 1);
+        assert_eq!(layers[0].to_rgba().expect("layer rgba"), source);
+        assert!(
+            model.read_with(cx, |m, _cx| m.is_dirty()),
+            "recovered work stays unsaved"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
