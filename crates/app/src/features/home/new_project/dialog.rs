@@ -435,6 +435,7 @@ impl NewProjectDialog {
             }
             let for_ok = dialog_for_ok.clone();
             let for_cancel = dialog_for_cancel.clone();
+            let content_dialog = dialog_for_builder.clone();
             // NP-02 parity: Iced centers a fixed 640x520 card
             // (new_project.rs:19-20,624-626). Size and placement
             // are dialog props, so they apply on every rebuild;
@@ -443,19 +444,15 @@ impl NewProjectDialog {
                 .w(NEW_PROJECT_DIALOG_WIDTH)
                 .h(NEW_PROJECT_DIALOG_HEIGHT)
                 .centered()
-                // The kit body is a scroll container; a flex-filling
-                // wrapper gives the dialog's h_full root a definite
-                // height so the form scrolls instead of stretching the
-                // card (NP-04 keeps the pinned action row inside 520).
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .child(dialog_for_builder.clone()),
-                )
+                // NP-04: the kit body is a scroll container whose
+                // content height is indefinite, so the taller form
+                // stretched the card and pushed the pinned action row
+                // out. The content slot is flex-constrained, giving
+                // the dialog's h_full root a definite height to scroll
+                // inside (ui/src/new_project.rs:302-388).
+                .content(move |content, _window, _cx| {
+                    content.min_h_0().child(content_dialog.clone())
+                })
                 .on_ok(move |_event, window, cx| {
                     for_ok.update(cx, |this, cx| this.submit(window, cx))
                 })
@@ -732,9 +729,9 @@ impl NewProjectDialog {
             .debug_selector(|| NEW_PROJECT_SOURCE_SUMMARY_SELECTOR.to_string())
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(crate::shell::theme::design_rems(8.))
             .w_full()
-            .p_3()
+            .p(crate::shell::theme::design_rems(12.))
             .bg(crate::shell::theme::summary_bg())
             .border_1()
             .border_color(cx.theme().border)
@@ -743,7 +740,7 @@ impl NewProjectDialog {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(crate::shell::theme::design_rems(8.))
                     .child(
                         div()
                             .id("new-project-summary-title")
@@ -751,7 +748,7 @@ impl NewProjectDialog {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(14.))
+                            .text_size(crate::shell::theme::design_rems(14.))
                             .text_color(cx.theme().foreground)
                             .child(title),
                     )
@@ -770,7 +767,7 @@ impl NewProjectDialog {
                 div()
                     .id("new-project-summary-subtitle")
                     .debug_selector(|| NEW_PROJECT_SUMMARY_SUBTITLE_SELECTOR.to_string())
-                    .text_size(px(11.))
+                    .text_size(crate::shell::theme::design_rems(11.))
                     .text_color(cx.theme().muted_foreground)
                     .child(subtitle),
             )
