@@ -99,6 +99,7 @@
 //! name and display text in Edit mode, and the legacy dual
 //! base/target columns in Translate mode (RES-01, #380).
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use easyscanlate_model::{EntryId, ModelEvent, ProfileId};
@@ -253,6 +254,13 @@ pub(crate) struct ResultsPanel {
     lang_select: Entity<LangSelectState>,
     /// Retained merged model combobox state.
     model_combobox: Entity<ModelComboboxState>,
+    /// Last measured translate-bar content width (RES-05): the
+    /// Iced bar stacks below its 360 design-px breakpoint and
+    /// shares one row above it. The bar writes the width from
+    /// prepaint; render reads it and the bar asks for one more
+    /// frame when the measured width crosses the breakpoint
+    /// (the viewer toolbar's one-frame-lag measurement pattern).
+    translate_bar_width: Rc<Cell<Option<Pixels>>>,
     /// Picker items last pushed to the profile/base selects;
     /// the sync guard compares against the model so ordinary
     /// frames write nothing.
@@ -513,6 +521,7 @@ impl ResultsPanel {
             target_select,
             lang_select,
             model_combobox,
+            translate_bar_width: Rc::new(Cell::new(None)),
             synced_profiles: profile_items,
             synced_target_options: target_items,
             synced_model_groups: model_groups,
@@ -1656,6 +1665,7 @@ impl Render for ResultsPanel {
                 connected,
                 self.model_combobox.clone(),
                 self.lang_select.clone(),
+                self.translate_bar_width.clone(),
                 can_translate,
                 Rc::new(move |_window, cx| {
                     bar_panel.update(cx, |this, cx| this.request_translate(cx));
@@ -1699,6 +1709,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, px,
+        size,
     };
 
     use super::controls::ModelValue;
@@ -2545,6 +2556,67 @@ mod tests {
         assert_eq!(
             recorder.update(cx, |recorder, _cx| recorder.events.clone()),
             vec![ResultsPanelEvent::ManageModelsRequested]
+        );
+    }
+
+    /// Acceptance (RES-05, #382): the translate bar follows the
+    /// Iced responsive rule. Below the 360 design-px breakpoint
+    /// the model dropdown takes its own full-width row above
+    /// `To:` + language + translate; at or above it all four
+    /// share one row. The translate action is the compact Send
+    /// icon button, not a primary text button.
+    #[gpui_kit::test]
+    fn translate_bar_matches_the_iced_responsive_layout(cx: &mut TestAppContext) {
+        let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let session = session_on(cx);
+        let (panel, mut vcx) = panel_with_session_on(cx, model, session);
+        panel.update(cx, |panel, cx| {
+            panel.set_mode(ResultsPanelMode::Translate, cx);
+        });
+        // The 12pt base makes the bar's design px the layout px
+        // Iced compares its 360 breakpoint against.
+        vcx.update(|window, _cx| window.set_rem_size(px(12.0)));
+
+        // Narrow dock column: the dropdown owns the first row.
+        vcx.simulate_resize(size(px(380.0), px(600.0)));
+        draw(&mut vcx);
+        draw(&mut vcx);
+        let combo = vcx
+            .debug_bounds(TRANSLATE_MODEL_COMBOBOX_SELECTOR)
+            .expect("narrow bar draws the model dropdown");
+        let button = vcx
+            .debug_bounds(TRANSLATE_BUTTON_SELECTOR)
+            .expect("narrow bar draws Translate");
+        assert!(
+            combo.origin.y + combo.size.height <= button.origin.y,
+            "the dropdown stacks above the controls below 360 design px"
+        );
+        let width = f32::from(button.size.width);
+        let height = f32::from(button.size.height);
+        assert!(
+            (width - height).abs() <= 1.0 && width <= 30.0,
+            "Translate is the compact Send icon button: {width}x{height}"
+        );
+
+        // Wide bar: dropdown, To:, language and Translate in one row.
+        vcx.simulate_resize(size(px(760.0), px(600.0)));
+        draw(&mut vcx);
+        draw(&mut vcx);
+        let combo = vcx
+            .debug_bounds(TRANSLATE_MODEL_COMBOBOX_SELECTOR)
+            .expect("wide bar draws the model dropdown");
+        let button = vcx
+            .debug_bounds(TRANSLATE_BUTTON_SELECTOR)
+            .expect("wide bar draws Translate");
+        let combo_center = combo.origin.y + combo.size.height / 2.0;
+        let button_center = button.origin.y + button.size.height / 2.0;
+        assert!(
+            f32::from(combo_center - button_center).abs() <= 2.0,
+            "above 360 design px the bar keeps one row"
+        );
+        assert!(
+            combo.origin.x + combo.size.width <= button.origin.x,
+            "the Translate action follows the dropdown and language on the row"
         );
     }
 
