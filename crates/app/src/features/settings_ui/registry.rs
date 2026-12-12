@@ -8,14 +8,14 @@
 //! eagerly just to decide which cards survived a search -- with
 //! data: each tab module owns a static 'DESCRIPTORS' slice of
 //! 'FieldDescriptor' values (id, label, tab, keywords, control
-//! kind, validation, value accessor) and tabs/mod.rs
-//! registers those slices in 'REGISTERED_TABS'. Filtering is
-//! the pure functions below ('normalize_for_search' keeps the
-//! legacy semantics verbatim); rendering builds elements lazily
-//! from the *matching* descriptors only. No element, component
-//! state, or settings value is constructed by this registry --
-//! a descriptor is plain static data plus one function pointer,
-//! so importing it can never allocate GPUI state.
+//! kind, validation) and tabs/mod.rs registers those slices
+//! in 'REGISTERED_TABS'. Filtering is the pure functions
+//! below ('normalize_for_search' keeps the legacy semantics
+//! verbatim); rendering builds elements lazily from the
+//! *matching* descriptors only. No element, component state,
+//! or settings value is constructed by this registry -- a
+//! descriptor is plain static data, so importing it can never
+//! allocate GPUI state.
 //!
 //! Boundary (#110 scope): no real tab fields yet and no
 //! settings writes (the P3-16 helper, #119). Every tab slice
@@ -29,11 +29,13 @@
 //! registered slices, so it lights up field by field as those
 //! issues land.
 //!
-//! Value ownership stays with the shell-owned
-//! 'Entity<SettingsState>' (ADR-0001 D7, #102): a descriptor's
-//! accessor only *reads* a 'Settings' snapshot through a
-//! function pointer. It never writes, notifies, or syncs theme;
-//! controlled writes go through the #119 helper when it lands.
+//! Descriptors are metadata only (#302): the registry holds no
+//! settings values and no readers. The owning tab entities read
+//! the shell-owned 'Entity<SettingsState>' (ADR-0001 D7, #102)
+//! directly at render time and enforce their own commit bounds.
+//! A descriptor only names the field and its search vocabulary;
+//! it never writes, notifies, or syncs theme, and controlled
+//! writes still go through the #119 helper.
 
 use super::navigation::SettingsTab;
 
@@ -74,11 +76,13 @@ pub(crate) enum ControlKind {
     Action,
 }
 
-/// Commit-time validation a field declares. Data only in #110:
-/// the owning tab issue enforces it when the control commits
-/// (numeric ranges match the legacy parsers/clamps it ports).
+/// Commit-time bounds a field documents. Metadata only (#302):
+/// the owning tab's commit handler enforces the same bounds
+/// itself, so this declaration exists to keep the renderer,
+/// parser and tests describing one range. Numeric ranges match
+/// the legacy parsers/clamps the tabs port.
 #[derive(Debug, Clone, Copy, PartialEq)]
-// Same seam as ControlKind: declared for #111-#116.
+// Read by the owning tabs' tests; no registry code consumes it.
 pub(crate) enum FieldValidation {
     /// No constraint beyond the control kind itself.
     None,
@@ -94,46 +98,6 @@ pub(crate) enum FieldValidation {
     /// (paths, provider fields). Vacuously true for bool/number
     /// values, where other variants carry the constraint.
     NonEmpty,
-}
-
-impl FieldValidation {
-    /// Whether 'value' satisfies this validation. A 'Range'
-    /// applies to numbers only: a non-number value never
-    /// satisfies it, so a misdeclared descriptor fails closed
-    /// instead of silently passing.
-    pub(crate) fn permits(self, value: &FieldValue) -> bool {
-        match self {
-            FieldValidation::None => true,
-            FieldValidation::Range { min, max } => match value {
-                FieldValue::Number(n) => *n >= min && *n <= max,
-                _ => false,
-            },
-            FieldValidation::NonEmpty => match value {
-                FieldValue::Text(text) | FieldValue::Choice(text) => {
-                    !text.trim().is_empty()
-                }
-                FieldValue::Bool(_) | FieldValue::Number(_) => true,
-            },
-        }
-    }
-}
-
-/// A field's current value, read through its accessor. Owned
-/// (text allocates) because it is produced on demand at
-/// render/commit time from a settings snapshot -- never stored
-/// in the static registry.
-#[derive(Debug, Clone, PartialEq)]
-// Produced by #111-#116 accessors; empty #110 slices have none.
-pub(crate) enum FieldValue {
-    /// Boolean toggle/checkbox value.
-    Bool(bool),
-    /// Numeric value (number/slider), as f64; integer fields
-    /// convert at the accessor.
-    Number(f64),
-    /// Free-text value.
-    Text(String),
-    /// Selected option of a select/radio field, as its label.
-    Choice(String),
 }
 
 /// One declarative settings field. Instances live in the owning
@@ -165,20 +129,9 @@ pub(crate) struct FieldDescriptor {
     // Same seam as control_kind: declared here, enforced by
     // #111-#116 commit handlers.
     pub(crate) validation: FieldValidation,
-    /// Reads the current value from a settings snapshot. A
-    /// plain function pointer: no closure state, no entity
-    /// handle, no store access. Action fields point at a
-    /// reader of their nearest value field (or a constant);
-    /// their control never reads it.
-    pub(crate) value_accessor: fn(&easyscanlate_settings::Settings) -> FieldValue,
 }
 
 impl FieldDescriptor {
-    /// The current value of this field in 'settings'.
-    pub(crate) fn value(&self, settings: &easyscanlate_settings::Settings) -> FieldValue {
-        (self.value_accessor)(settings)
-    }
-
     /// The search haystack for this field: id, label,
     /// home-tab label, and keywords joined. Built per filter
     /// call (search-keystroke frequency, tiny strings); never
@@ -211,23 +164,20 @@ impl FieldDescriptor {
 }
 
 /// Registration metadata for one settings tab module: which
-/// module it is, which navigation tabs it serves, its extra
-/// search keywords, and its field descriptors. Instances live
-/// in 'tabs::REGISTERED_TABS' in #110 order; tab issues fill
-/// descriptors in their own module and never reorder or rename
-/// entries (issue #110 integration notes).
+/// module it is, which navigation tabs it serves, and its
+/// field descriptors. Instances live in 'tabs::REGISTERED_TABS'
+/// in #110 order; tab issues fill descriptors in their own
+/// module and never reorder or rename entries (issue #110
+/// integration notes).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct TabDescriptor {
-    /// Stable module id ('general', 'ocr', ...). Also a
-    /// search term, via 'search_tabs'.
+    /// Stable module id ('general', 'ocr', ...); dispatch keys
+    /// stubs and entity-rendered bodies by it.
     pub(crate) id: &'static str,
     /// Navigation tabs this module serves, in display order.
     /// Empty for a module with no sidebar tab yet (styling:
     /// see tabs/mod.rs).
     pub(crate) navigation_tabs: &'static [SettingsTab],
-    /// Extra search terms for the tab itself (legacy card
-    /// keywords for the tab's sections).
-    pub(crate) keywords: &'static [&'static str],
     /// The owning tab module's descriptor slice. Static data;
     /// elements are built from matching entries at render
     /// time only.
@@ -299,49 +249,13 @@ pub(crate) fn search_fields(query: &str) -> Vec<&'static FieldDescriptor> {
     out
 }
 
-/// Registered tabs matching 'query' by id, served-tab
-/// label, or tab keywords (same token rules as fields). A
-/// blank query returns every registered tab in order.
-pub(crate) fn search_tabs(query: &str) -> Vec<&'static TabDescriptor> {
-    super::tabs::REGISTERED_TABS
-        .iter()
-        .filter(|tab| {
-            if query.trim().is_empty() {
-                return true;
-            }
-            let mut haystack = String::from(tab.id);
-            for nav_tab in tab.navigation_tabs {
-                haystack.push(' ');
-                haystack.push_str(nav_tab.label());
-            }
-            for keyword in tab.keywords {
-                haystack.push(' ');
-                haystack.push_str(keyword);
-            }
-            matches_query(query, &haystack)
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        ControlKind, FieldDescriptor, FieldValidation, FieldValue, filter_fields, matches_query,
-        normalize_for_search, search_fields, search_tabs,
+        ControlKind, FieldDescriptor, FieldValidation, filter_fields, matches_query,
+        normalize_for_search, search_fields,
     };
     use crate::features::settings_ui::navigation::SettingsTab;
-
-    fn font_size_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-        FieldValue::Number(f64::from(s.ui_font_size))
-    }
-
-    fn ocr_workers_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-        FieldValue::Text(s.ocr_workers.clone())
-    }
-
-    fn auto_update_value(s: &easyscanlate_settings::Settings) -> FieldValue {
-        FieldValue::Bool(s.auto_check_updates)
-    }
 
     /// Synthetic descriptors over the real Settings shape:
     /// the filter contract #111-#116 entries will rely on,
@@ -355,7 +269,6 @@ mod tests {
                 keywords: &["zoom", "scale"],
                 control_kind: ControlKind::NumberInput,
                 validation: FieldValidation::Range { min: 8.0, max: 32.0 },
-                value_accessor: font_size_value,
             },
             FieldDescriptor {
                 id: "ocr_workers",
@@ -364,7 +277,6 @@ mod tests {
                 keywords: &["threads", "parallel"],
                 control_kind: ControlKind::TextInput,
                 validation: FieldValidation::NonEmpty,
-                value_accessor: ocr_workers_value,
             },
             FieldDescriptor {
                 id: "auto_check_updates",
@@ -373,7 +285,6 @@ mod tests {
                 keywords: &["update"],
                 control_kind: ControlKind::Switch,
                 validation: FieldValidation::None,
-                value_accessor: auto_update_value,
             },
         ]
     }
@@ -425,34 +336,20 @@ mod tests {
     }
 
     #[test]
-    fn validation_permits_values_by_kind() {
-        let range = FieldValidation::Range { min: 8.0, max: 32.0 };
-        assert!(range.permits(&FieldValue::Number(8.0)), "bounds are inclusive");
-        assert!(range.permits(&FieldValue::Number(32.0)));
-        assert!(!range.permits(&FieldValue::Number(7.5)));
-        assert!(!range.permits(&FieldValue::Number(33.0)));
-        assert!(!range.permits(&FieldValue::Text("18".to_string())));
-
-        assert!(FieldValidation::NonEmpty.permits(&FieldValue::Text(" src ".to_string())));
-        assert!(!FieldValidation::NonEmpty.permits(&FieldValue::Text("  ".to_string())));
-        assert!(!FieldValidation::NonEmpty.permits(&FieldValue::Choice(String::new())));
-        assert!(FieldValidation::NonEmpty.permits(&FieldValue::Bool(false)));
-
-        assert!(FieldValidation::None.permits(&FieldValue::Bool(true)));
-        assert!(FieldValidation::None.permits(&FieldValue::Number(-1.0)));
-    }
-
-    #[test]
-    fn value_accessor_reads_the_supplied_settings_snapshot() {
+    fn descriptors_declare_metadata_for_renderers_and_search() {
+        // #302: descriptors are metadata only. The declared
+        // validation bounds and control kinds stay pinned so
+        // the owning tabs, their commit handlers, and search
+        // keep describing one vocabulary.
         let fields = sample_fields();
-        let mut settings = easyscanlate_settings::Settings::default();
-        settings.ui_font_size = 18;
-        settings.ocr_workers = "4".to_string();
-        settings.auto_check_updates = false;
-        assert_eq!(fields[0].value(&settings), FieldValue::Number(18.0));
-        assert_eq!(fields[1].value(&settings), FieldValue::Text("4".to_string()));
-        assert_eq!(fields[2].value(&settings), FieldValue::Bool(false));
+        assert_eq!(
+            fields[0].validation,
+            FieldValidation::Range { min: 8.0, max: 32.0 }
+        );
+        assert_eq!(fields[1].validation, FieldValidation::NonEmpty);
+        assert_eq!(fields[2].validation, FieldValidation::None);
         assert_eq!(fields[0].control_kind, ControlKind::NumberInput);
+        assert_eq!(fields[1].control_kind, ControlKind::TextInput);
         assert_eq!(fields[2].control_kind, ControlKind::Switch);
     }
 
@@ -525,10 +422,5 @@ mod tests {
         assert_eq!(search_fields("translation").len(), 4);
         assert_eq!(search_fields("provider").len(), 1);
         assert_eq!(search_fields("provider")[0].id, "last_provider");
-        // Tab metadata search covers all six registrations even
-        // before any field exists.
-        assert_eq!(search_tabs("").len(), 6);
-        assert_eq!(search_tabs("ocr").len(), 1);
-        assert_eq!(search_tabs("ocr")[0].id, "ocr");
     }
 }

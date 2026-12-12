@@ -102,7 +102,7 @@ enforces a budget of 0, which is the point of #266.
 | **Dock persistence** | `with_saved_dock_state`, `dock_state`, `dump_dock_state`, `restore_dock_state`, `install_default` | Seams exist and are tested, but no production disk write/read. Documented at `editor_view.rs:34-37` |
 | **Swap-only settings write** | `SettingsState::replace` | Documented in `settings-notifications.md`; only tests call it |
 | **Shell settings snapshot** | `ShellServices::settings_snapshot` | Production uses `EngineWiring::snapshot`; doc still names the unused method |
-| **Descriptor authority** | `FieldValidation::permits`, `FieldDescriptor::value`, `search_tabs`, `FieldValue`/`value_accessor` | Descriptors are metadata-only; commit/render/search read settings directly. Decide metadata-only vs authoritative |
+| **Descriptor authority** (resolved #302) | `FieldValidation::permits`, `FieldDescriptor::value`, `search_tabs`, `FieldValue`/`value_accessor`, `TabDescriptor::keywords` | Chose metadata-only: #302 deleted the four value/validation read paths and the stranded tab keywords, and refreshed the registry docs; commit/render/search keep reading settings directly |
 | **Checkbox control** | `ControlKind::Checkbox` | Never constructed; independent booleans render as `Switch` where Iced used `checkbox` |
 | **Onboarding stepper labels** | `OnboardingStep::label` | Stepper items are duplicated literals; wiring removes the duplication |
 | **Per-region cursors** | `ViewerPrepaint::tile_hitboxes`, `cursor_for_region` | Paint sets cursors ad hoc; helper never called. Resolve IBeam/Crosshair parity first |
