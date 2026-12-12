@@ -547,7 +547,7 @@ mod tests {
     }
 
     /// Acceptance: a tile span claims its content range
-    /// and nothing else (padding/spacing gaps miss).
+    /// and nothing else (gaps between spans miss).
     #[test]
     fn hit_tile_uses_content_span_boundaries() {
         let spans = [
@@ -564,8 +564,8 @@ mod tests {
 
     /// Acceptance: every region hit-tests at two zoom
     /// levels. The same image-space entry quad resolved
-    /// into tile rects at two widths (two rem zooms /
-    /// window widths in the element) hits at its centre
+    /// into tile rects at two widths (two window widths
+    /// in the element) hits at its centre
     /// and misses at a rotated-quad corner at both
     /// scales; a point fixed in image space tracks the
     /// scale. Entry quad: a diamond in the source image.

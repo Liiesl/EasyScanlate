@@ -8,9 +8,8 @@
 //!   one exists;
 //! - anchor preservation: when a measurement arrives with
 //!   new geometry (viewport resize, View/Compare width
-//!   change, or a rem-size change that re-derives the page
-//!   padding), resolve_offset_for_measurement restores the
-//!   offset from the previous normalised centre anchor, so
+//!   change, or a page-height change), resolve_offset_for_measurement
+//!   restores the offset from the previous normalised centre anchor, so
 //!   the centred row does not jump. Degenerate frames (zero
 //!   viewport, content that fits) never clobber the offset
 //!   or the stored anchor; a scroll_to_anchor or reveal
@@ -299,8 +298,8 @@ impl ViewerState {
         self.visible_range.clone()
     }
 
-    /// Total stacked content height (padding included) at
-    /// the last measured width.
+    /// Total stacked content height (flush pages) at the
+    /// last measured width.
     pub fn content_height(&self) -> Pixels {
         self.content_height
     }
@@ -611,10 +610,10 @@ mod tests {
 
     /// Acceptance: anchor survives resize and zoom. A
     /// measurement whose content height changes (viewport
-    /// width halved, View to Compare style, or rem zoom
-    /// re-deriving padding) restores the offset from the
-    /// previous centre anchor instead of keeping the stale
-    /// absolute offset.
+    /// width halved, View to Compare style, or a layout
+    /// revision) restores the offset from the previous
+    /// centre anchor instead of keeping the stale absolute
+    /// offset.
     #[test]
     fn anchor_survives_resize_and_rem_zoom() {
         let mut state = ViewerState::new();
@@ -639,10 +638,9 @@ mod tests {
         assert!(approx(f32::from(offset), 150.0), "offset {offset:?}");
         assert!(approx(state.anchor(), 5.0 / 12.0), "anchor {}", state.anchor());
 
-        // Rem zoom (16 to 32) re-derives padding and with
-        // it the content height (1100 here): the anchor is
-        // restored at the new geometry, offset 5/12 * 1100
-        // - 100 = 358.33.
+        // A rem zoom (16 to 32) reports new content height
+        // (1100 here): the anchor is restored at the new
+        // geometry, offset 5/12 * 1100 - 100 = 358.33.
         let offset = state.resolve_offset_for_measurement(
             state.scroll_offset_y(),
             bounds(200.0, 200.0),
@@ -700,7 +698,7 @@ mod tests {
     /// Acceptance: rem invalidation. The layout revision
     /// bumps when rem_size changes even when viewport and
     /// content heights are unchanged, because cached layout
-    /// derived at the old rem (padding, wrapped text) must
+    /// derived at the old rem (wrapped overlay text) must
     /// not survive an application zoom.
     #[test]
     fn rem_change_bumps_layout_revision() {

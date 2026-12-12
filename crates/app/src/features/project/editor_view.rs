@@ -728,7 +728,6 @@ impl Render for ViewerPanel {
                     &snapshot,
                     measured,
                     viewer.scroll_offset_y(),
-                    window.rem_size(),
                     self.compare_config,
                     entry,
                 )

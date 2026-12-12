@@ -161,8 +161,7 @@ pub(crate) struct HitContext<'a> {
 /// Overlay buttons first, then scrollbar thumb/track,
 /// then the selected entry toolbar and resize handles,
 /// then entries (exact quad), then page tiles, then the
-/// bare viewport (padding/gaps). Outside the viewport:
-/// None.
+/// bare viewport area. Outside the viewport: None.
 pub(crate) fn resolve_hit(ctx: &HitContext, position: Point<Pixels>) -> Option<HitRegion> {
     if !ctx.viewport.contains(&position) {
         return None;
@@ -599,7 +598,7 @@ mod tests {
             Some(HitRegion::ScrollbarThumb)
         );
         // Track below the thumb, tile point, bare
-        // padding, and outside.
+        // viewport, and outside.
         let track_point = point(
             thumb.track.origin.x + thumb.track.size.width / 2.0,
             thumb.track.origin.y + thumb.track.size.height - px(2.0),
