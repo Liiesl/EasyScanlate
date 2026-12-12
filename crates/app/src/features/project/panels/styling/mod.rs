@@ -478,6 +478,7 @@ impl StylingPanel {
         let color_pickers = [
             cx.new(|cx| {
                 ColorPickerView::new(
+                    window,
                     cx,
                     weak_panel.clone(),
                     ColorKind::Fill,
@@ -490,6 +491,7 @@ impl StylingPanel {
             }),
             cx.new(|cx| {
                 ColorPickerView::new(
+                    window,
                     cx,
                     weak_panel.clone(),
                     ColorKind::Stroke,
@@ -502,6 +504,7 @@ impl StylingPanel {
             }),
             cx.new(|cx| {
                 ColorPickerView::new(
+                    window,
                     cx,
                     weak_panel.clone(),
                     ColorKind::Background,
@@ -514,6 +517,7 @@ impl StylingPanel {
             }),
             cx.new(|cx| {
                 ColorPickerView::new(
+                    window,
                     cx,
                     weak_panel.clone(),
                     ColorKind::Shadow,

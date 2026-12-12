@@ -67,9 +67,10 @@ use gpui_kit::{
 use super::intake::NewProjectIntake;
 
 use super::inputs::{
-    NewProjectField, NewProjectFieldErrors, NewProjectInputs, canonical_language,
-    validate_new_project,
+    DEFAULT_LANGUAGE, NewProjectField, NewProjectFieldErrors, NewProjectInputs,
+    SUPPORTED_LANGUAGES, validate_new_project,
 };
+use super::language;
 use super::series::SeriesPicker;
 use super::summary;
 
@@ -176,6 +177,10 @@ pub(crate) struct NewProjectDialog {
     /// Focus target of the Change control, used when a blocked
     /// submit points at the missing destination.
     destination_focus: FocusHandle,
+    /// Selected original language (NP-05, legacy original_lang):
+    /// always one of SUPPORTED_LANGUAGES, set from the pill row
+    /// instead of the port's free-text input.
+    original_language: &'static str,
     /// Intake state (#107): drop-zone hover, thumbnail strip,
     /// generation guard, and retained picker/scan/decode tasks.
     intake: NewProjectIntake,
@@ -202,11 +207,10 @@ impl NewProjectDialog {
     ) -> Self {
         let inputs = NewProjectInputs::new(window, cx);
         let series_picker = cx.new(|cx| SeriesPicker::new(window, cx, available_series));
-        let mut subscriptions = Vec::with_capacity(3);
+        let mut subscriptions = Vec::with_capacity(2);
         for (field, input) in [
             (NewProjectField::Name, inputs.name()),
             (NewProjectField::Path, inputs.path()),
-            (NewProjectField::Language, inputs.language()),
         ] {
             subscriptions.push(cx.subscribe_in(
                 input,
@@ -237,6 +241,7 @@ impl NewProjectDialog {
             source_dir: None,
             destination: None,
             destination_focus: cx.focus_handle(),
+            original_language: DEFAULT_LANGUAGE,
             intake: NewProjectIntake::default(),
             invoking_focus: None,
             dialog_id: None,
@@ -273,6 +278,27 @@ impl NewProjectDialog {
     /// The chosen .mmtl save path (NP-01), if any.
     pub(crate) fn destination(&self) -> Option<&Path> {
         self.destination.as_deref()
+    }
+
+    /// The selected original language (NP-05). Always one of the
+    /// legacy pill values; the create request carries it as-is.
+    #[cfg(test)]
+    pub(crate) fn original_language(&self) -> &'static str {
+        self.original_language
+    }
+
+    /// Select one Original language pill (NP-05, legacy
+    /// NewProjectOriginalLang). The selection is retained state:
+    /// the next render draws the active treatment on this pill, and
+    /// the next submit carries the value. The selected pill can
+    /// never be invalid, so any stored language error clears.
+    fn select_language(&mut self, language: &'static str, cx: &mut Context<Self>) {
+        if self.original_language == language {
+            return;
+        }
+        self.original_language = language;
+        self.errors.clear(NewProjectField::Language);
+        cx.notify();
     }
 
     /// Set the save location picked by the native dialog (NP-01,
@@ -524,8 +550,8 @@ impl NewProjectDialog {
     }
 
     /// Whether this entity currently has a Root-hosted dialog
-    /// layer open (tests and owner diagnostics).
-    #[cfg(test)]
+    /// layer open. The shell reads this for the update popup's
+    /// precedence (DL-06) and the dialog's tests assert it.
     pub(crate) fn is_open(&self) -> bool {
         self.dialog_id.is_some()
     }
@@ -547,12 +573,11 @@ impl NewProjectDialog {
     fn compute_errors(&self, cx: &App) -> NewProjectFieldErrors {
         let name = self.inputs.name_value(cx);
         let path = self.inputs.path_value(cx);
-        let language = self.inputs.language_value(cx);
         validate_new_project(
             &name,
             &path,
             self.destination.as_deref(),
-            &language,
+            self.original_language,
             &self.image_paths,
             &self.existing_project_names,
         )
@@ -560,12 +585,8 @@ impl NewProjectDialog {
 
     /// Build the normalized request from current input values.
     /// Only called after validation passed (submit path); the
-    /// language fallback keeps this total for defensive reuse.
+    /// language is the retained pill selection, already canonical.
     fn create_request(&self, cx: &App) -> NewProjectCreateRequest {
-        let language_text = self.inputs.language_value(cx);
-        let language = canonical_language(&language_text)
-            .map(SharedString::from)
-            .unwrap_or_else(|| language_text.clone());
         NewProjectCreateRequest {
             name: self.inputs.name_value(cx).trim().to_string(),
             path: self.inputs.path_value(cx).trim().to_string(),
@@ -580,7 +601,7 @@ impl NewProjectDialog {
                 .destination()
                 .map(Path::to_path_buf)
                 .unwrap_or_default(),
-            language,
+            language: SharedString::from(self.original_language),
             images: self.image_paths.clone(),
         }
     }
@@ -600,13 +621,9 @@ impl NewProjectDialog {
                 self.series_picker
                     .update(cx, |picker, cx| picker.focus(window, cx));
             }
-            Some(NewProjectField::Language) => {
-                self.inputs
-                    .language()
-                    .read(cx)
-                    .focus_handle(cx)
-                    .focus(window, cx);
-            }
+            // NP-05: the pill row always holds a valid language,
+            // so the field can never carry an error to focus.
+            Some(NewProjectField::Language) => {}
             None => {}
         }
     }
@@ -639,6 +656,55 @@ impl NewProjectDialog {
             field = field.child(
                 div()
                     .text_size(TEXT_LABEL)
+                    .text_color(cx.theme().danger)
+                    .child(error.clone()),
+            );
+        }
+        field
+    }
+
+    /// Original-language pill field (NP-05): Iced draws a 12px
+    /// "Original language" label 6px above a row of three pills
+    /// (ui/src/new_project.rs:390-395,547-556). The port rendered a
+    /// plain text input instead, so any value outside the three
+    /// legacy languages failed validation. The selected pill is
+    /// dialog state; clicking another one re-renders the row.
+    fn render_language_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let accent = cx.theme().primary;
+        let mut pills = div()
+            .id(language::LANGUAGE_ROW_SELECTOR)
+            .debug_selector(|| language::LANGUAGE_ROW_SELECTOR.to_string())
+            .flex()
+            .items_center()
+            .gap(crate::shell::theme::design_rems(8.));
+        for language in SUPPORTED_LANGUAGES {
+            let on_click = cx.listener(move |this, _event, _window, cx| {
+                this.select_language(language, cx);
+            });
+            pills = pills.child(language::language_pill(
+                language,
+                self.original_language == language,
+                accent,
+                on_click,
+            ));
+        }
+        let mut field = div()
+            .flex()
+            .flex_col()
+            .gap(crate::shell::theme::design_rems(6.))
+            .child(
+                div()
+                    .id(language::LANGUAGE_LABEL_SELECTOR)
+                    .debug_selector(|| language::LANGUAGE_LABEL_SELECTOR.to_string())
+                    .text_size(crate::shell::theme::design_rems(12.))
+                    .text_color(crate::shell::theme::panel_text())
+                    .child("Original language"),
+            )
+            .child(pills);
+        if let Some(error) = self.errors.language.as_ref() {
+            field = field.child(
+                div()
+                    .text_sm()
                     .text_color(cx.theme().danger)
                     .child(error.clone()),
             );
@@ -952,12 +1018,7 @@ impl NewProjectDialog {
                             })),
                     ),
             )
-            .child(Self::render_text_field(
-                "Original language",
-                self.inputs.language(),
-                self.errors.language.as_ref(),
-                cx,
-            ))
+            .child(self.render_language_field(cx))
             .child(self.render_destination_field(cx))
             .child(self.series_picker.clone());
         if let Some(images_error) = self.errors.images.clone() {
@@ -1072,12 +1133,15 @@ mod tests {
     use gpui_kit::component::button::Button;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, Entity, FocusHandle, Focusable as _, ParentElement as _, Render,
-        SharedString, Styled as _, Subscription, TestAppContext, VisualTestContext, WindowOptions,
-        div, px,
+        AppContext as _, Context, Entity, FocusHandle, Focusable as _, Modifiers, MouseButton,
+        ParentElement as _, Render, SharedString, Styled as _, Subscription, TestAppContext,
+        VisualTestContext, WindowOptions, div, px,
     };
 
     use super::super::inputs::NewProjectField;
+    use super::super::language::{
+        LANGUAGE_LABEL_SELECTOR, LANGUAGE_ROW_SELECTOR, language_pill_selector,
+    };
     use super::*;
 
     /// Test subscriber standing in for the future Home owner: it
@@ -1141,7 +1205,11 @@ mod tests {
                 NewProjectField::Series => {
                     dialog.series_picker().read(cx).create_input().clone()
                 }
-                NewProjectField::Language => inputs.language().clone(),
+                // NP-05: the language is picked from the pill row;
+                // tests click a pill with click_language.
+                NewProjectField::Language => {
+                    panic!("select the original language by clicking a pill")
+                }
                 NewProjectField::Images => inputs.path().clone(),
             }
         });
@@ -1149,6 +1217,28 @@ mod tests {
         cx.update(|window, cx| {
             input.update(cx, |state, cx| state.set_value(value, window, cx));
         });
+    }
+
+    /// Click one Original language pill (NP-05) through the painted
+    /// row and assert it became the dialog's selection.
+    fn click_language(
+        cx: &mut VisualTestContext,
+        dialog: &Entity<NewProjectDialog>,
+        language: &'static str,
+    ) {
+        cx.update(|window, cx| window.render_frame(cx));
+        let bounds = cx
+            .debug_bounds(language_pill_selector(language))
+            .unwrap_or_else(|| panic!("{language} pill is drawn"));
+        let target = bounds.center();
+        cx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            dialog.read_with(cx, |dialog, _cx| dialog.original_language()),
+            language,
+            "the clicked pill becomes the selection"
+        );
     }
 
     fn set_destination(
@@ -1198,27 +1288,19 @@ mod tests {
         let (dialog, recorder, cx) = setup(cx);
         let ids_before = dialog.read_with(cx, |dialog, _cx| {
             let inputs = dialog.inputs();
-            (
-                inputs.name().entity_id(),
-                inputs.path().entity_id(),
-                inputs.language().entity_id(),
-            )
+            (inputs.name().entity_id(), inputs.path().entity_id())
         });
 
         set_input(cx, &dialog, NewProjectField::Name, "Chapter 1");
         set_input(cx, &dialog, NewProjectField::Path, "pages/vol1");
-        // Language keeps its Korean default; typed values above
-        // must survive repeated renders untouched.
+        // The language pill keeps its Korean default; typed values
+        // above must survive repeated renders untouched.
         cx.update(|window, cx| window.render_frame(cx));
         cx.update(|window, cx| window.render_frame(cx));
 
         let ids_after = dialog.read_with(cx, |dialog, _cx| {
             let inputs = dialog.inputs();
-            (
-                inputs.name().entity_id(),
-                inputs.path().entity_id(),
-                inputs.language().entity_id(),
-            )
+            (inputs.name().entity_id(), inputs.path().entity_id())
         });
         assert_eq!(ids_before, ids_after, "input entities must not be recreated");
         let values = dialog.read_with(cx, |dialog, cx| {
@@ -1226,16 +1308,16 @@ mod tests {
             (
                 inputs.name_value(cx).to_string(),
                 inputs.path_value(cx).to_string(),
-                inputs.language_value(cx).to_string(),
             )
         });
         assert_eq!(
             values,
-            (
-                "Chapter 1".to_string(),
-                "pages/vol1".to_string(),
-                "Korean".to_string()
-            )
+            ("Chapter 1".to_string(), "pages/vol1".to_string())
+        );
+        assert_eq!(
+            dialog.read_with(cx, |dialog, _cx| dialog.original_language()),
+            "Korean",
+            "re-renders must not change the selected language"
         );
         assert!(events(cx, &recorder).is_empty());
     }
@@ -1348,18 +1430,84 @@ mod tests {
     #[gpui_kit::test]
     fn save_to_row_and_change_control_are_drawn(cx: &mut TestAppContext) {
         let (dialog, _recorder, cx) = setup(cx);
+        // The Root plugin normally copies theme.font_size (12pt)
+        // into the window rem size; a standalone dialog test must
+        // match that base for the rem-based geometry below.
+        cx.update(|window, _cx| window.set_rem_size(px(12.)));
         dialog.update(cx, |dialog, cx| {
             dialog.set_image_paths(vec![PathBuf::from("pages/001.png")], cx);
         });
         set_destination(cx, &dialog, "C:/books/Chapter 1.mmtl");
         cx.update(|window, cx| window.render_frame(cx));
-        assert!(
-            cx.debug_bounds(NEW_PROJECT_DESTINATION_SELECTOR).is_some(),
-            "the Save to card must be drawn"
-        );
+        let save = cx
+            .debug_bounds(NEW_PROJECT_DESTINATION_SELECTOR)
+            .expect("the Save to card must be drawn");
         assert!(
             cx.debug_bounds(NEW_PROJECT_CHANGE_DESTINATION_SELECTOR).is_some(),
             "the Change control must be drawn"
+        );
+
+        // NP-05: Iced puts a 12px "Original language" label 6px
+        // above three pills in 7/14 padding with an 8px gap
+        // (ui/src/new_project.rs:22,187-217,390-395); the port drew
+        // a free-text input instead.
+        let label = cx
+            .debug_bounds(LANGUAGE_LABEL_SELECTOR)
+            .expect("the Original language label is painted");
+        let row = cx
+            .debug_bounds(LANGUAGE_ROW_SELECTOR)
+            .expect("the language pill row is painted");
+        let korean = cx
+            .debug_bounds(language_pill_selector("Korean"))
+            .expect("the Korean pill is painted");
+        let japanese = cx
+            .debug_bounds(language_pill_selector("Japanese"))
+            .expect("the Japanese pill is painted");
+        let chinese = cx
+            .debug_bounds(language_pill_selector("Chinese"))
+            .expect("the Chinese pill is painted");
+
+        assert!(
+            row.bottom() < save.top(),
+            "the language row leads Save to: {row:?} vs {save:?}"
+        );
+        let label_gap = row.top() - label.bottom();
+        assert!(
+            label_gap >= px(5.) && label_gap <= px(7.),
+            "the row keeps the 6px label gap: {row:?} vs {label:?}"
+        );
+        assert_eq!(
+            korean.left(),
+            row.left(),
+            "the row starts at the form's content edge"
+        );
+        let first_gap = japanese.left() - korean.right();
+        let second_gap = chinese.left() - japanese.right();
+        assert!(
+            (first_gap - px(8.)).abs() <= px(0.5)
+                && (second_gap - px(8.)).abs() <= px(0.5),
+            "pills keep the 8px gap: {first_gap:?} then {second_gap:?}"
+        );
+        assert_eq!(
+            korean.size.height, japanese.size.height,
+            "pills share one line height"
+        );
+        assert_eq!(
+            japanese.size.height, chinese.size.height,
+            "pills share one line height"
+        );
+        assert!(
+            korean.size.height >= px(26.) && korean.size.height <= px(38.),
+            "7px vertical padding wraps one 12px line: {korean:?}"
+        );
+        assert!(
+            korean.size.width > px(28.) && korean.size.width < px(140.),
+            "14px horizontal padding wraps the 12px label: {korean:?}"
+        );
+        assert!(
+            (korean.center().y - japanese.center().y).abs() <= px(1.)
+                && (japanese.center().y - chinese.center().y).abs() <= px(1.),
+            "all three pills sit on one row"
         );
     }
 
@@ -1385,10 +1533,12 @@ mod tests {
         set_input(cx, &dialog, NewProjectField::Path, " pages/vol1 ");
         set_destination(cx, &dialog, "C:/books/Chapter 1.mmtl");
         select_series(cx, &dialog, Some("Solo".to_string()));
-        set_input(cx, &dialog, NewProjectField::Language, "japanese");
         dialog.update(cx, |dialog, cx| {
             dialog.set_image_paths(vec![PathBuf::from("pages/vol1/001.png")], cx);
         });
+        // NP-05: the filled form's Japanese pill replaces the
+        // legacy-typed "japanese"; the request carries the pill value.
+        click_language(cx, &dialog, "Japanese");
         assert!(submit(cx, &dialog), "valid form must submit");
         cx.run_until_parked();
         assert_eq!(
@@ -1400,7 +1550,7 @@ mod tests {
                 // trimmed, case preserved.
                 series: Some("Solo".to_string()),
                 destination: PathBuf::from("C:/books/Chapter 1.mmtl"),
-                // Canonical casing of the typed language.
+                // The clicked language pill's exact legacy spelling.
                 language: SharedString::from("Japanese"),
                 images: vec![PathBuf::from("pages/vol1/001.png")],
             })]

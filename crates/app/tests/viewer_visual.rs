@@ -1292,6 +1292,308 @@ fn viewer_chrome_uses_the_brand_accent_not_the_hover_wash() {
     // in shell::theme's aurora-token unit test.
 }
 
+/// Acceptance (VW-15 visual gate): a rounded + gradient
+/// background paints the gradient across the rounded outline
+/// instead of collapsing to the gradient midpoint's flat colour
+/// (a red->blue bubble must not render solid purple). The bubble
+/// spans a pure red -> blue left-to-right gradient, so two
+/// interior samples must keep opposite R/B dominance and a large
+/// swing; a flat midpoint would be purple on both sides. The
+/// green channel stays at the gradient's zero, proving the page
+/// raster does not show through, and the corner outside the
+/// background radius keeps the page raster. Pixel capture needs
+/// a real headless renderer (Linux WGPU), as in the gates above.
+#[cfg(target_os = "linux")]
+#[test]
+fn rounded_gradient_background_is_not_a_flat_midpoint() {
+    use gpui_kit::RenderImage;
+
+    let has_renderer = matches!(
+        gpui_kit::platform::current_headless_renderer(),
+        Ok(Some(_renderer))
+    );
+    if !has_renderer {
+        eprintln!("rounded gradient screenshots skipped: no headless renderer on this runner");
+        return;
+    }
+
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
+    let mut cx = gpui_kit::HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(()),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    // Production bootstrap (not bare gpui_kit::init): registers the
+    // bundled entry faces, so the bubble's text shapes rather than
+    // silently producing no placement (and no background).
+    cx.update(init_app);
+
+    let solid = |rgba: [u8; 4]| {
+        Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::from_pixel(4, 4, image::Rgba(rgba)),
+        )]))
+    };
+    let page_raster = solid([70, 70, 70, 255]);
+    let mut page = blank_page(0, 100.0, 100.0);
+    page.image = Some(Arc::clone(&page_raster));
+    page.thumb = Some(Arc::clone(&page_raster));
+    page.entries = vec![EntryTextData {
+        id: EntryId(1),
+        text: "A".to_string(),
+        quad: Quad::from_xyxy(10.0, 10.0, 90.0, 90.0),
+        style: EntryStyle {
+            auto_size: false,
+            font_size: 14.0,
+            text_align: easyscanlate_model::TextAlign::Center,
+            bg_radius: 12.0,
+            bg_gradient: true,
+            bg_gradient_a: [255, 0, 0, 255],
+            bg_gradient_b: [0, 0, 255, 255],
+            // The unified angle convention: 90 = left -> right.
+            bg_gradient_angle: 90.0,
+            ..EntryStyle::default()
+        },
+        hide_text: false,
+    }];
+    let pages = Rc::new(vec![page]);
+    let state = cx.update(|app| app.new(|_| ViewerState::new()));
+    let window = cx
+        .open_window(size(px(260.0), px(300.0)), move |_window, app| {
+            app.new(|_| ViewerChromeHost {
+                pages,
+                state,
+                mode: ManualToolMode::None,
+                spans: Rc::new(Vec::new()),
+                selected: None,
+            })
+        })
+        .expect("headless viewer window opens");
+    let any_window: gpui_kit::AnyWindowHandle = window.into();
+    cx.update_window(any_window, |_, window, app| {
+        window.render_frame(app);
+    })
+    .expect("frame renders");
+    let shot = cx
+        .capture_screenshot(any_window)
+        .expect("screenshot captures with a renderer");
+
+    // Pages fill the 250px content column flush at scale 2.5, so
+    // the 10..90 image quad maps to logical 25..225 (device
+    // 50..450 at scale factor 2). The readback's R/B order
+    // varies by renderer, so the assertions stay swap-invariant.
+    let sample = |x: u32, y: u32| -> [u8; 3] {
+        let p = shot.get_pixel(x, y);
+        // Un-swap BGRA readback into paint order (diagnostics only).
+        [p[2], p[1], p[0]]
+    };
+    // Device 110/390 = logical 55/195: band interiors at t = 0.15
+    // and 0.85, clear of the 8.33px (logical) band boundaries.
+    let left = sample(110, 250);
+    let right = sample(390, 250);
+    let corner = sample(54, 54);
+
+    let green_clear = |c: [u8; 3]| i32::from(c[1]) < 60;
+    assert!(
+        green_clear(left) && green_clear(right),
+        "bubble paints opaque over the grey raster: {left:?} / {right:?}"
+    );
+    let red_swing = (i32::from(left[0]) - i32::from(right[0])).abs();
+    let blue_swing = (i32::from(left[2]) - i32::from(right[2])).abs();
+    assert!(
+        red_swing > 120 && blue_swing > 120,
+        "background sweeps the gradient, not one flat midpoint colour: {left:?} vs {right:?}"
+    );
+    let red_left = i32::from(left[0]) > i32::from(left[2]) + 120;
+    let red_right = i32::from(right[0]) > i32::from(right[2]) + 120;
+    assert!(
+        red_left != red_right,
+        "opposite ends keep opposite R/B dominance: {left:?} vs {right:?}"
+    );
+    let grey = |c: [u8; 3]| c.iter().all(|channel| (i32::from(*channel) - 70).abs() <= 8);
+    assert!(
+        grey(corner),
+        "corner outside the background radius keeps the page raster: {corner:?}"
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn rounded_gradient_background_is_not_a_flat_midpoint() {
+    // Headless pixel capture needs the Linux WGPU renderer (see
+    // above); the clipped-band geometry itself is asserted
+    // cross-platform in viewer::text's unit suite.
+}
+
+/// Acceptance (VW-04 visual gate): a page with no decoded
+/// tier paints an opaque muted tile with the legacy 16px
+/// centered label, and a failed thumb decode paints the
+/// danger-tinted surface with "Failed to load" -- not the
+/// same translucent blank quad in both states. The theme
+/// roles are set to R/B-swap-invariant test colours: muted
+/// white (opaque loading surface), muted foreground black
+/// (loading label), danger green (failure tint) and danger
+/// foreground green (failed label). The real dark-red
+/// composition of muted + danger is pinned cross-platform
+/// in paint_pages' unit test.
+///
+/// Pixel capture needs a real headless renderer (Linux
+/// WGPU), as in the gates above.
+#[cfg(target_os = "linux")]
+#[test]
+fn viewer_placeholder_labels_and_failed_tint_are_visible() {
+    use gpui_kit::Rgba;
+    use gpui_kit::component::Theme;
+
+    let has_renderer = matches!(
+        gpui_kit::platform::current_headless_renderer(),
+        Ok(Some(_renderer))
+    );
+    if !has_renderer {
+        eprintln!("viewer placeholder screenshots skipped: no headless renderer on this runner");
+        return;
+    }
+
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
+    let mut cx = gpui_kit::HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(()),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(init_app);
+
+    // Swap-invariant roles (the readback's R/B order varies
+    // by renderer): the loading tile is white, its label
+    // black; the failure tint mixes green into that white
+    // and the failed label is pure green. Black/white/green
+    // read the same in paint or readback order.
+    let color = |r: f32, g: f32, b: f32| -> gpui_kit::Hsla {
+        Rgba { r, g, b, a: 1.0 }.into()
+    };
+    cx.update(|app| {
+        Theme::update(app, |theme| {
+            theme.background = color(0.0, 0.0, 0.0);
+            theme.muted = color(1.0, 1.0, 1.0);
+            theme.muted_foreground = color(0.0, 0.0, 0.0);
+            theme.danger = color(0.0, 1.0, 0.0);
+            theme.danger_foreground = color(0.0, 1.0, 0.0);
+        });
+    });
+
+    let loading_pages = Rc::new(vec![blank_page(0, 100.0, 100.0)]);
+    let mut failed_page = blank_page(1, 100.0, 100.0);
+    failed_page.thumb_failed = true;
+    let failed_pages = Rc::new(vec![failed_page]);
+
+    let mut capture = |cx: &mut gpui_kit::HeadlessAppContext,
+                       pages: Rc<Vec<PageView>>|
+     -> image::RgbaImage {
+        let state = cx.update(|app| app.new(|_| ViewerState::new()));
+        let window = cx
+            .open_window(size(px(260.0), px(300.0)), move |_window, app| {
+                app.new(|_| ViewerChromeHost {
+                    pages,
+                    state,
+                    mode: ManualToolMode::None,
+                    spans: Rc::new(Vec::new()),
+                    selected: None,
+                })
+            })
+            .expect("headless viewer window opens");
+        let any_window: gpui_kit::AnyWindowHandle = window.into();
+        cx.update_window(any_window, |_, window, app| {
+            window.render_frame(app);
+        })
+        .expect("frame renders");
+        cx.capture_screenshot(any_window)
+            .expect("screenshot captures with a renderer")
+    };
+
+    let loading = capture(&mut cx, loading_pages);
+    let failed = capture(&mut cx, failed_pages);
+
+    let sample = |img: &image::RgbaImage, x: u32, y: u32| -> [u8; 3] {
+        let p = img.get_pixel(x, y);
+        // Un-swap BGRA readback into paint order (diagnostics only).
+        [p[2], p[1], p[0]]
+    };
+
+    // Pages fill the 250px column flush at 250px tall; the
+    // window renders at scale 2, so the tile spans device
+    // 0..500 and its centre is (250,250). Sample a corner
+    // clear of the centered label.
+    let loading_bg = sample(&loading, 20, 20);
+    let failed_bg = sample(&failed, 20, 20);
+    let white = |c: [u8; 3]| c.iter().all(|channel| *channel > 240);
+    // White (255) + green (0,255,0) at 18%: (209,255,209);
+    // green stays the max channel in either readback order.
+    let tinted = |c: [u8; 3]| {
+        c[1] > 240 && c[0] > 170 && c[0] < 240 && c[2] > 170 && c[2] < 240
+    };
+    assert!(
+        white(loading_bg),
+        "loading tile is the opaque muted surface: {loading_bg:?}"
+    );
+    assert!(
+        tinted(failed_bg),
+        "failed tile carries the danger tint: {failed_bg:?}"
+    );
+
+    // Locate the label ink inside the tile: present, several
+    // glyphs wide, 16px-scale tall, and centered on the tile.
+    let ink_box = |img: &image::RgbaImage,
+                   owner: &dyn Fn([u8; 3]) -> bool|
+     -> Option<(u32, u32, u32, u32, u32)> {
+        let (mut min_x, mut min_y, mut max_x, mut max_y, mut count) =
+            (u32::MAX, u32::MAX, 0, 0, 0u32);
+        for y in 0..500u32 {
+            for x in 0..500u32 {
+                if owner(sample(img, x, y)) {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                    count += 1;
+                }
+            }
+        }
+        (count > 0).then_some((min_x, min_y, max_x, max_y, count))
+    };
+    let black = |c: [u8; 3]| c.iter().all(|channel| *channel < 60);
+    let green = |c: [u8; 3]| c[1] > 200 && c[0] < 60 && c[2] < 60;
+    let loading_ink = ink_box(&loading, &black).expect("Loading... label paints");
+    let failed_ink = ink_box(&failed, &green).expect("Failed to load label paints");
+    for (name, ink) in [("loading", loading_ink), ("failed", failed_ink)] {
+        let (min_x, min_y, max_x, max_y, count) = ink;
+        assert!(
+            count > 150,
+            "{name} label has visible glyphs: {count} px"
+        );
+        assert!(
+            max_x - min_x > 60,
+            "{name} label spans several glyphs: {min_x}..{max_x}"
+        );
+        let height = max_y - min_y;
+        assert!(
+            (8..=48).contains(&height),
+            "{name} label is 16px-scale text: {height} px tall"
+        );
+        let centre_x = (min_x + max_x) / 2;
+        let centre_y = (min_y + max_y) / 2;
+        assert!(
+            centre_x.abs_diff(250) <= 20 && centre_y.abs_diff(250) <= 20,
+            "{name} label is centered on the tile: ({centre_x},{centre_y})"
+        );
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn viewer_placeholder_labels_and_failed_tint_are_visible() {
+    // Headless pixel capture needs the Linux WGPU renderer (see
+    // above); the surface/label maths itself is asserted
+    // cross-platform in paint_pages' unit suite.
+}
+
 /// Manual-banner host for the VW-01 visual gate: a fixed
 /// 640x180 window holding the production ManualBanner over a
 /// supplied mode/count/busy snapshot, recording each action

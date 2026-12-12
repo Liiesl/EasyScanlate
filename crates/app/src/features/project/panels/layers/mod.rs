@@ -74,12 +74,18 @@
 //! and none trails the last slot, so the coloured rows read as
 //! separate cards rather than one flush block.
 //!
+//! Empty states draw that same card (LY-05): the two legacy copy
+//! lines sit inside the INNER_BG inset the list uses, the muted
+//! footer hint stays under it, and the images-without-patches
+//! state adds Iced's third "Tip: click a layer…" line. The
+//! primary line is the 11px section size, not the 12px body size
+//! (`ui/src/panel/inpaint.rs:349-379,428-433`).//!
 //! Visibility: the legacy toggle is one panel-global
 //! show/hide (the old tab's show_inpaint, default shown),
 //! not a per-patch flag - the pure model carries no
 //! visibility field and this issue must not invent one
 //! there. The editor is the single owner (issue #255; plan
-//! section 4.2 cross-cutting owner): the header Switch
+//! section 4.2 cross-cutting owner): the header eye button
 //! renders the value the editor mirrors in through
 //! sync_show_inpaint, and a change only emits
 //! VisibilityChanged as a request. The editor applies it
@@ -117,7 +123,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::button::{Toggle, ToggleVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::*;
 
@@ -141,12 +147,29 @@ use row::{LayerDeleteHandler, LayerMouseDownHandler, LayerRepaintHandler, row_he
 pub(crate) const LAYERS_PANEL_NAME: &str = "LayersPanel";
 /// Debug selector for the Layers panel body.
 pub(crate) const LAYERS_PANEL_SELECTOR: &str = "project-editor-layers-panel";
-/// Debug selector for the header visibility toggle wrapper.
+/// Debug selector for the header visibility button wrapper.
 pub(crate) const LAYERS_VISIBILITY_SELECTOR: &str = "layers-show-toggle";
+/// Debug selector for the header's neutral show/hide icon button.
+const LAYERS_VISIBILITY_BUTTON_SELECTOR: &str = "layers-show-inpaint-button";
 /// Stable id of the virtualized patch list element.
 const LAYERS_LIST_ID: &str = "layers-patches";
-/// Stable id of the header show/hide toggle.
-const SHOW_INPAINT_SWITCH_ID: &str = "layers-show-inpaint";
+/// Stable id of the header show/hide icon button.
+const SHOW_INPAINT_BUTTON_ID: &str = "layers-show-inpaint";
+/// Debug selector for the header's LAYERS overline: the 11px
+/// section-size reference the empty copy shares (LY-05).
+const LAYERS_HEADER_LABEL_SELECTOR: &str = "layers-header-label";
+/// Debug selector for the INNER_BG list inset, drawn around the
+/// list and around the empty state (the Iced layer card).
+const LAYERS_INSET_SELECTOR: &str = "layers-list-inset";
+/// Debug selector for the empty-state copy block.
+const LAYERS_EMPTY_SELECTOR: &str = "layers-empty-state";
+/// Debug selector for the empty-state primary line.
+const LAYERS_EMPTY_PRIMARY_SELECTOR: &str = "layers-empty-primary";
+/// Debug selector for the third no-patches tip line (Iced
+/// renders it only when pages exist without patches).
+const LAYERS_EMPTY_TIP_SELECTOR: &str = "layers-empty-tip";
+/// Debug selector for the muted footer hint under the inset.
+const LAYERS_FOOTER_SELECTOR: &str = "layers-footer";
 
 /// Gap between virtual-list slots in rem: Iced spaces the layer
 /// column by `scale::s(6.0)` (ui/src/panel/inpaint.rs:387), i.e.
@@ -183,6 +206,10 @@ const EMPTY_NO_PATCHES: (&str, &str) = (
     "No inpaint layers yet.",
     "Drag on the image in Inpaint mode to create a patch.",
 );
+/// Third empty-state line when images exist but no patches
+/// (legacy `ui/src/panel/inpaint.rs:370-376`).
+const EMPTY_NO_PATCHES_TIP: &str =
+    "Tip: click a layer to highlight its box on the image. Delete / Repaint appear when selected.";
 
 /// Semantic events the panel reports to its owner (the
 /// editor). Selection and deletion are reported by stable
@@ -192,8 +219,8 @@ pub(crate) enum LayersPanelEvent {
     /// The selected patch changed (None when the selection
     /// cleared because its patch left the model).
     SelectionChanged(Option<InpaintId>),
-    /// The header switch requested a visibility change. The
-    /// editor owns the value; it applies the request and
+    /// The header eye button requested a visibility change.
+    /// The editor owns the value; it applies the request and
     /// mirrors the result back through sync_show_inpaint.
     VisibilityChanged(bool),
     /// A patch was deleted through the panel (the model also
@@ -255,7 +282,7 @@ pub(crate) struct LayersPanel {
     selected: Option<InpaintId>,
     /// Layer visibility mirror (legacy tab default: shown).
     /// The editor owns the value (issue #255); this field only
-    /// renders it for the header Switch and rows, written
+    /// renders it for the header eye button and rows, written
     /// solely by sync_show_inpaint.
     show_inpaint: bool,
     /// Bulk-run gate mirror (legacy bulk_busy): Repaint is
@@ -632,7 +659,7 @@ impl LayersPanel {
     }
 
     /// Ask the owner to change the panel-global inpaint
-    /// visibility (the header Switch's click). The panel does
+    /// visibility (the header eye button's click). The panel does
     /// not apply the request itself: the editor owns the value
     /// (issue #255) and mirrors the result back through
     /// sync_show_inpaint, so the rail and panel switches read
@@ -814,13 +841,23 @@ impl Render for LayersPanel {
         let rem = window.rem_size();
         let muted = cx.theme().muted_foreground;
         // Iced header: LAYERS + count pill, with the show/hide eye
-        // as an icon button at the trailing edge.
+        // as a neutral icon button at the trailing edge
+        // (ui/src/panel/inpaint.rs:58-90). LY-06: the port used a
+        // checked kit Toggle, which painted the accent chip of a
+        // pressed control; Iced's eye is chrome-neutral and the
+        // icon plus the Hide/Show tooltip carry the state.
+        let visibility_label = if self.show_inpaint {
+            "Hide inpaint layer"
+        } else {
+            "Show inpaint layer"
+        };
         let header = div()
             .flex()
             .items_center()
             .gap(px(6.0))
             .child(
                 div()
+                    .debug_selector(|| LAYERS_HEADER_LABEL_SELECTOR.to_string())
                     .text_size(PANEL_LABEL_SIZE)
                     .text_color(muted)
                     .child("LAYERS"),
@@ -839,21 +876,26 @@ impl Render for LayersPanel {
                 div()
                     .debug_selector(|| LAYERS_VISIBILITY_SELECTOR.to_string())
                     .child(
-                        Toggle::new(SHOW_INPAINT_SWITCH_ID)
-                            .ghost()
-                            .small()
-                            .icon(if self.show_inpaint {
-                                IconName::Image
-                            } else {
-                                IconName::ImageOff
+                        div()
+                            .debug_selector(|| {
+                                LAYERS_VISIBILITY_BUTTON_SELECTOR.to_string()
                             })
-                            .checked(self.show_inpaint)
-                            .tooltip("Show inpaint layers")
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .on_click(cx.listener(|this, checked, _window, cx| {
-                                this.request_show_inpaint(*checked, cx);
-                            })),
+                            .child(
+                                Button::new(SHOW_INPAINT_BUTTON_ID)
+                                    .ghost()
+                                    .small()
+                                    .icon(if self.show_inpaint {
+                                        IconName::Image
+                                    } else {
+                                        IconName::ImageOff
+                                    })
+                                    .tooltip(visibility_label)
+                                    .accessibility_label(visibility_label)
+                                    .toggled(self.show_inpaint)
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.request_show_inpaint(!this.show_inpaint, cx);
+                                    })),
+                            ),
                     ),
             );
         let root = div()
@@ -879,27 +921,66 @@ impl Render for LayersPanel {
             .rounded(px(EDITOR_CARD_RADIUS))
             .bg(crate::shell::theme::panel_bg())
             .child(header);
+        // Iced always draws the layer card's INNER_BG inset, empty
+        // list or not, with the muted footer hint under it
+        // (`ui/src/panel/inpaint.rs:349-433`); only the list branch
+        // adds the scrollbar. LY-05 restores that card for both
+        // empty states.
+        let mut inset = div()
+            .debug_selector(|| LAYERS_INSET_SELECTOR.to_string())
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .rounded(px(6.0))
+            .bg(crate::shell::theme::layer_inner_bg())
+            .border_1()
+            .border_color(cx.theme().border.opacity(0.35))
+            .p(px(4.0));
+        let footer = div()
+            .debug_selector(|| LAYERS_FOOTER_SELECTOR.to_string())
+            .text_size(design_rems(9.0))
+            .text_color(muted)
+            .child("Inpaint • Notes (layers)");
         if self.rows.is_empty() {
+            // Inset empty copy, not a bare card body: the no-images
+            // column spaces at 4px; the no-patches column spaces at
+            // 6px and adds the third Tip line in a 6px vertical pad.
+            // The primary line is the 11px section size, not the
+            // 12px body size the port used (LY-05).
             let (primary, secondary) = if self.has_images {
                 EMPTY_NO_PATCHES
             } else {
                 EMPTY_NO_IMAGES
             };
-            return root.child(
-                card.child(
+            let gap = if self.has_images { px(6.0) } else { px(4.0) };
+            let mut empty = div()
+                .debug_selector(|| LAYERS_EMPTY_SELECTOR.to_string())
+                .flex()
+                .flex_col()
+                .gap(gap)
+                .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().text_size(design_rems(12.0)).child(primary))
-                        .child(
-                            div()
-                                .text_size(design_rems(10.0))
-                                .text_color(muted)
-                                .child(secondary),
-                        ),
-                ),
-            );
+                        .debug_selector(|| LAYERS_EMPTY_PRIMARY_SELECTOR.to_string())
+                        .text_size(PANEL_LABEL_SIZE)
+                        .child(primary),
+                )
+                .child(
+                    div()
+                        .text_size(PANEL_SMALL_SIZE)
+                        .text_color(muted)
+                        .child(secondary),
+                );
+            if self.has_images {
+                empty = empty.child(
+                    div()
+                        .debug_selector(|| LAYERS_EMPTY_TIP_SELECTOR.to_string())
+                        .py(px(6.0))
+                        .text_size(PANEL_SMALL_SIZE)
+                        .text_color(muted)
+                        .child(EMPTY_NO_PATCHES_TIP),
+                );
+            }
+            return root.child(card.child(inset.child(empty)).child(footer));
         }
         let sizes = self.item_sizes(rem);
         let panel = cx.entity();
@@ -990,34 +1071,15 @@ impl Render for LayersPanel {
         })
         .track_scroll(&self.scroll_handle)
         .size_full();
-        // Inner inset + slim scrollbar, then the muted footer hint
-        // (the Iced layer card).
-        card = card.child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .rounded(px(6.0))
-                .bg(crate::shell::theme::layer_inner_bg())
-                .border_1()
-                .border_color(cx.theme().border.opacity(0.35))
-                .p(px(4.0))
-                .child(list)
-                .child(Scrollbar::vertical(&self.scroll_handle)),
-        );
-        card = card.child(
-            div()
-                .text_size(design_rems(9.0))
-                .text_color(cx.theme().muted_foreground)
-                .child("Inpaint • Notes (layers)"),
-        );
-        root.child(card)
+        inset = inset.child(list).child(Scrollbar::vertical(&self.scroll_handle));
+        root.child(card.child(inset).child(footer))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use easyscanlate_model::{ImageId, InpaintId, Project};
+    use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Entity, Modifiers, MouseButton, SharedString, TestAppContext,
@@ -1025,14 +1087,17 @@ mod tests {
     };
 
     use super::{
-        LAYERS_PANEL_SELECTOR, LAYERS_VISIBILITY_SELECTOR, LayerItem, LayersPanel,
-        LayersPanelEvent, layer_delete_selector, layer_image_header_selector,
-        layer_repaint_selector, layer_row_selector, layer_thumb_image_selector,
-        layer_thumb_placeholder_selector,
+        LAYERS_EMPTY_PRIMARY_SELECTOR, LAYERS_EMPTY_SELECTOR, LAYERS_EMPTY_TIP_SELECTOR,
+        LAYERS_FOOTER_SELECTOR, LAYERS_HEADER_LABEL_SELECTOR, LAYERS_INSET_SELECTOR,
+        LAYERS_PANEL_SELECTOR, LAYERS_VISIBILITY_BUTTON_SELECTOR, LAYERS_VISIBILITY_SELECTOR,
+        LayerItem, LayersPanel, LayersPanelEvent, layer_delete_selector,
+        layer_image_header_selector, layer_repaint_selector, layer_row_selector,
+        layer_thumb_image_selector, layer_thumb_placeholder_selector,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
     use crate::features::project::page_cache::{PageCache, PageInpaintLayer};
+    use crate::shell::theme::layer_inner_bg;
 
     /// Test observer for the panel's semantic events.
     struct Recorder {
@@ -1166,6 +1231,68 @@ mod tests {
 
     fn row_drawn(vcx: &mut VisualTestContext, id: InpaintId) -> bool {
         vcx.debug_bounds(row_selector_static(id)).is_some()
+    }
+
+    /// Origin and size of the drawn element under `selector`, in px.
+    fn rect_of(vcx: &mut VisualTestContext, selector: &'static str) -> (f32, f32, f32, f32) {
+        let bounds = vcx.debug_bounds(selector).expect("element is drawn");
+        (
+            f32::from(bounds.origin.x),
+            f32::from(bounds.origin.y),
+            f32::from(bounds.size.width),
+            f32::from(bounds.size.height),
+        )
+    }
+
+    /// The topmost non-transparent fill painted at a debug target's
+    /// bounds (the Home DL-02 test's read): proves the visible surface
+    /// of the inset without rasterizing the frame.
+    fn painted_fill(vcx: &mut VisualTestContext, selector: &'static str) -> gpui_kit::Background {
+        let bounds = vcx.debug_bounds(selector).expect("fill target is drawn");
+        vcx.update(|window, _cx| {
+            let scaled = bounds.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.bounds == scaled && !quad.background.is_transparent())
+                .max_by_key(|quad| quad.order)
+                .map(|quad| quad.background)
+                .unwrap_or_else(|| panic!("a fill is painted at {selector}"))
+        })
+    }
+    /// The fills painted exactly at a debug target's bounds (the
+    /// `painted_fill` read without asserting one exists): empty for
+    /// a chrome-neutral control at rest.
+    fn fills_at(
+        vcx: &mut VisualTestContext,
+        selector: &'static str,
+    ) -> Vec<gpui_kit::Background> {
+        let bounds = vcx.debug_bounds(selector).expect("fill target is drawn");
+        vcx.update(|window, _cx| {
+            let scaled = bounds.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.bounds == scaled && !quad.background.is_transparent())
+                .map(|quad| quad.background)
+                .collect()
+        })
+    }
+
+    /// Label and native toggled state of the header eye button, read
+    /// from the accessibility snapshots inside its drawn bounds.
+    fn visibility_button(vcx: &mut VisualTestContext) -> (Option<String>, Option<bool>) {
+        let bounds = vcx
+            .debug_bounds(LAYERS_VISIBILITY_BUTTON_SELECTOR)
+            .expect("header eye is drawn");
+        vcx.update(|window, _cx| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|node| node.role() == Some(gpui_kit::Role::Button))
+                .find(|node| bounds.contains(&node.bounds().center()))
+                .map(|node| (node.label().map(str::to_owned), node.checked()))
+                .expect("the header eye is an accessible button")
+        })
     }
 
     fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
@@ -1707,13 +1834,13 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(events(cx, &recorder).len(), 1);
 
-        // The header Switch is the same request path: it asks
+        // The header eye button is the same request path: it asks
         // for the opposite value, and the owner mirrors it back.
         click_selector(&mut vcx, LAYERS_VISIBILITY_SELECTOR);
         cx.run_until_parked();
         assert!(
             !panel.update(cx, |panel, _cx| panel.show_inpaint()),
-            "switch click only requests until the owner syncs"
+            "button click only requests until the owner syncs"
         );
         assert_eq!(
             events(cx, &recorder).last(),
@@ -1724,6 +1851,45 @@ mod tests {
         draw(&mut vcx);
         assert!(panel.update(cx, |panel, _cx| panel.show_inpaint()));
         assert!(row_drawn(&mut vcx, ids[0]));
+    }
+
+    /// LY-06 visual gate: Iced draws the header eye as a neutral icon
+    /// button with a Hide/Show tooltip (`ui/src/panel/inpaint.rs:58-90`).
+    /// The port used a checked kit Toggle, whose pressed state filled
+    /// the control with the accent token as a solid chip, so the eye
+    /// read as a selected control instead of a plain icon button.
+    #[gpui_kit::test]
+    fn header_eye_is_a_neutral_icon_button_with_hide_show_affordance(cx: &mut TestAppContext) {
+        let (model, _image1, _image2, _ids) = model_with_patches(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+
+        let accent: gpui_kit::Background =
+            vcx.update(|_window, cx| cx.theme().tokens.accent).into();
+        assert!(
+            !fills_at(&mut vcx, LAYERS_VISIBILITY_BUTTON_SELECTOR).contains(&accent),
+            "the shown header eye must not paint a checked accent chip"
+        );
+        let (label, checked) = visibility_button(&mut vcx);
+        assert_eq!(label.as_deref(), Some("Hide inpaint layer"));
+        assert_eq!(
+            checked,
+            Some(true),
+            "the shown state stays exposed to assistive tech"
+        );
+
+        // Hiding swaps the affordance: the icon and the tooltip both
+        // describe the action the next click performs, like Iced.
+        panel.update(cx, |panel, cx| panel.sync_show_inpaint(false, cx));
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert!(
+            !fills_at(&mut vcx, LAYERS_VISIBILITY_BUTTON_SELECTOR).contains(&accent),
+            "the hidden header eye must not paint a checked accent chip"
+        );
+        let (label, checked) = visibility_button(&mut vcx);
+        assert_eq!(label.as_deref(), Some("Show inpaint layer"));
+        assert_eq!(checked, Some(false));
     }
 
     /// Acceptance (LY-01): a row whose page has a runtime
@@ -1861,6 +2027,98 @@ mod tests {
         draw(&mut vcx);
         assert_eq!(row_ids(cx, &panel), vec![patch]);
         assert!(row_drawn(&mut vcx, patch));
+    }
+
+    /// LY-05 visual gate: Iced keeps the empty copy inside the layer
+    /// card's INNER_BG inset with the footer hint under it, and the
+    /// no-patches state carries the third "Tip: click a layer…" line
+    /// (`ui/src/panel/inpaint.rs:349-433`). The port dropped both
+    /// surfaces for a bare two-line card and set the primary line at
+    /// the 12px body size instead of the 11px section size.
+    #[gpui_kit::test]
+    fn empty_state_keeps_the_inset_card_footer_and_tip(cx: &mut TestAppContext) {
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let (_panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+
+        // No images: the legacy two-line copy sits inside the same
+        // inset the list draws on, with the footer hint under it.
+        let (inset_x, inset_y, _inset_w, inset_h) = rect_of(&mut vcx, LAYERS_INSET_SELECTOR);
+        let (empty_x, empty_y, _empty_w, _empty_h) = rect_of(&mut vcx, LAYERS_EMPTY_SELECTOR);
+        let (footer_x, footer_y, _footer_w, _footer_h) =
+            rect_of(&mut vcx, LAYERS_FOOTER_SELECTOR);
+        assert_eq!(
+            painted_fill(&mut vcx, LAYERS_INSET_SELECTOR),
+            layer_inner_bg().into(),
+            "the empty state sits on the Iced INNER_BG inset"
+        );
+        // The inset's 4px padding sits inside its 1px hairline.
+        assert_eq!(empty_x, inset_x + 5.0, "the inset's 4px padding");
+        assert_eq!(empty_y, inset_y + 5.0, "the inset's 4px padding");
+        assert_eq!(footer_x, inset_x, "the footer starts at the inset edge");
+        assert!(
+            footer_y >= inset_y + inset_h,
+            "the footer hint sits under the inset: {footer_y} vs {}",
+            inset_y + inset_h
+        );
+        assert!(
+            vcx.debug_bounds(LAYERS_EMPTY_TIP_SELECTOR).is_none(),
+            "no pages: Iced shows the tip line only in the no-patches copy"
+        );
+
+        // The primary line is the 11px section size: it shares the
+        // painted line height of the header's LAYERS overline instead
+        // of the 12px body line the port used.
+        let (_px, _py, _pw, primary_h) = rect_of(&mut vcx, LAYERS_EMPTY_PRIMARY_SELECTOR);
+        let (_hx, _hy, _hw, label_h) = rect_of(&mut vcx, LAYERS_HEADER_LABEL_SELECTOR);
+        assert_eq!(
+            primary_h, label_h,
+            "empty primary text is the 11px section size"
+        );
+
+        // A page without patches: the third Tip line joins the copy
+        // column, under the two legacy lines.
+        let image = model.update(cx, |model, cx| {
+            model.add_image("page.png", 100.0, 100.0, cx)
+        });
+        cx.run_until_parked();
+        draw(&mut vcx);
+        let (tip_x, tip_y, _tip_w, _tip_h) = rect_of(&mut vcx, LAYERS_EMPTY_TIP_SELECTOR);
+        let (_ex, empty_y, _ew, empty_h) = rect_of(&mut vcx, LAYERS_EMPTY_SELECTOR);
+        assert_eq!(tip_x, empty_x, "the tip shares the copy column");
+        assert!(tip_y >= empty_y, "the tip renders last in the copy");
+        assert!(
+            empty_h > primary_h,
+            "the no-patches copy grew by the tip line"
+        );
+        assert_eq!(
+            painted_fill(&mut vcx, LAYERS_INSET_SELECTOR),
+            layer_inner_bg().into(),
+            "the no-patches state keeps the inset"
+        );
+        let (_fx, footer_y, _fw, _fh) = rect_of(&mut vcx, LAYERS_FOOTER_SELECTOR);
+        let (_ix, inset_y, _iw, inset_h) = rect_of(&mut vcx, LAYERS_INSET_SELECTOR);
+        assert!(
+            footer_y >= inset_y + inset_h,
+            "the footer stays under the inset"
+        );
+
+        // The first patch hands the inset to the list: the copy and
+        // tip leave while the footer stays (one card, both states).
+        let patch = model.update(cx, |model, cx| {
+            model.add_inpaint_patch(image, [0.0, 0.0, 10.0, 10.0], cx)
+        });
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert!(row_drawn(&mut vcx, patch));
+        assert!(vcx.debug_bounds(LAYERS_EMPTY_SELECTOR).is_none());
+        assert!(vcx.debug_bounds(LAYERS_EMPTY_TIP_SELECTOR).is_none());
+        assert_eq!(
+            painted_fill(&mut vcx, LAYERS_INSET_SELECTOR),
+            layer_inner_bg().into(),
+            "the list keeps the same inset surface"
+        );
+        assert!(vcx.debug_bounds(LAYERS_FOOTER_SELECTOR).is_some());
     }
 
     /// Acceptance: 1,000 patches stay virtualized - only the
