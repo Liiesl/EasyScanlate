@@ -1322,7 +1322,6 @@ fn rounded_rect_points(box_xywh: [f32; 4], radius: f32) -> Vec<[f32; 2]> {
         push([cx2 + r * ang.cos(), cy1 + r * ang.sin()]);
     }
     push([x + w, y + h - r]);
-    push([x + w, y + h]);
     for i in 1..=SEGMENTS {
         let t = i as f32 / SEGMENTS as f32;
         let ang = t * std::f32::consts::FRAC_PI_2;
@@ -1363,8 +1362,10 @@ fn paint_polygon(window: &mut Window, points: &[[f32; 2]], color: Hsla) {
 }
 
 /// Sutherland-Hodgman half-plane clip for one gradient
-/// band edge: keeps the side where dot(p - on_line,
-/// normal) <= 0 (normal points toward increasing t).
+/// band edge: keeps the half-plane behind `on_line`
+/// (dot(p - on_line, normal) <= 0), so the normal points
+/// away from the kept side (toward increasing t for the
+/// band's exit edge, back along the axis for its entry).
 fn clip_half_plane(
     poly: &[[f32; 2]],
     on_line: [f32; 2],
@@ -1382,8 +1383,12 @@ fn clip_half_plane(
         let cur_in = cur_side <= 0.0;
         let prev_in = prev_side <= 0.0;
         if cur_in != prev_in {
-            let denom = (prev_side - cur_side).abs();
-            let t = if denom > f32::EPSILON {
+            // Signed denominator: prev_side / (prev_side -
+            // cur_side) is the crossing fraction in both
+            // directions (the old `.abs()` put the exiting
+            // crossing on the wrong side of `prev`).
+            let denom = prev_side - cur_side;
+            let t = if denom.abs() > f32::EPSILON {
                 prev_side / denom
             } else {
                 0.0
@@ -1428,21 +1433,32 @@ fn gradient_background_bands(
     }
     let (start, end) = gradient_start_end_angle(angle_deg, box_xywh);
     let axis = [end[0] - start[0], end[1] - start[1]];
+    let back = [-axis[0], -axis[1]];
     for i in 0..STRIPS {
         let t0 = i as f32 / STRIPS as f32;
         let t1 = (i + 1) as f32 / STRIPS as f32;
         let p0 = [start[0] + axis[0] * t0, start[1] + axis[1] * t0];
         let p1 = [start[0] + axis[0] * t1, start[1] + axis[1] * t1];
-        // Band = inside p1 side of t0 plane AND outside side
-        // of t1 plane (keep <= 0 after flipping the second
-        // normal).
-        let after_start = clip_half_plane(outline, p0, axis);
-        let band = clip_half_plane(&after_start, p1, [-axis[0], -axis[1]]);
-        if band.len() < 3 {
-            continue;
-        }
-        let color = lerp_rgba(a, b, (t0 + t1) / 2.0);
-        if color[3] == 0 {
+        // Band = the outline between the two stop planes:
+        // first keep t >= t0 (normal points back along the
+        // axis), then keep t <= t1 (normal along the axis).
+        // Both normals point into the clip's discarded side,
+        // which is what keeps the intersection non-empty.
+        // The two edge bands clamp to their stop colour like
+        // the legacy linear fill (a diagonal gradient's
+        // corner wedges must not stay unpainted).
+        let (band, color) = if i == 0 {
+            (clip_half_plane(outline, p1, axis), a)
+        } else if i + 1 == STRIPS {
+            (clip_half_plane(outline, p0, back), b)
+        } else {
+            let after_start = clip_half_plane(outline, p0, back);
+            (
+                clip_half_plane(&after_start, p1, axis),
+                lerp_rgba(a, b, (t0 + t1) / 2.0),
+            )
+        };
+        if band.len() < 3 || color[3] == 0 {
             continue;
         }
         bands.push((band, color));
@@ -1866,45 +1882,40 @@ mod tests {
         assert_eq!(bands.len(), 24, "legacy 24 gradient bands");
 
         // The bug painted one flat midpoint colour for the whole
-        // bubble; the ends must stay red and blue instead.
-        assert!(
-            bands
-                .iter()
-                .any(|(_, c)| c[0] > 240 && c[2] < 15),
-            "first band keeps the a stop: {:?}",
-            bands.first().map(|(_, c)| c)
-        );
-        assert!(
-            bands
-                .iter()
-                .any(|(_, c)| c[2] > 240 && c[0] < 15),
-            "last band keeps the b stop: {:?}",
-            bands.last().map(|(_, c)| c)
-        );
+        // bubble; the end bands clamp to the stops instead.
+        assert_eq!(bands.first().map(|(_, c)| *c), Some(red));
+        assert_eq!(bands.last().map(|(_, c)| *c), Some(blue));
         let midpoint = lerp_rgba(red, blue, 0.5);
         assert_eq!(midpoint, [128, 0, 128, 255], "flat midpoint is purple");
-        assert!(
-            bands.iter().filter(|(_, c)| *c == midpoint).count() < 2,
+        assert_eq!(
+            bands.iter().filter(|(_, c)| *c == midpoint).count(),
+            0,
             "bands sweep the gradient instead of collapsing to the midpoint"
         );
 
         // Every band stays inside the rounded outline (a plain box
         // fill would put vertices in the cut corners), and the
-        // bands tile it without gaps or overlaps.
-        let mut covered = 0.0;
-        for (band, _) in &bands {
-            for p in band {
-                assert!(
-                    inside_rounded(box_xywh, corner_radius, *p),
-                    "band vertex outside the rounded outline: {p:?}"
-                );
+        // bands tile it without gaps or overlaps. Diagonal angles
+        // also exercise the clamped end bands (corner wedges
+        // beyond the stop planes).
+        for angle in [0.0, 45.0, 90.0, 135.0, 180.0, 270.0, 300.0] {
+            let bands = gradient_background_bands(&outline, box_xywh, angle, red, blue);
+            assert_eq!(bands.len(), 24, "24 bands at angle {angle}");
+            let mut covered = 0.0;
+            for (band, _) in &bands {
+                for p in band {
+                    assert!(
+                        inside_rounded(box_xywh, corner_radius, *p),
+                        "band vertex outside the rounded outline at {angle}: {p:?}"
+                    );
+                }
+                covered += polygon_area(band);
             }
-            covered += polygon_area(band);
+            assert!(
+                (covered - outline_area).abs() / outline_area < 0.005,
+                "bands partition the rounded outline at {angle}: {covered} vs {outline_area}"
+            );
         }
-        assert!(
-            (covered - outline_area).abs() / outline_area < 0.005,
-            "bands partition the rounded outline: {covered} vs {outline_area}"
-        );
 
         // Unrounded backgrounds keep the exact per-band rect fill
         // (the pre-VW-15 path, now shared).
