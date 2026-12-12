@@ -50,6 +50,7 @@
 //!   stub is invented.
 
 pub(crate) mod advanced;
+pub(crate) mod aurora_wheel;
 pub(crate) mod general;
 pub(crate) mod inpaint;
 pub(crate) mod ocr;

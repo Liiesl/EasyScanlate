@@ -43,6 +43,9 @@
 //! - Styling defaults/presets are #114; this module does not
 //!   claim the styling navigation mapping.
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
@@ -52,12 +55,15 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, rems,
 };
 
 use crate::settings_state::SettingsState;
-use crate::shell::theme::{MAX_FONT_SIZE, MIN_FONT_SIZE, clamped_font_size, parse_hex_color};
+use crate::shell::theme::{
+    AuroraSchema, MAX_FONT_SIZE, MIN_FONT_SIZE, clamped_font_size, parse_hex_color,
+};
 
+use super::aurora_wheel::{AuroraWheelElement, WheelCache, WheelConfig, aurora_hex};
 use super::super::navigation::SettingsTab;
 use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
 use super::super::write::{SettingsWriteOutcome, write_settings};
@@ -233,6 +239,13 @@ pub(crate) struct GeneralTab {
     hex_error: Option<SharedString>,
     autosave_error: Option<SharedString>,
     write_error: Option<String>,
+    /// Aurora wheel raster cache (ST-11), shared with the
+    /// frame-local wheel element; regenerated only when the
+    /// color/blob/schema/dark config or the pixel size changes.
+    wheel_cache: Rc<RefCell<WheelCache>>,
+    /// Wheel drag flag (legacy AuroraWheelState.dragging): set on a
+    /// left press inside the wheel, cleared on any left release.
+    wheel_dragging: Rc<Cell<bool>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -334,6 +347,8 @@ impl GeneralTab {
             hex_error: None,
             autosave_error: None,
             write_error: None,
+            wheel_cache: Rc::new(RefCell::new(WheelCache::default())),
+            wheel_dragging: Rc::new(Cell::new(false)),
             _subscriptions: subscriptions,
         }
     }
@@ -499,6 +514,25 @@ impl GeneralTab {
                 false
             }
         }
+    }
+
+    /// Aurora wheel pick (ST-11): write the hue under the
+    /// pointer through the same funnel as the hex row and
+    /// mirror it into the hex input so the two controls stay
+    /// in sync. A repeated sample of the same pixel is a
+    /// no-op write (write_settings keeps the revision).
+    pub(crate) fn set_aurora_color_from_wheel(
+        &mut self,
+        color: [u8; 4],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let hex = aurora_hex(color);
+        let text = hex.clone();
+        self.aurora_color_input
+            .update(cx, |state, cx| state.set_value(text, window, cx));
+        self.hex_error = None;
+        self.apply(cx, |s| s.aurora_color = hex)
     }
 
     /// Commit the autosave input if it currently parses
@@ -812,9 +846,14 @@ impl GeneralTab {
 
     fn render_appearance(&self, cx: &mut Context<Self>) -> impl IntoElement {
         // Copy the values out first (see render_general).
-        let (is_dark, blob_count_raw, schema_raw) = {
+        let (is_dark, blob_count_raw, schema_raw, aurora_color) = {
             let s = self.settings.read(cx).settings();
-            (s.aurora_is_dark, s.aurora_blob_count, s.aurora_schema)
+            (
+                s.aurora_is_dark,
+                s.aurora_blob_count,
+                s.aurora_schema,
+                parse_hex_color(&s.aurora_color).unwrap_or([0x3b, 0x06, 0x00, 255]),
+            )
         };
         let blob_count = blob_count_raw.clamp(1, 5);
         let muted = cx.theme().muted_foreground;
@@ -896,6 +935,25 @@ impl GeneralTab {
             schema_group = schema_group.child(Radio::new(id).label(*label));
         }
 
+        let tab = cx.entity();
+        let on_pick: Rc<dyn Fn([u8; 4], &mut Window, &mut App)> =
+            Rc::new(move |color, window, cx| {
+                tab.update(cx, |this, cx| {
+                    this.set_aurora_color_from_wheel(color, window, cx);
+                });
+            });
+        let wheel = AuroraWheelElement::new(
+            WheelConfig {
+                color: aurora_color,
+                blob_count,
+                schema: AuroraSchema::from_index(schema_raw),
+                is_dark,
+            },
+            Rc::clone(&self.wheel_cache),
+            Rc::clone(&self.wheel_dragging),
+            on_pick,
+        );
+
         let aurora_card = self
             .card(cx, "Aurora Background", "The animated gradient behind the app")
             .child(
@@ -910,8 +968,16 @@ impl GeneralTab {
                 div()
                     .flex()
                     .flex_col()
+                    .items_center()
                     .gap_1()
                     .child("Primary Color")
+                    .child(
+                        div()
+                            .w(rems(15.0))
+                            .h(rems(15.0))
+                            .debug_selector(|| "general-aurora-wheel".to_string())
+                            .child(wheel),
+                    )
                     .child(
                         div()
                             .flex()
@@ -995,6 +1061,7 @@ mod tests {
     use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::features::settings_ui::tabs::aurora_wheel;
     use crate::settings_state::SettingsState;
     use crate::shell::settings_observer::SettingsObserver;
     use crate::shell::theme::{AuroraSchema, AuroraSettings, parse_hex_color};
@@ -1306,6 +1373,67 @@ mod tests {
         let _ = tab.update(vcx, |t, cx| t.show(SettingsTab::Ocr, cx));
         assert_eq!(tab.read_with(vcx, |t, _cx| t.section()), SettingsTab::Appearance);
         vcx.update(|window, cx| window.render_frame(cx));
+
+        restore_store(vcx, &settings, original);
+    }
+
+    /// ST-11: the restored Appearance wheel writes the hue under
+    /// the pointer (press), follows a drag, and stops picking
+    /// after the left button is released.
+    #[gpui_kit::test]
+    fn aurora_wheel_press_and_drag_write_the_hue_under_the_pointer(cx: &mut TestAppContext) {
+        let original = easyscanlate_settings::get(|s| s.clone());
+        let (settings, tab, vcx) = setup(cx, sample_settings());
+        assert!(tab.update(vcx, |t, cx| {
+            t.show(SettingsTab::Appearance, cx);
+            true
+        }));
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let bounds = vcx
+            .debug_bounds("general-aurora-wheel")
+            .expect("the appearance wheel is drawn");
+        let at = |fx: f32, fy: f32| {
+            gpui_kit::Point::new(
+                bounds.origin.x + bounds.size.width * fx,
+                bounds.origin.y + bounds.size.height * fy,
+            )
+        };
+
+        // Press above the center: the drawn wheel is red there.
+        let press = at(0.5, 0.16);
+        vcx.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());
+        let expected = aurora_wheel::aurora_hex(aurora_wheel::color_at_position(
+            press, bounds, false,
+        ));
+        assert_eq!(stored(vcx, &settings).aurora_color, expected);
+        assert_eq!(
+            tab.read_with(vcx, |t, _cx| t.aurora_color_input().clone())
+                .read_with(vcx, |state, _cx| state.value().to_string()),
+            expected,
+            "the hex row mirrors the wheel pick"
+        );
+        assert!(expected.starts_with("#ff"), "top of the wheel is red: {expected}");
+
+        // Drag right while held: a different hue is written.
+        let drag = at(0.8, 0.5);
+        vcx.simulate_mouse_move(drag, MouseButton::Left, Modifiers::default());
+        let dragged = stored(vcx, &settings).aurora_color;
+        assert_eq!(
+            dragged,
+            aurora_wheel::aurora_hex(aurora_wheel::color_at_position(drag, bounds, false))
+        );
+        assert_ne!(dragged, expected);
+
+        // Release: further moves no longer sample the wheel.
+        vcx.simulate_mouse_up(drag, MouseButton::Left, Modifiers::default());
+        let after_release = at(0.2, 0.2);
+        vcx.simulate_mouse_move(
+            after_release,
+            Option::<MouseButton>::None,
+            Modifiers::default(),
+        );
+        assert_eq!(stored(vcx, &settings).aurora_color, dragged);
 
         restore_store(vcx, &settings, original);
     }
