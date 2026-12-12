@@ -56,15 +56,17 @@
 //! issue boundary: the settings write helper (#119).
 //! The body below delegates to the retained OCR/Inpaint/
 //! Translation/Project entities and the #110 tab stubs
-//! (tabs/) for the remaining tabs, and, while a search
-//! query is active,
-//! renders the registry descriptors it matches
-//! (registry.rs) -- built lazily at render time, never
-//! pre-built or stored. Each match is a stable, clickable
-//! row (#265): choosing one switches to the field's owning
-//! tab, clears the query so that tab's real controls draw
-//! in place of the result index, and resets the tab body's
-//! retained scroll to its top.
+//! (tabs/) for the remaining tabs. While a search query is
+//! active it renders the registry-filtered tab bodies
+//! instead (#355, legacy `global_search_filtered` parity):
+//! every module with a matching descriptor draws its real
+//! cards and live controls, gated by the same descriptor
+//! filter so unrelated cards stay out. The retained
+//! entities receive that filter through
+//! `set_search_filter` before they render; no element is
+//! pre-built for search and the query stays in the input,
+//! so matches are edited in place rather than turned into
+//! a navigation index.
 
 use std::cell::Cell;
 
@@ -112,12 +114,6 @@ pub(crate) const SETTINGS_DIALOG_HEIGHT: Pixels = px(600.);
 
 /// Debug selector for the tab body shell.
 pub(crate) const SETTINGS_BODY_SELECTOR: &str = "settings-tab-body";
-
-/// Prefix of each search-result row's stable element id and debug
-/// selector (#265). Rows are keyed by the descriptor id, so a
-/// result keeps the same identity across queries, renders, and
-/// tab switches; tests and the view use this prefix plus the id.
-pub(crate) const SEARCH_RESULT_SELECTOR_PREFIX: &str = "settings-search-result-";
 
 /// Debug selector / element id of the sidebar "Manage models..."
 /// button that opens the nested Manage Models dialog (#117).
@@ -276,13 +272,6 @@ impl SettingsView {
             window,
             cx,
         )
-    }
-
-    /// Retained navigation state (active tab + per-tab scroll
-    /// handles).
-    #[cfg(test)]
-    pub(crate) fn navigation(&self) -> &SettingsNavigation {
-        &self.navigation
     }
 
     /// Retained search input and query accessors.
@@ -487,39 +476,37 @@ impl SettingsView {
             .child(button)
     }
 
-    /// The stable debug selector of the search-result row for
-    /// `field` (#265): the shared prefix plus the descriptor id.
-    fn search_result_selector(field: &registry::FieldDescriptor) -> String {
-        format!("{SEARCH_RESULT_SELECTOR_PREFIX}{}", field.id)
-    }
-
-    /// Open one search result (#265): switch to the owning tab,
-    /// reset that tab's retained scroll to the top so its field
-    /// area is shown from the start, and clear the query so the
-    /// retained tab body -- with the matching real control --
-    /// replaces the result index. The search input stays mounted
-    /// for the next query.
-    fn open_search_result(
-        &mut self,
-        field: &'static registry::FieldDescriptor,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.select_tab(field.tab, cx);
-        self.navigation.reset_scroll(field.tab);
-        self.search.clear(window, cx);
-        cx.notify();
+    /// Apply one global-search filter (#355) to every retained
+    /// tab entity before they render. Notify-free by design:
+    /// this runs inside render, where notifying would schedule
+    /// a feedback loop; the entities are rendered immediately
+    /// after in the same frame.
+    fn sync_search_filter(&self, query: Option<String>, cx: &mut Context<Self>) {
+        self.general_tab
+            .update(cx, |tab, _cx| tab.set_search_filter(query.clone()));
+        self.ocr_tab
+            .update(cx, |tab, _cx| tab.set_search_filter(query.clone()));
+        self.inpaint_tab
+            .update(cx, |tab, _cx| tab.set_search_filter(query.clone()));
+        self.styling_tab
+            .update(cx, |tab, _cx| tab.set_search_filter(query.clone()));
+        self.translation_tab
+            .update(cx, |tab, _cx| tab.set_search_filter(query.clone()));
+        self.advanced_tab
+            .update(cx, |tab, _cx| tab.set_search_filter(query));
     }
 
     /// The tab body inside its retained per-tab scroll
     /// container (#110 registry/stubs):
     ///
     /// - Search active (non-blank retained query; legacy
-    ///   parity): the global filtered view -- the registry
-    ///   descriptors matching the query, rendered lazily
-    ///   here from static data as stable clickable rows
-    ///   (label + home tab, #265), or a no-match line when
-    ///   none do. No elements were pre-built to search.
+    ///   `global_search_filtered` parity, #355): every
+    ///   registered module with a matching descriptor renders
+    ///   its retained entity, filtered to the matching cards.
+    ///   The real controls and their help text are therefore
+    ///   visible and live without a tab switch or clearing the
+    ///   query; a no-match state replaces them when the filter
+    ///   finds nothing. No elements were pre-built to search.
     /// - Inpaint: the retained InpaintTab entity (#113).
     /// - OCR tab: the retained 'OcrTab' entity (#112),
     ///   whose field states live on the entity.
@@ -553,64 +540,49 @@ impl SettingsView {
             .track_scroll(&scroll_handle)
             .debug_selector(|| SETTINGS_BODY_SELECTOR.to_string());
         let query = self.search.trimmed_query(cx);
+        // One retained entity per module renders immediately
+        // below, so the filter is installed (never notified)
+        // before this frame's child renders (#355).
+        self.sync_search_filter((!query.is_empty()).then(|| query.clone()), cx);
         if !query.is_empty() {
-            body = body.child(
-                div()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(SharedString::from(format!(
-                        "Search results for \u{201c}{query}\u{201d}"
-                    ))),
-            );
             let matches = registry::search_fields(&query);
             if matches.is_empty() {
                 body = body.child(
                     div()
-                        .text_sm()
-                        .text_color(muted)
-                        .child("No settings match this search."),
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(SharedString::from(format!(
+                                    "No settings match \u{201c}{query}\u{201d}."
+                                ))),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(
+                                    "Try a different term \u{2014} e.g. font, OCR, inpaint, translation.",
+                                ),
+                        ),
                 );
             } else {
-                body = body.child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("Select a result to open its tab."),
-                );
-                for field in matches {
-                    let selector = Self::search_result_selector(field);
-                    let hover = cx.theme().accent;
-                    body = body.child(
-                        div()
-                            .id(selector.clone())
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .w_full()
-                            .min_w_0()
-                            .rounded(cx.theme().radius)
-                            .px_2()
-                            .py_1()
-                            .hover(move |style| style.bg(hover))
-                            .on_click(cx.listener(move |this, _event, window, cx| {
-                                this.open_search_result(field, window, cx);
-                            }))
-                            .debug_selector(move || selector.clone())
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_ellipsis()
-                                    .child(field.label),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(muted)
-                                    .child(field.tab.label()),
-                            ),
-                    );
+                for registered in tabs::REGISTERED_TABS {
+                    if registry::filter_fields(registered.descriptors, &query).is_empty() {
+                        continue;
+                    }
+                    body = match registered.id {
+                        "general" => body.child(self.general_tab.clone()),
+                        "ocr" => body.child(self.ocr_tab.clone()),
+                        "inpaint" => body.child(self.inpaint_tab.clone()),
+                        "styling" => body.child(self.styling_tab.clone()),
+                        "translation" => body.child(self.translation_tab.clone()),
+                        "advanced" => body.child(self.advanced_tab.clone()),
+                        _ => body,
+                    };
                 }
             }
         } else if matches!(active, SettingsTab::General | SettingsTab::Appearance) {
@@ -806,34 +778,37 @@ mod tests {
         assert_eq!(query, "ocr engine");
     }
 
-    /// Search navigation (#265): a non-blank query renders one
-    /// stable, clickable row per matching descriptor; opening a
-    /// result switches to the owning tab, clears the query so the
-    /// real tab body draws in place of the index, resets that
-    /// tab's retained scroll, and leaves its actual control on
-    /// screen.
+    /// Visual parity ST-01 (#355): a non-blank query renders the
+    /// real filtered settings in place -- live controls with
+    /// their card headers and help -- instead of a flat
+    /// navigation index. The query and the active tab stay put,
+    /// the matching card's control is interactive, and cards
+    /// without a matching descriptor are filtered out.
     #[gpui_kit::test]
-    fn search_result_click_opens_owning_tab_and_renders_control(cx: &mut TestAppContext) {
+    fn search_renders_live_filtered_settings_in_place(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
+        let original = easyscanlate_settings::get(|s| s.clone());
+        let initial_autosave =
+            easyscanlate_settings::Settings::default().autosave_enabled;
+        let settings =
+            cx.new(|_| SettingsState::new(easyscanlate_settings::Settings::default()));
+        let settings_for_view = settings.clone();
         let (view, vcx) = cx.add_window_view(|window, cx| {
-            let settings = default_settings(cx);
             let translation_session = default_translation_session(cx);
-            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+            SettingsView::new(
+                window,
+                cx,
+                settings_for_view,
+                translation_session,
+                UpdaterHandle::new(),
+            )
         });
         vcx.update(|window, cx| window.render_frame(cx));
 
-        // Start on another tab so opening a General result must
-        // actually switch tabs.
+        // Start on OCR: search must render the matching controls
+        // in place rather than navigate the shell to their tab.
         assert!(view.update(vcx, |view, cx| view.select_tab(SettingsTab::Ocr, cx)));
         vcx.update(|window, cx| window.render_frame(cx));
-
-        // Pretend the General body was scrolled before searching;
-        // the result must reset that retained handle.
-        let general_scroll = view.read_with(vcx, |view, _cx| {
-            view.navigation().scroll_handle_for(SettingsTab::General)
-        });
-        general_scroll
-            .set_offset(gpui_kit::Point::new(gpui_kit::px(0.), gpui_kit::px(120.)));
 
         let search_input = view.read_with(vcx, |view, _cx| view.search().input().clone());
         vcx.update(|window, cx| {
@@ -842,43 +817,96 @@ mod tests {
             });
         });
         vcx.update(|window, cx| window.render_frame(cx));
-        assert!(view.read_with(vcx, |view, cx| view.search().is_active(cx)));
-
-        // Descriptor-based filtering still decides the rows: only
-        // the autosave switch matches, under its stable row id.
-        let matches = registry::search_fields("back up open");
-        assert_eq!(matches.len(), 1);
-        assert_eq!(matches[0].id, "autosave_enabled");
-        let result_selector: &'static str =
-            Box::leak(SettingsView::search_result_selector(matches[0]).into_boxed_str());
-        assert!(
-            vcx.debug_bounds(result_selector).is_some(),
-            "the matching descriptor must render a clickable result row"
-        );
-
-        click_selector(&mut *vcx, result_selector);
-        vcx.run_until_parked();
-        vcx.update(|window, cx| window.render_frame(cx));
 
         assert_eq!(
             view.read_with(vcx, |view, _cx| view.active_tab()),
-            SettingsTab::General,
-            "clicking a result must select the owning tab"
+            SettingsTab::Ocr,
+            "searching must not switch the active tab"
         );
         assert_eq!(
             view.read_with(vcx, |view, cx| view.search().query(cx).to_string()),
-            "",
-            "opening a result must clear the query"
+            "back up open",
+            "the query must stay in the input while results are edited"
         );
-        assert!(!view.read_with(vcx, |view, cx| view.search().is_active(cx)));
+
+        // Only the autosave descriptor matches; its card renders
+        // the real checkbox (the control itself, not a row), and
+        // the automation card is filtered out.
+        let matches = registry::search_fields("back up open");
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].id, "autosave_enabled");
+        let bounds = vcx
+            .debug_bounds("general-autosave-enabled")
+            .expect("the matching card's real checkbox draws in place");
         assert!(
-            vcx.debug_bounds("general-autosave-enabled").is_some(),
-            "the owning tab's real control must render after navigating"
+            vcx.debug_bounds("general-auto-style-detect").is_none(),
+            "cards without a matching descriptor are filtered out"
         );
-        assert_eq!(
-            general_scroll.offset().y,
-            gpui_kit::px(0.),
-            "opening a result must reset the owning tab's scroll"
+        assert!(
+            vcx.debug_bounds("settings-search-result-autosave_enabled")
+                .is_none(),
+            "the old flat navigation row must not render"
+        );
+
+        // The rendered control is live: clicking the checkbox
+        // beside the wrapper's start edge persists through the
+        // real settings write path.
+        let click_point =
+            gpui_kit::Point::new(bounds.origin.x + gpui_kit::px(12.), bounds.center().y);
+        vcx.simulate_mouse_down(click_point, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(click_point, MouseButton::Left, Modifiers::default());
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_ne!(
+            settings.read_with(vcx, |state, _cx| state.settings().autosave_enabled),
+            initial_autosave,
+            "the filtered-in checkbox must drive the real setting"
+        );
+
+        // Restore the process-wide store this write touched.
+        settings.update(vcx, |state, cx| {
+            let _ = state.update(|s| *s = original, cx);
+        });
+    }
+
+    /// ST-01 (#355) card filtering across modules: a search for
+    /// "shadow" renders the Styling shadow card's live switch and
+    /// leaves the unrelated typography card out; no other module
+    /// contributes a match.
+    #[gpui_kit::test]
+    fn search_filters_cards_across_modules(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let settings = default_settings(cx);
+            let translation_session = default_translation_session(cx);
+            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let search_input = view.read_with(vcx, |view, _cx| view.search().input().clone());
+        vcx.update(|window, cx| {
+            search_input.update(cx, |state, cx| {
+                state.set_value("shadow", window, cx);
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let matches = registry::search_fields("shadow");
+        assert!(!matches.is_empty());
+        assert!(
+            matches.iter().all(|field| field.id.starts_with("style_shadow")),
+            "only the Styling shadow fields match the query"
+        );
+        assert!(
+            vcx.debug_bounds("styling-shadow-enabled").is_some(),
+            "the shadow card's live switch must draw"
+        );
+        assert!(
+            vcx.debug_bounds("styling-auto-size").is_none(),
+            "the non-matching typography card is filtered out"
+        );
+        assert!(
+            vcx.debug_bounds("general-autosave-enabled").is_none(),
+            "a module with no matching descriptor does not draw"
         );
     }
 

@@ -15,7 +15,7 @@
 //! tab modules the same way the shell retains the active tab,
 //! the search input, and these scroll handles here.
 
-use gpui_kit::{Point, ScrollHandle};
+use gpui_kit::ScrollHandle;
 
 /// One settings tab. Order is display order (legacy parity) and
 /// also TabBar/index order; identity is the variant, never a
@@ -161,12 +161,6 @@ impl SettingsNavigation {
         self.scroll_handles[tab.index()].clone()
     }
 
-    /// Reset one tab body's retained scroll to the top. The #265
-    /// search-result navigation uses this to reveal the owning
-    /// tab's field area from the start before the query clears.
-    pub(crate) fn reset_scroll(&self, tab: SettingsTab) {
-        self.scroll_handles[tab.index()].set_offset(Point::default());
-    }
 }
 
 #[cfg(test)]
@@ -206,29 +200,6 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), SettingsTab::ALL.len());
-    }
-
-    /// #265: search-result navigation resets only the owning
-    /// tab's retained scroll position, leaving every other tab
-    /// exactly where the user left it.
-    #[test]
-    fn reset_scroll_returns_only_the_owning_tab_to_its_top() {
-        use gpui_kit::{Point, px};
-
-        let navigation = SettingsNavigation::new();
-        let ocr = navigation.scroll_handle_for(SettingsTab::Ocr);
-        let inpaint = navigation.scroll_handle_for(SettingsTab::Inpaint);
-        ocr.set_offset(Point::new(px(0.), px(-320.)));
-        inpaint.set_offset(Point::new(px(0.), px(-96.)));
-
-        navigation.reset_scroll(SettingsTab::Ocr);
-
-        assert_eq!(ocr.offset().y, px(0.), "the owning tab resets to its top");
-        assert_eq!(
-            inpaint.offset().y,
-            px(-96.),
-            "other tabs keep their retained scroll position"
-        );
     }
 
     #[test]

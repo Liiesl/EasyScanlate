@@ -32,7 +32,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogId;
+use gpui_kit::component::dialog::{DialogFooter, DialogId};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::*;
 
@@ -50,6 +50,8 @@ pub(crate) const UPDATE_LATER_SELECTOR: &str = "shell-update-later";
 pub(crate) const UPDATE_CANCEL_SELECTOR: &str = "shell-update-cancel";
 /// Debug selector wrapping the Retry button.
 pub(crate) const UPDATE_RETRY_SELECTOR: &str = "shell-update-retry";
+/// Debug selector wrapping the update dialog's body (footer alignment anchor).
+pub(crate) const UPDATE_BODY_SELECTOR: &str = "shell-update-body";
 
 /// Pure popup gate (legacy should_show precedence): the flow
 /// requested the popup, no higher-precedence dialog state is
@@ -153,6 +155,7 @@ pub(crate) fn show_update_dialog(
             .flex()
             .flex_col()
             .gap_3()
+            .debug_selector(|| UPDATE_BODY_SELECTOR.to_string())
             .child(version_line(&snap.current_version, snap.descriptor.as_ref()));
         if let Some(notes) = snap.descriptor.as_ref().and_then(|d| d.notes.as_ref()) {
             if !notes.trim().is_empty() {
@@ -198,7 +201,7 @@ pub(crate) fn show_update_dialog(
                     .downgrade()
                     .update(cx, |flow, cx| flow.dismiss_popup(cx));
             };
-            let mut footer = div().flex().gap_2();
+            let mut footer = DialogFooter::new();
             let restarting = matches!(snap.phase, UpdatePhase::Restarting);
             footer = footer.child(
                 Button::new("shell-update-later")
@@ -325,8 +328,9 @@ mod tests {
     use crate::shell::services::UpdaterHandle;
 
     use super::{
-        UPDATE_APPLY_SELECTOR, UPDATE_CANCEL_SELECTOR, UPDATE_DOWNLOAD_SELECTOR,
-        UPDATE_LATER_SELECTOR, show_update_dialog, update_popup_should_open, version_line,
+        UPDATE_APPLY_SELECTOR, UPDATE_BODY_SELECTOR, UPDATE_CANCEL_SELECTOR,
+        UPDATE_DOWNLOAD_SELECTOR, UPDATE_LATER_SELECTOR, show_update_dialog,
+        update_popup_should_open, version_line,
     };
 
     struct Harness {
@@ -432,8 +436,25 @@ mod tests {
         vcx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
 
-        assert!(vcx.debug_bounds(UPDATE_DOWNLOAD_SELECTOR).is_some(), "Download drawn");
-        assert!(vcx.debug_bounds(UPDATE_LATER_SELECTOR).is_some(), "Later drawn");
+        let body = vcx
+            .debug_bounds(UPDATE_BODY_SELECTOR)
+            .expect("dialog body drawn");
+        let download = vcx
+            .debug_bounds(UPDATE_DOWNLOAD_SELECTOR)
+            .expect("Download drawn");
+        let later = vcx
+            .debug_bounds(UPDATE_LATER_SELECTOR)
+            .expect("Later drawn");
+        // DL-01: actions end on the body's trailing edge (DialogFooter),
+        // not at its leading edge.
+        assert!(
+            body.right() - download.right() <= gpui_kit::px(1.),
+            "Download ends on the trailing edge: body {body:?}, button {download:?}"
+        );
+        assert!(
+            later.left() - body.left() > body.right() - download.right(),
+            "the footer group sits at the trailing edge: body {body:?}, Later {later:?}"
+        );
 
         // Download (test path: no producer) enters Downloading.
         click(&mut vcx, cx, UPDATE_DOWNLOAD_SELECTOR);

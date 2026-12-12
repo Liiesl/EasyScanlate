@@ -83,7 +83,9 @@ use crate::settings_state::SettingsState;
 
 use super::super::connect::{CUSTOM_PROVIDER_IDS, ConnectDialog, ConnectDialogEvent};
 use super::super::navigation::SettingsTab;
-use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
+use super::super::registry::{
+    ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
+};
 
 /// Tab heading (legacy stub title, kept).
 pub(crate) const TAB_TITLE: &str = "Translation";
@@ -256,6 +258,9 @@ struct TabSnapshot {
 /// per-button focus handles, all created once in 'new'.
 pub(crate) struct TranslationTab {
     settings: Entity<SettingsState>,
+    /// Global-search filter (#355); `None` renders the full
+    /// tab body, `Some(query)` only the matching sections.
+    search_filter: Option<String>,
     session: Entity<TranslationSession>,
     connect_dialog: Entity<ConnectDialog>,
     /// Tracked focus handle per row button, keyed by the
@@ -321,10 +326,27 @@ impl TranslationTab {
         ];
         Self {
             settings,
+            search_filter: None,
             session,
             connect_dialog,
             focus_handles,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Apply the global-search filter (#355) before a render.
+    /// Notify-free by design: the owning SettingsView renders
+    /// this entity in the same frame.
+    pub(crate) fn set_search_filter(&mut self, query: Option<String>) {
+        self.search_filter = query;
+    }
+
+    /// Whether at least one of `ids` survives the active
+    /// search filter; without one every section stays visible.
+    fn search_matches(&self, ids: &[&str]) -> bool {
+        match &self.search_filter {
+            Some(query) => any_field_matches(ids, query),
+            None => true,
         }
     }
 
@@ -689,11 +711,12 @@ impl Render for TranslationTab {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
 
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
+        let searching = self.search_filter.is_some();
+        let provider_visible = self.search_matches(&["last_provider"]);
+        let options_visible = self.search_matches(&["free_models_only"]);
+        let mut body = div().flex().flex_col().gap_4();
+        if !searching {
+            body = body.child(
                 div()
                     .flex()
                     .flex_col()
@@ -701,38 +724,41 @@ impl Render for TranslationTab {
                     .child(div().text_xl().child(TAB_TITLE))
                     .child(div().text_sm().text_color(muted).child(TAB_INTRO)),
             );
+        }
 
-        if let Some(selected) = &snapshot.selected_provider {
-            let model = if snapshot.selected_model.is_empty() {
-                "\u{2014}"
-            } else {
-                snapshot.selected_model.as_str()
-            };
-            body = body.child(
-                div()
-                    .text_sm()
-                    .child(SharedString::from(format!(
-                        "Selected provider: {selected} \u{00B7} Model: {model}"
-                    ))),
-            );
-        }
-        if snapshot.refreshing {
-            body = body.child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child("Refreshing models\u{2026}"),
-            );
-        }
-        if let Some(error) = &snapshot.refresh_error {
-            body = body.child(
-                div()
-                    .text_xs()
-                    .text_color(danger)
-                    .child(SharedString::from(format!(
-                        "Model refresh failed: {error}"
-                    ))),
-            );
+        if provider_visible {
+            if let Some(selected) = &snapshot.selected_provider {
+                let model = if snapshot.selected_model.is_empty() {
+                    "\u{2014}"
+                } else {
+                    snapshot.selected_model.as_str()
+                };
+                body = body.child(
+                    div()
+                        .text_sm()
+                        .child(SharedString::from(format!(
+                            "Selected provider: {selected} \u{00B7} Model: {model}"
+                        ))),
+                );
+            }
+            if snapshot.refreshing {
+                body = body.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child("Refreshing models\u{2026}"),
+                );
+            }
+            if let Some(error) = &snapshot.refresh_error {
+                body = body.child(
+                    div()
+                        .text_xs()
+                        .text_color(danger)
+                        .child(SharedString::from(format!(
+                            "Model refresh failed: {error}"
+                        ))),
+                );
+            }
         }
 
         // Connected section.
@@ -759,7 +785,9 @@ impl Render for TranslationTab {
                     connected_section.child(self.render_provider_row(row, cx));
             }
         }
-        body = body.child(connected_section);
+        if provider_visible {
+            body = body.child(connected_section);
+        }
 
         // Recommended section.
         let mut recommended_section = div()
@@ -786,7 +814,9 @@ impl Render for TranslationTab {
                     recommended_section.child(self.render_recommended_row(row, cx));
             }
         }
-        body = body.child(recommended_section);
+        if provider_visible {
+            body = body.child(recommended_section);
+        }
 
         // Available section.
         let mut available_section = div()
@@ -807,51 +837,55 @@ impl Render for TranslationTab {
                     available_section.child(self.render_provider_row(row, cx));
             }
         }
-        body = body.child(available_section);
+        if provider_visible {
+            body = body.child(available_section);
+        }
 
         // Options section.
-        body = body.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(Self::render_section_heading(
-                    OPTIONS_TITLE,
-                    String::new(),
-                    cx,
-                ))
-                .child(div().text_sm().text_color(muted).child(OPTIONS_SUBTITLE))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(div().text_sm().child(FREE_ONLY_LABEL))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(FREE_ONLY_HELPER),
-                                ),
-                        )
-                        .child(
-                            Switch::new("translation-free-only")
-                                .checked(snapshot.free_only)
-                                .accessibility_label(FREE_ONLY_LABEL)
-                                .on_change(cx.listener(|this, checked, _window, cx| {
-                                    this.set_free_only(*checked, cx);
-                                })),
-                        ),
-                )
-                .child(div().text_xs().text_color(muted).child(OPTIONS_FOOTER)),
-        );
+        if options_visible {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(Self::render_section_heading(
+                        OPTIONS_TITLE,
+                        String::new(),
+                        cx,
+                    ))
+                    .child(div().text_sm().text_color(muted).child(OPTIONS_SUBTITLE))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(div().text_sm().child(FREE_ONLY_LABEL))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(FREE_ONLY_HELPER),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("translation-free-only")
+                                    .checked(snapshot.free_only)
+                                    .accessibility_label(FREE_ONLY_LABEL)
+                                    .on_change(cx.listener(|this, checked, _window, cx| {
+                                        this.set_free_only(*checked, cx);
+                                    })),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(muted).child(OPTIONS_FOOTER)),
+            );
+        }
 
         body
     }
