@@ -36,6 +36,13 @@
 //!   those hitboxes gate: pure input::resolve_hit decides
 //!   the region, the input.rs state machine transitions
 //!   it, and scrollbar drags drive the #137 scroll seams.
+//!   The same paint pass registers a capture-phase wheel
+//!   listener (#257): over the viewport it converts
+//!   ScrollEvent line/pixel deltas through
+//!   input::wheel_scroll_delta and scrolls the retained
+//!   offset with ViewerState::scroll_by, so the wheel,
+//!   the scrollbar drag, and reveal all share the one
+//!   clamp/anchor seam and publish the same range.
 //!   Manual marquee input (#143) routes tile presses to
 //!   the manual drag machine while a manual mode snapshot
 //!   is active: release converts once through marquee.rs
@@ -73,8 +80,8 @@ use gpui_kit::component::Theme;
 use gpui_kit::{
     App, Bounds, CursorStyle, Element, ElementId, Entity, GlobalElementId, Hitbox,
     HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, RenderImage, Style, Window, fill, point,
-    px, relative, size,
+    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, RenderImage, ScrollEvent, Style, Window,
+    fill, point, px, relative, size,
 };
 
 use super::super::page_cache::{PageEntry, PageInpaintLayer};
@@ -83,7 +90,9 @@ use super::compare::{CompareConfig, PaneLayout, PaneLayers};
 use super::hit_test::{
     EntryHitRegion, ResizeHandle, handle_anchors, handle_rect, resolve_entry_region,
 };
-use super::input::{HitContext, HitRegion, ScrollDragGeometry, SelectedHit, resolve_hit};
+use super::input::{
+    HitContext, HitRegion, ScrollDragGeometry, SelectedHit, resolve_hit, wheel_scroll_delta,
+};
 use super::interaction::manual::ManualEvent;
 use super::handles::{
     ResolvedGradientHandles, RotateHandle, gradient_hit_rect, gradient_spec_for,
@@ -680,9 +689,24 @@ impl Element for ViewerElement {
                 *state.text_cache_mut() = cache;
             });
         }
-        let _ = self.viewer_state.update(cx, |state, _cx| {
-            state.publish_visible_range(range.clone())
-        });
+        // A changed range schedules one deferred notify
+        // instead of notifying from prepaint: the effect
+        // flush runs it after this draw, the hosting panel's
+        // observer forwards the range to the PageCache
+        // (#258), and the cache re-plans its settle/full
+        // window for the new range on the following frame -
+        // the one-frame measurement lag plan 7.4 accepts.
+        // An unchanged range schedules nothing, so the
+        // publish cannot loop.
+        let range_changed = self
+            .viewer_state
+            .update(cx, |state, _cx| state.publish_visible_range(range.clone()));
+        if range_changed {
+            let viewer_state = self.viewer_state.clone();
+            cx.defer(move |cx| {
+                viewer_state.update(cx, |_state, cx| cx.notify());
+            });
+        }
         // Manual mode sync (#143): the editor-owned
         // exclusive mode arrives as this frame's snapshot;
         // set_mode drops any in-flight drag when it changed
@@ -1446,6 +1470,33 @@ impl Element for ViewerElement {
                 }
             });
         });
+
+        // Wheel and trackpad scrolling (#257): the viewer
+        // owns its viewport, so a wheel over it scrolls the
+        // same retained offset the scrollbar drag drives
+        // (#137), with the same clamp and anchor path, and
+        // the next prepaint publishes the new visible range.
+        // Capture phase with should_handle_scroll follows
+        // the custom-Element wheel pattern (element.md,
+        // CarouselScrollMask): the viewer claims scrolling
+        // under a surface that blocks ordinary pointer
+        // input, and stopping propagation after a real move
+        // keeps any outer scroll owner from scrolling too.
+        let wheel_state = self.viewer_state.clone();
+        let wheel_viewport_hitbox = prepaint.viewport_hitbox.clone();
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+            if !phase.capture() || !wheel_viewport_hitbox.should_handle_scroll(window) {
+                return;
+            }
+            let delta = wheel_scroll_delta(event.delta, window.line_height());
+            if f32::from(delta) == 0.0 {
+                return;
+            }
+            let changed = wheel_state.update(cx, |state, cx| state.scroll_by(delta, cx));
+            if changed {
+                cx.stop_propagation();
+            }
+        });
     }
 }
 
@@ -1662,6 +1713,99 @@ mod tests {
             (thumb_bottom - track_bottom).abs() <= 0.01,
             "thumb reaches track bottom at max offset: {thumb_bottom} vs {track_bottom}"
         );
+    }
+
+    /// Acceptance (#257): a wheel event over the mounted
+    /// viewer scrolls the retained offset through the same
+    /// seam the scrollbar drives, prepaint republishes the
+    /// moved visible range, and both line and pixel deltas
+    /// clamp at the content ends.
+    #[gpui_kit::test]
+    fn viewer_wheel_scrolls_offset_and_visible_range(cx: &mut TestAppContext) {
+        use gpui_kit::{ScrollDelta, ScrollEvent, point};
+
+        cx.update(init_app);
+        let pages: Rc<Vec<PageView>> = Rc::new(hundred_pages());
+        let state = cx.new(|_| ViewerState::new());
+        let host_pages = pages.clone();
+        let host_state = state.clone();
+        let (_host, vcx) = cx.add_window_view(move |_window, _cx| ViewerHost {
+            pages: host_pages,
+            state: host_state,
+            manual_mode: ManualToolMode::None,
+            manual_selections: Rc::new(Vec::new()),
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let viewport = state
+            .read_with(vcx, |state, _cx| state.viewport_bounds())
+            .expect("prepaint publishes viewport bounds");
+        let cursor = point(viewport.origin.x + px(20.0), viewport.origin.y + px(20.0));
+        let offset = state.read_with(vcx, |state, _cx| state.scroll_offset_y());
+        assert_eq!(offset, px(0.0));
+        let range_at_top = state.read_with(vcx, |state, _cx| state.visible_range());
+        let line_height = vcx.update(|window, _cx| f32::from(window.line_height()));
+
+        // Wheel down eight lines: GPUI reports content
+        // motion, so down is a negative delta; the viewer
+        // flips it into a positive content offset.
+        vcx.simulate_event(ScrollEvent {
+            position: cursor,
+            delta: ScrollDelta::Lines(point(0.0, -8.0)),
+            ..Default::default()
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let offset = state.read_with(vcx, |state, _cx| state.scroll_offset_y());
+        assert!(
+            (f32::from(offset) - 8.0 * line_height).abs() <= 0.01,
+            "line delta scales by the line height: {offset:?} vs {line_height}"
+        );
+        let range = state.read_with(vcx, |state, _cx| state.visible_range());
+        assert_ne!(range, range_at_top, "the visible range follows the wheel");
+
+        // Trackpad pixels apply 1:1 through the same seam.
+        vcx.simulate_event(ScrollEvent {
+            position: cursor,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-40.0))),
+            ..Default::default()
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let offset = state.read_with(vcx, |state, _cx| state.scroll_offset_y());
+        assert!(
+            (f32::from(offset) - (8.0 * line_height + 40.0)).abs() <= 0.01,
+            "pixel delta applies 1:1: {offset:?}"
+        );
+
+        // A huge downward delta clamps at the content end
+        // and the range reaches the last page, exactly as a
+        // scrollbar drag to the bottom does.
+        let content_height = state.read_with(vcx, |state, _cx| state.content_height());
+        vcx.simulate_event(ScrollEvent {
+            position: cursor,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-1_000_000.0))),
+            ..Default::default()
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let offset = state.read_with(vcx, |state, _cx| state.scroll_offset_y());
+        let max = f32::from(content_height) - f32::from(viewport.size.height);
+        assert!(
+            (f32::from(offset) - max).abs() <= 0.01,
+            "wheel clamps at max offset: {offset:?} vs {max}"
+        );
+        let range = state.read_with(vcx, |state, _cx| state.visible_range());
+        let range = range.expect("range published at the bottom");
+        assert_eq!(range.end, 100);
+        assert!(range.contains(&99));
+
+        // A huge upward delta clamps at zero.
+        vcx.simulate_event(ScrollEvent {
+            position: cursor,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(1_000_000.0))),
+            ..Default::default()
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let offset = state.read_with(vcx, |state, _cx| state.scroll_offset_y());
+        assert_eq!(offset, px(0.0), "wheel clamps at the content start");
     }
 
     /// Acceptance (#138): VisualTestContext covers click

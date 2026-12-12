@@ -44,6 +44,8 @@ pub(crate) const SERIES_TOGGLE_ID: &str = "home-series-toggle";
 pub(crate) const NEW_PROJECT_BUTTON_ID: &str = "home-new-project";
 /// New Project button label (legacy wording).
 pub(crate) const NEW_PROJECT_LABEL: &str = "New Project";
+/// Stable id of the footer Open Project button (issue #252).
+pub(crate) const OPEN_PROJECT_BUTTON_ID: &str = "home-open-project";
 /// Open Project button label (legacy wording).
 pub(crate) const OPEN_PROJECT_LABEL: &str = "Open Project";
 
@@ -279,7 +281,7 @@ impl RenderOnce for HomeSidebar {
 
         let open_project_handler = self.on_open_project.clone();
         let open_project = footer_button(
-            "home-open-project",
+            OPEN_PROJECT_BUTTON_ID,
             OPEN_PROJECT_LABEL.into(),
             IconName::FolderOpen,
             None,
@@ -338,8 +340,8 @@ impl RenderOnce for HomeSidebar {
 #[cfg(test)]
 mod tests {
     use super::{
-        NEW_PROJECT_BUTTON_ID, NEW_PROJECT_LABEL, OPEN_PROJECT_LABEL, RECENT_ITEM_ID, SIDEBAR_ID,
-        SERIES_TOGGLE_ID, recent_label, series_item_id,
+        NEW_PROJECT_BUTTON_ID, NEW_PROJECT_LABEL, OPEN_PROJECT_BUTTON_ID, OPEN_PROJECT_LABEL,
+        RECENT_ITEM_ID, SIDEBAR_ID, SERIES_TOGGLE_ID, recent_label, series_item_id,
     };
 
     #[test]
@@ -364,6 +366,8 @@ mod tests {
         // The footer button keeps the P1-08 placeholder's identity.
         assert_eq!(NEW_PROJECT_BUTTON_ID, "home-new-project");
         assert_eq!(NEW_PROJECT_LABEL, "New Project");
+        // Open Project keeps the id #269 introduced for the footer.
+        assert_eq!(OPEN_PROJECT_BUTTON_ID, "home-open-project");
         assert_eq!(OPEN_PROJECT_LABEL, "Open Project");
     }
 }
