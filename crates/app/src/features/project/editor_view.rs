@@ -99,11 +99,6 @@ pub(crate) const STYLING_PANEL_NAME: &str = "StylingPanel";
 /// Debug selector for the whole editor surface.
 pub(crate) const EDITOR_SELECTOR: &str = "project-editor";
 
-/// Key context of the editor region (plan section 5.2).
-/// Issue #124 binds the project Actions under this context and
-/// puts their handlers on this focused region; tracked here
-/// from P4-11 (#130) so the rail/bar dispatch route exists.
-pub(crate) const PROJECT_EDITOR_KEY_CONTEXT: &str = "ProjectEditor";
 /// Debug selector for the Viewer placeholder panel body.
 pub(crate) const VIEWER_PANEL_SELECTOR: &str = "project-editor-viewer-panel";
 /// Debug selector for the Styling placeholder panel body.
