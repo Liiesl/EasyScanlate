@@ -328,8 +328,9 @@ mod tests {
     use crate::shell::services::UpdaterHandle;
 
     use super::{
-        UPDATE_APPLY_SELECTOR, UPDATE_CANCEL_SELECTOR, UPDATE_DOWNLOAD_SELECTOR,
-        UPDATE_LATER_SELECTOR, show_update_dialog, update_popup_should_open, version_line,
+        UPDATE_APPLY_SELECTOR, UPDATE_CANCEL_SELECTOR, UPDATE_CONTENT_SELECTOR,
+        UPDATE_DOWNLOAD_SELECTOR, UPDATE_LATER_SELECTOR, show_update_dialog,
+        update_popup_should_open, version_line,
     };
 
     struct Harness {
