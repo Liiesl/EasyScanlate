@@ -337,7 +337,7 @@ fn base_pixels_for(meta: &ImageMeta, cache: &PageCache) -> (RgbaImage, Option<St
         .map(|entry| entry.path().to_path_buf())
         .unwrap_or_else(|| PathBuf::from(&meta.path));
     match decode_full(&path) {
-        Ok(page) => {
+        Some(page) => {
             let (w, h) = (page.width(), page.height());
             match RgbaImage::from_raw(w, h, page.into_rgba()) {
                 Some(rgba) => (rgba, None),
@@ -348,9 +348,11 @@ fn base_pixels_for(meta: &ImageMeta, cache: &PageCache) -> (RgbaImage, Option<St
             }
         }
         // Legacy open-failure wording; per-page, never fatal.
-        Err(e) => (
+        // (page_cache::decode_full is Option: its None folds
+        // decode_page's Err away, so the message stays generic.)
+        None => (
             RgbaImage::new(1, 1),
-            Some(format!("{}: open failed: {e}", meta.path)),
+            Some(format!("{}: open failed: could not decode image", meta.path)),
         ),
     }
 }
