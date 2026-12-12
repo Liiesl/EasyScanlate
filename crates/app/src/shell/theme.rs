@@ -95,6 +95,8 @@ const PANEL_PRESSED_RGBA: [u8; 4] = [55, 57, 72, 222];
 const SELECTED_BG_RGBA: [u8; 4] = [52, 58, 76, 230];
 /// Iced table header: rgba(60, 60, 65, 0.90).
 const HEADER_BG_RGBA: [u8; 4] = [60, 60, 65, 230];
+/// Iced New Project summary card: rgba(52, 54, 68, 0.55).
+const SUMMARY_BG_RGBA: [u8; 4] = [52, 54, 68, 140];
 /// Iced `TEXT_MAIN`: #f3f4f6.
 const PANEL_TEXT_RGBA: [u8; 4] = [243, 244, 246, 255];
 /// Iced `MUTED_FG`: #999999.
@@ -125,6 +127,11 @@ const OCR_MARQUEE_RGBA: [u8; 4] = [120, 220, 120, 255];
 /// Card/sidebar surface over the aurora backdrop.
 pub(crate) fn panel_bg() -> Hsla {
     hsla(PANEL_BG_RGBA)
+}
+
+/// New Project source summary card surface.
+pub(crate) fn summary_bg() -> Hsla {
+    hsla(SUMMARY_BG_RGBA)
 }
 
 /// Raised button fill (legacy `button_style` hover/active family).

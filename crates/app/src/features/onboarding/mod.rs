@@ -1048,6 +1048,192 @@ mod tests {
         );
     }
 
+    /// Acceptance (ON-05, #352): the wizard keeps the legacy icons
+    /// instead of text bullets and plain headings - the 28px accent
+    /// Sparkles on welcome/done, the 14px accent Download/Palette/
+    /// Languages benefits, the Palette/Sparkles card titles, the
+    /// PlugZap/Star/Globe section icons, the muted 12px Info status,
+    /// and the Check/RefreshCw footer status icons
+    /// (ui/src/onboarding.rs:474,549,557-565,706,720,734,784,830,
+    /// 962,1010,1046,1101).
+    #[gpui_kit::test]
+    fn wizard_icons_match_legacy(cx: &mut TestAppContext) {
+        use gpui_kit::{ScrollDelta, ScrollEvent, point};
+
+        use easyscanlate_translation_session::RECOMMENDED;
+
+        use crate::shell::theme::DEFAULT_FONT_SIZE;
+
+        use super::steps::{
+            APPEARANCE_ICON_SELECTOR, AUTOMATION_ICON_SELECTOR, DONE_SPARKLES_SELECTOR,
+            MODELS_DOWNLOADING_ICON_SELECTOR, MODELS_READY_ICON_SELECTOR,
+            WELCOME_DOWNLOAD_ICON_SELECTOR, WELCOME_LANGUAGES_ICON_SELECTOR,
+            WELCOME_PALETTE_ICON_SELECTOR, WELCOME_SPARKLES_SELECTOR, recommended_info_selector,
+            section_icon_selector,
+        };
+
+        /// Assert the selector's drawn box is the legacy design size
+        /// resolved through the window rem (Iced scale::s(x) = x/12
+        /// of the UI font size).
+        fn assert_icon_sized(vcx: &mut VisualTestContext, selector: &'static str, expected: f32) {
+            let bounds = vcx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is drawn"));
+            assert!(
+                (f32::from(bounds.size.width) - expected).abs() < 0.5,
+                "{selector} width is {expected}, got {:?}",
+                bounds.size
+            );
+            assert!(
+                (f32::from(bounds.size.height) - expected).abs() < 0.5,
+                "{selector} height is {expected}, got {:?}",
+                bounds.size
+            );
+        }
+
+        let (view, _session, _settings, vcx) = mount_view(cx);
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        vcx.update(|window, cx| window.render_frame(cx));
+        let rem = vcx.update(|window, _cx| f32::from(window.rem_size()));
+        let icon_px = |design: f32| design / DEFAULT_FONT_SIZE as f32 * rem;
+
+        // Welcome: the 28px Sparkles illustration heads the centered
+        // column, and each benefit carries its own 14px accent icon.
+        let sparkles = vcx
+            .debug_bounds(WELCOME_SPARKLES_SELECTOR)
+            .expect("the welcome illustration is drawn");
+        assert_icon_sized(vcx, WELCOME_SPARKLES_SELECTOR, icon_px(28.0));
+        let body = vcx
+            .debug_bounds(STEP_BODY_SELECTOR)
+            .expect("the step body is drawn");
+        let sparkles_center =
+            f32::from(sparkles.origin.x) + f32::from(sparkles.size.width) / 2.0;
+        let body_center = f32::from(body.origin.x) + f32::from(body.size.width) / 2.0;
+        assert!(
+            (sparkles_center - body_center).abs() < 0.5,
+            "the legacy welcome illustration is centered"
+        );
+        let download = vcx
+            .debug_bounds(WELCOME_DOWNLOAD_ICON_SELECTOR)
+            .expect("the Download benefit icon is drawn");
+        let palette = vcx
+            .debug_bounds(WELCOME_PALETTE_ICON_SELECTOR)
+            .expect("the Palette benefit icon is drawn");
+        for selector in [
+            WELCOME_DOWNLOAD_ICON_SELECTOR,
+            WELCOME_PALETTE_ICON_SELECTOR,
+            WELCOME_LANGUAGES_ICON_SELECTOR,
+        ] {
+            assert_icon_sized(vcx, selector, icon_px(14.0));
+        }
+        assert_eq!(
+            f32::from(download.origin.x),
+            f32::from(palette.origin.x),
+            "the benefit icons share one leading spine"
+        );
+        assert_eq!(
+            f32::from(
+                vcx.debug_bounds(WELCOME_LANGUAGES_ICON_SELECTOR)
+                    .expect("the Languages benefit icon is drawn")
+                    .origin
+                    .x,
+            ),
+            f32::from(download.origin.x),
+            "the benefit icons share one leading spine"
+        );
+
+        // Models: the ready footer keeps the 14px accent Check, and
+        // an in-flight row keeps the 14px accent RefreshCw.
+        view.update(vcx, |view, cx| {
+            view.downloads
+                .replace_rows(vec![test_row("a", DownloadStatus::Done)]);
+            view.step = OnboardingStep::Models;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_icon_sized(vcx, MODELS_READY_ICON_SELECTOR, icon_px(14.0));
+
+        view.update(vcx, |view, cx| {
+            view.downloads.replace_rows(vec![test_row(
+                "a",
+                DownloadStatus::Downloading {
+                    percent: 25.0,
+                    downloaded: 1,
+                    total: 4,
+                },
+            )]);
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_icon_sized(vcx, MODELS_DOWNLOADING_ICON_SELECTOR, icon_px(14.0));
+
+        // Preferences: the Appearance and Automation titles carry
+        // their 14px accent icons.
+        view.update(vcx, |view, cx| {
+            view.step = OnboardingStep::Preferences;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_icon_sized(vcx, APPEARANCE_ICON_SELECTOR, icon_px(14.0));
+        assert_icon_sized(vcx, AUTOMATION_ICON_SELECTOR, icon_px(14.0));
+
+        // Translation: PlugZap/Star head the visible sections; the
+        // first Recommended row carries the muted 12px Info status.
+        view.update(vcx, |view, cx| {
+            view.step = OnboardingStep::Translation;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        for title in ["Connected", "Recommended"] {
+            assert_icon_sized(
+                vcx,
+                Box::leak(section_icon_selector(title).into_boxed_str()),
+                icon_px(14.0),
+            );
+        }
+
+        // The first Recommended row's status sits below its long
+        // description, so bring it into view before measuring.
+        let body = vcx
+            .debug_bounds(STEP_BODY_SELECTOR)
+            .expect("the step body is drawn");
+        vcx.simulate_event(ScrollEvent {
+            position: body.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
+            ..Default::default()
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_icon_sized(
+            vcx,
+            Box::leak(recommended_info_selector(RECOMMENDED[0].id).into_boxed_str()),
+            icon_px(12.0),
+        );
+
+        // Globe heads the Available section below the fold.
+        let body = vcx
+            .debug_bounds(STEP_BODY_SELECTOR)
+            .expect("the step body is drawn");
+        vcx.simulate_event(ScrollEvent {
+            position: body.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-2_000.0))),
+            ..Default::default()
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_icon_sized(
+            vcx,
+            Box::leak(section_icon_selector("Available").into_boxed_str()),
+            icon_px(14.0),
+        );
+
+        // Done: the 28px Sparkles celebration icon.
+        view.update(vcx, |view, cx| {
+            view.step = OnboardingStep::Done;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_icon_sized(vcx, DONE_SPARKLES_SELECTOR, icon_px(28.0));
+    }
+
     /// Acceptance: the flow walks welcome -> models (gated) ->
     /// preferences -> translation (skippable) -> done, matching
     /// the Iced wizard, and Finish persists the completion
