@@ -60,10 +60,10 @@
 //! that resolves the source images, probes dimensions, assigns the
 //! series, and writes the `.mmtl`; the completion opens it through
 //! the normal `open_document_path` funnel. ProjectDropped on the
-//! dialog routes through the same pending-open funnel. Destination is
-//! derived from the source (the dialog has no location field): beside
-//! the source folder/image, named from the project name, never
-//! overwriting an existing file.
+//! dialog routes through the same pending-open funnel. Destination
+//! comes from the dialog's "Save to" field (NP-01, legacy
+//! project_location): the chosen `.mmtl` path, with a ` (n)` suffix
+//! rather than overwriting an existing file.
 //!
 //! External file drop (P7-02, #157): the shell root registers
 //! the GPUI ExternalPaths drag listeners (`platform/file_drop.rs`
@@ -4697,6 +4697,15 @@ mod tests {
             2,
             "the folder intake must supply both pages"
         );
+
+        // NP-01: a save location is required before Create. Pick the
+        // temp folder's project file the way the Change picker does.
+        let destination = dir.join(format!("{name}.mmtl"));
+        vcx.update(|window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.set_destination(destination, window, cx);
+            });
+        });
 
         // Create: submit is the Create button's handler body.
         vcx.update(|window, cx| {
