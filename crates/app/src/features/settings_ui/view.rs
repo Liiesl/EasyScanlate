@@ -99,6 +99,7 @@ use super::tabs;
 use super::tabs::inpaint::InpaintTab;
 use super::tabs::project::ProjectTab;
 use super::tabs::translation::TranslationTab;
+use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
 /// Legacy settings-surface geometry (visual parity ST-03): the
 /// iced overlay stacked the modal in a 1-8-1 split of the window,
@@ -562,7 +563,7 @@ impl SettingsView {
                         .gap_1()
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(TEXT_LABEL)
                                 .text_color(muted)
                                 .child(SharedString::from(format!(
                                     "No settings match \u{201c}{query}\u{201d}."
@@ -570,7 +571,7 @@ impl SettingsView {
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(TEXT_SMALL)
                                 .text_color(muted)
                                 .child(
                                     "Try a different term \u{2014} e.g. font, OCR, inpaint, translation, project.",
@@ -629,7 +630,7 @@ impl SettingsView {
             body = body
                 .child(div().text_xl().child(active.label()))
                 .child(
-                    div().text_sm().text_color(muted).child(SharedString::from(format!(
+                    div().text_size(TEXT_LABEL).text_color(muted).child(SharedString::from(format!(
                         "The {} settings arrive in a later issue.",
                         active.label()
                     ))),
@@ -661,11 +662,11 @@ impl Render for SettingsView {
                     .debug_selector(|| SETTINGS_SIDEBAR_SELECTOR.to_string())
                     .border_r_1()
                     .border_color(cx.theme().border)
-                    .child(div().text_sm().text_color(muted).child("Search"))
+                    .child(div().text_size(TEXT_LABEL).text_color(muted).child("Search"))
                     .child(Input::new(self.search.input()))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child("Search all settings"),
                     )
@@ -687,7 +688,7 @@ impl Render for SettingsView {
                     .child(div().flex_1())
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child("Click outside to close"),
                     ),
