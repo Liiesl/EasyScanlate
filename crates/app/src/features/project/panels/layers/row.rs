@@ -23,9 +23,9 @@
 //! panel's per-image numbering); it is never identity.
 //!
 //! Row content is the legacy layers slice (ui/src/panel/
-//! inpaint.rs): an eye-state thumbnail placeholder (the model
-//! carries bounds only; runtime pixels belong to the Phase 5
-//! PageCache, out of scope here), the "Inpaint N" title, the
+//! inpaint.rs): the eye, the 28px patch crop (or the legacy
+//! muted placeholder when the PageCache holds no runtime pixels
+//! for the patch), the "Inpaint N" title, the
 //! "image • WxH @ X,Y" subtitle, and - only while selected -
 //! the Delete and Repaint actions. Repaint reports intent to
 //! the panel (LayersPanelEvent::RepaintRequested); the editor
@@ -38,6 +38,7 @@
 //! (controlled value, coding-guides).
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use easyscanlate_model::{ImageId, InpaintId};
 use gpui_kit::assets::IconName;
@@ -45,6 +46,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::{ObjectFit, RenderImage, StyledImage as _, img};
 use gpui_kit::*;
 
 /// Press report contract: the panel supplies one handler per
@@ -90,6 +92,19 @@ pub(crate) fn layer_repaint_selector(id: InpaintId) -> String {
     format!("layer-repaint-{}", id.0)
 }
 
+/// Stable debug selector for a row's actual patch crop (LY-01).
+/// Painted only when the PageCache holds runtime pixels for the
+/// patch; model-only rows paint the muted placeholder instead.
+pub(crate) fn layer_crop_selector(id: InpaintId) -> String {
+    format!("layer-crop-{}", id.0)
+}
+
+/// Stable debug selector for the placeholder tile a row paints
+/// when it has no runtime pixels.
+pub(crate) fn layer_thumb_placeholder_selector(id: InpaintId) -> String {
+    format!("layer-thumb-placeholder-{}", id.0)
+}
+
 /// Uniform row height at the given rem size: vertical padding
 /// (py_2, 1 rem total) + title line (text_sm leading, 1.25 rem)
 /// + gap_1 (0.25 rem) + subtitle line (text_xs leading, 1 rem)
@@ -104,13 +119,17 @@ pub(crate) fn row_height(rem: Pixels) -> Pixels {
 /// frames. All text is SharedString (coding-guides: Own
 /// persistent UI text with SharedString): cloning row data
 /// for a frame does not copy the text bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LayerRowData {
     /// Stable patch identity; the row's element-id key.
     pub(crate) id: InpaintId,
     /// Owning page, used to group the flat patch list under the
     /// Iced per-image headers.
     pub(crate) image_id: ImageId,
+    /// Exact patch bounds [x, y, w, h]. The PageCache layer is
+    /// paired to this row by bounds (layers carry no InpaintId),
+    /// the same association the save payload resolves by.
+    pub(crate) bounds: [f32; 4],
     /// File name of the owning page (header label).
     pub(crate) image_name: SharedString,
     /// Display title, the legacy per-image ordinal label
@@ -149,6 +168,7 @@ impl LayerRowData {
         Self {
             id,
             image_id,
+            bounds,
             image_name: SharedString::from(image_name.clone()),
             title: SharedString::from(format!("Inpaint  {ordinal}")),
             subtitle: SharedString::from(format!(
@@ -168,6 +188,10 @@ pub(crate) struct LayerRow {
     visible: bool,
     /// Bulk-run gate pushed by the panel (legacy bulk_busy).
     busy: bool,
+    /// The patch's actual crop from the PageCache, when the
+    /// cache holds runtime pixels for it (LY-01). None paints
+    /// the legacy muted placeholder tile.
+    thumbnail: Option<Arc<RenderImage>>,
     height: Pixels,
     on_mouse_down: LayerMouseDownHandler,
     on_delete: LayerDeleteHandler,
@@ -189,11 +213,20 @@ impl LayerRow {
             selected,
             visible,
             busy: false,
+            thumbnail: None,
             height,
             on_mouse_down,
             on_delete,
             on_repaint,
         }
+    }
+
+    /// Attach the patch's real crop pixels for this frame
+    /// (LY-01). None keeps the legacy placeholder tile for
+    /// model-only patches.
+    pub(crate) fn thumbnail(mut self, thumbnail: Option<Arc<RenderImage>>) -> Self {
+        self.thumbnail = thumbnail;
+        self
     }
 
     /// Gate the selected row's Repaint action on the panel's
@@ -227,14 +260,50 @@ impl RenderOnce for LayerRow {
         } else {
             theme.muted_foreground
         };
-        // Model-only patches have no runtime pixels yet (the
-        // Phase 5 PageCache owns those), so the thumbnail is the
-        // legacy fallback: a blue-grey tile with the image glyph,
-        // dimmed while the panel-global layer is hidden.
-        let thumb_bg = if self.visible {
-            crate::shell::theme::hsla([90, 110, 140, 217])
-        } else {
-            crate::shell::theme::hsla([48, 48, 54, 153])
+        // LY-01: the thumbnail is the patch's actual crop when the
+        // PageCache holds runtime pixels (Iced painted the layer
+        // handle); model-only patches keep Iced's muted placeholder
+        // tile - no glyph. Both wear the 3px radius, 18% border,
+        // dark backing and 0.45 hidden-layer opacity of the legacy
+        // row. Layers carry no InpaintId, so the panel pairs them
+        // to rows by bounds (the save payload's rule).
+        let crop_selector = layer_crop_selector(id);
+        let placeholder_selector = layer_thumb_placeholder_selector(id);
+        let thumb_border = crate::shell::theme::hsla([255, 255, 255, 46]);
+        let thumb = match self.thumbnail.clone() {
+            Some(image) => {
+                let mut crop = img(image)
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .object_fit(ObjectFit::Fill);
+                if !self.visible {
+                    crop = crop.opacity(0.45);
+                }
+                div()
+                    .debug_selector(move || crop_selector.clone())
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .flex_none()
+                    .rounded(px(3.0))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(thumb_border)
+                    .bg(crate::shell::theme::hsla([20, 20, 25, 230]))
+                    .child(crop)
+            }
+            None => div()
+                .debug_selector(move || placeholder_selector.clone())
+                .w(px(28.0))
+                .h(px(28.0))
+                .flex_none()
+                .rounded(px(3.0))
+                .border_1()
+                .border_color(thumb_border)
+                .bg(if self.visible {
+                    crate::shell::theme::hsla([90, 110, 140, 217])
+                } else {
+                    crate::shell::theme::hsla([48, 48, 54, 153])
+                }),
         };
         let row_bg = if self.selected {
             crate::shell::theme::layer_selected_bg()
@@ -274,19 +343,7 @@ impl RenderOnce for LayerRow {
                         IconName::ImageOff
                     }),
             )
-            .child(
-                div()
-                    .w(px(28.0))
-                    .h(px(28.0))
-                    .flex_none()
-                    .rounded(px(3.0))
-                    .bg(thumb_bg)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(theme.muted_foreground)
-                    .child(IconName::Image),
-            )
+            .child(thumb)
             .child(
                 div()
                     .flex_1()

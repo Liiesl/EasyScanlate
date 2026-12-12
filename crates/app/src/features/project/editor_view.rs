@@ -1897,6 +1897,12 @@ impl ProjectEditor {
         let layers_panel = created.layers.unwrap_or(layers_panel);
         let viewer_panel = created.viewer.unwrap_or(viewer_panel);
         let styling_panel = created.styling.unwrap_or(styling_panel);
+        // Layers thumbnails (LY-01) paint each patch's real crop
+        // from the viewer's PageCache. A dock load may have
+        // rebuilt either panel through its factory, so attach
+        // after the retained handles settle on the live pair.
+        let cache = viewer_panel.read(cx).page_list().read(cx).cache().clone();
+        layers_panel.update(cx, |panel, cx| panel.attach_page_cache(cache, cx));
 
         let dock_state = Some(dock_area.read(cx).dump(cx));
         let model_observation = cx.observe(&model, |this, _model, cx| {
@@ -3245,6 +3251,18 @@ impl ProjectEditor {
         self.viewer_panel.update(cx, |panel, _cx| {
             panel.set_editor_handle(editor_handle.clone());
         });
+        // The rebuilt Layers panel starts without a cache handle;
+        // reattach the rebuilt viewer's PageCache so crop
+        // thumbnails (LY-01) survive a dock restore.
+        let cache = self
+            .viewer_panel
+            .read(cx)
+            .page_list()
+            .read(cx)
+            .cache()
+            .clone();
+        self.layers_panel
+            .update(cx, |panel, cx| panel.attach_page_cache(cache, cx));
         // A load rebuilt the panels: re-point the selection
         // forwarding at the rebuilt Results panel; the later
         // sync_selected_to_panels re-binds the rebuilt viewer/
@@ -3488,8 +3506,8 @@ mod tests {
     use crate::features::project::page_cache::PageInpaintLayer;
     use crate::features::project::panels::actions::{ACTIONS_BAR_SELECTOR, OCR_BUTTON_SELECTOR};
     use crate::features::project::panels::layers::{
-        LAYERS_VISIBILITY_SELECTOR, layer_delete_selector, layer_repaint_selector,
-        layer_row_selector,
+        LAYERS_VISIBILITY_SELECTOR, layer_crop_selector, layer_delete_selector,
+        layer_repaint_selector, layer_row_selector,
     };
     use crate::features::project::runs::export::ExportPageResult;
     use crate::features::project::toolbar::{
@@ -4610,6 +4628,14 @@ mod tests {
                 "layer seeded"
             );
         });
+        // The cache notification lands after the frame that saw it,
+        // so one more frame paints the refreshed crop map.
+        redraw(&mut vcx);
+        assert!(
+            vcx.debug_bounds(static_selector(layer_crop_selector(patch)))
+                .is_some(),
+            "the row paints the crop seeded into the viewer cache"
+        );
 
         // Select the row, then delete through its button.
         let row_selector = static_selector(layer_row_selector(patch));

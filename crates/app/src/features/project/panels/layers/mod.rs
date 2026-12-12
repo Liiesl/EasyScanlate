@@ -89,12 +89,18 @@
 //! panel mirrors the editor's bulk-busy predicate
 //! (set_bulk_busy, a one-way render-time push) and disables
 //! Repaint while any bulk run owns the project, the legacy
-//! enabled state (issue #293). Viewer layer painting and
-//! thumbnails from runtime pixels (Phase 5 PageCache) remain
-//! out of scope.
+//! enabled state (issue #293).
+//!
+//! Thumbnails (LY-01): rows paint the patch's actual crop from
+//! the viewer's PageCache when runtime pixels exist (an
+//! in-session or recovered patch), paired to the model patch by
+//! its bounds; model-only rows keep the legacy muted placeholder
+//! tile. The editor attaches the cache after building or
+//! restoring the panel pair.
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use easyscanlate_model::{ImageId, InpaintId, ModelEvent};
 use gpui_kit::assets::IconName;
@@ -104,16 +110,18 @@ use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::button::{Toggle, ToggleVariants as _};
 use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
-use gpui_kit::*;
+use gpui_kit::{RenderImage, *};
 
 use crate::features::project::model::ProjectModel;
+use crate::features::project::page_cache::PageCache;
 use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, PANEL_LABEL_SIZE, PANEL_SMALL_SIZE};
 
 mod row;
 
 #[allow(unused_imports)]
 pub(crate) use row::{
-    LayerRow, LayerRowData, layer_delete_selector, layer_repaint_selector, layer_row_selector,
+    LayerRow, LayerRowData, layer_crop_selector, layer_delete_selector, layer_repaint_selector,
+    layer_row_selector, layer_thumb_placeholder_selector,
 };
 use row::{LayerDeleteHandler, LayerMouseDownHandler, LayerRepaintHandler, row_height};
 
@@ -213,6 +221,15 @@ pub(crate) struct LayersPanel {
     /// disabled while any editor run owns the project. Written
     /// solely by set_bulk_busy at render time.
     bulk_busy: bool,
+    /// The viewer's PageCache (LY-01): source of the rows' real
+    /// patch crops. Attached by the editor after it builds (or a
+    /// dock restore rebuilds) the panel pair; None until then.
+    page_cache: Option<Entity<PageCache>>,
+    /// Patch id -> crop pixels, rebuilt from the cache whenever
+    /// it changes. Model-only patches stay absent here and paint
+    /// the legacy placeholder tile.
+    thumbnails: HashMap<InpaintId, Arc<RenderImage>>,
+    _page_cache_observation: Option<Subscription>,
     /// Cached VirtualList size table keyed by (row count,
     /// rem size): rebuilt only when either changes.
     cached_sizes: Option<(usize, Pixels, Rc<Vec<Size<Pixels>>>)>,
@@ -241,8 +258,64 @@ impl LayersPanel {
             selected: None,
             show_inpaint: true,
             bulk_busy: false,
+            page_cache: None,
+            thumbnails: HashMap::new(),
+            _page_cache_observation: None,
             cached_sizes: None,
             _subscriptions: vec![observed, subscribed],
+        }
+    }
+
+    /// Attach the viewer's PageCache (LY-01): the row thumbnails
+    /// paint each patch's actual crop from its retained runtime
+    /// pixels. The editor calls this once after building (or
+    /// restoring) the panel pair; a reattach replaces the old
+    /// observation. Cache notifications (a run committing or
+    /// dropping a layer) refresh the crop map and redraw.
+    pub(crate) fn attach_page_cache(
+        &mut self,
+        cache: Entity<PageCache>,
+        cx: &mut Context<Self>,
+    ) {
+        let observed = cx.observe(&cache, |this, _cache, cx| {
+            this.refresh_thumbnails(cx);
+            cx.notify();
+        });
+        self._page_cache_observation = Some(observed);
+        self.page_cache = Some(cache);
+        self.refresh_thumbnails(cx);
+        cx.notify();
+    }
+
+    /// Rebuild the patch-id -> crop map from the attached
+    /// PageCache. Layers carry bounds but no InpaintId, so each
+    /// row pairs with the first unconsumed layer on its page
+    /// that covers exactly its bounds - the save payload's
+    /// association rule, which keeps duplicate bounds and
+    /// repaint reordering stable. Rows without a match keep the
+    /// legacy placeholder tile.
+    fn refresh_thumbnails(&mut self, cx: &App) {
+        self.thumbnails.clear();
+        let Some(cache) = self.page_cache.clone() else {
+            return;
+        };
+        let cache = cache.read(cx);
+        let mut used: Vec<(ImageId, usize)> = Vec::new();
+        for row in &self.rows {
+            let Some(entry) = cache.get(row.image_id) else {
+                continue;
+            };
+            let found = entry
+                .inpaint_layers()
+                .iter()
+                .enumerate()
+                .find(|(ix, layer)| {
+                    layer.bounds() == row.bounds && !used.contains(&(row.image_id, *ix))
+                });
+            if let Some((ix, layer)) = found {
+                used.push((row.image_id, ix));
+                self.thumbnails.insert(row.id, layer.image().clone());
+            }
         }
     }
 
@@ -439,6 +512,7 @@ impl LayersPanel {
         self.items = Self::build_items(&new_rows);
         self.rows = new_rows;
         self.has_images = has_images;
+        self.refresh_thumbnails(cx);
         self.cached_sizes = None;
     }
 
@@ -799,6 +873,7 @@ impl Render for LayersPanel {
                     let selected = this.selected == Some(data.id);
                     let visible = this.show_inpaint;
                     let busy = this.bulk_busy();
+                    let thumbnail = this.thumbnails.get(&data.id).cloned();
                     let height = row_height(window.rem_size());
                     let entity = list_panel.clone();
                     let id = data.id;
@@ -831,6 +906,7 @@ impl Render for LayersPanel {
                                 on_delete,
                                 on_repaint,
                             )
+                            .thumbnail(thumbnail)
                             .bulk_busy(busy)
                             .into_any_element()
                         }
@@ -873,10 +949,12 @@ mod tests {
 
     use super::{
         LAYERS_PANEL_SELECTOR, LAYERS_VISIBILITY_SELECTOR, LayersPanel, LayersPanelEvent,
-        layer_delete_selector, layer_repaint_selector, layer_row_selector,
+        layer_crop_selector, layer_delete_selector, layer_repaint_selector, layer_row_selector,
+        layer_thumb_placeholder_selector,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
+    use crate::features::project::page_cache::{PageCache, PageInpaintLayer};
 
     /// Test observer for the panel's semantic events.
     struct Recorder {
@@ -982,6 +1060,14 @@ mod tests {
         Box::leak(layer_repaint_selector(id).into_boxed_str())
     }
 
+    fn crop_selector_static(id: InpaintId) -> &'static str {
+        Box::leak(layer_crop_selector(id).into_boxed_str())
+    }
+
+    fn placeholder_selector_static(id: InpaintId) -> &'static str {
+        Box::leak(layer_thumb_placeholder_selector(id).into_boxed_str())
+    }
+
     fn row_drawn(vcx: &mut VisualTestContext, id: InpaintId) -> bool {
         vcx.debug_bounds(row_selector_static(id)).is_some()
     }
@@ -1055,6 +1141,104 @@ mod tests {
         });
         assert_eq!(layer_row_selector(ids[1]), p2_selector_before);
         assert!(row_drawn(&mut vcx, ids[1]));
+    }
+
+    /// Acceptance (LY-01): the row paints the patch's actual
+    /// crop from the attached PageCache, not a generic tile.
+    /// Model-only patches keep the legacy placeholder tile, and
+    /// a cache notification (a run committing a layer) refreshes
+    /// the crop map through the panel's observation.
+    #[gpui_kit::test]
+    fn rows_paint_the_real_patch_crop(cx: &mut TestAppContext) {
+        let (model, image1, image2, ids) = model_with_patches(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        let cache = cx.new(|_| PageCache::new());
+        let images = model.update(cx, |model, _cx| model.project().images().to_vec());
+        cache.update(cx, |cache, cx| {
+            cache.sync(&images);
+            cache.append_inpaint_layer(
+                image1,
+                PageInpaintLayer::from_rgba(
+                    [10.0, 20.0, 30.0, 40.0],
+                    None,
+                    4,
+                    2,
+                    vec![200; 4 * 2 * 4],
+                ),
+                cx,
+            );
+        });
+        panel.update(cx, |panel, cx| panel.attach_page_cache(cache.clone(), cx));
+        draw(&mut vcx);
+
+        assert!(
+            vcx.debug_bounds(crop_selector_static(ids[0])).is_some(),
+            "a patch with cached pixels paints its crop"
+        );
+        assert!(
+            vcx.debug_bounds(placeholder_selector_static(ids[0])).is_none(),
+            "no placeholder over a real crop"
+        );
+        assert!(
+            vcx.debug_bounds(placeholder_selector_static(ids[1])).is_some(),
+            "a model-only patch keeps the legacy placeholder"
+        );
+        assert!(
+            vcx.debug_bounds(placeholder_selector_static(ids[2])).is_some(),
+            "another page's patch stays a placeholder"
+        );
+
+        // A run commit notifies the cache; the panel observation
+        // refreshes the crop map and the row swaps to its crop.
+        cache.update(cx, |cache, cx| {
+            cache.append_inpaint_layer(
+                image1,
+                PageInpaintLayer::from_rgba(
+                    [50.0, 60.0, 70.0, 80.0],
+                    None,
+                    4,
+                    2,
+                    vec![100; 4 * 2 * 4],
+                ),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds(crop_selector_static(ids[1])).is_some(),
+            "a later cache commit reaches the row"
+        );
+        assert!(
+            vcx.debug_bounds(placeholder_selector_static(ids[1])).is_none(),
+            "the placeholder is replaced by the committed crop"
+        );
+
+        // Layers pair to rows by page and bounds: a layer on the
+        // second page fills only that page's row.
+        cache.update(cx, |cache, cx| {
+            cache.append_inpaint_layer(
+                image2,
+                PageInpaintLayer::from_rgba(
+                    [100.0, 110.0, 120.0, 130.0],
+                    None,
+                    3,
+                    4,
+                    vec![50; 3 * 4 * 4],
+                ),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds(crop_selector_static(ids[2])).is_some(),
+            "the second page's patch paints its own crop"
+        );
+        assert!(
+            vcx.debug_bounds(crop_selector_static(ids[0])).is_some(),
+            "the first page's crop is untouched"
+        );
     }
 
     /// Acceptance: rows keep identity across reorder-like
