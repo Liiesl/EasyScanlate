@@ -14,9 +14,9 @@
 //!
 //! - 'auto_check_updates: bool' (default true) -- legacy
 //!   Updates-card checkbox "Check for updates on startup".
-//!   Switch here; each change writes once through the
-//!   shell-owned 'Entity<SettingsState>' (ADR-0001 D7).
-//!   Yes.
+//!   Checkbox here too (#303); each change writes once
+//!   through the shell-owned 'Entity<SettingsState>'
+//!   (ADR-0001 D7). Yes.
 //! - Current version + manual check -- legacy Updates
 //!   card lines ("Current version: ...", "Check again" /
 //!   "Check for updates", "Checks GitHub for new
@@ -94,7 +94,7 @@
 //! is 'auto_check_updates', through 'SettingsState::update'
 //! (one call persists once, notifies once; a no-change
 //! toggle writes nothing). The tab subscribes to settings
-//! Changed and re-renders; the Switch is controlled from
+//! Changed and re-renders; each control is controlled from
 //! the snapshot at render time, so external changes show
 //! up without retained control state to sync.
 //!
@@ -109,6 +109,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -186,6 +187,8 @@ pub(crate) const AUTOSAVE_PATH_SELECTOR: &str = "advanced-autosave-path";
 pub(crate) const CONFIG_PATH_SELECTOR: &str = "advanced-config-path";
 /// Debug selector for the Updates card.
 pub(crate) const UPDATES_CARD_SELECTOR: &str = "advanced-updates-card";
+/// Debug selector for the Updates auto-check checkbox.
+pub(crate) const AUTO_CHECK_SELECTOR: &str = "advanced-auto-check-updates";
 /// Debug selector for the flow Download action (Updates card).
 pub(crate) const DOWNLOAD_UPDATE_SELECTOR: &str = "advanced-download-update";
 /// Debug selector for the flow Restart action (Updates card).
@@ -556,7 +559,7 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
             "github",
             "release",
         ],
-        control_kind: ControlKind::Switch,
+        control_kind: ControlKind::Checkbox,
         validation: FieldValidation::None,
         value_accessor: auto_check_updates_value,
     },
@@ -1467,12 +1470,16 @@ impl AdvancedTab {
                             .child("Get the latest version of EasyScanlate"),
                     )
                     .child(
-                        Switch::new("advanced-auto-check-updates")
-                            .label(AUTO_CHECK_LABEL)
-                            .checked(auto_check)
-                            .on_change(cx.listener(|this, checked, _window, cx| {
-                                this.set_auto_check_updates(*checked, cx);
-                            })),
+                        div()
+                            .debug_selector(|| AUTO_CHECK_SELECTOR.to_string())
+                            .child(
+                                Checkbox::new("advanced-auto-check-updates")
+                                    .label(AUTO_CHECK_LABEL)
+                                    .checked(auto_check)
+                                    .on_change(cx.listener(|this, checked, _window, cx| {
+                                        this.set_auto_check_updates(*checked, cx);
+                                    })),
+                            ),
                     )
                     .child(div().text_sm().text_color(muted).child(AUTO_CHECK_HELPER))
                     .child(
@@ -1690,7 +1697,7 @@ mod tests {
         assert_eq!(DESCRIPTORS[3].control_kind, ControlKind::Switch);
         assert_eq!(DESCRIPTORS[4].control_kind, ControlKind::Action);
         assert_eq!(DESCRIPTORS[5].control_kind, ControlKind::Action);
-        assert_eq!(DESCRIPTORS[6].control_kind, ControlKind::Switch);
+        assert_eq!(DESCRIPTORS[6].control_kind, ControlKind::Checkbox);
         assert_eq!(DESCRIPTORS[7].control_kind, ControlKind::Action);
         for field in &DESCRIPTORS[..3] {
             assert_eq!(field.validation, FieldValidation::NonEmpty, "{}", field.id);

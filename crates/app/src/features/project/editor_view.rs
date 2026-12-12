@@ -113,7 +113,8 @@ use super::viewer::inline_editor;
 use super::viewer::input::ViewerEvent;
 use super::viewer::context_menu::{EntryMenuSnapshot, entry_menu, save_menu};
 use super::viewer::focus::{
-    VIEWER_KEY_CONTEXT, context_target, is_focus_visible, restore_focus,
+    CancelDrag, VIEWER_DRAG_KEY_CONTEXT, VIEWER_KEY_CONTEXT, context_target, is_focus_visible,
+    restore_focus,
 };
 use super::viewer::text::EntryTextData;
 use super::viewer::toolbar::{
@@ -342,6 +343,33 @@ impl ViewerPanel {
             self.selected_snapshot = selected;
             cx.notify();
         }
+    }
+
+    /// Escape while a viewer drag is in flight (#307): cancel the
+    /// machine that owns the gesture (move/resize, transform, or manual
+    /// marquee) through the one ViewerState funnel, so its release can
+    /// no longer commit and the live preview clears. The binding is
+    /// eligible only while the root declares the drag=active fact; the
+    /// handler still declines (propagates) when nothing is in flight, and
+    /// returns focus to the viewer handle after a real cancel.
+    pub(crate) fn on_action_cancel_drag(
+        &mut self,
+        _: &CancelDrag,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cancelled = self.viewer_state.update(cx, |state, cx| {
+            let cancelled = state.cancel_drags();
+            if cancelled {
+                cx.notify();
+            }
+            cancelled
+        });
+        if !cancelled {
+            cx.propagate();
+            return;
+        }
+        restore_focus(&self.focus_handle, window, cx);
     }
 
     /// The shared project model this panel renders from.
@@ -771,12 +799,24 @@ impl Render for ViewerPanel {
             .rounded(px(super::panels::EDITOR_CARD_RADIUS))
             .bg(crate::shell::theme::panel_bg())
             .child(body);
+        // Drag key fact (#307): while any drag machine owns
+        // the gesture the root declares drag=active alongside
+        // Viewer, which is what makes the Escape CancelDrag
+        // binding eligible. An idle viewer keeps plain Viewer,
+        // so Escape still closes menus/overlays and bubbles to
+        // ancestors.
+        let drag_active = self.viewer_state.read(cx).drag_active();
         let mut root = div()
             .id("viewer-panel")
             .aria_label(viewer_aria)
             .debug_selector(|| VIEWER_PANEL_SELECTOR.to_string())
             .track_focus(&self.focus_handle)
-            .key_context(VIEWER_KEY_CONTEXT)
+            .key_context(if drag_active {
+                VIEWER_DRAG_KEY_CONTEXT
+            } else {
+                VIEWER_KEY_CONTEXT
+            })
+            .on_action(cx.listener(Self::on_action_cancel_drag))
             .relative()
             .flex()
             .flex_col()
@@ -3667,6 +3707,168 @@ mod tests {
             "delete key removes the selected entry"
         );
         assert_eq!(editor.read_with(vcx, |e, _cx| e.selected_entry()), None);
+    }
+
+    /// Acceptance (#307): Escape reaches the focused viewer's
+    /// CancelDrag action only while a drag machine owns the
+    /// gesture, and drops that drag without a model commit.
+    /// Covers one drag from each machine - entry move, rotate
+    /// transform, manual marquee: the live preview clears, the
+    /// machine goes idle, and the release that follows commits
+    /// nothing.
+    #[gpui_kit::test]
+    fn escape_cancels_viewer_drags_without_model_mutation(cx: &mut TestAppContext) {
+        use gpui_kit::Bounds;
+
+        use crate::features::project::viewer::interaction::move_resize::MoveResizeSeed;
+        use crate::features::project::viewer::interaction::transform::TransformSeed;
+
+        cx.update(init_app);
+        cx.update(crate::features::project::commands::bind_keys);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        redraw(&mut vcx);
+
+        let entry_id = fake.entry_ids[0];
+        let viewer_state = editor.read_with(vcx, |editor, cx| {
+            editor.viewer_panel().read(cx).viewer_state().clone()
+        });
+        let viewer_handle = editor.read_with(vcx, |editor, cx| {
+            <super::ViewerPanel as gpui_kit::Focusable>::focus_handle(
+                editor.viewer_panel().read(cx),
+                cx,
+            )
+            .clone()
+        });
+        vcx.update(|window, cx| viewer_handle.focus(window, cx));
+        redraw(&mut vcx);
+
+        let quad_before = model.read_with(vcx, |model, _cx| {
+            let project = model.project();
+            project.view_quad(project.entry(entry_id).expect("fake entry exists"))
+        });
+        // A 1:1 tile frame makes window points image points, so the
+        // machines convert without depending on the dock geometry.
+        let tile = Bounds {
+            origin: point(px(0.0), px(0.0)),
+            size: size(px(900.0), px(1200.0)),
+        };
+        let press = point(px(100.0), px(100.0));
+        let moved = point(px(140.0), px(130.0));
+        let seed = MoveResizeSeed {
+            page_index: 0,
+            id: entry_id,
+            quad: quad_before,
+            tile_bounds: tile,
+            source_width: 900.0,
+        };
+        let model_quad = |vcx: &mut VisualTestContext| {
+            model.read_with(vcx, |model, _cx| {
+                let project = model.project();
+                project.view_quad(project.entry(entry_id).expect("entry survives"))
+            })
+        };
+
+        // Entry move: the preview lives in the machine, Escape
+        // drops it, and the release has nothing left to commit.
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |state, cx| {
+                assert!(state.move_resize_mut().begin_move(seed, press));
+                assert!(state.move_resize_mut().update(moved, Modifiers::default()));
+                assert_ne!(
+                    state.move_resize().active().map(|active| active.current_quad()),
+                    Some(quad_before),
+                    "move drag previews before Escape"
+                );
+                cx.notify();
+            });
+        });
+        redraw(&mut vcx);
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(
+            viewer_state.read_with(vcx, |state, _cx| state.move_resize().active().is_none()),
+            "Escape cancels the move drag"
+        );
+        assert!(
+            vcx.update(|window, cx| viewer_handle.is_focused(window)),
+            "the viewer keeps focus after cancelling"
+        );
+        vcx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(model_quad(&mut vcx), quad_before, "no move commit after Escape");
+
+        // Rotate: same contract through the transform machine.
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |state, cx| {
+                let transform_seed = TransformSeed {
+                    page_index: 0,
+                    id: entry_id,
+                    quad: quad_before,
+                    tile_bounds: tile,
+                    source_width: 900.0,
+                    gradient_box: None,
+                };
+                assert!(state.transform_mut().begin_rotate(transform_seed, press));
+                assert!(state.transform_mut().update(moved, Modifiers::default()));
+                assert!(
+                    state.transform().active().is_some(),
+                    "rotate drag previews before Escape"
+                );
+                cx.notify();
+            });
+        });
+        redraw(&mut vcx);
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(
+            viewer_state.read_with(vcx, |state, _cx| state.transform().active().is_none()),
+            "Escape cancels the transform drag"
+        );
+        vcx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(model_quad(&mut vcx), quad_before, "no transform commit after Escape");
+
+        // Manual marquee: Escape drops the rubber band without
+        // producing a selection; the mode itself stays active.
+        vcx.update(|_window, cx| {
+            editor.update(cx, |editor, cx| editor.enter_manual_mode(ManualToolMode::Ocr, cx));
+        });
+        redraw(&mut vcx);
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |state, cx| {
+                assert!(state.manual_mut().begin(0, press, Modifiers::default()));
+                assert!(state.manual_mut().update(moved, Modifiers::default()));
+                assert!(
+                    state.manual().active().is_some(),
+                    "manual marquee previews before Escape"
+                );
+                cx.notify();
+            });
+        });
+        redraw(&mut vcx);
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(
+            viewer_state.read_with(vcx, |state, _cx| state.manual().active().is_none()),
+            "Escape cancels the manual drag"
+        );
+        vcx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
+        vcx.run_until_parked();
+        assert!(
+            editor
+                .read_with(vcx, |editor, _cx| editor.manual_selections().to_vec())
+                .is_empty(),
+            "no manual selection after Escape"
+        );
+        assert_eq!(
+            editor.read_with(vcx, |editor, _cx| editor.manual_mode()),
+            ManualToolMode::Ocr,
+            "cancel drops the drag, not the manual mode"
+        );
+        assert!(!viewer_state.read_with(vcx, |state, _cx| state.drag_active()));
     }
 
     /// Acceptance (#143): viewer marquee completions

@@ -44,7 +44,8 @@ impl OnboardingStep {
         self as usize
     }
 
-    /// Short Stepper label.
+    /// Short Stepper label: the single owner of the step names
+    /// `OnboardingView` renders in its Stepper.
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Welcome => "Welcome",
@@ -216,6 +217,19 @@ mod tests {
         assert_eq!(OnboardingStep::Welcome.next_label(), "Get started");
         assert_eq!(OnboardingStep::Done.next_label(), "Finish");
         assert_eq!(OnboardingStep::Models.next_label(), "Next");
+    }
+
+    #[test]
+    fn labels_pin_stepper_order_and_wording() {
+        let labels: Vec<&str> = OnboardingStep::ALL.iter().map(|step| step.label()).collect();
+        assert_eq!(
+            labels,
+            ["Welcome", "Preferences", "Models", "Translation", "Done"],
+            "the Stepper renders OnboardingStep::ALL labels in wizard order"
+        );
+        for (index, step) in OnboardingStep::ALL.into_iter().enumerate() {
+            assert_eq!(step.index(), index, "ALL order matches the Stepper index");
+        }
     }
 
     #[test]
