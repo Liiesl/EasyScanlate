@@ -274,7 +274,8 @@ mod eyedropper {
 
     pub(super) fn sample_under_cursor() -> Option<[u8; 4]> {
         let mut point = Point { x: 0, y: 0 };
-        if unsafe { GetCursorPos(&mut point) } == 0 {
+        let fetched = unsafe { GetCursorPos(&mut point) };
+        if fetched == 0 {
             return None;
         }
         let dc = unsafe { GetDC(std::ptr::null_mut()) };
@@ -293,7 +294,8 @@ mod eyedropper {
     }
 
     pub(super) fn left_button_down() -> bool {
-        unsafe { GetAsyncKeyState(VK_LBUTTON) } < 0
+        let state = unsafe { GetAsyncKeyState(VK_LBUTTON) };
+        state < 0
     }
 }
 
