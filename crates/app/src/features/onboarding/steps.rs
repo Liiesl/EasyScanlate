@@ -16,8 +16,10 @@
 //! derived from the provider/model id, and row buttons track
 //! the focus handles created once in `OnboardingView::new`.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
@@ -37,6 +39,7 @@ use crate::shell::theme::{design_rems, inner_card_bg, inner_card_border};
 use super::OnboardingView;
 use super::downloads::DownloadStatus;
 use super::state::{AutoPreference, MAX_FONT_SIZE, MIN_FONT_SIZE, OnboardingStep};
+use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
 /// Debug selector / element id of the inline Connect submit.
 pub(crate) const CONNECT_SUBMIT_SELECTOR: &str = "onboarding-connect-submit";
@@ -70,10 +73,22 @@ pub(crate) fn provider_docs_selector(id: &str) -> String {
     format!("onboarding-docs:{id}")
 }
 
+/// Debug selector / element id of the welcome Sparkles illustration.
+pub(crate) const WELCOME_SPARKLES_SELECTOR: &str = "onboarding-welcome-sparkles";
+/// Debug selector / element id of the welcome Download bullet icon.
+pub(crate) const WELCOME_DOWNLOAD_ICON_SELECTOR: &str = "onboarding-welcome-icon:download";
+/// Debug selector / element id of the welcome Palette bullet icon.
+pub(crate) const WELCOME_PALETTE_ICON_SELECTOR: &str = "onboarding-welcome-icon:palette";
+/// Debug selector / element id of the welcome Languages bullet icon.
+pub(crate) const WELCOME_LANGUAGES_ICON_SELECTOR: &str = "onboarding-welcome-icon:languages";
 /// Debug selector / element id of the welcome benefits card.
 pub(crate) const WELCOME_CARD_SELECTOR: &str = "onboarding-welcome-card";
 /// Debug selector / element id of the welcome benefits content.
 pub(crate) const WELCOME_BENEFITS_SELECTOR: &str = "onboarding-welcome-benefits";
+/// Debug selector / element id of the Appearance card title icon.
+pub(crate) const APPEARANCE_ICON_SELECTOR: &str = "onboarding-appearance-icon";
+/// Debug selector / element id of the Automation card title icon.
+pub(crate) const AUTOMATION_ICON_SELECTOR: &str = "onboarding-automation-icon";
 /// Debug selector / element id of the Appearance card.
 pub(crate) const APPEARANCE_CARD_SELECTOR: &str = "onboarding-appearance-card";
 /// Debug selector / element id of the Appearance card content.
@@ -92,10 +107,26 @@ pub(crate) const AVAILABLE_CARD_SELECTOR: &str = "onboarding-available-card";
 pub(crate) const TIP_CARD_SELECTOR: &str = "onboarding-tip-card";
 /// Debug selector / element id of the Done step's Next steps card.
 pub(crate) const NEXT_STEPS_CARD_SELECTOR: &str = "onboarding-next-steps-card";
+/// Debug selector / element id of the Done step's Sparkles illustration.
+pub(crate) const DONE_SPARKLES_SELECTOR: &str = "onboarding-done-sparkles";
+/// Debug selector / element id of the models footer's ready Check icon.
+pub(crate) const MODELS_READY_ICON_SELECTOR: &str = "onboarding-models-ready-icon";
+/// Debug selector / element id of the models footer's RefreshCw icon.
+pub(crate) const MODELS_DOWNLOADING_ICON_SELECTOR: &str = "onboarding-models-downloading-icon";
 
 /// Stable selector for one model row's card.
 pub(crate) fn model_card_selector(id: &str) -> String {
     format!("onboarding-model-card:{id}")
+}
+
+/// Stable selector for one translation section's heading icon.
+pub(crate) fn section_icon_selector(title: &str) -> String {
+    format!("onboarding-section-icon:{title}")
+}
+
+/// Stable selector for one Recommended row's Info status icon.
+pub(crate) fn recommended_info_selector(id: &str) -> String {
+    format!("onboarding-recommended-info:{id}")
 }
 
 /// Stable selector for one translation section's heading rule.
@@ -124,6 +155,56 @@ fn inner_card() -> gpui_kit::Div {
 /// instead of snapping to a fractional device pixel at other zooms.
 fn section_rule() -> gpui_kit::Div {
     div().h(px(1.)).w_full().bg(inner_card_border())
+}
+
+/// Legacy 28px accent illustration at the top of the welcome and
+/// done steps (ui/src/onboarding.rs:549,1101). The size rides the
+/// same design rem as every other onboarding length.
+fn hero_sparkles(cx: &mut App) -> Icon {
+    Icon::new(IconName::Sparkles)
+        .size(design_rems(28.0))
+        .text_color(cx.theme().primary)
+}
+
+/// Legacy 14px accent bullet/heading icon (ui/src/onboarding.rs:557-565,
+/// 734,784,830,962,1010).
+fn accent_icon(icon: IconName, design_px: f32, cx: &mut App) -> Icon {
+    Icon::new(icon)
+        .size(design_rems(design_px))
+        .text_color(cx.theme().primary)
+}
+
+/// Legacy muted icon (Available heading, Info status;
+/// ui/src/onboarding.rs:474,1046).
+fn muted_icon(icon: IconName, design_px: f32, cx: &mut App) -> Icon {
+    Icon::new(icon)
+        .size(design_rems(design_px))
+        .text_color(cx.theme().muted_foreground)
+}
+
+/// An icon plus its own debug selector, so the visual test can
+/// measure the drawn SVG instead of guessing from its container.
+fn debug_icon(selector: impl Into<String>, icon: Icon) -> gpui_kit::Div {
+    let selector = selector.into();
+    div()
+        .debug_selector(move || selector.clone())
+        .child(icon)
+}
+
+/// One welcome benefit row: the legacy 14px accent icon plus a
+/// 12pt label (ui/src/onboarding.rs:557-565).
+fn welcome_benefit(
+    selector: &'static str,
+    icon: IconName,
+    text: &'static str,
+    cx: &mut App,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(debug_icon(selector.to_string(), accent_icon(icon, 14.0, cx)))
+        .child(div().text_size(TEXT_LABEL).child(text))
 }
 
 /// Provider ids partitioned for the translation step, in
@@ -206,10 +287,17 @@ impl OnboardingView {
             .flex()
             .flex_col()
             .gap_3()
+            .items_center()
+            // 28px accent illustration above the title (ON-05, #352;
+            // ui/src/onboarding.rs:549).
+            .child(debug_icon(
+                WELCOME_SPARKLES_SELECTOR.to_string(),
+                hero_sparkles(cx),
+            ))
             .child(div().text_xl().child("Welcome to EasyScanlate"))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child("EasyScanlate \u{2014} manga / manhwa OCR, translation and inpainting."),
             )
@@ -223,25 +311,39 @@ impl OnboardingView {
                     .p(design_rems(12.0))
                     .gap_2()
                     .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .debug_selector(|| WELCOME_BENEFITS_SELECTOR.to_string())
-                    .child(div().text_sm().child(
-                        "\u{2022} Downloads required models (OCR, styling, segmentation, inpainting)",
-                    ))
-                    .child(div().text_sm().child(
-                        "\u{2022} Pick appearance & automation preferences",
-                    ))
-                    .child(div().text_sm().child(
-                        "\u{2022} Connect a translation service (optional \u{2014} you can skip this)",
-                    )),
+
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .debug_selector(|| WELCOME_BENEFITS_SELECTOR.to_string())
+                            // 14px accent icons replace the dropped
+                            // text bullets (ON-05, #352;
+                            // ui/src/onboarding.rs:557-565).
+                            .child(welcome_benefit(
+                                WELCOME_DOWNLOAD_ICON_SELECTOR,
+                                IconName::Download,
+                                "Downloads required models (OCR, styling, segmentation, inpainting)",
+                                cx,
+                            ))
+                            .child(welcome_benefit(
+                                WELCOME_PALETTE_ICON_SELECTOR,
+                                IconName::Palette,
+                                "Pick appearance & automation preferences",
+                                cx,
+                            ))
+                            .child(welcome_benefit(
+                                WELCOME_LANGUAGES_ICON_SELECTOR,
+                                IconName::Languages,
+                                "Connect a translation service (optional \u{2014} you can skip this)",
+                                cx,
+                            )),
+
                     ),
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child("Required models are needed for full features \u{2014} setup stays on the models step until every download finishes."),
             )
@@ -273,13 +375,25 @@ impl OnboardingView {
             .flex_col()
             .gap_2()
             .debug_selector(|| APPEARANCE_CONTENT_SELECTOR.to_string())
-            .child(div().text_base().child("Appearance"))
+            .child(
+                // Palette title icon (ON-05, #352;
+                // ui/src/onboarding.rs:784).
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(debug_icon(
+                        APPEARANCE_ICON_SELECTOR.to_string(),
+                        accent_icon(IconName::Palette, 14.0, cx),
+                    ))
+                    .child(div().text_base().child("Appearance")),
+            )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(div().w(px(80.)).text_sm().child("Theme"))
+                    .child(div().w(px(80.)).text_size(TEXT_LABEL).child("Theme"))
                     .child(
                         div()
                             .debug_selector(|| "onboarding-theme-toggle".to_string())
@@ -291,7 +405,7 @@ impl OnboardingView {
                                     })),
                             ),
                     )
-                    .child(div().w(px(80.)).text_sm().child("Font size"))
+                    .child(div().w(px(80.)).text_size(TEXT_LABEL).child("Font size"))
                     .child(
                         div()
                             .debug_selector(|| "onboarding-font-dec".to_string())
@@ -304,7 +418,7 @@ impl OnboardingView {
                                     })),
                             ),
                     )
-                    .child(div().text_sm().child(font_size.to_string()))
+                    .child(div().text_size(TEXT_LABEL).child(font_size.to_string()))
                     .child(
                         div()
                             .debug_selector(|| "onboarding-font-inc".to_string())
@@ -320,7 +434,7 @@ impl OnboardingView {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child("Changes apply instantly \u{2014} you can fine-tune everything later in Settings."),
             );
@@ -334,7 +448,19 @@ impl OnboardingView {
             .flex_col()
             .gap_2()
             .debug_selector(|| AUTOMATION_CONTENT_SELECTOR.to_string())
-            .child(div().text_base().child("Automation"));
+            .child(
+                // Sparkles title icon (ON-05, #352;
+                // ui/src/onboarding.rs:830).
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(debug_icon(
+                        AUTOMATION_ICON_SELECTOR.to_string(),
+                        accent_icon(IconName::Sparkles, 14.0, cx),
+                    ))
+                    .child(div().text_base().child("Automation")),
+            );
         for (preference, value) in AutoPreference::ALL.into_iter().zip(auto_values.iter()) {
             let selector = preference.selector();
             automation_content = automation_content.child(
@@ -349,10 +475,10 @@ impl OnboardingView {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_sm().child(preference.label()))
+                            .child(div().text_size(TEXT_LABEL).child(preference.label()))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(TEXT_SMALL)
                                     .text_color(muted)
                                     .child(preference.helper()),
                             ),
@@ -373,7 +499,7 @@ impl OnboardingView {
         }
         automation_content = automation_content.child(
             div()
-                .text_xs()
+                .text_size(TEXT_SMALL)
                 .text_color(muted)
                 .child("You can change these anytime in Settings."),
         );
@@ -412,7 +538,7 @@ impl OnboardingView {
             .child(div().text_base().child("Download models"))
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child("All models are required. Interrupted downloads pick up where they left off."),
             )
@@ -423,7 +549,7 @@ impl OnboardingView {
                     .gap_3()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child(SharedString::from(format!(
                                 "Overall {}%",
@@ -503,18 +629,18 @@ impl OnboardingView {
                             .flex()
                             .items_center()
                             .gap_3()
-                            .child(div().w(px(110.)).text_sm().child(row.id.clone()))
+                            .child(div().w(px(110.)).text_size(TEXT_LABEL).child(row.id.clone()))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_xs()
+                                    .text_size(TEXT_SMALL)
                                     .text_color(muted)
                                     .child(row.description.clone()),
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(TEXT_SMALL)
                                     .text_color(if is_failed { danger } else { muted })
                                     .child(status_label),
                             )
@@ -532,17 +658,27 @@ impl OnboardingView {
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap_1p5()
                 .debug_selector(|| "onboarding-models-ready".to_string())
-                .child(div().text_sm().child("All models ready"))
+                // Legacy ready footer: 14px accent Check plus the
+                // label (ON-05, #352; ui/src/onboarding.rs:706).
+                .child(debug_icon(
+                    MODELS_READY_ICON_SELECTOR.to_string(),
+                    accent_icon(IconName::Check, 14.0, cx),
+                ))
+                .child(div().text_size(TEXT_LABEL).child("All models ready"))
         } else {
             let label = if has_failure {
                 "Retry failed downloads"
             } else {
                 "Download all models"
             };
+            // Legacy Download footer action carries the Download
+            // icon (ON-05, #352; ui/src/onboarding.rs:734); the
+            // button owns its icon size, like every kit button.
             let mut button = Button::new(DOWNLOAD_ALL_SELECTOR)
                 .primary()
+                .icon(Icon::new(IconName::Download))
                 .label(label)
                 .disabled(!startable);
             if let Some(handle) = self.focus_handles.get(DOWNLOAD_ALL_SELECTOR) {
@@ -561,16 +697,27 @@ impl OnboardingView {
                             })),
                         ),
                 )
-                .child(
+                .child(if any_downloading {
+                    // Legacy downloading footer: 14px accent
+                    // RefreshCw beside the status line (ON-05,
+                    // #352; ui/src/onboarding.rs:720).
                     div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(if any_downloading {
-                            "Downloading\u{2026} progress is saved if a download stops"
-                        } else {
-                            ""
-                        }),
-                )
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(debug_icon(
+                            MODELS_DOWNLOADING_ICON_SELECTOR.to_string(),
+                            accent_icon(IconName::RefreshCw, 14.0, cx),
+                        ))
+                        .child(
+                            div()
+                                .text_size(TEXT_SMALL)
+                                .text_color(muted)
+                                .child("Downloading\u{2026} progress is saved if a download stops"),
+                        )
+                } else {
+                    div()
+                })
         };
         body.child(footer)
     }
@@ -656,8 +803,8 @@ impl OnboardingView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_sm().child(row.name.clone()))
-                    .child(div().text_xs().text_color(muted).child(row.status.clone())),
+                    .child(div().text_size(TEXT_LABEL).child(row.name.clone()))
+                    .child(div().text_size(TEXT_SMALL).text_color(muted).child(row.status.clone())),
             )
             .child(
                 div()
@@ -726,7 +873,7 @@ impl OnboardingView {
                     .child(div().text_base().child("Translation Service"))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child("Connect a translation service to machine-translate your text \u{2014} optional, and you can skip it. You can also connect later from Settings \u{2192} Translation."),
                     ),
@@ -740,12 +887,14 @@ impl OnboardingView {
                 "Connected",
                 format!("{} connected", connected_rows.len()),
                 None,
+                IconName::PlugZap,
+                false,
                 cx,
             ));
         if connected_rows.is_empty() {
             connected_card = connected_card.child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child("Nothing connected yet \u{2014} pick a provider below."),
             );
@@ -765,6 +914,8 @@ impl OnboardingView {
                     "Recommended",
                     format!("{} recommended", partition.recommended.len()),
                     Some("Not sure where to start? Try one of these."),
+                    IconName::Star,
+                    false,
                     cx,
                 ));
             for id in &partition.recommended {
@@ -800,13 +951,26 @@ impl OnboardingView {
                                     .flex()
                                     .flex_col()
                                     .gap_1()
-                                    .child(div().text_sm().child(provider.name.clone()))
-                                    .child(div().text_xs().text_color(muted).child(info.description))
+                                    .child(div().text_size(TEXT_LABEL).child(provider.name.clone()))
+                                    .child(div().text_size(TEXT_SMALL).text_color(muted).child(info.description))
+                                    // Legacy status line carries a
+                                    // muted 12px Info icon (ON-05,
+                                    // #352; ui/src/onboarding.rs:474).
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child("Not connected yet"),
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(debug_icon(
+                                                recommended_info_selector(id),
+                                                muted_icon(IconName::Info, 12.0, cx),
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_size(TEXT_SMALL)
+                                                    .text_color(muted)
+                                                    .child("Not connected yet"),
+                                            ),
                                     ),
                             )
                             .child(
@@ -861,12 +1025,14 @@ impl OnboardingView {
                 "Available",
                 format!("{} available", available_rows.len()),
                 None,
+                IconName::Globe,
+                true,
                 cx,
             ));
         if available_rows.is_empty() {
             available_card = available_card.child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child("You\u{2019}ve connected every available provider."),
             );
@@ -884,10 +1050,10 @@ impl OnboardingView {
                 .debug_selector(|| TIP_CARD_SELECTOR.to_string())
                 .p(design_rems(10.0))
                 .gap_1()
-                .child(div().text_sm().child("Tip"))
+                .child(div().text_size(TEXT_LABEL).child("Tip"))
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(TEXT_SMALL)
                         .text_color(muted)
                         .child("Cloud providers need an API key. Local providers (Ollama, vLLM) only need a Base URL \u{2014} for example http://localhost:11434 \u{2014} and no key at all."),
                 ),
@@ -903,10 +1069,16 @@ impl OnboardingView {
             .flex_col()
             .gap_3()
             .items_center()
+            // 28px accent celebration illustration (ON-05, #352;
+            // ui/src/onboarding.rs:1101).
+            .child(debug_icon(
+                DONE_SPARKLES_SELECTOR.to_string(),
+                hero_sparkles(cx),
+            ))
             .child(div().text_xl().child("You\u{2019}re all set!"))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child("Your models are ready and your preferences are saved. You can run this setup again anytime from Settings \u{2192} General."),
             )
@@ -923,16 +1095,16 @@ impl OnboardingView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_sm().child("Next steps"))
+                    .child(div().text_size(TEXT_LABEL).child("Next steps"))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child("\u{2022} Create a new project or open an existing one"),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child("\u{2022} Fine-tune anything in Settings \u{2014} appearance, OCR, inpaint"),
                     ),
@@ -949,20 +1121,30 @@ fn section_heading(
     title: &'static str,
     count: String,
     description: Option<&'static str>,
+    icon: IconName,
+    muted_icon_color: bool,
     cx: &mut App,
 ) -> impl IntoElement {
     let muted = cx.theme().muted_foreground;
+    // Legacy section icons: PlugZap/Star carry the accent, Globe
+    // stays muted (ON-05, #352; ui/src/onboarding.rs:962,1010,1046).
+    let icon = if muted_icon_color {
+        muted_icon(icon, 14.0, cx)
+    } else {
+        accent_icon(icon, 14.0, cx)
+    };
     let mut heading = div().flex().flex_col().gap_1p5().child(
         div()
             .flex()
             .items_center()
             .gap_2()
+            .child(debug_icon(section_icon_selector(title), icon))
             .child(div().text_base().child(title))
             .child(div().flex_1())
-            .child(div().text_xs().text_color(muted).child(count)),
+            .child(div().text_size(TEXT_SMALL).text_color(muted).child(count)),
     );
     if let Some(description) = description {
-        heading = heading.child(div().text_xs().text_color(muted).child(description));
+        heading = heading.child(div().text_size(TEXT_SMALL).text_color(muted).child(description));
     }
     heading.child(section_rule().debug_selector(move || section_rule_selector(title)))
 }

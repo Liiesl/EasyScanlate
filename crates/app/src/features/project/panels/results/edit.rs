@@ -71,6 +71,7 @@ use gpui_kit::*;
 
 use super::ResultsPanelMode;
 use crate::features::project::edit_session::PanelEditSession;
+use crate::shell::theme::TEXT_SMALL;
 
 /// Stable debug selector for the in-place editor of an
 /// entry, derived from its EntryId like the row selector:
@@ -285,7 +286,7 @@ pub(super) fn render_edit_row(
         })
         .child(
             div()
-                .text_xs()
+                .text_size(TEXT_SMALL)
                 .text_color(theme.accent_foreground)
                 .child(profile_name),
         )

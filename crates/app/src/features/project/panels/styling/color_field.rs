@@ -78,6 +78,7 @@ use super::presets::rgba_to_hsla;
 use super::sections::ColorKind;
 use crate::features::project::color_library::{ColorLibrary, PickedColor};
 use crate::shell::theme::design_rems;
+use crate::shell::theme::TEXT_SMALL;
 
 /// Iced parity (SP-02): the 149px saturation/value square
 /// (`color_picker/overlay.rs` `SQUARE_DIM`).
@@ -383,7 +384,7 @@ fn set_gradient_mode(
 /// "Recents").
 fn picker_title(label: &'static str, cx: &App) -> impl IntoElement {
     div()
-        .text_xs()
+        .text_size(TEXT_SMALL)
         .text_color(cx.theme().muted_foreground)
         .child(label)
 }
@@ -454,7 +455,7 @@ fn colored_track_row(
             div()
                 .w(px(72.0))
                 .flex_none()
-                .text_xs()
+                .text_size(TEXT_SMALL)
                 .text_color(muted)
                 .child(label),
         )
@@ -501,7 +502,7 @@ fn colored_track_row(
             div()
                 .w(px(28.0))
                 .flex_none()
-                .text_xs()
+                .text_size(TEXT_SMALL)
                 .child(shown),
         )
 }
@@ -966,6 +967,7 @@ impl ColorPickerView {
         }
         cx.notify();
     }
+
 }
 
 impl Render for ColorPickerView {
@@ -1071,12 +1073,12 @@ impl Render for ColorPickerView {
                             .border_color(border)
                             .bg(sample_bg),
                     )
-                    .child(div().text_xs().child(sample_text))
+                    .child(div().text_size(TEXT_SMALL).child(sample_text))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child("Click anywhere to pick the pixel under the cursor."),
                     ),
@@ -1159,7 +1161,7 @@ impl Render for ColorPickerView {
                     .flex_row()
                     .justify_center()
                     .gap_3()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child(format!("S {}%", saturation_value.round() as i32))
                     .child(format!("V {}%", brightness_value.round() as i32)),
@@ -1268,7 +1270,7 @@ impl Render for ColorPickerView {
         hex_row = hex_row
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child(hex_label),
             )
@@ -1308,7 +1310,7 @@ impl Render for ColorPickerView {
                             div()
                                 .w(px(72.0))
                                 .flex_none()
-                                .text_xs()
+                                .text_size(TEXT_SMALL)
                                 .text_color(muted)
                                 .child("Angle"),
                         )
@@ -1465,7 +1467,7 @@ impl Render for ColorPickerView {
             if active_colors.is_empty() {
                 library_grid = library_grid.child(
                     div()
-                        .text_xs()
+                        .text_size(TEXT_SMALL)
                         .text_color(muted)
                         .child("No swatches in this set yet."),
                 );
@@ -1528,7 +1530,7 @@ impl Render for ColorPickerView {
         if recents.is_empty() {
             recents_grid = recents_grid.child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child("No recent colors yet."),
             );
@@ -1821,7 +1823,7 @@ impl RenderOnce for StyleColorField {
                             .stepper(false)
                             .appearance(false)
                             .accessibility_label("Color alpha percent")
-                            .suffix(div().text_xs().text_color(muted).child("%"))
+                            .suffix(div().text_size(TEXT_SMALL).text_color(muted).child("%"))
                             .disabled(!enabled),
                     ),
             )
@@ -1858,7 +1860,7 @@ impl RenderOnce for StyleColorField {
                             .appearance(false)
                             .accessibility_label("Gradient angle")
                             .prefix(div().text_color(muted).child(IconName::Compass))
-                            .suffix(div().text_xs().text_color(muted).child("°"))
+                            .suffix(div().text_size(TEXT_SMALL).text_color(muted).child("°"))
                             .disabled(!enabled),
                     )
             })
@@ -1901,7 +1903,12 @@ impl RenderOnce for StyleColorField {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().text_xs().text_color(muted).child(label))
+                .child(
+                    div()
+                        .text_size(TEXT_SMALL)
+                        .text_color(muted)
+                        .child(label),
+                )
                 .child(pill)
                 .into_any_element()
         } else {

@@ -100,6 +100,7 @@ use super::super::navigation::SettingsTab;
 use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
 };
+use crate::shell::theme::TEXT_LABEL;
 
 /// Tab heading (legacy card header).
 pub(crate) const TAB_TITLE: &str = "OCR";
@@ -687,7 +688,7 @@ impl OcrTab {
             )
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child("Korean uses its dedicated model; Chinese and Japanese share the multilingual PP-OCRv6 model."),
             )
@@ -745,7 +746,7 @@ impl OcrTab {
                         ),
                     ),
             )
-            .child(div().text_sm().text_color(muted).child(helper))
+            .child(div().text_size(TEXT_LABEL).text_color(muted).child(helper))
     }
 }
 
@@ -761,7 +762,7 @@ impl Render for OcrTab {
                     .flex_col()
                     .gap_1()
                     .child(div().text_xl().child(TAB_TITLE))
-                    .child(div().text_sm().text_color(muted).child(TAB_SUBTITLE)),
+                    .child(div().text_size(TEXT_LABEL).text_color(muted).child(TAB_SUBTITLE)),
             );
         }
         if self.search_matches("ocr_language") {

@@ -28,6 +28,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::*;
 
 use crate::shell::theme::design_rems;
+use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
 /// Tile side in pixels (legacy reduced 56pt square).
 const TILE_SIDE: f32 = 36.0;
@@ -122,7 +123,7 @@ impl PresetsGrid {
             .on_mouse_down(MouseButton::Right, move |_event, _window, cx| {
                 menu_panel.update(cx, |this, cx| this.show_preset_menu(index, cx));
             })
-            .child(div().text_sm().child(glyph))
+            .child(div().text_size(TEXT_LABEL).child(glyph))
     }
 }
 
@@ -153,7 +154,7 @@ impl RenderOnce for PresetsGrid {
                 .on_click(move |_event, _window, cx| {
                     panel.update(cx, |this, cx| this.add_preset_from_working(cx));
                 })
-                .child(div().text_sm().child("+"))
+                .child(div().text_size(TEXT_LABEL).child("+"))
                 .into_any_element(),
         );
         // Iced lays the presets out as two rows of columns inside a
@@ -211,7 +212,7 @@ impl RenderOnce for PresetsGrid {
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(theme.muted_foreground)
                             .child(format!("Preset {}", index + 1)),
                     )

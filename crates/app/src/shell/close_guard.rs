@@ -38,6 +38,7 @@ use gpui_kit::*;
 use super::tab_bar::DocumentTabId;
 use crate::features::project::autosave::AutosaveFound;
 use crate::shell::AppShell;
+use crate::shell::theme::TEXT_LABEL;
 
 /// Debug selector wrapping the Save All button.
 pub(crate) const CLOSE_SAVE_ALL_SELECTOR: &str = "shell-close-save-all";
@@ -411,14 +412,14 @@ pub(crate) fn show_autosave_dialog(
             .child(
                 div()
                     .debug_selector(|| AUTOSAVE_TIMESTAMP_SELECTOR.to_string())
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child(found_line),
             )
             .child(
                 div()
                     .debug_selector(|| AUTOSAVE_CONSEQUENCE_SELECTOR.to_string())
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child(AUTOSAVE_CONSEQUENCE),
             );

@@ -67,6 +67,7 @@ use gpui_kit::{
 use easyscanlate_translation_session::TranslationSession;
 
 use crate::settings_state::SettingsState;
+use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
 /// Requested width of the manage-models dialog. The Dialog layer
 /// caps it to the viewport minus margins (dialog guide); the
@@ -600,12 +601,12 @@ impl ManageModelsDialog {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_sm()
+                            .text_size(TEXT_LABEL)
                             .child(provider_name.clone()),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child(SharedString::from(format!(
                                 "{visible_count}/{total_count}"
@@ -647,7 +648,7 @@ impl ManageModelsDialog {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_sm()
+                            .text_size(TEXT_LABEL)
                             .child(model_name.clone()),
                     )
                     .child(
@@ -703,7 +704,7 @@ impl Render for ManageModelsDialog {
                 .items_center()
                 .justify_center()
                 .debug_selector(|| MANAGE_MODELS_LIST_SELECTOR.to_string())
-                .child(div().text_sm().text_color(muted).child(message))
+                .child(div().text_size(TEXT_LABEL).text_color(muted).child(message))
         } else {
             let virtual_list = v_virtual_list(
                 cx.entity(),
@@ -738,13 +739,13 @@ impl Render for ManageModelsDialog {
                     .gap_1()
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(TEXT_LABEL)
                             .text_color(muted)
                             .child("Turn individual models on or off for each provider. Hidden models won't show up in the model picker."),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child("Deprecated models are hidden automatically, so you won't see them here."),
                     ),
@@ -762,10 +763,10 @@ impl Render for ManageModelsDialog {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_sm().child("Only show free models"))
+                            .child(div().text_size(TEXT_LABEL).child("Only show free models"))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(TEXT_SMALL)
                                     .text_color(muted)
                                     .child("Hide paid models from the model picker."),
                             ),

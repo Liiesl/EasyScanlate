@@ -1532,6 +1532,9 @@ fn subscribe_results_selection(
             ResultsPanelEvent::TranslationSettingsRequested => {
                 this.open_settings_on(Some(SettingsTab::Translation), cx);
             }
+            ResultsPanelEvent::ManageModelsRequested => {
+                cx.emit(super::commands::ProjectCommandEvent::ManageModelsRequested);
+            }
             ResultsPanelEvent::EntryActivated(_) => {}
         }
     })
@@ -4567,8 +4570,14 @@ mod tests {
 
     fn click_selector(cx: &mut VisualTestContext, selector: &'static str) {
         let bounds = cx.debug_bounds(selector).expect("click target is drawn");
-        cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
-        cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        // Press 4px below the top edge instead of at the centre: at the
+        // 1024x600 test window the Layers list is short enough to clip
+        // its last row, so the element's centre can fall outside the
+        // list's content mask while the visible top still presses
+        // (LY-04's 6px slot rhythm moved the row down by one gap).
+        let target = bounds.origin + point(px(f32::from(bounds.size.width) / 2.0), px(4.0));
+        cx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
     }
 
     /// Click the manual-OCR entry of the now-vertical rail group.
