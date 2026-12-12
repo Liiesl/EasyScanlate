@@ -1585,15 +1585,23 @@ impl Render for ResultsPanel {
         }
         // Iced card chrome: rounded PANEL_BG inside the dock slot's
         // gutter. The focus/key handlers stay on the inner root so
-        // row presses and the panel session keep working unchanged.
-        let card = root
+        // row presses and the panel session keep working unchanged
+        // (the wrapper carries the card selector; the root keeps the
+        // panel selector and padding).
+        let card = div()
             .debug_selector(|| RESULTS_CARD_SELECTOR.to_string())
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
             .rounded(px(EDITOR_CARD_RADIUS))
-            .bg(crate::shell::theme::panel_bg());
+            .bg(crate::shell::theme::panel_bg())
+            .child(root);
         div()
             .flex()
             .flex_col()
             .size_full()
+            .min_h_0()
             .p(px(EDITOR_CARD_MARGIN))
             .child(card)
     }
