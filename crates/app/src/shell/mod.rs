@@ -1412,7 +1412,7 @@ mod tests {
         let tab = selector_bounds(
             cx, super::tab_bar::document_tab_selector(
                 super::tab_bar::DocumentTabId(1),
-            )))
+            ))
             .expect("first document tab is drawn");
         cx.simulate_mouse_down(tab.center(), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(tab.center(), MouseButton::Left, Modifiers::default());
@@ -1484,7 +1484,7 @@ mod tests {
         let close = selector_bounds(
             cx, super::tab_bar::document_tab_close_selector(
                 super::tab_bar::DocumentTabId(2),
-            )))
+            ))
             .expect("second document tab close button is drawn");
         cx.simulate_mouse_down(close.center(), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(close.center(), MouseButton::Left, Modifiers::default());
@@ -1551,7 +1551,7 @@ mod tests {
         let tab = selector_bounds(
             cx, super::tab_bar::document_tab_selector(
                 super::tab_bar::DocumentTabId(1),
-            )))
+            ))
             .expect("first document tab is drawn at narrow width");
         assert!(
             f32::from(tab.size.width) <= f32::from(super::tab_bar::MAX_TAB_WIDTH),
