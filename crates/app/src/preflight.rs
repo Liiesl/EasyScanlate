@@ -1484,8 +1484,15 @@ mod error_test {
         fn dialog_body_truncation_note_only_when_cut() {
             let long = "x".repeat(MAX_DIALOG_CHARS + 10);
             let body = dialog_body("Sample error", &long);
-            assert!(body.ends_with("has the rest."), "body: {body}");
-            assert!(body.chars().count() < long.chars().count());
+            // Legacy dialog_body verbatim: truncate_chars keeps
+            // MAX_DIALOG_CHARS - 1 chars plus the ellipsis, then the
+            // truncation note (which can make the body longer than a
+            // barely-over-limit input — that is the legacy shape).
+            let expected = format!(
+                "{}…\n\nTruncated — “{COPY_BUTTON}” has the rest.",
+                "x".repeat(MAX_DIALOG_CHARS - 1)
+            );
+            assert_eq!(body, expected);
         }
     }
 }
