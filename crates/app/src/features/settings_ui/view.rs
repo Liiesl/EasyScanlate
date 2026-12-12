@@ -69,9 +69,9 @@
 use std::cell::Cell;
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::Selectable as _;
+use gpui_kit::component::Icon;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent};
 use gpui_kit::{
@@ -461,30 +461,88 @@ impl SettingsView {
         }
     }
 
-    /// One tab-list button: stable per-tab element id, selected
-    /// styling while active (the shell Home-entry pattern), and
-    /// a wrapper carrying the same string as its debug selector
-    /// so tests click tabs by identity.
+    /// One tab-list button (ST-04, legacy tab_button parity):
+    /// a 3x18px rounded accent bar, a 14px Lucide icon that turns
+    /// accent-colored on selection, a 13px label that swaps from
+    /// muted to main text, a 9% selected fill (the kit accent
+    /// role is the 8% neutral wash) and a 6% hover wash. The
+    /// stable element id stays on the row so tests click tabs by
+    /// identity; the bar and icon carry their own selectors for
+    /// the layout test.
     fn render_tab_button(
         tab: SettingsTab,
         is_active: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let mut button = Button::new(tab.element_id()).label(tab.label());
-        button = if is_active {
-            button.selected(true)
-        } else {
-            button.ghost()
+        let rem = window.rem_size();
+        let (selected_fill, hover_fill, accent, icon_color, label_color) = {
+            let theme = cx.theme();
+            (
+                theme.accent,
+                theme.accent.opacity(0.75),
+                theme.primary,
+                if is_active {
+                    theme.primary
+                } else {
+                    theme.muted_foreground
+                },
+                if is_active {
+                    theme.foreground
+                } else {
+                    theme.muted_foreground
+                },
+            )
         };
-        let button = button.w_full().on_click(cx.listener(move |this, _event, _window, cx| {
-            this.select_tab(tab, cx);
-        }));
         let selector = tab.element_id();
-        div()
+        let bar_selector = format!("{selector}-accent");
+        let bar_debug = bar_selector.clone();
+        let icon_selector = format!("{selector}-icon");
+        let icon_debug = icon_selector.clone();
+        let mut bar = div()
+            .id(bar_selector)
+            .w(rem * 0.25)
+            .h(rem * 1.5)
+            .rounded(rem * (2.0 / 12.0));
+        if is_active {
+            bar = bar.bg(accent).debug_selector(move || bar_debug.clone());
+        }
+        let mut button = div()
+            .id(selector)
             .flex()
+            .items_center()
+            .gap(rem * (7.0 / 12.0))
             .w_full()
+            .px(rem * (8.0 / 12.0))
+            .py(rem * (7.0 / 12.0))
+            .rounded(rem * 0.5)
             .debug_selector(move || selector.to_string())
-            .child(button)
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.select_tab(tab, cx);
+            }))
+            .child(bar)
+            .child(
+                div()
+                    .id(icon_selector)
+                    .debug_selector(move || icon_debug.clone())
+                    .child(
+                        Icon::new(tab.icon())
+                            .with_size(rem * (14.0 / 12.0))
+                            .text_color(icon_color),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(rem * (13.0 / 12.0))
+                    .text_color(label_color)
+                    .child(tab.label()),
+            );
+        if is_active {
+            button = button.bg(selected_fill);
+        } else {
+            button = button.hover(move |style| style.bg(hover_fill));
+        }
+        button
     }
 
     /// The stable debug selector of the search-result row for
@@ -659,12 +717,12 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let active = self.active_tab();
         let mut tab_buttons = Vec::with_capacity(SettingsTab::ALL.len());
         for tab in SettingsTab::ALL {
-            tab_buttons.push(Self::render_tab_button(tab, tab == active, cx));
+            tab_buttons.push(Self::render_tab_button(tab, tab == active, window, cx));
         }
         div()
             .flex()
@@ -879,6 +937,50 @@ mod tests {
             general_scroll.offset().y,
             gpui_kit::px(0.),
             "opening a result must reset the owning tab's scroll"
+        );
+    }
+
+    /// ST-04 (#358): every tab row draws the legacy chrome --
+    /// a 14px icon at all times and the 3x18 rem-scaled accent
+    /// bar only while selected -- and the accent bar follows the
+    /// active tab.
+    #[gpui_kit::test]
+    fn tab_buttons_draw_icons_and_move_the_accent_bar_with_selection(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let settings = default_settings(cx);
+            let translation_session = default_translation_session(cx);
+            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let rem = vcx.update(|window, _cx| window.rem_size());
+
+        for selector in [
+            "settings-tab-general-icon",
+            "settings-tab-ocr-icon",
+            "settings-tab-updates-icon",
+        ] {
+            assert!(vcx.debug_bounds(selector).is_some(), "{selector} must draw");
+        }
+        let bar = vcx
+            .debug_bounds("settings-tab-general-accent")
+            .expect("the selected General tab draws its accent bar");
+        assert!((f32::from(bar.size.width) - f32::from(rem) * 0.25).abs() <= 0.5);
+        assert!((f32::from(bar.size.height) - f32::from(rem) * 1.5).abs() <= 0.5);
+        assert!(
+            vcx.debug_bounds("settings-tab-ocr-accent").is_none(),
+            "unselected tabs keep the bar transparent (no active selector)"
+        );
+
+        assert!(view.update(vcx, |view, cx| view.select_tab(SettingsTab::Ocr, cx)));
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds("settings-tab-ocr-accent").is_some(),
+            "the accent bar moves to the newly selected tab"
+        );
+        assert!(
+            vcx.debug_bounds("settings-tab-general-accent").is_none(),
+            "the previous tab loses the accent bar"
         );
     }
 

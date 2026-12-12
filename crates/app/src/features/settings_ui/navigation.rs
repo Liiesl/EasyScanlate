@@ -15,6 +15,7 @@
 //! tab modules the same way the shell retains the active tab,
 //! the search input, and these scroll handles here.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::{Point, ScrollHandle};
 
 /// One settings tab. Order is display order (legacy parity) and
@@ -108,6 +109,21 @@ impl SettingsTab {
     /// Stable element id / debug selector for this tab's button.
     pub(crate) fn element_id(self) -> &'static str {
         TAB_ELEMENT_IDS[self.index()]
+    }
+
+    /// Lucide icon shown in this tab's sidebar button (legacy
+    /// `ui/src/settings.rs` tab_button pairing, ST-04).
+    pub(crate) fn icon(self) -> IconName {
+        match self {
+            SettingsTab::General => IconName::Settings,
+            SettingsTab::Project => IconName::Folder,
+            SettingsTab::Appearance => IconName::Palette,
+            SettingsTab::Ocr => IconName::ScanSearch,
+            SettingsTab::Inpaint => IconName::Brush,
+            SettingsTab::Translation => IconName::Languages,
+            SettingsTab::Advanced => IconName::Wrench,
+            SettingsTab::Updates => IconName::Download,
+        }
     }
 }
 
