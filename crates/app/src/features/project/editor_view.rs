@@ -92,6 +92,8 @@ pub(crate) use super::panels::styling::{STYLING_PANEL_NAME, STYLING_PANEL_SELECT
 use super::panels::actions::{ACTIONS_BAR_HEIGHT_REM, ActionsBar, ActionsBarSnapshot};
 use super::toolbar::{TOOL_RAIL_WIDTH_REM, ManualToolMode, ToolRail, ToolRailSnapshot};
 use super::viewer::{PageView, ViewerElement, ViewerState};
+use super::viewer::interaction::manual::ManualEvent;
+use super::viewer::marquee::{ManualSpan, normalize_spans};
 
 /// DockArea id recorded in serialized layouts (the host's own
 /// persistence key; never rename without a schema bump).
@@ -237,6 +239,15 @@ pub(crate) struct ViewerPanel {
     focus_handle: FocusHandle,
     _page_list_observation: Subscription,
     _viewer_state_observation: Subscription,
+    /// Manual snapshot for the viewer element (#143):
+    /// the editor-owned exclusive mode and completed
+    /// selections, replaced only through
+    /// set_manual_snapshot (one-way push from
+    /// ProjectEditor, which stays the single owner of
+    /// both - the panel field is a render snapshot like
+    /// the PageView list, never a second source).
+    manual_mode: ManualToolMode,
+    manual_selections: Rc<Vec<ManualSpan>>,
 }
 
 impl ViewerPanel {
@@ -257,6 +268,8 @@ impl ViewerPanel {
             focus_handle: cx.focus_handle(),
             _page_list_observation: page_list_observation,
             _viewer_state_observation: viewer_state_observation,
+            manual_mode: ManualToolMode::None,
+            manual_selections: Rc::new(Vec::new()),
         }
     }
 
@@ -272,6 +285,24 @@ impl ViewerPanel {
         if let Some(range) = range {
             let page_list = self.page_list.clone();
             page_list.update(cx, |list, cx| list.report_visible_range(range, cx));
+        }
+    }
+
+    /// Replace the manual snapshot the viewer element
+    /// paints and routes by (mode + completed
+    /// selections, both editor-owned). Called only from
+    /// ProjectEditor::sync_manual_to_viewer, so the
+    /// snapshot can never drift from the editor's lists.
+    pub(crate) fn set_manual_snapshot(
+        &mut self,
+        mode: ManualToolMode,
+        selections: Rc<Vec<ManualSpan>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.manual_mode != mode || self.manual_selections != selections {
+            self.manual_mode = mode;
+            self.manual_selections = selections;
+            cx.notify();
         }
     }
 
@@ -341,7 +372,13 @@ impl Render for ViewerPanel {
                 .child("No pages yet.")
                 .into_any_element()
         } else {
-            ViewerElement::new(snapshot, self.viewer_state.clone()).into_any_element()
+            ViewerElement::new(
+                snapshot,
+                self.viewer_state.clone(),
+                self.manual_mode,
+                self.manual_selections.clone(),
+            )
+            .into_any_element()
         };
         div()
             .debug_selector(|| VIEWER_PANEL_SELECTOR.to_string())
@@ -451,6 +488,24 @@ fn register_panel_factories(
         styling_sink.borrow_mut().styling = Some(panel.clone());
         panel_handle(panel)
     });
+}
+
+/// Forward viewer marquee completions (#143, plan 7.4:
+/// ViewerState events subscribed by ProjectEditor) into
+/// the editor-owned selection list. Re-created whenever
+/// a dock load rebuilds the viewer panel (restore path),
+/// mirroring subscribe_results_selection.
+fn subscribe_viewer_manual(
+    viewer_panel: &Entity<ViewerPanel>,
+    cx: &mut Context<ProjectEditor>,
+) -> Subscription {
+    let viewer_state = viewer_panel.read(cx).viewer_state().clone();
+    cx.subscribe(&viewer_state, |this, _state, event: &ManualEvent, cx| {
+        if let ManualEvent::SelectionCompleted { spans, .. } = event {
+            let spans = spans.clone();
+            this.append_manual_spans(spans, cx);
+        }
+    })
 }
 
 /// Forward the Results panel's events (plan section 4.2:
@@ -591,6 +646,15 @@ pub(crate) struct ProjectEditor {
     /// View mode stashed on manual entry, restored on cancel
     /// (legacy manual_prev_view_mode).
     manual_prev_view_mode: Option<EditorViewMode>,
+    /// Completed manual selections accumulated from
+    /// viewer marquee drags (#143, legacy
+    /// App.manual_selections): THE single source of truth
+    /// for the pending manual spans. ViewerState holds
+    /// only the drag in flight and the element paints an
+    /// Rc snapshot of this list (plan 7.3 - no mirrored
+    /// manual_selections_snapshot). Sorted/deduped on
+    /// intake; cleared on mode switch/exit/reset.
+    manual_selections: Vec<ManualSpan>,
     /// Last serialized layout: dumped at construction and on
     /// every DockEvent::LayoutChanged (in-memory only; disk
     /// persistence debouncing lands with open/save).
@@ -603,6 +667,10 @@ pub(crate) struct ProjectEditor {
     /// on selection change. Re-created in
     /// restore_dock_state when a load rebuilds the panels.
     _results_selection: Subscription,
+    /// Viewer marquee forwarding to manual_selections
+    /// (#143); re-created on dock restore like
+    /// _results_selection.
+    _viewer_manual_subscription: Subscription,
     /// The editor-owned translation run entity (issue
     /// #133): one batch/single run at a time, fed by the
     /// results payload events and the Translate actions.
@@ -717,6 +785,7 @@ impl ProjectEditor {
                 }
             });
         let results_selection = subscribe_results_selection(&results_panel, cx);
+        let viewer_manual_subscription = subscribe_viewer_manual(&viewer_panel, cx);
 
         // Translation runs (issue #133): the editor-owned
         // run entity, observed so the command policy and
@@ -772,10 +841,12 @@ impl ProjectEditor {
             view_mode: EditorViewMode::View,
             manual_mode: ManualToolMode::None,
             manual_prev_view_mode: None,
+            manual_selections: Vec::new(),
             dock_state,
             _model_observation: model_observation,
             _dock_subscription: dock_subscription,
             _results_selection: results_selection,
+            _viewer_manual_subscription: viewer_manual_subscription,
             translate_run,
             _translate_run_observation: translate_run_observation,
             _translation_session_subscription: translation_session_subscription,
@@ -985,44 +1056,131 @@ impl ProjectEditor {
     }
 
     /// Set the exclusive manual mode from the rail group
-    /// (clicked mode, a switch, or None on exit).
+    /// (clicked mode, a switch, or None on exit). One funnel
+    /// for every entry path (rail ToggleGroup, commands):
+    /// first entry stashes the view mode and forces View,
+    /// switching modes or exiting clears the accumulated
+    /// manual selections (legacy handle_enter/handle_cancel),
+    /// exiting restores the stashed view mode, and the
+    /// viewer panel snapshot follows via
+    /// sync_manual_to_viewer. Notifies once on change.
     pub(crate) fn set_manual_mode(&mut self, mode: ManualToolMode, cx: &mut Context<Self>) {
-        if self.manual_mode != mode {
-            self.manual_mode = mode;
-            cx.notify();
+        if self.manual_mode == mode {
+            return;
         }
+        let previous = self.manual_mode;
+        self.manual_mode = mode;
+        if previous == ManualToolMode::None {
+            self.manual_prev_view_mode = Some(self.view_mode);
+            self.view_mode = EditorViewMode::View;
+        }
+        if previous != ManualToolMode::None {
+            self.manual_selections.clear();
+        }
+        if mode == ManualToolMode::None {
+            if let Some(stashed) = self.manual_prev_view_mode.take() {
+                self.view_mode = stashed;
+            }
+        } else {
+            self.selected_entry = None;
+        }
+        self.sync_manual_to_viewer(cx);
+        cx.notify();
     }
 
-    /// Enter a manual mode from a command, legacy enter
-    /// semantics minus the viewer-owned selections: first
-    /// entry stashes the view mode and forces View, switching
-    /// modes keeps View, and the entry selection clears.
-    /// Notifies once on change. The rail ToggleGroup path
-    /// (set_manual_mode above) stays the plain setter.
+    /// Enter a manual mode from a command. Delegates to
+    /// set_manual_mode, the one funnel the rail path also
+    /// uses: first entry stashes the view mode and forces
+    /// View, switching clears selections and the entry
+    /// selection. Notifies once on change.
     pub(crate) fn enter_manual_mode(&mut self, mode: ManualToolMode, cx: &mut Context<Self>) {
         if self.manual_mode == mode {
             return;
         }
-        if self.manual_mode == ManualToolMode::None {
-            self.manual_prev_view_mode = Some(self.view_mode);
-            self.view_mode = EditorViewMode::View;
-        }
-        self.manual_mode = mode;
-        self.selected_entry = None;
-        cx.notify();
+        self.set_manual_mode(mode, cx);
     }
 
-    /// Exit manual mode, restoring the stashed view mode
-    /// (legacy cancel semantics). Notifies once on change.
+    /// Exit manual mode (legacy cancel semantics): clears
+    /// the accumulated selections and restores the stashed
+    /// view mode, through the set_manual_mode funnel.
+    /// Notifies once on change.
     pub(crate) fn exit_manual_mode(&mut self, cx: &mut Context<Self>) {
         if self.manual_mode == ManualToolMode::None {
             return;
         }
-        self.manual_mode = ManualToolMode::None;
-        if let Some(previous) = self.manual_prev_view_mode.take() {
-            self.view_mode = previous;
+        self.set_manual_mode(ManualToolMode::None, cx);
+    }
+
+    /// Accumulated manual selections in intake order
+    /// (sorted by page/y/x, deduped - see
+    /// append_manual_spans). The P6 manual run consumers
+    /// read or drain these through the editor; the viewer
+    /// only ever paints a snapshot of this list.
+    pub(crate) fn manual_selections(&self) -> &[ManualSpan] {
+        &self.manual_selections
+    }
+
+    /// Append one completed marquee drag's spans (the
+    /// subscribe_viewer_manual handler): intake mirrors
+    /// legacy handle_selection - ignored outside a manual
+    /// mode, out-of-range pages and sub-minimum rects
+    /// drop, the list re-sorts by (page, y, x) and dedups
+    /// exact repeats. Pushes the refreshed snapshot to
+    /// the viewer panel and notifies once.
+    fn append_manual_spans(&mut self, spans: Vec<ManualSpan>, cx: &mut Context<Self>) {
+        if self.manual_mode == ManualToolMode::None {
+            return;
         }
+        let image_count = self.model.read(cx).project().image_count();
+        let mut accepted: Vec<ManualSpan> = spans
+            .into_iter()
+            .filter(|span| span.page_index < image_count && !span.rect.is_too_small())
+            .collect();
+        if accepted.is_empty() {
+            return;
+        }
+        self.manual_selections.append(&mut accepted);
+        normalize_spans(&mut self.manual_selections);
+        self.sync_manual_to_viewer(cx);
         cx.notify();
+    }
+
+    /// Clear the accumulated selections, staying in the
+    /// manual mode (legacy ManualModeReset semantics).
+    /// The viewer panel snapshot follows; notifies once.
+    pub(crate) fn clear_manual_selections(&mut self, cx: &mut Context<Self>) {
+        if self.manual_selections.is_empty() {
+            return;
+        }
+        self.manual_selections.clear();
+        self.sync_manual_to_viewer(cx);
+        cx.notify();
+    }
+
+    /// Drain the accumulated selections for the P6 manual
+    /// run consumer (legacy handle_start takes them out of
+    /// the tab before dispatching). The mode stays active,
+    /// as after a legacy start. Notifies once when
+    /// anything was taken.
+    #[allow(dead_code)]
+    pub(crate) fn take_manual_selections(&mut self, cx: &mut Context<Self>) -> Vec<ManualSpan> {
+        let taken = std::mem::take(&mut self.manual_selections);
+        if !taken.is_empty() {
+            self.sync_manual_to_viewer(cx);
+            cx.notify();
+        }
+        taken
+    }
+
+    /// Push the editor-owned manual mode + selections to
+    /// the viewer panel's render snapshot (the only write
+    /// path into it). Called on every mode/selection
+    /// change, never per frame.
+    fn sync_manual_to_viewer(&self, cx: &mut Context<Self>) {
+        let selections = Rc::new(self.manual_selections.clone());
+        let mode = self.manual_mode;
+        self.viewer_panel
+            .update(cx, |panel, cx| panel.set_manual_snapshot(mode, selections, cx));
     }
 
     /// Start OCR, bound by the StartOcr action handler and
@@ -1168,6 +1326,10 @@ impl ProjectEditor {
         // the (rebuilt) Styling panel to its current
         // selection, committing any stale working copy.
         self._results_selection = subscribe_results_selection(&self.results_panel, cx);
+        // The rebuilt viewer panel gets a fresh marquee
+        // subscription and the current manual snapshot.
+        self._viewer_manual_subscription = subscribe_viewer_manual(&self.viewer_panel, cx);
+        self.sync_manual_to_viewer(cx);
         let selected = self.results_panel.read(cx).selected_entry();
         self.styling_panel
             .update(cx, |panel, cx| {
@@ -1712,4 +1874,150 @@ mod tests {
             assert!(!e.show_overlay_text());
         });
     }
+    /// Acceptance (#143): viewer marquee completions
+    /// accumulate into the editor-owned selection list
+    /// (the single source of truth), cancel/reset clear
+    /// it, and the viewer panel snapshot follows each
+    /// change. Completions outside a manual mode are
+    /// ignored, as in legacy handle_selection.
+    #[gpui_kit::test]
+    fn manual_selection_events_accumulate_and_cancel_clears(cx: &mut TestAppContext) {
+        use crate::features::project::viewer::interaction::manual::ManualEvent;
+        use crate::features::project::viewer::marquee::{ManualSpan, PageRect};
+
+        cx.update(init_app);
+        let model = fake_model(cx);
+        let (editor, vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        let span = ManualSpan {
+            page_index: 0,
+            rect: PageRect {
+                x: 10.0,
+                y: 10.0,
+                width: 50.0,
+                height: 50.0,
+            },
+        };
+        let out_of_range = ManualSpan {
+            page_index: 99,
+            rect: span.rect,
+        };
+
+        // Before entering a manual mode a completion is
+        // ignored (legacy handle_selection guard).
+        let viewer_state = editor.read_with(vcx, |editor, cx| {
+            editor.viewer_panel().read(cx).viewer_state().clone()
+        });
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |_state, cx| {
+                cx.emit(ManualEvent::SelectionCompleted {
+                    mode: ManualToolMode::Ocr,
+                    spans: vec![span],
+                });
+            });
+        });
+        vcx.run_until_parked();
+        assert!(
+            editor
+                .read_with(vcx, |editor, _cx| editor.manual_selections().to_vec())
+                .is_empty(),
+            "no mode: completion ignored"
+        );
+
+        // Enter manual OCR, then complete a drag carrying
+        // a duplicate span and an out-of-range page: the
+        // valid span lands once, the panel snapshot follows.
+        vcx.update(|_window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.enter_manual_mode(ManualToolMode::Ocr, cx);
+            });
+        });
+        vcx.run_until_parked();
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |_state, cx| {
+                cx.emit(ManualEvent::SelectionCompleted {
+                    mode: ManualToolMode::Ocr,
+                    spans: vec![span, span, out_of_range],
+                });
+            });
+        });
+        vcx.run_until_parked();
+        assert_eq!(
+            editor.read_with(vcx, |editor, _cx| editor.manual_selections().to_vec()),
+            vec![span],
+            "one deduped in-range span accumulated"
+        );
+        assert_eq!(
+            editor.read_with(vcx, |editor, cx| {
+                editor.viewer_panel().read(cx).manual_selections.len()
+            }),
+            1,
+            "panel snapshot follows the editor list"
+        );
+
+        // Reset clears the list but stays in the mode.
+        vcx.update(|_window, cx| {
+            editor.update(cx, |editor, cx| editor.clear_manual_selections(cx));
+        });
+        vcx.run_until_parked();
+        assert!(
+            editor
+                .read_with(vcx, |editor, _cx| editor.manual_selections().to_vec())
+                .is_empty(),
+            "reset clears selections"
+        );
+        assert_eq!(
+            editor.read_with(vcx, |editor, cx| {
+                editor.viewer_panel().read(cx).manual_selections.len()
+            }),
+            0,
+            "panel snapshot cleared too"
+        );
+        assert_eq!(
+            editor.read_with(vcx, |editor, _cx| editor.manual_mode()),
+            ManualToolMode::Ocr,
+            "reset stays in manual mode"
+        );
+
+        // Cancel (exit) clears everything and leaves the mode.
+        vcx.update(|_window, cx| {
+            viewer_state.update(cx, |_state, cx| {
+                cx.emit(ManualEvent::SelectionCompleted {
+                    mode: ManualToolMode::Ocr,
+                    spans: vec![span],
+                });
+            });
+        });
+        vcx.run_until_parked();
+        assert_eq!(
+            editor.read_with(vcx, |editor, _cx| editor.manual_selections().to_vec()),
+            vec![span]
+        );
+        vcx.update(|_window, cx| {
+            editor.update(cx, |editor, cx| editor.exit_manual_mode(cx));
+        });
+        vcx.run_until_parked();
+        assert_eq!(
+            editor.read_with(vcx, |editor, _cx| editor.manual_mode()),
+            ManualToolMode::None,
+            "cancel exits the mode"
+        );
+        assert!(
+            editor
+                .read_with(vcx, |editor, _cx| editor.manual_selections().to_vec())
+                .is_empty(),
+            "cancel clears selections"
+        );
+        assert_eq!(
+            editor.read_with(vcx, |editor, cx| {
+                editor.viewer_panel().read(cx).manual_selections.len()
+            }),
+            0,
+            "panel snapshot cleared on cancel"
+        );
+    }
 }
+

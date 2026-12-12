@@ -6,7 +6,14 @@
 //! hit_test.rs, the drag/hover state machine in
 //! input.rs, listeners plus per-region hitboxes in
 //! the element) cover the regions painted today (page
-//! tiles, scrollbar). Entry, transform-handle, and
+//! tiles, scrollbar). Manual marquee selection (#143:
+//! span conversion in marquee.rs, the drag machine in
+//! interaction/manual.rs emitting ManualEvent from
+//! ViewerState) routes tile presses while a manual
+//! OCR/inpaint mode is synced in; the editor owns the
+//! accumulated selections and the element paints the
+//! snapshot it is handed (no mirrored copy). Entry,
+//! transform-handle, and
 //! toolbar hit regions resolve through the same pure
 //! maths and resolver once those layers paint
 //! (#140); their model updates are #141. Painting
@@ -46,6 +53,8 @@
 pub(crate) mod element;
 pub(crate) mod hit_test;
 pub(crate) mod input;
+pub(crate) mod interaction;
+pub(crate) mod marquee;
 pub(crate) mod paint_pages;
 pub(crate) mod scroll;
 pub(crate) mod state;
