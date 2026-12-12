@@ -1064,10 +1064,10 @@ mod tests {
             ProjectEditor::new_with_session(window, model.clone(), session.clone(), cx)
         });
 
-        let panel = editor.update(cx, |editor, _cx| editor.results_panel().clone());
-        panel.update(cx, |panel, cx| panel.request_translate(cx));
+        let panel = editor.read_with(vcx, |editor, _cx| editor.results_panel().clone());
+        panel.update(vcx, |panel, cx| panel.request_translate(cx));
 
-        let run = editor.update(cx, |editor, _cx| editor.translate_run().clone());
+        let run = editor.read_with(vcx, |editor, _cx| editor.translate_run().clone());
         let first_run = run.read_with(vcx, |run, _cx| run.run_id());
         let accepted = run.update(vcx, |run, cx| {
             run.finish_batch(
