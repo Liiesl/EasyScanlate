@@ -70,6 +70,7 @@ use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::*;
 
 use super::ResultsPanelMode;
+use super::row::{text_line_height, wrapped_line_count};
 use crate::features::project::edit_session::PanelEditSession;
 use crate::shell::theme::TEXT_SMALL;
 
@@ -134,8 +135,17 @@ impl super::ResultsPanel {
             &state,
             window,
             |this, _state, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    this.commit_edit_session(window, cx);
+                match event {
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        this.commit_edit_session(window, cx);
+                    }
+                    // The editing row is as tall as its draft
+                    // (issue #377): a change re-renders so the
+                    // size table re-measures the row and it grows
+                    // with the typed lines instead of scrolling
+                    // inside a fixed slot.
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
                 }
             },
         );
@@ -237,14 +247,58 @@ impl super::ResultsPanel {
     }
 }
 
+// The kit `Textarea` at `Size::Small` (gpui-component input)
+// measures as `text_sm` (0.875rem) text on a 1.25rem line
+// height with 8px horizontal / 2px vertical editor padding
+// and a 1px frame border. The editing row is measured with
+// these so its height follows the draft's wrapped lines
+// (issue #377) instead of a fixed slot.
+const EDITOR_TEXT_REM: f32 = 0.875;
+const EDITOR_LINE_REM: f32 = 1.25;
+const EDITOR_PAD_X: f32 = 8.0;
+const EDITOR_PAD_Y: f32 = 2.0;
+const EDITOR_BORDER: f32 = 1.0;
+// The edit row's own chrome: px_3, py_2 and gap_1 - the
+// rem-based Tailwind helpers the render below uses.
+const EDIT_ROW_PAD_X_REM: f32 = 0.75;
+const EDIT_ROW_PAD_Y_REM: f32 = 0.5;
+const EDIT_ROW_GAP_REM: f32 = 0.25;
+
+/// Exact height of the in-place editor row for `draft` at the
+/// list's width: the row's chrome around a textarea that
+/// wraps the draft exactly like the retained editor does, so
+/// the row grows with the typed lines instead of scrolling
+/// inside a fixed slot (issue #377).
+pub(super) fn edit_row_height(window: &mut Window, draft: &str, list_width: Pixels) -> Pixels {
+    let rem = window.rem_size();
+    let style = window.text_style();
+    let label_size = rems(0.75).to_pixels(rem);
+    let label_line_height = text_line_height(&style, label_size, window);
+    let editor_size = rems(EDITOR_TEXT_REM).to_pixels(rem);
+    let editor_line_height = window.pixel_snap(rems(EDITOR_LINE_REM).to_pixels(rem));
+    let pad_x = rems(EDIT_ROW_PAD_X_REM).to_pixels(rem);
+    let pad_y = rems(EDIT_ROW_PAD_Y_REM).to_pixels(rem);
+    let row_gap = rems(EDIT_ROW_GAP_REM).to_pixels(rem);
+    let text_width = (list_width
+        - pad_x * 2.0
+        - px(EDITOR_PAD_X * 2.0)
+        - px(EDITOR_BORDER * 2.0))
+        .max(px(1.0));
+    let lines = wrapped_line_count(window, draft, editor_size, text_width);
+    pad_y * 2.0
+        + label_line_height
+        + row_gap
+        + editor_line_height * lines as f32
+        + px(EDITOR_PAD_Y * 2.0 + EDITOR_BORDER * 2.0)
+}
+
 /// The editor shown in place of an editing row inside the
 /// virtual list: profile label over the retained
-/// TextareaState, at the row's declared height (the list
-/// height table is built from snapshot text, so a growing
-/// draft scrolls inside the textarea instead of
-/// remeasuring the list mid-edit). Keydowns route to the
-/// panel session and stop propagation so caret keys stay
-/// in the editor.
+/// TextareaState, at the row's declared height (the panel's
+/// size table patches this row with [`edit_row_height`], so
+/// the slot follows the draft). Keydowns route to the panel
+/// session and stop propagation so caret keys stay in the
+/// editor.
 pub(super) fn render_edit_row(
     panel: Entity<super::ResultsPanel>,
     state: Entity<TextareaState>,
