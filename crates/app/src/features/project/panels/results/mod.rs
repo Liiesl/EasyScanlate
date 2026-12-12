@@ -978,9 +978,13 @@ impl ResultsPanel {
 
     /// Whether Translate/Retranslate may dispatch right now:
     /// visible entries, no bulk run owning the project (legacy
-    /// `is_bulk_busy` gate), and a complete payload.
+    /// `is_bulk_busy` gate, which includes the translating run
+    /// itself), and a complete payload.
     pub(crate) fn translate_enabled(&self, cx: &App) -> bool {
-        !self.rows.is_empty() && !self.bulk_busy && self.translate_payload(cx).is_some()
+        !self.rows.is_empty()
+            && !self.bulk_busy
+            && !self.translating
+            && self.translate_payload(cx).is_some()
     }
 
     /// Dispatch the Retry failed intent through the panel event
