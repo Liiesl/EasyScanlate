@@ -1151,12 +1151,12 @@ pub(crate) fn shape_entry_text(
     }
     let total_height = cached_lines
         .last()
-        .map(|line| line.y + line_height_px)
+        .map(|line| line.y + px(line_height_px))
         .unwrap_or_else(|| px(0.0));
     let cached = CachedText {
         lines: cached_lines,
         font_size: px(size_px),
-        line_height: line_height_px,
+        line_height: px(line_height_px),
         total_height,
     };
     cache.insert(key, cached.clone());
@@ -1943,8 +1943,9 @@ mod tests {
         use easyscanlate_model::{ImageId, Quad};
         use gpui_kit::{
             AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-            RenderImage, Window, div, px,
+            RenderImage, Styled as _, Window, div, px,
         };
+        use gpui_kit::test::TestWindowExt as _;
 
         use super::super::element::{PageView, ViewerElement};
         use super::super::state::ViewerState;

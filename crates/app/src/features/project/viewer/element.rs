@@ -1497,6 +1497,7 @@ mod tests {
                     full: None,
                     thumb_failed: false,
                     inpaint_layers: Vec::new(),
+                    entries: Vec::new(),
                 })
                 .collect(),
         );
@@ -1588,6 +1589,7 @@ mod tests {
                     full: None,
                     thumb_failed: false,
                     inpaint_layers: Vec::new(),
+                    entries: Vec::new(),
                 })
                 .collect(),
         );
