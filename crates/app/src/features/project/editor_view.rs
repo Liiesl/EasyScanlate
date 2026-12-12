@@ -3765,7 +3765,12 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
 
-        let results = cx.debug_bounds(RESULTS_PANEL_SELECTOR).expect("results drawn");
+        // Results and Layers are measured by their cards: the panel
+        // selector now names the slot gutter edge, and the share is
+        // about the drawn cards (the 6px inset cancels on both sides).
+        let results = cx
+            .debug_bounds(RESULTS_CARD_SELECTOR)
+            .expect("results drawn");
         let layers = cx.debug_bounds(LAYERS_PANEL_SELECTOR).expect("layers drawn");
         let viewer = cx.debug_bounds(VIEWER_PANEL_SELECTOR).expect("viewer drawn");
         let styling = cx.debug_bounds(STYLING_PANEL_SELECTOR).expect("styling drawn");
