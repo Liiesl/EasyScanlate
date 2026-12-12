@@ -211,13 +211,16 @@ pub(crate) fn resolve_hit(ctx: &HitContext, position: Point<Pixels>) -> Option<H
 }
 
 /// Hover cursor for a region (legacy mouse_interaction
-/// mapping): pointing hand for buttons and the
-/// scrollbar, resize cursors for handles, text cursor
-/// over entry text, default arrow elsewhere (page
-/// tiles and bare viewport). The element applies this
-/// per hitbox in paint; an active press overrides with
-/// the grabbing cursor (see element paint).
-pub(crate) fn cursor_for_region(region: Option<HitRegion>) -> CursorStyle {
+/// mapping, #305 parity decision): pointing hand for
+/// buttons and the scrollbar, resize cursors for handles,
+/// the crosshair over page tiles while a manual OCR or
+/// inpaint mode is active (legacy hit_tile), and the
+/// default arrow elsewhere. The legacy viewer has no text
+/// cursor over entries, so Entry keeps the arrow rather
+/// than the resolver's old IBeam. The element applies
+/// this per prepaint hitbox in paint; an active press
+/// overrides with the grabbing cursor (see element paint).
+pub(crate) fn cursor_for_region(region: Option<HitRegion>, manual_tiles: bool) -> CursorStyle {
     match region {
         Some(
             HitRegion::ScrollbarThumb
@@ -226,7 +229,8 @@ pub(crate) fn cursor_for_region(region: Option<HitRegion>) -> CursorStyle {
             | HitRegion::OverlayButton(_),
         ) => CursorStyle::PointingHand,
         Some(HitRegion::ResizeHandle { handle, .. }) => handle.cursor(),
-        Some(HitRegion::Entry { .. }) => CursorStyle::IBeam,
+        Some(HitRegion::Entry { .. }) => CursorStyle::Arrow,
+        Some(HitRegion::Tile { .. }) if manual_tiles => CursorStyle::Crosshair,
         Some(HitRegion::Tile { .. } | HitRegion::Viewport) | None => CursorStyle::Arrow,
     }
 }
@@ -626,28 +630,64 @@ mod tests {
         );
     }
 
+    /// Acceptance (#305): the legacy mapping - pointing
+    /// hand for the scrollbar, entry toolbar, and overlay
+    /// buttons; resize cursors for handles; crosshair for
+    /// tiles in a manual OCR/inpaint mode; default arrow
+    /// over entries (no legacy text cursor), view tiles,
+    /// and the bare viewport.
     #[test]
     fn cursor_mapping_matches_legacy() {
-        assert_eq!(cursor_for_region(Some(HitRegion::ScrollbarThumb)), CursorStyle::PointingHand);
-        assert_eq!(cursor_for_region(Some(HitRegion::ScrollbarTrack)), CursorStyle::PointingHand);
-        assert_eq!(
-            cursor_for_region(Some(HitRegion::ResizeHandle {
+        for region in [
+            Some(HitRegion::ScrollbarThumb),
+            Some(HitRegion::ScrollbarTrack),
+            Some(HitRegion::ToolbarButton {
                 page_index: 0,
                 id: EntryId(1),
-                handle: ResizeHandle::SE,
-            })),
+                button: 0,
+            }),
+            Some(HitRegion::OverlayButton(OverlayButton::GoTop)),
+        ] {
+            assert_eq!(cursor_for_region(region, false), CursorStyle::PointingHand);
+        }
+        assert_eq!(
+            cursor_for_region(
+                Some(HitRegion::ResizeHandle {
+                    page_index: 0,
+                    id: EntryId(1),
+                    handle: ResizeHandle::SE,
+                }),
+                false,
+            ),
             CursorStyle::ResizeUpLeftDownRight
         );
+        for manual_tiles in [false, true] {
+            assert_eq!(
+                cursor_for_region(
+                    Some(HitRegion::Entry {
+                        page_index: 0,
+                        id: EntryId(1),
+                    }),
+                    manual_tiles,
+                ),
+                CursorStyle::Arrow,
+                "legacy has no entry text cursor"
+            );
+        }
         assert_eq!(
-            cursor_for_region(Some(HitRegion::Entry {
-                page_index: 0,
-                id: EntryId(1),
-            })),
-            CursorStyle::IBeam
+            cursor_for_region(Some(HitRegion::Tile { page_index: 0 }), true),
+            CursorStyle::Crosshair,
+            "manual mode paints the legacy crosshair over tiles"
         );
-        assert_eq!(cursor_for_region(Some(HitRegion::Tile { page_index: 0 })), CursorStyle::Arrow);
-        assert_eq!(cursor_for_region(Some(HitRegion::Viewport)), CursorStyle::Arrow);
-        assert_eq!(cursor_for_region(None), CursorStyle::Arrow);
+        assert_eq!(
+            cursor_for_region(Some(HitRegion::Tile { page_index: 0 }), false),
+            CursorStyle::Arrow
+        );
+        assert_eq!(
+            cursor_for_region(Some(HitRegion::Viewport), true),
+            CursorStyle::Arrow
+        );
+        assert_eq!(cursor_for_region(None, false), CursorStyle::Arrow);
     }
 
     /// Acceptance: drag start/end fire once per gesture

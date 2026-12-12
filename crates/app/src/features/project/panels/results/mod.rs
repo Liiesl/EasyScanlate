@@ -34,7 +34,9 @@
 //! no per-row entities. There is no custom scroll-measurement
 //! operation: scrolling to an entry goes through the scroll
 //! handle's scroll_to_item, whose offsets come from the size
-//! table.
+//! table. Revealing a row (scroll_to_entry) centers it only
+//! when it is not fully on screen, the legacy scroll_to_row
+//! policy, so a row the user can already see never jumps.
 //!
 //! Selection is an Option<EntryId>, never an index, so it is
 //! stable across reorder: the snapshot rebuild keeps the
@@ -49,7 +51,9 @@
 //! the editor (consumers arrive with #126 and later). The
 //! editor can also mirror a selection it owns (a viewer
 //! click) into the highlight through set_selected_entry,
-//! which never emits, so the two owners cannot loop.
+//! which never emits, so the two owners cannot loop; a
+//! changed mirror also reveals the row (issue #296), like
+//! the legacy handle_entry_clicked scroll.
 //!
 //! The controls slice (#126) mounts on this panel: the
 //! header mode switch (Edit/Translate in modes.rs), the
@@ -552,7 +556,10 @@ impl ResultsPanel {
     /// already owns that update and a second event would
     /// loop back into it; ids outside the visible snapshot
     /// are ignored, like select_entry, and None always
-    /// clears the highlight.
+    /// clears the highlight. A changed mirror reveals the
+    /// row too (issue #296): the viewer selected an entry,
+    /// so its Results row must be reachable without the user
+    /// hunting for it, exactly like legacy scroll_to_row.
     pub(crate) fn set_selected_entry(
         &mut self,
         selected: Option<EntryId>,
@@ -562,6 +569,9 @@ impl ResultsPanel {
         if self.selected != selected {
             self.selected = selected;
             cx.notify();
+            if let Some(id) = selected {
+                self.scroll_to_entry(id);
+            }
         }
     }
 
@@ -672,13 +682,48 @@ impl ResultsPanel {
         cx.notify();
     }
 
-    /// Scroll an entry into the viewport through the scroll
-    /// handle (offsets come from the size table; no custom
-    /// measurement). Unknown ids are silent no-ops.
+    /// Reveal an entry through the scroll handle (offsets
+    /// come from the size table; no custom measurement). A
+    /// fully visible row never moves; an off-screen row
+    /// centers in the viewport. This is the legacy
+    /// scroll_to_row policy (measure, no jump when visible,
+    /// otherwise center), so the viewer can reveal a row
+    /// without disorienting a list the user is reading.
+    /// Unknown ids are silent no-ops.
     pub(crate) fn scroll_to_entry(&self, id: EntryId) {
-        if let Some(ix) = self.row_ix(id) {
-            self.scroll_handle.scroll_to_item(ix, ScrollStrategy::Top);
+        let Some(ix) = self.row_ix(id) else {
+            return;
+        };
+        if self.row_is_fully_visible(ix) {
+            return;
         }
+        self.scroll_handle.scroll_to_item(ix, ScrollStrategy::Center);
+    }
+
+    /// Whether the snapshot row at `ix` is fully inside the
+    /// list viewport. The size table is the same one the
+    /// virtual list scrolls against, so row origin + current
+    /// scroll offset + viewport height is the geometry the
+    /// legacy measurement read from the row and panel bounds.
+    /// Offsets are negative as the list scrolls down.
+    fn row_is_fully_visible(&self, ix: usize) -> bool {
+        let Some((_, _, sizes)) = &self.cached_sizes else {
+            return false;
+        };
+        let Some(row) = sizes.get(ix) else {
+            return false;
+        };
+        let viewport_height = self.scroll_handle.bounds().size.height;
+        if viewport_height <= px(0.0) {
+            return false;
+        }
+        let mut top = px(0.0);
+        for size in &sizes[..ix] {
+            top += size.height;
+        }
+        let bottom = top + row.height;
+        let offset = self.scroll_handle.offset().y;
+        top + offset >= px(0.0) && bottom + offset <= viewport_height
     }
 
     /// Switch the panel mode. Entering Translate seeds the
@@ -1685,6 +1730,72 @@ mod tests {
             row_drawn(&mut vcx, ids[999]),
             "last row drawn after scroll_to_entry"
         );
+    }
+
+    /// Acceptance (#296): a mirrored viewer selection
+    /// reveals its Results row through scroll_to_entry - an
+    /// off-screen row centers, an already visible row never
+    /// moves - matching the legacy scroll_to_row policy.
+    #[gpui_kit::test]
+    fn mirrored_selection_reveals_off_screen_rows_only(cx: &mut TestAppContext) {
+        let specs: Vec<(String, f32)> = (0..200)
+            .map(|i| (format!("entry {i}"), i as f32 * 20.0))
+            .collect();
+        let spec_refs: Vec<(&str, f32)> =
+            specs.iter().map(|(text, y)| (text.as_str(), *y)).collect();
+        let (model, _image, ids) = model_with_entries(cx, &spec_refs);
+        let (panel, mut vcx) = panel_on(cx, model);
+        draw(&mut vcx);
+
+        let target: usize = 100;
+        assert!(
+            !row_drawn(&mut vcx, ids[target]),
+            "target row starts outside the drawn range"
+        );
+        let before = panel.update(cx, |panel, _cx| panel.scroll_handle.offset().y);
+
+        // The editor mirrors a viewer click through
+        // set_selected_entry, so this is the viewer path.
+        panel.update(cx, |panel, cx| {
+            panel.set_selected_entry(Some(ids[target]), cx);
+        });
+        for _ in 0..4 {
+            draw(&mut vcx);
+        }
+        assert!(row_drawn(&mut vcx, ids[target]), "revealed row drawn");
+        let (offset, viewport, origin, row_height) = panel.update(cx, |panel, _cx| {
+            let (_, _, sizes) = panel
+                .cached_sizes
+                .as_ref()
+                .expect("render built the size table");
+            let origin: f32 = sizes[..target].iter().map(|size| f32::from(size.height)).sum();
+            (
+                f32::from(panel.scroll_handle.offset().y),
+                f32::from(panel.scroll_handle.bounds().size.height),
+                origin,
+                f32::from(sizes[target].height),
+            )
+        });
+        assert!(
+            offset < f32::from(before),
+            "the list scrolled to the revealed row: {before:?} -> {offset}"
+        );
+        let row_center = origin + row_height / 2.0 + offset;
+        assert!(
+            (row_center - viewport / 2.0).abs() <= 1.0,
+            "an off-screen row centers in the viewport: row center {row_center}, viewport center {}",
+            viewport / 2.0
+        );
+
+        // A row already on screen never moves the list.
+        panel.update(cx, |panel, cx| {
+            panel.set_selected_entry(Some(ids[target - 1]), cx);
+        });
+        for _ in 0..2 {
+            draw(&mut vcx);
+        }
+        let after = panel.update(cx, |panel, _cx| f32::from(panel.scroll_handle.offset().y));
+        assert_eq!(after, offset, "an already-visible row does not jump");
     }
 
     /// Acceptance (#126): the mode switch preserves the

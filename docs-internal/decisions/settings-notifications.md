@@ -89,8 +89,12 @@ refresh.
 ## Background rule
 
 - Take the snapshot on the foreground before spawning:
-  `ShellServices::settings_snapshot(cx)` or
-  `entity.read(cx).snapshot()`.
+  `EngineWiring::snapshot(cx)` on a project editor (the
+  submit-time seam the shell installs over the one
+  `Entity<SettingsState>`), or `entity.read(cx).snapshot()`
+  directly on that entity. The shell bundle exposes no
+  snapshot helper of its own: #301 removed the test-only
+  `ShellServices::settings_snapshot`.
 - Move the owned `SettingsSnapshot` into the job. Workers
   read only that clone: no entity handle, no Global, no
   settings-store access, no GPUI APIs from background threads.
