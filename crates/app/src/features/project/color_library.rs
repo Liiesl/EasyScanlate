@@ -200,6 +200,8 @@ impl ColorLibrary {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use easyscanlate_settings::color_library::{
         MAX_RECENT, MAX_SWATCHES_PER_SET, StoredLibrary, StoredPicked, StoredStop, StoredSwatchSet,
         load_from, save_to,

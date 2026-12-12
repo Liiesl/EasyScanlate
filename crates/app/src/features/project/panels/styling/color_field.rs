@@ -48,6 +48,7 @@
 use easyscanlate_model::{EntryStyle, format_hex_rgba};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState, NumberInput};
@@ -381,7 +382,7 @@ fn swatch(
             .size_full()
             .bg(rgba_to_hsla(rgba))
             .into_any_element(),
-        PickedColor::Gradient { a, b } => h_flex()
+        PickedColor::Gradient { a, b } => div().flex().flex_row()
             .size_full()
             .child(div().flex_1().h_full().bg(rgba_to_hsla(a)))
             .child(div().flex_1().h_full().bg(rgba_to_hsla(b)))
@@ -467,7 +468,6 @@ impl ColorPickerView {
                 match event {
                     SliderEvent::Change(_) => this.on_slider_change(cx),
                     SliderEvent::Release(_) => this.on_slider_release(cx),
-                    _ => {}
                 }
             }));
         }
@@ -499,7 +499,7 @@ impl ColorPickerView {
         cx: &mut App,
         apply: impl FnOnce(&mut StylingPanel, &mut Context<StylingPanel>),
     ) {
-        if let Some(panel) = self.panel.upgrade(cx) {
+        if let Some(panel) = self.panel.upgrade() {
             panel.update(cx, apply);
         }
     }
@@ -683,7 +683,7 @@ impl ColorPickerView {
         shown: String,
         cx: &App,
     ) -> impl IntoElement {
-        h_flex()
+        div().flex().flex_row()
             .items_center()
             .gap_2()
             .child(
@@ -707,7 +707,7 @@ impl ColorPickerView {
 
 impl Render for ColorPickerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(panel) = self.panel.upgrade(cx) else {
+        let Some(panel) = self.panel.upgrade() else {
             return div()
                 .child("Color picker unavailable.")
                 .into_any_element();
@@ -743,7 +743,7 @@ impl Render for ColorPickerView {
             .gap_2();
 
         // Mode toggle + eyedropper.
-        let mut mode_row = h_flex().items_center().gap_2();
+        let mut mode_row = div().flex().flex_row().items_center().gap_2();
         if capable {
             let solid_this = this.clone();
             let gradient_this = this.clone();
@@ -794,7 +794,7 @@ impl Render for ColorPickerView {
                 None => (theme.muted, SharedString::from("…")),
             };
             body = body.child(
-                h_flex()
+                div().flex().flex_row()
                     .items_center()
                     .gap_2()
                     .child(
@@ -859,7 +859,7 @@ impl Render for ColorPickerView {
         } else {
             ("Hex", self.solid_hex.clone())
         };
-        let mut hex_row = h_flex().items_center().gap_2();
+        let mut hex_row = div().flex().flex_row().items_center().gap_2();
         if gradient {
             for (stop, label) in [
                 (GradientStop::Start, "Start"),
@@ -930,11 +930,11 @@ impl Render for ColorPickerView {
                     .overflow_hidden()
                     .border_1()
                     .border_color(border)
-                    .child(h_flex().children(segments)),
+                    .child(div().flex().flex_row().children(segments)),
             );
             if let Some(angle_state) = &self.angle_state {
                 body = body.child(
-                    h_flex()
+                    div().flex().flex_row()
                         .items_center()
                         .gap_2()
                         .child(
@@ -961,7 +961,7 @@ impl Render for ColorPickerView {
             .active_tab
             .min(stored.sets.len().saturating_sub(1));
         body = body.child(picker_title("Library", cx));
-        let mut set_row = h_flex().flex_wrap().gap_1();
+        let mut set_row = div().flex().flex_row().flex_wrap().gap_1();
         for (set_ix, set) in stored.sets.iter().enumerate() {
             let library = self.library.clone();
             set_row = set_row.child(
@@ -1028,14 +1028,14 @@ impl Render for ColorPickerView {
                     .child(library_grid),
             )
             .child({
-                let picker = this.clone();
+                let library = self.library.clone();
                 let current = value.picked();
                 Button::new(("color-picker-add-current", ix))
                     .small()
                     .label("Add current to library")
                     .disabled(!enabled)
                     .on_click(move |_event, _window, cx| {
-                        picker.library.update(cx, |library, cx| {
+                        library.update(cx, |library, cx| {
                             if library.add_to_active_set(current) {
                                 library.persist();
                                 cx.notify();
@@ -1146,14 +1146,14 @@ impl RenderOnce for StyleColorField {
                 .border_1()
                 .border_color(theme.border)
                 .child(
-                    h_flex()
+                    div().flex().flex_row()
                         .size_full()
                         .child(div().flex_1().h_full().bg(rgba_to_hsla(a)))
                         .child(div().flex_1().h_full().bg(rgba_to_hsla(b))),
                 )
                 .into_any_element(),
         };
-        let row = h_flex()
+        let row = div().flex().flex_row()
             .items_center()
             .gap_2()
             .child(swatch)
@@ -1195,7 +1195,7 @@ impl RenderOnce for StyleColorField {
 mod tests {
     use easyscanlate_model::{EntrySource, ImageId, NewEntry, Project, Quad};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    use gpui_kit::{AppContext as _, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
     use super::{
         ColorValue, colorref_to_rgba, eyedropper_available, hsv_to_rgba, lerp_rgba, rgba_to_hsv,
@@ -1324,7 +1324,8 @@ mod tests {
         model: gpui_kit::Entity<ProjectModel>,
     ) -> (gpui_kit::Entity<StylingPanel>, VisualTestContext) {
         cx.update(init_app);
-        cx.add_window_view(|window, cx| StylingPanel::new(window, model, cx))
+        let (panel, vcx) = cx.add_window_view(|window, cx| StylingPanel::new(window, model, cx));
+        (panel, vcx.clone())
     }
 
     fn draw(vcx: &mut VisualTestContext) {
