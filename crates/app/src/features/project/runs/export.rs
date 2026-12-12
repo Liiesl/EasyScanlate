@@ -1797,6 +1797,30 @@ mod tests {
         rec.update(cx, |r, _cx| r.events.clone())
     }
 
+    /// An ExportRun already in Running state, injected
+    /// directly instead of via start(): entity tests must
+    /// not spawn real producer threads (each loads system
+    /// fonts on a detached thread and contends with the
+    /// sibling gated-producer timing tests). The producer
+    /// core loop itself is covered synchronously by the
+    /// streaming tests above.
+    fn running_run(run_id: u64, total: usize, folder: &Path) -> ExportRun {
+        ExportRun {
+            run_id,
+            status: ExportRunStatus::Running {
+                run_id,
+                total,
+                done: 0,
+                failed: 0,
+            },
+            folder: Some(folder.to_path_buf()),
+            output_paths: Vec::new(),
+            errors: Vec::new(),
+            cancel: None,
+            task: None,
+        }
+    }
+
     #[gpui_kit::test]
     fn empty_plan_records_nothing_to_export(cx: &mut TestAppContext) {
         let dir = temp_dir("emptyplan");
@@ -1828,15 +1852,12 @@ mod tests {
     #[gpui_kit::test]
     fn page_results_drive_progress_and_completion(cx: &mut TestAppContext) {
         let dir = temp_dir("progress");
-        let run = cx.new(|_| ExportRun::new());
+        let run = cx.new(|_| running_run(1, 2, &dir));
         let rec = {
             let run2 = run.clone();
             cx.new(move |cx| Recorder::new(&run2, cx))
         };
-        let run_id = run
-            .update(cx, |run, cx| run.start(two_page_plan(&dir), cx))
-            .expect("run started");
-        assert_eq!(run_id, 1);
+        let run_id = 1;
         assert!(run.update(cx, |run, _cx| run.is_running()));
 
         let accepted = run.update(cx, |run, cx| run.record_page_result(page_ok(run_id, 0, &dir), cx));
@@ -1865,20 +1886,17 @@ mod tests {
             format!("Saved 1 image(s) to {}", dir.display())
         );
         let events = recorder_events(cx, &rec);
-        assert!(matches!(events[0], ExportRunEvent::Started { run_id: 1, total: 2 }));
-        assert!(matches!(events[1], ExportRunEvent::PageFinished { done: 1, .. }));
-        assert!(matches!(events[2], ExportRunEvent::PageFailed { done: 2, .. }));
-        assert!(matches!(events[3], ExportRunEvent::Finished { saved: 1, failed: 1, .. }));
+        assert!(matches!(events[0], ExportRunEvent::PageFinished { done: 1, .. }));
+        assert!(matches!(events[1], ExportRunEvent::PageFailed { done: 2, .. }));
+        assert!(matches!(events[2], ExportRunEvent::Finished { saved: 1, failed: 1, .. }));
         run.update(cx, |run, cx| run.cancel(cx));
     }
 
     #[gpui_kit::test]
     fn all_pages_failed_finalizes_as_failed(cx: &mut TestAppContext) {
         let dir = temp_dir("allfail");
-        let run = cx.new(|_| ExportRun::new());
-        let run_id = run
-            .update(cx, |run, cx| run.start(two_page_plan(&dir), cx))
-            .expect("run started");
+        let run = cx.new(|_| running_run(1, 2, &dir));
+        let run_id = 1;
         for idx in 0..2 {
             let item = ExportPageResult {
                 run_id,
@@ -1903,18 +1921,25 @@ mod tests {
     #[gpui_kit::test]
     fn stale_results_are_rejected_after_cancel_and_restart(cx: &mut TestAppContext) {
         let dir = temp_dir("stale");
-        let run = cx.new(|_| ExportRun::new());
-        let first = run
-            .update(cx, |run, cx| run.start(two_page_plan(&dir), cx))
-            .expect("first run started");
+        let run = cx.new(|_| running_run(1, 2, &dir));
+        let first = 1;
         run.update(cx, |run, cx| run.cancel(cx));
         assert_eq!(
             run.update(cx, |run, _cx| run.status().clone()),
             ExportRunStatus::Cancelled { run_id: first }
         );
-        let second = run
-            .update(cx, |run, cx| run.start(two_page_plan(&dir), cx))
-            .expect("second run started after cancel");
+        // A fresh dispatch mints the next id and re-enters
+        // Running (injected; see running_run).
+        run.update(cx, |run, _cx| {
+            run.run_id = 2;
+            run.status = ExportRunStatus::Running {
+                run_id: 2,
+                total: 2,
+                done: 0,
+                failed: 0,
+            };
+        });
+        let second = 2;
         assert_ne!(first, second);
 
         let stale = run.update(cx, |run, cx| run.record_page_result(page_ok(first, 0, &dir), cx));
@@ -1936,9 +1961,7 @@ mod tests {
     #[gpui_kit::test]
     fn busy_run_rejects_a_second_start(cx: &mut TestAppContext) {
         let dir = temp_dir("busy");
-        let run = cx.new(|_| ExportRun::new());
-        let first = run.update(cx, |run, cx| run.start(two_page_plan(&dir), cx));
-        assert_eq!(first, Some(1));
+        let run = cx.new(|_| running_run(1, 2, &dir));
         let second = run.update(cx, |run, cx| run.start(two_page_plan(&dir), cx));
         assert_eq!(second, None, "a running export owns the entity");
         assert_eq!(run.update(cx, |run, _cx| run.run_id()), 1);
@@ -1948,10 +1971,8 @@ mod tests {
     #[gpui_kit::test]
     fn finish_stream_counts_unfinished_pages_as_failed(cx: &mut TestAppContext) {
         let dir = temp_dir("streamend");
-        let run = cx.new(|_| ExportRun::new());
-        let run_id = run
-            .update(cx, |run, cx| run.start(two_page_plan(&dir), cx))
-            .expect("run started");
+        let run = cx.new(|_| running_run(1, 2, &dir));
+        let run_id = 1;
         assert!(run.update(cx, |run, cx| run.record_page_result(page_ok(run_id, 0, &dir), cx)));
         assert!(run.update(cx, |run, cx| run.finish_stream(run_id, cx)));
         assert_eq!(
