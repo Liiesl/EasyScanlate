@@ -994,6 +994,7 @@ impl Render for LayersPanel {
         // (the Iced layer card).
         card = card.child(
             div()
+                .debug_selector(|| "ly04-list-debug".to_string())
                 .relative()
                 .flex_1()
                 .min_h_0()
