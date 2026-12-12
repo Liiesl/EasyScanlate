@@ -86,9 +86,12 @@ use super::panels::results::{ResultsPanel, ResultsPanelEvent};
 pub(crate) use super::panels::layers::{LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR};
 pub(crate) use super::panels::results::{RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR};
 use super::panels::styling::StylingPanel;
+use super::runs::inpaint::InpaintRun;
 use super::runs::segment::SegmentRun;
 use super::runs::style::StyleRun;
 use super::runs::translate::{EntryFailure, TranslateRun};
+use crate::services::engine_dispatch::EngineDispatch;
+use crate::settings_state::SettingsSnapshot;
 // The Styling panel owns its stable persisted name and
 // selector (P4-08); re-exported here so the factory seam
 // and this module's tests keep citing them unchanged.
@@ -1186,6 +1189,13 @@ pub(crate) struct ProjectEditor {
     /// EngineDispatch by the pipeline (#154).
     segment_run: Entity<SegmentRun>,
     _segment_run_observation: Subscription,
+    /// The editor-owned inpaint run entity (issue #152):
+    /// auto/manual/background phases over the shared model
+    /// and page cache. Constructed here with the viewer
+    /// panel's cache; the shell dispatch service attaches
+    /// lazily on the first start (pipeline wiring, #154).
+    inpaint_run: Entity<InpaintRun>,
+    _inpaint_run_observation: Subscription,
     /// Translation-session subscription persisting fresh
     /// provider listings to the offline cache on refresh
     /// (None without a session).
@@ -1323,6 +1333,22 @@ impl ProjectEditor {
         let segment_run = cx.new(|_| SegmentRun::new());
         let segment_run_observation =
             cx.observe(&segment_run, |_this, _run, cx| cx.notify());
+        // Inpaint runs (issue #152): same pattern - the run
+        // entity over the shared model and the viewer panel's
+        // page cache, observed for command policy/chrome. Its
+        // dispatch owner derives from the model entity id, so
+        // each document queues under its own stable owner.
+        let page_cache = viewer_panel
+            .read(cx)
+            .page_list()
+            .read(cx)
+            .cache()
+            .clone();
+        let inpaint_owner =
+            easyscanlate_engine_pool::OwnerId(model.entity_id().as_u64().max(1));
+        let inpaint_run = cx.new(|_| InpaintRun::new(model.clone(), page_cache, inpaint_owner));
+        let inpaint_run_observation =
+            cx.observe(&inpaint_run, |_this, _run, cx| cx.notify());
         let (translation_session_subscription, offline_cache_task) = match &session {
             Some(session_entity) => {
                 let session_for_save = session_entity.clone();
@@ -1384,6 +1410,8 @@ impl ProjectEditor {
             _style_run_observation: style_run_observation,
             segment_run,
             _segment_run_observation: segment_run_observation,
+            inpaint_run,
+            _inpaint_run_observation: inpaint_run_observation,
             _translation_session_subscription: translation_session_subscription,
             _offline_cache_task: offline_cache_task,
             _translation_save_task: None,
@@ -1438,6 +1466,107 @@ impl ProjectEditor {
     #[allow(dead_code)]
     pub(crate) fn style_running(&self, cx: &App) -> bool {
         self.style_run.read(cx).is_running()
+    }
+
+    /// The editor-owned inpaint run entity (issue #152).
+    pub(crate) fn inpaint_run(&self) -> &Entity<InpaintRun> {
+        &self.inpaint_run
+    }
+
+    /// Whether an inpaint run is currently in flight.
+    pub(crate) fn inpaint_running(&self, cx: &App) -> bool {
+        self.inpaint_run.read(cx).is_running()
+    }
+
+    /// Start a whole-project auto inpaint (issue #152) over
+    /// the shell dispatch service with a submit-time settings
+    /// snapshot. Pipeline chaining (#154) calls this; the
+    /// run entity owns backend queues, stitching, and commits.
+    #[allow(dead_code)]
+    pub(crate) fn start_auto_inpaint(
+        &mut self,
+        dispatch: &EngineDispatch,
+        snapshot: &SettingsSnapshot,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let run = self.inpaint_run.clone();
+        run.update(cx, |run, cx| {
+            run.start_auto_from_model(dispatch, snapshot, cx)
+        })
+    }
+
+    /// Start a manual inpaint over the accumulated marquee
+    /// selections: drains them through take_manual_selections
+    /// (the #143 seam) into the run entity, which resolves
+    /// paths and intersecting entry quads. The manual mode
+    /// stays active, as after a legacy start.
+    #[allow(dead_code)]
+    pub(crate) fn start_manual_inpaint(
+        &mut self,
+        dispatch: &EngineDispatch,
+        snapshot: &SettingsSnapshot,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let spans = self.take_manual_selections(cx);
+        let run = self.inpaint_run.clone();
+        run.update(cx, |run, cx| {
+            run.start_manual_from_spans(&spans, dispatch, snapshot, cx)
+        })
+    }
+
+    /// Start the single-entry background stitch for the
+    /// current selection (styling panel Inpaint Background).
+    #[allow(dead_code)]
+    pub(crate) fn start_background_inpaint(
+        &mut self,
+        dispatch: &EngineDispatch,
+        snapshot: &SettingsSnapshot,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let Some((image_id, entry_id)) = self.selected_entry else {
+            return None;
+        };
+        let run = self.inpaint_run.clone();
+        run.update(cx, |run, cx| {
+            run.start_background_from_entry(image_id, entry_id, dispatch, snapshot, cx)
+        })
+    }
+
+    /// Cancel the in-flight inpaint run, if any.
+    #[allow(dead_code)]
+    pub(crate) fn cancel_inpaint(&mut self, cx: &mut Context<Self>) {
+        let run = self.inpaint_run.clone();
+        run.update(cx, |run, cx| run.cancel(cx));
+    }
+
+    /// Delete the inpaint patch at per-page ordinal (layers
+    /// panel addressing), model and cache together.
+    #[allow(dead_code)]
+    pub(crate) fn delete_inpaint_patch(
+        &mut self,
+        image_id: ImageId,
+        ordinal: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let run = self.inpaint_run.clone();
+        run.update(cx, |run, cx| run.delete_patch(image_id, ordinal, cx))
+    }
+
+    /// Repaint the patch at per-page ordinal (replace-on-
+    /// commit; a failed repaint keeps the original patch).
+    #[allow(dead_code)]
+    pub(crate) fn repaint_inpaint_patch(
+        &mut self,
+        image_id: ImageId,
+        ordinal: usize,
+        dispatch: &EngineDispatch,
+        snapshot: &SettingsSnapshot,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let run = self.inpaint_run.clone();
+        run.update(cx, |run, cx| {
+            run.repaint_patch(image_id, ordinal, dispatch, snapshot, cx)
+        })
     }
 
     /// Per-entry failures of the last translation run,
