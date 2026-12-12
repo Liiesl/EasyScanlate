@@ -9,7 +9,9 @@
 //! Styling P4-08);
 //! layout.rs owns the pure three-pane default arrangement
 //! (legacy ratios). P4-02 (#121) adds the project lifecycle:
-//! io.rs owns open/save/save-as, recents, dedup, and the
+//! io owns open/save/save-as (mmtl.rs disk layer),
+//! translation import/export (translation_io.rs,
+//! issue #134), recents, dedup, and the
 //! off-thread load/save tasks against the model;
 //! project_settings.rs owns the title/series/target-profile
 //! snapshot + apply step that persists through the next save.

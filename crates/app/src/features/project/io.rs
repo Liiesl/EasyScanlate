@@ -32,6 +32,12 @@
 //! only, no pixels anywhere) persist their metadata without
 //! pixel payloads.
 //!
+//! Disk layer and translation exchange live in the
+//! submodules: `mmtl` owns load/save serialization
+//! (atomic replace, issue #134) and `translation_io`
+//! owns translation import/export (issue #134); both
+//! are re-exported here for existing consumers.
+//!
 //! Dedup (single-editor skeleton; document tabs are #122): if
 //! the model already holds `path`, opening it again does not
 //! reload - it bumps recency (legacy `bump_opened`) and
@@ -42,115 +48,20 @@
 
 use std::path::{Path, PathBuf};
 
-use easyscanlate_mmtl::InpaintImageData;
 use easyscanlate_model::{ImageId, Project};
 use gpui_kit::{App, AppContext as _, Context, Entity};
 
 use super::model::ProjectModel;
 use super::project_settings::project_title;
 
-/// Retained sidecar files of a loaded project: the extracted
-/// inpaint PNGs plus the opaque temp-dir guard that keeps the
-/// extracted page images on disk for as long as the model
-/// holds them. The guard is boxed `dyn` so this module never
-/// names the `tempfile` type (the app crate has no direct
-/// `tempfile` dependency; `mmtl` owns extraction).
-pub(crate) struct LoadedAssets {
-    inpaint_files: Vec<(ImageId, [f32; 4], PathBuf)>,
-    _temp_guard: Box<dyn Send>,
-}
+pub(crate) mod mmtl;
+pub(crate) mod translation_io;
 
-impl LoadedAssets {
-    /// Extracted inpaint PNG files as
-    /// `(image_id, bounds, png_path)`, decoded back to pixels
-    /// at save time.
-    pub(crate) fn inpaint_files(&self) -> &[(ImageId, [f32; 4], PathBuf)] {
-        &self.inpaint_files
-    }
-}
-
-/// One `.mmtl` loaded off-thread, ready to swap into a
-/// `ProjectModel` (see `replace_loaded_project`).
-pub(crate) struct LoadedProject {
-    pub(crate) project: Project,
-    pub(crate) path: PathBuf,
-    pub(crate) assets: LoadedAssets,
-}
-
-/// Load and extract `.mmtl` at `path` (blocking; call on the
-/// background executor). The returned project keeps its
-/// extracted temp dir alive inside `assets`.
-pub(crate) fn load_project_from_disk(path: &Path) -> Result<LoadedProject, String> {
-    let result = easyscanlate_mmtl::load_mmtl(path)?;
-    Ok(LoadedProject {
-        project: result.project,
-        path: path.to_path_buf(),
-        assets: LoadedAssets {
-            inpaint_files: result.inpaint_files,
-            _temp_guard: Box::new(result.temp_dir),
-        },
-    })
-}
-
-/// Append `.mmtl` when the extension is missing, mirroring
-/// `save_mmtl`'s own rule so the path recorded on the model
-/// always names the file actually written.
-pub(crate) fn normalize_mmtl_path(path: &Path) -> PathBuf {
-    let has_mmtl_ext = path
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        == Some("mmtl".to_string());
-    if has_mmtl_ext {
-        path.to_path_buf()
-    } else {
-        let mut owned = path.as_os_str().to_owned();
-        owned.push(".mmtl");
-        PathBuf::from(owned)
-    }
-}
-
-/// Decode retained inpaint PNG files into the pixel payloads
-/// `save_mmtl` packages. Read/decode failures fail the save
-/// (dirty stays set) instead of silently dropping pixels.
-fn decode_inpaint_files(
-    files: &[(ImageId, [f32; 4], PathBuf)],
-) -> Result<Vec<InpaintImageData>, String> {
-    let mut out = Vec::with_capacity(files.len());
-    for (image_id, bounds, png_path) in files {
-        let img = image::open(png_path)
-            .map_err(|e| format!("read inpaint {png_path:?}: {e}"))?
-            .to_rgba8();
-        let (width, height) = (img.width(), img.height());
-        out.push(InpaintImageData {
-            image_id: *image_id,
-            bounds: *bounds,
-            width,
-            height,
-            rgba: img.into_raw(),
-        });
-    }
-    Ok(out)
-}
-
-/// Save `project` to `dest` (blocking; call on the background
-/// executor), packaging inpaint pixels decoded from the
-/// retained `inpaint_files`. Returns the normalized
-/// destination actually written.
-pub(crate) fn save_project_to_disk(
-    project: &Project,
-    inpaint_files: &[(ImageId, [f32; 4], PathBuf)],
-    dest: &Path,
-) -> Result<PathBuf, String> {
-    let dest = normalize_mmtl_path(dest);
-    // The snapshot clone carries the on-disk identity even for
-    // legacy files with no id yet; the model stamps its own
-    // copy in `save`/`begin_save_as` before snapshotting.
-    let mut project = project.clone();
-    project.ensure_project_id();
-    let inpaint = decode_inpaint_files(inpaint_files)?;
-    easyscanlate_mmtl::save_mmtl(&project, &inpaint, &dest)?;
-    Ok(dest)
-}
+#[allow(unused_imports)]
+pub(crate) use mmtl::{
+    LoadedAssets, LoadedProject, load_project_from_disk, normalize_mmtl_path,
+    save_project_to_disk,
+};
 
 fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
