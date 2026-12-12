@@ -854,10 +854,11 @@ mod tests {
         let (view, _session, _settings, vcx) = mount_view(cx);
         vcx.simulate_resize(size(px(1024.), px(600.)));
         vcx.update(|window, cx| window.render_frame(cx));
-        // Legacy scale::s is base_px / 12 * ui_font_size; the theme
-        // rem is that size, so derive the expected insets from it
-        // instead of assuming the default 12pt.
-        let rem = vcx.update(|_window, cx| f32::from(cx.theme().font_size));
+        // Legacy scale::s is base_px / 12 * the UI font size, which
+        // the kit Root applies as the window rem. The test mounts the
+        // view directly (no Root), so read the window rem that the
+        // rendered design_rems lengths actually resolved against.
+        let rem = vcx.update(|window, _cx| f32::from(window.rem_size()));
         let welcome_inset = rem + 1.0;
         let model_inset = 8.0 / 12.0 * rem + 1.0;
         let card_inset = 10.0 / 12.0 * rem + 1.0;
