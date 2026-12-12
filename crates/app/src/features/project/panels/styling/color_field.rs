@@ -1345,6 +1345,7 @@ impl RenderOnce for StyleColorField {
             None
         } else {
             let alpha_state = states.alpha.clone();
+            let scroll_alpha = alpha_state.clone();
             let scroll_panel = panel.clone();
             Some(
                 div()
@@ -1356,7 +1357,7 @@ impl RenderOnce for StyleColorField {
                         if let Some(delta) = wheel_step(event, window, 1.0, 10.0) {
                             step_color_alpha(
                                 &scroll_panel,
-                                &alpha_state,
+                                &scroll_alpha,
                                 kind,
                                 delta,
                                 window,
@@ -1381,6 +1382,7 @@ impl RenderOnce for StyleColorField {
         let angle_editor = if gradient {
             states.angle.as_ref().map(|angle| {
                 let angle_state = angle.clone();
+                let scroll_angle = angle_state.clone();
                 let scroll_panel = panel.clone();
                 div()
                     .id(("style-color-angle", ix))
@@ -1391,7 +1393,7 @@ impl RenderOnce for StyleColorField {
                         if let Some(delta) = wheel_step(event, window, 1.0, 15.0) {
                             step_color_angle(
                                 &scroll_panel,
-                                &angle_state,
+                                &scroll_angle,
                                 kind,
                                 delta,
                                 window,
