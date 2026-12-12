@@ -35,12 +35,19 @@
 
 use std::rc::Rc;
 
-use gpui_kit::InteractiveElement as _;
+// Explicit imports only (no 'gpui_kit::*' glob): the glob brings
+// gpui's 'test' attribute macro into scope, which shadows the
+// builtin '#[test]' on the pure tests below (CI run 48946767743:
+// "recursion limit reached while expanding `#[test]`"). Files
+// mixing plain and gpui tests import explicitly (io.rs precedent).
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::dialog::DialogId;
-use gpui_kit::*;
+use gpui_kit::{
+    App, InteractiveElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
+    px,
+};
 
 /// Debug selector wrapping the dialog body text.
 pub(crate) const ERROR_MESSAGE_SELECTOR: &str = "platform-error-message";
@@ -285,7 +292,10 @@ mod tests {
     use std::rc::Rc;
 
     use gpui_kit::TestWindowExt as _;
-    use gpui_kit::{TestAppContext, VisualTestContext};
+    use gpui_kit::{
+        Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
+        VisualTestContext,
+    };
 
     use super::*;
 
