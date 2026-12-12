@@ -49,6 +49,12 @@ gpui-kit = { workspace = true }
 # are built from image::Frame, so the already-workspace-pinned image
 # crate is a direct dependency (same 0.25 line GPUI itself uses).
 image = { workspace = true }
+# Raster export (features/project/runs/export.rs, issue #153): the
+# tiny-skia rasterizer kept from the legacy exporter plus cosmic-text
+# glyph rasterization for entry text. Both are already workspace /
+# lockfile staples of the legacy binary; no Iced types are involved.
+tiny-skia = { workspace = true }
+cosmic-text = { workspace = true }
 rfd = { workspace = true }
 open = { workspace = true }
 serde_json = { workspace = true }
