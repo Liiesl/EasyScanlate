@@ -59,14 +59,15 @@
 //! (tabs/) for the remaining tabs. While a search query is
 //! active it renders the registry-filtered tab bodies
 //! instead (#355, legacy `global_search_filtered` parity):
-//! every module with a matching descriptor draws its real
-//! cards and live controls, gated by the same descriptor
-//! filter so unrelated cards stay out. The retained
-//! entities receive that filter through
-//! `set_search_filter` before they render; no element is
-//! pre-built for search and the query stays in the input,
-//! so matches are edited in place rather than turned into
-//! a navigation index.
+//! every module matching the query (a static descriptor, or
+//! the module's own dynamic matcher -- Translation's provider
+//! catalogue and docs links, #356) draws its real cards and
+//! live controls, gated by the same filter so unrelated cards
+//! stay out. The retained entities receive that filter
+//! through `set_search_filter` before they render; no
+//! element is pre-built for search and the query stays in the
+//! input, so matches are edited in place rather than turned
+//! into a navigation index.
 
 use std::cell::Cell;
 
@@ -545,7 +546,7 @@ impl SettingsView {
         // before this frame's child renders (#355).
         self.sync_search_filter((!query.is_empty()).then(|| query.clone()), cx);
         if !query.is_empty() {
-            let matches = registry::search_fields(&query);
+            let matches = registry::search_tabs(&query);
             if matches.is_empty() {
                 body = body.child(
                     div()
@@ -565,13 +566,13 @@ impl SettingsView {
                                 .text_xs()
                                 .text_color(muted)
                                 .child(
-                                    "Try a different term \u{2014} e.g. font, OCR, inpaint, translation.",
+                                    "Try a different term \u{2014} e.g. font, OCR, inpaint, translation, project.",
                                 ),
                         ),
                 );
             } else {
                 for registered in tabs::REGISTERED_TABS {
-                    if registry::filter_fields(registered.descriptors, &query).is_empty() {
+                    if !registered.matches_query(&query) {
                         continue;
                     }
                     body = match registered.id {
@@ -580,6 +581,7 @@ impl SettingsView {
                         "inpaint" => body.child(self.inpaint_tab.clone()),
                         "styling" => body.child(self.styling_tab.clone()),
                         "translation" => body.child(self.translation_tab.clone()),
+                        "project" => body.child(self.project_tab.clone()),
                         "advanced" => body.child(self.advanced_tab.clone()),
                         _ => body,
                     };
@@ -907,6 +909,87 @@ mod tests {
         assert!(
             vcx.debug_bounds("general-autosave-enabled").is_none(),
             "a module with no matching descriptor does not draw"
+        );
+    }
+
+    /// ST-02 (#356) search coverage: the legacy Project terms
+    /// draw the real Project body, and provider names,
+    /// recommended descriptions/docs, and the Manage Models
+    /// Options card are all searchable through the live
+    /// Translation body.
+    #[gpui_kit::test]
+    fn search_covers_project_and_translation_catalog_terms(cx: &mut TestAppContext) {
+        use super::super::tabs::project::PROJECT_TAB_EMPTY_SELECTOR;
+        use super::super::tabs::translation::TRANSLATION_OPTIONS_SELECTOR;
+
+        cx.update(crate::bootstrap::init_app);
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let settings = default_settings(cx);
+            let translation_session = default_translation_session(cx);
+            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let search_input = view.read_with(vcx, |view, _cx| view.search().input().clone());
+        let set_query = |query: &str, vcx: &mut VisualTestContext| {
+            let query = query.to_string();
+            vcx.update(|window, cx| {
+                search_input.update(cx, |state, cx| {
+                    state.set_value(query, window, cx);
+                });
+            });
+            vcx.update(|window, cx| window.render_frame(cx));
+        };
+
+        // Project: the legacy series-card terms draw the real
+        // Project body instead of the no-match state.
+        set_query("series", vcx);
+        assert!(
+            vcx.debug_bounds(PROJECT_TAB_EMPTY_SELECTOR).is_some(),
+            "the project series card must draw for its legacy term"
+        );
+        assert!(
+            vcx.debug_bounds(TRANSLATION_OPTIONS_SELECTOR).is_none(),
+            "unrelated translation cards stay out"
+        );
+
+        // Translation provider names: only the matching row is
+        // drawn (legacy provider_matches on id + name).
+        set_query("deepseek", vcx);
+        assert!(
+            vcx.debug_bounds("translation-provider:deepseek")
+                .is_some(),
+            "a provider name must find its row"
+        );
+        assert!(
+            vcx.debug_bounds("translation-provider:openai")
+                .is_none(),
+            "non-matching provider rows stay filtered out"
+        );
+        assert!(
+            vcx.debug_bounds(PROJECT_TAB_EMPTY_SELECTOR).is_none(),
+            "project cards stay out of an unrelated query"
+        );
+
+        // Recommended descriptions and Docs links find their
+        // rows through the live catalogue.
+        set_query("docs", vcx);
+        assert!(
+            vcx.debug_bounds("translation-recommended:kilo")
+                .is_some(),
+            "the recommended Docs link must make its row searchable"
+        );
+        assert!(
+            vcx.debug_bounds("translation-provider:deepseek")
+                .is_none(),
+            "provider rows without a docs match stay out"
+        );
+
+        // The legacy Options card terms (including the Manage
+        // Models action) draw the Options section.
+        set_query("manage models", vcx);
+        assert!(
+            vcx.debug_bounds(TRANSLATION_OPTIONS_SELECTOR).is_some(),
+            "Manage Models must find the translation Options card"
         );
     }
 
