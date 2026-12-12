@@ -3339,6 +3339,9 @@ mod tests {
 
         cx.update(init_app);
         let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        // Skip the onboarding gate so the document's editor (and its
+        // open splash) is the hosted view, as on a completed install.
+        shell.update(cx, |shell, cx| shell.set_onboarding_completed_override(true, cx));
         cx.update(|window, cx| window.render_frame(cx));
         let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
         create_document_tab(cx, &shell_focus);
