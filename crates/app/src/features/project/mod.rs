@@ -37,6 +37,7 @@
 //! the editor mounts around the dock and feeds from snapshots;
 //! see those modules.
 
+pub(crate) mod color_library;
 pub(crate) mod commands;
 pub(crate) mod decode_scheduler;
 pub(crate) mod editor_view;

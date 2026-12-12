@@ -35,10 +35,12 @@
 //! equal to the snapshot and is ignored.
 //!
 //! Rendering splits into `RenderOnce` sections
-//! (`sections.rs`), the font picker (`font.rs`), and the
-//! preset strip (`presets.rs`); color rows are hex-text
-//! fields for now and are replaced by the custom picker
-//! in #128 without touching this state or the commit path.
+//! (`sections.rs`), the font picker (`font.rs`), the
+//! preset strip (`presets.rs`), and the custom color
+//! picker (`color_field.rs`, issue #128): each color
+//! row is a `StyleColorField` whose popover edits the
+//! retained hex/angle states below through the same
+//! setters, backed by the shared `ColorLibrary`.
 
 use easyscanlate_model::{
     CapsMode, EntryId, EntryStyle, TextAlign, format_hex_rgba, parse_hex_rgba,
@@ -50,12 +52,15 @@ use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
+use crate::features::project::color_library::ColorLibrary;
 use crate::features::project::model::ProjectModel;
 
+pub(crate) mod color_field;
 pub(crate) mod font;
 pub(crate) mod presets;
 pub(crate) mod sections;
 
+use color_field::ColorPickerView;
 use font::FontComboboxState;
 use sections::{ColorKind, ColorSection, FormatAlignRow, ShadowSection, TrailingNumber, TypographySection};
 
@@ -218,6 +223,12 @@ pub(crate) struct StylingPanel {
     /// Slot whose Replace/Remove actions are shown under
     /// the grid (right-click, or click on an empty slot).
     preset_menu_index: Option<usize>,
+    /// One retained custom color picker per color field
+    /// (Fill/Stroke/Background/Shadow by ColorKind::ix),
+    /// created once in new over the shared library.
+    /// The pickers hold weak back-references to this
+    /// panel, so this strong ownership cannot cycle.
+    color_pickers: [Entity<ColorPickerView>; 4],
     _subscriptions: Vec<Subscription>,
 }
 
@@ -278,6 +289,63 @@ impl StylingPanel {
             shadow_color: hex_state(window, cx, default.shadow_color),
             font_combobox,
         };
+
+        // One retained picker per color field over the
+        // shared library (created once here; the weak
+        // self-reference avoids an ownership cycle). The
+        // shadow picker is solid-only (angle_state: None).
+        let color_library = ColorLibrary::shared(cx);
+        let weak_panel = cx.weak_entity();
+        let color_pickers = [
+            cx.new(|cx| {
+                ColorPickerView::new(
+                    cx,
+                    weak_panel.clone(),
+                    ColorKind::Fill,
+                    color_library.clone(),
+                    controls.text_color.clone(),
+                    controls.gradient_a.clone(),
+                    controls.gradient_b.clone(),
+                    Some(controls.gradient_angle.clone()),
+                )
+            }),
+            cx.new(|cx| {
+                ColorPickerView::new(
+                    cx,
+                    weak_panel.clone(),
+                    ColorKind::Stroke,
+                    color_library.clone(),
+                    controls.stroke_color.clone(),
+                    controls.stroke_gradient_a.clone(),
+                    controls.stroke_gradient_b.clone(),
+                    Some(controls.stroke_gradient_angle.clone()),
+                )
+            }),
+            cx.new(|cx| {
+                ColorPickerView::new(
+                    cx,
+                    weak_panel.clone(),
+                    ColorKind::Background,
+                    color_library.clone(),
+                    controls.bg_color.clone(),
+                    controls.bg_gradient_a.clone(),
+                    controls.bg_gradient_b.clone(),
+                    Some(controls.bg_gradient_angle.clone()),
+                )
+            }),
+            cx.new(|cx| {
+                ColorPickerView::new(
+                    cx,
+                    weak_panel.clone(),
+                    ColorKind::Shadow,
+                    color_library.clone(),
+                    controls.shadow_color.clone(),
+                    controls.shadow_color.clone(),
+                    controls.shadow_color.clone(),
+                    None,
+                )
+            }),
+        ];
 
         let mut subscriptions: Vec<Subscription> = Vec::new();
         subscriptions.push(cx.subscribe_in(
@@ -356,6 +424,7 @@ impl StylingPanel {
             fonts_cache: fonts,
             presets: easyscanlate_settings::get(|s| s.style_presets.clone()),
             preset_menu_index: None,
+            color_pickers,
             _subscriptions: subscriptions,
         }
     }
@@ -368,6 +437,22 @@ impl StylingPanel {
     /// The entry the working copy is bound to, if any.
     pub(crate) fn bound_entry(&self) -> Option<EntryId> {
         self.bound_entry
+    }
+
+    /// The retained custom picker for one color field
+    /// (created once in new; the sections render it
+    /// inside the field's popover).
+    pub(crate) fn color_picker(&self, kind: ColorKind) -> Entity<ColorPickerView> {
+        self.color_pickers[kind.ix()].clone()
+    }
+
+    /// Request a control re-sync on the next render
+    /// (the picker calls this after discrete applies so
+    /// retained hex/angle texts follow the working copy;
+    /// the sync's Change echoes are absorbed by the
+    /// setters' equality guards).
+    pub(crate) fn request_control_sync(&mut self) {
+        self.needs_sync = true;
     }
 
     /// The working style copy (uncommitted edits included).
