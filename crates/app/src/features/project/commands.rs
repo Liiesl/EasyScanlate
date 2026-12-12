@@ -126,6 +126,11 @@ pub(crate) enum ProjectCommandEvent {
     /// there instead of leaving the retained selection (RES-03: the
     /// not-connected translate bar jumps to Translation).
     OpenSettingsRequested { tab: Option<SettingsTab> },
+    /// Open the shell-owned Manage Models dialog above Settings
+    /// (RES-04, #449): the translate bar's model-dropdown
+    /// footer reports the legacy `ManageModelsOpen` intent here
+    /// because the editor cannot reach the Root dialog layer.
+    ManageModelsRequested,
     /// Open the picked `.mmtl` path as its own document tab. The
     /// editor only picks the file; the shell owns tab placement
     /// (dedup plus the P4-02 loader), so OpenProject never replaces
