@@ -4415,6 +4415,55 @@ mod tests {
         );
     }
 
+    /// DL-02: the destructive close action keeps the legacy danger
+    /// variant and still executes - clicking Close Without Saving on a
+    /// dirty per-tab close drops the tab.
+    #[gpui_kit::test]
+    fn close_without_saving_drops_the_dirty_tab(cx: &mut TestAppContext) {
+        use super::close_guard::CLOSE_WITHOUT_SELECTOR;
+        use super::tab_bar::DocumentTabId;
+        use gpui_kit::{Modifiers, MouseButton};
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(&*vcx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(&mut vcx, &shell_focus);
+        let model = shell
+            .read_with(&*vcx, |shell, _cx| shell.document_tab_model(0))
+            .expect("tab model exists");
+        model.update(&mut vcx, |m, cx| {
+            m.mark_saved(std::path::PathBuf::from("chapter.mmtl"), cx);
+        });
+        mark_document_dirty(&model, &mut vcx);
+
+        shell.update(&mut vcx, |shell, cx| {
+            shell.close_document_tab(DocumentTabId(1), cx);
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let discard = vcx
+            .debug_bounds(CLOSE_WITHOUT_SELECTOR)
+            .expect("Close Without Saving is drawn");
+        vcx.simulate_mouse_down(discard.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(discard.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert_eq!(
+            shell.read_with(&*vcx, |shell, _cx| shell.document_tab_count()),
+            0,
+            "Close Without Saving drops the dirty tab"
+        );
+        assert!(
+            shell
+                .read_with(&*vcx, |shell, _cx| shell.close_pending().is_none()),
+            "the pending close clears"
+        );
+    }
+
     /// App-level Explorer drop (P7-02, #157): a dropped .mmtl
     /// opens through the pending-open funnel (a second drop of
     /// the same path dedup-activates instead of a new tab), an
