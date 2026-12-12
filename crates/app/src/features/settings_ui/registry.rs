@@ -468,10 +468,11 @@ mod tests {
     fn production_registry_search_covers_the_filled_tab_slices() {
         // #110 registers the mechanism; per-tab issues fill
         // slices in place. General (#111), OCR (#112),
-        // Inpaint (#113), and Advanced (#116) have landed,
-        // so production search returns their descriptors in
-        // registration order (general, then OCR, then
-        // Inpaint, then Advanced) and nothing else yet.
+        // Inpaint (#113), Styling (#114), and Advanced
+        // (#116) have landed, so production search returns
+        // their descriptors in registration order (general,
+        // OCR, Inpaint, Styling, then Advanced) and nothing
+        // else yet.
         let mut expected_ids: Vec<&str> =
             crate::features::settings_ui::tabs::general::DESCRIPTORS
                 .iter()
@@ -489,6 +490,13 @@ mod tests {
             "auto_inpaint_model",
             "inpaint_backend",
             "inpaint_radius",
+        ]);
+        expected_ids.extend(
+            crate::features::settings_ui::tabs::styling::DESCRIPTORS
+                .iter()
+                .map(|d| d.id),
+        );
+        expected_ids.extend([
             "models_dir",
             "autosave_root",
             "config_file_path",
@@ -503,8 +511,9 @@ mod tests {
             search_fields("font").iter().any(|d| d.id == "ui_font_size"),
             "filled general fields must be findable by search"
         );
-        assert_eq!(search_fields("radius").len(), 1);
+        assert_eq!(search_fields("radius").len(), 2);
         assert_eq!(search_fields("radius")[0].id, "inpaint_radius");
+        assert_eq!(search_fields("radius")[1].id, "style_bg_radius");
         // Advanced slice (#116): both Updates-home fields
         // match the tab label, the four Advanced-home
         // fields match theirs.
