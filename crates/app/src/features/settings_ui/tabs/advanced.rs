@@ -108,7 +108,6 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
@@ -2211,7 +2210,8 @@ mod tests {
         // up, and the profile text arrives only through import.
         let (target_project, target_ids) = sample_project(false);
         assert_eq!(target_ids, ids, "fixture ids align across models");
-        let target = cx.new(|_| ProjectModel::new(target_project));
+        let target =
+            vcx.update(|_window, cx| cx.new(|_| ProjectModel::new(target_project)));
         vcx.update(|window, cx| {
             tab.update(cx, |tab, cx| {
                 tab.set_project(window, Some(target.clone()), cx);
