@@ -40,12 +40,16 @@
 //! picker (`color_field.rs`, issue #128): each color
 //! row is a `StyleColorField` whose popover edits the
 //! retained hex/angle states below through the same
-//! setters, backed by the shared `ColorLibrary`.
+//! setters, backed by the shared `ColorLibrary`. The
+//! Background section also hosts the "Inpaint Background"
+//! split control (issue #263): its action half reports a
+//! start intent to the editor, and its backend menu
+//! persists the default through the shell settings entity.
 
 use easyscanlate_model::{
     CapsMode, EntryId, EntryStyle, TextAlign, format_hex_rgba, parse_hex_rgba,
 };
-use easyscanlate_settings::StylePresets;
+use easyscanlate_settings::{InpaintBackend, StylePresets};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
@@ -59,6 +63,7 @@ use gpui_kit::*;
 
 use crate::features::project::color_library::ColorLibrary;
 use crate::features::project::model::ProjectModel;
+use crate::settings_state::SettingsState;
 
 pub(crate) mod color_field;
 pub(crate) mod font;
@@ -68,7 +73,10 @@ pub(crate) mod sections;
 use color_field::ColorPickerView;
 use font::FontComboboxState;
 use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, EDITOR_CARD_TOP};
-use sections::{ColorKind, ColorSection, FormatAlignRow, ShadowSection, TrailingNumber, TypographySection};
+use sections::{
+    ColorKind, ColorSection, FormatAlignRow, InpaintBackgroundControl, ShadowSection,
+    TrailingNumber, TypographySection,
+};
 
 /// Stable persisted name of the Styling panel. Once
 /// chosen, never change it: saved Dock layouts key on it
@@ -79,6 +87,15 @@ pub(crate) const STYLING_PANEL_NAME: &str = "StylingPanel";
 pub(crate) const STYLING_PANEL_SELECTOR: &str = "project-editor-styling-panel";
 /// Empty-selection hint (legacy panel copy).
 const NO_SELECTION_HINT: &str = "Select a text entry in the image to style it.";
+
+/// Semantic events the panel reports to its owner (the
+/// editor), which owns the engine wiring and run entities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StylingPanelEvent {
+    /// The Inpaint Background action half was pressed with a
+    /// bound entry and no busy run (issue #263).
+    InpaintBackgroundRequested,
+}
 
 /// Retained per-control states, created once in
 /// `StylingPanel::new` and rendered by the sections.
@@ -229,6 +246,15 @@ pub(crate) struct StylingPanel {
     /// Slot whose Replace/Remove actions are shown under
     /// the grid (right-click, or click on an empty slot).
     preset_menu_index: Option<usize>,
+    /// Inpaint Background control state (issue #263), pushed
+    /// by the editor before it renders the dock: the default
+    /// backend and whether a bulk run gates the action.
+    inpaint_backend: InpaintBackend,
+    inpaint_busy: bool,
+    /// Shell settings entity for persisting the backend menu
+    /// selection (None on standalone panels, which fall back
+    /// to the process-wide settings store).
+    settings: Option<Entity<SettingsState>>,
     /// One retained custom color picker per color field
     /// (Fill/Stroke/Background/Shadow by ColorKind::ix),
     /// created once in new over the shared library.
@@ -430,6 +456,9 @@ impl StylingPanel {
             fonts_cache: fonts,
             presets: easyscanlate_settings::get(|s| s.style_presets.clone()),
             preset_menu_index: None,
+            inpaint_backend: easyscanlate_settings::get(|s| s.inpaint_backend),
+            inpaint_busy: false,
+            settings: None,
             color_pickers,
             _subscriptions: subscriptions,
         }
@@ -443,6 +472,77 @@ impl StylingPanel {
     /// The entry the working copy is bound to, if any.
     pub(crate) fn bound_entry(&self) -> Option<EntryId> {
         self.bound_entry
+    }
+
+    /// Replace the Inpaint Background control's pushed state.
+    /// Called at the top of the editor render with the
+    /// current backend and bulk-busy flag; never notifies
+    /// because that render is already building this frame.
+    pub(crate) fn set_inpaint_state(
+        &mut self,
+        backend: InpaintBackend,
+        busy: bool,
+        settings: Option<Entity<SettingsState>>,
+    ) {
+        self.inpaint_backend = backend;
+        self.inpaint_busy = busy;
+        self.settings = settings;
+    }
+
+    /// The default backend the split control's face names.
+    pub(crate) fn inpaint_backend(&self) -> InpaintBackend {
+        self.inpaint_backend
+    }
+
+    /// Whether a bulk run currently gates the Inpaint
+    /// Background control (pushed by the editor).
+    pub(crate) fn inpaint_busy(&self) -> bool {
+        self.inpaint_busy
+    }
+
+    /// Whether the Inpaint Background action half can start:
+    /// an entry must be bound and no bulk run may be in flight.
+    pub(crate) fn can_inpaint_background(&self) -> bool {
+        self.bound_entry.is_some() && !self.inpaint_busy
+    }
+
+    /// Inpaint Background press handler: gate on the bound
+    /// entry and busy state, then report the intent to the
+    /// editor, which owns the engine wiring and the run entity.
+    pub(crate) fn request_inpaint_background(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.can_inpaint_background() {
+            return false;
+        }
+        cx.emit(StylingPanelEvent::InpaintBackgroundRequested);
+        true
+    }
+
+    /// Backend menu selection (legacy select-only): remember
+    /// the backend and persist it, so the editor's next submit
+    /// snapshot starts the chosen backend. Writes through the
+    /// shell settings entity when bound; standalone panels
+    /// fall back to the process-wide store.
+    pub(crate) fn select_inpaint_backend(
+        &mut self,
+        backend: InpaintBackend,
+        cx: &mut Context<Self>,
+    ) {
+        if self.inpaint_backend != backend {
+            self.inpaint_backend = backend;
+            cx.notify();
+        }
+        match &self.settings {
+            Some(settings) => {
+                let _ = crate::features::settings_ui::write::write_settings(
+                    settings,
+                    cx,
+                    |s| s.inpaint_backend = backend,
+                );
+            }
+            None => {
+                let _ = easyscanlate_settings::modify(|s| s.inpaint_backend = backend);
+            }
+        }
     }
 
     /// The retained custom picker for one color field
@@ -905,6 +1005,7 @@ impl StylingPanel {
     }
 }
 
+impl EventEmitter<StylingPanelEvent> for StylingPanel {}
 impl EventEmitter<PanelEvent> for StylingPanel {}
 
 impl Focusable for StylingPanel {
@@ -1040,15 +1141,12 @@ impl Render for StylingPanel {
                     state: controls.bg_radius.clone(),
                 }),
             ))
-            .child(
-                Button::new("styling-inpaint-background")
-                    .small()
-                    .icon(IconName::Eraser)
-                    .label("Inpaint Background (LaMa)")
-                    .tooltip("Inpaint background")
-                    .disabled(!enabled)
-                    .w_full(),
-            )
+            .child(InpaintBackgroundControl::new(
+                self.inpaint_backend(),
+                enabled,
+                self.inpaint_busy(),
+                panel.clone(),
+            ))
             .child(presets::PresetsGrid::new(
                 self.presets.as_slice().to_vec(),
                 enabled,
@@ -1109,9 +1207,12 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Entity, Subscription, TestAppContext, VisualTestContext};
 
+    use easyscanlate_settings::InpaintBackend;
+
     use super::{HexField, NumberField, StylingPanel, fmt_num, normalize_angle};
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
+    use crate::settings_state::SettingsState;
 
     /// Model-event recorder: counts `EntryStyleUpdated`
     /// deliveries per entry id.
@@ -1206,6 +1307,35 @@ mod tests {
         id: easyscanlate_model::EntryId,
     ) -> EntryStyle {
         model.update(cx, |model, _cx| model.project().entry_style(id))
+    }
+
+    /// Styling-panel event recorder: every semantic event the
+    /// panel reports to its owner.
+    struct StylingEventRecorder {
+        events: Vec<super::StylingPanelEvent>,
+        _subscription: Subscription,
+    }
+
+    impl StylingEventRecorder {
+        fn new(panel: &Entity<StylingPanel>, cx: &mut gpui_kit::Context<Self>) -> Self {
+            let subscription = cx.subscribe(
+                panel,
+                |this, _panel, event: &super::StylingPanelEvent, _cx| {
+                    this.events.push(*event);
+                },
+            );
+            Self {
+                events: Vec::new(),
+                _subscription: subscription,
+            }
+        }
+    }
+
+    fn styling_events(
+        cx: &mut TestAppContext,
+        recorder: &Entity<StylingEventRecorder>,
+    ) -> Vec<super::StylingPanelEvent> {
+        recorder.update(cx, |recorder, _cx| recorder.events.clone())
     }
 
     /// Acceptance: edits accumulate in the working copy
@@ -1428,6 +1558,132 @@ mod tests {
         );
         panel.update(cx, |panel, cx| panel.remove_preset(first_empty, cx));
         assert_eq!(panel.update(cx, |panel, _cx| panel.presets.get(first_empty)), None);
+    }
+
+    /// Acceptance (#263): the Inpaint Background action half
+    /// only reports a start intent with a bound entry, and the
+    /// pushed busy state gates it until the run finishes.
+    #[gpui_kit::test]
+    fn inpaint_background_press_requires_selection_and_idle(cx: &mut TestAppContext) {
+        let (model, _image, ids) = model_with_two_entries(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+        let recorder = cx.new(|cx| StylingEventRecorder::new(&panel, cx));
+
+        // No selection: the press is inert (legacy split control
+        // fell back to a disabled button).
+        assert!(!panel.update(cx, |panel, cx| panel.request_inpaint_background(cx)));
+        assert!(styling_events(cx, &recorder).is_empty());
+
+        // A bound entry with no busy run reports the intent once.
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[0]), cx));
+        assert!(panel.update(cx, |panel, cx| panel.request_inpaint_background(cx)));
+        assert_eq!(
+            styling_events(cx, &recorder),
+            vec![super::StylingPanelEvent::InpaintBackgroundRequested]
+        );
+
+        // Busy: the whole control is disabled until the run ends.
+        panel.update(cx, |panel, _cx| {
+            panel.set_inpaint_state(InpaintBackend::Harmonic, true, None);
+        });
+        assert!(!panel.update(cx, |panel, _cx| panel.can_inpaint_background()));
+        assert!(!panel.update(cx, |panel, cx| panel.request_inpaint_background(cx)));
+        assert_eq!(styling_events(cx, &recorder).len(), 1);
+
+        // Idle again: the press resumes.
+        panel.update(cx, |panel, _cx| {
+            panel.set_inpaint_state(InpaintBackend::Harmonic, false, None);
+        });
+        assert!(panel.update(cx, |panel, cx| panel.request_inpaint_background(cx)));
+        assert_eq!(styling_events(cx, &recorder).len(), 2);
+    }
+
+    /// Acceptance (#263): the backend menu is select-only and
+    /// persists the chosen default through the shell settings
+    /// entity; the face names the selected backend and the
+    /// selection survives later renders.
+    #[gpui_kit::test]
+    fn inpaint_backend_menu_persists_selection(cx: &mut TestAppContext) {
+        let original = easyscanlate_settings::get(|s| s.clone());
+        // Seed a known backend in the entity so the menu write
+        // is observable regardless of the user's store value.
+        let mut seeded = original.clone();
+        seeded.inpaint_backend = InpaintBackend::Harmonic;
+        let (model, _image, _ids) = model_with_two_entries(cx);
+        let settings = cx.new(|_| SettingsState::new(seeded));
+        let (panel, mut vcx) = panel_on(cx, model);
+        draw(&mut vcx);
+        panel.update(cx, |panel, _cx| {
+            panel.set_inpaint_state(InpaintBackend::Harmonic, false, Some(settings.clone()));
+        });
+        draw(&mut vcx);
+        assert_eq!(
+            panel.read_with(cx, |panel, _cx| panel.inpaint_backend()),
+            InpaintBackend::Harmonic
+        );
+
+        // Menu selection updates the face and the settings entity.
+        panel.update(cx, |panel, cx| {
+            panel.select_inpaint_backend(InpaintBackend::Lama, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            panel.read_with(cx, |panel, _cx| panel.inpaint_backend()),
+            InpaintBackend::Lama
+        );
+        assert_eq!(
+            panel.read_with(cx, |panel, _cx| {
+                super::sections::inpaint_face_label(panel.inpaint_backend())
+            }),
+            "Inpaint Background (LaMa)"
+        );
+        assert_eq!(
+            settings.read_with(cx, |state, _cx| state.settings().inpaint_backend),
+            InpaintBackend::Lama
+        );
+        assert_eq!(
+            easyscanlate_settings::get(|s| s.inpaint_backend),
+            InpaintBackend::Lama,
+            "the menu selection reached the persisted store"
+        );
+
+        // Persists across a later render (the menu selection is
+        // retained, not rebuilt from a stale snapshot).
+        draw(&mut vcx);
+        assert_eq!(
+            panel.read_with(cx, |panel, _cx| panel.inpaint_backend()),
+            InpaintBackend::Lama
+        );
+
+        let _ = easyscanlate_settings::modify(|s| *s = original);
+    }
+
+    /// The split control's face spells every backend the way
+    /// the legacy PanelBackend display did.
+    #[test]
+    fn inpaint_face_labels_match_legacy_backends() {
+        use super::sections::inpaint_face_label;
+        assert_eq!(
+            inpaint_face_label(InpaintBackend::Harmonic),
+            "Inpaint Background (Harmonic)"
+        );
+        assert_eq!(
+            inpaint_face_label(InpaintBackend::Telea),
+            "Inpaint Background (Telea)"
+        );
+        assert_eq!(
+            inpaint_face_label(InpaintBackend::Lama),
+            "Inpaint Background (LaMa)"
+        );
+        assert_eq!(
+            inpaint_face_label(InpaintBackend::Aot),
+            "Inpaint Background (AOT-GAN)"
+        );
+        assert_eq!(
+            inpaint_face_label(InpaintBackend::ShiftMap),
+            "Inpaint Background (ShiftMap)"
+        );
     }
 
     #[test]

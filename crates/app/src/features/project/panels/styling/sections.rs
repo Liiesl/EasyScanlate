@@ -33,19 +33,23 @@
 //! repeated in the panel setters). Deliberate deviations:
 //! bold/italic are not gated on per-family face support
 //! (GPUI shaping has no loaded-face inventory here; the
-//! flags are stored and applied), and the legacy
-//! "Inpaint Background" split button is not rendered
-//! (inpaint runs are the Actions issues' scope, #124).
+//! flags are stored and applied). The legacy "Inpaint
+//! Background" split button is rendered here (issue #263)
+//! over the #250 engine wiring: its action half starts the
+//! bound entry's background stitch, and its caret menu
+//! persists the default backend without starting a run.
 
 use easyscanlate_model::{CapsMode, EntryStyle, TextAlign};
+use easyscanlate_settings::InpaintBackend;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, DropdownButton};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputState, NumberInput};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::*;
 
 use super::StyleControls;
@@ -658,5 +662,109 @@ impl RenderOnce for ShadowSection {
                         ),
                     ),
             )
+    }
+}
+
+/// Legacy backend menu order (the Iced background section):
+/// the five backends in the order that menu listed them.
+const INPAINT_BACKEND_MENU: [InpaintBackend; 5] = [
+    InpaintBackend::Harmonic,
+    InpaintBackend::Telea,
+    InpaintBackend::Lama,
+    InpaintBackend::Aot,
+    InpaintBackend::ShiftMap,
+];
+
+/// Short backend name used by the split control's face and
+/// its menu rows (legacy PanelBackend display strings).
+pub(crate) fn backend_short_name(backend: InpaintBackend) -> &'static str {
+    match backend {
+        InpaintBackend::Harmonic => "Harmonic",
+        InpaintBackend::Telea => "Telea",
+        InpaintBackend::Lama => "LaMa",
+        InpaintBackend::Aot => "AOT-GAN",
+        InpaintBackend::ShiftMap => "ShiftMap",
+    }
+}
+
+/// Face text of the split control:
+/// "Inpaint Background (<backend>)" (legacy PanelBackend).
+pub(crate) fn inpaint_face_label(backend: InpaintBackend) -> String {
+    format!("Inpaint Background ({})", backend_short_name(backend))
+}
+
+/// The "Inpaint Background (<backend>)" split control
+/// (issue #263, legacy background section): the action half
+/// reports a start intent for the bound entry; the caret half
+/// opens a select-only backend menu that persists the default
+/// (the next submit snapshot starts that backend). The whole
+/// control is disabled with no selection or while a bulk run
+/// owns the project (legacy fell back to an inert button;
+/// DropdownButton supports a disabled state directly).
+#[derive(IntoElement)]
+pub(crate) struct InpaintBackgroundControl {
+    backend: InpaintBackend,
+    enabled: bool,
+    busy: bool,
+    panel: Entity<StylingPanel>,
+}
+
+impl InpaintBackgroundControl {
+    pub(crate) fn new(
+        backend: InpaintBackend,
+        enabled: bool,
+        busy: bool,
+        panel: Entity<StylingPanel>,
+    ) -> Self {
+        Self {
+            backend,
+            enabled,
+            busy,
+            panel,
+        }
+    }
+}
+
+impl RenderOnce for InpaintBackgroundControl {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let panel = self.panel.clone();
+        let menu_panel = self.panel.clone();
+        let selected = self.backend;
+        div().w_full().child(
+            DropdownButton::new("styling-inpaint-background")
+                .small()
+                .disabled(!self.enabled || self.busy)
+                .w_full()
+                .button(
+                    Button::new("styling-inpaint-background-action")
+                        .small()
+                        .icon(IconName::Eraser)
+                        .label(inpaint_face_label(selected))
+                        .tooltip("Inpaint background")
+                        .flex_1()
+                        .on_click(move |_event, _window, cx| {
+                            panel.update(cx, |this, cx| {
+                                this.request_inpaint_background(cx);
+                            });
+                        }),
+                )
+                .dropdown_menu(move |menu, _window, _cx| {
+                    let mut menu = menu.accessibility_label("Inpaint backend");
+                    for backend in INPAINT_BACKEND_MENU {
+                        let panel = menu_panel.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(backend_short_name(backend))
+                                .icon(IconName::Eraser)
+                                .checked(backend == selected)
+                                .on_click(move |_event, _window, cx| {
+                                    panel.update(cx, |this, cx| {
+                                        this.select_inpaint_backend(backend, cx);
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                }),
+        )
     }
 }

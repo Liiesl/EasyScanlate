@@ -93,7 +93,7 @@ use super::panels::results::{ResultsPanel, ResultsPanelEvent};
 // this module's tests keep citing them unchanged.
 pub(crate) use super::panels::layers::{LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR};
 pub(crate) use super::panels::results::{RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR};
-use super::panels::styling::StylingPanel;
+use super::panels::styling::{StylingPanel, StylingPanelEvent};
 use super::pipeline::{PipelineProducers, PipelineRun};
 use super::runs::availability::{
     FeatureSet, Subsystem, availability, first_unavailable,
@@ -1478,6 +1478,23 @@ fn subscribe_results_selection(
     })
 }
 
+/// Forward the Styling panel's Inpaint Background intent
+/// (issue #263): the panel owns only the control, the editor
+/// owns the engine wiring and the run entity, so the action
+/// half reports here and the start runs through the same
+/// submit-time snapshot path as every other run. Re-created
+/// on dock restore like subscribe_results_selection.
+fn subscribe_styling_event(
+    styling: &Entity<StylingPanel>,
+    cx: &mut Context<ProjectEditor>,
+) -> Subscription {
+    cx.subscribe(styling, |this, _panel, event: &StylingPanelEvent, cx| {
+        if matches!(event, StylingPanelEvent::InpaintBackgroundRequested) {
+            this.start_styling_background_inpaint(cx);
+        }
+    })
+}
+
 /// Forward the Layers panel's semantic events (issue #255):
 /// visibility requests apply to the editor-owned state (the
 /// single owner; set_show_inpaint_layer also mirrors back to
@@ -1666,6 +1683,10 @@ pub(crate) struct ProjectEditor {
     /// on selection change. Re-created in
     /// restore_dock_state when a load rebuilds the panels.
     _results_selection: Subscription,
+    /// Styling panel events (issue #263): the Inpaint
+    /// Background action half reports a start intent here;
+    /// re-created on dock restore like _results_selection.
+    _styling_event: Subscription,
     /// Layers-panel forwarding (issue #255): visibility requests
     /// apply to the editor-owned state (which mirrors back to the
     /// panel and the viewer) and patch deletes drop the matching
@@ -1867,6 +1888,7 @@ impl ProjectEditor {
                 }
             });
         let results_selection = subscribe_results_selection(&results_panel, cx);
+        let styling_event = subscribe_styling_event(&styling_panel, cx);
         let layers_events = subscribe_layers_events(&layers_panel, cx);
         let viewer_manual_subscription = subscribe_viewer_manual(&viewer_panel, cx);
         let viewer_move_resize_subscription = subscribe_viewer_move_resize(&viewer_panel, cx);
@@ -2049,6 +2071,7 @@ impl ProjectEditor {
             _model_observation: model_observation,
             _dock_subscription: dock_subscription,
             _results_selection: results_selection,
+            _styling_event: styling_event,
             _layers_events: layers_events,
             _viewer_manual_subscription: viewer_manual_subscription,
             _viewer_move_resize_subscription: viewer_move_resize_subscription,
@@ -2273,6 +2296,22 @@ impl ProjectEditor {
         })
     }
 
+    /// Start the single-entry background stitch requested by
+    /// the Styling panel (issue #263). Without engine wiring the
+    /// build reports the run as unavailable instead of
+    /// pretending to start; the run entity itself refuses when
+    /// no entry is selected or another inpaint run is busy.
+    pub(crate) fn start_styling_background_inpaint(&mut self, cx: &mut Context<Self>) {
+        let Some(wiring) = self.engine_wiring.clone() else {
+            self.model.update(cx, |model, cx| {
+                model.set_status("Inpaint is not available in this build.", cx);
+            });
+            return;
+        };
+        let snapshot = wiring.snapshot(cx);
+        let _ = self.start_background_inpaint(wiring.dispatch(), &snapshot, cx);
+    }
+
     /// Start a manual inpaint over the accumulated marquee
     /// selections: drains them through take_manual_selections
     /// (the #143 seam) into the run entity, which resolves
@@ -2294,7 +2333,6 @@ impl ProjectEditor {
 
     /// Start the single-entry background stitch for the
     /// current selection (styling panel Inpaint Background).
-    #[allow(dead_code)]
     pub(crate) fn start_background_inpaint(
         &mut self,
         dispatch: &EngineDispatch,
@@ -2968,13 +3006,7 @@ impl ProjectEditor {
         }
         let mut actions = ActionsBarSnapshot::new(has_images, status);
         actions.ocr_availability = ocr_availability;
-        actions.bulk_busy = self.pipeline_running(cx)
-            || self.ocr_running(cx)
-            || self.translate_running(cx)
-            || self.segment_filtering(cx)
-            || self.style_running(cx)
-            || self.inpaint_running(cx)
-            || self.export_running(cx);
+        actions.bulk_busy = self.bulk_busy(cx);
         actions.ocr_running = self.ocr_running(cx);
         actions.progress = self.pipeline_progress(cx);
         (
@@ -2986,6 +3018,20 @@ impl ProjectEditor {
             ),
             actions,
         )
+    }
+
+    /// Legacy bulk-busy predicate (any run that mutates
+    /// entries, patches, or translations): gates whole-project
+    /// bulk actions such as the Styling panel's Inpaint
+    /// Background control.
+    fn bulk_busy(&self, cx: &App) -> bool {
+        self.pipeline_running(cx)
+            || self.ocr_running(cx)
+            || self.translate_running(cx)
+            || self.segment_filtering(cx)
+            || self.style_running(cx)
+            || self.inpaint_running(cx)
+            || self.export_running(cx)
     }
 
     /// The DockArea entity (drag, dock, zoom and dump/load
@@ -3081,6 +3127,7 @@ impl ProjectEditor {
         // sync_selected_to_panels re-binds the rebuilt viewer/
         // Results/Styling panels to the editor-owned selection.
         self._results_selection = subscribe_results_selection(&self.results_panel, cx);
+        self._styling_event = subscribe_styling_event(&self.styling_panel, cx);
         // The rebuilt Layers panel starts at its legacy default;
         // re-subscribe and mirror the editor-owned visibility so a
         // restored layout cannot disagree with the rail switch.
@@ -3138,6 +3185,21 @@ impl Render for ProjectEditor {
         let viewer_panel = self.viewer_panel.clone();
         viewer_panel.update(cx, |panel, _cx| {
             panel.set_chrome_snapshots(rail_snapshot, bar_snapshot);
+        });
+        // Styling inpaint control (#263): the panel cannot read
+        // this entity during its own render, so push the default
+        // backend, the bulk-busy gate, and the settings handle
+        // down before the dock paints the panel.
+        let styling_backend = self
+            .engine_wiring
+            .as_ref()
+            .map(|wiring| wiring.settings().read(cx).settings().inpaint_backend)
+            .unwrap_or_else(|| easyscanlate_settings::get(|s| s.inpaint_backend));
+        let styling_busy = self.bulk_busy(cx);
+        let styling_settings = self.engine_wiring.as_ref().map(|wiring| wiring.settings().clone());
+        let styling_panel = self.styling_panel.clone();
+        styling_panel.update(cx, |panel, _cx| {
+            panel.set_inpaint_state(styling_backend, styling_busy, styling_settings);
         });
         div()
             .debug_selector(|| EDITOR_SELECTOR.to_string())
@@ -4256,6 +4318,39 @@ mod tests {
             assert!(
                 cache.entries()[5].full().is_some(),
                 "a full tier is requested for the new window"
+            );
+        });
+    }
+
+    /// Acceptance (#263): the Styling panel's Inpaint Background
+    /// press reaches the editor-owned handler; a standalone
+    /// editor (no shell wiring) reports the run as unavailable
+    /// instead of silently doing nothing.
+    #[gpui_kit::test]
+    fn styling_inpaint_request_reports_unavailable_without_wiring(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        let (editor, vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        editor.update(vcx, |editor, cx| {
+            editor.set_selected_entry(Some((fake.image_id, fake.entry_ids[0])), cx);
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        let styling = editor.read_with(vcx, |editor, _cx| editor.styling_panel().clone());
+        assert!(styling.update(vcx, |panel, cx| {
+            panel.request_inpaint_background(cx)
+        }));
+        vcx.run_until_parked();
+        model.read_with(vcx, |model, _cx| {
+            assert_eq!(
+                model.status().to_string(),
+                "Inpaint is not available in this build."
             );
         });
     }
