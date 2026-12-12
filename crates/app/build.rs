@@ -50,23 +50,17 @@ fn main() {
         res.set("CompanyName", "Liie");
         res.set("LegalCopyright", "© Liie");
         res.set_language(0x0409); // en-US
-        // App manifest: required for comctl32 v6 (TaskDialog used by rfd's
-        // `common-controls-v6` message dialogs, e.g. the crash reporter with
-        // its custom "Report issue" button). Without this dependency the
-        // loader resolves comctl32 v5, which has no TaskDialogIndirect.
-        // Side effect: v6 visual styles for native dialogs app-wide.
-        res.set_manifest(
-            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="1.0.0.0" processorArchitecture="*" name="Liie.EasyScanlate" type="win32"/>
-  <description>EasyScanlate — Manga Translation Tool</description>
-  <dependency>
-    <dependentAssembly>
-      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
-    </dependentAssembly>
-  </dependency>
-</assembly>"#,
-        );
+        // No set_manifest here (unlike the legacy root build.rs):
+        // gpui-pre embeds its own Windows manifest resource, and a
+        // second MANIFEST (ID 24)/ID 1 resource is a hard link error
+        // (smoke run 48956899923, verbatim: 'rust-lld: error:
+        // duplicate resource: type MANIFEST (ID 24)/name ID 1/
+        // language 1033' between this package's resource.lib and
+        // gpui-pre's gpui.lib). The framework manifest is the one
+        // that ships; icon/version resources above are unaffected.
+        // Note the comctl32-v6 dependency the legacy manifest carried
+        // for rfd's TaskDialog custom-button dialogs now comes from
+        // gpui-pre's embedded manifest, not from this build script.
         // Fail the build if the icon/manifest resource cannot be
         // compiled: a release exe without its icon or comctl32-v6
         // manifest is a broken package, and silently shipping it
