@@ -69,7 +69,7 @@ use gpui_kit::component::switch::Switch;
 // through the gpui test macro recursively (OCR tab
 // precedent: explicit imports, glob-free tests).
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement, IntoElement,
     ParentElement as _, Render, RenderOnce, SharedString, Styled as _, Subscription, Window, div,
     px,
 };
@@ -82,7 +82,7 @@ use easyscanlate_translation_session::{
 
 use crate::settings_state::SettingsState;
 
-use super::super::connect::{CUSTOM_PROVIDER_IDS, ConnectDialog};
+use super::super::connect::{CUSTOM_PROVIDER_IDS, ConnectDialog, ConnectDialogEvent};
 use super::super::navigation::SettingsTab;
 use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation, FieldValue};
 
@@ -309,6 +309,26 @@ impl TranslationTab {
             cx.observe(&settings, |_this, _state, cx| {
                 cx.notify();
             }),
+            // A successful connect moves the provider from
+            // Recommended/Available into Connected, so the
+            // dialog's invoker button no longer exists when
+            // it restores focus. On Connected (emitted after
+            // the dialog closes), focus the provider's new
+            // Connected-row Reconnect button instead; the
+            // cancel path keeps the dialog's own restore to
+            // the still-rendered invoker.
+            cx.subscribe_in(
+                &connect_dialog,
+                window,
+                |this, _dialog, event, window, cx| {
+                    if let ConnectDialogEvent::Connected(provider_id) = event {
+                        let key = connected_reconnect_selector(provider_id);
+                        if let Some(handle) = this.focus_handles.get(&key).cloned() {
+                            handle.focus(window, cx);
+                        }
+                    }
+                },
+            ),
         ];
         Self {
             settings,
@@ -887,7 +907,9 @@ mod tests {
 
     use easyscanlate_settings::Connection;
 
-    use super::super::super::connect::{ConnectDialog, CONNECT_SUBMIT_SELECTOR};
+    use super::super::super::connect::{
+        CONNECT_CANCEL_SELECTOR, CONNECT_SUBMIT_SELECTOR, ConnectDialog,
+    };
     use super::super::super::navigation::SettingsTab;
     use super::super::super::view::{SettingsView, SettingsViewEvent};
     use super::*;
@@ -1191,6 +1213,11 @@ mod tests {
                 tab.focus_handle_for(&recommended_connect_selector("kilo"))
             })
             .expect("kilo recommended focus handle");
+        let kilo_reconnect_focus = tab
+            .read_with(cx, |tab, _cx| {
+                tab.focus_handle_for(&connected_reconnect_selector("kilo"))
+            })
+            .expect("kilo reconnect focus handle");
 
         enter_test_reactor();
         vcx.update(|window, cx| window.render_frame(cx));
@@ -1226,13 +1253,38 @@ mod tests {
                 api_key_input.read(cx).focus_handle(cx).is_focused(window),
                 "the key field is focused on open"
             );
+        });
+
+        // Cancel path: the invoker row button still exists,
+        // so close restores focus straight to it.
+        click_selector(&mut vcx, CONNECT_CANCEL_SELECTOR);
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(!dialog.read_with(cx, |d, _cx| d.is_open()));
+        vcx.update(|window, _cx| {
+            assert!(
+                kilo_focus.is_focused(window),
+                "cancel restores focus to the invoking Connect button"
+            );
+        });
+
+        // Reopen and submit for real.
+        click_selector(
+            &mut vcx,
+            selector_static(recommended_connect_selector("kilo")),
+        );
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(dialog.read_with(cx, |d, _cx| d.is_open()));
+        vcx.update(|window, cx| {
             api_key_input.update(cx, |state, cx| {
                 state.set_value("sk-kilo-4242", window, cx);
             });
         });
 
-        // Submit: stored in both stores, dialog closes, focus
-        // returns to the invoking row button.
+        // Submit: stored in both stores, dialog closes. The
+        // invoker (Recommended row) no longer exists -- kilo
+        // moved to Connected -- so focus lands on its new
+        // Connected-row Reconnect button.
         click_selector(&mut vcx, CONNECT_SUBMIT_SELECTOR);
         vcx.update(|window, cx| window.render_frame(cx));
         assert!(!dialog.read_with(cx, |d, _cx| d.is_open()));
@@ -1247,8 +1299,8 @@ mod tests {
         assert_eq!(stored_key.as_deref(), Some("sk-kilo-4242"));
         vcx.update(|window, _cx| {
             assert!(
-                kilo_focus.is_focused(window),
-                "close restores focus to the invoking Connect button"
+                kilo_reconnect_focus.is_focused(window),
+                "successful connect focuses the new Connected row button"
             );
         });
 
@@ -1288,6 +1340,12 @@ mod tests {
                 .map(|c| c.api_key.clone())
         });
         assert_eq!(stored_key.as_deref(), Some("sk-kilo-9999"));
+        vcx.update(|window, _cx| {
+            assert!(
+                kilo_reconnect_focus.is_focused(window),
+                "re-connect also focuses the Connected row button"
+            );
+        });
         assert!(settings_view.read_with(cx, |view, _cx| view.is_open()));
     }
 }

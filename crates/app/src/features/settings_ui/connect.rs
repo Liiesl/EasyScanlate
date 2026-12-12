@@ -177,8 +177,11 @@ pub(crate) fn build_connection(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ConnectDialogEvent {
     /// A connection was stored for this provider (payload:
-    /// provider id). Emitted before Closed, after both the
-    /// session and the settings mirror accepted it.
+    /// provider id). Emitted after Closed on a successful
+    /// submit, once both stores hold the connection and the
+    /// dialog has closed -- so handlers can focus the
+    /// provider's new Connected-row button (its Recommended/
+    /// Available invoker no longer exists after connecting).
     Connected(String),
     /// The dialog closed (programmatic close, Escape, or
     /// overlay close). Emitted exactly once per opening.
@@ -422,8 +425,8 @@ impl ConnectDialog {
             .update(cx, |session, cx| session.refresh_models(cx));
         self.api_key_input
             .update(cx, |state, cx| state.set_value(String::new(), window, cx));
-        cx.emit(ConnectDialogEvent::Connected(provider_id));
         self.close(window, cx);
+        cx.emit(ConnectDialogEvent::Connected(provider_id));
         true
     }
 
