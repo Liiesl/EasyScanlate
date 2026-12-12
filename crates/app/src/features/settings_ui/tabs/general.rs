@@ -14,14 +14,15 @@
 //! and told which section to show on tab switches -- never
 //! recreated by render.
 //!
-//! Write path (single, per ADR-0001 D7 / #102): every control
-//! commits through \`SettingsState::update\` on the shell-owned
+//! Write path (single, per ADR-0001 D7 / #102 / #119): every
+//! control commits through \`write_settings\`
+//! (features/settings_ui/write.rs) on the shell-owned
 //! \`Entity<SettingsState>\` handle -- persist to the settings
 //! store, swap the in-memory value, bump the revision, notify
-//! and emit \`Changed\` exactly once per coherent edit. The
-//! temporary local \`apply\` helper below is that one funnel
-//! until the P3-16 write helper (#119) lands and replaces it
-//! at the call sites. Theme/zoom application is deliberately
+//! and emit \`Changed\` exactly once per coherent edit, and
+//! write nothing for a no-op edit. The local \`apply\` funnel
+//! below only adapts that outcome to this tab's error field.
+//! Theme/zoom application is deliberately
 //! NOT done here: the shell already observes the settings
 //! entity (and polls the store each render), and its
 //! settings observer is the single theme-sync path (#91,
@@ -58,6 +59,7 @@ use crate::shell::theme::{MAX_FONT_SIZE, MIN_FONT_SIZE, clamped_font_size, parse
 
 use super::super::navigation::SettingsTab;
 use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation, FieldValue};
+use super::super::write::{SettingsWriteOutcome, write_settings};
 
 /// Autosave interval bounds (legacy \`autosave_interval_number\`:
 /// 15..=600 seconds, stepping 15).
@@ -425,25 +427,24 @@ impl GeneralTab {
         }
     }
 
-    /// The one local write funnel until #119 lands: mutate a
-    /// clone of the current settings through
-    /// \`SettingsState::update\` (persist, swap, notify, emit --
-    /// once). Returns whether the write persisted; failures
-    /// are surfaced in the tab and the stored value is left
-    /// untouched (the entity never claims a change the store
-    /// did not accept).
+    /// The tab's one write funnel: delegate to the shared
+    /// \`write_settings\` helper (#119: persist, swap, notify and
+    /// emit once per coherent change; nothing for a no-op) and
+    /// adapt its outcome to this tab's error field. Failures
+    /// surface in the tab and leave the stored value untouched
+    /// (the entity never claims a change the store did not
+    /// accept).
     fn apply(
         &mut self,
         cx: &mut Context<Self>,
         mutate: impl FnOnce(&mut easyscanlate_settings::Settings),
     ) -> bool {
-        let result = self.settings.update(cx, |state, cx| state.update(mutate, cx));
-        match result {
-            Ok(()) => {
+        match write_settings(&self.settings, cx, mutate) {
+            SettingsWriteOutcome::Written { .. } | SettingsWriteOutcome::Unchanged => {
                 self.write_error = None;
                 true
             }
-            Err(error) => {
+            SettingsWriteOutcome::Failed { error } => {
                 self.write_error = Some(error);
                 cx.notify();
                 false

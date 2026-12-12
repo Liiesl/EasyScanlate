@@ -25,9 +25,11 @@
 //!   SettingsView and opens as a nested dialog above Settings
 //!   through the same Root layer; SettingsView's stored
 //!   DialogId keeps its own close targeted meanwhile.
-//! - #119: the settings write helper, writing through the
-//!   shell-owned Entity<SettingsState> handle stored on
-//!   SettingsView (ADR-0001 D7).
+//! - #119: the settings write helper (write.rs) is the one
+//!   foreground write path through the shell-owned
+//!   Entity<SettingsState> handle stored on SettingsView
+//!   (ADR-0001 D7); see
+//!   docs-internal/decisions/settings-notifications.md.
 
 pub(crate) mod manage_models;
 pub(crate) mod navigation;
@@ -35,6 +37,7 @@ pub(crate) mod registry;
 pub(crate) mod search;
 pub(crate) mod tabs;
 pub(crate) mod view;
+pub(crate) mod write;
 
 // Re-exported as the feature boundary for the shell, which owns
 // the one SettingsView entity and opens it from its chrome.
