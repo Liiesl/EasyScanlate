@@ -18,16 +18,14 @@
 //!
 //! display_rect is render-current measurement, like
 //! `inline_editor::editing_rect`: the page snapshot, the last
-//! measured viewport, the retained scroll offset, and the
-//! frame rem size, so the highlight follows scroll and zoom
-//! without a retained rect.
+//! measured viewport, and the retained scroll offset, so the
+//! highlight follows scroll and zoom without a retained rect.
 
 use easyscanlate_model::{ImageId, InpaintId};
 use gpui_kit::{Bounds, Pixels, Size, point, px, size};
 
 use super::compare::{CompareConfig, PaneKind};
 use super::element::{PageView, layout_tiles};
-use super::viewer_page_padding;
 
 /// Debug selector for the painted patch-bbox highlight.
 pub(crate) const PATCH_HIGHLIGHT_SELECTOR: &str = "viewer-patch-highlight";
@@ -53,7 +51,6 @@ pub fn display_rect(
     pages: &[PageView],
     viewport_bounds: Option<Bounds<Pixels>>,
     scroll_offset_y: Pixels,
-    rem_size: Pixels,
     compare: CompareConfig,
     image_id: ImageId,
     bounds: [f32; 4],
@@ -78,17 +75,15 @@ pub fn display_rect(
         .panes(viewport)
         .into_iter()
         .find(|pane| pane.kind == PaneKind::Current)?;
-    let (spans, _content_height, width) =
-        layout_tiles(pages, current.bounds.size.width, rem_size);
+    let (spans, _content_height, width) = layout_tiles(pages, current.bounds.size.width);
     if f32::from(width) <= 0.0 {
         return None;
     }
     let scale = f32::from(width) / page.width;
-    let padding = viewer_page_padding(rem_size);
     let span = &spans[page_index];
     Some(Bounds {
         origin: point(
-            current.bounds.origin.x + padding + px(x * scale),
+            current.bounds.origin.x + px(x * scale),
             current.bounds.origin.y + span.y - scroll_offset_y + px(y * scale),
         ),
         size: size(px(w * scale), px(h * scale)),
@@ -150,38 +145,45 @@ mod tests {
     }
 
     /// Acceptance (visual, geometry): the patch rect lands on
-    /// the same tile the page paints at and scales from source
-    /// pixels by the tile width; scrolling moves it by exactly
-    /// the retained offset.
+    /// the same flush tile the page paints at and scales from
+    /// source pixels by the tile width; scrolling moves it by
+    /// exactly the retained offset.
     #[test]
     fn display_rect_tracks_the_tile_column_and_scroll() {
         let pages = vec![page(0, 100.0, 200.0), page(1, 100.0, 300.0)];
         let viewport = bounds(0.0, 0.0, 124.0, 224.0);
-        // rem 16: padding/spacing 12, column width 100; page 2
-        // starts at 12 + 200 + 12 = 224 and scales 1:1.
+        // VW-02 flush layout: column width 114 (124 minus
+        // the 10px gutter), scale 1.14; page 2 starts at
+        // 114 * 200 / 100 = 228.
         let rect = display_rect(
             &pages,
             Some(viewport),
             px(0.0),
-            px(16.0),
             CompareConfig::default(),
             ImageId(1),
             [10.0, 20.0, 30.0, 40.0],
         )
         .expect("patch page is in the snapshot");
-        assert_eq!(rect, bounds(22.0, 244.0, 30.0, 40.0));
+        let close = |a: Pixels, b: Pixels| (f32::from(a) - f32::from(b)).abs() <= 0.05;
+        let expected = bounds(11.4, 250.8, 34.2, 45.6);
+        assert!(close(rect.origin.x, expected.origin.x), "{rect:?}");
+        assert!(close(rect.origin.y, expected.origin.y), "{rect:?}");
+        assert!(close(rect.size.width, expected.size.width), "{rect:?}");
+        assert!(close(rect.size.height, expected.size.height), "{rect:?}");
 
         let scrolled = display_rect(
             &pages,
             Some(viewport),
             px(200.0),
-            px(16.0),
             CompareConfig::default(),
             ImageId(1),
             [10.0, 20.0, 30.0, 40.0],
         )
         .expect("scrolled patch still resolves");
-        assert_eq!(scrolled, bounds(22.0, 44.0, 30.0, 40.0));
+        assert!(close(scrolled.origin.x, expected.origin.x), "{scrolled:?}");
+        assert!(close(scrolled.origin.y, px(50.8)), "{scrolled:?}");
+        assert!(close(scrolled.size.width, expected.size.width), "{scrolled:?}");
+        assert!(close(scrolled.size.height, expected.size.height), "{scrolled:?}");
     }
 
     /// Compare mode resolves against the current (right) pane,
@@ -194,20 +196,19 @@ mod tests {
             mode: EditorViewMode::Compare,
             ..CompareConfig::default()
         };
-        // rem 16: pane width 61, column width 37, scale 0.37;
-        // page 2 starts at 12 + 74 + 12 = 98 in the right pane
-        // (origin x 63).
+        // VW-02: pane width 61, column width 51, scale 0.51;
+        // page 2 starts at 51 * 200 / 100 = 102 in the right
+        // pane (origin x 63).
         let rect = display_rect(
             &pages,
             Some(viewport),
             px(0.0),
-            px(16.0),
             compare,
             ImageId(1),
             [10.0, 20.0, 30.0, 40.0],
         )
         .expect("current pane resolves the patch");
-        let expected = bounds(78.7, 105.4, 11.1, 14.8);
+        let expected = bounds(68.1, 112.2, 15.3, 20.4);
         let close = |a: Pixels, b: Pixels| (f32::from(a) - f32::from(b)).abs() <= 0.05;
         assert!(close(rect.origin.x, expected.origin.x), "{rect:?}");
         assert!(close(rect.origin.y, expected.origin.y), "{rect:?}");
@@ -225,7 +226,6 @@ mod tests {
                 &pages,
                 Some(viewport),
                 px(0.0),
-                px(16.0),
                 CompareConfig::default(),
                 ImageId(9),
                 [1.0, 2.0, 3.0, 4.0],
@@ -238,7 +238,6 @@ mod tests {
                 &pages,
                 None,
                 px(0.0),
-                px(16.0),
                 CompareConfig::default(),
                 ImageId(0),
                 [1.0, 2.0, 3.0, 4.0],
@@ -256,7 +255,6 @@ mod tests {
                     &pages,
                     Some(viewport),
                     px(0.0),
-                    px(16.0),
                     CompareConfig::default(),
                     ImageId(0),
                     bad,
