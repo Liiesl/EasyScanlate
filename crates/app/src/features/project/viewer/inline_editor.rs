@@ -59,7 +59,9 @@
 use std::rc::Rc;
 
 use easyscanlate_model::EntryId;
+use gpui_kit::InteractiveElement as _;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::{
     AnyElement, App, Bounds, Entity, KeyDownEvent, MouseButton, Pixels, Styled as _, Window, div,
@@ -365,35 +367,42 @@ mod tests {
 
     fn draw(vcx: &mut VisualTestContext) {
         vcx.update(|window, cx| window.render_frame(cx));
-        vcx.run_until_parked();
+        vvcx.run_until_parked();
     }
 
+    // Post-mount helpers drive entities through the
+    // VisualTestContext: add_window_view ties it to the
+    // TestAppContext borrow, so the TestAppContext handle
+    // cannot be mutated again while the window is live
+    // (the element/editor test shadow pattern).
     fn viewer_state_of(
-        cx: &mut TestAppContext,
+        vcx: &mut VisualTestContext,
         panel: &Entity<ViewerPanel>,
     ) -> Entity<crate::features::project::viewer::ViewerState> {
-        panel.update(cx, |panel, _cx| panel.viewer_state().clone())
+        vcx.update(|_window, cx| panel.update(cx, |panel, _cx| panel.viewer_state().clone()))
     }
 
-    fn editing(
-        cx: &mut TestAppContext,
-        panel: &Entity<ViewerPanel>,
-    ) -> Option<EntryId> {
-        panel.update(cx, |panel, _cx| panel.editing_entry())
+    fn editing(vcx: &mut VisualTestContext, panel: &Entity<ViewerPanel>) -> Option<EntryId> {
+        vcx.update(|_window, cx| panel.update(cx, |panel, _cx| panel.editing_entry()))
     }
 
     fn edit_state(
-        cx: &mut TestAppContext,
+        vcx: &mut VisualTestContext,
         panel: &Entity<ViewerPanel>,
     ) -> Entity<TextareaState> {
-        panel
-            .update(cx, |panel, _cx| panel.edit_state())
+        vcx.update(|_window, cx| panel.update(cx, |panel, _cx| panel.edit_state()))
             .expect("overlay session open")
     }
 
-    fn display_text(cx: &mut TestAppContext, model: &Entity<ProjectModel>, id: EntryId) -> String {
-        model.update(cx, |model, _cx| {
-            model.project().display_text_for(id).unwrap_or("").to_string()
+    fn display_text(
+        vcx: &mut VisualTestContext,
+        model: &Entity<ProjectModel>,
+        id: EntryId,
+    ) -> String {
+        vcx.update(|_window, cx| {
+            model.update(cx, |model, _cx| {
+                model.project().display_text_for(id).unwrap_or("").to_string()
+            })
         })
     }
 
@@ -415,20 +424,20 @@ mod tests {
         let (panel, mut vcx) =
             cx.add_window_view(|_window, cx| ViewerPanel::new(model.clone(), cx));
         vcx.simulate_resize(size(px(324.0), px(300.0)));
-        draw(&mut vcx);
-        draw(&mut vcx);
+        draw(vcx);
+        draw(vcx);
 
-        let state = viewer_state_of(cx, &panel);
+        let state = viewer_state_of(vcx, &panel);
         let measured = state.read_with(vcx, |state, _cx| state.viewport_bounds());
         assert!(measured.is_some(), "prepaint published viewport bounds");
 
         vcx.update(|window, cx| {
             panel.update(cx, |this, cx| this.start_inline_edit(id, window, cx));
         });
-        draw(&mut vcx);
+        draw(vcx);
 
-        assert_eq!(editing(cx, &panel), Some(id), "overlay session open");
-        let editor_state = edit_state(cx, &panel);
+        assert_eq!(editing(vcx, &panel), Some(id), "overlay session open");
+        let editor_state = edit_state(vcx, &panel);
         let editor_focused = vcx.update(|window, cx| {
             editor_state.read(cx).focus_handle(cx).is_focused(window)
         });
@@ -471,7 +480,7 @@ mod tests {
         vcx.update(|_window, cx| {
             state.update(cx, |state, cx| state.set_scroll_offset_y(px(50.0), cx));
         });
-        draw(&mut vcx);
+        draw(vcx);
         let scrolled = vcx.debug_bounds(selector(id)).expect("overlay still drawn");
         assert!(
             approx(
@@ -488,8 +497,8 @@ mod tests {
         // has published the new bounds and the rect
         // has settled to the new scale.
         vcx.simulate_resize(size(px(424.0), px(300.0)));
-        draw(&mut vcx);
-        draw(&mut vcx);
+        draw(vcx);
+        draw(vcx);
         let settled = vcx.debug_bounds(selector(id)).expect("overlay after resize");
         let settled_scale = (424.0 - 2.0 * padding) / 200.0;
         assert!(
@@ -513,11 +522,11 @@ mod tests {
             });
         });
         vcx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        draw(&mut vcx);
+        vcx.run_until_parked();
+        draw(vcx);
 
-        assert_eq!(display_text(cx, &model, id), "alpha edited", "Enter committed");
-        assert_eq!(editing(cx, &panel), None, "session closed on commit");
+        assert_eq!(display_text(vcx, &model, id), "alpha edited", "Enter committed");
+        assert_eq!(editing(vcx, &panel), None, "session closed on commit");
         let panel_focused = vcx.update(|window, cx| {
             panel.update(cx, |panel, cx| panel.focus_handle(cx).is_focused(window))
         });
@@ -538,13 +547,14 @@ mod tests {
         let (editor, mut vcx) = cx.add_window_view(|window, cx| {
             crate::features::project::editor_view::ProjectEditor::new(window, model.clone(), cx)
         });
-        draw(&mut vcx);
-        draw(&mut vcx);
+        draw(vcx);
+        draw(vcx);
 
-        let viewer_panel = editor.update(cx, |editor, _cx| editor.viewer_panel().clone());
-        let viewer_state = viewer_state_of(cx, &viewer_panel);
+        let viewer_panel =
+            vcx.update(|_window, cx| editor.update(cx, |editor, _cx| editor.viewer_panel().clone()));
+        let viewer_state = viewer_state_of(vcx, &viewer_panel);
         vcx.update(|_window, cx| {
-            viewer_state.update(cx, |state, cx| {
+            viewer_state.update(cx, |_state, cx| {
                 cx.emit(ViewerEvent::EntryClicked {
                     page_index: 0,
                     id,
@@ -552,12 +562,12 @@ mod tests {
                 });
             });
         });
-        cx.run_until_parked();
-        draw(&mut vcx);
-        draw(&mut vcx);
+        vcx.run_until_parked();
+        draw(vcx);
+        draw(vcx);
 
         assert_eq!(
-            editing(cx, &viewer_panel),
+            editing(vcx, &viewer_panel),
             Some(id),
             "double-click opened the overlay session"
         );
@@ -566,18 +576,18 @@ mod tests {
             "overlay editor drawn"
         );
 
-        let state = edit_state(cx, &viewer_panel);
+        let state = edit_state(vcx, &viewer_panel);
         vcx.update(|window, cx| {
             state.update(cx, |state, cx| {
                 state.set_value("discard me".to_string(), window, cx);
             });
         });
         vcx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        draw(&mut vcx);
+        vcx.run_until_parked();
+        draw(vcx);
 
-        assert_eq!(display_text(cx, &model, id), "alpha", "Escape left the model untouched");
-        assert_eq!(editing(cx, &viewer_panel), None, "session closed on cancel");
+        assert_eq!(display_text(vcx, &model, id), "alpha", "Escape left the model untouched");
+        assert_eq!(editing(vcx, &viewer_panel), None, "session closed on cancel");
         let panel_focused = vcx.update(|window, cx| {
             viewer_panel.update(cx, |panel, cx| panel.focus_handle(cx).is_focused(window))
         });
