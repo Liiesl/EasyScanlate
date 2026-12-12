@@ -94,6 +94,14 @@
 //! fresher backup found after load prompts Load/Discard/Later, and
 //! manual saves clear the backup (observed clean on the next tick).
 //!
+//! Update flow (P7-03, #158): the shell owns the one
+//! UpdateFlow entity (platform/updater.rs) built from the
+//! services updater handle; it observes the flow (re-render
+//! on change) and hosts its Root popup from the render-top
+//! dialog pass (update_dialog.rs), below close/autosave/
+//! onboarding precedence. The Advanced tab's Updates card
+//! shares the same flow via SettingsView::set_update_flow.
+//!
 //! The shell also owns the settings observer (P1-06): it polls the
 //! persisted aurora/`ui_font_size` snapshot on each render and
 //! re-applies the theme through `Theme::update` only when the
@@ -122,6 +130,7 @@ pub(crate) mod menus;
 // seam as features::project in features/mod.rs).
 #[allow(dead_code)]
 pub(crate) mod services;
+pub(crate) mod update_dialog;
 pub(crate) mod settings_observer;
 mod state;
 pub(crate) mod tab_bar;
@@ -158,6 +167,7 @@ use crate::features::settings_ui::SettingsView;
 use crate::preflight::PreflightOutcome;
 use self::aurora::{AuroraBackdrop, AuroraCache, logical_size};
 use self::commands::ShellTabPolicy;
+use crate::platform::updater::UpdateFlow;
 use self::services::ShellServices;
 use self::settings_observer::SettingsObserver;
 use self::tab_bar::{DocumentTabId, DocumentTabSnapshot, ShellTabBar, ShellTabSelection};
@@ -385,6 +395,17 @@ pub(crate) struct AppShell {
     autosave_prompt: Option<close_guard::AutosavePrompt>,
     /// Root dialog id of the open autosave prompt.
     autosave_dialog_id: Option<DialogId>,
+    /// Observation of the update flow (P7-03, #158): any flow
+    /// change re-renders the shell so the render-top pass can
+    /// open/close the update popup by id. Declared before
+    /// update_flow so it drops (unsubscribes) first.
+    _update_flow_subscription: Subscription,
+    /// Shell-owned update flow (P7-03): check/download/apply
+    /// state machine plus tasks (platform/updater.rs), built
+    /// once from the services updater handle.
+    update_flow: Entity<UpdateFlow>,
+    /// Root dialog id of the open update popup.
+    update_dialog_id: Option<DialogId>,
     /// Recovery checks finished while a prompt/close dialog
     /// held precedence; drained when the slot frees (P4-04).
     pending_autosave_found: Vec<(DocumentTabId, AutosaveFound)>,
@@ -549,6 +570,22 @@ impl AppShell {
         // already initialized, the translation session from that
         // same snapshot, the empty engine pool, the updater.
         let services = ShellServices::new(cx);
+        // Update flow (P7-03, #158): the one flow entity,
+        // built from the services updater handle. The shell
+        // observes it so flow changes re-render for the
+        // render-top popup pass; the startup auto-check
+        // (2 s delayed inside the flow, legacy parity) runs
+        // only when the persisted setting is on. Stub builds
+        // (updates off) schedule nothing.
+        let update_flow = cx.new(|_| UpdateFlow::new(*services.updater()));
+        let update_flow_subscription = cx.observe(&update_flow, |_this, _flow, cx| {
+            cx.notify();
+        });
+        if services.settings().read(cx).settings().auto_check_updates {
+            update_flow.update(cx, |flow, cx| {
+                flow.start_auto_check(cx);
+            });
+        }
         // Theme sync on settings-entity changes (ADR-0001 D7): the
         // observer's last-applied guard is shared with the render-
         // time poll, so each change applies exactly once whichever
@@ -631,6 +668,10 @@ impl AppShell {
             let updater = *services.updater();
             cx.new(|cx| SettingsView::new(window, cx, settings, translation_session, updater))
         };
+        // Wire the update flow into the settings shell's
+        // Advanced tab (P7-03): its Updates card then shares
+        // the one flow with the startup check and popup.
+        settings_view.update(cx, |view, cx| view.set_update_flow(update_flow.clone(), cx));
         // Onboarding wizard (P3-15, #118): constructed once
         // with the shell-owned handles; the gate hosts it while
         // incomplete. Its Completed event re-renders the shell
@@ -685,6 +726,9 @@ impl AppShell {
             _onboarding_subscription: onboarding_subscription,
             settings_view,
             settings_focus,
+            _update_flow_subscription: update_flow_subscription,
+            update_flow,
+            update_dialog_id: None,
             _home_subscription: home_subscription,
             project_editor,
             opened_project_path: None,
@@ -742,6 +786,11 @@ impl AppShell {
     /// their own or reading a Global.
     pub(crate) fn services(&self) -> &ShellServices {
         &self.services
+    }
+
+    /// The shell-owned update flow (P7-03, #158).
+    pub(crate) fn update_flow(&self) -> &Entity<UpdateFlow> {
+        &self.update_flow
     }
 
     pub(crate) fn initial_mmtl_path(&self) -> Option<&Path> {
@@ -1796,6 +1845,9 @@ impl AppShell {
             window.close_dialog_by_id(id, cx);
         }
         self.autosave_prompt = None;
+        if let Some(id) = self.update_dialog_id.take() {
+            window.close_dialog_by_id(id, cx);
+        }
         if self.close_dialog_id.is_none()
             && let Some(entity) = cx.weak_entity().upgrade()
         {
@@ -1833,6 +1885,32 @@ impl AppShell {
             window.close_dialog_by_id(id, cx);
         }
         self.process_autosave_found(cx);
+        // Update popup (P7-03, #158): the pure gate in
+        // update_dialog.rs carries the legacy precedence
+        // (close/autosave/onboarding win, open once); an open
+        // popup closes by id when dismissed or suppressed.
+        {
+            let popup_requested = self.update_flow.read(cx).popup_requested();
+            let onboarding_completed = onboarding_completed_from_store();
+            let suppressed = self.close_pending.is_some()
+                || self.autosave_prompt.is_some()
+                || !onboarding_completed;
+            if update_dialog::update_popup_should_open(
+                popup_requested,
+                self.close_pending.is_some(),
+                self.autosave_prompt.is_some(),
+                onboarding_completed,
+                self.update_dialog_id.is_some(),
+            ) {
+                let flow = self.update_flow.clone();
+                self.update_dialog_id =
+                    Some(update_dialog::show_update_dialog(window, cx, flow));
+            } else if self.update_dialog_id.is_some() && (!popup_requested || suppressed) {
+                if let Some(id) = self.update_dialog_id.take() {
+                    window.close_dialog_by_id(id, cx);
+                }
+            }
+        }
         if self.close_pending.is_some() {
             // Close wins over an autosave prompt (legacy
             // precedence). The close dialog itself opens eagerly

@@ -1,0 +1,505 @@
+//! Update-available popup dialog (issue #158, plan sections
+//! 4.1/11.3; guide: component/dialog.md, component/progress.md,
+//! component/root.md).
+//!
+//! One Root-hosted dialog (window.open_dialog on the window's
+//! Root layer - the shell never renders overlay layers itself)
+//! shows the pending update from the shell-owned UpdateFlow
+//! (platform/updater.rs): version line, release notes, and the
+//! phase actions Download / Cancel / Later / Restart and
+//! Update / Retry, mirroring the legacy blocking popup
+//! (ui/src/dialog/update.rs) without its screenshot-blur
+//! backdrop (ADR-0001 D1: Root's themed scrim replaces it).
+//!
+//! Ownership follows the close-guard precedent
+//! (shell/close_guard.rs): this module owns the dialog builder
+//! and the pure popup gate; AppShell owns the transitions and
+//! opens/closes the dialog by id from its render-top pass
+//! (process_dialogs). The builder is cheap and idempotent: it
+//! re-reads flow state on every rebuild and never spawns work;
+//! buttons dispatch back to the flow entity, which owns every
+//! task. Later hides the popup and keeps the update offered
+//! (legacy parity); during a download Later also keeps the
+//! download running in the background, while Cancel stops
+//! observing it and returns to Available for retry.
+//!
+//! Precedence (legacy update_popup should_show parity): the
+//! popup never covers onboarding, a pending close confirm, or
+//! an autosave prompt - those win - and it opens only once
+//! per request (the shell tracks the dialog id).
+
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::Disableable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::DialogId;
+use gpui_kit::component::progress::Progress;
+use gpui_kit::*;
+
+use crate::platform::updater::{
+    FailurePhase, UpdateDescriptor, UpdateFlow, UpdateMachine, UpdatePhase,
+};
+
+/// Debug selector wrapping the Download button.
+pub(crate) const UPDATE_DOWNLOAD_SELECTOR: &str = "shell-update-download";
+/// Debug selector wrapping the Restart and Update button.
+pub(crate) const UPDATE_APPLY_SELECTOR: &str = "shell-update-apply";
+/// Debug selector wrapping the Later button.
+pub(crate) const UPDATE_LATER_SELECTOR: &str = "shell-update-later";
+/// Debug selector wrapping the Cancel (download) button.
+pub(crate) const UPDATE_CANCEL_SELECTOR: &str = "shell-update-cancel";
+/// Debug selector wrapping the Retry button.
+pub(crate) const UPDATE_RETRY_SELECTOR: &str = "shell-update-retry";
+
+/// Pure popup gate (legacy should_show precedence): the flow
+/// requested the popup, no higher-precedence dialog state is
+/// pending (close confirm, autosave prompt, onboarding), and
+/// the dialog is not already open.
+pub(crate) fn update_popup_should_open(
+    popup_requested: bool,
+    close_pending: bool,
+    autosave_prompt: bool,
+    onboarding_completed: bool,
+    dialog_open: bool,
+) -> bool {
+    popup_requested && !close_pending && !autosave_prompt && onboarding_completed && !dialog_open
+}
+
+/// Snapshot of the flow fields the dialog renders, cloned out
+/// of the entity read so the builder holds no borrow.
+struct FlowSnapshot {
+    phase: UpdatePhase,
+    descriptor: Option<UpdateDescriptor>,
+    current_version: SharedString,
+    enabled: bool,
+}
+
+fn snapshot_of(flow: &Entity<UpdateFlow>, cx: &App) -> FlowSnapshot {
+    let flow = flow.read(cx);
+    FlowSnapshot {
+        phase: flow.phase().clone(),
+        descriptor: flow.descriptor().cloned(),
+        current_version: flow.current_version().clone(),
+        enabled: flow.is_enabled(),
+    }
+}
+
+/// Version line (legacy popup subtitle parity).
+fn version_line(current: &str, descriptor: Option<&UpdateDescriptor>) -> String {
+    let available = descriptor.map(|d| d.version.as_str()).unwrap_or_default();
+    if available.is_empty() {
+        return "A new version is ready to download.".to_string();
+    }
+    if current.is_empty() {
+        format!("v{available} is ready to download.")
+    } else {
+        format!("v{current} \u{2192} v{available} is ready to download.")
+    }
+}
+
+/// The footer's primary action for a phase (Enter key via
+/// on_ok and the primary button share it): download when
+/// available, apply when ready, retry after a failure.
+fn primary_action(flow: &Entity<UpdateFlow>, phase: &UpdatePhase, cx: &mut App) {
+    let flow = flow.clone();
+    let _ = flow.downgrade().update(cx, |flow, cx| match phase {
+        UpdatePhase::Available => {
+            flow.start_download(cx);
+        }
+        UpdatePhase::ReadyToRestart => {
+            flow.start_apply(cx);
+        }
+        UpdatePhase::Failed {
+            phase: FailurePhase::Download,
+            ..
+        } => {
+            flow.start_download(cx);
+        }
+        UpdatePhase::Failed {
+            phase: FailurePhase::Apply,
+            ..
+        } => {
+            flow.start_apply(cx);
+        }
+        UpdatePhase::Failed {
+            phase: FailurePhase::Check,
+            ..
+        } => {
+            flow.start_check(cx);
+        }
+        _ => {}
+    });
+}
+
+/// Open the update popup on the window's Root layer. The
+/// builder re-reads flow state on every rebuild (progress,
+/// ready, failure copy update in place); the shell closes the
+/// dialog by id when the flow stops requesting it.
+pub(crate) fn show_update_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    flow: Entity<UpdateFlow>,
+) -> DialogId {
+    let flow_for_builder = flow.clone();
+    let flow_for_ok = flow.clone();
+    let flow_for_cancel = flow.clone();
+    window.open_dialog(cx, move |dlg, _window, cx| {
+        let snap = snapshot_of(&flow_for_builder, cx);
+        let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
+        let downloading = snap.phase.is_downloading();
+
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(version_line(&snap.current_version, snap.descriptor.as_ref()));
+        if let Some(notes) = snap.descriptor.as_ref().and_then(|d| d.notes.as_ref()) {
+            if !notes.trim().is_empty() {
+                content = content.child(div().text_sm().text_color(muted).child(notes.clone()));
+            }
+        }
+        match &snap.phase {
+            UpdatePhase::Downloading { progress } => {
+                content = content
+                    .child(UpdateMachine::status_text_for(&snap.phase, snap.enabled))
+                    .child(
+                        div().flex().gap_2().items_center().child(
+                            div().flex_1().child(
+                                Progress::new("shell-update-progress").value(*progress as f32),
+                            ),
+                        ).child(format!("{progress}%")),
+                    );
+            }
+            UpdatePhase::Failed { .. } => {
+                content = content.child(
+                    div()
+                        .text_sm()
+                        .text_color(danger)
+                        .child(UpdateMachine::status_text_for(&snap.phase, snap.enabled)),
+                );
+            }
+            UpdatePhase::Checking
+            | UpdatePhase::ReadyToRestart
+            | UpdatePhase::Restarting => {
+                content = content.child(UpdateMachine::status_text_for(&snap.phase, snap.enabled));
+            }
+            _ => {}
+        }
+
+        let flow_later = flow_for_builder.clone();
+        let flow_primary = flow_for_builder.clone();
+        let flow_cancel_download = flow_for_builder.clone();
+        let primary_phase = snap.phase.clone();
+        let footer = {
+            let later_flow = flow_later.clone();
+            let on_later = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
+                let _ = later_flow
+                    .downgrade()
+                    .update(cx, |flow, cx| flow.dismiss_popup(cx));
+            };
+            let mut footer = div().flex().gap_2();
+            let restarting = matches!(snap.phase, UpdatePhase::Restarting);
+            footer = footer.child(
+                Button::new("shell-update-later")
+                    .debug_selector(|| UPDATE_LATER_SELECTOR.to_string())
+                    .outline()
+                    .label("Later")
+                    .disabled(restarting)
+                    .on_click(on_later),
+            );
+            match &snap.phase {
+                UpdatePhase::Available => {
+                    let on_download =
+                        move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
+                            let _ = flow_primary
+                                .downgrade()
+                                .update(cx, |flow, cx| {
+                                    flow.start_download(cx);
+                                });
+                        };
+                    footer = footer.child(
+                        Button::new("shell-update-download")
+                            .debug_selector(|| UPDATE_DOWNLOAD_SELECTOR.to_string())
+                            .primary()
+                            .label("Download")
+                            .on_click(on_download),
+                    );
+                }
+                UpdatePhase::Downloading { .. } => {
+                    let on_cancel =
+                        move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
+                            let _ = flow_cancel_download
+                                .downgrade()
+                                .update(cx, |flow, cx| {
+                                    flow.cancel_download(cx);
+                                });
+                        };
+                    footer = footer.child(
+                        Button::new("shell-update-cancel")
+                            .debug_selector(|| UPDATE_CANCEL_SELECTOR.to_string())
+                            .outline()
+                            .label("Cancel")
+                            .on_click(on_cancel),
+                    );
+                }
+                UpdatePhase::ReadyToRestart => {
+                    let on_apply =
+                        move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
+                            let _ = flow_primary
+                                .downgrade()
+                                .update(cx, |flow, cx| {
+                                    flow.start_apply(cx);
+                                });
+                        };
+                    footer = footer.child(
+                        Button::new("shell-update-apply")
+                            .debug_selector(|| UPDATE_APPLY_SELECTOR.to_string())
+                            .primary()
+                            .label("Restart & Update")
+                            .on_click(on_apply),
+                    );
+                }
+                UpdatePhase::Failed { phase, .. } => {
+                    let label = match phase {
+                        FailurePhase::Check => "Check again",
+                        FailurePhase::Download => "Retry download",
+                        FailurePhase::Apply => "Restart & Update",
+                    };
+                    let on_retry_flow = flow_primary.clone();
+                    let retry_phase = snap.phase.clone();
+                    let on_retry =
+                        move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
+                            primary_action(&on_retry_flow, &retry_phase, cx);
+                        };
+                    footer = footer.child(
+                        Button::new("shell-update-retry")
+                            .debug_selector(|| UPDATE_RETRY_SELECTOR.to_string())
+                            .primary()
+                            .label(label)
+                            .on_click(on_retry),
+                    );
+                }
+                _ => {}
+            }
+            footer
+        };
+
+        let for_ok = flow_for_ok.clone();
+        let ok_phase = primary_phase.clone();
+        let for_cancel = flow_for_cancel.clone();
+        dlg.title("Update available")
+            .w(px(480.))
+            .centered()
+            // Blocking while downloading (legacy parity): no
+            // backdrop-click dismiss; Later/Cancel are explicit.
+            // Escape still routes through on_cancel (Later).
+            .overlay_closable(!downloading)
+            .close_button(false)
+            .child(content)
+            .footer(footer)
+            .on_ok(move |_event, _window, cx| {
+                primary_action(&for_ok, &ok_phase, cx);
+                // Stay open: the shell closes by id when the
+                // flow stops requesting the popup (Later), and
+                // the phase copy (ready/failed) updates in place.
+                false
+            })
+            .on_cancel(move |_event, _window, cx| {
+                let _ = for_cancel
+                    .downgrade()
+                    .update(cx, |flow, cx| flow.dismiss_popup(cx));
+                true
+            })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt as _;
+
+    use crate::platform::updater::{UpdateDescriptor, UpdateFlow};
+    use crate::shell::services::UpdaterHandle;
+
+    use super::{
+        UPDATE_APPLY_SELECTOR, UPDATE_CANCEL_SELECTOR, UPDATE_DOWNLOAD_SELECTOR,
+        UPDATE_LATER_SELECTOR, show_update_dialog, update_popup_should_open, version_line,
+    };
+
+    struct Harness {
+        flow: gpui_kit::Entity<UpdateFlow>,
+    }
+
+    impl gpui_kit::Render for Harness {
+        fn render(
+            &mut self,
+            _window: &mut gpui_kit::Window,
+            _cx: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            gpui_kit::div().child("harness")
+        }
+    }
+
+    fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
+        use std::future::Future as _;
+        let mut task = std::pin::pin!(task);
+        match task
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        {
+            std::task::Poll::Ready(output) => output,
+            std::task::Poll::Pending => {
+                panic!("the task has not finished; run the executor first")
+            }
+        }
+    }
+
+    fn click(
+        vcx: &mut gpui_kit::VisualTestContext,
+        cx: &mut TestAppContext,
+        selector: &str,
+    ) {
+        use gpui_kit::{Modifiers, MouseButton};
+        let bounds = vcx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} must be drawn"));
+        vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn popup_gate_follows_precedence() {
+        // Requested, nothing pending, onboarding done, closed:
+        // the only opening combination.
+        assert!(update_popup_should_open(true, false, false, true, false));
+        assert!(!update_popup_should_open(false, false, false, true, false));
+        assert!(!update_popup_should_open(true, true, false, true, false));
+        assert!(!update_popup_should_open(true, false, true, true, false));
+        assert!(!update_popup_should_open(true, false, false, false, false));
+        assert!(!update_popup_should_open(true, false, false, true, true));
+    }
+
+    #[test]
+    fn version_line_matches_legacy_subtitle() {
+        let descriptor = UpdateDescriptor {
+            version: "1.2.0".to_string(),
+            notes: None,
+        };
+        assert_eq!(
+            version_line("1.1.0", Some(&descriptor)),
+            "v1.1.0 \u{2192} v1.2.0 is ready to download."
+        );
+        assert_eq!(
+            version_line("", Some(&descriptor)),
+            "v1.2.0 is ready to download."
+        );
+        assert_eq!(version_line("1.1.0", None), "A new version is ready to download.");
+    }
+
+    #[gpui_kit::test]
+    fn download_cancel_later_buttons_drive_the_flow(cx: &mut TestAppContext) {
+        use gpui_kit::{VisualTestContext, WindowOptions};
+
+        cx.update(crate::bootstrap::init_app);
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |_window, cx| {
+                let flow = cx.new(|_| UpdateFlow::new(UpdaterHandle::new()));
+                flow.update(cx, |flow, _cx| {
+                    flow.seed_available_for_test(UpdateDescriptor {
+                        version: "1.2.0".to_string(),
+                        notes: Some("Bug fixes".to_string()),
+                    });
+                });
+                cx.new(|_| Harness { flow })
+            })
+        });
+        cx.run_until_parked();
+        let (handle, harness) = ready(opening).expect("harness window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let flow = harness.read_with(cx, |harness, _cx| harness.flow.clone());
+
+        vcx.update(|window, cx|window.render_frame(cx));
+        vcx.update(|window, cx| {
+            show_update_dialog(window, cx, flow.clone());
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+
+        assert!(vcx.debug_bounds(UPDATE_DOWNLOAD_SELECTOR).is_some(), "Download drawn");
+        assert!(vcx.debug_bounds(UPDATE_LATER_SELECTOR).is_some(), "Later drawn");
+
+        // Download (test path: no producer) enters Downloading.
+        click(&mut vcx, cx, UPDATE_DOWNLOAD_SELECTOR);
+        assert!(
+            flow.read_with(cx, |flow, _cx| flow.phase().is_downloading()),
+            "test download in flight"
+        );
+        assert!(
+            vcx.debug_bounds(UPDATE_CANCEL_SELECTOR).is_some(),
+            "Cancel drawn while downloading"
+        );
+
+        // Cancel returns to Available with the update retained.
+        click(&mut vcx, cx, UPDATE_CANCEL_SELECTOR);
+        assert_eq!(
+            flow.read_with(cx, |flow, _cx| flow.phase().clone()),
+            crate::platform::updater::UpdatePhase::Available
+        );
+
+        // Later hides the request and keeps the update.
+        click(&mut vcx, cx, UPDATE_LATER_SELECTOR);
+        assert!(!flow.read_with(cx, |flow, _cx| flow.popup_requested()));
+        assert_eq!(
+            flow.read_with(cx, |flow, _cx| flow.descriptor().map(|d| d.version.as_str())),
+            Some("1.2.0")
+        );
+    }
+
+    #[gpui_kit::test]
+    fn ready_popup_offers_restart_and_apply(cx: &mut TestAppContext) {
+        use gpui_kit::{VisualTestContext, WindowOptions};
+
+        cx.update(crate::bootstrap::init_app);
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |_window, cx| {
+                let flow = cx.new(|_| UpdateFlow::new(UpdaterHandle::new()));
+                flow.update(cx, |flow, _cx| {
+                    flow.seed_available_for_test(UpdateDescriptor {
+                        version: "1.2.0".to_string(),
+                        notes: None,
+                    });
+                    flow.seed_ready_for_test();
+                });
+                cx.new(|_| Harness { flow })
+            })
+        });
+        cx.run_until_parked();
+        let (handle, harness) = ready(opening).expect("harness window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let flow = harness.read_with(cx, |harness, _cx| harness.flow.clone());
+
+        vcx.update(|window, cx| {
+            show_update_dialog(window, cx, flow.clone());
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+
+        assert!(
+            vcx.debug_bounds(UPDATE_APPLY_SELECTOR).is_some(),
+            "Restart & Update drawn"
+        );
+        click(&mut vcx, cx, UPDATE_APPLY_SELECTOR);
+        assert_eq!(
+            flow.read_with(cx, |flow, _cx| flow.phase().clone()),
+            crate::platform::updater::UpdatePhase::Restarting,
+            "test apply path enters Restarting without Velopack"
+        );
+    }
+}

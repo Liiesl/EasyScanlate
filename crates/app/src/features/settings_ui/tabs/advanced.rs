@@ -23,11 +23,11 @@
 //!   releases."). The version and the check come from the
 //!   shell-owned 'UpdaterHandle' (#102 services: stateless
 //!   Velopack port behind windows/updates, stub elsewhere).
-//!   The check runs on the background executor and only
-//!   reports idle / checking / up-to-date / available
-//!   status here: the download/apply flow is #158 (P7-03),
-//!   and this issue's out-of-scope line says no update
-//!   download UI. Yes, within that boundary.
+//!   With no wired flow the check runs here status-only
+//!   (#116 boundary); the shell wires its UpdateFlow
+//!   (#158, set_update_flow) and this card then delegates
+//!   check/download/apply to that one flow and mirrors its
+//!   machine status (including offline failures). Yes.
 //! - Update channel -- no backing: 'Settings' has no
 //!   channel field and the services updater's GitHub
 //!   source is a single fixed release feed with no channel
@@ -102,11 +102,12 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::InteractiveElement as _;
 use gpui_kit::*;
 
+use crate::platform::updater::{FailurePhase, UpdateFlow, UpdatePhase};
 use crate::settings_state::{SettingsState, SettingsStateEvent};
 use crate::shell::services::UpdaterHandle;
 
@@ -153,8 +154,8 @@ const STATUS_IDLE: &str = "Checks GitHub for new releases.";
 const STATUS_CHECKING: &str = "Checking for updates\u{2026}";
 /// Status line after a check found nothing (legacy wording).
 const STATUS_UP_TO_DATE: &str = "You're up to date.";
-/// Status line after a check found a release. Downloading
-/// and applying are #158, not this tab.
+/// Status line after a check found a release (local
+/// fallback path; the wired flow path renders its own).
 const STATUS_AVAILABLE: &str = "An update is available.";
 /// Status line in stub builds (no Velopack linked).
 const STATUS_DISABLED: &str = "Updates are not available in this build.";
@@ -167,6 +168,14 @@ pub(crate) const AUTOSAVE_PATH_SELECTOR: &str = "advanced-autosave-path";
 pub(crate) const CONFIG_PATH_SELECTOR: &str = "advanced-config-path";
 /// Debug selector for the Updates card.
 pub(crate) const UPDATES_CARD_SELECTOR: &str = "advanced-updates-card";
+/// Debug selector for the flow Download action (Updates card).
+pub(crate) const DOWNLOAD_UPDATE_SELECTOR: &str = "advanced-download-update";
+/// Debug selector for the flow Restart action (Updates card).
+pub(crate) const RESTART_UPDATE_SELECTOR: &str = "advanced-restart-update";
+/// Debug selector for the flow Cancel-download action.
+pub(crate) const CANCEL_UPDATE_SELECTOR: &str = "advanced-cancel-update";
+/// Debug selector for the flow Retry action (Updates card).
+pub(crate) const RETRY_UPDATE_SELECTOR: &str = "advanced-retry-update";
 /// Debug selector for the Advanced (paths) section.
 pub(crate) const ADVANCED_SECTION_SELECTOR: &str = "advanced-paths-section";
 
@@ -435,6 +444,13 @@ pub(crate) struct AdvancedTab {
     open_error: Option<String>,
     update_status: UpdateCheckStatus,
     check_task: Option<Task<()>>,
+    /// Shell-owned update flow (P7-03, #158), wired by the
+    /// shell after construction via set_update_flow. When
+    /// present, checks/download/apply delegate to it (the
+    /// same entity behind the startup check and popup); when
+    /// absent (standalone mounts), the local #116
+    /// status-only check above remains.
+    update_flow: Option<Entity<UpdateFlow>>,
     diagnostics_copied: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -470,6 +486,7 @@ impl AdvancedTab {
             open_error: None,
             update_status: UpdateCheckStatus::Idle,
             check_task: None,
+            update_flow: None,
             diagnostics_copied: false,
             _subscriptions: vec![subscription],
         }
@@ -507,6 +524,31 @@ impl AdvancedTab {
         self.section = next;
         cx.notify();
         true
+    }
+
+    /// Wire the shell-owned update flow (#158): subscribe so
+    /// flow changes (check lands, download progress, failure)
+    /// re-render the card, and mirror the current phase at
+    /// once. Mirrors set_section: the shell calls this once
+    /// after constructing the settings shell and the flow.
+    pub(crate) fn set_update_flow(&mut self, flow: Entity<UpdateFlow>, cx: &mut Context<Self>) {
+        self.update_flow = Some(flow.clone());
+        let subscription = cx.observe(&flow, |this, _flow, cx| {
+            this.sync_from_flow(cx);
+        });
+        self._subscriptions.push(subscription);
+        self.sync_from_flow(cx);
+    }
+
+    /// The wired update flow, when the shell provided one.
+    pub(crate) fn update_flow(&self) -> Option<&Entity<UpdateFlow>> {
+        self.update_flow.as_ref()
+    }
+
+    /// Flow changed: re-read it at render; the only retained
+    /// work is the re-render itself.
+    fn sync_from_flow(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
     }
 
     /// Write through the settings entity: one update call
@@ -587,13 +629,17 @@ impl AdvancedTab {
         }
     }
 
-    /// Updates action: run one blocking updater check on
-    /// the background executor through the shell-owned
-    /// handle and land the status on the foreground.
-    /// Returns whether a check was started; disabled
-    /// builds and an already-running check are no-ops.
-    /// Download/apply stay with #158.
+    /// Updates action: when the shell wired its update flow,
+    /// delegate the check to it (#158 - the same entity the
+    /// startup auto-check and the popup use, so an available
+    /// update carries its Velopack info into download/apply);
+    /// standalone mounts keep the #116 local check. Returns
+    /// whether a check was started; disabled builds and an
+    /// already-running check are no-ops.
     pub(crate) fn start_update_check(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(flow) = self.update_flow.clone() {
+            return flow.update(cx, |flow, cx| flow.start_check(cx));
+        }
         if !self.updater.is_enabled()
             || self.update_status == UpdateCheckStatus::Checking
             || self.check_task.is_some()
@@ -799,6 +845,123 @@ impl AdvancedTab {
         let enabled = self.updater.is_enabled();
         let checking = self.update_status == UpdateCheckStatus::Checking;
 
+        // P7-03 (#158): with a wired flow, the status line and
+        // actions come from the one shell-owned UpdateFlow
+        // (the same entity behind the startup check and the
+        // popup, machine wording included); without one, the
+        // #116 local check and its button are unchanged.
+        let mut actions = div().flex().gap_2();
+        let status_line: String = if let Some(flow) = &self.update_flow {
+            let flow = flow.clone();
+            let phase = flow.read(cx).machine().phase().clone();
+            let line = flow.read(cx).machine().status_text(enabled);
+            match &phase {
+                UpdatePhase::Available => {
+                    let download_flow = flow.clone();
+                    actions = actions.child(
+                        Button::new("advanced-download-update")
+                            .debug_selector(|| DOWNLOAD_UPDATE_SELECTOR.to_string())
+                            .primary()
+                            .label("Download")
+                            .on_click(cx.listener(move |_this, _event, _window, cx| {
+                                let _ = download_flow.downgrade().update(cx, |flow, cx| {
+                                    flow.request_popup(cx);
+                                });
+                            })),
+                    );
+                }
+                UpdatePhase::Downloading { .. } => {
+                    let cancel_flow = flow.clone();
+                    actions = actions.child(
+                        Button::new("advanced-cancel-update")
+                            .debug_selector(|| CANCEL_UPDATE_SELECTOR.to_string())
+                            .outline()
+                            .label("Cancel download")
+                            .on_click(cx.listener(move |_this, _event, _window, cx| {
+                                let _ = cancel_flow.downgrade().update(cx, |flow, cx| {
+                                    flow.cancel_download(cx);
+                                });
+                            })),
+                    );
+                }
+                UpdatePhase::ReadyToRestart => {
+                    let apply_flow = flow.clone();
+                    actions = actions.child(
+                        Button::new("advanced-restart-update")
+                            .debug_selector(|| RESTART_UPDATE_SELECTOR.to_string())
+                            .primary()
+                            .label("Restart & Update")
+                            .on_click(cx.listener(move |_this, _event, _window, cx| {
+                                let _ = apply_flow.downgrade().update(cx, |flow, cx| {
+                                    flow.start_apply(cx);
+                                });
+                            })),
+                    );
+                }
+                UpdatePhase::Failed {
+                    phase: FailurePhase::Download,
+                    ..
+                } => {
+                    let retry_flow = flow.clone();
+                    actions = actions.child(
+                        Button::new("advanced-retry-update")
+                            .debug_selector(|| RETRY_UPDATE_SELECTOR.to_string())
+                            .primary()
+                            .label("Retry download")
+                            .on_click(cx.listener(move |_this, _event, _window, cx| {
+                                let _ = retry_flow.downgrade().update(cx, |flow, cx| {
+                                    flow.retry(cx);
+                                });
+                            })),
+                    );
+                }
+                UpdatePhase::Failed {
+                    phase: FailurePhase::Apply,
+                    ..
+                } => {
+                    let retry_flow = flow.clone();
+                    actions = actions.child(
+                        Button::new("advanced-restart-update")
+                            .debug_selector(|| RESTART_UPDATE_SELECTOR.to_string())
+                            .primary()
+                            .label("Restart & Update")
+                            .on_click(cx.listener(move |_this, _event, _window, cx| {
+                                let _ = retry_flow.downgrade().update(cx, |flow, cx| {
+                                    flow.retry(cx);
+                                });
+                            })),
+                    );
+                }
+                _ => {
+                    // Idle / Checking / UpToDate / Failed-check:
+                    // the manual check (delegates to the flow).
+                    let check_flow = flow.clone();
+                    let busy = matches!(phase, UpdatePhase::Checking);
+                    actions = actions.child(
+                        Button::new("advanced-check-updates")
+                            .label(CHECK_LABEL)
+                            .disabled(!enabled || busy)
+                            .on_click(cx.listener(move |_this, _event, _window, cx| {
+                                let _ = check_flow.downgrade().update(cx, |flow, cx| {
+                                    flow.start_check(cx);
+                                });
+                            })),
+                    );
+                }
+            }
+            line
+        } else {
+            actions = actions.child(
+                Button::new("advanced-check-updates")
+                    .label(CHECK_LABEL)
+                    .disabled(!enabled || checking)
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.start_update_check(cx);
+                    })),
+            );
+            update_status_text(enabled, self.update_status).to_string()
+        };
+
         div()
             .flex()
             .flex_col()
@@ -838,18 +1001,9 @@ impl AdvancedTab {
                         div()
                             .text_sm()
                             .text_color(muted)
-                            .child(update_status_text(enabled, self.update_status)),
+                            .child(SharedString::from(status_line)),
                     )
-                    .child(
-                        div().flex().gap_2().child(
-                            Button::new("advanced-check-updates")
-                                .label(CHECK_LABEL)
-                                .disabled(!enabled || checking)
-                                .on_click(cx.listener(|this, _event, _window, cx| {
-                                    this.start_update_check(cx);
-                                })),
-                        ),
-                    ),
+                    .child(actions),
             )
     }
 }
@@ -907,12 +1061,14 @@ mod tests {
 
     use crate::features::settings_ui::navigation::SettingsTab;
     use crate::settings_state::SettingsState;
+    use crate::platform::updater::{UpdateDescriptor, UpdateFlow, UpdatePhase};
     use crate::shell::services::UpdaterHandle;
 
     use super::{
         ADVANCED_SECTION_SELECTOR, AUTOSAVE_PATH_SELECTOR, CONFIG_PATH_SELECTOR, DESCRIPTORS,
         MODELS_PATH_SELECTOR, PathExpectation, PathValidation, STUB_DETAIL, STUB_TITLE,
-        UPDATES_CARD_SELECTOR, UpdateCheckStatus, AdvancedTab, diagnostics_text,
+        DOWNLOAD_UPDATE_SELECTOR, UPDATES_CARD_SELECTOR,
+        UpdateCheckStatus, AdvancedTab, diagnostics_text,
         update_status_text, validate_path, validation_message,
     };
     use super::super::super::registry::{ControlKind, FieldValidation, FieldValue};
@@ -1270,6 +1426,42 @@ mod tests {
                 assert_eq!(tab.update_status, UpdateCheckStatus::Checking);
             });
         });
+    }
+
+    /// P7-03 (#158): a tab wired with the shell update flow
+    /// delegates its check to the flow and shows the flow's
+    /// actions (seeded Available here; no network).
+    #[gpui_kit::test]
+    fn wired_flow_drives_the_updates_card(cx: &mut TestAppContext) {
+        let (tab, _settings, vcx) = mount_tab!(cx, true);
+        let flow = cx.new(|_| UpdateFlow::new(UpdaterHandle::new()));
+        vcx.update(|_window, cx| {
+            tab.update(cx, |tab, cx| tab.set_update_flow(flow.clone(), cx));
+        });
+        flow.update(cx, |flow, _cx| {
+            flow.seed_available_for_test(UpdateDescriptor {
+                version: "9.9.9".to_string(),
+                notes: None,
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds(DOWNLOAD_UPDATE_SELECTOR).is_some(),
+            "Download action drawn for the seeded update"
+        );
+        // The tab's check delegates to the flow (stub builds
+        // refuse and land Disabled, as the #116 lifecycle test
+        // pins for the local path).
+        if !UpdaterHandle::new().is_enabled() {
+            vcx.update(|_window, cx| {
+                let started = tab.update(cx, |tab, cx| tab.start_update_check(cx));
+                assert!(!started, "stub flow refuses the delegated check");
+            });
+            assert_eq!(
+                *flow.read_with(cx, |flow, _cx| flow.phase().clone()),
+                UpdatePhase::Disabled
+            );
+        }
     }
 
     #[gpui_kit::test]
