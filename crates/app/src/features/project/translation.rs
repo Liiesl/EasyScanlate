@@ -785,12 +785,12 @@ mod tests {
         assert_eq!(plan.context[1].text, "three");
 
         assert_eq!(
-            plan_retranslate(&project, &payload(None), first, ids[1]),
-            Err("That result no longer exists.".to_string())
+            plan_retranslate(&project, &payload(None), first, ids[1]).unwrap_err(),
+            "That result no longer exists."
         );
         assert_eq!(
-            plan_retranslate(&project, &payload(None), first, EntryId(999)),
-            Err("That result no longer exists.".to_string())
+            plan_retranslate(&project, &payload(None), first, EntryId(999)).unwrap_err(),
+            "That result no longer exists."
         );
     }
 

@@ -141,7 +141,7 @@ pub(crate) enum TranslateRunEvent {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 enum PendingRun {
     Batch(BatchPlan),
     Retranslate(RetranslatePlan),
