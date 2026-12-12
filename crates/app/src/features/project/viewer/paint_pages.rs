@@ -316,11 +316,13 @@ mod tests {
             resolve_tier_image(&None, &Some(full.clone())).unwrap(),
             &full
         ));
-        assert!(Arc::ptr_eq(
-            resolve_tier_image(&Some(thumb.clone()), &Some(full.clone())).unwrap(),
-            &full,
+        assert!(
+            Arc::ptr_eq(
+                resolve_tier_image(&Some(thumb.clone()), &Some(full.clone())).unwrap(),
+                &full
+            ),
             "full replaces thumb in the frame it arrives"
-        ));
+        );
     }
 
     /// Acceptance: the swap is flicker-free. Across the
