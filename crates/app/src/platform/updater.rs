@@ -840,7 +840,14 @@ mod tests {
     use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt as _;
 
-    use super::*;
+    // Explicit imports, not super::*: a glob here would drag
+    // gpui_kit's test macro into scope and recurse #[test]
+    // (the advanced.rs tests precedent).
+    use super::{
+        CheckOutcome, CheckSource, FailurePhase, STATUS_DISABLED, UpdateDescriptor, UpdateFlow,
+        UpdateMachine, UpdatePhase, clamp_progress, descriptor_from_info, short_notes,
+    };
+    use crate::shell::services::{UpdateInfo, UpdaterHandle};
 
     fn descriptor() -> UpdateDescriptor {
         UpdateDescriptor {
