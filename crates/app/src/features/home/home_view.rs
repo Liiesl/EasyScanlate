@@ -1711,7 +1711,8 @@ mod tests {
 
     use super::super::rows::HOME_LIST_HEADER_SELECTOR;
     use super::super::sidebar::{
-        NEW_PROJECT_BUTTON_ID, OPEN_PROJECT_BUTTON_ID, SETTINGS_BUTTON_ID, SIDEBAR_ID,
+        NEW_PROJECT_BUTTON_ID, OPEN_PROJECT_BUTTON_ID, RECENT_ITEM_ID, SERIES_ITEM_SELECTOR,
+        SETTINGS_BUTTON_ID, SIDEBAR_ID,
     };
     use crate::shell::theme::{panel_bg, panel_hover};
 
@@ -1965,6 +1966,41 @@ mod tests {
             painted_fill(&mut vcx, NEW_PROJECT_BUTTON_ID),
             hover,
             "hovering a footer action brightens it to the raised fill"
+        );
+    }
+
+    /// HM-03 visual gate: a long series name ellipsizes to one line
+    /// instead of wrapping. Iced wraps the name in
+    /// `EllipsisText::max_lines(1)` (`ui/src/home.rs:81`); the port's
+    /// bare label wrapped inside the fixed-width card and grew the row.
+    #[gpui_kit::test]
+    fn long_series_name_ellipsizes_to_one_line(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let long_name =
+            "A Series Name Long Enough To Wrap Several Times Inside The Sidebar Card";
+        let snapshot = HomeSnapshot::new(
+            Vec::new(),
+            vec![tracked("C:/books/long.mmtl", Some(long_name), 100)],
+        );
+        let (_view, mut vcx) =
+            cx.add_window_view(|_window, cx| HomeView::with_snapshot(snapshot, cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        let recent = vcx
+            .debug_bounds(RECENT_ITEM_ID)
+            .expect("the Recent row is drawn");
+        let series = vcx
+            .debug_bounds(SERIES_ITEM_SELECTOR)
+            .expect("the series row is drawn");
+        assert_eq!(
+            series.size.height, recent.size.height,
+            "a long series name must ellipsize, not grow the row: {series:?} vs {recent:?}"
+        );
+        let sidebar = vcx.debug_bounds(SIDEBAR_ID).expect("the sidebar card is drawn");
+        assert!(
+            series.size.width < sidebar.size.width,
+            "the series row stays inside the sidebar card: {series:?} vs {sidebar:?}"
         );
     }
 

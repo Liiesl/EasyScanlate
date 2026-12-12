@@ -119,6 +119,7 @@ use gpui_kit::*;
 use crate::features::project::edit_session::PanelEditSession;
 use crate::features::project::model::ProjectModel;
 use crate::features::project::runs::translate::EntryFailure;
+use crate::shell::theme::TEXT_LABEL;
 
 mod controls;
 mod edit;
@@ -1150,7 +1151,7 @@ impl ResultsPanel {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().warning)
                     .child(format!("{failed} line(s) failed to translate.")),
             )
@@ -1553,7 +1554,7 @@ impl Render for ResultsPanel {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(div().text_sm().text_color(muted).child(EMPTY_TEXT)),
+                    .child(div().text_size(TEXT_LABEL).text_color(muted).child(EMPTY_TEXT)),
             );
         } else {
         let sizes = self.item_sizes(rem);

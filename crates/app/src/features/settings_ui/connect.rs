@@ -65,6 +65,7 @@ use easyscanlate_translation_session::{
 };
 
 use crate::settings_state::SettingsState;
+use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
 /// Requested width of the connect dialog. The Dialog layer
 /// caps it to the viewport minus margins (dialog guide); the
@@ -629,7 +630,7 @@ impl RenderOnce for ConnectDialogContent {
         let mut body = div().flex().flex_col().gap_3();
         if fields.show_api_key {
             body = body
-                .child(div().text_sm().text_color(muted).child("API key"))
+                .child(div().text_size(TEXT_LABEL).text_color(muted).child("API key"))
                 .child(
                     Input::new(&self.api_key_input)
                         .content_type(InputContentType::Password)
@@ -638,12 +639,12 @@ impl RenderOnce for ConnectDialogContent {
         }
         if fields.show_base_url {
             body = body
-                .child(div().text_sm().text_color(muted).child("Base URL"))
+                .child(div().text_size(TEXT_LABEL).text_color(muted).child("Base URL"))
                 .child(Input::new(&self.base_url_input));
             if self.base_url_input.read(cx).value().trim().is_empty() {
                 body = body.child(
                     div()
-                        .text_xs()
+                        .text_size(TEXT_SMALL)
                         .text_color(muted)
                         .child(fields.base_url_placeholder),
                 );
@@ -651,7 +652,7 @@ impl RenderOnce for ConnectDialogContent {
             if is_local(&self.provider_id) {
                 body = body.child(
                     div()
-                        .text_xs()
+                        .text_size(TEXT_SMALL)
                         .text_color(muted)
                         .child("Models are loaded automatically from this address."),
                 );
@@ -659,13 +660,13 @@ impl RenderOnce for ConnectDialogContent {
         }
         if fields.show_model {
             body = body
-                .child(div().text_sm().text_color(muted).child("Model"))
+                .child(div().text_size(TEXT_LABEL).text_color(muted).child("Model"))
                 .child(Input::new(&self.model_input));
         }
         if let Some(error) = &self.error {
             body = body.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(danger)
                     .debug_selector(|| "connect-dialog-error".to_string())
                     .child(error.clone()),

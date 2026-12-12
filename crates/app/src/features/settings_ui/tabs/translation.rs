@@ -92,6 +92,7 @@ use super::super::navigation::SettingsTab;
 use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches, matches_query,
 };
+use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
 /// Tab heading (legacy stub title, kept).
 pub(crate) const TAB_TITLE: &str = "Translation";
@@ -667,7 +668,7 @@ impl TranslationTab {
             .gap_2()
             .child(div().text_base().child(title))
             .child(div().flex_1())
-            .child(div().text_xs().text_color(muted).child(count))
+            .child(div().text_size(TEXT_SMALL).text_color(muted).child(count))
     }
 
     /// One provider row: status dot, name + masked status,
@@ -762,10 +763,10 @@ impl TranslationTab {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_sm().child(row.name.clone()))
+                    .child(div().text_size(TEXT_LABEL).child(row.name.clone()))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child(row.status.clone()),
                     ),
@@ -818,16 +819,16 @@ impl TranslationTab {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().text_sm().child(row.name.clone()))
-                            .child(div().text_xs().text_color(muted).child("Recommended")),
+                            .child(div().text_size(TEXT_LABEL).child(row.name.clone()))
+                            .child(div().text_size(TEXT_SMALL).text_color(muted).child("Recommended")),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child(row.description),
                     )
-                    .child(div().text_xs().text_color(muted).child("Not connected yet")),
+                    .child(div().text_size(TEXT_SMALL).text_color(muted).child("Not connected yet")),
             )
             .child(
                 div()
@@ -909,7 +910,7 @@ impl Render for TranslationTab {
                     .flex_col()
                     .gap_1()
                     .child(div().text_xl().child(TAB_TITLE))
-                    .child(div().text_sm().text_color(muted).child(TAB_INTRO)),
+                    .child(div().text_size(TEXT_LABEL).text_color(muted).child(TAB_INTRO)),
             );
         } else if show_intro {
             // Legacy intro card: it is searchable by its own
@@ -920,7 +921,7 @@ impl Render for TranslationTab {
                     .flex_col()
                     .gap_1()
                     .child(div().text_base().child(INTRO_TITLE))
-                    .child(div().text_sm().text_color(muted).child(TAB_INTRO)),
+                    .child(div().text_size(TEXT_LABEL).text_color(muted).child(TAB_INTRO)),
             );
         }
 
@@ -933,7 +934,7 @@ impl Render for TranslationTab {
                 };
                 body = body.child(
                     div()
-                        .text_sm()
+                        .text_size(TEXT_LABEL)
                         .child(SharedString::from(format!(
                             "Selected provider: {selected} \u{00B7} Model: {model}"
                         ))),
@@ -942,7 +943,7 @@ impl Render for TranslationTab {
             if snapshot.refreshing {
                 body = body.child(
                     div()
-                        .text_xs()
+                        .text_size(TEXT_SMALL)
                         .text_color(muted)
                         .child("Refreshing models\u{2026}"),
                 );
@@ -950,7 +951,7 @@ impl Render for TranslationTab {
             if let Some(error) = &snapshot.refresh_error {
                 body = body.child(
                     div()
-                        .text_xs()
+                        .text_size(TEXT_SMALL)
                         .text_color(danger)
                         .child(SharedString::from(format!(
                             "Model refresh failed: {error}"
@@ -978,7 +979,7 @@ impl Render for TranslationTab {
             if connected_rows.is_empty() {
                 connected_section = connected_section.child(
                     div()
-                        .text_sm()
+                        .text_size(TEXT_LABEL)
                         .text_color(muted)
                         .child(search_empty_copy(
                             filter,
@@ -1008,14 +1009,14 @@ impl Render for TranslationTab {
                 ))
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(TEXT_LABEL)
                         .text_color(muted)
                         .child(RECOMMENDED_SUBTITLE),
                 );
             if recommended_rows.is_empty() {
                 recommended_section = recommended_section.child(
                     div()
-                        .text_sm()
+                        .text_size(TEXT_LABEL)
                         .text_color(muted)
                         .child(search_empty_copy(
                             filter,
@@ -1046,7 +1047,7 @@ impl Render for TranslationTab {
             if available_rows.is_empty() {
                 available_section = available_section.child(
                     div()
-                        .text_sm()
+                        .text_size(TEXT_LABEL)
                         .text_color(muted)
                         .child(search_empty_copy(
                             filter,
@@ -1078,7 +1079,7 @@ impl Render for TranslationTab {
                         String::new(),
                         cx,
                     ))
-                    .child(div().text_sm().text_color(muted).child(OPTIONS_SUBTITLE))
+                    .child(div().text_size(TEXT_LABEL).text_color(muted).child(OPTIONS_SUBTITLE))
                     .child(
                         div()
                             .flex()
@@ -1091,10 +1092,10 @@ impl Render for TranslationTab {
                                     .flex()
                                     .flex_col()
                                     .gap_1()
-                                    .child(div().text_sm().child(FREE_ONLY_LABEL))
+                                    .child(div().text_size(TEXT_LABEL).child(FREE_ONLY_LABEL))
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_size(TEXT_SMALL)
                                             .text_color(muted)
                                             .child(FREE_ONLY_HELPER),
                                     ),
@@ -1108,7 +1109,7 @@ impl Render for TranslationTab {
                                     })),
                             ),
                     )
-                    .child(div().text_xs().text_color(muted).child(OPTIONS_FOOTER)),
+                    .child(div().text_size(TEXT_SMALL).text_color(muted).child(OPTIONS_FOOTER)),
             );
         }
 
@@ -1138,7 +1139,7 @@ impl RenderOnce for TranslationTabStub {
             .child(div().text_xl().child(TAB_TITLE))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().muted_foreground)
                     .child("Translation settings are edited on the Translation tab."),
             )

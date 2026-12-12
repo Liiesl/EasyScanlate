@@ -130,6 +130,7 @@ use easyscanlate_model::{ProfileId, Project};
 use crate::features::project::io::translation_io::{
     pick_and_export_translation, pick_and_import_translation, resolve_export_profile,
 };
+use crate::shell::theme::TEXT_LABEL;
 #[cfg(test)]
 use crate::features::project::io::translation_io::{
     export_translation_to as export_translation_to_path,
@@ -456,7 +457,7 @@ fn update_notes_box(notes: SharedString, muted: Hsla, background: Hsla) -> impl 
         .rounded(px(6.))
         .bg(background)
         .overflow_y_scroll()
-        .child(div().text_sm().text_color(muted).child(notes))
+        .child(div().text_size(TEXT_LABEL).text_color(muted).child(notes))
 }
 
 /// Card Dismiss/Later (legacy handle_dismiss): while the popup
@@ -1097,7 +1098,7 @@ impl AdvancedTab {
             .child(div().text_base().child(title))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().muted_foreground)
                     .child(subtitle),
             )
@@ -1128,16 +1129,16 @@ impl AdvancedTab {
             .flex_col()
             .gap_1()
             .debug_selector(move || selector.to_string())
-            .child(div().text_sm().child(label))
+            .child(div().text_size(TEXT_LABEL).child(label))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child(SharedString::from(path.display().to_string())),
             )
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(validation_color)
                     .child(validation_message(validation, expect)),
             )
@@ -1192,7 +1193,7 @@ impl AdvancedTab {
             ));
         if let Some(error) = &self.open_error {
             paths_card =
-                paths_card.child(div().text_sm().text_color(danger).child(error.clone()));
+                paths_card.child(div().text_size(TEXT_LABEL).text_color(danger).child(error.clone()));
         }
 
         let mut assoc_card = div()
@@ -1212,10 +1213,10 @@ impl AdvancedTab {
                         this.set_association(*checked, cx);
                     })),
             )
-            .child(div().text_sm().text_color(muted).child(ASSOC_HELPER));
+            .child(div().text_size(TEXT_LABEL).text_color(muted).child(ASSOC_HELPER));
         if let Some(error) = &self.assoc_error {
             assoc_card =
-                assoc_card.child(div().text_sm().text_color(danger).child(error.clone()));
+                assoc_card.child(div().text_size(TEXT_LABEL).text_color(danger).child(error.clone()));
         }
 
         let mut diagnostics_card = div()
@@ -1239,7 +1240,7 @@ impl AdvancedTab {
         if self.diagnostics_copied {
             diagnostics_card = diagnostics_card.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child("Diagnostics copied to the clipboard."),
             );
@@ -1289,7 +1290,7 @@ impl AdvancedTab {
             ));
         let Some(project) = &self.project else {
             return card
-                .child(div().text_sm().text_color(muted).child(TRANSFER_NO_PROJECT));
+                .child(div().text_size(TEXT_LABEL).text_color(muted).child(TRANSFER_NO_PROJECT));
         };
         let (profile_name, total, translated, status) = {
             let state = project.read(cx);
@@ -1314,7 +1315,7 @@ impl AdvancedTab {
         let has_target = self.import_select.read(cx).selected_value().is_some();
         let can_import = !typed_name.trim().is_empty() || has_target;
         card = card
-            .child(div().text_sm().child(EXPORT_PROFILE_LABEL))
+            .child(div().text_size(TEXT_LABEL).child(EXPORT_PROFILE_LABEL))
             .child(
                 div()
                     .w_full()
@@ -1326,7 +1327,7 @@ impl AdvancedTab {
                             .w_full(),
                     ),
             )
-            .child(div().text_sm().text_color(muted).child(description))
+            .child(div().text_size(TEXT_LABEL).text_color(muted).child(description))
             .child(
                 div().flex().justify_end().child(
                     Button::new(EXPORT_TRANSLATION_SELECTOR)
@@ -1339,7 +1340,7 @@ impl AdvancedTab {
                 ),
             )
             .child(div().h(px(1.)).w_full().bg(border))
-            .child(div().text_sm().child(IMPORT_TARGET_LABEL))
+            .child(div().text_size(TEXT_LABEL).child(IMPORT_TARGET_LABEL))
             .child(
                 div()
                     .w_full()
@@ -1358,10 +1359,10 @@ impl AdvancedTab {
                     .debug_selector(|| IMPORT_NAME_SELECTOR.to_string())
                     .child(Input::new(&self.import_name)),
             )
-            .child(div().text_sm().text_color(muted).child(IMPORT_HELPER))
+            .child(div().text_size(TEXT_LABEL).text_color(muted).child(IMPORT_HELPER))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child(IMPORT_OVERWRITE_HELPER),
             )
@@ -1385,7 +1386,7 @@ impl AdvancedTab {
             card = card.child(
                 div()
                     .debug_selector(|| TRANSFER_STATUS_SELECTOR.to_string())
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(color)
                     .child(SharedString::from(line.to_string())),
             );
@@ -1421,7 +1422,7 @@ impl AdvancedTab {
                 .gap_2()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(TEXT_LABEL)
                         .text_color(muted)
                         .child("Get the latest version of EasyScanlate"),
                 )
@@ -1437,10 +1438,10 @@ impl AdvancedTab {
                                 })),
                         ),
                 )
-                .child(div().text_sm().text_color(muted).child(AUTO_CHECK_HELPER))
+                .child(div().text_size(TEXT_LABEL).text_color(muted).child(AUTO_CHECK_HELPER))
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(TEXT_LABEL)
                         .text_color(muted)
                         .child(SharedString::from(format!(
                             "Current version: {current}"
@@ -1523,7 +1524,7 @@ impl AdvancedTab {
                     );
                     live = live.child(
                         div()
-                            .text_sm()
+                            .text_size(TEXT_LABEL)
                             .text_color(muted)
                             .child(DOWNLOAD_HELPER),
                     );
@@ -1550,7 +1551,7 @@ impl AdvancedTab {
                     );
                     live = live.child(
                         div()
-                            .text_sm()
+                            .text_size(TEXT_LABEL)
                             .text_color(muted)
                             .child(SharedString::from(format!(
                                 "{progress}% \u{2014} the app will restart when it's finished."
@@ -1585,7 +1586,7 @@ impl AdvancedTab {
                     if !target.is_empty() {
                         live = live.child(
                             div()
-                                .text_sm()
+                                .text_size(TEXT_LABEL)
                                 .text_color(muted)
                                 .child(SharedString::from(update_ready_line(
                                     &current, &target,
@@ -1634,7 +1635,7 @@ impl AdvancedTab {
                     );
                     live = live.child(
                         div()
-                            .text_sm()
+                            .text_size(TEXT_LABEL)
                             .text_color(muted)
                             .child(READY_HELPER),
                     );
@@ -1691,18 +1692,18 @@ impl AdvancedTab {
                     );
                     live = live.child(
                         div()
-                            .text_sm()
+                            .text_size(TEXT_LABEL)
                             .text_color(muted)
                             .child(SharedString::from(format!("Current: v{current}"))),
                     );
                     live = live.child(self.check_button(CHECK_AGAIN_LABEL, !enabled, cx));
-                    live = live.child(div().text_sm().text_color(muted).child(STATUS_IDLE));
+                    live = live.child(div().text_size(TEXT_LABEL).text_color(muted).child(STATUS_IDLE));
                 }
                 UpdatePhase::Idle => {
                     live = live.child(
                         div()
                             .debug_selector(|| UPDATE_VERSION_SELECTOR.to_string())
-                            .text_sm()
+                            .text_size(TEXT_LABEL)
                             .text_color(muted)
                             .child(STATUS_IDLE),
                     );
@@ -1721,7 +1722,7 @@ impl AdvancedTab {
                     live = live.child(
                         div()
                             .debug_selector(|| UPDATE_VERSION_SELECTOR.to_string())
-                            .text_sm()
+                            .text_size(TEXT_LABEL)
                             .text_color(muted)
                             .child(SharedString::from("Restarting\u{2026}")),
                     );
@@ -1730,7 +1731,7 @@ impl AdvancedTab {
                     live = live.child(
                         div()
                             .debug_selector(|| UPDATE_VERSION_SELECTOR.to_string())
-                            .text_sm()
+                            .text_size(TEXT_LABEL)
                             .text_color(muted)
                             .child(STATUS_DISABLED),
                     );
@@ -1740,7 +1741,7 @@ impl AdvancedTab {
             live = live.child(
                 div()
                     .debug_selector(|| UPDATE_VERSION_SELECTOR.to_string())
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child(SharedString::from(update_status_text(
                         enabled,
@@ -1831,7 +1832,7 @@ impl RenderOnce for AdvancedTabStub {
             .child(div().text_xl().child(STUB_TITLE))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().muted_foreground)
                     .child(STUB_DETAIL),
             )
