@@ -2380,6 +2380,41 @@ mod tests {
 
     /// Create one document tab through the NewTab action (the
     /// Ctrl+T path), rendering afterwards so its editor mounts.
+    /// Open the shell in a real kit window (Root present) for
+    /// dialog-opening flows (P4-04): add_window_view windows
+    /// have no Root layer, so open_dialog panics there
+    /// (gpui-component root.rs). Returns the visual context
+    /// plus the shell entity (settings-dialog test precedent).
+    fn open_shell_window(
+        cx: &mut TestAppContext,
+    ) -> (gpui_kit::VisualTestContext, gpui_kit::Entity<AppShell>) {
+        use gpui_kit::AppContext as _;
+        use gpui_kit::{VisualTestContext, WindowOptions};
+
+        fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
+            use std::future::Future as _;
+            let mut task = std::pin::pin!(task);
+            match task
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            {
+                std::task::Poll::Ready(output) => output,
+                std::task::Poll::Pending => {
+                    panic!("the task has not finished; run the executor first")
+                }
+            }
+        }
+
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| AppShell::new(window, cx, startup()))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, shell) = ready(opening).expect("shell window opens");
+        (VisualTestContext::from_window(handle, cx), shell)
+    }
+
     fn create_document_tab(
         cx: &mut gpui_kit::VisualTestContext,
         shell_focus: &gpui_kit::FocusHandle,
@@ -2696,10 +2731,10 @@ mod tests {
         use super::tab_bar::DocumentTabId;
 
         cx.update(init_app);
-        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
-        cx.update(|window, cx| window.render_frame(cx));
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
         let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
-        create_document_tab(cx, &shell_focus);
+        create_document_tab(&mut vcx, &shell_focus);
         let model = shell
             .read_with(cx, |shell, _cx| shell.document_tab_model(0))
             .expect("tab model exists");
@@ -2711,10 +2746,10 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
         let mmtl = dir.join("chapter.mmtl");
         model.update(cx, |m, cx| m.mark_saved(mmtl.clone(), cx));
-        mark_document_dirty(&model, cx);
+        mark_document_dirty(&model, &mut vcx);
         assert!(model.read_with(cx, |m, _cx| m.is_dirty()));
 
-        assert!(!cx.simulate_close(), "dirty window close must block");
+        assert!(!vcx.simulate_close(), "dirty window close must block");
         assert_eq!(
             shell.read_with(cx, |shell, _cx| shell.pending_close_tab()),
             Some(DocumentTabId(1))
@@ -2867,10 +2902,10 @@ mod tests {
     #[gpui_kit::test]
     fn window_save_all_stages_ready_close(cx: &mut TestAppContext) {
         cx.update(init_app);
-        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
-        cx.update(|window, cx| window.render_frame(cx));
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
         let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
-        create_document_tab(cx, &shell_focus);
+        create_document_tab(&mut vcx, &shell_focus);
         let model = shell
             .read_with(cx, |shell, _cx| shell.document_tab_model(0))
             .expect("tab model exists");
@@ -2882,9 +2917,9 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
         let mmtl = dir.join("chapter.mmtl");
         model.update(cx, |m, cx| m.mark_saved(mmtl.clone(), cx));
-        mark_document_dirty(&model, cx);
+        mark_document_dirty(&model, &mut vcx);
 
-        assert!(!cx.simulate_close(), "dirty window close blocks");
+        assert!(!vcx.simulate_close(), "dirty window close blocks");
         shell.update(cx, |shell, cx| shell.confirm_save_all(cx));
         cx.run_until_parked();
 
@@ -2921,10 +2956,10 @@ mod tests {
         };
 
         cx.update(init_app);
-        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
-        cx.update(|window, cx| window.render_frame(cx));
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
         let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
-        create_document_tab(cx, &shell_focus);
+        create_document_tab(&mut vcx, &shell_focus);
         let model = shell
             .read_with(cx, |shell, _cx| shell.document_tab_model(0))
             .expect("tab model exists");
