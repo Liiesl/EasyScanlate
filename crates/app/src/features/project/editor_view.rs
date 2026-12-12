@@ -853,8 +853,7 @@ impl Render for ViewerPanel {
             .flex()
             .flex_col()
             .flex_1()
-            .size_full()
-            .p(px(super::panels::EDITOR_CARD_MARGIN));
+            .size_full();
         // Visible keyboard focus (#146): the ring
         // draws only for keyboard-reached focus
         // (focus::is_focus_visible), in the
@@ -1085,6 +1084,7 @@ impl Render for ViewerPanel {
                     .flex_row()
                     .flex_1()
                     .min_h_0()
+                    .p(px(super::panels::EDITOR_CARD_MARGIN))
                     .gap(px(12.0))
                     .child(
                         div()
