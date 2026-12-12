@@ -929,13 +929,13 @@ fn is_cjk(c: char) -> bool {
 /// overlay default), Bold/Italic honoured except for
 /// CJK text (legacy degradation above). GPUI font
 /// resolution falls back per glyph when a face part is
-/// missing, so no nearest-weight scan is needed here.
+/// missing, so no nearest-weight scan is needed here;
+/// the ordered CJK fallback list travels on the font
+/// itself (#256).
 pub fn gpui_font_for(style: &EntryStyle, display: &str) -> Font {
-    let family = style
-        .font_family
-        .as_deref()
-        .unwrap_or(easyscanlate_model::DEFAULT_FONT_FAMILY);
+    let family = crate::fonts::entry_font_family(style);
     let mut font = gpui_font(family);
+    crate::fonts::attach_cjk_fallbacks(&mut font);
     let cjk = contains_cjk(display);
     if style.bold && !cjk {
         font.weight = FontWeight::BOLD;
@@ -1928,6 +1928,37 @@ mod tests {
         assert!(contains_cjk("Hello 안녕"));
         assert!(!contains_cjk("Hello World!"));
         assert!(!contains_cjk("Anime Ace 123"));
+    }
+
+    /// Entry fonts request the style family and always carry the ordered
+    /// CJK fallback list (issue #256): the requested family stays primary,
+    /// and Nanum Pen is the first missing-glyph fallback for Hangul.
+    #[test]
+    fn entry_font_carries_cjk_fallbacks() {
+        let mut style = EntryStyle::default();
+        style.font_family = None;
+        let font = gpui_font_for(&style, "Hello");
+        assert_eq!(font.family.as_ref(), easyscanlate_model::DEFAULT_FONT_FAMILY);
+        let fallbacks = font
+            .fallbacks
+            .as_ref()
+            .expect("entry fonts always set Font::fallbacks");
+        assert_eq!(
+            fallbacks.fallback_list()[0],
+            easyscanlate_model::NANUM_PEN_FAMILY
+        );
+
+        style.font_family = Some("Komika Boo".to_string());
+        let font = gpui_font_for(&style, "안녕하세요");
+        assert_eq!(font.family.as_ref(), "Komika Boo");
+        assert!(
+            font.fallbacks
+                .as_ref()
+                .expect("fallbacks survive CJK shaping requests")
+                .fallback_list()
+                .iter()
+                .any(|family| family == easyscanlate_model::NANUM_PEN_FAMILY)
+        );
     }
 
     /// Mounted acceptance: rotated, skewed, gradient,

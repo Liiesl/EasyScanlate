@@ -28,10 +28,10 @@
 //! matching the legacy Advanced handlers.
 //!
 //! The picker entry points are the seams the Settings
-//! Advanced port will bind (legacy `adv_export_profile`
+//! Advanced transfer card binds (legacy `adv_export_profile`
 //! / `adv_import_target` / `adv_import_name` state maps
 //! to their parameters); the `*_to` / `*_from` seams are
-//! what tests and that UI call directly.
+//! what tests and that card call directly.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -592,7 +592,6 @@ pub(crate) fn import_translation_from(
 /// Legacy pre-picker refusals (`Run OCR first.`) happen
 /// before the dialog; cancelling reports
 /// `Export cancelled.` in the status line.
-#[allow(dead_code)] // Settings Advanced port (#115 follow-up) binds this picker.
 pub(crate) fn pick_and_export_translation(
     model: Entity<ProjectModel>,
     profile: Option<ProfileId>,
@@ -658,7 +657,6 @@ pub(crate) fn pick_and_export_translation(
 /// (foreground task), then import off-thread.
 /// Cancelling reports `Import cancelled.` in the status
 /// line (legacy parity).
-#[allow(dead_code)] // Settings Advanced port (#115 follow-up) binds this picker.
 pub(crate) fn pick_and_import_translation(
     model: Entity<ProjectModel>,
     target: Option<ProfileId>,
@@ -1044,7 +1042,9 @@ mod tests {
         });
 
         let mmtl_dest = dir.join("saved.mmtl");
-        cx.update(|cx| super::super::save_as_to(target_model.clone(), mmtl_dest.clone(), cx));
+        cx.update(|cx| {
+            super::super::save_as_to(target_model.clone(), mmtl_dest.clone(), Vec::new(), cx)
+        });
         cx.run_until_parked();
         let loaded = super::super::mmtl::load_project_from_disk(&mmtl_dest)
             .expect("reopen saved .mmtl");

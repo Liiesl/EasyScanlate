@@ -55,7 +55,9 @@
 //! if the caps ever grow.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -76,6 +78,7 @@ use super::rows::{
 };
 use super::sidebar::HomeSidebar;
 use super::states::{HomeErrorState, HomeListState, HomeLoadingState};
+use crate::features::project::commands::OpenProject;
 use crate::shell::theme::{panel_bg, panel_text};
 
 /// Max rows shown in the Recent view (legacy `.take(10)`; the store
@@ -91,6 +94,42 @@ const NEW_PROJECT_STUB_MESSAGE: &str = "New Project dialog arrives in a later is
 /// Stable id of the HomeView root region, which carries the
 /// retained root focus handle and the key handler.
 pub(crate) const HOME_VIEW_ID: &str = "home-view";
+
+/// Key context of the Home surface root (issue #252): Ctrl+O
+/// dispatches the shared `OpenProject` Action here while focus is
+/// anywhere inside Home, so the command does not need an editor.
+pub(crate) const HOME_KEY_CONTEXT: &str = "Home";
+
+/// The Open Project picker, returning the chosen `.mmtl` path.
+/// Production awaits the native dialog; tests inject a scripted
+/// result through the same seam (no native dialog in CI).
+pub(crate) type ProjectPicker =
+    Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<PathBuf>> + 'static>>>;
+
+/// Native Open Project dialog: the legacy `.mmtl` filter, returning
+/// the picked path. Boxed so `request_open_project` can await either
+/// this or a test script.
+fn native_project_picker() -> ProjectPicker {
+    Rc::new(move || -> Pin<Box<dyn Future<Output = Option<PathBuf>>>> {
+        Box::pin(async {
+            rfd::AsyncFileDialog::new()
+                .add_filter("Manga Translation (.mmtl)", &["mmtl"])
+                .pick_file()
+                .await
+                .map(|file| file.path().to_path_buf())
+        })
+    })
+}
+
+/// Test seam for the picker: an immediate, scripted result. Lives
+/// here so Home and shell tests share one picker contract.
+#[cfg(test)]
+pub(crate) fn picker_returning(path: PathBuf) -> ProjectPicker {
+    Rc::new(move || -> Pin<Box<dyn Future<Output = Option<PathBuf>>>> {
+        let path = path.clone();
+        Box::pin(async move { Some(path) })
+    })
+}
 
 /// Which sidebar filter the project list shows. `Recent` is the
 /// standalone recents list; `Series(name)` filters the series index
@@ -283,6 +322,9 @@ pub(crate) struct HomeView {
     /// Open Project picker task, separate from the snapshot load so
     /// browsing for a file cannot cancel an in-flight refresh.
     _open_project_task: Option<Task<()>>,
+    /// Picker behind Open Project and Ctrl+O (issue #252): the
+    /// native dialog in production, scripted in tests.
+    project_picker: ProjectPicker,
 }
 
 impl EventEmitter<HomeEvent> for HomeView {}
@@ -316,6 +358,7 @@ impl HomeView {
             click_counter: ClickCounter::default(),
             _background_task: Some(maintenance_task),
             _open_project_task: None,
+            project_picker: native_project_picker(),
         }
     }
 
@@ -339,7 +382,29 @@ impl HomeView {
             click_counter: ClickCounter::default(),
             _background_task: None,
             _open_project_task: None,
+            project_picker: native_project_picker(),
         }
+    }
+
+    /// Replace the Open Project picker (test seam). Production keeps
+    /// the native dialog from `native_project_picker`.
+    #[cfg(test)]
+    pub(crate) fn set_project_picker(&mut self, picker: ProjectPicker) {
+        self.project_picker = picker;
+    }
+
+    /// Ctrl+O from Home and the native File > Open Project item while
+    /// Home holds focus (issue #252): the editor's `OpenProject`
+    /// Action, dispatched into Home's picker instead of an editor
+    /// model. The picked result still enters the shell through
+    /// `HomeEvent::OpenProject`.
+    pub(crate) fn on_action_open_project(
+        &mut self,
+        _: &OpenProject,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_open_project(cx);
     }
 
     pub(crate) fn snapshot(&self) -> &HomeSnapshot {
@@ -928,24 +993,34 @@ impl HomeView {
         window.push_notification(NEW_PROJECT_STUB_MESSAGE, cx);
     }
 
-    /// Open Project footer action: pick an `.mmtl` through the native
-    /// dialog on the foreground executor, then route it through the
-    /// same window-free open path the rows use. Cancelling the picker
-    /// is a no-op.
-    fn request_open_project(&mut self, cx: &mut Context<Self>) {
+    /// Open Project footer action and Ctrl+O seam (issue #252): pick
+    /// an `.mmtl` on the foreground executor, then route the result
+    /// through the same window-free open path the rows use. Cancelling
+    /// the picker is a no-op.
+    pub(crate) fn request_open_project(&mut self, cx: &mut Context<Self>) {
+        let picker = self.project_picker.clone();
         self._open_project_task = Some(cx.spawn(async move |this, cx| {
-            let picked = rfd::AsyncFileDialog::new()
-                .add_filter("Manga Translation (.mmtl)", &["mmtl"])
-                .pick_file()
-                .await;
-            let Some(file) = picked else {
+            let Some(path) = picker().await else {
                 return;
             };
-            let path = SharedString::from(file.path().to_string_lossy().to_string());
             _ = this.update(cx, |view, cx| {
-                view.open_project_path(&path, cx);
+                view.open_picked_project_path(path, cx);
             });
         }));
+    }
+
+    /// Apply one path returned by the Open Project picker (the
+    /// post-dialog half of `request_open_project`): the existing open
+    /// path emits `HomeEvent::OpenProject`, which the shell routes
+    /// through `open_document_path` as a new document tab. Window-free
+    /// so tests drive the exact picker-result route.
+    pub(crate) fn open_picked_project_path(
+        &mut self,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let path = SharedString::from(path.to_string_lossy().into_owned());
+        self.open_project_path(&path, cx)
     }
 
     /// Settings footer action: the shell owns the dialog, so Home only
@@ -1128,6 +1203,8 @@ impl Render for HomeView {
         div()
             .id(HOME_VIEW_ID)
             .track_focus(&self.focus_handle)
+            .key_context(HOME_KEY_CONTEXT)
+            .on_action(cx.listener(Self::on_action_open_project))
             .on_key_down(cx.listener(|this, event, window, cx| {
                 this.handle_home_key(event, window, cx);
             }))
@@ -1447,6 +1524,61 @@ mod tests {
 
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// Issue #252: Ctrl+O from Home dispatches the shared
+    /// `OpenProject` Action through the Home key context, runs the
+    /// picker, and routes the picked path through the one open path
+    /// (`HomeEvent::OpenProject`) instead of an editor model.
+    #[gpui_kit::test]
+    fn ctrl_o_from_home_runs_picker_and_emits_open_project(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        cx.update(crate::shell::commands::bind_keys);
+        let (view, cx) =
+            cx.add_window_view(|_window, cx| HomeView::with_snapshot(sample_snapshot(), cx));
+        cx.update(|window, cx| window.render_frame(cx));
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-home-ctrl-o-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let picked = dir.join("picked.mmtl");
+        std::fs::write(&picked, b"x").expect("temp project file");
+        view.update(cx, |home, _cx| {
+            home.set_project_picker(super::picker_returning(picked.clone()));
+        });
+
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let _subscription = cx.update(|_window, app| {
+            app.subscribe(&view, move |_entity, event, _app| {
+                if let HomeEvent::OpenProject(opened) = event {
+                    seen.borrow_mut().push(opened.clone());
+                }
+            })
+        });
+
+        let root_handle = view.read_with(cx, |home, _| home.focus_handle.clone());
+        cx.update(|window, cx| root_handle.focus(window, cx));
+        cx.simulate_keystrokes("ctrl-o");
+        cx.run_until_parked();
+
+        let picked_text = picked.to_string_lossy().to_string();
+        assert_eq!(
+            events.borrow().len(),
+            1,
+            "Ctrl+O must run the picker and emit one open request"
+        );
+        assert_eq!(events.borrow()[0].as_ref(), picked_text);
+        assert_eq!(
+            view.read_with(cx, |home, _| home.selected_path().cloned()),
+            Some(gpui_kit::SharedString::from(picked_text)),
+            "the picked project becomes Home's selection"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Removal core (#105): applying a removal drops the path
