@@ -62,7 +62,17 @@ use std::collections::BTreeMap;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::*;
+// Explicit imports, not the gpui_kit::* glob: the glob also
+// brings the gpui_kit::test attribute macro into this
+// module's namespace, which the tests' `use super::*` would
+// re-export -- plain #[test] fns there would then expand
+// through the gpui test macro recursively (OCR tab
+// precedent: explicit imports, glob-free tests).
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement as _, Render, RenderOnce, SharedString, Styled as _, Subscription, Window, div,
+    px,
+};
 
 use easyscanlate_settings::{Connection, Settings};
 use easyscanlate_translation_session::{
@@ -870,8 +880,9 @@ mod tests {
     use gpui_kit::component::button::Button;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, FocusHandle, InteractiveElement, Modifiers, MouseButton, ParentElement as _,
-        Subscription, TestAppContext, VisualTestContext, WindowOptions,
+        AppContext as _, FocusHandle, Focusable as _, InteractiveElement, Modifiers, MouseButton,
+        ParentElement as _, Styled as _, Subscription, TestAppContext, VisualTestContext,
+        WindowOptions,
     };
 
     use easyscanlate_settings::Connection;
