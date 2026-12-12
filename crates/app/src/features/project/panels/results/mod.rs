@@ -796,6 +796,7 @@ impl ResultsPanel {
             (options, selected, base, targets, resolved)
         };
         if options != self.synced_profiles {
+            self.synced_profiles = options.clone();
             let base_options = options.clone();
             self.profile_select.update(cx, |state, cx| {
                 state.set_items(SearchableVec::new(options), window, cx);
@@ -803,7 +804,6 @@ impl ResultsPanel {
             self.base_select.update(cx, |state, cx| {
                 state.set_items(SearchableVec::new(base_options), window, cx);
             });
-            self.synced_profiles = options;
         }
         if self.profile_select.read(cx).selected_value() != Some(&selected_id) {
             self.profile_select.update(cx, |state, cx| {
