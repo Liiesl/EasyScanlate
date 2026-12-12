@@ -4395,6 +4395,22 @@ mod tests {
                 .is_some(),
             "Close Without Saving button is drawn"
         );
+        // DL-01: the footer (DialogFooter) pushes the actions to the
+        // trailing edge; Save All is the right-most action.
+        let body = vcx
+            .debug_bounds(super::close_guard::CLOSE_BODY_SELECTOR)
+            .expect("close dialog body is drawn");
+        let save_all = vcx
+            .debug_bounds(super::close_guard::CLOSE_SAVE_ALL_SELECTOR)
+            .expect("Save All button is drawn");
+        assert!(
+            (save_all.right() - body.right()).abs() <= gpui_kit::px(1.),
+            "close footer actions align to the trailing edge: {save_all:?} vs {body:?}"
+        );
+        assert!(
+            save_all.center().x > body.center().x,
+            "close footer actions sit on the right half"
+        );
         let cancel = vcx
             .debug_bounds(super::close_guard::CLOSE_CANCEL_SELECTOR)
             .expect("Cancel button is drawn");

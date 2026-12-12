@@ -31,7 +31,7 @@ use std::path::PathBuf;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogId;
+use gpui_kit::component::dialog::{DialogFooter, DialogId};
 use gpui_kit::*;
 
 use super::tab_bar::DocumentTabId;
@@ -44,6 +44,10 @@ pub(crate) const CLOSE_SAVE_ALL_SELECTOR: &str = "shell-close-save-all";
 pub(crate) const CLOSE_WITHOUT_SELECTOR: &str = "shell-close-without-saving";
 /// Debug selector wrapping the Cancel button.
 pub(crate) const CLOSE_CANCEL_SELECTOR: &str = "shell-close-cancel";
+/// Debug selector wrapping the close dialog body (alignment tests).
+pub(crate) const CLOSE_BODY_SELECTOR: &str = "shell-close-body";
+/// Debug selector wrapping the autosave dialog body (alignment tests).
+pub(crate) const AUTOSAVE_BODY_SELECTOR: &str = "shell-autosave-body";
 /// Debug selector wrapping the Load autosave button.
 pub(crate) const AUTOSAVE_LOAD_SELECTOR: &str = "shell-autosave-load";
 /// Debug selector wrapping the Discard autosave button.
@@ -242,7 +246,12 @@ pub(crate) fn show_close_dialog(
         let shell_save = shell_for_builder.clone();
         let shell_discard = shell_for_builder.clone();
         let shell_cancel = shell_for_builder.clone();
-        let mut content = div().flex().flex_col().gap_3().child(body);
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .debug_selector(|| CLOSE_BODY_SELECTOR.to_string())
+            .child(body);
         if let Some(error) = error {
             content = content.child(format!("Save failed: {error}"));
         }
@@ -276,9 +285,7 @@ pub(crate) fn show_close_dialog(
                     // the render-top pass closes the dialog by
                     // id, so there is nothing to do here.
                 };
-                div()
-                    .flex()
-                    .gap_2()
+                DialogFooter::new()
                     .child(
                         Button::new("shell-close-cancel").debug_selector(|| CLOSE_CANCEL_SELECTOR.to_string())
                             .outline()
@@ -344,6 +351,7 @@ pub(crate) fn show_autosave_dialog(
             .flex()
             .flex_col()
             .gap_3()
+            .debug_selector(|| AUTOSAVE_BODY_SELECTOR.to_string())
             .child(format!(
                 "An autosave from {when} is newer than the saved project. Load it?"
             ));
@@ -380,9 +388,7 @@ pub(crate) fn show_autosave_dialog(
                         shell.dismiss_autosave_prompt(cx);
                     });
                 };
-                div()
-                    .flex()
-                    .gap_2()
+                DialogFooter::new()
                     .child(
                         Button::new("shell-autosave-later").debug_selector(|| AUTOSAVE_LATER_SELECTOR.to_string())
                             .outline()

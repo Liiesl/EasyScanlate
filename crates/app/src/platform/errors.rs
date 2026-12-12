@@ -43,7 +43,7 @@ use std::rc::Rc;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
-use gpui_kit::component::dialog::DialogId;
+use gpui_kit::component::dialog::{DialogFooter, DialogId};
 use gpui_kit::{
     AnyWindowHandle, App, InteractiveElement as _, ParentElement as _, SharedString, Styled as _,
     Window, div, px,
@@ -308,9 +308,7 @@ fn show_error_impl(
     window.open_dialog(cx, move |dlg, _window, _cx| {
         let body = spec_for_builder.dialog_body();
         let copy_text = spec_for_builder.copy_text();
-        let mut footer = div()
-            .flex()
-            .gap_2()
+        let mut footer = DialogFooter::new()
             .child(
                 div()
                     .debug_selector(|| ERROR_COPY_SELECTOR.to_string())
@@ -507,13 +505,23 @@ mod tests {
         cx.run_until_parked();
         render(&mut vcx);
 
-        assert!(
-            vcx.debug_bounds(ERROR_MESSAGE_SELECTOR).is_some(),
-            "error message body is drawn"
-        );
+        let body = vcx
+            .debug_bounds(ERROR_MESSAGE_SELECTOR)
+            .expect("error message body is drawn");
         assert!(
             vcx.debug_bounds(ERROR_COPY_SELECTOR).is_some(),
             "Copy details control is drawn"
+        );
+        let ok = vcx
+            .debug_bounds(ERROR_OK_SELECTOR)
+            .expect("OK is drawn");
+        assert!(
+            (ok.right() - body.right()).abs() <= gpui_kit::px(1.),
+            "footer actions align to the trailing edge: {ok:?} vs {body:?}"
+        );
+        assert!(
+            ok.center().x > body.center().x,
+            "footer actions sit on the right half"
         );
 
         // Copy pressed: the Clipboard component copies the full

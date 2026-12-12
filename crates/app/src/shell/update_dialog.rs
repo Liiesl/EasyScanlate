@@ -32,7 +32,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogId;
+use gpui_kit::component::dialog::{DialogFooter, DialogId};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::*;
 
@@ -50,6 +50,8 @@ pub(crate) const UPDATE_LATER_SELECTOR: &str = "shell-update-later";
 pub(crate) const UPDATE_CANCEL_SELECTOR: &str = "shell-update-cancel";
 /// Debug selector wrapping the Retry button.
 pub(crate) const UPDATE_RETRY_SELECTOR: &str = "shell-update-retry";
+/// Debug selector wrapping the dialog body (alignment tests).
+pub(crate) const UPDATE_CONTENT_SELECTOR: &str = "shell-update-content";
 
 /// Pure popup gate (legacy should_show precedence): the flow
 /// requested the popup, no higher-precedence dialog state is
@@ -153,6 +155,7 @@ pub(crate) fn show_update_dialog(
             .flex()
             .flex_col()
             .gap_3()
+            .debug_selector(|| UPDATE_CONTENT_SELECTOR.to_string())
             .child(version_line(&snap.current_version, snap.descriptor.as_ref()));
         if let Some(notes) = snap.descriptor.as_ref().and_then(|d| d.notes.as_ref()) {
             if !notes.trim().is_empty() {
@@ -198,7 +201,7 @@ pub(crate) fn show_update_dialog(
                     .downgrade()
                     .update(cx, |flow, cx| flow.dismiss_popup(cx));
             };
-            let mut footer = div().flex().gap_2();
+            let mut footer = DialogFooter::new();
             let restarting = matches!(snap.phase, UpdatePhase::Restarting);
             footer = footer.child(
                 Button::new("shell-update-later")
@@ -432,7 +435,20 @@ mod tests {
         vcx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
 
-        assert!(vcx.debug_bounds(UPDATE_DOWNLOAD_SELECTOR).is_some(), "Download drawn");
+        let content = vcx
+            .debug_bounds(UPDATE_CONTENT_SELECTOR)
+            .expect("dialog body drawn");
+        let download = vcx
+            .debug_bounds(UPDATE_DOWNLOAD_SELECTOR)
+            .expect("Download drawn");
+        assert!(
+            (download.right() - content.right()).abs() <= gpui_kit::px(1.),
+            "footer actions align to the trailing edge: {download:?} vs {content:?}"
+        );
+        assert!(
+            download.center().x > content.center().x,
+            "footer actions sit on the right half"
+        );
         assert!(vcx.debug_bounds(UPDATE_LATER_SELECTOR).is_some(), "Later drawn");
 
         // Download (test path: no producer) enters Downloading.
