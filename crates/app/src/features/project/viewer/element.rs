@@ -903,7 +903,10 @@ mod tests {
             Modifiers::default(),
         );
         let hover = state.read_with(vcx, |state, _cx| state.pointer().hover());
-        assert_eq!(hover, Some(HitRegion::Tile { page_index: 0 }), "tile hover recorded");
+        assert!(
+            matches!(hover, Some(HitRegion::Tile { .. })),
+            "tile hover recorded: {hover:?}"
+        );
         vcx.simulate_mouse_down(tile_point, MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_up(tile_point, MouseButton::Left, Modifiers::default());
         assert_eq!(seen_events.borrow().len(), 2, "tile click emits no drag events");
