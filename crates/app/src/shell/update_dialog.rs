@@ -50,6 +50,33 @@ pub(crate) const UPDATE_LATER_SELECTOR: &str = "shell-update-later";
 pub(crate) const UPDATE_CANCEL_SELECTOR: &str = "shell-update-cancel";
 /// Debug selector wrapping the Retry button.
 pub(crate) const UPDATE_RETRY_SELECTOR: &str = "shell-update-retry";
+/// Debug selector wrapping the release-notes well.
+pub(crate) const UPDATE_NOTES_SELECTOR: &str = "shell-update-notes";
+
+/// Popup card size (legacy update.rs UPDATE_W/UPDATE_H).
+const UPDATE_W: f32 = 480.0;
+const UPDATE_H: f32 = 320.0;
+/// Release-notes well height (legacy update.rs short_notes cap).
+const NOTES_WELL_H: f32 = 72.0;
+/// Notes are cut so the fixed card keeps its shape (legacy 800
+/// bytes on a char boundary; this port counts characters).
+const NOTES_MAX_CHARS: usize = 800;
+
+/// Clamp release notes for the fixed card: trim, cut at the cap on
+/// a character boundary, drop trailing whitespace, add an ellipsis
+/// (legacy update.rs short_notes).
+fn short_notes(notes: &str) -> String {
+    let trimmed = notes.trim();
+    if trimmed.chars().count() <= NOTES_MAX_CHARS {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(NOTES_MAX_CHARS).collect();
+    while out.ends_with(char::is_whitespace) {
+        out.pop();
+    }
+    out.push('\u{2026}');
+    out
+}
 
 /// Pure popup gate (legacy should_show precedence): the flow
 /// requested the popup, no higher-precedence dialog state is
@@ -147,6 +174,7 @@ pub(crate) fn show_update_dialog(
         let snap = snapshot_of(&flow_for_builder, cx);
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
+        let accent = cx.theme().primary;
         let downloading = snap.phase.is_downloading();
 
         let mut content = div()
@@ -155,20 +183,43 @@ pub(crate) fn show_update_dialog(
             .gap_3()
             .child(version_line(&snap.current_version, snap.descriptor.as_ref()));
         if let Some(notes) = snap.descriptor.as_ref().and_then(|d| d.notes.as_ref()) {
-            if !notes.trim().is_empty() {
-                content = content.child(div().text_sm().text_color(muted).child(notes.clone()));
+            let body = short_notes(notes);
+            if !body.is_empty() {
+                content = content.child(
+                    div()
+                        .debug_selector(|| UPDATE_NOTES_SELECTOR.to_string())
+                        .w_full()
+                        .h(px(NOTES_WELL_H))
+                        .p(px(6.))
+                        .rounded(px(6.))
+                        .bg(rgba(0xffffff0a))
+                        .overflow_y_scrollbar()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(body),
+                );
             }
         }
         match &snap.phase {
             UpdatePhase::Downloading { progress } => {
                 content = content
-                    .child(UpdateMachine::status_text_for(&snap.phase, snap.enabled))
+                    .child(
+                        div()
+                            .text_color(accent)
+                            .child(UpdateMachine::status_text_for(&snap.phase, snap.enabled)),
+                    )
                     .child(
                         div().flex().gap_2().items_center().child(
                             div().flex_1().child(
                                 Progress::new("shell-update-progress").value(*progress as f32),
                             ),
-                        ).child(format!("{progress}%")),
+                        ).child(
+                            div()
+                                .w(px(42.))
+                                .text_sm()
+                                .text_color(muted)
+                                .child(format!("{progress}%")),
+                        ),
                     );
             }
             UpdatePhase::Failed { .. } => {
@@ -179,12 +230,25 @@ pub(crate) fn show_update_dialog(
                         .child(UpdateMachine::status_text_for(&snap.phase, snap.enabled)),
                 );
             }
-            UpdatePhase::Checking
-            | UpdatePhase::ReadyToRestart
-            | UpdatePhase::Restarting => {
+            UpdatePhase::ReadyToRestart | UpdatePhase::Restarting => {
+                content = content.child(
+                    div()
+                        .text_color(accent)
+                        .child(UpdateMachine::status_text_for(&snap.phase, snap.enabled)),
+                );
+            }
+            UpdatePhase::Checking => {
                 content = content.child(UpdateMachine::status_text_for(&snap.phase, snap.enabled));
             }
             _ => {}
+        }
+        if matches!(snap.phase, UpdatePhase::Available) {
+            content = content.child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child("Downloaded via Velopack from GitHub releases (per-user, no admin)."),
+            );
         }
 
         let flow_later = flow_for_builder.clone();
@@ -289,7 +353,8 @@ pub(crate) fn show_update_dialog(
         let ok_phase = primary_phase.clone();
         let for_cancel = flow_for_cancel.clone();
         dlg.title("Update available")
-            .w(px(480.))
+            .w(px(UPDATE_W))
+            .h(px(UPDATE_H))
             .centered()
             // Blocking while downloading (legacy parity): no
             // backdrop-click dismiss; Later/Cancel are explicit.
@@ -325,8 +390,9 @@ mod tests {
     use crate::shell::services::UpdaterHandle;
 
     use super::{
-        UPDATE_APPLY_SELECTOR, UPDATE_CANCEL_SELECTOR, UPDATE_DOWNLOAD_SELECTOR,
-        UPDATE_LATER_SELECTOR, show_update_dialog, update_popup_should_open, version_line,
+        NOTES_MAX_CHARS, UPDATE_APPLY_SELECTOR, UPDATE_CANCEL_SELECTOR,
+        UPDATE_DOWNLOAD_SELECTOR, UPDATE_LATER_SELECTOR, UPDATE_NOTES_SELECTOR,
+        short_notes, show_update_dialog, update_popup_should_open, version_line,
     };
 
     struct Harness {
@@ -402,6 +468,21 @@ mod tests {
         assert_eq!(version_line("1.1.0", None), "A new version is ready to download.");
     }
 
+    #[test]
+    fn short_notes_clamps_notes_and_keeps_char_boundaries() {
+        assert_eq!(short_notes("  Bug fixes\n"), "Bug fixes");
+        let exact = "a".repeat(NOTES_MAX_CHARS);
+        assert_eq!(short_notes(&exact), exact);
+        let over = format!("{}  tail", "a".repeat(NOTES_MAX_CHARS + 20));
+        let cut = short_notes(&over);
+        assert_eq!(cut.chars().count(), NOTES_MAX_CHARS + 1);
+        assert!(cut.ends_with('\u{2026}'));
+        let wide = format!("{}  tail", "\u{6f22}".repeat(NOTES_MAX_CHARS + 20));
+        let wide_cut = short_notes(&wide);
+        assert_eq!(wide_cut.chars().count(), NOTES_MAX_CHARS + 1);
+        assert!(wide_cut.ends_with('\u{2026}'));
+    }
+
     #[gpui_kit::test]
     fn download_cancel_later_buttons_drive_the_flow(cx: &mut TestAppContext) {
         use gpui_kit::{VisualTestContext, WindowOptions};
@@ -434,6 +515,13 @@ mod tests {
 
         assert!(vcx.debug_bounds(UPDATE_DOWNLOAD_SELECTOR).is_some(), "Download drawn");
         assert!(vcx.debug_bounds(UPDATE_LATER_SELECTOR).is_some(), "Later drawn");
+        let notes = vcx
+            .debug_bounds(UPDATE_NOTES_SELECTOR)
+            .expect("release-notes well drawn");
+        assert!(
+            (notes.size.height - gpui_kit::px(super::NOTES_WELL_H)).abs() <= gpui_kit::px(1.),
+            "notes well keeps the fixed 72px height: {notes:?}"
+        );
 
         // Download (test path: no producer) enters Downloading.
         click(&mut vcx, cx, UPDATE_DOWNLOAD_SELECTOR);
