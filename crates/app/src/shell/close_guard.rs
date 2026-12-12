@@ -192,6 +192,39 @@ impl AutosavePrompt {
     }
 }
 
+/// Consequence line under the dirty-close question (legacy
+/// confirm_close.rs:77-79, verbatim).
+pub(crate) const CLOSE_CONSEQUENCE: &str =
+    "Your changes will be lost if you don't save them.";
+
+/// Title and per-tab rows for the dirty-close dialog (legacy
+/// confirm_close.rs:74-79): one quoted tab name when exactly one
+/// target blocks the close, a count plus one quoted row per tab
+/// when several do. The caller adds CLOSE_CONSEQUENCE.
+pub(crate) fn close_dialog_copy(pending: &ClosePending) -> (String, Vec<String>) {
+    let single = pending.targets.len() == 1;
+    let title = if single {
+        let name = pending
+            .targets
+            .first()
+            .map(|(_, title)| title.as_ref())
+            .unwrap_or_default();
+        format!("Save changes to \"{name}\"?")
+    } else {
+        format!("Save changes to {} tabs?", pending.targets.len())
+    };
+    let rows = if single {
+        Vec::new()
+    } else {
+        pending
+            .targets
+            .iter()
+            .map(|(_, title)| format!("\"{title}\""))
+            .collect()
+    };
+    (title, rows)
+}
+
 fn pending_of(shell: &Entity<AppShell>, cx: &App) -> Option<ClosePending> {
     shell.read(cx).close_pending().cloned()
 }
@@ -211,44 +244,33 @@ pub(crate) fn show_close_dialog(
     let shell_for_cancel = shell.clone();
     window.open_dialog(cx, move |dlg, _window, cx| {
         let pending = pending_of(&shell_for_builder, cx);
-        let (body, saving, error) = match &pending {
+        let (title, rows, saving, error) = match &pending {
             Some(p) => {
-                let names = p
-                    .targets
-                    .iter()
-                    .map(|(_, title)| title.as_ref())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let body = match &p.request {
-                    CloseRequest::Window { .. } | CloseRequest::All { .. } => {
-                        format!("Unsaved changes in: {names}. Save them before closing?")
-                    }
-                    CloseRequest::Others { .. } => {
-                        format!("Unsaved changes in: {names}. Save them before closing the others?")
-                    }
-                    CloseRequest::Tab(_) => {
-                        format!("Unsaved changes in {names}. Save them before closing?")
-                    }
-                };
+                let (title, rows) = close_dialog_copy(p);
                 let error = match &p.phase {
                     ClosePhase::Failed(msg) => Some(msg.clone()),
                     _ => None,
                 };
-                (body, p.is_saving(), error)
+                (title, rows, p.is_saving(), error)
             }
-            None => (String::new(), false, None),
+            None => (String::new(), Vec::new(), false, None),
         };
         let save_label = if saving { "Saving..." } else { "Save All" };
         let shell_save = shell_for_builder.clone();
         let shell_discard = shell_for_builder.clone();
         let shell_cancel = shell_for_builder.clone();
-        let mut content = div().flex().flex_col().gap_3().child(body);
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(rows)
+            .child(CLOSE_CONSEQUENCE);
         if let Some(error) = error {
             content = content.child(format!("Save failed: {error}"));
         }
         let for_ok = shell_for_ok.clone();
         let for_cancel = shell_for_cancel.clone();
-        dlg.title("Unsaved changes")
+        dlg.title(title)
             .w(px(440.))
             .centered()
             .overlay_closable(false)
@@ -422,7 +444,8 @@ mod tests {
     use gpui_kit::SharedString;
 
     use super::{
-        ClosePhase, ClosePending, CloseRequest, first_save_error,
+        CLOSE_CONSEQUENCE, ClosePhase, ClosePending, CloseRequest, close_dialog_copy,
+        first_save_error,
     };
     use crate::shell::tab_bar::DocumentTabId;
 
@@ -482,6 +505,34 @@ mod tests {
             dirty: vec![DocumentTabId(1)],
         };
         assert!(!gone_keep.retain_existing(&existing));
+    }
+
+    #[test]
+    fn close_dialog_copy_quotes_a_single_tab_and_lists_several() {
+        let single = ClosePending::new(
+            CloseRequest::Tab(DocumentTabId(1)),
+            vec![(DocumentTabId(1), SharedString::from("chapter"))],
+        );
+        let (title, rows) = close_dialog_copy(&single);
+        assert_eq!(title, "Save changes to \"chapter\"?");
+        assert!(rows.is_empty(), "one tab is named by the title alone");
+        assert_eq!(
+            CLOSE_CONSEQUENCE,
+            "Your changes will be lost if you don't save them."
+        );
+
+        let multi = ClosePending::new(
+            CloseRequest::All {
+                dirty: vec![DocumentTabId(1), DocumentTabId(2)],
+            },
+            vec![
+                (DocumentTabId(1), SharedString::from("one")),
+                (DocumentTabId(2), SharedString::from("two")),
+            ],
+        );
+        let (title, rows) = close_dialog_copy(&multi);
+        assert_eq!(title, "Save changes to 2 tabs?");
+        assert_eq!(rows, vec![String::from("\"one\""), String::from("\"two\"")]);
     }
 
     #[test]
