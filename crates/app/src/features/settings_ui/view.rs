@@ -864,7 +864,7 @@ mod tests {
         );
 
         click_selector(&mut *vcx, result_selector);
-        cx.run_until_parked();
+        vcx.run_until_parked();
         vcx.update(|window, cx| window.render_frame(cx));
 
         assert_eq!(
