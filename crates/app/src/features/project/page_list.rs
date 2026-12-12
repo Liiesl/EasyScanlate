@@ -1,44 +1,38 @@
-//! Static page list for the GPUI editor (issue #132, plan
-//! sections 4.2 and 7.3): the Viewer panel's basic page
+//! Static page list for the GPUI editor (issues #132/#135,
+//! plan sections 4.2 and 7.3): the Viewer panel's page
 //! column, rendering each project page as a static image
-//! from the basic PageCache (page_cache.rs).
+//! from the PageCache entity (page_cache.rs).
 //!
 //! PageList is a retained Render entity: it observes the
-//! shared ProjectModel, reconciles its PageCache with the
-//! model's image list on every model change, and decodes
-//! missing tiers off-thread. Decode work is one foreground
-//! task loop over the cache's decode plan: each job runs on
-//! background_spawn (pure page-decode on owned paths) and
-//! its result is applied back on the foreground thread
-//! under the cache generation, replanning after every
-//! apply so thumbs always land before fulls. Replacing the
-//! task (a sync change) or calling cancel_decode drops the
-//! handle and orphans the old generation, so late results
-//! are rejected rather than overwriting newer pages
-//! (guide task.md).
+//! shared ProjectModel and the PageCache entity. On every
+//! model change it forwards the model's image list to the
+//! cache's sync and re-reports the visible range (the whole
+//! list, until the Phase 5 viewer reports a real scroll
+//! range); the cache entity owns the settle timer, the
+//! background decode loop, and generation-guarded applies,
+//! so late results are rejected rather than overwriting
+//! newer pages (guide task.md).
 //!
 //! Rendering is deliberately static (scope of #132): a
 //! plain vertical column in model order, each page an img()
 //! of its best retained tier (full when decoded, thumb
 //! otherwise) inside a box reserved by the page's aspect
 //! ratio, keyed in debug selectors by stable ImageId. No
-//! viewer Element, overlays, inpaint layers, selection, or
-//! scroll virtualization here; the tiered scheduler and
-//! the painted viewer arrive in Phase 5 (#135 and later),
-//! which consumes this entity's cache seam.
-
-use std::sync::Arc;
+//! viewer Element, overlays, selection, or scroll
+//! virtualization here; the painted viewer arrives in
+//! Phase 5 (#136), reading the same cache entity and
+//! reporting real visible ranges to it.
 
 use easyscanlate_model::{ImageId, ImageMeta};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
     ParentElement as _, Render, StatefulInteractiveElement,
-    Styled as _, StyledImage as _, Subscription, Task, Window, div, img,
+    Styled as _, StyledImage as _, Subscription, Window, div, img,
 };
 
 use super::model::ProjectModel;
-use super::page_cache::{DecodeTier, PageCache, decode_full, decode_thumb};
+use super::page_cache::PageCache;
 
 /// Debug selector for the whole page list surface.
 pub(crate) const PAGE_LIST_SELECTOR: &str = "project-page-list";
@@ -65,31 +59,35 @@ fn image_metas(model: &Entity<ProjectModel>, cx: &App) -> Vec<ImageMeta> {
 /// module docs for the decode and cancellation contracts.
 pub(crate) struct PageList {
     model: Entity<ProjectModel>,
-    cache: PageCache,
-    /// The running decode loop; replacing or dropping it
-    /// cancels the loop (late background results are then
-    /// rejected by the cache generation).
-    task: Option<Task<()>>,
+    /// The PageCache entity: retained tiers, schedule, and
+    /// decode tasks live there; this list only forwards
+    /// model syncs and visible ranges into it and renders
+    /// what it holds.
+    cache: Entity<PageCache>,
     _observation: Subscription,
+    _cache_observation: Subscription,
 }
 
 impl PageList {
-    /// Open the page list for model: sync the cache from the
-    /// model's current images, observe the model for future
-    /// changes, and start decoding off-thread.
+    /// Open the page list for model: create the cache entity,
+    /// observe the model and the cache, sync the cache from
+    /// the model's current images, and start decoding
+    /// off-thread (the cache's own tasks).
     pub(crate) fn new(model: Entity<ProjectModel>, cx: &mut Context<Self>) -> Self {
-        let mut cache = PageCache::new();
-        cache.sync(&image_metas(&model, cx));
+        let cache = cx.new(|_| PageCache::new());
+        let cache_observation = cx.observe(&cache, |_this, _cache, cx| {
+            cx.notify();
+        });
         let observation = cx.observe(&model, |this, _model, cx| {
             this.on_model_changed(cx);
         });
         let mut page_list = Self {
             model,
             cache,
-            task: None,
             _observation: observation,
+            _cache_observation: cache_observation,
         };
-        page_list.spawn_decode(cx);
+        page_list.forward_sync(cx);
         page_list
     }
 
@@ -98,80 +96,53 @@ impl PageList {
         &self.model
     }
 
-    /// The retained page cache (Phase 5 reads/evicts through
-    /// the same seam).
-    pub(crate) fn cache(&self) -> &PageCache {
+    /// The PageCache entity (Phase 5 reads through the same
+    /// handle).
+    pub(crate) fn cache(&self) -> &Entity<PageCache> {
         &self.cache
+    }
+
+    /// Forward the model's current image list to the cache:
+    /// sync entries by ImageId, then re-report the visible
+    /// range. The static list has no virtualization yet, so
+    /// the whole list is visible; the Phase 5 viewer will
+    /// report its real scroll range instead. Unchanged
+    /// windows are a no-op in the cache (no settle re-arm),
+    /// so entry edits do not churn the debounce.
+    fn forward_sync(&self, cx: &mut Context<Self>) {
+        let images = image_metas(&self.model, cx);
+        self.cache.update(cx, |cache, cx| {
+            cache.sync(&images);
+            let len = cache.entries().len();
+            cache.set_visible_range(0..len, cx);
+        });
     }
 
     /// Reconcile with the model after a model change: the
     /// cache follows the new image order (reorders redraw in
-    /// place), and decode-relevant changes restart the
-    /// decode loop under a fresh generation.
+    /// place) and decode-relevant changes restart decoding
+    /// under a fresh generation inside the cache entity.
     fn on_model_changed(&mut self, cx: &mut Context<Self>) {
-        let changed = self.cache.sync(&image_metas(&self.model, cx));
+        self.forward_sync(cx);
         cx.notify();
-        if changed {
-            self.spawn_decode(cx);
-        }
     }
 
-    /// (Re)start the decode loop over the cache's current
-    /// plan. Replacing the stored task cancels any previous
-    /// loop; the fresh generation orphans its late results.
-    /// No-op when the plan is empty (a running loop keeps
-    /// replanning from the cache, so it stays correct).
-    fn spawn_decode(&mut self, cx: &mut Context<Self>) {
-        if self.cache.decode_plan().is_empty() {
-            return;
-        }
-        let generation = self.cache.begin_generation();
-        self.task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                let plan = match this.update(cx, |this, _cx| this.cache.decode_plan()) {
-                    Ok(plan) => plan,
-                    Err(_) => break,
-                };
-                let Some(job) = plan.into_iter().next() else {
-                    break;
-                };
-                let image_id = job.image_id;
-                let tier = job.tier;
-                let path = job.path;
-                let decoded = cx
-                    .background_spawn(async move {
-                        match tier {
-                            DecodeTier::Thumb => decode_thumb(&path),
-                            DecodeTier::Full => decode_full(&path),
-                        }
-                    })
-                    .await;
-                let applied = this.update(cx, |this, cx| {
-                    let applied = match tier {
-                        DecodeTier::Thumb => this.cache.apply_thumb(generation, image_id, decoded),
-                        DecodeTier::Full => this.cache.apply_full(generation, image_id, decoded),
-                    };
-                    if applied {
-                        cx.notify();
-                    }
-                    applied
-                });
-                match applied {
-                    Ok(true) => continue,
-                    _ => break,
-                }
-            }
-        }));
+    /// (Re)start decoding from the cache's current plan by
+    /// re-reporting the visible range: after a cancel this
+    /// re-arms the settle (when it never landed) and
+    /// relaunches the decode loop.
+    fn restart_decode(&mut self, cx: &mut Context<Self>) {
+        self.forward_sync(cx);
+        cx.notify();
     }
 
-    /// Cancel the running decode loop and orphan its
-    /// generation: in-flight results are rejected on
-    /// arrival and the pages keep their current tiers (or
-    /// placeholders). A later model change or an explicit
-    /// restart decodes again from the cache plan.
+    /// Cancel the cache entity's settle timer and decode loop
+    /// and orphan its generation: in-flight results are
+    /// rejected on arrival and the pages keep their current
+    /// tiers (or placeholders). A later model change or an
+    /// explicit restart decodes again from the cache plan.
     pub(crate) fn cancel_decode(&mut self, cx: &mut Context<Self>) {
-        self.task = None;
-        self.cache.cancel_decode();
+        self.cache.update(cx, |cache, cx| cache.cancel_decode(cx));
         cx.notify();
     }
 }
@@ -197,20 +168,36 @@ impl Render for PageList {
             .p_3()
             .overflow_y_scroll()
             .debug_selector(|| PAGE_LIST_SELECTOR.to_string());
-        if self.cache.is_empty() {
+        // Snapshot the cache entity's entries (owned Arc
+        // handles, ids, aspects, failure flags) so element
+        // building never holds a cache read borrow.
+        let snapshot: Vec<_> = self
+            .cache
+            .read(cx)
+            .entries()
+            .iter()
+            .map(|entry| {
+                let ratio = if entry.height() > 0.0 {
+                    entry.width() / entry.height()
+                } else {
+                    1.0
+                };
+                (
+                    entry.image_id(),
+                    ratio,
+                    entry.image().cloned(),
+                    entry.thumb_failed(),
+                )
+            })
+            .collect();
+        if snapshot.is_empty() {
             column = column.child(
                 div().text_color(muted).child("No pages yet."),
             );
         }
-        for entry in self.cache.entries() {
-            let image_id = entry.image_id();
-            let ratio = if entry.height() > 0.0 {
-                entry.width() / entry.height()
-            } else {
-                1.0
-            };
-            let content = match entry.image() {
-                Some(image) => img(Arc::clone(image))
+        for (image_id, ratio, image, thumb_failed) in snapshot {
+            let content = match image {
+                Some(image) => img(image)
                     .w_full()
                     .aspect_ratio(ratio)
                     .object_fit(ObjectFit::Contain)
@@ -223,7 +210,7 @@ impl Render for PageList {
                     .border_color(border)
                     .child(
                         div().p_3().text_sm().text_color(muted).child(
-                            if entry.thumb_failed() {
+                            if thumb_failed {
                                 "Page failed to load"
                             } else {
                                 ""
@@ -303,8 +290,8 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
 
-        list.read_with(cx, |list, _cx| {
-            let cache = list.cache();
+        let cache_entity = list.read_with(cx, |list, _cx| list.cache().clone());
+        cache_entity.read_with(cx, |cache, _cx| {
             let cached_ids: Vec<_> = cache.entries().iter().map(|e| e.image_id()).collect();
             assert_eq!(cached_ids, ids, "pages cached in model order");
             for (entry, (_path, width, height)) in cache.entries().iter().zip(&pages) {
@@ -345,22 +332,29 @@ mod tests {
         let pages = vec![(write_test_png("cancel", 8, 12), 8.0, 12.0)];
         let (model, _ids) = model_with_pages(cx, &pages);
         let (list, cx) = cx.add_window_view(|_window, cx| PageList::new(model.clone(), cx));
-        let generation_at_open = list.read_with(cx, |list, _cx| list.cache().generation());
+        let generation_at_open = {
+            let cache = list.read_with(cx, |list, _cx| list.cache().clone());
+            cache.read_with(cx, |cache, _cx| cache.generation())
+        };
 
         cx.update(|_window, cx| {
             let _ = list.update(cx, |list, cx| list.cancel_decode(cx));
         });
-        let generation_after_cancel = list.read_with(cx, |list, _cx| list.cache().generation());
+        let generation_after_cancel = {
+            let cache = list.read_with(cx, |list, _cx| list.cache().clone());
+            cache.read_with(cx, |cache, _cx| cache.generation())
+        };
         assert_ne!(generation_after_cancel, generation_at_open);
 
         cx.run_until_parked();
         cx.update(|_window, cx| {
-            let _ = list.update(cx, |list, cx| list.spawn_decode(cx));
+            let _ = list.update(cx, |list, cx| list.restart_decode(cx));
         });
         cx.run_until_parked();
 
-        list.read_with(cx, |list, _cx| {
-            let entry = &list.cache().entries()[0];
+        let cache_entity = list.read_with(cx, |list, _cx| list.cache().clone());
+        cache_entity.read_with(cx, |cache, _cx| {
+            let entry = &cache.entries()[0];
             assert!(entry.thumb().is_some(), "restart decodes the thumb");
             assert!(entry.full().is_some(), "restart decodes the full tier");
         });
@@ -380,9 +374,10 @@ mod tests {
             .debug_bounds(PAGE_LIST_SELECTOR)
             .expect("page list surface is drawn");
         assert!(f32::from(bounds.size.width) > 0.0);
-        list.read_with(cx, |list, _cx| {
-            assert!(list.cache().is_empty());
-            assert!(list.cache().decode_plan().is_empty());
+        let cache_entity = list.read_with(cx, |list, _cx| list.cache().clone());
+        cache_entity.read_with(cx, |cache, _cx| {
+            assert!(cache.is_empty());
+            assert!(cache.decode_plan().is_empty());
         });
     }
 }
