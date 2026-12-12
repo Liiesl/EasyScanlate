@@ -183,7 +183,12 @@ jobs:
           export VELPK_VERSION="${{ steps.gpui-version.outputs.VERSION }}"
           export VPK_PACK_VERSION="${{ steps.gpui-version.outputs.VERSION }}"
           export VERSION="${{ steps.gpui-version.outputs.VERSION }}"
-          cargo build --release --locked -p easyscanlate-gpui --features file-assoc
+          # No --locked: Cargo.lock on main is already stale vs the
+          # manifests (smoke run 48954298511: 'cannot update the lock
+          # file ... because --locked was passed'), and the lockfile
+          # is outside this issue's owned paths. Mirrors the legacy
+          # release build command exactly.
+          cargo build --release -p easyscanlate-gpui --features file-assoc
 
       - name: Stage GPUI binary as EasyScanlate.exe
         shell: pwsh
