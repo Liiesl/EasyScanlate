@@ -112,6 +112,15 @@ pub(crate) enum HomeEvent {
     NewProject,
     /// Open the shell-owned settings dialog (Home footer gear).
     OpenSettings,
+    /// The user reassigned or created a series for a project from the
+    /// Home Series cell (HM-01, #333). Home has already written the
+    /// series index and applied its snapshot; the shell owns the rest:
+    /// retag an open document model (dirty, unsaved) or persist the
+    /// tag into the closed project's `.mmtl` file.
+    SeriesChanged {
+        path: SharedString,
+        series: Option<String>,
+    },
 }
 
 /// One context-menu action on a project row. The menu (rows.rs),

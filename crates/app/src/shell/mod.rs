@@ -448,6 +448,10 @@ pub(crate) struct AppShell {
     /// render-top where the Window is available (the HomeEvent
     /// subscription carries no Window).
     pending_settings_open: bool,
+    /// Series-tag persistence failures from the deferred background
+    /// write (HM-01, #333), surfaced as notifications at render-top
+    /// where the Root layer is reachable.
+    pending_series_notices: VecDeque<SharedString>,
     /// App-level Explorer-drop hover highlight (P7-02, #157):
     /// true while an ExternalPaths drag hovers the shell root.
     /// Cleared on drop and on file-drop-exit; painted as a
@@ -859,6 +863,7 @@ impl AppShell {
             next_document_tab_id: 1,
             pending_open_paths: Vec::new(),
             pending_settings_open: false,
+            pending_series_notices: VecDeque::new(),
             file_drop_hovered: false,
             close_pending: None,
             close_dialog_id: None,
@@ -1043,6 +1048,73 @@ impl AppShell {
                 self.pending_settings_open = true;
                 cx.notify();
             }
+            HomeEvent::SeriesChanged { path, series } => {
+                self.apply_home_series_change(path.clone(), series.clone(), cx);
+            }
+        }
+    }
+
+    /// A Home Series cell reassigned a project (HM-01, #333). Home has
+    /// already written the series index and applied its snapshot; the
+    /// shell owns the open-document side: retag a matching tab model
+    /// (dirty and unsaved, exactly like the Project settings tab) or
+    /// persist the tag into the closed project's `.mmtl` on the
+    /// background executor, surfacing failures at render-top. Legacy
+    /// parity: `src/app/home.rs::apply_series_change`.
+    fn apply_home_series_change(
+        &mut self,
+        path: SharedString,
+        series: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let path = PathBuf::from(path.as_ref());
+        if let Some(ix) = self
+            .document_tabs
+            .iter()
+            .position(|tab| tab.effective_path(cx).as_deref() == Some(path.as_path()))
+        {
+            let model = self.document_tabs[ix].model.clone();
+            model.update(cx, |model, cx| {
+                if model.set_series(series.clone(), cx) {
+                    model.set_status(
+                        easyscanlate_settings::series::assignment_label(series.as_deref()),
+                        cx,
+                    );
+                }
+            });
+            cx.notify();
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            let write_path = path.clone();
+            let result = cx
+                .background_spawn(async move {
+                    easyscanlate_mmtl::update_project_series(&write_path, series)
+                })
+                .await;
+            if let Err(error) = result {
+                let message = format!(
+                    "Couldn't save the series tag for {}: {error}",
+                    path.display()
+                );
+                _ = this.update(cx, |shell, cx| {
+                    shell
+                        .pending_series_notices
+                        .push_back(SharedString::from(message));
+                    cx.notify();
+                });
+            }
+        });
+        // One-shot persistence: no cancellable owner needs the handle.
+        task.detach();
+    }
+
+    /// Drain deferred Series persistence failures into the Root
+    /// notifications (HM-01, #333), at render-top where the Window is
+    /// at hand.
+    fn process_series_notices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some(message) = self.pending_series_notices.pop_front() {
+            window.push_notification(Notification::error(message), cx);
         }
     }
 
@@ -2638,6 +2710,7 @@ impl Render for AppShell {
         // the tab bar or the hosted editor renders.
         self.process_pending_open_paths(window, cx);
         self.process_pending_settings(window, cx);
+        self.process_series_notices(window, cx);
         // New Project workflow (#251): open the dialog a Home button
         // click requested, close it when a create request or dropped
         // project consumed it, and open finished creations as tabs.
@@ -3220,6 +3293,97 @@ mod tests {
             Some(expected),
             "the picked path lands in the new tab"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// HM-01 (#333): a Home Series change retags the matching open
+    /// document tab model (dirty and unsaved) instead of writing the
+    /// file underneath the editor.
+    #[gpui_kit::test]
+    fn home_series_change_retags_an_open_document_tab(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let shell_focus = shell.read_with(&vcx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(&mut vcx, &shell_focus);
+        let model = shell
+            .read_with(&vcx, |shell, _cx| shell.document_tab_model(0))
+            .expect("document tab model");
+        let path = std::path::PathBuf::from("C:/books/keep-me.mmtl");
+        model.update(&mut vcx, |model, cx| model.mark_saved(path.clone(), cx));
+
+        let home = shell.read_with(&vcx, |shell, _cx| shell.home_view.clone());
+        home.update(&mut vcx, |home, cx| {
+            home.apply_series_local(
+                &gpui_kit::SharedString::from(path.to_string_lossy().into_owned()),
+                Some("Solo Leveling".to_string()),
+                cx,
+            );
+        });
+        vcx.run_until_parked();
+
+        assert_eq!(
+            model.read_with(&vcx, |model, _cx| model
+                .project()
+                .series()
+                .map(str::to_owned)),
+            Some("Solo Leveling".to_string()),
+            "the open tab takes the Home reassignment"
+        );
+        assert!(
+            model.read_with(&vcx, |model, _cx| model.is_dirty()),
+            "the open tab keeps the change unsaved, like the settings tab"
+        );
+        assert_eq!(
+            model.read_with(&vcx, |model, _cx| model.status().to_string()),
+            easyscanlate_settings::series::assignment_label(Some("Solo Leveling"))
+        );
+    }
+
+    /// HM-01 (#333): with no matching tab, the shell persists the tag
+    /// into the closed project's `.mmtl` on the background executor.
+    #[gpui_kit::test]
+    fn home_series_change_persists_to_a_closed_project(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-home-series-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("closed.mmtl");
+        easyscanlate_mmtl::save_mmtl(&easyscanlate_model::Project::new(), &[], &path)
+            .expect("seed project file");
+
+        let home = shell.read_with(&vcx, |shell, _cx| shell.home_view.clone());
+        home.update(&mut vcx, |home, cx| {
+            home.apply_series_local(
+                &gpui_kit::SharedString::from(path.to_string_lossy().into_owned()),
+                Some("Persisted".to_string()),
+                cx,
+            );
+        });
+
+        // The detached write runs off the foreground executor; poll the
+        // file briefly instead of assuming one scheduler pump completes
+        // the disk roundtrip.
+        let mut persisted = false;
+        for _ in 0..100 {
+            vcx.run_until_parked();
+            if easyscanlate_mmtl::load_mmtl(&path)
+                .is_ok_and(|loaded| loaded.project.series() == Some("Persisted"))
+            {
+                persisted = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(persisted, "the closed project's series tag was written");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
