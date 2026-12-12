@@ -134,18 +134,24 @@ pub fn entry_font_family(style: &EntryStyle) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use easyscanlate_model::{ANIME_ACE_FAMILY, BUNDLED_FONTS, EntryStyle};
-    use gpui_kit::{TextRun, font, hsla, px};
+    use gpui_kit::{TextRun, WindowTextSystem, font, hsla, px};
 
     use super::*;
 
-    fn real_text_system() -> TextSystem {
-        TextSystem::new(
+    fn real_text_system() -> WindowTextSystem {
+        WindowTextSystem::new(Arc::new(TextSystem::new(
             gpui_kit::platform::current_platform(true).text_system(),
-        )
+        )))
     }
 
-    fn shape(text_system: &TextSystem, text: &str, font: gpui_kit::Font) -> gpui_kit::ShapedLine {
+    fn shape(
+        text_system: &WindowTextSystem,
+        text: &str,
+        font: gpui_kit::Font,
+    ) -> gpui_kit::ShapedLine {
         let run = TextRun {
             len: text.len(),
             font,
