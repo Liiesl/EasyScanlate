@@ -233,7 +233,9 @@ jobs:
           $expected = '${{ steps.gpui-version.outputs.VERSION }}'
           if ($vi.ProductName -ne 'EasyScanlate') { Write-Error "ProductName is '$($vi.ProductName)', expected 'EasyScanlate'"; exit 1 }
           if ($vi.CompanyName -ne 'Liie') { Write-Error "CompanyName is '$($vi.CompanyName)', expected 'Liie'"; exit 1 }
-          if (-not $vi.FileVersion.StartsWith($expected)) { Write-Error "FileVersion '$($vi.FileVersion)' does not start with expected '$expected'"; exit 1 }
+          # VersionInfo.FileVersion returns the comma form winres stores ('0,1,0,0').
+          $fv = $vi.FileVersion -replace ',', '.'
+          if (-not $fv.StartsWith($expected)) { Write-Error "FileVersion '$($vi.FileVersion)' (normalized '$fv') does not start with expected '$expected'"; exit 1 }
           if (-not $vi.FileDescription.Contains('EasyScanlate')) { Write-Error "FileDescription missing: $($vi.FileDescription)"; exit 1 }
           Add-Type -AssemblyName System.Drawing
           $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
