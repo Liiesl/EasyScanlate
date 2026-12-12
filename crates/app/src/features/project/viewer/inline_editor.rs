@@ -60,6 +60,7 @@ use std::rc::Rc;
 
 use easyscanlate_model::EntryId;
 use gpui_kit::InteractiveElement as _;
+use gpui_kit::IntoElement as _;
 use gpui_kit::ParentElement as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
