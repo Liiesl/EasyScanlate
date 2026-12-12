@@ -95,6 +95,7 @@ pub mod interaction {
 pub mod marquee;
 pub mod mode_pill;
 pub mod paint_pages;
+pub mod patch;
 pub mod scroll;
 pub mod selection;
 pub mod state;
@@ -107,6 +108,7 @@ use gpui_kit::{Pixels, px};
 pub use compare::CompareConfig;
 pub use element::{PageView, ViewerElement};
 pub use mode_pill::ModePill;
+pub use patch::SelectedPatch;
 pub use state::ViewerState;
 
 /// Page-column inset on every side, in rem: the p_3 inset

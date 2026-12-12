@@ -79,7 +79,7 @@ use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
 
-use easyscanlate_model::{EntryId, ImageId};
+use easyscanlate_model::{EntryId, ImageId, InpaintId};
 use easyscanlate_translation_session::{TranslationSession, TranslationSessionEvent};
 
 use super::commands::{EditorViewMode, PROJECT_EDITOR_KEY_CONTEXT, ProjectCommandEvent};
@@ -125,9 +125,13 @@ use super::viewer::focus::{
     CancelDrag, VIEWER_DRAG_KEY_CONTEXT, VIEWER_KEY_CONTEXT, context_target, is_focus_visible,
     restore_focus,
 };
+use super::viewer::patch::{
+    PATCH_HIGHLIGHT_SELECTOR, SelectedPatch, clip_to_viewport, display_rect as patch_display_rect,
+};
 use super::viewer::text::EntryTextData;
 use super::viewer::toolbar::{
     ENTRY_TOOLBAR_HEIGHT_REM, ENTRY_TOOLBAR_WIDTH_REM, EntryToolbar, EntryToolbarButton,
+    PATCH_TOOLBAR_HEIGHT_REM, PATCH_TOOLBAR_WIDTH_REM, PatchToolbar, PatchToolbarButton,
     placement as toolbar_placement,
 };
 use super::viewer::{CompareConfig, ModePill, PageView, ViewerElement, ViewerState};
@@ -219,6 +223,12 @@ pub(crate) struct ViewerPanel {
     /// one-way (the manual snapshot pattern above);
     /// the panel only renders it, never owns it.
     selected_snapshot: Option<EntryId>,
+    /// Selected-patch snapshot (LY-02): the editor resolves
+    /// the Layers selection's stable InpaintId and forwards
+    /// it one-way, like the entry snapshot above. The panel
+    /// paints the bbox highlight and floating Delete/Repaint
+    /// toolbar from it and hides the OCR overlay text.
+    selected_patch: Option<SelectedPatch>,
     /// Open inline overlay edit session (#145): the
     /// shared PanelEditSession for this surface, created
     /// by start_inline_edit (never in render) and taken
@@ -282,6 +292,7 @@ impl ViewerPanel {
             manual_mode: ManualToolMode::None,
             manual_selections: Rc::new(Vec::new()),
             selected_snapshot: None,
+            selected_patch: None,
             edit_session: None,
             editor: None,
             rail_snapshot: None,
@@ -356,6 +367,23 @@ impl ViewerPanel {
     ) {
         if self.selected_snapshot != selected {
             self.selected_snapshot = selected;
+            cx.notify();
+        }
+    }
+
+    /// Replace the selected-patch snapshot (LY-02). Called only
+    /// through ProjectEditor::sync_inpaint_selection, so the
+    /// canvas feedback can never drift from the Layers
+    /// selection; the panel paints the bbox highlight and the
+    /// floating toolbar and hides the OCR overlay text while
+    /// the snapshot is Some.
+    pub(crate) fn set_selected_patch(
+        &mut self,
+        selected: Option<SelectedPatch>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_patch != selected {
+            self.selected_patch = selected;
             cx.notify();
         }
     }
@@ -749,6 +777,38 @@ impl Render for ViewerPanel {
             }
             _ => None,
         };
+        // Selected-patch chrome (LY-02): the bbox rect is
+        // render-current measurement, like the inline editor
+        // above (patch::display_rect), then panel-local via the
+        // measured viewport origin and clipped to the visible
+        // column. The element hides the OCR overlay text for
+        // the same frame; the highlight and floating
+        // Delete/Repaint toolbar paint over it.
+        let patch_overlay = if self.compare_config.show_inpaint_layer {
+            self.selected_patch.and_then(|patch| {
+                let viewer = self.viewer_state.read(cx);
+                let measured = viewer.viewport_bounds()?;
+                let rect = patch_display_rect(
+                    &snapshot,
+                    Some(measured),
+                    viewer.scroll_offset_y(),
+                    window.rem_size(),
+                    self.compare_config,
+                    patch.image_id,
+                    patch.bounds,
+                )?;
+                let local = Bounds {
+                    origin: point(
+                        rect.origin.x - measured.origin.x,
+                        rect.origin.y - measured.origin.y,
+                    ),
+                    size: rect.size,
+                };
+                clip_to_viewport(local, measured.size).map(|rect| (patch, rect, measured.size))
+            })
+        } else {
+            None
+        };
         let is_empty = snapshot.is_empty();
         let body = if is_empty {
             div()
@@ -764,6 +824,7 @@ impl Render for ViewerPanel {
             )
             .with_compare_config(self.compare_config)
             .with_selected_entry(self.selected_snapshot)
+            .with_overlay_text_hidden(self.selected_patch.is_some())
             .into_any_element()
         };
         // Accessible name (#146): the panel surface
@@ -817,6 +878,22 @@ impl Render for ViewerPanel {
             .rounded(px(super::panels::EDITOR_CARD_RADIUS))
             .bg(crate::shell::theme::panel_bg())
             .child(body);
+        // Patch bbox highlight (LY-02, legacy
+        // draw_inpaint_decorations border): a 2px accent outline
+        // over the selected patch's visible AABB.
+        if let Some((_, rect, _)) = patch_overlay {
+            card = card.child(
+                div()
+                    .absolute()
+                    .left(rect.origin.x)
+                    .top(rect.origin.y)
+                    .w(rect.size.width)
+                    .h(rect.size.height)
+                    .border_2()
+                    .border_color(cx.theme().primary)
+                    .debug_selector(|| PATCH_HIGHLIGHT_SELECTOR.to_string()),
+            );
+        }
         // Drag key fact (#307): while any drag machine owns
         // the gesture the root declares drag=active alongside
         // Viewer, which is what makes the Escape CancelDrag
@@ -934,6 +1011,42 @@ impl Render for ViewerPanel {
                             }
                         }),
                     ),
+            );
+        }
+        // Selected-patch toolbar (LY-02, legacy
+        // draw_inpaint_decorations): real Delete/Repaint buttons
+        // below the bbox highlight, positioned from the same
+        // render-current rect. Delete removes the patch through
+        // the Layers panel's stable-id path (cache cleanup and
+        // status via the editor's PatchDeleted handler); Repaint
+        // reports the same intent as the row action. The handler
+        // restores viewer focus before returning.
+        if !is_empty
+            && let Some((patch, rect, viewport_size)) = patch_overlay
+        {
+            let rem = f32::from(window.rem_size());
+            let bar_size = size(
+                px(PATCH_TOOLBAR_WIDTH_REM * rem),
+                px(PATCH_TOOLBAR_HEIGHT_REM * rem),
+            );
+            let origin = toolbar_placement(rect, viewport_size, bar_size);
+            let mut toolbar = PatchToolbar::new(patch.id);
+            if let Some(editor) = self.editor.as_ref().and_then(|weak| weak.upgrade()) {
+                let focus_handle = self.focus_handle.clone();
+                toolbar = toolbar.on_action(move |button, window, cx| {
+                    editor.update(cx, |editor, cx| match button {
+                        PatchToolbarButton::Delete => editor.delete_inpaint_patch(patch.id, cx),
+                        PatchToolbarButton::Repaint => editor.repaint_patch_from_canvas(patch.id, cx),
+                    });
+                    restore_focus(&focus_handle, window, cx);
+                });
+            }
+            card = card.child(
+                div()
+                    .absolute()
+                    .left(origin.x)
+                    .top(origin.y)
+                    .child(toolbar),
             );
         }
         // Save menu (#146): the legacy overlay Save
@@ -1460,7 +1573,10 @@ fn subscribe_styling_event(
 /// visibility requests apply to the editor-owned state (the
 /// single owner; set_show_inpaint_layer also mirrors back to
 /// the panel and the viewer), a row selection clears the OCR
-/// entry selection (legacy handle_inpaint_click parity), a
+/// entry selection (legacy handle_inpaint_click parity),
+/// forwards the patch to the viewer for its canvas feedback
+/// (LY-02 bbox highlight/toolbar/OCR hide) and reports the
+/// legacy status line, a
 /// panel delete drops the patch's PageCache layer and its
 /// retained save file so the viewer stops painting it and a
 /// later save cannot resurrect it. The reverse direction -
@@ -1484,6 +1600,11 @@ fn subscribe_layers_events(
                     // exclusive).
                     this.set_selected_entry(None, cx);
                 }
+                // Canvas feedback (LY-02): forward the patch to
+                // the viewer (bbox highlight + floating toolbar,
+                // OCR overlays hidden) and report the legacy
+                // status line.
+                this.sync_inpaint_selection(*selected, cx);
             }
             LayersPanelEvent::VisibilityChanged(shown) => {
                 this.set_show_inpaint_layer(*shown, cx);
@@ -2710,6 +2831,57 @@ impl ProjectEditor {
             .update(cx, |panel, cx| panel.set_selected_snapshot(selected, cx));
     }
 
+    /// Forward the Layers panel's selected patch into the viewer
+    /// and the status line (LY-02, legacy handle_inpaint_clicked):
+    /// the viewer paints the bbox highlight and the floating
+    /// Delete/Repaint toolbar and hides the OCR overlays while
+    /// the snapshot is set; selecting reports the per-page
+    /// ordinal, an explicit deselect reports overlays shown.
+    /// Entry selections clear the patch first through
+    /// sync_selected_to_panels; that clear arrives here with
+    /// selected_entry already Some, so it stays silent and
+    /// cannot overwrite the entry path's own state.
+    fn sync_inpaint_selection(&mut self, selected: Option<InpaintId>, cx: &mut Context<Self>) {
+        let resolved = selected.and_then(|id| {
+            let model = self.model.read(cx);
+            let project = model.project();
+            let patch = project.inpaint_patches().iter().find(|patch| patch.id == id)?;
+            let ordinal = project
+                .inpaint_patches()
+                .iter()
+                .filter(|candidate| candidate.image_id == patch.image_id)
+                .position(|candidate| candidate.id == id)?
+                + 1;
+            Some((
+                SelectedPatch {
+                    id,
+                    image_id: patch.image_id,
+                    bounds: patch.bounds,
+                },
+                ordinal,
+            ))
+        });
+        self.viewer_panel.update(cx, |panel, cx| {
+            panel.set_selected_patch(resolved.map(|(patch, _)| patch), cx);
+        });
+        match resolved {
+            Some((_, ordinal)) => {
+                // Legacy status names the zero-based per-image
+                // patch index (src/app/inpaint.rs:768).
+                let index = ordinal.saturating_sub(1);
+                self.model.update(cx, |model, cx| {
+                    model.set_status(format!("Inpaint {index} selected – overlays hidden."), cx);
+                });
+            }
+            None if selected.is_none() && self.selected_entry.is_none() => {
+                self.model.update(cx, |model, cx| {
+                    model.set_status("Inpaint deselected – overlays shown.".to_string(), cx);
+                });
+            }
+            None => {}
+        }
+    }
+
     /// Whether overlay text is shown over the pages.
     pub(crate) fn show_overlay_text(&self) -> bool {
         self.show_overlay_text
@@ -2751,6 +2923,25 @@ impl ProjectEditor {
             model.set_status("Deleted inpaint patch.", cx);
         });
         cx.notify();
+    }
+
+    /// Delete the selected patch from the floating viewer toolbar
+    /// (LY-02): the Layers panel owns the stable-id delete path
+    /// (model removal, selection clear, PatchDeleted with the
+    /// captured page/bounds), so the canvas button runs the same
+    /// operation as the row's Delete.
+    pub(crate) fn delete_inpaint_patch(&mut self, id: InpaintId, cx: &mut Context<Self>) {
+        self.layers_panel
+            .update(cx, |panel, cx| panel.delete_patch(id, cx));
+    }
+
+    /// Run the selected patch's Repaint from the floating viewer
+    /// toolbar (LY-02): the panel's can_repaint gate and
+    /// RepaintRequested event keep one intent path for row and
+    /// canvas.
+    pub(crate) fn repaint_patch_from_canvas(&mut self, id: InpaintId, cx: &mut Context<Self>) {
+        self.layers_panel
+            .update(cx, |panel, cx| panel.request_repaint(id, cx));
     }
 
     /// The current main-area presentation mode.
@@ -3492,8 +3683,9 @@ mod tests {
 
     use super::{
         DOCK_SCHEMA_VERSION, EDITOR_SELECTOR, LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR,
-        ProjectEditor, RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR, STYLING_PANEL_NAME,
-        STYLING_PANEL_SELECTOR, VIEWER_PANEL_NAME, VIEWER_PANEL_SELECTOR, ViewerPanelEvent,
+        PATCH_HIGHLIGHT_SELECTOR, ProjectEditor, RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR,
+        STYLING_PANEL_NAME, STYLING_PANEL_SELECTOR, VIEWER_PANEL_NAME, VIEWER_PANEL_SELECTOR,
+        ViewerPanelEvent,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::dock_layout::{DockLayoutStore, layout_file_in_root};
@@ -3515,6 +3707,9 @@ mod tests {
         TOOL_RAIL_SETTINGS_SELECTOR,
     };
     use crate::features::project::viewer::PageView;
+    use crate::features::project::viewer::toolbar::{
+        PATCH_TOOLBAR_DELETE_SELECTOR, PATCH_TOOLBAR_REPAINT_SELECTOR, PATCH_TOOLBAR_SELECTOR,
+    };
 
     /// Leaf panel names of a serialized DockAreaState in
     /// traversal order (stack/tab containers have no leaf name
@@ -4741,6 +4936,77 @@ mod tests {
         assert!(
             vcx.debug_bounds(row).is_some(),
             "the row stays listed after the clear"
+        );
+    }
+
+    /// Acceptance (LY-02): selecting a Layers row gives the
+    /// canvas its legacy feedback loop - the patch bbox
+    /// highlight, the floating Delete/Repaint toolbar, OCR
+    /// overlays hidden, and the status line - and the canvas
+    /// Delete button runs the panel's stable-id delete.
+    #[gpui_kit::test]
+    fn patch_selection_paints_canvas_feedback_and_status(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        let patch = model.update(cx, |model, cx| {
+            model.add_inpaint_patch(fake.image_id, [10.0, 20.0, 30.0, 40.0], cx)
+        });
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        redraw(&mut vcx);
+
+        click_selector(&mut vcx, static_selector(layer_row_selector(patch)));
+        redraw(&mut vcx);
+
+        editor.read_with(vcx, |editor, cx| {
+            assert_eq!(
+                editor.layers_panel().read(cx).selected_patch(),
+                Some(patch),
+                "the row press selects the patch"
+            );
+            assert_eq!(
+                editor.model().read(cx).status().as_str(),
+                "Inpaint 0 selected – overlays hidden.",
+                "the selection reports the legacy status line"
+            );
+        });
+        assert!(
+            vcx.debug_bounds(PATCH_HIGHLIGHT_SELECTOR).is_some(),
+            "the selected patch paints its bbox highlight"
+        );
+        assert!(
+            vcx.debug_bounds(PATCH_TOOLBAR_SELECTOR).is_some(),
+            "the selected patch paints the floating toolbar"
+        );
+        assert!(
+            vcx.debug_bounds(PATCH_TOOLBAR_REPAINT_SELECTOR).is_some(),
+            "the toolbar carries both legacy actions"
+        );
+
+        // The canvas Delete button runs the panel's stable-id
+        // delete: the patch leaves the model, the chrome clears,
+        // and the editor reports the legacy status.
+        click_selector(&mut vcx, PATCH_TOOLBAR_DELETE_SELECTOR);
+        redraw(&mut vcx);
+        editor.read_with(vcx, |editor, cx| {
+            assert!(
+                editor.model().read(cx).project().inpaint_patches().is_empty(),
+                "the canvas Delete removed the patch"
+            );
+            assert_eq!(
+                editor.model().read(cx).status().as_str(),
+                "Deleted inpaint patch."
+            );
+        });
+        assert!(
+            vcx.debug_bounds(PATCH_HIGHLIGHT_SELECTOR).is_none(),
+            "the highlight clears with the selection"
+        );
+        assert!(
+            vcx.debug_bounds(PATCH_TOOLBAR_SELECTOR).is_none(),
+            "the toolbar clears with the selection"
         );
     }
 
