@@ -626,7 +626,7 @@ impl EventEmitter<SegmentRunEvent> for SegmentRun {}
 mod tests {
     use easyscanlate_engine_pool::{EngineOutcome, JobKind, OwnerId};
     use easyscanlate_model::{EntryId, EntrySource, ImageId, NewEntry, Project, Quad};
-    use gpui_kit::{Entity, TestAppContext};
+    use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
     use super::*;
     use crate::services::engine_dispatch::EngineDispatch;
