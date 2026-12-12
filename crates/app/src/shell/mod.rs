@@ -299,7 +299,9 @@ pub(crate) struct AppShell {
     /// Which feature view is active (pure state, see state.rs).
     state: ShellState,
     /// First .mmtl path from the CLI (double-click association), if any.
-    /// Opened by a later Phase 1+ issue; stored here from boot.
+    /// AppShell::new opens it as the first document tab (issues
+    /// #121/#122) at the construction tail; the retained copy backs
+    /// the getter.
     initial_mmtl_path: Option<PathBuf>,
     /// Single-instance producer bridge (P7-01, #156): owns the
     /// listener thread polling the preflight primary socket
@@ -977,11 +979,11 @@ impl AppShell {
             .collect()
     }
 
-    /// First dirty tab of the pending close (legacy
-    /// 'pending_close' parity). Test-facing convenience only: the
-    /// P4-04 confirm dialog reads `close_pending()`'s
-    /// `ClosePending::targets` in close_guard.rs, never this
-    /// reader.
+    /// First dirty tab blocking the pending close, read from
+    /// the close guard's request (legacy 'pending_close'
+    /// parity; shell tests assert the blocked tab through
+    /// here). The P4-04 (#123) dialog reads the pending
+    /// 'targets' from close_pending() in close_guard.rs.
     pub(crate) fn pending_close_tab(&self) -> Option<DocumentTabId> {
         self.close_pending
             .as_ref()

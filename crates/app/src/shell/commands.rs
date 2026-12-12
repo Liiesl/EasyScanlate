@@ -20,11 +20,11 @@
 //! actions: Select/Next/Prev move across the shell document
 //! list, NewTab creates an untitled tab, and CloseTab /
 //! CloseAllTabs run the shell close methods (clean tabs
-//! remove; a dirty close blocks into the shell's
-//! close_pending state, whose P4-04 (#123) confirm dialog
-//! reads the named dirty targets from close_guard.rs). The
-//! #124 ShellTabRequest recording seam is retired by that
-//! landing. The handlers live here
+//! remove; dirty closes block into the close guard -
+//! 'close_pending' in close_guard.rs - and the P4-04 (#123)
+//! confirm dialog names its 'targets'; save/close execution
+//! stays there). The #124 ShellTabRequest recording
+//! seam is retired by that landing. The handlers live here
 //! in an inherent AppShell impl; shell/mod.rs owns the tab
 //! state and methods, and wires the listeners.
 

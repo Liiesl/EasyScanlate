@@ -962,6 +962,36 @@ mod tests {
         );
     }
 
+    /// #303: the four independent booleans render as checkboxes
+    /// in the mounted settings view (General, then Updates) --
+    /// the legacy Iced `checkbox` control, not `Switch`.
+    #[gpui_kit::test]
+    fn independent_booleans_render_as_checkboxes(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let settings = default_settings(cx);
+            let translation_session = default_translation_session(cx);
+            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        for selector in [
+            "general-auto-style-detect",
+            "general-auto-sfx-filter",
+            "general-autosave-enabled",
+        ] {
+            assert!(vcx.debug_bounds(selector).is_some(), "{selector} must draw");
+        }
+
+        assert!(view.update(vcx, |view, cx| view.select_tab(SettingsTab::Updates, cx)));
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds(super::super::tabs::advanced::AUTO_CHECK_SELECTOR)
+                .is_some(),
+            "the Updates auto-check checkbox must draw"
+        );
+    }
+
     /// Project tab wiring (#261): with no project supplied the
     /// retained ProjectTab draws its empty state; once the shell
     /// binds the active model the real series and target-profile
