@@ -599,7 +599,7 @@ pub(crate) fn apply_aurora_theme(theme: &mut Theme, settings: &AuroraSettings) {
     theme.table_active_border = panel_bg();
     theme.table_row_border = panel_bg();
     theme.table_even = panel_bg();
-    theme.list = panel_bg();
+    theme.colors.list = panel_bg();
     theme.list_hover = row_hover();
     theme.list_active = selected_bg();
     theme.list_active_border = panel_bg();

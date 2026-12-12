@@ -222,6 +222,7 @@ impl RenderOnce for HomeSidebar {
         let scroll_handle = self.scroll_handle.clone();
 
         let mut nav = div()
+            .id("home-sidebar-nav")
             .flex()
             .flex_col()
             .flex_1()

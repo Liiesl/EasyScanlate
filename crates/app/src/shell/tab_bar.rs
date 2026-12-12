@@ -372,7 +372,7 @@ impl ShellTabBar {
                         .child(title),
                 );
             if let Some(handler) = on_tab_click.clone() {
-                tab = tab.on_click(move |event, window, cx| handler(&ix, window, cx));
+                tab = tab.on_click(move |_event, window, cx| handler(&ix, window, cx));
             }
             if snapshot.is_dirty() {
                 tab = tab.prefix(
