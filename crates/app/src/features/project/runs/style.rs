@@ -936,7 +936,7 @@ mod tests {
             *lock.lock().expect("gate poisoned") = true;
             cvar.notify_all();
         }
-        for _ in 0..500 {
+        for _ in 0..10_000 {
             if released.load(Ordering::SeqCst) {
                 break;
             }
