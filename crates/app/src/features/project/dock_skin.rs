@@ -27,8 +27,8 @@ use gpui_kit::component::dock::{
     NodeId, PanelState, TabGroupContext, TabGroupRenderer,
 };
 use gpui_kit::{
-    AnyElement, AnyView, App, Axis, Div, Entity, InteractiveElement as _, Pixels, SharedString,
-    Stateful, Styled as _, Window, div, transparent_black,
+    AnyElement, AnyView, App, AppContext as _, Axis, Div, Entity, InteractiveElement as _,
+    Pixels, SharedString, Stateful, Styled as _, Window, div, transparent_black,
 };
 #[cfg(test)]
 use gpui_kit::Fill;
