@@ -398,7 +398,7 @@ mod tests {
         // subsystem exists.
         bar.ocr_running = true;
         assert!(bar.is_stop_ocr());
-        assert!(!bar.ocr_button_disabled());
+        assert!(!bar.is_ocr_button_disabled());
         assert_eq!(bar.ocr_tooltip().as_str(), "Stop OCR");
     }
 
