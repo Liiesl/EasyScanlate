@@ -88,8 +88,9 @@ use gpui_kit::component::input::{InputEvent, InputState, NumberInput};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, Context, Entity, InteractiveElement, IntoElement,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement, Styled as _,
+    Subscription, Window, div, px,
 };
 
 use easyscanlate_settings::{OcrLanguage, Settings};
