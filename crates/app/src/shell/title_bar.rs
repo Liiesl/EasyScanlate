@@ -114,6 +114,11 @@ impl RenderOnce for ShellTitleBar {
                     .overflow_hidden()
                     .child(tabs),
             );
+        } else {
+            // No strip (onboarding gate, ON-02): the Settings button
+            // keeps its end-of-bar position instead of moving to the
+            // start of the title bar.
+            content = content.child(div().flex_1());
         }
         content = content.child(
             div()
