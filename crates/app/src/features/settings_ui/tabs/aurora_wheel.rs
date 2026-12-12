@@ -512,7 +512,7 @@ impl Element for AuroraWheelElement {
             });
         {
             let down_hitbox = hitbox.clone();
-            let pick = Arc::clone(&pick);
+            let down_pick = Arc::clone(&pick);
             let down_dragging = Rc::clone(&dragging);
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if !phase.bubble() || event.button != MouseButton::Left {
@@ -520,7 +520,7 @@ impl Element for AuroraWheelElement {
                 }
                 if down_hitbox.is_hovered_at(event.position, window) {
                     down_dragging.set(true);
-                    pick(event.position, window, cx);
+                    down_pick(event.position, window, cx);
                 }
             });
             let move_dragging = Rc::clone(&dragging);
