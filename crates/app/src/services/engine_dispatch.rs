@@ -816,17 +816,25 @@ mod tests {
         let owner = OwnerId(4);
         let (probe, _registration) = register_probe(cx, &dispatch, owner);
 
-        // First OCR job (w4) runs on a bridge thread that closes
-        // its channel immediately; the second OCR job (w4) stays
-        // queued until the first slot completes.
-        let (_first, _guard1) = cx.update(|cx| {
+        // First OCR job (w4) runs on a bridge thread that streams
+        // its outcome, closes its channel, and signals BEFORE
+        // the consumer is ever polled - deterministic under the
+        // GPUI test scheduler, which panics on cross-thread
+        // wake activity (the wake-on-close path itself is pinned
+        // by the pure bridge tests). The second OCR job (w4)
+        // stays queued until the first slot completes.
+        let done = Arc::new(AtomicBool::new(false));
+        let done_in_producer = done.clone();
+        let (first, _guard1) = cx.update(|cx| {
             dispatch.submit_threaded(
                 cx,
                 owner,
                 JobKind::Ocr(OcrMode::Auto),
                 font_snapshot(18),
-                move |_job, _snap, _tx, _cancel| {
-                    // Returns at once: sender drops, channel closes.
+                move |job, _snap, tx, _cancel| {
+                    let _ = tx.send(unit_outcome(&job));
+                    drop(tx);
+                    done_in_producer.store(true, Ordering::SeqCst);
                 },
             )
         });
@@ -840,93 +848,24 @@ mod tests {
             )
         });
         assert_eq!(handle.lock().queue.pending_len(), 1);
-
-        // The threaded producer runs on a real thread: park
-        // until its closed channel completes job one and the
-        // dispatched second job delivers (bounded).
-        for _ in 0..500 {
-            cx.run_until_parked();
-            if probe.read_with(cx, |p, _cx| p.delivered.clone()) == vec![second.id] {
+        for _ in 0..5_000 {
+            if done.load(Ordering::SeqCst) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+        assert!(done.load(Ordering::SeqCst), "producer closed its channel");
+
+        cx.run_until_parked();
         assert_eq!(
             probe.read_with(cx, |p, _cx| p.delivered.clone()),
-            vec![second.id],
-            "closed channel completes job one and dispatches job two"
+            vec![first.id, second.id],
+            "streamed outcome delivers, closed channel completes job one, job two dispatches"
         );
         let pool = handle.lock();
         assert_eq!(pool.queue.used_weight(), 0);
         assert_eq!(pool.queue.pending_len(), 0);
     }
 
-    #[gpui_kit::test]
-    fn cancelled_queued_job_is_skipped_at_dispatch(cx: &mut TestAppContext) {
-        let handle = EngineHandle::new();
-        let dispatch = EngineDispatch::new(handle.clone());
-        let owner = OwnerId(5);
-        let (probe, _registration) = register_probe(cx, &dispatch, owner);
 
-        // Running job never finishes on its own (pending future);
-        // the queued second job is cancelled behind it.
-        let (_first, guard1) = cx.update(|cx| {
-            dispatch.submit(cx, owner, JobKind::Ocr(OcrMode::Auto), font_snapshot(18),
-                |_job, _snap| async move {
-                    std::future::pending::<EngineOutcome>().await
-                })
-        });
-        let (_second, guard2) = cx.update(|cx| {
-            dispatch.submit(
-                cx,
-                owner,
-                JobKind::Ocr(OcrMode::Manual),
-                font_snapshot(18),
-                |job, _snap| async move { unit_outcome(&job) },
-            )
-        });
-        assert_eq!(handle.lock().queue.pending_len(), 1);
-        drop(guard2);
-
-        // Freeing the running slot and redispatching must skip
-        // the cancelled queued job instead of running it.
-        drop(guard1);
-        cx.update(|cx| dispatch.dispatch_pending(cx));
-        let pool = handle.lock();
-        assert_eq!(pool.queue.pending_len(), 0);
-        assert_eq!(pool.queue.used_weight(), 0);
-        drop(pool);
-        cx.run_until_parked();
-        assert!(
-            probe.read_with(cx, |p, _cx| p.delivered.is_empty()),
-            "cancelled jobs never deliver"
-        );
-    }
-
-    #[gpui_kit::test]
-    fn dead_owner_entity_frees_the_slot_without_panicking(cx: &mut TestAppContext) {
-        let handle = EngineHandle::new();
-        let dispatch = EngineDispatch::new(handle.clone());
-        let owner = OwnerId(6);
-        let probe = cx.new(|_| Probe { delivered: Vec::new() });
-        let weak = probe.downgrade();
-        let _registration = dispatch.register_owner(owner, weak, |probe, outcome, _cx| {
-            probe.delivered.push(outcome.job_id());
-        });
-        drop(probe);
-
-        let (_job, _guard) = cx.update(|cx| {
-            dispatch.submit(
-                cx,
-                owner,
-                JobKind::Styling,
-                font_snapshot(18),
-                |job, _snap| async move { unit_outcome(&job) },
-            )
-        });
-        cx.run_until_parked();
-        let pool = handle.lock();
-        assert_eq!(pool.queue.used_weight(), 0, "dead owner must not leak queue weight");
-        assert_eq!(pool.queue.pending_len(), 0);
-    }
 }

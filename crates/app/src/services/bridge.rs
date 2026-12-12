@@ -59,6 +59,24 @@ impl<T> Clone for BridgeSender<T> {
     }
 }
 
+impl<T> Drop for BridgeSender<T> {
+    fn drop(&mut self) {
+        // Closing the channel must wake a parked consumer: it
+        // re-polls, drains any queued items, and sees the
+        // closed state. A spurious wake (a clone dropping while
+        // siblings remain) is harmless - the consumer re-parks.
+        if let Some(waker) = self
+            .shared
+            .waker
+            .lock()
+            .expect("bridge waker poisoned")
+            .take()
+        {
+            waker.wake();
+        }
+    }
+}
+
 impl<T> BridgeSender<T> {
     /// Queue one item for the consumer, waking it if parked.
     /// Returns the item back in the error when the receiver has
@@ -279,7 +297,7 @@ where
 #[cfg(test)]
 mod tests {
     use std::future::Future as _;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::task::{Context as TaskContext, Poll, Wake, Waker};
     use std::time::Duration;
@@ -384,43 +402,57 @@ mod tests {
         items: Vec<i32>,
     }
 
+    #[test]
+    fn producer_thread_observes_the_cancel_flag_and_channel_closes() {
+        let (mut rx, cancel) = super::spawn_thread_cancellable(|tx, flag| {
+            let _ = tx.send(9);
+            // Park like a blocking recv loop until told to stop.
+            while !flag.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+        });
+        assert_eq!(recv_blocking(&mut rx), Some(9));
+        cancel.store(true, Ordering::SeqCst);
+        // Producer exits, drops its sender, channel closes.
+        assert_eq!(recv_blocking(&mut rx), None);
+    }
+
     #[gpui_kit::test]
     fn dropping_the_handle_cancels_consumer_and_sets_the_producer_flag(
         cx: &mut TestAppContext,
     ) {
         let entity = cx.new(|_| Probe { items: Vec::new() });
         let weak = entity.downgrade();
+        // Deterministic under the GPUI test scheduler (which
+        // panics on cross-thread wake activity): the producer
+        // sends, drops its sender, and signals completion BEFORE
+        // the consumer is ever polled, so no wake ever crosses
+        // threads. The flag-park path is covered by the pure
+        // producer_thread_observes_the_cancel_flag test above.
+        let done = Arc::new(AtomicBool::new(false));
+        let done_in_producer = done.clone();
         let (handle, flag) = cx.update(|cx| {
             let handle = spawn_into_entity(
                 cx,
                 weak,
-                move |tx, cancel| {
-                    // Deliver one item, then park on the cancel
-                    // flag like a blocking recv loop would.
+                move |tx, _cancel| {
                     let _ = tx.send(42);
-                    for _ in 0..5_000 {
-                        if cancel.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(1));
-                    }
+                    drop(tx);
+                    done_in_producer.store(true, Ordering::SeqCst);
                 },
                 |probe, item, _cx| probe.items.push(item),
             );
             let flag = handle.cancel_flag().clone();
             (handle, flag)
         });
-
-        // The producer runs on a real thread: park until it has
-        // sent (bounded, so a broken bridge fails instead of
-        // hanging), then assert the applied items.
-        for _ in 0..500 {
-            cx.run_until_parked();
-            if entity.read_with(cx, |probe, _cx| probe.items.clone()) == vec![42] {
+        for _ in 0..5_000 {
+            if done.load(Ordering::SeqCst) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+        assert!(done.load(Ordering::SeqCst), "producer finished");
+        cx.run_until_parked();
         assert_eq!(
             entity.read_with(cx, |probe, _cx| probe.items.clone()),
             vec![42],
@@ -434,4 +466,5 @@ mod tests {
         assert!(flag.load(Ordering::SeqCst));
         cx.run_until_parked();
     }
+
 }
