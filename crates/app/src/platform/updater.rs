@@ -79,6 +79,9 @@ pub(crate) struct UpdateDescriptor {
 
 /// Truncate release notes so a card/dialog keeps its size
 /// (ported from legacy ui/src/dialog/update.rs short_notes).
+/// Gate: only the Velopack descriptor path reads it; stub
+/// builds never produce notes, and the tests assert it (#291).
+#[cfg(any(all(windows, feature = "updates"), test))]
 pub(crate) fn short_notes(notes: &str) -> String {
     const MAX: usize = 800;
     let trimmed = notes.trim();
