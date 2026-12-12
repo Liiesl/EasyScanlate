@@ -204,7 +204,7 @@ impl AppShell {
     pub(crate) fn on_action_close_tab(
         &mut self,
         _: &CloseTab,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !ShellTabPolicy::from_shell(self).can_close_tab {
@@ -213,13 +213,14 @@ impl AppShell {
         }
         if let Some(id) = self.active_document_ix().and_then(|ix| self.document_tab_id(ix)) {
             self.close_document_tab(id, cx);
+            self.open_close_dialog_now(window, cx);
         }
     }
 
     pub(crate) fn on_action_close_all_tabs(
         &mut self,
         _: &CloseAllTabs,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !ShellTabPolicy::from_shell(self).can_close_all_tabs {
@@ -227,6 +228,7 @@ impl AppShell {
             return;
         }
         self.close_all_document_tabs(cx);
+        self.open_close_dialog_now(window, cx);
     }
 
     pub(crate) fn on_action_next_tab(

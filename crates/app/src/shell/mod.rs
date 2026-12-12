@@ -46,8 +46,8 @@
 //! (features::project::io::open_path), which loads off-thread
 //! into the tab model. Tab titles and dirty dots are read
 //! live from the tab models at render; clean tabs close
-//! immediately, dirty closes block into pending_close_tab
-//! for the P4-04 (#123) confirm dialog. Home subscription
+//! immediately, dirty closes block into close_pending for the
+//! P4-04 (#123) confirm dialog (close_guard.rs). Home subscription
 //! events carry no Window, so their opens are deferred to
 //! the top of the next render, where editors can be built.
 //!
@@ -58,10 +58,18 @@
 //! registered in new() before the first menus install, and
 //! refresh_menus reinstalls when policies change.
 //!
-//! Window lifecycle: shutdown stays the framework default (quit when the
-//! last window closes). The close guard stub registered in
-//! [`AppShell::new`] always allows the close; the dirty-tab confirmation
-//! dialog replaces it in a later issue (plan section 3.3).
+//! Window lifecycle (P4-04, #123, plan section 3.3): shutdown stays the
+//! framework default (quit when the last window closes), but the guard
+//! registered in [`AppShell::new`] ('window.on_window_should_close')
+//! blocks every dirty close into the shell-owned 'close_pending'
+//! state machine in close_guard.rs - platform closes and per-tab
+//! closes share one Root dialog (Save All / Close Without Saving /
+//! Cancel). The shell also owns the autosave loop
+//! (features/project/autosave.rs: one retained foreground timer task,
+//! legacy 'handle_tick' throttle as a pure function, plan section
+//! 6.3): dirty pathed tabs autosave on the settings interval, a
+//! fresher backup found after load prompts Load/Discard/Later, and
+//! manual saves clear the backup (observed clean on the next tick).
 //!
 //! The shell also owns the settings observer (P1-06): it polls the
 //! persisted aurora/`ui_font_size` snapshot on each render and
@@ -81,6 +89,7 @@
 //! observer's last-applied guard so a change applies exactly once.
 
 pub(crate) mod aurora;
+pub(crate) mod close_guard;
 pub(crate) mod commands;
 pub(crate) mod menus;
 // The services bundle's individual handles are consumed by
@@ -102,12 +111,23 @@ use std::path::{Path, PathBuf};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
-use easyscanlate_model::Project;
+use easyscanlate_model::{ImageId, Project};
 
 use crate::features::home::HomeView;
 use crate::features::home::interactions::HomeEvent;
 use crate::features::onboarding::OnboardingPlaceholder;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::dialog::DialogId;
+
+use crate::features::project::autosave::{
+    AutosaveFound, clear_autosave, clear_autosave_dir, decode_inpaint_data,
+    find_fresher_autosave, format_saved_at, load_autosave_project, now_unix,
+    should_autosave, write_autosave,
+};
 use crate::features::project::commands::{ProjectCommandEvent, ProjectCommandPolicy};
+use crate::features::project::io::{
+    normalize_mmtl_path, record_opened, save_project_to_disk,
+};
 use crate::features::project::editor_view::ProjectEditor;
 use crate::features::project::model::ProjectModel;
 use crate::features::project::project_settings::project_title;
@@ -176,6 +196,14 @@ struct DocumentTab {
     _model_subscription: Subscription,
     _editor_subscription: Subscription,
     _command_subscription: Subscription,
+    /// Last autosave attempt (unix seconds; 0 = never) - the
+    /// throttle input for 'autosave::should_autosave' (P4-04).
+    last_autosave_unix: i64,
+    /// An autosave write for this tab is in flight.
+    autosave_busy: bool,
+    /// Path the post-load recovery check already ran for
+    /// (set when the check launches; one launch per load).
+    autosave_checked_path: Option<PathBuf>,
 }
 
 impl DocumentTab {
@@ -286,11 +314,32 @@ pub(crate) struct AppShell {
     /// at the top of the next render, where editors can be
     /// built (P4-03).
     pending_open_paths: Vec<PathBuf>,
-    /// Document whose close was blocked by unsaved changes
-    /// (legacy pending_close): the seam P4-04 (#123) consumes
-    /// to show its confirm dialog. Cleared when that tab is
-    /// removed or a newer blocked close replaces it.
-    pending_close_tab: Option<DocumentTabId>,
+    /// Blocked close awaiting the confirm dialog (P4-04,
+    /// plan section 3.3): the shell-owned state machine in
+    /// close_guard.rs. Window closes and per-tab closes land
+    /// here; the dialog opens from the render-top pass.
+    close_pending: Option<close_guard::ClosePending>,
+    /// Root dialog id of the open close-confirm dialog.
+    close_dialog_id: Option<DialogId>,
+    /// A confirmed window close executing at the next render
+    /// (Save All succeeded, or Close Without Saving chosen):
+    /// the render-top pass closes the dialog and removes the
+    /// window, which needs the live Window the completion
+    /// path does not hold.
+    ready_close: Option<close_guard::CloseRequest>,
+    /// Retained Save All task (dropping the shell cancels it).
+    _close_save_task: Option<Task<()>>,
+    /// Pending autosave-recovery prompt (Load/Discard/Later).
+    autosave_prompt: Option<close_guard::AutosavePrompt>,
+    /// Root dialog id of the open autosave prompt.
+    autosave_dialog_id: Option<DialogId>,
+    /// Recovery checks finished while a prompt/close dialog
+    /// held precedence; drained when the slot frees (P4-04).
+    pending_autosave_found: Vec<(DocumentTabId, AutosaveFound)>,
+    /// Retained autosave timer loop (one foreground task for
+    /// the shell lifetime; dropping the shell cancels it -
+    /// plan section 6.3 replaces the legacy 5 s poll with it).
+    _autosave_task: Task<()>,
     /// Latest project command event from the editor, retained
     /// for its consumer (run entities / export), mirroring
     /// opened_project_path above.
@@ -351,18 +400,43 @@ impl AppShell {
         startup: PreflightOutcome,
         test_ui_enabled: bool,
     ) -> Self {
-        // Window close guard stub (plan section 3.3): registered while the
-        // window is available in the open_window builder. The callback
-        // captures this entity weakly (guide: no strong back-reference);
-        // a released shell cannot block the close, so it allows it. The
-        // stub always returns true today: dirty-tab confirmation is
-        // P4-04 (#123), which replaces this stub (consuming the
-        // pending_close_tab seam the P4-03 close methods record)
-        // without moving the registration site.
+        // Window close guard (P4-04, plan section 3.3): registered
+        // while the window is available in the open_window builder.
+        // The callback captures this entity weakly (guide: no strong
+        // back-reference); a released shell cannot block the close,
+        // so it allows it. A dirty close returns false (cancelling
+        // the platform close), records close_pending, and opens
+        // the one confirm dialog while the Window is at hand.
+        // Clean closes pass through untouched.
         let this = cx.weak_entity();
-        window.on_window_should_close(cx, move |_window, app| {
-            this.update(app, |shell, _cx| shell.should_close())
-                .unwrap_or(true)
+        window.on_window_should_close(cx, move |window, app| {
+            let should_close = this
+                .update(app, |shell, cx| shell.on_should_close(cx))
+                .unwrap_or(true);
+            if !should_close {
+                // Blocked: open the one confirm dialog now, while
+                // the callback still holds the Window (opening from
+                // render would need the Root layer - present in
+                // production windows, absent in bare test windows).
+                let _ = this.update(app, |shell, cx| {
+                    shell.open_close_dialog_now(window, cx);
+                });
+            }
+            should_close
+        });
+        // Autosave timer loop (P4-04, plan section 6.3): one
+        // retained foreground task on the shell for its lifetime
+        // (5 s tick, settings-interval throttle inside the tick;
+        // dropping the shell cancels it). Started here, before
+        // the literal below, so the handle lands in the field -
+        // never re-spawned per render (guide task.md).
+        let autosave_task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(5))
+                    .await;
+                let _ = this.update(cx, |shell, cx| shell.autosave_tick(cx));
+            }
         });
         // Shell-owned services, constructed exactly once (P2-07):
         // the settings entity from the store snapshot bootstrap
@@ -490,7 +564,14 @@ impl AppShell {
             active_document_ix: None,
             next_document_tab_id: 1,
             pending_open_paths: Vec::new(),
-            pending_close_tab: None,
+            close_pending: None,
+            close_dialog_id: None,
+            ready_close: None,
+            _close_save_task: None,
+            autosave_prompt: None,
+            autosave_dialog_id: None,
+            pending_autosave_found: Vec::new(),
+            _autosave_task: autosave_task,
             pending_project_command: None,
             installed_menu_policy: None,
             _project_command_subscription: project_command_subscription,
@@ -605,12 +686,25 @@ impl AppShell {
             .collect()
     }
 
-    /// Document whose close is blocked by unsaved changes,
-    /// awaiting the P4-04 (#123) confirm dialog (P4-03 seam;
-    /// legacy pending_close parity).
+    /// First dirty tab blocking the pending close (legacy
+    /// 'pending_close' parity; the dialog state itself is
+    /// 'close_pending' in close_guard.rs).
     #[allow(dead_code)]
     pub(crate) fn pending_close_tab(&self) -> Option<DocumentTabId> {
-        self.pending_close_tab
+        self.close_pending
+            .as_ref()
+            .and_then(|pending| pending.request.first_dirty())
+    }
+
+    /// Blocked-close state for the confirm dialog builder
+    /// (close_guard.rs reads it on every rebuild).
+    pub(crate) fn close_pending(&self) -> Option<&close_guard::ClosePending> {
+        self.close_pending.as_ref()
+    }
+
+    /// Pending autosave prompt for its dialog builder.
+    pub(crate) fn autosave_prompt(&self) -> Option<&close_guard::AutosavePrompt> {
+        self.autosave_prompt.as_ref()
     }
 
     /// Latest recorded project command event from the editor,
@@ -813,6 +907,9 @@ impl AppShell {
             _model_subscription: model_subscription,
             _editor_subscription: editor_subscription,
             _command_subscription: command_subscription,
+            last_autosave_unix: 0,
+            autosave_busy: false,
+            autosave_checked_path: None,
         });
         self.document_tabs.len() - 1
     }
@@ -822,17 +919,15 @@ impl AppShell {
     /// removed immediately and selection falls to the tab that
     /// took its place (or the previous tab, or Home when none
     /// remain). A dirty tab is never silently dropped (plan
-    /// section 3.3): the close is blocked and recorded in
-    /// pending_close_tab for the P4-04 (#123) confirm dialog,
-    /// mirroring the legacy pending_close gate. Save/close
-    /// execution itself is P4-04, out of scope here.
+    /// section 3.3): the close blocks into close_pending and
+    /// the one confirm dialog (close_guard.rs) offers Save All
+    /// / Close Without Saving / Cancel for exactly this tab.
     pub(crate) fn close_document_tab(&mut self, id: DocumentTabId, cx: &mut Context<Self>) {
         let Some(ix) = self.document_tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
         if self.document_tabs[ix].is_dirty(cx) {
-            self.pending_close_tab = Some(id);
-            cx.notify();
+            self.begin_close_request(close_guard::CloseRequest::Tab(id), cx);
             return;
         }
         let active_before = self.active_document_id();
@@ -844,8 +939,8 @@ impl AppShell {
 
     /// Close every document tab except the kept one (context
     /// menu Close Others): legacy parity - if any other tab is
-    /// dirty, nothing closes and the first dirty other is
-    /// recorded in pending_close_tab for P4-04 (#123);
+    /// dirty, nothing closes and every dirty other blocks into
+    /// close_pending for the P4-04 (#123) confirm dialog;
     /// otherwise all others are removed and the kept tab
     /// becomes the retained active tab.
     pub(crate) fn close_other_document_tabs(
@@ -856,15 +951,17 @@ impl AppShell {
         if !self.document_tabs.iter().any(|tab| tab.id == keep) {
             return;
         }
-        if let Some(dirty) = self
+        let dirty: Vec<DocumentTabId> = self
             .document_tabs
             .iter()
-            .filter(|tab| tab.id != keep)
-            .find(|tab| tab.is_dirty(cx))
+            .filter(|tab| tab.id != keep && tab.is_dirty(cx))
             .map(|tab| tab.id)
-        {
-            self.pending_close_tab = Some(dirty);
-            cx.notify();
+            .collect();
+        if !dirty.is_empty() {
+            self.begin_close_request(
+                close_guard::CloseRequest::Others { keep, dirty },
+                cx,
+            );
             return;
         }
         self.document_tabs.retain(|tab| tab.id == keep);
@@ -876,40 +973,696 @@ impl AppShell {
 
     /// Close all document tabs (context menu Close All,
     /// Ctrl+Shift+W): legacy parity - if any tab is dirty,
-    /// nothing closes and the first dirty tab is recorded in
-    /// pending_close_tab for P4-04 (#123); otherwise every tab
+    /// nothing closes and every dirty tab blocks into
+    /// close_pending for P4-04 (#123); otherwise every tab
     /// is removed and Home becomes the hosted view.
     pub(crate) fn close_all_document_tabs(&mut self, cx: &mut Context<Self>) {
-        if let Some(dirty) = self
-            .document_tabs
-            .iter()
-            .find(|tab| tab.is_dirty(cx))
-            .map(|tab| tab.id)
-        {
-            self.pending_close_tab = Some(dirty);
-            cx.notify();
+        let dirty = self.dirty_document_tab_ids(cx);
+        if !dirty.is_empty() {
+            self.begin_close_request(close_guard::CloseRequest::All { dirty }, cx);
             return;
         }
         self.document_tabs.clear();
         self.active_document_ix = None;
-        self.pending_close_tab = None;
+        self.close_pending = None;
         self.set_active_view(ActiveView::Home, cx);
         self.refresh_menus(cx);
         cx.notify();
     }
 
+    /// Cancel the pending close (dialog Cancel / Escape): clear
+    /// the request and do nothing else - for a window close the
+    /// guard's false already cancelled the platform close (plan
+    /// section 3.3 step 2). Inert while Save All is running.
+    pub(crate) fn cancel_close(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = &self.close_pending else {
+            return;
+        };
+        if pending.is_saving() {
+            return;
+        }
+        self.close_pending = None;
+        cx.notify();
+    }
+
+    /// Close Without Saving (plan section 3.3 step 3): execute
+    /// the blocked close now, discarding unsaved work the user
+    /// explicitly chose to drop. Window requests stage
+    /// 'ready_close' for the render-top pass (which holds the
+    /// Window 'remove_window' needs); tab requests execute here.
+    pub(crate) fn confirm_close_without_saving(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.close_pending.take() else {
+            return;
+        };
+        if pending.is_saving() {
+            self.close_pending = Some(pending);
+            return;
+        }
+        let request = pending.request;
+        match request {
+            close_guard::CloseRequest::Window { .. } => {
+                self.ready_close = Some(request);
+                cx.notify();
+            }
+            request => self.execute_tab_close(request, cx),
+        }
+    }
+
+    /// Save All (plan section 3.3 step 4): save every dirty
+    /// target off-thread (a picker per untitled tab, legacy
+    /// parity), then execute the close only when all complete
+    /// clean. Any failure keeps the dialog open with the error
+    /// inline. The retained task applies each result to its
+    /// model (dirty clears only on save success - io.rs
+    /// contract) and finishes through 'finish_save_all'.
+    pub(crate) fn confirm_save_all(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.close_pending.as_mut() else {
+            return;
+        };
+        if pending.is_saving() {
+            return;
+        }
+        let targets: Vec<(DocumentTabId, SharedString, Entity<ProjectModel>)> = pending
+            .targets
+            .iter()
+            .filter_map(|(id, title)| {
+                self.document_tabs
+                    .iter()
+                    .find(|tab| tab.id == *id)
+                    .map(|tab| (*id, title.clone(), tab.model.clone()))
+            })
+            .collect();
+        if targets.is_empty() {
+            self.close_pending = None;
+            cx.notify();
+            return;
+        }
+        pending.phase = close_guard::ClosePhase::Saving;
+        cx.notify();
+        self._close_save_task = Some(cx.spawn(async move |this, cx| {
+            let mut failures: Vec<(SharedString, String)> = Vec::new();
+            for (_id, title, model) in targets {
+                let model_weak = model.downgrade();
+                let recorded = model_weak
+                    .update(cx, |m, _cx| m.mmtl_path().map(Path::to_path_buf))
+                    .ok()
+                    .flatten();
+                let dest = match recorded {
+                    Some(p) => p,
+                    None => {
+                        let picked = rfd::AsyncFileDialog::new()
+                            .add_filter("Manga Translation (.mmtl)", &["mmtl"])
+                            .set_file_name("project.mmtl")
+                            .save_file()
+                            .await;
+                        match picked {
+                            Some(file) => file.path().to_path_buf(),
+                            None => {
+                                failures.push((title.clone(), "Save cancelled".into()));
+                                continue;
+                            }
+                        }
+                    }
+                };
+                // Snapshot with save-as id semantics (io.rs
+                // 'begin_save_as' parity): fork when the dest
+                // diverges from the recorded path.
+                let snapshot = model_weak.update(cx, |m, cx| {
+                    let dest = normalize_mmtl_path(&dest);
+                    let is_new = m.mmtl_path().is_some_and(|old| old != dest.as_path());
+                    if is_new {
+                        m.fork_project_id(cx);
+                    } else {
+                        m.ensure_project_id(cx);
+                    }
+                    (
+                        m.project().clone(),
+                        m.loaded_inpaint_files().to_vec(),
+                        dest,
+                    )
+                });
+                let Ok((project, inpaint_files, dest)) = snapshot else {
+                    failures.push((title.clone(), "project closed while saving".into()));
+                    continue;
+                };
+                let result = cx
+                    .background_spawn(async move {
+                        save_project_to_disk(&project, &inpaint_files, &dest)
+                    })
+                    .await;
+                let applied = model_weak.update(cx, |m, cx| {
+                    match &result {
+                        Ok(p) => {
+                            let series = m.project().series().map(str::to_owned);
+                            let pid = m.project().project_id().map(str::to_owned);
+                            m.mark_saved(p.clone(), cx);
+                            m.set_status(format!("Saved to {}", p.display()), cx);
+                            record_opened(p, series);
+                            // Manual save makes the backup
+                            // redundant (legacy parity).
+                            clear_autosave(p, pid.as_deref());
+                        }
+                        Err(e) => {
+                            m.set_status(format!("Save failed: {e}"), cx);
+                        }
+                    }
+                });
+                let _ = applied;
+                if let Err(e) = &result {
+                    failures.push((title.clone(), e.clone()));
+                }
+            }
+            let _ = this.update(cx, |shell, cx| shell.finish_save_all(failures, cx));
+        }));
+    }
+
+    /// Save All completion: on full success execute the close
+    /// (window via 'ready_close' for the render-top pass, tabs
+    /// here); on any failure keep the dialog open with the
+    /// first error inline. Targets edited back to dirty while
+    /// saving keep the dialog in Confirming instead of closing
+    /// over fresh unsaved work.
+    fn finish_save_all(
+        &mut self,
+        failures: Vec<(SharedString, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        self._close_save_task = None;
+        let Some(mut pending) = self.close_pending.take() else {
+            return;
+        };
+        if failures.is_empty() {
+            let remaining: Vec<DocumentTabId> = pending
+                .request
+                .dirty_ids()
+                .into_iter()
+                .filter(|id| {
+                    self.document_tabs
+                        .iter()
+                        .find(|tab| tab.id == *id)
+                        .is_some_and(|tab| tab.is_dirty(cx))
+                })
+                .collect();
+            if !remaining.is_empty() {
+                match &mut pending.request {
+                    close_guard::CloseRequest::Window { dirty }
+                    | close_guard::CloseRequest::All { dirty } => *dirty = remaining.clone(),
+                    close_guard::CloseRequest::Others { dirty, .. } => {
+                        *dirty = remaining.clone()
+                    }
+                    close_guard::CloseRequest::Tab(_) => {}
+                }
+                pending.targets.retain(|(id, _)| remaining.contains(id));
+                pending.phase = close_guard::ClosePhase::Confirming;
+                self.close_pending = Some(pending);
+                cx.notify();
+                return;
+            }
+            let request = pending.request;
+            match request {
+                close_guard::CloseRequest::Window { .. } => {
+                    self.ready_close = Some(request);
+                    cx.notify();
+                }
+                request => self.execute_tab_close(request, cx),
+            }
+        } else {
+            let message = close_guard::first_save_error(&failures)
+                .unwrap_or_else(|| "save failed".to_string());
+            pending.phase = close_guard::ClosePhase::Failed(message.into());
+            self.close_pending = Some(pending);
+            cx.notify();
+        }
+    }
+
+    /// Execute a confirmed tab-scoped close (Save All clean or
+    /// Close Without Saving): remove exactly what the request
+    /// scoped, resolving selection like the clean paths do.
+    fn execute_tab_close(&mut self, request: close_guard::CloseRequest, cx: &mut Context<Self>) {
+        match request {
+            close_guard::CloseRequest::Tab(id) => {
+                self.remove_document_tab_now(id, cx);
+            }
+            close_guard::CloseRequest::Others { keep, .. } => {
+                self.document_tabs.retain(|tab| tab.id == keep);
+                self.active_document_ix =
+                    self.document_tabs.iter().position(|tab| tab.id == keep);
+                self.refresh_menus(cx);
+                cx.notify();
+            }
+            close_guard::CloseRequest::All { .. } => {
+                self.document_tabs.clear();
+                self.active_document_ix = None;
+                self.set_active_view(ActiveView::Home, cx);
+                self.refresh_menus(cx);
+                cx.notify();
+            }
+            close_guard::CloseRequest::Window { .. } => {
+                // Defensive: window requests stage ready_close.
+                self.ready_close = Some(request);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Remove one tab now (no dirty check - the caller already
+    /// confirmed), falling selection like a clean close.
+    fn remove_document_tab_now(&mut self, id: DocumentTabId, cx: &mut Context<Self>) {
+        let Some(ix) = self.document_tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let active_before = self.active_document_id();
+        self.document_tabs.remove(ix);
+        self.resolve_active_after_removal(active_before, ix, cx);
+        self.refresh_menus(cx);
+        cx.notify();
+    }
+
+    /// One autosave tick (the retained loop's 5 s heartbeat,
+    /// plan section 6.3): write every due dirty tab off-thread,
+    /// and clear backups for tabs a manual save already cleaned
+    /// (io.rs saves detach, so the tick is where the legacy
+    /// 'clear on save' lands in the GPUI shell).
+    fn autosave_tick(&mut self, cx: &mut Context<Self>) {
+        if !easyscanlate_settings::autosave_enabled() {
+            return;
+        }
+        let interval = easyscanlate_settings::autosave_interval_secs();
+        let now = now_unix();
+        let mut writes: Vec<(DocumentTabId, Entity<ProjectModel>, PathBuf)> = Vec::new();
+        let mut clears: Vec<(PathBuf, Option<String>)> = Vec::new();
+        for tab in &mut self.document_tabs {
+            let (dirty, path, pid) = {
+                let model = tab.model.read(cx);
+                (
+                    model.is_dirty(),
+                    model.mmtl_path().map(Path::to_path_buf),
+                    model.project().project_id().map(str::to_owned),
+                )
+            };
+            if !dirty {
+                if let Some(path) = &path
+                    && easyscanlate_settings::autosave_dir_for(path).exists()
+                {
+                    clears.push((path.clone(), pid));
+                }
+                continue;
+            }
+            let Some(path) = path else {
+                continue;
+            };
+            if !should_autosave(
+                true,
+                now,
+                tab.last_autosave_unix,
+                interval,
+                dirty,
+                true,
+                tab.autosave_busy,
+            ) {
+                continue;
+            }
+            tab.autosave_busy = true;
+            tab.last_autosave_unix = now;
+            writes.push((tab.id, tab.model.clone(), path));
+        }
+        for (path, pid) in clears {
+            cx.spawn(async move |_this, cx| {
+                cx.background_spawn(async move { clear_autosave(&path, pid.as_deref()) })
+                    .await;
+            })
+            .detach();
+        }
+        for (id, model, path) in writes {
+            let (project, inpaint_files) = model.update(cx, |m, cx| {
+                m.ensure_project_id(cx);
+                (m.project().clone(), m.loaded_inpaint_files().to_vec())
+            });
+            let shell_weak = cx.weak_entity();
+            cx.spawn(async move |_this, cx| {
+                let result = cx
+                    .background_spawn(async move {
+                        decode_inpaint_data(&inpaint_files)
+                            .and_then(|data| write_autosave(&project, &data, &path).map(|_| ()))
+                    })
+                    .await;
+                let _ = shell_weak.update(cx, |shell, cx| {
+                    shell.autosave_write_done(id, result, cx);
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// Autosave write completion: clear busy; on success stamp
+    /// the attempt time and mirror the legacy idle status (only
+    /// when the status line is empty or already an autosave
+    /// note); failures log only (legacy: never modal).
+    fn autosave_write_done(
+        &mut self,
+        id: DocumentTabId,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.document_tabs.iter_mut().find(|tab| tab.id == id) else {
+            return;
+        };
+        tab.autosave_busy = false;
+        let done = match result {
+            Ok(()) => {
+                tab.last_autosave_unix = now_unix();
+                Some((tab.model.clone(), tab.last_autosave_unix))
+            }
+            Err(e) => {
+                eprintln!("[autosave] write failed: {e}");
+                None
+            }
+        };
+        if let Some((model, last)) = done {
+                model.update(cx, |m, cx| {
+                    if m.status().is_empty() || m.status().starts_with("Autosaved") {
+                        m.set_status(format!("Autosaved {}", format_saved_at(last)), cx);
+                    }
+                });
+        }
+    }
+
+    /// Launch post-load recovery checks for clean pathed tabs
+    /// not yet checked for their path (render-top pass; one
+    /// launch per load, guarded by 'autosave_checked_path' -
+    /// the pending-opens precedent). Results land in
+    /// 'autosave_check_done' off-thread.
+    fn process_autosave_checks(&mut self, cx: &mut Context<Self>) {
+        if !easyscanlate_settings::autosave_enabled() {
+            return;
+        }
+        let mut launches: Vec<(DocumentTabId, PathBuf, Option<String>)> = Vec::new();
+        for tab in &mut self.document_tabs {
+            if tab.autosave_checked_path.is_some() {
+                continue;
+            }
+            let (dirty, path, pid) = {
+                let model = tab.model.read(cx);
+                (
+                    model.is_dirty(),
+                    model.mmtl_path().map(Path::to_path_buf),
+                    model.project().project_id().map(str::to_owned),
+                )
+            };
+            if dirty {
+                continue;
+            }
+            let Some(path) = path else {
+                continue;
+            };
+            tab.autosave_checked_path = Some(path.clone());
+            launches.push((tab.id, path, pid));
+        }
+        for (id, path, pid) in launches {
+            let shell_weak = cx.weak_entity();
+            cx.spawn(async move |_this, cx| {
+                let found = cx
+                    .background_spawn(async move { find_fresher_autosave(&path, pid.as_deref()) })
+                    .await;
+                let _ = shell_weak.update(cx, |shell, cx| {
+                    shell.autosave_check_done(id, found, cx);
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// Recovery check completion: prompt only when the tab
+    /// still exists and is clean (fresh load). One prompt at a
+    /// time; a pending close takes precedence (legacy), so a
+    /// found backup queues until both slots free.
+    fn autosave_check_done(
+        &mut self,
+        id: DocumentTabId,
+        found: Option<AutosaveFound>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(found) = found else {
+            return;
+        };
+        let still_clean = self
+            .document_tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .is_some_and(|tab| !tab.is_dirty(cx));
+        if !still_clean {
+            return;
+        }
+        if self.autosave_prompt.is_some() || self.close_pending.is_some() {
+            self.pending_autosave_found.push((id, found));
+            return;
+        }
+        self.autosave_prompt =
+            Some(close_guard::AutosavePrompt::new(id, found));
+        cx.notify();
+    }
+
+    /// Drain one queued recovery find into the prompt slot
+    /// when both dialogs are free (render-top pass).
+    fn process_autosave_found(&mut self, cx: &App) {
+        if self.autosave_prompt.is_some() || self.close_pending.is_some() {
+            return;
+        }
+        while let Some((id, found)) = self.pending_autosave_found.first().cloned() {
+            self.pending_autosave_found.remove(0);
+            let still_clean = self
+                .document_tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .is_some_and(|tab| !tab.is_dirty(cx));
+            if still_clean {
+                self.autosave_prompt =
+                    Some(close_guard::AutosavePrompt::new(id, found));
+                return;
+            }
+        }
+    }
+
+    /// Load the prompted autosave (dialog Load / Enter): read
+    /// merges onto the tab's live images off-thread; success
+    /// swaps the project in dirty (files kept until the next
+    /// manual save - legacy), failure stays inline.
+    pub(crate) fn load_autosave(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.autosave_prompt.as_mut() else {
+            return;
+        };
+        if prompt.loading {
+            return;
+        }
+        prompt.loading = true;
+        prompt.error = None;
+        let (dir, tab_id) = (prompt.dir.clone(), prompt.tab_id);
+        let Some(tab) = self.document_tabs.iter().find(|tab| tab.id == tab_id) else {
+            self.autosave_prompt = None;
+            cx.notify();
+            return;
+        };
+        let model = tab.model.clone();
+        let (current, fallback_pid, fallback_series) = {
+            let project = model.read(cx).project();
+            (
+                project
+                    .images()
+                    .iter()
+                    .map(|m| (m.id, m.path.clone()))
+                    .collect::<Vec<(ImageId, String)>>(),
+                project.project_id().map(str::to_owned),
+                project.series().map(str::to_owned),
+            )
+        };
+        cx.notify();
+        let shell_weak = cx.weak_entity();
+        cx.spawn(async move |_this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    load_autosave_project(&dir, &current, fallback_pid, fallback_series)
+                })
+                .await;
+            let _ = shell_weak.update(cx, |shell, cx| {
+                shell.finish_autosave_load(tab_id, result, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Autosave load completion (see 'load_autosave').
+    fn finish_autosave_load(
+        &mut self,
+        tab_id: DocumentTabId,
+        result: Result<(Project, usize), String>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok((project, count)) => {
+                let display = self
+                    .autosave_prompt
+                    .as_ref()
+                    .map(|p| p.saved_at_display.to_string())
+                    .unwrap_or_default();
+                if let Some(tab) = self.document_tabs.iter().find(|tab| tab.id == tab_id) {
+                    let model = tab.model.clone();
+                    model.update(cx, |m, cx| {
+                        m.apply_autosave_recovery(
+                            project,
+                            format!(
+                                "Loaded autosave from {display} ({count} inpaint layer(s)). Save to keep it."
+                            )
+                            .into(),
+                            cx,
+                        );
+                    });
+                }
+                // Keep the autosave files until the next manual
+                // save (crash during review still recovers);
+                // only dismiss the prompt (dialog closes at the
+                // render-top pass).
+                self.autosave_prompt = None;
+            }
+            Err(e) => {
+                if let Some(prompt) = self.autosave_prompt.as_mut() {
+                    prompt.loading = false;
+                    prompt.error = Some(e.into());
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Discard the prompted autosave (dialog Discard): delete
+    /// the dir off-thread and note it on the tab status.
+    pub(crate) fn discard_autosave(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.autosave_prompt.take() else {
+            return;
+        };
+        if prompt.loading {
+            self.autosave_prompt = Some(prompt);
+            return;
+        }
+        if let Some(tab) = self
+            .document_tabs
+            .iter()
+            .find(|tab| tab.id == prompt.tab_id)
+        {
+            let model = tab.model.clone();
+            model.update(cx, |m, cx| m.set_status("Autosave discarded.", cx));
+        }
+        let dir = prompt.dir.clone();
+        cx.spawn(async move |_this, cx| {
+            cx.background_spawn(async move { clear_autosave_dir(&dir) })
+                .await;
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Dismiss the autosave prompt without deleting (dialog
+    /// Later / Escape / overlay): the backup survives for the
+    /// next load's check.
+    pub(crate) fn dismiss_autosave_prompt(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.autosave_prompt.take() else {
+            return;
+        };
+        if prompt.loading {
+            self.autosave_prompt = Some(prompt);
+            return;
+        }
+        cx.notify();
+    }
+
+    /// Open the close-confirm dialog now, while a Window is at
+    /// hand (guard callback, tab-bar listeners, shell actions).
+    /// No-op when nothing is pending or the dialog is already
+    /// open; an autosave prompt yields (close wins).
+    fn open_close_dialog_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_pending.is_none() {
+            return;
+        }
+        if let Some(id) = self.autosave_dialog_id.take() {
+            window.close_dialog_by_id(id, cx);
+        }
+        self.autosave_prompt = None;
+        if self.close_dialog_id.is_none()
+            && let Some(entity) = cx.weak_entity().upgrade()
+        {
+            self.close_dialog_id =
+                Some(close_guard::show_close_dialog(window, cx, entity));
+        }
+    }
+
+    /// Render-top dialog pass (P4-04): execute a staged window
+    /// close, close dialogs whose state cleared, drain queued
+    /// autosave finds, and open the autosave prompt when both
+    /// slots are free. The close dialog opens eagerly from the
+    /// Window-holding entry points (open_close_dialog_now);
+    /// a pending close suppresses the autosave prompt here.
+    fn process_dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(request) = self.ready_close.take() {
+            if let Some(id) = self.close_dialog_id.take() {
+                window.close_dialog_by_id(id, cx);
+            }
+            if request.is_window() {
+                window.remove_window();
+            } else {
+                self.execute_tab_close(request, cx);
+            }
+            return;
+        }
+        if self.close_pending.is_none()
+            && let Some(id) = self.close_dialog_id.take()
+        {
+            window.close_dialog_by_id(id, cx);
+        }
+        if self.autosave_prompt.is_none()
+            && let Some(id) = self.autosave_dialog_id.take()
+        {
+            window.close_dialog_by_id(id, cx);
+        }
+        self.process_autosave_found(cx);
+        if self.close_pending.is_some() {
+            // Close wins over an autosave prompt (legacy
+            // precedence). The close dialog itself opens eagerly
+            // from the Window-holding entry points (guard
+            // callback, tab-bar/action handlers) via
+            // open_close_dialog_now - never from render, where a
+            // Root-less window would panic in open_dialog.
+            if let Some(id) = self.autosave_dialog_id.take() {
+                window.close_dialog_by_id(id, cx);
+            }
+            self.autosave_prompt = None;
+            return;
+        }
+        if self.autosave_prompt.is_some() && self.autosave_dialog_id.is_none()
+            && let Some(entity) = cx.weak_entity().upgrade()
+        {
+            self.autosave_dialog_id =
+                Some(close_guard::show_autosave_dialog(window, cx, entity));
+        }
+    }
     fn active_document_id(&self) -> Option<DocumentTabId> {
         self.active_document_ix
             .and_then(|ix| self.document_tabs.get(ix))
             .map(|tab| tab.id)
     }
 
+    /// Prune the pending close against the live tab list:
+    /// targets that vanished drop out, and an emptied request
+    /// clears (its open dialog closes at the render-top pass).
     fn clear_pending_close_if_gone(&mut self) {
-        if self
-            .pending_close_tab
-            .is_some_and(|id| !self.document_tabs.iter().any(|tab| tab.id == id))
-        {
-            self.pending_close_tab = None;
+        let Some(mut pending) = self.close_pending.take() else {
+            return;
+        };
+        let existing: Vec<DocumentTabId> =
+            self.document_tabs.iter().map(|tab| tab.id).collect();
+        if pending.request.retain_existing(&existing) {
+            pending
+                .targets
+                .retain(|(id, _)| existing.contains(id));
+            self.close_pending = Some(pending);
         }
     }
 
@@ -953,14 +1706,59 @@ impl AppShell {
         }
     }
 
-    /// Close guard stub: invoked by the `on_window_should_close` callback
-    /// for every platform close request. Always allows the close:
-    /// dirty-tab confirmation (including the pending_close_tab
-    /// seam recorded by the close methods above) is P4-04
-    /// (#123, plan section 3.3), which replaces this stub
-    /// without moving the registration site.
-    pub(crate) fn should_close(&mut self) -> bool {
-        true
+    /// Platform close decision (P4-04, plan section 3.3): invoked
+    /// by the 'on_window_should_close' callback for every platform
+    /// close request. Clean shells close; any dirty tab blocks
+    /// (returns false, which already cancelled the platform
+    /// close) into a Window close request - a newer window close
+    /// replaces a tab-scoped request so the dialog always names
+    /// every dirty tab. An autosave prompt yields to the close
+    /// (legacy: one prompt at a time, close wins).
+    pub(crate) fn on_should_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let dirty: Vec<DocumentTabId> = self.dirty_document_tab_ids(cx);
+        if dirty.is_empty() {
+            return true;
+        }
+        let already = matches!(
+            self.close_pending.as_ref().map(|p| &p.request),
+            Some(close_guard::CloseRequest::Window { .. })
+        );
+        if !already {
+            self.begin_close_request(close_guard::CloseRequest::Window { dirty }, cx);
+        }
+        false
+    }
+
+    /// Ids of every dirty document tab, in display order.
+    fn dirty_document_tab_ids(&self, cx: &App) -> Vec<DocumentTabId> {
+        self.document_tabs
+            .iter()
+            .filter(|tab| tab.is_dirty(cx))
+            .map(|tab| tab.id)
+            .collect()
+    }
+
+    /// Record a blocked close (plan section 3.3): snapshot the
+    /// dirty targets' titles for the dialog, replace any
+    /// earlier pending request, and notify (the render-top
+    /// pass opens the dialog where a Window is at hand).
+    fn begin_close_request(
+        &mut self,
+        request: close_guard::CloseRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let targets = request
+            .dirty_ids()
+            .iter()
+            .filter_map(|id| {
+                self.document_tabs
+                    .iter()
+                    .find(|tab| tab.id == *id)
+                    .map(|tab| (*id, tab.title(cx)))
+            })
+            .collect();
+        self.close_pending = Some(close_guard::ClosePending::new(request, targets));
+        cx.notify();
     }
 
     /// Custom title bar (title_bar.rs): the kit TitleBar owns dragging
@@ -1006,14 +1804,17 @@ impl AppShell {
             .on_tab_click(cx.listener(|this, index, _window, cx| {
                 this.select_document_tab(*index, cx);
             }))
-            .on_close_tab(cx.listener(|this, id, _window, cx| {
+            .on_close_tab(cx.listener(|this, id, window, cx| {
                 this.close_document_tab(*id, cx);
+                this.open_close_dialog_now(window, cx);
             }))
-            .on_close_others(cx.listener(|this, id, _window, cx| {
+            .on_close_others(cx.listener(|this, id, window, cx| {
                 this.close_other_document_tabs(*id, cx);
+                this.open_close_dialog_now(window, cx);
             }))
-            .on_close_all(cx.listener(|this, _event, _window, cx| {
+            .on_close_all(cx.listener(|this, _event, window, cx| {
                 this.close_all_document_tabs(cx);
+                this.open_close_dialog_now(window, cx);
             }))
     }
 
@@ -1051,6 +1852,12 @@ impl Render for AppShell {
         // tabs now that the window is at hand, before either
         // the tab bar or the hosted editor renders.
         self.process_pending_open_paths(window, cx);
+        // Autosave lifecycle (P4-04): launch post-load recovery
+        // checks for newly clean pathed tabs, then open/close
+        // dialogs whose state changed (close guard + autosave
+        // prompt share this one pass, close taking precedence).
+        self.process_autosave_checks(cx);
+        self.process_dialogs(window, cx);
         // Aurora backdrop (P1-07): cached raster behind content,
         // resolved from theme tokens + the settings snapshot scalars.
         // The observer just synced the theme from the same snapshot,
@@ -1573,6 +2380,41 @@ mod tests {
 
     /// Create one document tab through the NewTab action (the
     /// Ctrl+T path), rendering afterwards so its editor mounts.
+    /// Open the shell in a real kit window (Root present) for
+    /// dialog-opening flows (P4-04): add_window_view windows
+    /// have no Root layer, so open_dialog panics there
+    /// (gpui-component root.rs). Returns the visual context
+    /// plus the shell entity (settings-dialog test precedent).
+    fn open_shell_window(
+        cx: &mut TestAppContext,
+    ) -> (gpui_kit::VisualTestContext, gpui_kit::Entity<AppShell>) {
+        use gpui_kit::AppContext as _;
+        use gpui_kit::{VisualTestContext, WindowOptions};
+
+        fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
+            use std::future::Future as _;
+            let mut task = std::pin::pin!(task);
+            match task
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            {
+                std::task::Poll::Ready(output) => output,
+                std::task::Poll::Pending => {
+                    panic!("the task has not finished; run the executor first")
+                }
+            }
+        }
+
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| AppShell::new(window, cx, startup()))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, shell) = ready(opening).expect("shell window opens");
+        (VisualTestContext::from_window(handle, cx), shell)
+    }
+
     fn create_document_tab(
         cx: &mut gpui_kit::VisualTestContext,
         shell_focus: &gpui_kit::FocusHandle,
@@ -1601,8 +2443,8 @@ mod tests {
     /// the shell close methods - clean tabs remove immediately
     /// with selection falling to the tab that took their place,
     /// Close Others keeps only its tab, and any dirty target
-    /// blocks the whole operation into pending_close_tab (the
-    /// P4-04 #123 seam) instead of dropping unsaved work.
+    /// blocks the whole operation into close_pending (P4-04
+    /// #123) instead of dropping unsaved work.
     #[gpui_kit::test]
     fn document_tab_close_actions_dispatch_shell_methods(cx: &mut TestAppContext) {
         use std::path::PathBuf;
@@ -1879,4 +2721,418 @@ mod tests {
             );
         });
     }
-}
+    /// Window close guard (P4-04, #123, plan section 3.3): a
+    /// dirty window close blocks (simulate_close false) into a
+    /// Window request naming the tab; Cancel clears it without
+    /// touching the tab; a dirty per-tab close reuses the same
+    /// machine and Close Without Saving removes the tab.
+    #[gpui_kit::test]
+    fn window_close_guard_blocks_dirty_cancel_and_discard(cx: &mut TestAppContext) {
+        use super::tab_bar::DocumentTabId;
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(&mut vcx, &shell_focus);
+        let model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("tab model exists");
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-guard-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let mmtl = dir.join("chapter.mmtl");
+        model.update(cx, |m, cx| m.mark_saved(mmtl.clone(), cx));
+        mark_document_dirty(&model, &mut vcx);
+        assert!(model.read_with(cx, |m, _cx| m.is_dirty()));
+
+        assert!(!vcx.simulate_close(), "dirty window close must block");
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.pending_close_tab()),
+            Some(DocumentTabId(1))
+        );
+        assert!(
+            shell
+                .read_with(cx, |shell, _cx| shell
+                    .close_pending()
+                    .is_some_and(|p| p.request.is_window())),
+            "window close records a Window request"
+        );
+
+        shell.update(cx, |shell, cx| shell.cancel_close(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.pending_close_tab()),
+            None
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            1,
+            "cancel keeps the dirty tab"
+        );
+
+        shell.update(cx, |shell, cx| shell.close_document_tab(DocumentTabId(1), cx));
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            1,
+            "dirty per-tab close blocks into the same machine"
+        );
+        shell.update(cx, |shell, cx| shell.confirm_close_without_saving(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            0,
+            "Close Without Saving removes the tab"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.pending_close_tab()),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Save All (P4-04): a dirty titled tab saves off-thread,
+    /// dirty clears only on success, the file lands on disk,
+    /// and the blocked per-tab close then executes.
+    #[gpui_kit::test]
+    fn save_all_saves_dirty_tab_then_executes_close(cx: &mut TestAppContext) {
+        use super::tab_bar::DocumentTabId;
+
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        cx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(cx, &shell_focus);
+        let model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("tab model exists");
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-saveall-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let mmtl = dir.join("chapter.mmtl");
+        model.update(cx, |m, cx| m.mark_saved(mmtl.clone(), cx));
+        mark_document_dirty(&model, cx);
+
+        shell.update(cx, |shell, cx| shell.close_document_tab(DocumentTabId(1), cx));
+        shell.update(cx, |shell, cx| shell.confirm_save_all(cx));
+        cx.run_until_parked();
+
+        assert!(mmtl.exists(), "Save All wrote the .mmtl");
+        assert!(
+            !model.read_with(cx, |m, _cx| m.is_dirty()),
+            "successful save clears dirty"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            0,
+            "saved tab close executes"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.pending_close_tab()),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Save All failure (P4-04): the tab stays open and dirty,
+    /// the request stays pending in Failed phase with the error
+    /// inline (dialog state), ready to retry or discard.
+    #[gpui_kit::test]
+    fn save_all_failure_keeps_tab_and_failed_phase(cx: &mut TestAppContext) {
+        use super::close_guard::ClosePhase;
+        use super::tab_bar::DocumentTabId;
+
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        cx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(cx, &shell_focus);
+        let model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("tab model exists");
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-savefail-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        // Parent dir does not exist: the save must fail.
+        let mmtl = dir.join("missing").join("chapter.mmtl");
+        model.update(cx, |m, cx| m.mark_saved(mmtl.clone(), cx));
+        mark_document_dirty(&model, cx);
+
+        shell.update(cx, |shell, cx| shell.close_document_tab(DocumentTabId(1), cx));
+        shell.update(cx, |shell, cx| shell.confirm_save_all(cx));
+        cx.run_until_parked();
+
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            1,
+            "failed Save All keeps the tab"
+        );
+        assert!(
+            model.read_with(cx, |m, _cx| m.is_dirty()),
+            "failed save keeps dirty"
+        );
+        assert!(
+            model
+                .read_with(cx, |m, _cx| m.status().starts_with("Save failed:")),
+            "failure reports on the model status"
+        );
+        assert!(
+            shell.read_with(cx, |shell, _cx| shell
+                .close_pending()
+                .is_some_and(|p| matches!(p.phase, ClosePhase::Failed(_)))),
+            "dialog stays open in Failed phase"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Window Save All success stages the window removal
+    /// (ready_close) instead of executing inline - the
+    /// render-top pass owns the Window. No frame is rendered
+    /// here after staging (that would remove the test window).
+    #[gpui_kit::test]
+    fn window_save_all_stages_ready_close(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(&mut vcx, &shell_focus);
+        let model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("tab model exists");
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-winsave-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let mmtl = dir.join("chapter.mmtl");
+        model.update(cx, |m, cx| m.mark_saved(mmtl.clone(), cx));
+        mark_document_dirty(&model, &mut vcx);
+
+        assert!(!vcx.simulate_close(), "dirty window close blocks");
+        assert!(
+            shell.read_with(cx, |shell, _cx| shell.close_dialog_id.is_some()),
+            "guard opened the confirm dialog"
+        );
+        shell.update(cx, |shell, cx| shell.confirm_save_all(cx));
+        cx.run_until_parked();
+
+        assert!(mmtl.exists(), "Save All wrote the .mmtl");
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.pending_close_tab()),
+            None
+        );
+        // Staged for the render-top pass - or already executed
+        // by a frame the parked executor drew after staging
+        // (close_dialog_id was Some above; execution takes it).
+        // Either way pending cleared + file saved (asserted
+        // above) proves the clean Save All completion ran.
+        let staged = shell.read_with(cx, |shell, _cx| {
+            shell
+                .ready_close
+                .as_ref()
+                .is_some_and(|r| r.is_window())
+        });
+        let executed = shell.read_with(cx, |shell, _cx| shell.close_dialog_id.is_none());
+        assert!(
+            staged || executed,
+            "window removal staged (or executed by a parked render)"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            1,
+            "tabs survive until the window actually closes"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Autosave prompt lifecycle (P4-04): a fresher backup
+    /// found for a clean tab prompts; Load recovers dirty with
+    /// the legacy status and keeps the files; a second prompt's
+    /// Discard deletes the backup and notes the tab.
+    #[gpui_kit::test]
+    fn autosave_prompt_load_recovers_and_discard_clears(cx: &mut TestAppContext) {
+        use super::tab_bar::DocumentTabId;
+        use crate::features::project::autosave::{
+            AutosaveFound, write_autosave_in_root,
+        };
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(&mut vcx, &shell_focus);
+        let model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("tab model exists");
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-autoprompt-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let mmtl = dir.join("chapter.mmtl");
+        std::fs::write(&mmtl, b"fake").expect("mmtl fixture");
+        model.update(cx, |m, cx| m.mark_saved(mmtl.clone(), cx));
+        let project = model.read_with(cx, |m, _cx| m.project().clone());
+        let root = dir.join("autosave-root");
+        let backup_dir =
+            write_autosave_in_root(&root, &project, &[], &mmtl, "0.1.0").expect("write backup");
+        let found = AutosaveFound {
+            dir: backup_dir.clone(),
+            saved_at_display: "2024-01-01 00:00:00 UTC".to_string(),
+        };
+
+        shell.update(cx, |shell, cx| {
+            shell.autosave_check_done(DocumentTabId(1), Some(found), cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            shell.read_with(cx, |shell, _cx| shell.autosave_prompt().is_some()),
+            "fresher backup prompts on the clean tab"
+        );
+
+        shell.update(cx, |shell, cx| shell.load_autosave(cx));
+        cx.run_until_parked();
+        assert!(
+            shell.read_with(cx, |shell, _cx| shell.autosave_prompt().is_none()),
+            "load dismisses the prompt"
+        );
+        assert!(
+            model.read_with(cx, |m, _cx| m.is_dirty()),
+            "recovered work is unsaved (dirty)"
+        );
+        assert!(
+            model
+                .read_with(cx, |m, _cx| m.status().starts_with("Loaded autosave from")),
+            "legacy recovery status"
+        );
+        assert!(
+            backup_dir.exists(),
+            "load keeps the backup until the next manual save"
+        );
+
+        // Clean again (as if saved) and prompt once more: Discard.
+        model.update(cx, |m, cx| m.mark_saved(mmtl.clone(), cx));
+        let found = AutosaveFound {
+            dir: backup_dir.clone(),
+            saved_at_display: "2024-01-01 00:00:00 UTC".to_string(),
+        };
+        shell.update(cx, |shell, cx| {
+            shell.autosave_check_done(DocumentTabId(1), Some(found), cx);
+        });
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _cx| shell.autosave_prompt().is_some()));
+        shell.update(cx, |shell, cx| shell.discard_autosave(cx));
+        cx.run_until_parked();
+        assert!(
+            shell.read_with(cx, |shell, _cx| shell.autosave_prompt().is_none()),
+            "discard dismisses the prompt"
+        );
+        assert!(!backup_dir.exists(), "discard deletes the backup");
+        assert!(
+            model
+                .read_with(cx, |m, _cx| m.status().as_str() == "Autosave discarded."),
+            "discard notes the tab status"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Close dialog from a real window (P4-04): a dirty window
+    /// close opens the Root dialog with all three choices
+    /// drawn; Cancel clears the pending close and the tab (and
+    /// window) survive. Real open_window like the settings
+    /// dialog test - add_window_view has no Root layer.
+    #[gpui_kit::test]
+    fn close_dialog_opens_on_dirty_window_close_and_cancel_keeps_tab(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+        use gpui_kit::{Modifiers, MouseButton, VisualTestContext, WindowOptions};
+
+        fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
+            use std::future::Future as _;
+            let mut task = std::pin::pin!(task);
+            match task
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            {
+                std::task::Poll::Ready(output) => output,
+                std::task::Poll::Pending => {
+                    panic!("the task has not finished; run the executor first")
+                }
+            }
+        }
+
+        cx.update(init_app);
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| AppShell::new(window, cx, startup()))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, shell) = ready(opening).expect("shell window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+
+        vcx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.new_document_tab(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("tab model exists");
+        model.update(cx, |m, cx| {
+            m.mark_saved(std::path::PathBuf::from("chapter.mmtl"), cx);
+            let _ = m.set_series(Some("Dirty Series".to_string()), cx);
+        });
+        cx.run_until_parked();
+
+        assert!(
+            !vcx.simulate_close(),
+            "dirty window close must block"
+        );
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert!(
+            vcx.debug_bounds(super::close_guard::CLOSE_SAVE_ALL_SELECTOR)
+                .is_some(),
+            "Save All button is drawn"
+        );
+        assert!(
+            vcx.debug_bounds(super::close_guard::CLOSE_WITHOUT_SELECTOR)
+                .is_some(),
+            "Close Without Saving button is drawn"
+        );
+        let cancel = vcx
+            .debug_bounds(super::close_guard::CLOSE_CANCEL_SELECTOR)
+            .expect("Cancel button is drawn");
+        vcx.simulate_mouse_down(cancel.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(cancel.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.pending_close_tab()),
+            None,
+            "Cancel clears the pending close"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            1,
+            "cancel keeps the dirty tab (and the window)"
+        );
+    }}

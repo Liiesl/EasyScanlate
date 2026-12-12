@@ -36,6 +36,10 @@ image = { workspace = true }
 rfd = { workspace = true }
 open = { workspace = true }
 serde_json = { workspace = true }
+# Autosave meta.toml (features/project/autosave.rs, #123): the
+# legacy delta format is toml+serde; workspace-pinned already.
+serde = { workspace = true }
+toml = { workspace = true }
 easyscanlate-mmtl = { workspace = true }
 # Settings store init + theme sync run in bootstrap before the first view
 # (issue #88 acceptance); kept crate, no GPUI dep of its own.

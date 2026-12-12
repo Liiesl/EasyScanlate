@@ -1,0 +1,513 @@
+//! Window/tab close guard state machine and its dialogs
+//! (issue #123, plan section 3.3).
+//!
+//! The shell owns one 'close_pending' (here: 'ClosePending').
+//! The platform close guard registered in 'AppShell::new'
+//! ('window.on_window_should_close') returns false whenever any
+//! tab is dirty and records a 'CloseRequest::Window'; per-tab
+//! closes (tab-bar X, Ctrl+W, Close Others, Close All) record
+//! the matching request instead of dropping work silently.
+//! One Root-hosted dialog (the Dialog primitive AlertDialog
+//! builds on, via 'window.open_dialog' - the settings-dialog
+//! precedent) names the dirty tabs and offers:
+//! - Save All: save every dirty target; only when all complete
+//!   clean does the close execute (window removal for Window,
+//!   tab removal otherwise). Any failure keeps the dialog open
+//!   with the error inline ('ClosePhase::Failed').
+//! - Close Without Saving: execute immediately;
+//!   'window.remove_window()' bypasses the guard by design
+//!   (guide window.md) once the user explicitly chose it.
+//! - Cancel: clear the pending request; the guard's false
+//!   already cancelled the platform close.
+//!
+//! This module owns the pure state ('CloseRequest',
+//! 'ClosePhase', 'ClosePending', 'AutosavePrompt') and the two
+//! dialog builders; 'AppShell' (shell/mod.rs) owns the
+//! transitions, the save task, and the autosave lifecycle.
+//! Builders stay cheap/idempotent (dialog guide): they read
+//! current shell state on every rebuild and never spawn work.
+
+use std::path::PathBuf;
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::DialogId;
+use gpui_kit::*;
+
+use super::tab_bar::DocumentTabId;
+use crate::features::project::autosave::AutosaveFound;
+use crate::shell::AppShell;
+
+/// Debug selector wrapping the Save All button.
+pub(crate) const CLOSE_SAVE_ALL_SELECTOR: &str = "shell-close-save-all";
+/// Debug selector wrapping the Close Without Saving button.
+pub(crate) const CLOSE_WITHOUT_SELECTOR: &str = "shell-close-without-saving";
+/// Debug selector wrapping the Cancel button.
+pub(crate) const CLOSE_CANCEL_SELECTOR: &str = "shell-close-cancel";
+/// Debug selector wrapping the Load autosave button.
+pub(crate) const AUTOSAVE_LOAD_SELECTOR: &str = "shell-autosave-load";
+/// Debug selector wrapping the Discard autosave button.
+pub(crate) const AUTOSAVE_DISCARD_SELECTOR: &str = "shell-autosave-discard";
+/// Debug selector wrapping the Later (dismiss) button.
+pub(crate) const AUTOSAVE_LATER_SELECTOR: &str = "shell-autosave-later";
+
+/// One blocked close: which dirty tabs block it, and what
+/// executes once they are saved or discarded.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CloseRequest {
+    /// Platform window close: every dirty tab blocks; on
+    /// confirm the window is removed.
+    Window { dirty: Vec<DocumentTabId> },
+    /// One tab-bar/Ctrl+W close.
+    Tab(DocumentTabId),
+    /// Close Others: every dirty tab except 'keep' blocks;
+    /// on confirm only 'keep' remains.
+    Others {
+        keep: DocumentTabId,
+        dirty: Vec<DocumentTabId>,
+    },
+    /// Close All: every dirty tab blocks; on confirm all
+    /// tabs close and Home hosts.
+    All { dirty: Vec<DocumentTabId> },
+}
+
+impl CloseRequest {
+    /// Dirty tabs that must be saved (or discarded) first.
+    pub(crate) fn dirty_ids(&self) -> Vec<DocumentTabId> {
+        match self {
+            CloseRequest::Window { dirty } => dirty.clone(),
+            CloseRequest::Tab(id) => vec![*id],
+            CloseRequest::Others { dirty, .. } => dirty.clone(),
+            CloseRequest::All { dirty } => dirty.clone(),
+        }
+    }
+
+    /// First dirty target (the legacy 'pending_close' name).
+    pub(crate) fn first_dirty(&self) -> Option<DocumentTabId> {
+        self.dirty_ids().into_iter().next()
+    }
+
+    /// Whether this request removes the whole window.
+    pub(crate) fn is_window(&self) -> bool {
+        matches!(self, CloseRequest::Window { .. })
+    }
+
+    /// Drop targets that no longer exist; returns false when
+    /// nothing meaningful remains (the pending close clears).
+    pub(crate) fn retain_existing(&mut self, existing: &[DocumentTabId]) -> bool {
+        match self {
+            CloseRequest::Window { dirty } | CloseRequest::All { dirty } => {
+                dirty.retain(|id| existing.contains(id));
+                !dirty.is_empty()
+            }
+            CloseRequest::Tab(id) => existing.contains(id),
+            CloseRequest::Others { keep, dirty } => {
+                if !existing.contains(keep) {
+                    return false;
+                }
+                dirty.retain(|id| existing.contains(id));
+                true
+            }
+        }
+    }
+}
+
+/// Dialog lifecycle for one pending close.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ClosePhase {
+    /// Waiting for the user's choice.
+    Confirming,
+    /// Save All is running; choices are inert until it lands.
+    Saving,
+    /// A save failed; the dialog stays open with this inline.
+    Failed(SharedString),
+}
+
+/// Shell-owned blocked-close state (plan section 3.3's
+/// 'close_pending: Option<CloseRequest>' plus the snapshot the
+/// dialog names and the phase it renders).
+#[derive(Debug, Clone)]
+pub(crate) struct ClosePending {
+    pub(crate) request: CloseRequest,
+    /// (tab id, display title) per dirty target, captured when
+    /// the close blocked - the dialog names these, and save
+    /// failures report against them.
+    pub(crate) targets: Vec<(DocumentTabId, SharedString)>,
+    pub(crate) phase: ClosePhase,
+}
+
+impl ClosePending {
+    pub(crate) fn new(
+        request: CloseRequest,
+        targets: Vec<(DocumentTabId, SharedString)>,
+    ) -> Self {
+        Self {
+            request,
+            targets,
+            phase: ClosePhase::Confirming,
+        }
+    }
+
+    pub(crate) fn is_saving(&self) -> bool {
+        matches!(self.phase, ClosePhase::Saving)
+    }
+}
+
+/// First save failure formatted for the dialog's inline error
+/// ('{title}: {error}'), or None when every save succeeded.
+pub(crate) fn first_save_error(failures: &[(SharedString, String)]) -> Option<String> {
+    failures.first().map(|(title, error)| {
+        if failures.len() > 1 {
+            format!("{title}: {error} (and {} more)", failures.len() - 1)
+        } else {
+            format!("{title}: {error}")
+        }
+    })
+}
+
+/// Pending autosave-recovery prompt (shell shows the dialog
+/// when a check finds a fresher backup - plan section 4.1).
+#[derive(Debug, Clone)]
+pub(crate) struct AutosavePrompt {
+    pub(crate) tab_id: DocumentTabId,
+    pub(crate) dir: PathBuf,
+    pub(crate) saved_at_display: SharedString,
+    /// Inline load-failure message; files are kept on failure
+    /// (legacy parity) so the user can retry or discard.
+    pub(crate) error: Option<SharedString>,
+    /// A Load read is in flight; choices are inert meanwhile.
+    pub(crate) loading: bool,
+}
+
+impl AutosavePrompt {
+    pub(crate) fn new(tab_id: DocumentTabId, found: AutosaveFound) -> Self {
+        Self {
+            tab_id,
+            dir: found.dir,
+            saved_at_display: found.saved_at_display.into(),
+            error: None,
+            loading: false,
+        }
+    }
+}
+
+fn pending_of(shell: &Entity<AppShell>, cx: &App) -> Option<ClosePending> {
+    shell.read(cx).close_pending().cloned()
+}
+
+/// Open the dirty-close confirm dialog on the window's Root
+/// layer. The builder re-reads shell state on every rebuild
+/// (titles, phase, inline error) so a failed Save All updates
+/// the copy in place; buttons dispatch back to the shell
+/// entity, which owns every transition.
+pub(crate) fn show_close_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    shell: Entity<AppShell>,
+) -> DialogId {
+    let shell_for_builder = shell.clone();
+    let shell_for_ok = shell.clone();
+    let shell_for_cancel = shell.clone();
+    window.open_dialog(cx, move |dlg, _window, cx| {
+        let pending = pending_of(&shell_for_builder, cx);
+        let (body, saving, error) = match &pending {
+            Some(p) => {
+                let names = p
+                    .targets
+                    .iter()
+                    .map(|(_, title)| title.as_ref())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let body = match &p.request {
+                    CloseRequest::Window { .. } | CloseRequest::All { .. } => {
+                        format!("Unsaved changes in: {names}. Save them before closing?")
+                    }
+                    CloseRequest::Others { .. } => {
+                        format!("Unsaved changes in: {names}. Save them before closing the others?")
+                    }
+                    CloseRequest::Tab(_) => {
+                        format!("Unsaved changes in {names}. Save them before closing?")
+                    }
+                };
+                let error = match &p.phase {
+                    ClosePhase::Failed(msg) => Some(msg.clone()),
+                    _ => None,
+                };
+                (body, p.is_saving(), error)
+            }
+            None => (String::new(), false, None),
+        };
+        let save_label = if saving { "Saving..." } else { "Save All" };
+        let shell_save = shell_for_builder.clone();
+        let shell_discard = shell_for_builder.clone();
+        let shell_cancel = shell_for_builder.clone();
+        let mut content = div().flex().flex_col().gap_3().child(body);
+        if let Some(error) = error {
+            content = content.child(format!("Save failed: {error}"));
+        }
+        let for_ok = shell_for_ok.clone();
+        let for_cancel = shell_for_cancel.clone();
+        dlg.title("Unsaved changes")
+            .w(px(440.))
+            .centered()
+            .overlay_closable(false)
+            .close_button(false)
+            .child(content)
+            .footer({
+                let s1 = shell_save.clone();
+                let on_save = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
+                    s1.downgrade().update(cx, |shell, cx| {
+                        shell.confirm_save_all(cx);
+                    });
+                };
+                let s2 = shell_discard.clone();
+                let on_discard = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
+                    s2.downgrade().update(cx, |shell, cx| {
+                        shell.confirm_close_without_saving(cx);
+                    });
+                };
+                let s3 = shell_cancel.clone();
+                let on_cancel_btn = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
+                    s3.downgrade().update(cx, |shell, cx| {
+                        shell.cancel_close(cx);
+                    });
+                    // cancel_close clears the pending request;
+                    // the render-top pass closes the dialog by
+                    // id, so there is nothing to do here.
+                };
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        Button::new("shell-close-cancel").debug_selector(|| CLOSE_CANCEL_SELECTOR.to_string())
+                            .outline()
+                            .label("Cancel")
+                            .on_click(on_cancel_btn),
+                    )
+                    .child(
+                        Button::new("shell-close-without-saving").debug_selector(|| CLOSE_WITHOUT_SELECTOR.to_string())
+                            .outline()
+                            .label("Close Without Saving")
+                            .on_click(on_discard),
+                    )
+                    .child(
+                        Button::new("shell-close-save-all").debug_selector(|| CLOSE_SAVE_ALL_SELECTOR.to_string())
+                            .primary()
+                            .label(save_label)
+                            .on_click(on_save),
+                    )
+            })
+            .on_ok(move |_event, _window, cx| {
+                for_ok.downgrade().update(cx, |shell, cx| {
+                    shell.confirm_save_all(cx);
+                });
+                false
+            })
+            .on_cancel(move |_event, _window, cx| {
+                for_cancel.downgrade().update(cx, |shell, cx| {
+                    shell.cancel_close(cx);
+                });
+                true
+            })
+    })
+}
+
+/// Open the autosave-recovery prompt on the window's Root
+/// layer. Load merges the backup (dirty, files kept until the
+/// next manual save); Discard deletes it; Later/Escape/overlay
+/// dismisses without deleting (legacy parity).
+pub(crate) fn show_autosave_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    shell: Entity<AppShell>,
+) -> DialogId {
+    let shell_for_builder = shell.clone();
+    let shell_for_ok = shell.clone();
+    let shell_for_cancel = shell.clone();
+    window.open_dialog(cx, move |dlg, _window, cx| {
+        let prompt = shell_for_builder.read(cx).autosave_prompt().cloned();
+        let (when, error, loading) = match &prompt {
+            Some(p) => (
+                p.saved_at_display.to_string(),
+                p.error.clone(),
+                p.loading,
+            ),
+            None => (String::new(), None, false),
+        };
+        let load_label = if loading {
+            "Loading..."
+        } else {
+            "Load autosave"
+        };
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(format!(
+                "An autosave from {when} is newer than the saved project. Load it?"
+            ));
+        if let Some(error) = error {
+            content = content.child(format!("Couldn't restore the autosave: {error}"));
+        }
+        let shell_load = shell_for_builder.clone();
+        let shell_discard = shell_for_builder.clone();
+        let shell_later = shell_for_builder.clone();
+        let for_ok = shell_for_ok.clone();
+        let for_cancel = shell_for_cancel.clone();
+        dlg.title("Autosave found")
+            .w(px(440.))
+            .centered()
+            .overlay_closable(true)
+            .close_button(false)
+            .child(content)
+            .footer({
+                let s1 = shell_load.clone();
+                let on_load = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
+                    s1.downgrade().update(cx, |shell, cx| {
+                        shell.load_autosave(cx);
+                    });
+                };
+                let s2 = shell_discard.clone();
+                let on_discard = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
+                    s2.downgrade().update(cx, |shell, cx| {
+                        shell.discard_autosave(cx);
+                    });
+                };
+                let s3 = shell_later.clone();
+                let on_later = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
+                    let _ = s3.downgrade().update(cx, |shell, cx| {
+                        shell.dismiss_autosave_prompt(cx);
+                    });
+                };
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        Button::new("shell-autosave-later").debug_selector(|| AUTOSAVE_LATER_SELECTOR.to_string())
+                            .outline()
+                            .label("Later")
+                            .on_click(on_later),
+                    )
+                    .child(
+                        Button::new("shell-autosave-discard").debug_selector(|| AUTOSAVE_DISCARD_SELECTOR.to_string())
+                            .outline()
+                            .label("Discard")
+                            .on_click(on_discard),
+                    )
+                    .child(
+                        Button::new("shell-autosave-load").debug_selector(|| AUTOSAVE_LOAD_SELECTOR.to_string())
+                            .primary()
+                            .label(load_label)
+                            .on_click(on_load),
+                    )
+            })
+            .on_ok(move |_event, _window, cx| {
+                for_ok.downgrade().update(cx, |shell, cx| {
+                    shell.load_autosave(cx);
+                });
+                false
+            })
+            .on_cancel(move |_event, _window, cx| {
+                for_cancel.downgrade().update(cx, |shell, cx| {
+                    shell.dismiss_autosave_prompt(cx);
+                });
+                true
+            })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::SharedString;
+
+    use super::{
+        ClosePhase, ClosePending, CloseRequest, first_save_error,
+    };
+    use crate::shell::tab_bar::DocumentTabId;
+
+    #[test]
+    fn dirty_ids_cover_every_request_shape() {
+        assert_eq!(
+            CloseRequest::Window {
+                dirty: vec![DocumentTabId(1), DocumentTabId(2)]
+            }
+            .dirty_ids(),
+            vec![DocumentTabId(1), DocumentTabId(2)]
+        );
+        assert_eq!(
+            CloseRequest::Tab(DocumentTabId(3)).dirty_ids(),
+            vec![DocumentTabId(3)]
+        );
+        assert_eq!(
+            CloseRequest::Others {
+                keep: DocumentTabId(9),
+                dirty: vec![DocumentTabId(1)]
+            }
+            .dirty_ids(),
+            vec![DocumentTabId(1)]
+        );
+        assert_eq!(
+            CloseRequest::All {
+                dirty: vec![DocumentTabId(4)]
+            }
+            .first_dirty(),
+            Some(DocumentTabId(4))
+        );
+        assert!(CloseRequest::Window { dirty: vec![] }.is_window());
+        assert!(!CloseRequest::Tab(DocumentTabId(1)).is_window());
+    }
+
+    #[test]
+    fn retain_existing_drops_gone_targets_and_clears_empty() {
+        let existing = vec![DocumentTabId(1), DocumentTabId(3)];
+        let mut window = CloseRequest::Window {
+            dirty: vec![DocumentTabId(1), DocumentTabId(2)],
+        };
+        assert!(window.retain_existing(&existing));
+        assert_eq!(window.dirty_ids(), vec![DocumentTabId(1)]);
+
+        let mut tab = CloseRequest::Tab(DocumentTabId(2));
+        assert!(!tab.retain_existing(&existing), "gone tab clears");
+
+        let mut others = CloseRequest::Others {
+            keep: DocumentTabId(3),
+            dirty: vec![DocumentTabId(2)],
+        };
+        assert!(others.retain_existing(&existing));
+        assert!(others.dirty_ids().is_empty());
+
+        let mut gone_keep = CloseRequest::Others {
+            keep: DocumentTabId(9),
+            dirty: vec![DocumentTabId(1)],
+        };
+        assert!(!gone_keep.retain_existing(&existing));
+    }
+
+    #[test]
+    fn pending_starts_confirming_and_first_error_names_the_tab() {
+        let pending = ClosePending::new(
+            CloseRequest::Tab(DocumentTabId(1)),
+            vec![(DocumentTabId(1), SharedString::from("chapter"))],
+        );
+        assert_eq!(pending.phase, ClosePhase::Confirming);
+        assert!(!pending.is_saving());
+
+        assert_eq!(first_save_error(&[]), None);
+        let failures = vec![(
+            SharedString::from("chapter"),
+            "disk full".to_string(),
+        )];
+        assert_eq!(
+            first_save_error(&failures).as_deref(),
+            Some("chapter: disk full")
+        );
+        let two = vec![
+            (SharedString::from("a"), "e1".to_string()),
+            (SharedString::from("b"), "e2".to_string()),
+        ];
+        assert_eq!(
+            first_save_error(&two).as_deref(),
+            Some("a: e1 (and 1 more)")
+        );
+    }
+}
