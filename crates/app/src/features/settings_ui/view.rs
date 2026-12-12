@@ -845,7 +845,7 @@ mod tests {
         let search_input = view.read_with(vcx, |view, _cx| view.search().input().clone());
         vcx.update(|window, cx| {
             search_input.update(cx, |state, cx| {
-                state.set_value("back up", window, cx);
+                state.set_value("back up open", window, cx);
             });
         });
         vcx.update(|window, cx| window.render_frame(cx));
@@ -853,7 +853,7 @@ mod tests {
 
         // Descriptor-based filtering still decides the rows: only
         // the autosave switch matches, under its stable row id.
-        let matches = registry::search_fields("back up");
+        let matches = registry::search_fields("back up open");
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].id, "autosave_enabled");
         let result_selector: &'static str =
