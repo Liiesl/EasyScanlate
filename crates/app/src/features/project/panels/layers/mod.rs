@@ -1115,7 +1115,7 @@ mod tests {
         click_selector(&mut vcx, LAYERS_VISIBILITY_SELECTOR);
         cx.run_until_parked();
         assert!(
-            panel.update(cx, |panel, _cx| panel.show_inpaint()),
+            !panel.update(cx, |panel, _cx| panel.show_inpaint()),
             "switch click only requests until the owner syncs"
         );
         assert_eq!(
