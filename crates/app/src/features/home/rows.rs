@@ -29,11 +29,14 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::*;
 
 use super::home_view::HomeSelection;
 use super::interactions::RowAction;
+use super::series_cell::SeriesCell;
 use crate::shell::theme::{header_bg, panel_muted, panel_text, row_hover, selected_bg};
 
 /// Column labels, mirroring the legacy Home table header.
@@ -141,6 +144,10 @@ pub(crate) struct ProjectRowHandlers {
     pub on_reveal: RowClickHandler,
     /// Context-menu Copy path.
     pub on_copy: RowClickHandler,
+    /// The retained Series dropdown for this row (`None` in the
+    /// series-filtered view, where the column is hidden, and on the
+    /// frame a newly listed row has not received its cell yet).
+    pub series_cell: Option<Entity<SeriesCell>>,
 }
 
 /// A single truncating project row. Value-like: constructed from the
@@ -209,14 +216,23 @@ impl RenderOnce for ProjectRow {
                     .child(self.data.path.clone()),
             );
         if self.show_series {
-            row = row.child(
-                div()
-                    .w(SERIES_W)
-                    .flex_shrink_0()
+            // The legacy cell is a reassignment dropdown, not static
+            // text (P8 visual HM-01); a row that has not received its
+            // retained cell yet falls back to the truncated label.
+            let series = match self.handlers.series_cell.clone() {
+                Some(cell) => cell.into_any_element(),
+                None => div()
                     .truncate()
                     .text_color(secondary)
-                    .child(self.data.series.clone().unwrap_or_else(|| "\u{2014}".into())),
-            );
+                    .child(
+                        self.data
+                            .series
+                            .clone()
+                            .unwrap_or_else(|| "\u{2014}".into()),
+                    )
+                    .into_any_element(),
+            };
+            row = row.child(div().w(SERIES_W).flex_shrink_0().min_w_0().child(series));
         }
         row = row.child(
             div()
@@ -265,6 +281,70 @@ impl RenderOnce for ProjectRow {
         })
     }
 }
+
+/// Inline "New series" editor shown under a Home row while the
+/// legacy "+ New series" footer flow is active (P8 visual HM-01).
+/// Value-like: the retained `InputState` and the Home-owned
+/// confirm/cancel handlers are handed in each frame; the editor owns
+/// no state itself.
+#[derive(IntoElement)]
+pub(crate) struct SeriesEditor {
+    input: Entity<InputState>,
+    on_add: RowClickHandler,
+    on_cancel: RowClickHandler,
+}
+
+impl SeriesEditor {
+    pub(crate) fn new(
+        input: Entity<InputState>,
+        on_add: RowClickHandler,
+        on_cancel: RowClickHandler,
+    ) -> Self {
+        Self {
+            input,
+            on_add,
+            on_cancel,
+        }
+    }
+}
+
+impl RenderOnce for SeriesEditor {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let on_add = self.on_add;
+        let on_cancel = self.on_cancel;
+        div()
+            .debug_selector(|| SERIES_EDITOR_ID.to_string())
+            .flex()
+            .items_center()
+            .gap(COLUMN_GAP)
+            .px(px(8.))
+            .py(px(8.))
+            .rounded(ROW_RADIUS)
+            .bg(header_bg())
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.))
+                    .text_color(panel_muted())
+                    .child("New series"),
+            )
+            .child(div().flex_1().min_w_0().child(Input::new(&self.input)))
+            .child(
+                Button::new("home-series-add")
+                    .primary()
+                    .label("Add")
+                    .on_click(move |event, window, cx| on_add(event, window, cx)),
+            )
+            .child(
+                Button::new("home-series-cancel")
+                    .label("Cancel")
+                    .on_click(move |event, window, cx| on_cancel(event, window, cx)),
+            )
+    }
+}
+
+/// Debug selector of the inline series editor.
+pub(crate) const SERIES_EDITOR_ID: &str = "home-series-editor";
 
 /// The list header row: same column widths as `ProjectRow`, so the
 /// labels line up with the cells without any measuring. The Series

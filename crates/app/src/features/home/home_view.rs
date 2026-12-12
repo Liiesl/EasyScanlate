@@ -64,8 +64,9 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::*;
+use gpui_kit::{Focusable as _, *};
 
 use easyscanlate_settings::RecentProject;
 use easyscanlate_settings::series::TrackedProject;
@@ -76,8 +77,9 @@ use super::interactions::{
 };
 use super::rows::{
     HomeEmptyState, ProjectListHeader, ProjectRow, ProjectRowData, ProjectRowHandlers,
-    RowClickHandler, RowMouseDownHandler, file_size_display,
+    RowClickHandler, RowMouseDownHandler, SeriesEditor, file_size_display,
 };
+use super::series_cell::SeriesCell;
 use super::sidebar::HomeSidebar;
 use super::states::{HomeErrorState, HomeListState, HomeLoadingState};
 use crate::features::project::commands::OpenProject;
@@ -103,6 +105,18 @@ pub(crate) const HOME_KEY_CONTEXT: &str = "Home";
 /// result through the same seam (no native dialog in CI).
 pub(crate) type ProjectPicker =
     Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<PathBuf>> + 'static>>>;
+
+/// The series index write behind a row's dropdown: path plus the
+/// normalized series (`None` = standalone). Production writes the
+/// settings series index; tests record the call, so snapshot and
+/// editor behavior are covered without touching the shared store.
+pub(crate) type SeriesWriter = Rc<dyn Fn(&str, Option<String>)>;
+
+fn store_series_writer() -> SeriesWriter {
+    Rc::new(|path, series| {
+        easyscanlate_settings::series::assign_series(path, series);
+    })
+}
 
 /// Native Open Project dialog: the legacy `.mmtl` filter, returning
 /// the picked path. Boxed so `request_open_project` can await either
@@ -213,6 +227,42 @@ impl HomeSnapshot {
             }
         }
         names
+    }
+
+    /// The series currently recorded for `path`, `None` when the
+    /// project is standalone (or not tracked).
+    pub(crate) fn series_for(&self, path: &str) -> Option<SharedString> {
+        self.series_items
+            .iter()
+            .find(|item| item.path == path)
+            .and_then(|item| item.series.clone())
+            .map(SharedString::from)
+    }
+
+    /// The snapshot with `path` retagged to `series` (`None` =
+    /// standalone). Mirrors the settings index write locally: a
+    /// tracked row is updated in place; a recent row that has no
+    /// index row yet is inserted at the front only when it gains a
+    /// series (standalone needs no entry). Recents are unchanged.
+    pub(crate) fn with_series(&self, path: &str, series: Option<SharedString>) -> Self {
+        let stored = series.as_ref().map(|name| name.to_string());
+        let mut items = self.series_items.clone();
+        if let Some(item) = items.iter_mut().find(|item| item.path == path) {
+            item.series = stored;
+        } else if series.is_some()
+            && let Some(recent) = self.recents.iter().find(|recent| recent.path == path)
+        {
+            items.insert(
+                0,
+                TrackedProject {
+                    path: path.to_string(),
+                    name: recent.name.clone(),
+                    series: stored,
+                    last_opened: recent.last_opened,
+                },
+            );
+        }
+        Self::new(self.recents.clone(), items)
     }
 
     /// Whether `path` is tracked anywhere in the snapshot (recents
@@ -352,6 +402,20 @@ pub(crate) struct HomeView {
     /// Picker behind Open Project and Ctrl+O (issue #252): the
     /// native dialog in production, scripted in tests.
     project_picker: ProjectPicker,
+    /// The series index write behind the row dropdown (P8 visual
+    /// HM-01): the real settings service in production, a
+    /// recorder in tests.
+    series_writer: SeriesWriter,
+    /// One retained dropdown per visible Recent row, keyed by path
+    /// and pruned to the visible rows. Created on first render of
+    /// the row (the same on-demand shape as the row focus handles).
+    series_cells: HashMap<SharedString, Entity<SeriesCell>>,
+    /// Row whose inline "New series" editor is open (legacy
+    /// `home_series_creating`); one at a time.
+    series_creating: Option<SharedString>,
+    /// Retained inline new-series name field, created on first use.
+    series_input: Option<Entity<InputState>>,
+    _series_input_subscription: Option<Subscription>,
 }
 
 impl EventEmitter<HomeEvent> for HomeView {}
@@ -387,6 +451,11 @@ impl HomeView {
             _background_task: Some(maintenance_task),
             _open_project_task: None,
             project_picker: native_project_picker(),
+            series_writer: store_series_writer(),
+            series_cells: HashMap::new(),
+            series_creating: None,
+            series_input: None,
+            _series_input_subscription: None,
         }
     }
 
@@ -413,6 +482,11 @@ impl HomeView {
             _background_task: None,
             _open_project_task: None,
             project_picker: native_project_picker(),
+            series_writer: store_series_writer(),
+            series_cells: HashMap::new(),
+            series_creating: None,
+            series_input: None,
+            _series_input_subscription: None,
         }
     }
 
@@ -421,6 +495,155 @@ impl HomeView {
     #[cfg(test)]
     pub(crate) fn set_project_picker(&mut self, picker: ProjectPicker) {
         self.project_picker = picker;
+    }
+
+    /// Replace the series index writer (test seam). Production keeps
+    /// the settings service from `store_series_writer`.
+    #[cfg(test)]
+    pub(crate) fn set_series_writer(&mut self, writer: SeriesWriter) {
+        self.series_writer = writer;
+    }
+
+    /// Assign a row's series (P8 visual HM-01): normalize through the
+    /// settings service, write the index through the seam, apply the
+    /// retagged snapshot locally, close the inline creator, and report
+    /// the change to the shell (open-tab update / closed-file write).
+    /// Choosing the current series is a no-op apart from closing the
+    /// creator, exactly as the legacy handler ignored a same-value
+    /// pick.
+    pub(crate) fn apply_series_choice(
+        &mut self,
+        path: SharedString,
+        series: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let normalized =
+            easyscanlate_settings::series::normalize_series(series.map(|name| name.to_string()))
+                .map(SharedString::from);
+        if self.snapshot.series_for(&path) == normalized {
+            self.finish_series_creation(window, cx);
+            return;
+        }
+        (self.series_writer)(path.as_ref(), normalized.as_ref().map(|name| name.to_string()));
+        let snapshot = self.snapshot.with_series(path.as_ref(), normalized.clone());
+        self.finish_series_creation(window, cx);
+        self.apply_snapshot(snapshot, cx);
+        cx.emit(HomeEvent::SeriesChanged {
+            path,
+            series: normalized,
+        });
+    }
+
+    /// Open the inline new-series editor under `path` (legacy
+    /// "+ New series" footer): create the name field on first use,
+    /// clear it, and focus it. The combobox loses focus, which closes
+    /// its popup through the component's own blur handling.
+    pub(crate) fn start_series_creation(
+        &mut self,
+        path: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.click_counter.reset();
+        if self.series_input.is_none() {
+            let input =
+                cx.new(|cx| InputState::new(window, cx).placeholder("New series name..."));
+            self._series_input_subscription = Some(cx.subscribe_in(
+                &input,
+                window,
+                |this, _state, event, window, cx| {
+                    if let InputEvent::PressEnter { .. } = event {
+                        this.confirm_series_creation(window, cx);
+                    }
+                },
+            ));
+            self.series_input = Some(input);
+        }
+        if let Some(input) = &self.series_input {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+            input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        self.series_creating = Some(path);
+        cx.notify();
+    }
+
+    /// Confirm the inline editor: a blank name is the legacy no-op
+    /// that leaves the field open; anything else becomes the row's
+    /// series through the same apply path the dropdown uses.
+    pub(crate) fn confirm_series_creation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.series_creating.clone() else {
+            return;
+        };
+        let Some(input) = &self.series_input else {
+            return;
+        };
+        let draft = input.read(cx).value().to_string();
+        let Some(name) = easyscanlate_settings::series::create_series_name(&draft) else {
+            return;
+        };
+        self.apply_series_choice(path, Some(SharedString::from(name)), window, cx);
+        self.focus_handle.focus(window, cx);
+    }
+
+    /// Cancel the inline editor, discarding the draft (legacy
+    /// `handle_series_cancel`).
+    pub(crate) fn cancel_series_creation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_series_creation(window, cx);
+        self.focus_handle.focus(window, cx);
+    }
+
+    /// Close the inline editor and clear its draft; notifies only when
+    /// it was open.
+    fn finish_series_creation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.series_creating.take().is_none() {
+            return;
+        }
+        if let Some(input) = &self.series_input {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Keep one retained dropdown per visible Recent row, sync each
+    /// with the snapshot, and drop cells for rows that left the list.
+    /// Runs at the top of render because the cells need a window to
+    /// initialize; each path is created at most once.
+    fn sync_series_cells(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let names = self.snapshot.series_names();
+        let rows = self.snapshot.visible_rows(&HomeSelection::Recent);
+        let visible: std::collections::HashSet<SharedString> =
+            rows.iter().map(|row| row.path.clone()).collect();
+        self.series_cells.retain(|path, _cell| visible.contains(path));
+        for row in rows {
+            if let Some(cell) = self.series_cells.get(&row.path) {
+                cell.update(cx, |cell, cx| {
+                    cell.sync(row.series.clone(), &names, window, cx);
+                });
+            } else {
+                let home = cx.entity().downgrade();
+                let path = row.path.clone();
+                let cell = cx.new(|cx| {
+                    SeriesCell::new(
+                        path,
+                        row.series,
+                        names.clone(),
+                        home,
+                        window,
+                        cx,
+                    )
+                });
+                self.series_cells.insert(row.path.clone(), cell);
+            }
+        }
     }
 
     /// Ctrl+O from Home and the native File > Open Project item while
@@ -466,6 +689,21 @@ impl HomeView {
     #[cfg(test)]
     pub(crate) fn list_state(&self) -> &HomeListState {
         &self.list_state
+    }
+
+    #[cfg(test)]
+    pub(crate) fn series_creating(&self) -> Option<&SharedString> {
+        self.series_creating.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn series_input(&self) -> Option<&Entity<InputState>> {
+        self.series_input.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn series_cells(&self) -> &HashMap<SharedString, Entity<SeriesCell>> {
+        &self.series_cells
     }
 
     /// Re-read both snapshots from the settings store and apply
@@ -1087,7 +1325,13 @@ impl HomeView {
         } else if rows.is_empty() {
             HomeEmptyState::for_selection(&self.selection).into_any_element()
         } else {
-            let mut row_elements: Vec<ProjectRow> = Vec::with_capacity(rows.len());
+            let mut row_elements: Vec<AnyElement> = Vec::with_capacity(rows.len());
+            let on_series_add: RowClickHandler = Rc::new(cx.listener(
+                |this, _event, window, cx| this.confirm_series_creation(window, cx),
+            ));
+            let on_series_cancel: RowClickHandler = Rc::new(cx.listener(
+                |this, _event, window, cx| this.cancel_series_creation(window, cx),
+            ));
             // Prune per-row focus handles to the visible paths,
             // then retain one handle per row (created once and
             // reused across frames while the path stays listed).
@@ -1133,19 +1377,41 @@ impl HomeView {
                         this.copy_project_path(&path, window, cx);
                     }
                 }));
-                row_elements.push(ProjectRow::new(
-                    row,
-                    is_selected,
-                    show_series,
-                    focus_handle,
-                    ProjectRowHandlers {
-                        on_mouse_down,
-                        on_open,
-                        on_remove,
-                        on_reveal,
-                        on_copy,
-                    },
-                ));
+                let series_cell = self.series_cells.get(&path).cloned();
+                let editing = self.series_creating.as_ref() == Some(&path);
+                let editor = if editing {
+                    self.series_input.clone().map(|input| {
+                        SeriesEditor::new(
+                            input,
+                            on_series_add.clone(),
+                            on_series_cancel.clone(),
+                        )
+                    })
+                } else {
+                    None
+                };
+                row_elements.push(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(ProjectRow::new(
+                            row,
+                            is_selected,
+                            show_series,
+                            focus_handle,
+                            ProjectRowHandlers {
+                                on_mouse_down,
+                                on_open,
+                                on_remove,
+                                on_reveal,
+                                on_copy,
+                                series_cell,
+                            },
+                        ))
+                        .children(editor)
+                        .into_any_element(),
+                );
             }
             div()
                 .id("home-project-list")
@@ -1191,6 +1457,10 @@ impl HomeView {
 
 impl Render for HomeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Retained per-row series dropdowns: create one on the first
+        // frame a Recent row appears, then keep it in sync with the
+        // snapshot (dropped when the row leaves the list).
+        self.sync_series_cells(window, cx);
         let on_select_recent: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
             Rc::new(cx.listener(|this, _event, _window, cx| {
                 this.select_recent(cx);
@@ -1724,6 +1994,210 @@ mod tests {
             cx.update(|window, _cx| row_handle.is_focused(window)),
             "window focus follows the keyboard traversal to the row"
         );
+    }
+
+    /// P8 visual HM-01 acceptance: picking a series in a row retags
+    /// the snapshot, writes through the settings-index seam, and
+    /// reports the change to the shell. The row cell itself is a
+    /// retained dropdown, not the read-only label the audit found.
+    #[gpui_kit::test]
+    fn series_choice_retags_snapshot_and_emits(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let (view, cx) = cx.add_window_view(|_window, cx| {
+            HomeView::with_snapshot(sample_snapshot(), cx)
+        });
+        let writes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let recorded = writes.clone();
+        view.update(cx, |home, _cx| {
+            home.set_series_writer(std::rc::Rc::new(move |path, series| {
+                recorded
+                    .borrow_mut()
+                    .push((path.to_string(), series));
+            }));
+        });
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let _subscription = cx.update(|_window, app| {
+            app.subscribe(&view, move |_entity, event: &HomeEvent, _app| {
+                if let HomeEvent::SeriesChanged { path, series } = event {
+                    seen.borrow_mut().push((path.clone(), series.clone()));
+                }
+            })
+        });
+
+        cx.update(|window, cx| {
+            view.update(cx, |home, cx| {
+                home.apply_series_choice(
+                    "C:/books/solo.mmtl".into(),
+                    Some("  Fresh  ".into()),
+                    window,
+                    cx,
+                );
+            });
+        });
+
+        assert_eq!(
+            writes.borrow().as_slice(),
+            &[("C:/books/solo.mmtl".to_string(), Some("Fresh".to_string()))],
+            "the settings index receives the service-normalized name"
+        );
+        assert_eq!(
+            view.read_with(cx, |home, _cx| home
+                .snapshot()
+                .series_for("C:/books/solo.mmtl")),
+            Some("Fresh".into())
+        );
+        assert!(
+            view.read_with(cx, |home, _cx| home.snapshot().series_names())
+                .iter()
+                .any(|name| name.as_ref() == "Fresh")
+        );
+        assert_eq!(events.borrow().len(), 1);
+        let (event_path, event_series) = events.borrow()[0].clone();
+        assert_eq!(event_path.as_ref(), "C:/books/solo.mmtl");
+        assert_eq!(event_series.as_deref(), Some("Fresh"));
+
+        // Re-selecting the same value is the legacy no-op.
+        cx.update(|window, cx| {
+            view.update(cx, |home, cx| {
+                home.apply_series_choice(
+                    "C:/books/solo.mmtl".into(),
+                    Some("Fresh".into()),
+                    window,
+                    cx,
+                );
+            });
+        });
+        assert_eq!(writes.borrow().len(), 1);
+        assert_eq!(events.borrow().len(), 1);
+    }
+
+    /// P8 visual HM-01 acceptance: "+ New series" opens the inline
+    /// editor under the row, Enter/Add assigns the trimmed name, and
+    /// the editor closes.
+    #[gpui_kit::test]
+    fn inline_series_editor_assigns_the_trimmed_name(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let (view, cx) = cx.add_window_view(|_window, cx| {
+            HomeView::with_snapshot(sample_snapshot(), cx)
+        });
+        let writes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let recorded = writes.clone();
+        view.update(cx, |home, _cx| {
+            home.set_series_writer(std::rc::Rc::new(move |path, series| {
+                recorded
+                    .borrow_mut()
+                    .push((path.to_string(), series));
+            }));
+        });
+
+        cx.update(|window, cx| {
+            view.update(cx, |home, cx| {
+                home.start_series_creation("C:/books/zeta.mmtl".into(), window, cx);
+            });
+        });
+        assert_eq!(
+            view.read_with(cx, |home, _cx| home.series_creating().cloned()),
+            Some("C:/books/zeta.mmtl".into())
+        );
+        let input = view
+            .read_with(cx, |home, _cx| home.series_input().cloned())
+            .expect("the inline field is retained");
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("  Fresh  ", window, cx);
+            });
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |home, cx| home.confirm_series_creation(window, cx));
+        });
+
+        assert_eq!(
+            writes.borrow().as_slice(),
+            &[(
+                "C:/books/zeta.mmtl".to_string(),
+                Some("Fresh".to_string())
+            )]
+        );
+        assert_eq!(
+            view.read_with(cx, |home, _cx| home.series_creating()),
+            None,
+            "the creator closes after Add"
+        );
+
+        // A blank draft is the legacy no-op: the field stays open.
+        cx.update(|window, cx| {
+            view.update(cx, |home, cx| {
+                home.start_series_creation("C:/books/zeta.mmtl".into(), window, cx);
+            });
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |home, cx| home.confirm_series_creation(window, cx));
+        });
+        assert_eq!(
+            view.read_with(cx, |home, _cx| home.series_creating().cloned()),
+            Some("C:/books/zeta.mmtl".into())
+        );
+    }
+
+    /// P8 visual HM-01: every Recent row renders a retained series
+    /// dropdown; the series-filtered view hides the column (legacy
+    /// parity), so no cells are retained there.
+    #[gpui_kit::test]
+    fn recent_rows_render_series_cells(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let (view, cx) = cx.add_window_view(|_window, cx| {
+            HomeView::with_snapshot(sample_snapshot(), cx)
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+
+        let recents = view.read_with(cx, |home, _cx| home.snapshot().recents().len());
+        assert_eq!(
+            view.read_with(cx, |home, _cx| home.series_cells().len()),
+            recents
+        );
+        for path in [
+            "C:/books/zeta.mmtl",
+            "C:/books/alpha.mmtl",
+            "C:/books/solo.mmtl",
+        ] {
+            let found = cx.update(|window, _cx| {
+                window
+                    .find_all(crate::features::home::series_cell::series_cell_selector(path))
+                    .len()
+            });
+            assert_eq!(found, 1, "one series dropdown for {path}");
+        }
+
+        view.update(cx, |home, cx| home.select_series("B Series".into(), cx));
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            view.read_with(cx, |home, _cx| home.series_cells().is_empty()),
+            "the Series column is hidden in a series view"
+        );
+    }
+
+    /// P8 visual HM-01: the inline editor renders under its row when
+    /// opened, and only then.
+    #[gpui_kit::test]
+    fn inline_editor_renders_under_its_row(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let (view, cx) = cx.add_window_view(|_window, cx| {
+            HomeView::with_snapshot(sample_snapshot(), cx)
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(cx.debug_bounds(crate::features::home::rows::SERIES_EDITOR_ID).is_none());
+
+        cx.update(|window, cx| {
+            view.update(cx, |home, cx| {
+                home.start_series_creation("C:/books/zeta.mmtl".into(), window, cx);
+            });
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        let editor = cx
+            .debug_bounds(crate::features::home::rows::SERIES_EDITOR_ID)
+            .expect("the inline series editor is drawn");
+        assert!(f32::from(editor.size.height) > 0.0);
     }
 
     /// Loading state (#105): with an empty snapshot the boot

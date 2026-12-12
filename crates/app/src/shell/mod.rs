@@ -406,6 +406,13 @@ pub(crate) struct AppShell {
     creating_project: bool,
     /// Retained create worker task (dropping the shell cancels it).
     _new_project_task: Option<Task<()>>,
+    /// A series-tag write for a closed project failed; surfaced
+    /// through the Root notification layer at render-top (the
+    /// Home subscription carries no Window).
+    pending_home_series_error: Option<String>,
+    /// Retained closed-project series write (P8 visual HM-01);
+    /// dropping the shell cancels it.
+    _home_series_task: Option<Task<()>>,
     /// The boot ProjectEditor entity (P4-01, #120): the
     /// three-pane Dock skeleton, constructed once here
     /// (its DockArea needs the window). It hosts whenever
@@ -839,6 +846,8 @@ impl AppShell {
             pending_created_projects: Vec::new(),
             creating_project: false,
             _new_project_task: None,
+            pending_home_series_error: None,
+            _home_series_task: None,
             project_editor,
             document_tabs: Vec::new(),
             active_document_ix: None,
@@ -1029,7 +1038,60 @@ impl AppShell {
                 self.pending_settings_open = true;
                 cx.notify();
             }
+            HomeEvent::SeriesChanged { path, series } => {
+                self.apply_home_series_change(
+                    path.to_string(),
+                    series.as_ref().map(|name| name.to_string()),
+                    cx,
+                );
+            }
         }
+    }
+
+    /// A Home row's series assignment (P8 visual HM-01): mirror the
+    /// legacy `apply_series_change` split. An open tab takes the new
+    /// value in memory (dirty, shared assignment status, no disk
+    /// write); a closed project gets the tag written into its
+    /// `.mmtl` on the background executor. The settings index was
+    /// already updated by Home before this event.
+    fn apply_home_series_change(
+        &mut self,
+        path: String,
+        series: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let normalized_path = crate::features::project::io::normalize_mmtl_path(Path::new(&path));
+        if let Some(tab) = self
+            .document_tabs
+            .iter()
+            .find(|tab| tab.effective_path(cx).as_deref() == Some(normalized_path.as_path()))
+        {
+            let model = tab.model.clone();
+            model.update(cx, |model, cx| {
+                if model.set_series(series.clone(), cx) {
+                    model.set_status(
+                        easyscanlate_settings::series::assignment_label(series.as_deref()),
+                        cx,
+                    );
+                }
+            });
+            cx.notify();
+            return;
+        }
+        let path = PathBuf::from(path);
+        self._home_series_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    easyscanlate_mmtl::update_project_series(Path::new(&path), series)
+                })
+                .await;
+            _ = this.update(cx, |shell, cx| {
+                if let Err(error) = result {
+                    shell.pending_home_series_error = Some(error);
+                }
+                cx.notify();
+            });
+        }));
     }
 
     /// NewProjectDialogEvent consumer (#251). CreateRequested queues
@@ -2334,6 +2396,17 @@ impl AppShell {
         }));
     }
 
+    /// Surface a failed closed-project series write (P8 visual
+    /// HM-01) once the Window is at hand.
+    fn process_home_series_error(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(error) = self.pending_home_series_error.take() {
+            window.push_notification(
+                Notification::error(format!("Couldn't save the series tag: {error}")),
+                cx,
+            );
+        }
+    }
+
     /// Open finished project creations as document tabs (#251): the
     /// save already wrote the .mmtl, so the normal loader / recents /
     /// series bookkeeping owns the rest. Failures surface through the
@@ -2587,6 +2660,7 @@ impl Render for AppShell {
         // dialogs whose state changed (close guard + autosave
         // prompt share this one pass, close taking precedence).
         self.process_autosave_checks(cx);
+        self.process_home_series_error(window, cx);
         self.process_dialogs(window, cx);
         // Aurora backdrop (P1-07): cached raster behind content,
         // resolved from theme tokens + the settings snapshot scalars.
@@ -2831,6 +2905,56 @@ mod tests {
 
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+
+    /// P8 visual HM-01: a Home series reassignment for a project
+    /// that is open in a tab goes to that tab's model (dirty +
+    /// shared status), never to the file, mirroring the legacy
+    /// `apply_series_change` open-tab branch.
+    #[gpui_kit::test]
+    fn home_series_event_updates_an_open_tab_model(cx: &mut TestAppContext) {
+        use crate::features::home::interactions::HomeEvent;
+
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.new_document_tab(window, cx);
+            });
+        });
+        let path = std::path::PathBuf::from("C:/books/open-series.mmtl");
+        let model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("document tab model exists");
+        model.update(cx, |model, cx| model.mark_saved(path.clone(), cx));
+        assert_eq!(
+            model.read_with(cx, |model, _cx| model.project().series().map(str::to_owned)),
+            None
+        );
+
+        shell.update(cx, |shell, cx| {
+            shell.on_home_event(
+                &HomeEvent::SeriesChanged {
+                    path: "C:/books/open-series.mmtl".into(),
+                    series: Some("Fresh".into()),
+                },
+                cx,
+            );
+        });
+
+        assert_eq!(
+            model.read_with(cx, |model, _cx| model.project().series().map(str::to_owned)),
+            Some("Fresh".to_string())
+        );
+        assert!(
+            model.read_with(cx, |model, _cx| model.is_dirty()),
+            "the open tab keeps the change unsaved"
+        );
+        assert_eq!(
+            model.read_with(cx, |model, _cx| model.status().as_str().to_owned()),
+            easyscanlate_settings::series::assignment_label(Some("Fresh"))
+        );
     }
 
     /// Issue #252 acceptance: an Open Project picker result from Home

@@ -112,6 +112,15 @@ pub(crate) enum HomeEvent {
     NewProject,
     /// Open the shell-owned settings dialog (Home footer gear).
     OpenSettings,
+    /// A Home row's series assignment changed (P8 visual HM-01):
+    /// the shell updates the open tab's model in memory or writes
+    /// the tag into a closed `.mmtl`, mirroring the legacy
+    /// `apply_series_change` split. The settings index update
+    /// itself already happened in Home.
+    SeriesChanged {
+        path: SharedString,
+        series: Option<SharedString>,
+    },
 }
 
 /// One context-menu action on a project row. The menu (rows.rs),
