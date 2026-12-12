@@ -131,8 +131,12 @@ jobs:
       group: gpui-packaging-smoke-${{ github.ref }}
       cancel-in-progress: true
     env:
-      GPUI_SMOKE_V1: 0.1.0-smoke.1
-      GPUI_SMOKE_V2: 0.1.0-smoke.2
+      # Plain versions, no prerelease suffix: Velopack writes the
+      # registry DisplayVersion without the prerelease tag (smoke run
+      # 48960338368: packed 0.1.0-smoke.1, DisplayVersion='0.1.0'),
+      # which would make the v1 -> v2 update indistinguishable.
+      GPUI_SMOKE_V1: 0.1.0
+      GPUI_SMOKE_V2: 0.1.1
 
     steps:
       - name: Checkout
