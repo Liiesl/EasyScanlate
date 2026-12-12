@@ -66,12 +66,14 @@ use gpui_kit::component::dock::{
     BasePanel, DockArea, DockAreaState, DockEvent, DockSkin, Panel, PanelEvent, panel_handle,
     register_panel,
 };
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
 
 use easyscanlate_model::{EntryId, ImageId};
 use easyscanlate_translation_session::{TranslationSession, TranslationSessionEvent};
 
 use super::commands::{EditorViewMode, PROJECT_EDITOR_KEY_CONTEXT};
+use super::edit_session::PanelEditSession;
 use super::layout::{self, DefaultLayoutSizes};
 use super::model::ProjectModel;
 use super::page_list::PageList;
@@ -91,6 +93,8 @@ use super::runs::translate::{EntryFailure, TranslateRun};
 pub(crate) use super::panels::styling::{STYLING_PANEL_NAME, STYLING_PANEL_SELECTOR};
 use super::panels::actions::{ACTIONS_BAR_HEIGHT_REM, ActionsBar, ActionsBarSnapshot};
 use super::toolbar::{TOOL_RAIL_WIDTH_REM, ManualToolMode, ToolRail, ToolRailSnapshot};
+use super::viewer::inline_editor;
+use super::viewer::input::ViewerEvent;
 use super::viewer::text::EntryTextData;
 use super::viewer::{CompareConfig, ModePill, PageView, ViewerElement, ViewerState};
 use super::viewer::interaction::manual::ManualEvent;
@@ -260,6 +264,13 @@ pub(crate) struct ViewerPanel {
     /// one-way (the manual snapshot pattern above);
     /// the panel only renders it, never owns it.
     selected_snapshot: Option<EntryId>,
+    /// Open inline overlay edit session (#145): the
+    /// shared PanelEditSession for this surface, created
+    /// by start_inline_edit (never in render) and taken
+    /// out on every close path, exactly like the Results
+    /// panel session. The editor is the only draft
+    /// buffer for the overlay; no second buffer exists.
+    edit_session: Option<PanelEditSession>,
 }
 
 impl ViewerPanel {
@@ -284,6 +295,7 @@ impl ViewerPanel {
             manual_mode: ManualToolMode::None,
             manual_selections: Rc::new(Vec::new()),
             selected_snapshot: None,
+            edit_session: None,
         }
     }
 
@@ -384,6 +396,148 @@ impl ViewerPanel {
     fn request_view_mode(&mut self, mode: EditorViewMode, cx: &mut Context<Self>) {
         cx.emit(ViewerPanelEvent::ViewModeRequested(mode));
     }
+
+    /// The entry currently being edited inline, if an
+    /// overlay session is open.
+    pub(crate) fn editing_entry(&self) -> Option<EntryId> {
+        self.edit_session.as_ref().map(|session| session.entry())
+    }
+
+    /// The retained editor state of the open overlay
+    /// session (render and tests read it; production
+    /// callers drive it only through the session).
+    pub(crate) fn edit_state(&self) -> Option<Entity<TextareaState>> {
+        self.edit_session
+            .as_ref()
+            .map(|session| session.state().clone())
+    }
+
+    /// Open the inline overlay edit session for an
+    /// entry (#145): commit any session open for another
+    /// entry, seed a fresh shared PanelEditSession from
+    /// the model display text, subscribe its commit
+    /// signals, and move focus into the overlay editor
+    /// (the session contract in edit_session.rs). No-op
+    /// in a manual mode (legacy exclusivity), for a
+    /// missing entry, or when this entry is already
+    /// being edited (the draft is preserved). Called
+    /// from the ProjectEditor double-click subscription
+    /// and the toolbar-rename seam, never from render.
+    pub(crate) fn start_inline_edit(
+        &mut self,
+        entry: EntryId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.manual_mode != ManualToolMode::None {
+            return;
+        }
+        if self.editing_entry() == Some(entry) {
+            return;
+        }
+        let seed = {
+            let model = self.model.read(cx);
+            let project = model.project();
+            let Some(entry_data) = project.entry(entry) else {
+                return;
+            };
+            project.display_text(entry_data).to_string()
+        };
+        if self.edit_session.is_some() {
+            self.close_inline_edit_session(window, cx, true);
+        }
+        let mut session =
+            PanelEditSession::open(entry, seed.as_str(), self.focus_handle.clone(), window, cx);
+        let state = session.state().clone();
+        let subscription = cx.subscribe_in(
+            &state,
+            window,
+            |this, _state, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_inline_edit(window, cx);
+                }
+            },
+        );
+        session.set_subscription(subscription);
+        // Direct blur guard alongside InputEvent::Blur,
+        // mirroring the Results panel session: both
+        // deliver the same transition and the take() in
+        // close dedupes the pair.
+        let textarea_handle = state.read(cx).focus_handle(cx);
+        let blur_subscription = cx.on_blur(&textarea_handle, window, |this, window, cx| {
+            this.commit_inline_edit(window, cx);
+        });
+        session.set_subscription(blur_subscription);
+        self.edit_session = Some(session);
+        if let Some(session) = &self.edit_session {
+            session.focus_editor(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Commit the open overlay session (Enter /
+    /// PressEnter / blur): restore focus to the viewer
+    /// panel handle, write the draft through the
+    /// ProjectModel once, close the session. No-op when
+    /// no session is open (late signals after an
+    /// Escape/Enter close land here harmlessly).
+    pub(crate) fn commit_inline_edit(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_inline_edit_session(window, cx, true);
+    }
+
+    /// Cancel the open overlay session (Escape):
+    /// restore focus to the viewer panel handle and
+    /// drop the draft uncommitted.
+    pub(crate) fn cancel_inline_edit(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_inline_edit_session(window, cx, false);
+    }
+
+    /// The one close path: take the session out first
+    /// (so every later signal is a no-op), restore
+    /// focus to the viewer panel, then commit or drop.
+    fn close_inline_edit_session(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        commit: bool,
+    ) {
+        let Some(session) = self.edit_session.take() else {
+            return;
+        };
+        session.restore_focus(window, cx);
+        if commit {
+            let model = self.model.clone();
+            session.commit(&model, cx);
+        }
+        cx.notify();
+    }
+
+    /// Overlay wrapper keys: Escape cancels, Enter
+    /// commits. All other keys (caret movement,
+    /// typing, IME composition handled by the kit
+    /// TextareaState) belong to the textarea; the
+    /// wrapper stops propagation for every key while
+    /// editing (see render_overlay).
+    pub(crate) fn on_inline_edit_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event.keystroke.key.as_str() {
+            "escape" => self.cancel_inline_edit(window, cx),
+            "enter" | "return" => self.commit_inline_edit(window, cx),
+            _ => {}
+        }
+    }
 }
 
 impl EventEmitter<PanelEvent> for ViewerPanel {}
@@ -426,7 +580,20 @@ impl Panel for ViewerPanel {
 }
 
 impl Render for ViewerPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // External invalidation (#145): if the edited
+        // entry left the model (deleted, project
+        // replaced), drop the session uncommitted. No
+        // focus restore runs from render (focus moves
+        // never run in render); GPUI clears the vanished
+        // textarea focus to the nearest ancestor.
+        let invalidated = self.edit_session.as_ref().is_some_and(|session| {
+            self.model.read(cx).project().entry(session.entry()).is_none()
+        });
+        if invalidated {
+            self.edit_session = None;
+        }
+        let editing_entry = self.editing_entry();
         // Fresh per-render snapshot (plan 7.2): metadata
         // plus cloned Arc handles read from the cache
         // entity; no decode or cache mutation here. The
@@ -442,8 +609,9 @@ impl Render for ViewerPanel {
             // (selected-profile display text, view quad,
             // per-entry style — the legacy tiles.rs
             // resolution) into owned snapshot data. The
-            // inline-editor hide flag is #145's seam
-            // (false until an edit session exists).
+            // The entry being edited inline hides its
+            // canvas text under the floating editor
+            // (#145 legacy parity).
             let project = self.model.read(cx).project();
             for page in &mut pages {
                 page.entries = project
@@ -453,11 +621,49 @@ impl Render for ViewerPanel {
                         text: project.display_text(entry).to_string(),
                         quad: project.view_quad(entry),
                         style: project.entry_style(entry.id),
-                        hide_text: false,
+                        hide_text: editing_entry == Some(entry.id),
                     })
                     .collect();
             }
             Rc::new(pages)
+        };
+        // Inline overlay rect (#145, plan 7.4):
+        // computed in this render from the retained
+        // scroll offset and the last measured bounds
+        // (never stored), then made panel-local by the
+        // measured viewport origin (the element fills
+        // the panel root). None before the first
+        // measurement or when the entry left the
+        // snapshot: the overlay waits a frame instead
+        // of painting stale geometry.
+        let overlay = match (editing_entry, self.edit_session.as_ref()) {
+            (Some(entry), Some(session)) => {
+                let viewer = self.viewer_state.read(cx);
+                let measured = viewer.viewport_bounds();
+                inline_editor::editing_rect(
+                    &snapshot,
+                    measured,
+                    viewer.scroll_offset_y(),
+                    window.rem_size(),
+                    self.compare_config,
+                    entry,
+                )
+                .zip(measured)
+                .map(|(rect, origin)| {
+                    (
+                        entry,
+                        session.state().clone(),
+                        Bounds {
+                            origin: point(
+                                rect.origin.x - origin.origin.x,
+                                rect.origin.y - origin.origin.y,
+                            ),
+                            size: rect.size,
+                        },
+                    )
+                })
+            }
+            _ => None,
         };
         let is_empty = snapshot.is_empty();
         let body = if is_empty {
@@ -507,6 +713,23 @@ impl Render for ViewerPanel {
                         }),
                     )),
             );
+        }
+        // Inline overlay editor (#145): absolutely
+        // placed over the viewer at the render-computed
+        // rect; keys route to the panel session owner.
+        if let Some((entry, state, rect)) = overlay {
+            let panel = cx.entity();
+            root = root.child(inline_editor::render_overlay(
+                state,
+                entry,
+                rect,
+                Rc::new(move |event, window, cx| {
+                    panel.update(cx, |this, cx| {
+                        this.on_inline_edit_key_down(event, window, cx);
+                    });
+                }),
+                cx,
+            ));
         }
         root
     }
@@ -663,6 +886,42 @@ fn subscribe_viewer_move_resize(
             }
         }
     })
+}
+
+/// Forward viewer double-clicks (#145, plan 7.4: the
+/// editor subscribes ViewerState events, like the
+/// marquee forwarding above) into the overlay edit
+/// session on the Viewer panel. Single clicks stay
+/// selection/drag territory (#141); a manual mode
+/// blocks the open (legacy exclusivity, mirrored by
+/// the panel guard). Windowed because opening creates
+/// the TextareaState. Re-created whenever a dock load
+/// rebuilds the viewer panel (restore path), mirroring
+/// subscribe_viewer_manual.
+fn subscribe_viewer_inline_edit(
+    viewer_panel: &Entity<ViewerPanel>,
+    window: &mut Window,
+    cx: &mut Context<ProjectEditor>,
+) -> Subscription {
+    let viewer_state = viewer_panel.read(cx).viewer_state().clone();
+    cx.subscribe_in(
+        &viewer_state,
+        window,
+        |this, _state, event: &ViewerEvent, window, cx| {
+            let ViewerEvent::EntryClicked {
+                id, click_count, ..
+            } = event
+            else {
+                return;
+            };
+            if *click_count < 2 || this.manual_mode != ManualToolMode::None {
+                return;
+            }
+            let panel = this.viewer_panel.clone();
+            let id = *id;
+            panel.update(cx, |panel, cx| panel.start_inline_edit(id, window, cx));
+        },
+    )
 }
 
 /// Forward the Results panel's events (plan section 4.2:
@@ -862,6 +1121,10 @@ pub(crate) struct ProjectEditor {
     /// recreated in restore_dock_state when a load
     /// rebuilds the panel, like _results_selection.
     _viewer_mode_request: Subscription,
+    /// Double-click forwarding to the Viewer overlay
+    /// editor (#145); re-created on dock restore like
+    /// _viewer_manual_subscription.
+    _viewer_inline_edit: Subscription,
     /// The editor-owned translation run entity (issue
     /// #133): one batch/single run at a time, fed by the
     /// results payload events and the Translate actions.
@@ -979,6 +1242,7 @@ impl ProjectEditor {
         let viewer_manual_subscription = subscribe_viewer_manual(&viewer_panel, cx);
         let viewer_move_resize_subscription = subscribe_viewer_move_resize(&viewer_panel, cx);
         let viewer_mode_request = subscribe_viewer_mode(&viewer_panel, cx);
+        let viewer_inline_edit = subscribe_viewer_inline_edit(&viewer_panel, window, cx);
 
         // Translation runs (issue #133): the editor-owned
         // run entity, observed so the command policy and
@@ -1042,6 +1306,7 @@ impl ProjectEditor {
             _viewer_manual_subscription: viewer_manual_subscription,
             _viewer_move_resize_subscription: viewer_move_resize_subscription,
             _viewer_mode_request: viewer_mode_request,
+            _viewer_inline_edit: viewer_inline_edit,
             translate_run,
             _translate_run_observation: translate_run_observation,
             _translation_session_subscription: translation_session_subscription,
@@ -1564,6 +1829,8 @@ impl ProjectEditor {
             subscribe_viewer_move_resize(&self.viewer_panel, cx);
         self.sync_selected_to_viewer(cx);
         self._viewer_mode_request = subscribe_viewer_mode(&self.viewer_panel, cx);
+        self._viewer_inline_edit =
+            subscribe_viewer_inline_edit(&self.viewer_panel, window, cx);
         self.sync_viewer_compare(cx);
         let selected = self.results_panel.read(cx).selected_entry();
         self.styling_panel
