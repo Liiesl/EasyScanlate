@@ -421,6 +421,7 @@ impl ProjectEditor {
             return;
         }
         self.toggle_overlay_text();
+        self.sync_viewer_compare(cx);
         cx.notify();
     }
 
@@ -435,6 +436,7 @@ impl ProjectEditor {
             return;
         }
         self.toggle_inpaint_layer();
+        self.sync_viewer_compare(cx);
         cx.notify();
     }
 
@@ -449,6 +451,7 @@ impl ProjectEditor {
             return;
         }
         if self.set_view_mode(action.mode) {
+            self.sync_viewer_compare(cx);
             cx.notify();
         }
     }

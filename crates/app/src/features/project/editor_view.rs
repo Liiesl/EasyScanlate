@@ -91,7 +91,7 @@ use super::runs::translate::{EntryFailure, TranslateRun};
 pub(crate) use super::panels::styling::{STYLING_PANEL_NAME, STYLING_PANEL_SELECTOR};
 use super::panels::actions::{ACTIONS_BAR_HEIGHT_REM, ActionsBar, ActionsBarSnapshot};
 use super::toolbar::{TOOL_RAIL_WIDTH_REM, ManualToolMode, ToolRail, ToolRailSnapshot};
-use super::viewer::{PageView, ViewerElement, ViewerState};
+use super::viewer::{CompareConfig, ModePill, PageView, ViewerElement, ViewerState};
 use super::viewer::interaction::manual::ManualEvent;
 use super::viewer::marquee::{ManualSpan, normalize_spans};
 
@@ -236,6 +236,11 @@ pub(crate) struct ViewerPanel {
     model: Entity<ProjectModel>,
     page_list: Entity<PageList>,
     viewer_state: Entity<ViewerState>,
+    /// Compare presentation forwarded from the editor
+    /// (#144): stored mode, layer toggles, manual flag.
+    /// The panel only renders it (element config + mode
+    /// pill); the editor owns the values.
+    compare_config: CompareConfig,
     focus_handle: FocusHandle,
     _page_list_observation: Subscription,
     _viewer_state_observation: Subscription,
@@ -265,6 +270,7 @@ impl ViewerPanel {
             model,
             page_list,
             viewer_state,
+            compare_config: CompareConfig::default(),
             focus_handle: cx.focus_handle(),
             _page_list_observation: page_list_observation,
             _viewer_state_observation: viewer_state_observation,
@@ -324,9 +330,50 @@ impl ViewerPanel {
     pub(crate) fn viewer_state(&self) -> &Entity<ViewerState> {
         &self.viewer_state
     }
+
+    /// Current compare presentation (#144), as last
+    /// forwarded from the editor.
+    pub(crate) fn compare_config(&self) -> CompareConfig {
+        self.compare_config
+    }
+
+    /// Accept the editor's compare presentation (#144):
+    /// mode, layer toggles, manual flag. Notifies only
+    /// on an actual change, so an unchanged sync (the
+    /// pill round-trip after the editor applies the
+    /// request) does not schedule a redundant frame.
+    pub(crate) fn set_compare_config(
+        &mut self,
+        config: CompareConfig,
+        cx: &mut Context<Self>,
+    ) {
+        if self.compare_config != config {
+            self.compare_config = config;
+            cx.notify();
+        }
+    }
+
+    /// A mode-pill click (#144): report the intent to
+    /// the editor, which owns the mode. The panel never
+    /// applies it locally, so menu, command, and pill
+    /// switches all land in the one editor field.
+    fn request_view_mode(&mut self, mode: EditorViewMode, cx: &mut Context<Self>) {
+        cx.emit(ViewerPanelEvent::ViewModeRequested(mode));
+    }
 }
 
 impl EventEmitter<PanelEvent> for ViewerPanel {}
+
+/// Viewer panel intents for the editor (issue #144).
+/// Separate from PanelEvent (dock chrome) like the
+/// Results panel's own event type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewerPanelEvent {
+    /// The mode pill requested a presentation mode.
+    ViewModeRequested(EditorViewMode),
+}
+
+impl EventEmitter<ViewerPanelEvent> for ViewerPanel {}
 
 impl Focusable for ViewerPanel {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -366,7 +413,8 @@ impl Render for ViewerPanel {
             let cache = self.page_list.read(cx).cache().read(cx);
             Rc::new(cache.entries().iter().map(PageView::from_entry).collect())
         };
-        let body = if snapshot.is_empty() {
+        let is_empty = snapshot.is_empty();
+        let body = if is_empty {
             div()
                 .text_color(cx.theme().muted_foreground)
                 .child("No pages yet.")
@@ -378,15 +426,42 @@ impl Render for ViewerPanel {
                 self.manual_mode,
                 self.manual_selections.clone(),
             )
+            .with_compare_config(self.compare_config)
             .into_any_element()
         };
-        div()
+        let mut root = div()
             .debug_selector(|| VIEWER_PANEL_SELECTOR.to_string())
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
             .size_full()
-            .child(body)
+            .child(body);
+        // Mode pill (#144): the legacy View|Compare
+        // switcher pinned centre-top over the viewer,
+        // present only when pages exist (the legacy
+        // empty state shows no pill). It reports through
+        // this panel's ViewerPanelEvent; the tabs hide
+        // themselves while a manual mode is active.
+        if !is_empty {
+            let panel = cx.entity();
+            root = root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(ModePill::new(
+                        self.compare_config,
+                        Rc::new(move |mode, _window, cx| {
+                            panel.update(cx, |this, cx| this.request_view_mode(mode, cx));
+                        }),
+                    )),
+            );
+        }
+        root
     }
 }
 
@@ -575,6 +650,30 @@ fn subscribe_results_selection(
     })
 }
 
+/// Forward the Viewer panel's mode-pill requests
+/// (issue #144): the editor is the single owner of the
+/// presentation mode (menus, commands, and the pill
+/// all read/write it here), so the panel only reports
+/// intent. A change applies through set_view_mode and
+/// syncs the canonical config back into the panel.
+/// Manual mode blocks the switch through the command
+/// policy (the pill tabs are hidden then anyway).
+/// Re-subscribed on dock restore like
+/// subscribe_results_selection.
+fn subscribe_viewer_mode(
+    viewer: &Entity<ViewerPanel>,
+    cx: &mut Context<ProjectEditor>,
+) -> Subscription {
+    cx.subscribe(viewer, |this, _panel, event: &ViewerPanelEvent, cx| {
+        if let ViewerPanelEvent::ViewModeRequested(mode) = event
+            && this.set_view_mode(*mode)
+        {
+            this.sync_viewer_compare(cx);
+            cx.notify();
+        }
+    })
+}
+
 /// Install the default three-pane arrangement (layout.rs)
 /// into an existing DockArea with the given live panels.
 fn install_default_layout(
@@ -671,6 +770,10 @@ pub(crate) struct ProjectEditor {
     /// (#143); re-created on dock restore like
     /// _results_selection.
     _viewer_manual_subscription: Subscription,
+    /// Mode-pill forwarding to the Viewer panel (#144):
+    /// recreated in restore_dock_state when a load
+    /// rebuilds the panel, like _results_selection.
+    _viewer_mode_request: Subscription,
     /// The editor-owned translation run entity (issue
     /// #133): one batch/single run at a time, fed by the
     /// results payload events and the Translate actions.
@@ -786,6 +889,7 @@ impl ProjectEditor {
             });
         let results_selection = subscribe_results_selection(&results_panel, cx);
         let viewer_manual_subscription = subscribe_viewer_manual(&viewer_panel, cx);
+        let viewer_mode_request = subscribe_viewer_mode(&viewer_panel, cx);
 
         // Translation runs (issue #133): the editor-owned
         // run entity, observed so the command policy and
@@ -847,6 +951,7 @@ impl ProjectEditor {
             _dock_subscription: dock_subscription,
             _results_selection: results_selection,
             _viewer_manual_subscription: viewer_manual_subscription,
+            _viewer_mode_request: viewer_mode_request,
             translate_run,
             _translate_run_observation: translate_run_observation,
             _translation_session_subscription: translation_session_subscription,
@@ -1038,11 +1143,32 @@ impl ProjectEditor {
         self.manual_mode
     }
 
+    /// Push the editor's compare-relevant state into
+    /// the Viewer panel (issue #144): stored mode, both
+    /// layer toggles, and the manual flag, so the
+    /// element panes and the mode pill render exactly
+    /// what the commands and rail toggles hold. Called
+    /// from every mutator that changes one of those
+    /// fields (here and the command handlers), so the
+    /// panel can never paint a stale variant. The
+    /// panel notifies only on an actual config change.
+    pub(crate) fn sync_viewer_compare(&self, cx: &mut App) {
+        let config = CompareConfig {
+            mode: self.view_mode,
+            show_overlay_text: self.show_overlay_text,
+            show_inpaint_layer: self.show_inpaint_layer,
+            manual_active: self.manual_mode != ManualToolMode::None,
+        };
+        let viewer_panel = self.viewer_panel.clone();
+        viewer_panel.update(cx, |panel, cx| panel.set_compare_config(config, cx));
+    }
+
     /// Set overlay-text visibility from the rail toggle's new
     /// checked state. Notifies only on an actual change.
     pub(crate) fn set_show_overlay_text(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.show_overlay_text != shown {
             self.show_overlay_text = shown;
+            self.sync_viewer_compare(cx);
             cx.notify();
         }
     }
@@ -1051,6 +1177,7 @@ impl ProjectEditor {
     pub(crate) fn set_show_inpaint_layer(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.show_inpaint_layer != shown {
             self.show_inpaint_layer = shown;
+            self.sync_viewer_compare(cx);
             cx.notify();
         }
     }
@@ -1084,6 +1211,7 @@ impl ProjectEditor {
         } else {
             self.selected_entry = None;
         }
+        self.sync_viewer_compare(cx);
         self.sync_manual_to_viewer(cx);
         cx.notify();
     }
@@ -1330,6 +1458,8 @@ impl ProjectEditor {
         // subscription and the current manual snapshot.
         self._viewer_manual_subscription = subscribe_viewer_manual(&self.viewer_panel, cx);
         self.sync_manual_to_viewer(cx);
+        self._viewer_mode_request = subscribe_viewer_mode(&self.viewer_panel, cx);
+        self.sync_viewer_compare(cx);
         let selected = self.results_panel.read(cx).selected_entry();
         self.styling_panel
             .update(cx, |panel, cx| {
