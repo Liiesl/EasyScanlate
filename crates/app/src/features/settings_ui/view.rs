@@ -856,7 +856,10 @@ mod tests {
         );
 
         vcx.update(|window, cx| {
-            view.update(cx, |view, cx| view.set_project(Some(model), window, cx));
+            // Keep the test's strong handle: the tab stores a weak
+            // model reference so app-lifetime owners do not pin a
+            // closed document tab's model.
+            view.update(cx, |view, cx| view.set_project(Some(model.clone()), window, cx));
         });
         vcx.update(|window, cx| window.render_frame(cx));
         assert!(
