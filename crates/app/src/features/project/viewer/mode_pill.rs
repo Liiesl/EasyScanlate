@@ -131,7 +131,7 @@ mod tests {
 
     use gpui_kit::{
         AppContext as _, Context, IntoElement, Modifiers, MouseButton, ParentElement as _,
-        Render, TestAppContext, VisualTestContext, Window, div, point, px,
+        Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
     };
     use gpui_kit::test::TestWindowExt as _;
 
@@ -180,7 +180,10 @@ mod tests {
         cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
     }
 
-    fn mount(cx: &mut TestAppContext, config: CompareConfig) -> (Rc<RefCell<Vec<EditorViewMode>>>, VisualTestContext) {
+    fn mount<'a>(
+        cx: &'a mut TestAppContext,
+        config: CompareConfig,
+    ) -> (Rc<RefCell<Vec<EditorViewMode>>>, &'a mut VisualTestContext) {
         let recorded: Rc<RefCell<Vec<EditorViewMode>>> = Rc::new(RefCell::new(Vec::new()));
         let host_recorded = recorded.clone();
         let (_host, vcx) = cx.add_window_view(move |_, _cx| PillHost {
@@ -215,8 +218,8 @@ mod tests {
             f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0,
             "pill has positive size: {bounds:?}"
         );
-        click_pill_segment(&mut vcx, true);
-        click_pill_segment(&mut vcx, false);
+        click_pill_segment(vcx, true);
+        click_pill_segment(vcx, false);
         vcx.run_until_parked();
         assert_eq!(
             recorded.borrow().as_slice(),
@@ -236,7 +239,7 @@ mod tests {
         let reduced = cx.update(|app| app.reduce_motion());
         assert!(reduced, "reduce-motion preference is set for this test");
         let (recorded, mut vcx) = mount(cx, CompareConfig::default());
-        click_pill_segment(&mut vcx, true);
+        click_pill_segment(vcx, true);
         vcx.run_until_parked();
         assert_eq!(
             recorded.borrow().as_slice(),
