@@ -21,7 +21,15 @@
 //! inpaint patch compositing live in paint_pages.rs
 //! (#139), called from the element paint phase.
 //! Transformed overlay text (#140) remains a later
-//! Phase 5 issue.
+//! Phase 5 issue. Compare mode (#144, compare.rs +
+//! mode_pill.rs) splits the element viewport into the
+//! legacy original|current panes over the same layout
+//! and layers: prepaint builds per-pane tiles from the
+//! current CompareConfig and paint filters each pane's
+//! layers through compare::paint_pane_tile, so the
+//! toggles take effect the next frame with no cached
+//! layer set; the ModePill is the RenderOnce View|
+//! Compare switch the hosting panel overlays.
 //!
 //! Ownership follows plan 7.2 and the guide retained vs
 //! fresh split (gpui-guide coding-guides.md, element.md):
@@ -50,6 +58,7 @@
 //!   the real scroll range instead of the static list
 //!   whole-list window (#135 seam).
 
+pub(crate) mod compare;
 pub(crate) mod element;
 pub(crate) mod hit_test;
 pub(crate) mod input;
@@ -57,13 +66,16 @@ pub(crate) mod interaction {
     pub(crate) mod manual;
 }
 pub(crate) mod marquee;
+pub(crate) mod mode_pill;
 pub(crate) mod paint_pages;
 pub(crate) mod scroll;
 pub(crate) mod state;
 
 use gpui_kit::{Pixels, px};
 
+pub(crate) use compare::CompareConfig;
 pub(crate) use element::{PageView, ViewerElement};
+pub(crate) use mode_pill::ModePill;
 pub(crate) use state::ViewerState;
 
 /// Page-column inset on every side, in rem: the p_3 inset

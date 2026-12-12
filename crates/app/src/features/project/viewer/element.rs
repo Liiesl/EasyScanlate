@@ -67,10 +67,10 @@ use gpui_kit::{
 
 use super::super::page_cache::{PageEntry, PageInpaintLayer};
 use super::super::toolbar::ManualToolMode;
+use super::compare::{CompareConfig, PaneLayout, PaneLayers};
 use super::input::{HitContext, HitRegion, ScrollDragGeometry, resolve_hit};
 use super::interaction::manual::ManualEvent;
 use super::marquee::{ManualSpan, MarqueeTile};
-use super::paint_pages;
 use super::scroll::{ScrollbarGeometry, scrollbar_geometry};
 use super::{ViewerState, viewer_page_padding, viewer_page_spacing};
 
@@ -126,11 +126,26 @@ pub(crate) struct ViewerLayout {
 }
 
 /// One visible page prepared by prepaint: its rect in
-/// window coordinates (unclipped; paint masks to the
-/// element bounds), its source width, tier handles, and
-/// inpaint layers for paint_pages (#139).
+/// window coordinates (unclipped; paint masks to its
+/// pane bounds, #144), its source width, tier handles, and
+/// inpaint layers for paint_pages (#139). In Compare
+/// mode the same page appears once per pane, at the
+/// pane's rect and with the pane's layers.
 struct ViewerTile {
+    /// Page index in the snapshot (the pane rects in
+    /// paint would otherwise zip against the range and
+    /// misalign the second pane).
+    index: usize,
     bounds: Bounds<Pixels>,
+    /// This tile's pane bounds, the paint content mask
+    /// (#144): a tile or patch straddling the pane edge
+    /// clips at the pane, never into the neighbouring
+    /// pane. In View this is the element bounds.
+    pane_bounds: Bounds<Pixels>,
+    /// The pane's painted layers (#144): paint filters
+    /// the inpaint handles through this every frame, so
+    /// a variant toggle takes effect next frame.
+    layers: PaneLayers,
     /// Source image width for the inpaint scale (#139).
     source_width: f32,
     thumb: Option<Arc<RenderImage>>,
@@ -156,6 +171,9 @@ struct ScrollbarHitboxes {
 #[allow(dead_code)]
 pub(crate) struct ViewerPrepaint {
     tiles: Vec<ViewerTile>,
+    /// The effective panes this frame (#144), carried
+    /// for the #140 text layer's per-pane seam.
+    panes: Vec<PaneLayout>,
     visible_range: Range<usize>,
     content_height: Pixels,
     scrollbar: Option<ScrollbarGeometry>,
@@ -321,6 +339,10 @@ pub(crate) struct ViewerElement {
     /// PageView snapshot pattern). The element never
     /// stores its own copy in ViewerState.
     manual_selections: Rc<Vec<ManualSpan>>,
+    /// Compare presentation for this frame (#144): a
+    /// fresh value per render like the page snapshot,
+    /// so mode and variant toggles apply next frame.
+    compare: CompareConfig,
 }
 
 impl ViewerElement {
@@ -335,7 +357,19 @@ impl ViewerElement {
             viewer_state: state,
             manual_mode,
             manual_selections,
+            compare: CompareConfig::default(),
         }
+    }
+
+    /// Set this frame's compare presentation (#144):
+    /// stored mode, the overlay-text and inpaint
+    /// toggles, and the manual-forces-View flag. The
+    /// hosting panel builds it from the editor each
+    /// render; the element derives panes and per-pane
+    /// layers from it in prepaint.
+    pub(crate) fn with_compare_config(mut self, config: CompareConfig) -> Self {
+        self.compare = config;
+        self
     }
 }
 
@@ -391,8 +425,22 @@ impl Element for ViewerElement {
         // of painting the old zoom layout.
         let rem_size = window.rem_size();
         let padding = viewer_page_padding(rem_size);
+        // Compare panes (#144): one in View, original and
+        // current side by side in Compare. Both panes
+        // share the page list and the pane width, so one
+        // layout pass serves both and their content
+        // heights (and therefore scroll offsets) match
+        // by construction. The current pane is the
+        // measurement/scrollbar pane (legacy: the left
+        // pane had no scrollbar).
+        let panes = self.compare.panes(bounds);
+        let pane_width = panes
+            .first()
+            .map(|pane| pane.bounds.size.width)
+            .unwrap_or(bounds.size.width);
+        let measure_bounds = panes.last().map(|pane| pane.bounds).unwrap_or(bounds);
         let (spans, content_height, width) =
-            layout_tiles(&self.pages, bounds.size.width, rem_size);
+            layout_tiles(&self.pages, pane_width, rem_size);
         // Scroll resolution (#137): the offset captured at
         // request_layout is resolved against this frame
         // geometry (anchor preservation, pending anchor /
@@ -403,36 +451,41 @@ impl Element for ViewerElement {
         let effective_offset = self.viewer_state.update(cx, |state, _cx| {
             state.resolve_offset_for_measurement(
                 layout.scroll_offset_y,
-                bounds,
+                measure_bounds,
                 content_height,
                 rem_size,
             )
         });
         let range = visible_range(&spans, effective_offset, bounds.size.height);
-        let mut tiles = Vec::with_capacity(range.end - range.start);
-        for index in range.clone() {
-            let span = &spans[index];
-            tiles.push(ViewerTile {
-                bounds: Bounds {
-                    origin: point(
-                        bounds.origin.x + padding,
-                        bounds.origin.y + span.y - effective_offset,
-                    ),
-                    size: size(width, span.height),
-                },
-                source_width: self.pages[index].width,
-                thumb: self.pages[index].thumb.clone(),
-                full: self.pages[index].full.clone(),
-                thumb_failed: self.pages[index].thumb_failed,
-                inpaint_layers: self.pages[index].inpaint_layers.clone(),
-            });
+        let mut tiles = Vec::with_capacity(panes.len() * (range.end - range.start));
+        for pane in &panes {
+            for index in range.clone() {
+                let span = &spans[index];
+                tiles.push(ViewerTile {
+                    index,
+                    bounds: Bounds {
+                        origin: point(
+                            pane.bounds.origin.x + padding,
+                            pane.bounds.origin.y + span.y - effective_offset,
+                        ),
+                        size: size(width, span.height),
+                    },
+                    pane_bounds: pane.bounds,
+                    layers: pane.layers,
+                    source_width: self.pages[index].width,
+                    thumb: self.pages[index].thumb.clone(),
+                    full: self.pages[index].full.clone(),
+                    thumb_failed: self.pages[index].thumb_failed,
+                    inpaint_layers: self.pages[index].inpaint_layers.clone(),
+                });
+            }
         }
         // Publication only (plan 7.2): record the range this
         // frame resolved so the host panel (which forwards
         // it to the PageCache from its observer path) and
         // later phases (the editor inline-edit rect) can
         // read current geometry without re-deriving it.
-        let scrollbar = scrollbar_geometry(bounds, effective_offset, content_height);
+        let scrollbar = scrollbar_geometry(measure_bounds, effective_offset, content_height);
         // Hitboxes (#138, element.md: prepaint owns
         // hit testing). Insertion order is paint order:
         // viewport first, clipped tiles next, scrollbar
@@ -441,11 +494,11 @@ impl Element for ViewerElement {
         // assigns precedence in the listeners.
         let viewport_hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let mut tile_hitboxes = Vec::with_capacity(tiles.len());
-        for (offset_in_range, tile) in tiles.iter().enumerate() {
-            let clipped = intersect_bounds(tile.bounds, bounds);
+        for tile in tiles.iter() {
+            let clipped = intersect_bounds(tile.bounds, tile.pane_bounds);
             if f32::from(clipped.size.width) > 0.0 && f32::from(clipped.size.height) > 0.0 {
                 tile_hitboxes.push((
-                    range.start + offset_in_range,
+                    tile.index,
                     window.insert_hitbox(clipped, HitboxBehavior::Normal),
                 ));
             }
@@ -470,6 +523,7 @@ impl Element for ViewerElement {
             tile_spans: Rc::new(spans),
             content_width: width,
             padding,
+            panes,
             visible_range: range,
             content_height,
             scrollbar,
@@ -491,24 +545,26 @@ impl Element for ViewerElement {
     ) {
         // Only visible tiles are in the prepaint state, so
         // a 100-page project paints its on-screen pages
-        // and nothing else. Per tile, paint_pages (#139)
-        // paints the resolved tier (or placeholder) at the
-        // tile rect under the element-bounds mask, then
-        // inpaint patches in layer order under the
-        // tile-intersect-viewport mask: tiles straddling an
-        // edge clip instead of bleeding, and a full tier
-        // landing swaps in place over the thumb.
+        // and nothing else. Per tile, compare (#144)
+        // paints the pane's layers through paint_pages
+        // (#139): the resolved tier (or placeholder) at
+        // the tile rect under the pane mask, then the
+        // pane's active inpaint patches in layer order
+        // under the tile-intersect-pane mask. In View the
+        // single pane is the element bounds, so this is
+        // the pre-#144 paint exactly.
         let muted = Theme::global(cx).muted_foreground;
         for tile in &prepaint.tiles {
-            paint_pages::paint_tile(
+            super::compare::paint_pane_tile(
                 window,
-                bounds,
+                tile.pane_bounds,
                 tile.bounds,
                 tile.source_width,
                 &tile.thumb,
                 &tile.full,
                 tile.thumb_failed,
                 &tile.inpaint_layers,
+                tile.layers,
                 muted,
             );
         }
@@ -603,13 +659,12 @@ impl Element for ViewerElement {
             window.set_window_cursor_style(CursorStyle::ClosedHand);
         }
 
-        let tile_rects: Rc<Vec<(usize, Bounds<Pixels>)>> = Rc::new(
-            prepaint
-                .visible_range
-                .clone()
-                .zip(prepaint.tiles.iter().map(|tile| tile.bounds))
-                .collect(),
-        );
+        // Tile rects carry their page index from
+        // prepaint (#144): in Compare the same page
+        // appears once per pane, and the resolver picks
+        // the pane the point is actually over.
+        let tile_rects: Rc<Vec<(usize, Bounds<Pixels>)>> =
+            Rc::new(prepaint.tiles.iter().map(|tile| (tile.index, tile.bounds)).collect());
         let scrollbar_snapshot = prepaint.scrollbar;
         let viewport_bounds = bounds;
         // Manual marquee (#143): per-page conversion tiles
@@ -815,7 +870,9 @@ mod tests {
     };
     use gpui_kit::test::TestWindowExt as _;
 
-    use super::{PageView, ViewerElement, content_width, layout_tiles, visible_range};
+    use super::{
+        CompareConfig, PageView, ViewerElement, content_width, layout_tiles, visible_range,
+    };
     use crate::bootstrap::init_app;
     use crate::features::project::toolbar::ManualToolMode;
     use crate::features::project::viewer::ViewerState;
@@ -1276,6 +1333,126 @@ mod tests {
         assert_eq!(at_bottom.end, 3, "placeholder page reached at the bottom");
         assert!(at_bottom.contains(&2));
     }
+    /// Host for the compare test: like ViewerHost but
+    /// the element takes a switchable CompareConfig, so
+    /// one mounted surface can flip View to Compare and
+    /// back exactly as the panel re-renders it.
+    struct CompareHost {
+        pages: Rc<Vec<PageView>>,
+        state: Entity<ViewerState>,
+        config: CompareConfig,
+    }
+
+    impl Render for CompareHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(260.0))
+                .h(px(224.0))
+                .child(
+                    ViewerElement::new(
+                        self.pages.clone(),
+                        self.state.clone(),
+                        crate::features::project::toolbar::ManualToolMode::None,
+                        Rc::new(Vec::new()),
+                    )
+                    .with_compare_config(self.config),
+                )
+        }
+    }
+
+    /// Acceptance (visual, #144): mounting in View,
+    /// scrolling mid-document, then flipping the same
+    /// surface to Compare keeps the shared centre
+    /// anchor (both panes sit at the same row), halves
+    /// the content height at the halved pane width, and
+    /// publishes the current pane as the measurement --
+    /// the synchronized-scroll contract through the
+    /// mode switch. The pure pane/variant maths is
+    /// pinned in compare::tests.
+    #[gpui_kit::test]
+    fn viewer_compare_switch_preserves_anchor_and_halves_content(cx: &mut TestAppContext) {
+        use crate::features::project::commands::EditorViewMode;
+
+        cx.update(init_app);
+        let image: Arc<RenderImage> = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([200, 30, 90, 255])),
+        )]));
+        let pages: Rc<Vec<PageView>> = Rc::new(
+            (0..100)
+                .map(|id| PageView {
+                    image_id: ImageId(id),
+                    width: 100.0,
+                    height: 100.0,
+                    image: Some(Arc::clone(&image)),
+                    thumb: Some(Arc::clone(&image)),
+                    full: None,
+                    thumb_failed: false,
+                    inpaint_layers: Vec::new(),
+                })
+                .collect(),
+        );
+        let state = cx.new(|_| ViewerState::new());
+        let host_pages = pages.clone();
+        let host_state = state.clone();
+        let (host, vcx) = cx.add_window_view(move |_window, _cx| CompareHost {
+            pages: host_pages,
+            state: host_state,
+            config: CompareConfig::default(),
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let view_content = state.read_with(vcx, |state, _cx| state.content_height());
+        let view_bounds = state
+            .read_with(vcx, |state, _cx| state.viewport_bounds())
+            .expect("View measurement published");
+        assert_eq!(f32::from(view_bounds.size.width), 260.0);
+
+        // Scroll to 40 percent of the View content and
+        // record the centre anchor both panes must keep.
+        let mid = px(f32::from(view_content) * 0.4);
+        vcx.update(|_window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_scroll_offset_y(mid, cx);
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let anchor_before = state.read_with(vcx, |state, _cx| state.anchor());
+        assert!(anchor_before > 0.3 && anchor_before < 0.5, "anchor {anchor_before}");
+
+        // Flip the same mounted surface to Compare.
+        vcx.update(|_window, cx| {
+            host.update(cx, |host, cx| {
+                host.config = CompareConfig {
+                    mode: EditorViewMode::Compare,
+                    ..CompareConfig::default()
+                };
+                cx.notify();
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let compare_content = state.read_with(vcx, |state, _cx| state.content_height());
+        let compare_bounds = state
+            .read_with(vcx, |state, _cx| state.viewport_bounds())
+            .expect("Compare measurement published");
+        // The measurement pane is the current (right)
+        // pane: (260 - 2px gap) / 2 = 129 wide.
+        assert_eq!(f32::from(compare_bounds.size.width), 129.0);
+        assert!(
+            f32::from(compare_content) < f32::from(view_content) * 0.6,
+            "pane content halved: {compare_content:?} vs view {view_content:?}"
+        );
+        let anchor_after = state.read_with(vcx, |state, _cx| state.anchor());
+        assert!(
+            (anchor_after - anchor_before).abs() <= 0.01,
+            "anchor preserved through View to Compare: {anchor_before} -> {anchor_after}"
+        );
+        let range = state
+            .read_with(vcx, |state, _cx| state.visible_range())
+            .expect("range published in Compare");
+        assert!(range.start < range.end, "pages visible in both panes: {range:?}");
+    }
+
     /// Acceptance (#143): VisualTestContext covers the
     /// marquee drag and the mode switch over the mounted
     /// element. In manual OCR a tile drag emits exactly
