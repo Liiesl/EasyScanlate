@@ -248,14 +248,17 @@ pub(crate) fn paint_tile(
     // straddling the viewport edge paints only inside.
     match resolve_tier_image(thumb, full) {
         Some(image) => {
-            let _ = window.paint_image(
-                tile_bounds,
-                viewport_bounds,
-                Corners::default(),
-                Arc::clone(image),
-                0,
-                false,
-            );
+            let visible = intersect_bounds(tile_bounds, viewport_bounds);
+            if has_area(visible) {
+                let _ = window.paint_image(
+                    visible,
+                    tile_bounds,
+                    Corners::default(),
+                    Arc::clone(image),
+                    0,
+                    false,
+                );
+            }
         }
         None => {
             let placeholder = intersect_bounds(tile_bounds, viewport_bounds);
@@ -276,12 +279,14 @@ pub(crate) fn paint_tile(
         return;
     }
     for placement in inpaint_placements(tile_bounds, source_width, inpaint_layers) {
-        if placement_mask(placement.bounds, tile_bounds, viewport_bounds).is_none() {
+        let Some(visible) =
+            placement_mask(placement.bounds, tile_bounds, viewport_bounds)
+        else {
             continue;
-        }
+        };
         let _ = window.paint_image(
+            visible,
             placement.bounds,
-            tile_mask,
             Corners::default(),
             Arc::clone(&placement.image),
             0,
