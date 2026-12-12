@@ -83,8 +83,10 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::*;
-use gpui_kit::InteractiveElement as _;
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Window, div, px,
+};
 
 use easyscanlate_model::{
     BUNDLED_FONTS, DEFAULT_FONT_FAMILY, EntryStyle, TextAlign, format_hex_rgba, parse_hex_rgba,
@@ -112,7 +114,7 @@ const CONTROL_WIDTH: Pixels = px(176.);
 /// enum is only the tab-local dispatch for reading,
 /// writing, stepping, and bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NumberField {
+pub(crate) enum NumberField {
     FontSize,
     LineHeight,
     LetterSpacing,
@@ -204,7 +206,7 @@ impl NumberField {
 /// The four solid color fields edited as validated hex
 /// text until the shared custom color field (#128) lands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ColorField {
+pub(crate) enum ColorField {
     Text,
     Stroke,
     Bg,
@@ -338,7 +340,7 @@ fn preset_options_for(slots: &[Option<EntryStyle>]) -> Vec<PresetOption> {
 /// One font dropdown option. Local wrapper for the kit
 /// item trait (orphan rules; OCR-tab precedent).
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FontOption {
+pub(crate) struct FontOption {
     family: String,
 }
 
