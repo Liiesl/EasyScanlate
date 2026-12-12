@@ -69,6 +69,30 @@ pub(crate) fn provider_docs_selector(id: &str) -> String {
     format!("onboarding-docs:{id}")
 }
 
+/// Legacy Iced onboarding card surface (ui/src/onboarding.rs
+/// `card_style`): a 6% white fill, an 8% white 1px border and an
+/// 8px radius. Padding differs per site (8/10/12), so callers add
+/// it; the outer wizard card is a different, PANEL_BG surface.
+fn inner_card() -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .bg(crate::shell::theme::hsla([255, 255, 255, 15]))
+        .border_1()
+        .border_color(crate::shell::theme::hsla([255, 255, 255, 20]))
+        .rounded(px(8.))
+}
+
+/// Legacy Iced `item_separator`: a full-width 1px 8% white rule
+/// under a translation section heading.
+fn item_separator() -> gpui_kit::Div {
+    div()
+        .w_full()
+        .h(px(1.))
+        .bg(crate::shell::theme::hsla([255, 255, 255, 20]))
+}
+
 /// Provider ids partitioned for the translation step, in
 /// legacy order. Pure: connected ids are tested against the
 /// catalog order (SUPPORTED_PROVIDERS, then the custom slots),
@@ -157,10 +181,10 @@ impl OnboardingView {
                     .child("EasyScanlate \u{2014} manga / manhwa OCR, translation and inpainting."),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                inner_card()
                     .gap_2()
+                    .p(px(12.))
+                    .debug_selector(|| "onboarding-welcome-benefits".to_string())
                     .child(div().text_sm().child(
                         "\u{2022} Downloads required models (OCR, styling, segmentation, inpainting)",
                     ))
@@ -197,10 +221,10 @@ impl OnboardingView {
         };
         let auto_values = [auto_style, auto_sfx, auto_inpaint];
 
-        let appearance = div()
-            .flex()
-            .flex_col()
+        let appearance = inner_card()
             .gap_2()
+            .p(px(10.))
+            .debug_selector(|| "onboarding-appearance-card".to_string())
             .child(div().text_base().child("Appearance"))
             .child(
                 div()
@@ -253,10 +277,10 @@ impl OnboardingView {
                     .child("Changes apply instantly \u{2014} you can fine-tune everything later in Settings."),
             );
 
-        let mut automation = div()
-            .flex()
-            .flex_col()
+        let mut automation = inner_card()
             .gap_2()
+            .p(px(10.))
+            .debug_selector(|| "onboarding-automation-card".to_string())
             .child(div().text_base().child("Automation"));
         for (preference, value) in AutoPreference::ALL.into_iter().zip(auto_values.iter()) {
             let selector = preference.selector();
@@ -404,10 +428,9 @@ impl OnboardingView {
             }
             let row_debug_id = row.id.clone();
             body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
+                inner_card()
                     .gap_1()
+                    .p(px(8.))
                     .debug_selector(move || format!("onboarding-model-row:{row_debug_id}"))
                     .child(
                         div()
@@ -636,14 +659,21 @@ impl OnboardingView {
                             .text_color(muted)
                             .child("Connect a translation service to machine-translate your text \u{2014} optional, and you can skip it. You can also connect later from Settings \u{2192} Translation."),
                     ),
-            )
+            );
+        let mut connected_card = inner_card()
+            .gap(px(6.))
+            .p(px(10.))
+            .debug_selector(|| "onboarding-translation-connected".to_string())
             .child(section_heading(
                 "Connected",
                 format!("{} connected", connected_rows.len()),
                 cx,
-            ));
+            ))
+            .child(item_separator().debug_selector(|| {
+                "onboarding-translation-connected-separator".to_string()
+            }));
         if connected_rows.is_empty() {
-            body = body.child(
+            connected_card = connected_card.child(
                 div()
                     .text_xs()
                     .text_color(muted)
@@ -651,16 +681,30 @@ impl OnboardingView {
             );
         } else {
             for row in &connected_rows {
-                body = body.child(self.render_provider_row(row, cx));
+                connected_card = connected_card.child(self.render_provider_row(row, cx));
             }
         }
+        body = body.child(connected_card);
 
         if !partition.recommended.is_empty() {
-            body = body.child(section_heading(
-                "Recommended",
-                format!("{} recommended", partition.recommended.len()),
-                cx,
-            ));
+            let mut recommended_card = inner_card()
+                .gap(px(6.))
+                .p(px(10.))
+                .debug_selector(|| "onboarding-translation-recommended".to_string())
+                .child(section_heading(
+                    "Recommended",
+                    format!("{} recommended", partition.recommended.len()),
+                    cx,
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child("Not sure where to start? Try one of these."),
+                )
+                .child(item_separator().debug_selector(|| {
+                    "onboarding-translation-recommended-separator".to_string()
+                }));
             for id in &partition.recommended {
                 let Some(info) = RECOMMENDED.iter().find(|info| info.id == id.as_str()) else {
                     continue;
@@ -742,17 +786,25 @@ impl OnboardingView {
                 {
                     row_column = row_column.child(form);
                 }
-                body = body.child(row_column);
+                recommended_card = recommended_card.child(row_column);
             }
+            body = body.child(recommended_card);
         }
 
-        body = body.child(section_heading(
-            "Available",
-            format!("{} available", available_rows.len()),
-            cx,
-        ));
+        let mut available_card = inner_card()
+            .gap(px(6.))
+            .p(px(10.))
+            .debug_selector(|| "onboarding-translation-available".to_string())
+            .child(section_heading(
+                "Available",
+                format!("{} available", available_rows.len()),
+                cx,
+            ))
+            .child(item_separator().debug_selector(|| {
+                "onboarding-translation-available-separator".to_string()
+            }));
         if available_rows.is_empty() {
-            body = body.child(
+            available_card = available_card.child(
                 div()
                     .text_xs()
                     .text_color(muted)
@@ -760,15 +812,16 @@ impl OnboardingView {
             );
         } else {
             for row in &available_rows {
-                body = body.child(self.render_provider_row(row, cx));
+                available_card = available_card.child(self.render_provider_row(row, cx));
             }
         }
+        body = body.child(available_card);
 
         body.child(
-            div()
-                .flex()
-                .flex_col()
+            inner_card()
                 .gap_1()
+                .p(px(10.))
+                .debug_selector(|| "onboarding-translation-tip".to_string())
                 .child(div().text_sm().child("Tip"))
                 .child(
                     div()
@@ -796,10 +849,10 @@ impl OnboardingView {
                     .child("Your models are ready and your preferences are saved. You can run this setup again anytime from Settings \u{2192} General."),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                inner_card()
                     .gap_1()
+                    .p(px(10.))
+                    .debug_selector(|| "onboarding-done-next-steps".to_string())
                     .child(div().text_sm().child("Next steps"))
                     .child(
                         div()

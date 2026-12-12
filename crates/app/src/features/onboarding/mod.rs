@@ -758,6 +758,15 @@ mod tests {
         (view, session, settings, vcx)
     }
 
+    /// Assert a debug-selector element is drawn with a non-zero
+    /// height (inner cards/rules must occupy layout, not vanish).
+    fn assert_drawn(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"));
+        assert!(bounds.size.height > px(0.), "{selector} has height");
+    }
+
     fn click_selector(cx: &mut VisualTestContext, selector: &'static str) {
         let bounds = cx.debug_bounds(selector).expect("click target is drawn");
         cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
@@ -774,6 +783,53 @@ mod tests {
             description: format!("{id} description"),
             status,
         }
+    }
+
+    /// Acceptance (ON-04): every step keeps the legacy inner card
+    /// groups (welcome benefits, model rows, Appearance, Automation,
+    /// the translation sections and Tip, Next steps), and each
+    /// translation section heading is followed by its 1px rule.
+    #[gpui_kit::test]
+    fn inner_cards_and_section_rules_are_drawn(cx: &mut TestAppContext) {
+        let (view, _session, _settings, vcx) = mount_view(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert_drawn(vcx, "onboarding-welcome-benefits");
+
+        view.update(vcx, |view, cx| {
+            view.step = OnboardingStep::Preferences;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_drawn(vcx, "onboarding-appearance-card");
+        assert_drawn(vcx, "onboarding-automation-card");
+
+        view.update(vcx, |view, cx| {
+            view.downloads
+                .replace_rows(vec![test_row("a", DownloadStatus::NotStarted)]);
+            view.step = OnboardingStep::Models;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_drawn(vcx, "onboarding-model-row:a");
+
+        view.update(vcx, |view, cx| {
+            view.step = OnboardingStep::Translation;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_drawn(vcx, "onboarding-translation-connected");
+        assert_drawn(vcx, "onboarding-translation-connected-separator");
+        assert_drawn(vcx, "onboarding-translation-available");
+        assert_drawn(vcx, "onboarding-translation-available-separator");
+        assert_drawn(vcx, "onboarding-translation-tip");
+
+        view.update(vcx, |view, cx| {
+            view.step = OnboardingStep::Done;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_drawn(vcx, "onboarding-done-next-steps");
     }
 
     /// Acceptance: the Stepper owns exactly one item per wizard
