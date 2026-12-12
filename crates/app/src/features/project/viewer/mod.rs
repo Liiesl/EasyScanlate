@@ -104,34 +104,10 @@ pub mod text;
 pub mod text_cache;
 pub mod toolbar;
 
-use gpui_kit::{Pixels, px};
-
 pub use compare::CompareConfig;
 pub use element::{PageView, ViewerElement};
 pub use manual_banner::ManualBanner;
 pub use mode_pill::ModePill;
 pub use patch::SelectedPatch;
 pub use state::ViewerState;
-
-/// Page-column inset on every side, in rem: the p_3 inset
-/// the GPUI page list used (#132), expressed in rem so an
-/// application zoom re-derives it and the anchor/rem
-/// resolution in state.rs sees the new content height.
-/// At the legacy 16px rem this is the 12px the skeleton
-/// pinned; at the settings-default 12px rem it is 9px,
-/// matching what the p_3 page list actually rendered.
-pub const VIEWER_PAGE_PADDING_REM: f32 = 0.75;
-/// Vertical spacing between stacked pages, in rem
-/// (gap_3 in the page list; see VIEWER_PAGE_PADDING_REM).
-pub const VIEWER_PAGE_SPACING_REM: f32 = 0.75;
-
-/// Resolved page padding at the current rem size.
-pub fn viewer_page_padding(rem_size: Pixels) -> Pixels {
-    px(VIEWER_PAGE_PADDING_REM * f32::from(rem_size))
-}
-
-/// Resolved inter-page spacing at the current rem size.
-pub fn viewer_page_spacing(rem_size: Pixels) -> Pixels {
-    px(VIEWER_PAGE_SPACING_REM * f32::from(rem_size))
-}
 

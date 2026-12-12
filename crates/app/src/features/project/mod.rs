@@ -64,6 +64,9 @@ pub(crate) mod color_library;
 pub mod commands;
 pub(crate) mod decode_scheduler;
 pub(crate) mod dock_layout;
+// P8 visual ED-03 (#376): the DockSkin wrapper whose chrome frames
+// are bare so the aurora shows through the card gutters.
+pub(crate) mod dock_skin;
 pub(crate) mod edit_session;
 pub(crate) mod editor_view;
 // The shell-to-editor engine handoff (#250): dispatch, the

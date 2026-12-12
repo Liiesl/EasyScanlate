@@ -16,9 +16,11 @@
 //!   window's current focus is left as-is). It focuses that
 //!   handle first so the Dialog layer remembers it as the
 //!   pre-dialog focus target, then opens the dialog and moves
-//!   focus to the name input exactly once per opening (a Cell
-//!   guard in the builder, because open_dialog builders may run
-//!   again on layer rebuilds).
+//!   focus to the first visible text field exactly once per
+//!   opening: the path input while the empty drop zone shows
+//!   (NP-03), otherwise the name input (a Cell guard in the
+//!   builder, because open_dialog builders may run again on
+//!   layer rebuilds).
 //! - The Dialog layer traps focus while open.
 //! - Cancel (button, Escape via on_cancel, or cancel()) closes
 //!   the dialog; the Dialog layer's deferred close restores the
@@ -50,14 +52,16 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, div, px,
 };
 
 use super::intake::NewProjectIntake;
@@ -94,6 +98,16 @@ pub(crate) const NEW_PROJECT_DESTINATION_SELECTOR: &str = "new-project-destinati
 pub(crate) const NEW_PROJECT_CHANGE_DESTINATION_SELECTOR: &str = "new-project-change-destination";
 /// Debug selector of the pinned Cancel/Create row (NP-02).
 pub(crate) const NEW_PROJECT_ACTIONS_SELECTOR: &str = "new-project-actions";
+/// Debug selector of the empty-state dashed drop zone (NP-03).
+pub(crate) const NEW_PROJECT_EMPTY_SELECTOR: &str = "new-project-empty-drop-zone";
+/// Debug selector of the empty-state drop prompt (NP-03).
+pub(crate) const NEW_PROJECT_EMPTY_PROMPT_SELECTOR: &str = "new-project-empty-prompt";
+/// Debug selector of the empty-state folder/images button row (NP-03).
+pub(crate) const NEW_PROJECT_EMPTY_ACTIONS_SELECTOR: &str = "new-project-empty-actions";
+/// Debug selector of the empty-state path input row (NP-03).
+pub(crate) const NEW_PROJECT_EMPTY_PATH_SELECTOR: &str = "new-project-empty-path";
+/// Debug selector of the filled form body (NP-03).
+pub(crate) const NEW_PROJECT_FORM_SELECTOR: &str = "new-project-form";
 
 /// Requested card width (NP-02): Iced draws the modal at a fixed
 /// 640x520 (ui/src/new_project.rs:19-20,624-626). The Dialog
@@ -359,8 +373,10 @@ impl NewProjectDialog {
     /// stored for cancel(). The builder captures the entity
     /// handle (created before opening, per the open_dialog
     /// contract) and renders this entity as the dialog content;
-    /// its first invocation moves focus to the name input and
-    /// later rebuilds leave focus alone.
+    /// its first invocation moves focus to the first visible text
+    /// field (the path input while the empty drop zone shows,
+    /// otherwise the name input) and later rebuilds leave focus
+    /// alone.
     pub(crate) fn open(
         dialog: &Entity<Self>,
         invoking_focus: Option<FocusHandle>,
@@ -376,14 +392,24 @@ impl NewProjectDialog {
         if let Some(handle) = &invoking_focus {
             handle.focus(window, cx);
         }
-        let name_input = dialog.read(cx).inputs.name().clone();
+        // NP-03: the empty state draws only the drop zone, so its
+        // path input is the first visible text field; the name
+        // input enters the tree once intake has candidate pages.
+        let initial_focus_input = {
+            let dialog = dialog.read(cx);
+            if dialog.image_paths().is_empty() {
+                dialog.inputs().path().clone()
+            } else {
+                dialog.inputs().name().clone()
+            }
+        };
         let dialog_for_builder = dialog.clone();
         let dialog_for_ok = dialog.clone();
         let dialog_for_cancel = dialog.clone();
         let initial_focus = Cell::new(true);
         let id = window.open_dialog(cx, move |dlg, window, cx| {
             if initial_focus.replace(false) {
-                name_input
+                initial_focus_input
                     .read(cx)
                     .focus_handle(cx)
                     .focus(window, cx);
@@ -656,26 +682,130 @@ impl NewProjectDialog {
         }
         field
     }
-}
 
-impl Render for NewProjectDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The whole form is the drop zone (#107, ADR-0001 D3):
-        // Explorer drags highlight its border while hovering
-        // and drop onto it anywhere in the dialog. Handlers
-        // live in drop_zone.rs; state lives in intake.
-        let drop_border = if self.intake.drop_zone.hovered {
+    /// Empty-state drop zone (NP-03): until intake produced candidate
+    /// pages, Iced shows the drop prompt instead of the form -- a
+    /// dashed 1.5px rounded outline (muted, accent while an Explorer
+    /// drag hovers), 36px/16px padding, the 15px prompt, the 12px
+    /// format hint, centered folder/images buttons, and the 11px
+    /// "…or input image / folder path below" row leading the path
+    /// input (ui/src/new_project.rs:96-157,231-301). The card footer
+    /// and its Cancel/Create row stay outside the dashed outline.
+    fn render_empty_drop_zone(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
+        let dash = if self.intake.drop_zone.hovered {
             cx.theme().primary
         } else {
-            cx.theme().border
+            muted
         };
-        // NP-02: the fixed-height card scrolls the fields while
-        // keeping Cancel/Create pinned, matching Iced's
-        // scrollable body above a fixed footer row
-        // (new_project.rs:610-630). Without this inner scroll
-        // region the kit body would clip the action row instead.
+        let mut zone = div()
+            .id("new-project-empty-drop-zone")
+            .debug_selector(|| NEW_PROJECT_EMPTY_SELECTOR.to_string())
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(10.))
+            .w_full()
+            .px(px(16.))
+            .py(px(36.))
+            .border(px(1.5))
+            .border_dashed()
+            .border_color(dash)
+            .rounded(px(10.))
+            .child(
+                div()
+                    .id("new-project-empty-prompt")
+                    .debug_selector(|| NEW_PROJECT_EMPTY_PROMPT_SELECTOR.to_string())
+                    .w_full()
+                    .text_center()
+                    .text_size(px(15.))
+                    .child("Drop a folder or images here"),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_center()
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .child("JPG, PNG, WebP. Pages are sorted by file name."),
+            )
+            .child(
+                div()
+                    .id("new-project-empty-actions")
+                    .debug_selector(|| NEW_PROJECT_EMPTY_ACTIONS_SELECTOR.to_string())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("new-project-choose-folder")
+                            .small()
+                            .label("Choose folder")
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                super::intake::pick_folder(this, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("new-project-choose-images")
+                            .small()
+                            .label("Choose images")
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                super::intake::pick_images(this, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_center()
+                    .text_size(px(11.))
+                    .text_color(muted)
+                    .child("…or input image / folder path below"),
+            )
+            .child(
+                div()
+                    .id("new-project-empty-path")
+                    .debug_selector(|| NEW_PROJECT_EMPTY_PATH_SELECTOR.to_string())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(self.inputs.path()).small()),
+                    )
+                    .child(
+                        Button::new("new-project-load-path")
+                            .small()
+                            .label("Load")
+                            .w(px(90.))
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                super::intake::load_typed_path(this, cx);
+                            })),
+                    ),
+            );
+        if let Some(error) = self.errors.path.as_ref() {
+            zone = zone.child(
+                div()
+                    .text_size(TEXT_LABEL)
+                    .text_color(danger)
+                    .child(error.clone()),
+            );
+        }
+        zone
+    }
+
+    /// Filled-state form (NP-03): once intake has candidate pages,
+    /// Iced swaps the drop prompt for the summary, name, language,
+    /// save, and series fields (ui/src/new_project.rs:302-388).
+    /// NP-02 keeps this body in its own scroll region so the
+    /// Cancel/Create row stays pinned below it.
+    fn render_filled_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut fields = div()
             .id("new-project-fields")
+            .debug_selector(|| NEW_PROJECT_FORM_SELECTOR.to_string())
             .flex()
             .flex_col()
             .gap_3()
@@ -745,19 +875,44 @@ impl Render for NewProjectDialog {
                     .child(images_error),
             );
         }
-        // The bordered drop zone spans the scrolling fields and
-        // the pinned action row, so a drop anywhere on the card
-        // still routes into the dialog (#107, ADR-0001 D3).
-        div()
+        fields
+    }
+}
+
+impl Render for NewProjectDialog {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The whole card is the drop zone (#107, ADR-0001 D3):
+        // Explorer drags highlight its border while hovering and a
+        // drop anywhere on it routes into the dialog. Handlers live
+        // in drop_zone.rs; state lives in intake.
+        let empty = self.image_paths.is_empty();
+        let drop_border = if self.intake.drop_zone.hovered {
+            cx.theme().primary
+        } else {
+            cx.theme().border
+        };
+        // NP-03 parity: Iced shows the dashed empty drop zone until
+        // pages exist and only then the full form
+        // (ui/src/new_project.rs:96-157,302-388). The port drew the
+        // form immediately, so the drop target carried no prompt,
+        // dashed outline, or hover emphasis.
+        let body: AnyElement = if empty {
+            div()
+                .id("new-project-empty-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(self.render_empty_drop_zone(cx))
+                .into_any_element()
+        } else {
+            self.render_filled_form(cx).into_any_element()
+        };
+        let mut zone = div()
             .flex()
             .flex_col()
             .gap_3()
             .h_full()
             .id("new-project-drop-zone")
-            .border_1()
-            .border_color(drop_border)
-            .rounded(cx.theme().radius)
-            .p_3()
             .on_drag_move(cx.listener(
                 |this, event: &DragMoveEvent<ExternalPaths>, _window, cx| {
                     super::drop_zone::on_drag_move(this, event, cx);
@@ -770,37 +925,50 @@ impl Render for NewProjectDialog {
             ))
             .on_file_drop_exit(cx.listener(|this, _event, _window, cx| {
                 super::drop_zone::on_file_drop_exit(this, cx);
-            }))
-            .child(fields)
-            .child(
-                div()
-                    .id("new-project-actions")
-                    .debug_selector(|| NEW_PROJECT_ACTIONS_SELECTOR.to_string())
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("new-project-cancel")
-                            .label("Cancel")
-                            .on_click(cx.listener(|this, _event, window, cx| {
-                                this.cancel(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("new-project-create")
-                            .primary()
-                            .label("Create project")
-                            // NP-01 / Iced parity: Create stays gated
-                            // until "Save to" has a location.
-                            .disabled(self.destination.is_none())
-                            .on_click(cx.listener(|this, _event, window, cx| {
-                                if this.submit(window, cx) {
-                                    this.close_dialog(window, cx);
-                                }
-                            })),
-                    ),
-            )
+            }));
+        zone = if empty {
+            // The empty body draws its own dashed outline; Iced keeps
+            // the footer outside it (new_project.rs:96-157,610-630).
+            zone.child(body)
+        } else {
+            // The bordered drop zone spans the scrolling fields and
+            // the pinned action row, so a drop anywhere on the card
+            // still routes into the dialog (#107, ADR-0001 D3).
+            zone.border_1()
+                .border_color(drop_border)
+                .rounded(cx.theme().radius)
+                .p_3()
+                .child(body)
+        };
+        zone.child(
+            div()
+                .id("new-project-actions")
+                .debug_selector(|| NEW_PROJECT_ACTIONS_SELECTOR.to_string())
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap_2()
+                .child(
+                    Button::new("new-project-cancel")
+                        .label("Cancel")
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            this.cancel(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("new-project-create")
+                        .primary()
+                        .label("Create project")
+                        // NP-01 / Iced parity: Create stays gated
+                        // until "Save to" has a location.
+                        .disabled(self.destination.is_none())
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            if this.submit(window, cx) {
+                                this.close_dialog(window, cx);
+                            }
+                        })),
+                ),
+        )
     }
 }
 
@@ -1081,10 +1249,15 @@ mod tests {
     }
 
     /// The "Save to" card and its Change control are part of the
-    /// rendered dialog (NP-01 visual coverage).
+    /// rendered filled form (NP-01 visual coverage); the empty state
+    /// shows only the drop zone until intake has candidate pages
+    /// (NP-03).
     #[gpui_kit::test]
     fn save_to_row_and_change_control_are_drawn(cx: &mut TestAppContext) {
         let (dialog, _recorder, cx) = setup(cx);
+        dialog.update(cx, |dialog, cx| {
+            dialog.set_image_paths(vec![PathBuf::from("pages/001.png")], cx);
+        });
         set_destination(cx, &dialog, "C:/books/Chapter 1.mmtl");
         cx.update(|window, cx| window.render_frame(cx));
         assert!(
@@ -1299,6 +1472,11 @@ mod tests {
             (host.dialog.clone(), host.invoking.clone())
         });
         let name_input = dialog.read_with(cx, |dialog, _cx| dialog.inputs().name().clone());
+        // NP-03: with candidate pages the filled form is visible, so
+        // the name input remains the initial focus target.
+        dialog.update(cx, |dialog, cx| {
+            dialog.set_image_paths(vec![PathBuf::from("pages/001.png")], cx);
+        });
 
         // The invoking control holds focus when the dialog opens.
         vcx.update(|window, cx| {
@@ -1453,6 +1631,124 @@ mod tests {
         assert!(
             surface.bottom() - actions.bottom() <= px(40.),
             "the action row stays pinned at the bottom: {actions:?} vs {surface:?}"
+        );
+    }
+
+    /// NP-03 parity: Iced shows a dashed empty-state drop zone -- 36px
+    /// vertical / 16px horizontal padding with the drop prompt, the
+    /// format hint, centered folder/images buttons, and the path row --
+    /// until candidate pages arrive; only then does the full form
+    /// appear (ui/src/new_project.rs:96-157,231-301). Open through the
+    /// real Root layer so the card and its content are painted.
+    #[gpui_kit::test]
+    fn empty_state_draws_the_dashed_drop_zone_until_pages_arrive(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::bootstrap::init_app(cx);
+            // The card must rest at its centered position before the
+            // geometry assertions; the entrance slides down.
+            cx.set_reduce_motion(true);
+        });
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| HostView::new(window, cx))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, host) = ready(opening).expect("host window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let dialog = host.read_with(cx, |host, _cx| host.dialog.clone());
+
+        vcx.update(|window, cx| {
+            NewProjectDialog::open(&dialog, None, window, cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        // The empty state's first visible text field (the path input)
+        // owns initial focus, so typing is never invisible (NP-03).
+        let path_input = dialog.read_with(cx, |dialog, _cx| dialog.inputs().path().clone());
+        vcx.update(|window, cx| {
+            assert!(
+                path_input.read(cx).focus_handle(cx).is_focused(window),
+                "the empty state focuses its visible path input"
+            );
+        });
+
+        let surface = vcx
+            .debug_bounds("dialog-0")
+            .expect("the dialog surface is painted");
+        let zone = vcx
+            .debug_bounds(NEW_PROJECT_EMPTY_SELECTOR)
+            .expect("the empty dashed drop zone is painted");
+        assert!(
+            vcx.debug_bounds(NEW_PROJECT_FORM_SELECTOR).is_none(),
+            "the full form stays hidden until pages arrive"
+        );
+        assert!(
+            zone.left() >= surface.left() && zone.right() <= surface.right(),
+            "the empty drop zone stays inside the card: {zone:?} vs {surface:?}"
+        );
+
+        let prompt = vcx
+            .debug_bounds(NEW_PROJECT_EMPTY_PROMPT_SELECTOR)
+            .expect("the drop prompt is painted");
+        let buttons = vcx
+            .debug_bounds(NEW_PROJECT_EMPTY_ACTIONS_SELECTOR)
+            .expect("the folder/images buttons are painted");
+        let path = vcx
+            .debug_bounds(NEW_PROJECT_EMPTY_PATH_SELECTOR)
+            .expect("the path row is painted");
+
+        // Iced pads the drop zone 36px vertically and 16px
+        // horizontally (new_project.rs:280-284); the 1.5px border sits
+        // outside that padding.
+        assert!(
+            prompt.top() >= zone.top() + px(36.)
+                && prompt.top() <= zone.top() + px(39.),
+            "the prompt keeps the 36px top padding: {prompt:?} vs {zone:?}"
+        );
+        assert!(
+            prompt.left() >= zone.left() + px(16.)
+                && prompt.left() <= zone.left() + px(19.),
+            "the prompt keeps the 16px side padding: {prompt:?} vs {zone:?}"
+        );
+        assert!(
+            path.bottom() <= zone.bottom() - px(36.)
+                && path.bottom() >= zone.bottom() - px(39.),
+            "the path row keeps the 36px bottom padding: {path:?} vs {zone:?}"
+        );
+
+        // Iced centers the folder/images row and orders the prompt,
+        // buttons, and path row top to bottom (new_project.rs:262-301).
+        assert!(
+            buttons.center().x >= zone.center().x - px(1.)
+                && buttons.center().x <= zone.center().x + px(1.),
+            "the folder/images row is centered: {buttons:?} vs {zone:?}"
+        );
+        assert!(
+            prompt.bottom() < buttons.top() && buttons.bottom() < path.top(),
+            "prompt, buttons, and path row keep Iced's order"
+        );
+
+        // Intake candidates swap the empty state for the full form.
+        dialog.update(cx, |dialog, cx| {
+            dialog.set_image_paths(vec![PathBuf::from("pages/001.png")], cx);
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds(NEW_PROJECT_EMPTY_SELECTOR).is_none(),
+            "the empty drop zone gives way to the form"
+        );
+        assert!(
+            vcx.debug_bounds(NEW_PROJECT_FORM_SELECTOR).is_some(),
+            "the filled form is painted once pages exist"
+        );
+        assert!(
+            vcx.debug_bounds("new-project-thumb-0").is_some(),
+            "the candidate thumbnail keeps the strip painted"
         );
     }
 }

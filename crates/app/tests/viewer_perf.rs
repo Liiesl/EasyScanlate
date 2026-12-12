@@ -107,8 +107,9 @@ impl gpui_kit::Render for PerfHost {
 
 /// Budget (100 pages): no frame ever prepares more than the
 /// tiles intersecting the 224px viewport. Tile pitch at the
-/// fixture geometry is 112px (100px tile + 12px spacing at
-/// rem 16), so at most 3 tiles intersect any 224px window;
+/// fixture geometry is 114px (124px viewport minus the 10px
+/// scrollbar gutter, square pages, flush stacking), so at
+/// most 3 tiles intersect any 224px window;
 /// the sweep proves the bound at 21 offsets across the whole
 /// document and that the range walks monotonically to the
 /// last page. This is the draw-call budget: ViewerPrepaint
@@ -178,9 +179,12 @@ fn visible_tile_budget_sweep_100_pages(cx: &mut gpui_kit::TestAppContext) {
 #[gpui_kit::test]
 fn shaping_budget_visible_only_then_stable(cx: &mut gpui_kit::TestAppContext) {
     cx.update(init_app);
-    // 3 pages x 4 entries. At rem 16 the 124x224 host shows
-    // pages 0..2, so frame 1 shapes exactly pages 0-1 (8).
-    let mut pages: Vec<PageView> = (0..3).map(|id| blank_page(id, 100.0, 100.0)).collect();
+    // 3 pages x 4 entries at a 1:1 tile scale (114x114
+    // sources in the 114px flush column), so the shaping
+    // box is bit-stable across scroll frames. The 124x224
+    // host shows pages 0..2, so frame 1 shapes exactly
+    // pages 0-1 (8).
+    let mut pages: Vec<PageView> = (0..3).map(|id| blank_page(id, 114.0, 114.0)).collect();
     for (page_index, page) in pages.iter_mut().enumerate() {
         page.entries = (0..4_u64)
             .map(|i| {

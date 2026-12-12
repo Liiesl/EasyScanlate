@@ -14,10 +14,11 @@
 //! panel is a narrow dock column whose controls already
 //! wrap in two flexible rows (see `mod.rs` render), and
 //! GPUI layout handles the squeeze without a measured
-//! breakpoint. The legacy "Configure" button that opens
-//! Settings is a shell seam (the panel owns no settings
-//! dialog handle); the status row carries the same wording
-//! until that seam lands.
+//! breakpoint. The status row keeps the legacy gear: it
+//! reports an open-settings intent through the panel's event
+//! seam (the panel owns no settings dialog handle), so the
+//! editor can route it to the shell-owned Settings dialog on
+//! the Translation tab (RES-03, #448).
 //!
 //! Dispatch is a seam, not an execution (issue #126 scope;
 //! runs are #133): the button reports through the handler
@@ -31,6 +32,7 @@
 use std::rc::Rc;
 
 use easyscanlate_model::ProfileId;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
@@ -47,6 +49,9 @@ use crate::shell::theme::TEXT_LABEL;
 pub(crate) const TRANSLATE_BAR_SELECTOR: &str = "results-translate-bar";
 /// Debug selector wrapping the Translate button.
 pub(crate) const TRANSLATE_BUTTON_SELECTOR: &str = "results-translate-button";
+/// Debug selector wrapping the not-connected gear that opens
+/// Settings on the Translation tab.
+pub(crate) const TRANSLATE_SETTINGS_BUTTON_SELECTOR: &str = "results-translate-settings";
 
 /// One translate dispatch, snapshotted at click time: the
 /// session's selected provider/model wire ids, the panel's
@@ -98,6 +103,7 @@ pub(crate) struct TranslateBar {
     lang_state: Entity<LangSelectState>,
     can_translate: bool,
     on_translate: Rc<dyn Fn(&mut Window, &mut App) + 'static>,
+    on_open_settings: Rc<dyn Fn(&mut Window, &mut App) + 'static>,
 }
 
 impl TranslateBar {
@@ -107,6 +113,7 @@ impl TranslateBar {
         lang_state: Entity<LangSelectState>,
         can_translate: bool,
         on_translate: Rc<dyn Fn(&mut Window, &mut App) + 'static>,
+        on_open_settings: Rc<dyn Fn(&mut Window, &mut App) + 'static>,
     ) -> Self {
         Self {
             connected,
@@ -114,6 +121,7 @@ impl TranslateBar {
             lang_state,
             can_translate,
             on_translate,
+            on_open_settings,
         }
     }
 }
@@ -131,11 +139,36 @@ impl RenderOnce for TranslateBar {
             .flex_col()
             .gap_2();
         if !self.connected {
+            let handler = self.on_open_settings.clone();
             bar = bar.child(
                 div()
-                    .text_size(TEXT_LABEL)
-                    .text_color(theme.muted_foreground)
-                    .child("Translation service: Not connected"),
+                    .flex()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(TEXT_LABEL)
+                            .text_color(theme.muted_foreground)
+                            .child("Translation service: Not connected"),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| TRANSLATE_SETTINGS_BUTTON_SELECTOR.to_string())
+                            .child(
+                                Button::new("results-translate-settings")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Settings)
+                                    .tooltip("Open translation settings")
+                                    .accessibility_label("Open translation settings")
+                                    .on_click(move |_event, window, cx| {
+                                        handler(window, cx);
+                                    }),
+                            ),
+                    ),
             );
             return bar;
         }

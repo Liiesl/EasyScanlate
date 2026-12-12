@@ -207,6 +207,12 @@ pub(crate) enum ResultsPanelEvent {
     /// retained failures under its retained target snapshot;
     /// the panel owns no dispatch state for it.
     RetryFailedRequested,
+    /// The not-connected translate bar's gear was pressed
+    /// (RES-03, #448). The panel owns no settings dialog
+    /// handle; the editor routes the intent to the shell-owned
+    /// Settings dialog on the Translation tab, matching the
+    /// legacy `SettingsOpenTab` jump.
+    TranslationSettingsRequested,
 }
 
 /// The Results panel entity: retained list state over the
@@ -1039,6 +1045,14 @@ impl ResultsPanel {
         }
     }
 
+    /// Report the not-connected translate bar's gear press
+    /// (RES-03): the editor asks the shell to open Settings on
+    /// the Translation tab instead of leaving the sentence as a
+    /// dead end.
+    pub(crate) fn request_translation_settings(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ResultsPanelEvent::TranslationSettingsRequested);
+    }
+
     /// Dispatch a single-entry retranslate for a visible
     /// entry. Unknown entries and a missing payload are
     /// silent no-ops, matching the row/selection guards.
@@ -1624,6 +1638,7 @@ impl Render for ResultsPanel {
         }
         if self.mode == ResultsPanelMode::Translate {
             let bar_panel = panel_entity.clone();
+            let settings_panel = panel_entity.clone();
             root = root.child(TranslateBar::new(
                 connected,
                 self.model_combobox.clone(),
@@ -1631,6 +1646,9 @@ impl Render for ResultsPanel {
                 can_translate,
                 Rc::new(move |_window, cx| {
                     bar_panel.update(cx, |this, cx| this.request_translate(cx));
+                }),
+                Rc::new(move |_window, cx| {
+                    settings_panel.update(cx, |this, cx| this.request_translation_settings(cx));
                 }),
             ));
         }
@@ -1669,7 +1687,9 @@ mod tests {
 
     use super::controls::ModelValue;
     use super::loading_bar::TRANSLATE_LOADING_BAR_SELECTOR;
-    use super::translate_bar::{TRANSLATE_BUTTON_SELECTOR, TranslatePayload};
+    use super::translate_bar::{
+        TRANSLATE_BUTTON_SELECTOR, TRANSLATE_SETTINGS_BUTTON_SELECTOR, TranslatePayload,
+    };
     use super::{
         FAILURES_ROW_SELECTOR, NEW_PROFILE_SELECTOR, RESULTS_PANEL_SELECTOR,
         RESULTS_TRANSLATION_SELECTOR, RETRY_FAILED_BUTTON_SELECTOR, ResultsPanel,
@@ -2436,6 +2456,42 @@ mod tests {
                 base: Some(ProfileId(0)),
                 target: TargetProfileSelection::AutoPlaceholder("Korean(auto)".to_string()),
             })]
+        );
+    }
+
+    /// Acceptance (RES-03, #448): the not-connected bar ends
+    /// with the legacy gear, and pressing it reports the
+    /// open-settings intent instead of leaving the sentence as
+    /// a dead end. The editor routes the intent to the shell.
+    #[gpui_kit::test]
+    fn not_connected_gear_requests_translation_settings(cx: &mut TestAppContext) {
+        let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let session =
+            cx.new(|_| easyscanlate_translation_session::TranslationSession::default());
+        assert!(
+            session.read_with(cx, |session, _cx| session.connected_ids().is_empty()),
+            "the default session holds no connection"
+        );
+        let (panel, mut vcx) = panel_with_session_on(cx, model, session);
+        panel.update(cx, |panel, cx| {
+            panel.set_mode(ResultsPanelMode::Translate, cx);
+        });
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds(TRANSLATE_BUTTON_SELECTOR).is_none(),
+            "a not-connected bar offers no Translate button"
+        );
+        let bounds = vcx
+            .debug_bounds(TRANSLATE_SETTINGS_BUTTON_SELECTOR)
+            .expect("the not-connected bar draws the settings gear");
+        let recorder = recorder_on(cx, &panel);
+        vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+
+        assert_eq!(
+            recorder.update(cx, |recorder, _cx| recorder.events.clone()),
+            vec![ResultsPanelEvent::TranslationSettingsRequested]
         );
     }
 
