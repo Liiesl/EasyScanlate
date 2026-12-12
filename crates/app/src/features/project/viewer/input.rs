@@ -575,7 +575,7 @@ mod tests {
         // padding, and outside.
         let track_point = point(
             thumb.track.origin.x + thumb.track.size.width / 2.0,
-            thumb.track.origin.y + thumb.track.size.height - 2.0,
+            thumb.track.origin.y + thumb.track.size.height - px(2.0),
         );
         assert_eq!(resolve_hit(&ctx, track_point), Some(HitRegion::ScrollbarTrack));
         assert_eq!(
