@@ -43,7 +43,11 @@
 //! WeakEntity captured at register_owner time. If the entity is
 //! gone (tab closed mid-run), the outcome is dropped and the
 //! queue slot still completes - weight is never leaked by a
-//! dead owner. Delivery happens before the slot completes, so
+//! dead owner. A threaded producer's channel close is itself
+//! delivered as the terminal `EngineOutcome::StreamClosed`
+//! before the slot completes, so a run whose producer exits
+//! early fails instead of waiting for units that never come.
+//! Delivery happens before the slot completes, so
 //! a handler may submit follow-up pipeline jobs into the freed
 //! capacity pattern legacy handlers used (complete-then-next
 //! dispatch runs after delivery returns).
@@ -112,6 +116,7 @@ enum Launch {
     Threaded {
         job_id: u64,
         owner: OwnerId,
+        kind: JobKind,
         rx: crate::services::bridge::BridgeReceiver<EngineOutcome>,
     },
 }
@@ -316,12 +321,21 @@ impl EngineDispatch {
                         this.finish_job(cx, job_id, Some(outcome));
                     })
                 }
-                Launch::Threaded { owner, mut rx, .. } => {
+                Launch::Threaded { owner, kind, mut rx, .. } => {
                     cx.spawn(async move |cx| {
                         while let Some(outcome) = rx.recv().await {
                             this.deliver(cx, owner, outcome);
                         }
-                        this.finish_job(cx, job_id, None);
+                        // The producer returned (or panicked):
+                        // the channel close is this job's
+                        // terminal outcome, so a run still
+                        // waiting on units fails instead of
+                        // hanging at pending > 0.
+                        this.finish_job(
+                            cx,
+                            job_id,
+                            Some(EngineOutcome::StreamClosed { job_id, owner, kind }),
+                        );
                     })
                 }
             };
@@ -344,12 +358,21 @@ impl EngineDispatch {
                         this.finish_job(cx, job_id, Some(outcome));
                     })
                 }
-                Launch::Threaded { owner, mut rx, .. } => {
+                Launch::Threaded { owner, kind, mut rx, .. } => {
                     cx.spawn(async move |cx| {
                         while let Some(outcome) = rx.recv().await {
                             this.deliver(cx, owner, outcome);
                         }
-                        this.finish_job(cx, job_id, None);
+                        // The producer returned (or panicked):
+                        // the channel close is this job's
+                        // terminal outcome, so a run still
+                        // waiting on units fails instead of
+                        // hanging at pending > 0.
+                        this.finish_job(
+                            cx,
+                            job_id,
+                            Some(EngineOutcome::StreamClosed { job_id, owner, kind }),
+                        );
                     })
                 }
             };
@@ -393,11 +416,12 @@ impl EngineDispatch {
                     Launch::Future { job_id, future }
                 }
                 PendingWork::Threaded(producer) => {
+                    let kind = job.kind;
                     let rx = spawn_thread_with_cancel(
                         move |tx, flag| producer(job.clone(), snapshot, tx, flag),
                         cancel,
                     );
-                    Launch::Threaded { job_id, owner, rx }
+                    Launch::Threaded { job_id, owner, kind, rx }
                 }
             });
         }
@@ -847,13 +871,70 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             probe.read_with(cx, |p, _cx| p.delivered.clone()),
-            vec![first.id, second.id],
-            "streamed outcome delivers, closed channel completes job one, job two dispatches"
+            vec![first.id, first.id, second.id],
+            "streamed outcome, then the channel-close outcome, deliver for job one; job two dispatches"
         );
         let pool = handle.lock();
         assert_eq!(pool.queue.used_weight(), 0);
         assert_eq!(pool.queue.pending_len(), 0);
     }
 
+    #[gpui_kit::test]
+    fn channel_close_delivers_the_terminal_stream_outcome(cx: &mut TestAppContext) {
+        struct CloseProbe {
+            closed: Vec<u64>,
+        }
 
+        let handle = EngineHandle::new();
+        let dispatch = EngineDispatch::new(handle.clone());
+        let owner = OwnerId(5);
+        let probe = cx.new(|_| CloseProbe { closed: Vec::new() });
+        let _registration = dispatch.register_owner(
+            owner,
+            probe.downgrade(),
+            |probe, outcome, _cx| {
+                if let EngineOutcome::StreamClosed { job_id, .. } = outcome {
+                    probe.closed.push(job_id);
+                }
+            },
+        );
+
+        // The producer exits before sending any unit: the channel
+        // close is the only terminal signal the owner receives.
+        let done = Arc::new(AtomicBool::new(false));
+        let done_in_producer = done.clone();
+        let (job, _guard) = cx.update(|cx| {
+            dispatch.submit_threaded(
+                cx,
+                owner,
+                JobKind::Segment,
+                font_snapshot(18),
+                move |_job, _snap, tx, _cancel| {
+                    // Close the channel before signaling so the
+                    // consumer never parks on an open channel
+                    // (the test scheduler forbids cross-thread
+                    // wake activity).
+                    drop(tx);
+                    done_in_producer.store(true, Ordering::SeqCst);
+                },
+            )
+        });
+        for _ in 0..5_000 {
+            if done.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(done.load(Ordering::SeqCst), "producer returned");
+
+        cx.run_until_parked();
+        assert_eq!(
+            probe.read_with(cx, |probe, _cx| probe.closed.clone()),
+            vec![job.id],
+            "the closed bridge channel delivers the terminal StreamClosed outcome"
+        );
+        let pool = handle.lock();
+        assert_eq!(pool.queue.used_weight(), 0);
+        assert_eq!(pool.queue.pending_len(), 0);
+    }
 }

@@ -55,6 +55,17 @@ pub enum EngineOutcome {
         owner: OwnerId,
         kind: JobKind,
     },
+    /// The threaded producer's channel closed: the job is
+    /// completing and will never send another outcome. A
+    /// streaming producer closes its channel on every exit,
+    /// including an early return or a panic; a run still
+    /// waiting on units must fail instead of waiting forever
+    /// (legacy `handle_stream_failed`, `src/app/segment.rs:546`).
+    StreamClosed {
+        job_id: u64,
+        owner: OwnerId,
+        kind: JobKind,
+    },
 }
 
 impl EngineOutcome {
@@ -62,18 +73,21 @@ impl EngineOutcome {
         match self {
             Self::EngineReady { job_id, .. } => *job_id,
             Self::UnitFinished { job_id, .. } => *job_id,
+            Self::StreamClosed { job_id, .. } => *job_id,
         }
     }
     pub fn owner(&self) -> OwnerId {
         match self {
             Self::EngineReady { owner, .. } => *owner,
             Self::UnitFinished { owner, .. } => *owner,
+            Self::StreamClosed { owner, .. } => *owner,
         }
     }
     pub fn kind(&self) -> JobKind {
         match self {
             Self::EngineReady { kind, .. } => *kind,
             Self::UnitFinished { kind, .. } => *kind,
+            Self::StreamClosed { kind, .. } => *kind,
         }
     }
 }

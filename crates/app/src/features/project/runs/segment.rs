@@ -30,7 +30,11 @@
 //! finishes at zero pending with the legacy final status
 //! strings. A fatal stream failure counts every remaining
 //! grid as failed and finishes once (legacy
-//! handle_stream_failed). Cancel drops the dispatch guard and
+//! handle_stream_failed). The dispatch service reports a
+//! producer that returns or panics before the last grid as
+//! EngineOutcome::StreamClosed, so a closed channel with
+//! grids still pending takes this path instead of leaving the
+//! run Running forever. Cancel drops the dispatch guard and
 //! registration: the producer flag stops the loop between
 //! grids, queued/running weight is freed by the dispatch
 //! service, and any late outcome is stale-rejected by run id.
@@ -441,9 +445,11 @@ impl SegmentRun {
     /// Dispatch sink: one outcome from the segment job.
     /// EngineReady Err is the engine build failing before any
     /// grid ran (legacy handle_engine_ready Err); UnitFinished
-    /// pops exactly one queued grid result. Outcomes for a
-    /// job other than the current guard's, or while the run
-    /// is not Running, are stale and dropped.
+    /// pops exactly one queued grid result; StreamClosed is the
+    /// producer's channel closing (every threaded job ends with
+    /// it) and fails the run while grids are still pending.
+    /// Outcomes for a job other than the current guard's, or
+    /// while the run is not Running, are stale and dropped.
     pub(crate) fn on_outcome(&mut self, outcome: EngineOutcome, cx: &mut Context<Self>) -> bool {
         if let Some(expected) = self.job_id
             && expected != outcome.job_id()
@@ -465,6 +471,21 @@ impl SegmentRun {
                     return false;
                 };
                 self.apply_grid_result(run_id, grid_outcome, &model, cx)
+            }
+            // The producer's channel closed: normal completion
+            // if nothing is pending, otherwise the grids it
+            // never reported are the fatal stream failure
+            // (legacy handle_stream_failed).
+            EngineOutcome::StreamClosed { .. } => {
+                let Some(model) = self.model.clone() else {
+                    return false;
+                };
+                self.fail_stream(
+                    self.run_id,
+                    "segment stream closed".to_string(),
+                    &model,
+                    cx,
+                )
             }
         }
     }
@@ -572,7 +593,9 @@ impl SegmentRun {
     /// Fatal stream failure between grids (legacy
     /// handle_stream_failed): every remaining grid counts as
     /// failed, the run finishes once with the running totals,
-    /// and already-committed deletions stay committed.
+    /// and already-committed deletions stay committed. The
+    /// dispatch sink routes a closed producer channel here
+    /// when the run still has pending grids.
     pub(crate) fn fail_stream(
         &mut self,
         run_id: u64,
@@ -855,6 +878,87 @@ mod tests {
             run.fail_stream(run_id, "again".to_string(), &model, cx)
         });
         assert!(!again);
+    }
+
+    /// Acceptance for #294: the producer returns before its last
+    /// grid, the bridge channel closes, and the run fails with
+    /// the legacy stream-failure status instead of hanging at
+    /// pending > 0 forever.
+    #[gpui_kit::test]
+    fn producer_exit_before_the_last_grid_fails_the_run(cx: &mut TestAppContext) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        let (model, run, image_id, ids) = setup(cx);
+        let run_id = begin_run(cx, &run, &model, 2);
+        let dispatch = EngineDispatch::new(EngineHandle::new());
+        let owner = OwnerId(1);
+        let _registration = dispatch.register_owner(owner, run.downgrade(), |run, outcome, cx| {
+            run.on_outcome(outcome, cx);
+        });
+        let inbox = run.update(cx, |run, _cx| {
+            run.inbox.clone().expect("begin installs the inbox")
+        });
+        let deleted = ids[1];
+        let done = Arc::new(AtomicBool::new(false));
+        let done_in_producer = done.clone();
+        let (job, guard) = cx.update(|cx| {
+            dispatch.submit_threaded(
+                cx,
+                owner,
+                JobKind::Segment,
+                SettingsSnapshot::new(easyscanlate_settings::Settings::default()),
+                move |job, _snapshot, tx, _cancel| {
+                    inbox
+                        .lock()
+                        .expect("segment inbox poisoned")
+                        .push_back(Ok((0, vec![(0, deleted)])));
+                    let _ = tx.send(EngineOutcome::UnitFinished {
+                        job_id: job.id,
+                        owner: job.owner,
+                        kind: job.kind,
+                    });
+                    // Grid one finished; grid two never will:
+                    // close the channel before signaling so the
+                    // consumer never parks on an open channel.
+                    drop(tx);
+                    done_in_producer.store(true, Ordering::SeqCst);
+                },
+            )
+        });
+        run.update(cx, |run, _cx| {
+            run.job_id = Some(job.id);
+            run.job_guard = Some(guard);
+        });
+        for _ in 0..5_000 {
+            if done.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(done.load(Ordering::SeqCst), "producer returned");
+
+        cx.run_until_parked();
+
+        assert!(
+            !run.update(cx, |run, _cx| run.is_running()),
+            "a closed producer channel must not leave the run Running"
+        );
+        assert!(!run.update(cx, |run, _cx| run.is_filtering()));
+        assert_eq!(
+            run.update(cx, |run, _cx| run.status().clone()),
+            SegmentRunStatus::Completed {
+                run_id,
+                removed: 1,
+                failed: 1,
+                total: 2,
+            }
+        );
+        assert_eq!(
+            model_status(cx, &model),
+            "SFX filter stream failed (segment stream closed): 1 removed, 1 of 2 grid(s) failed."
+        );
+        assert_eq!(visible_ids(cx, &model, image_id), vec![ids[0], ids[2], ids[3]]);
     }
 
     #[gpui_kit::test]
