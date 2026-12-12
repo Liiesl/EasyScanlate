@@ -24,9 +24,13 @@
 //! observing it and returns to Available for retry.
 //!
 //! Precedence (legacy update_popup should_show parity): the
-//! popup never covers onboarding, a pending close confirm, or
-//! an autosave prompt - those win - and it opens only once
-//! per request (the shell tracks the dialog id).
+//! popup never covers onboarding, a pending close confirm, an
+//! autosave prompt, the Settings dialog (Manage Models and
+//! Connect nest above it), the New Project dialog, the active
+//! project's loading splash, or an in-flight export - those
+//! win - and it opens only once per request (the shell tracks
+//! the dialog id). A popup that arrives while one of them is up
+//! waits in the flow and opens once the surface clears.
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
@@ -83,18 +87,44 @@ fn short_notes(notes: &str) -> String {
     out
 }
 
+/// Higher-precedence surfaces the popup must never stack over
+/// (legacy `update_popup::should_show`): a pending close confirm,
+/// an autosave prompt, incomplete onboarding, the Settings dialog
+/// (Manage Models and Connect are nested above it), the New Project
+/// dialog, or the active editor's loading/export overlays.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct UpdatePopupBlockers {
+    pub(crate) close_pending: bool,
+    pub(crate) autosave_prompt: bool,
+    pub(crate) onboarding_completed: bool,
+    pub(crate) settings_open: bool,
+    pub(crate) new_project_open: bool,
+    pub(crate) loading: bool,
+    pub(crate) exporting: bool,
+}
+
+impl UpdatePopupBlockers {
+    /// Whether any higher-precedence surface is up.
+    pub(crate) fn is_suppressed(&self) -> bool {
+        self.close_pending
+            || self.autosave_prompt
+            || !self.onboarding_completed
+            || self.settings_open
+            || self.new_project_open
+            || self.loading
+            || self.exporting
+    }
+}
+
 /// Pure popup gate (legacy should_show precedence): the flow
-/// requested the popup, no higher-precedence dialog state is
-/// pending (close confirm, autosave prompt, onboarding), and
+/// requested the popup, no higher-precedence surface is up, and
 /// the dialog is not already open.
 pub(crate) fn update_popup_should_open(
     popup_requested: bool,
-    close_pending: bool,
-    autosave_prompt: bool,
-    onboarding_completed: bool,
+    blockers: UpdatePopupBlockers,
     dialog_open: bool,
 ) -> bool {
-    popup_requested && !close_pending && !autosave_prompt && onboarding_completed && !dialog_open
+    popup_requested && !blockers.is_suppressed() && !dialog_open
 }
 
 /// Snapshot of the flow fields the dialog renders, cloned out
@@ -404,8 +434,8 @@ mod tests {
     use super::{
         NOTES_MAX_CHARS, UPDATE_APPLY_SELECTOR, UPDATE_BODY_SELECTOR, UPDATE_CANCEL_SELECTOR,
         UPDATE_DOWNLOAD_SELECTOR, UPDATE_FOOTNOTE_SELECTOR, UPDATE_LATER_SELECTOR,
-        UPDATE_NOTES_SELECTOR, short_notes, show_update_dialog, update_popup_should_open,
-        version_line,
+        UPDATE_NOTES_SELECTOR, UpdatePopupBlockers, short_notes, show_update_dialog,
+        update_popup_should_open, version_line,
     };
 
     struct Harness {
@@ -456,12 +486,74 @@ mod tests {
     fn popup_gate_follows_precedence() {
         // Requested, nothing pending, onboarding done, closed:
         // the only opening combination.
-        assert!(update_popup_should_open(true, false, false, true, false));
-        assert!(!update_popup_should_open(false, false, false, true, false));
-        assert!(!update_popup_should_open(true, true, false, true, false));
-        assert!(!update_popup_should_open(true, false, true, true, false));
-        assert!(!update_popup_should_open(true, false, false, false, false));
-        assert!(!update_popup_should_open(true, false, false, true, true));
+        let clear = UpdatePopupBlockers {
+            onboarding_completed: true,
+            ..UpdatePopupBlockers::default()
+        };
+        assert!(update_popup_should_open(true, clear, false));
+        assert!(!update_popup_should_open(false, clear, false));
+        assert!(!update_popup_should_open(true, clear, true));
+        // Onboarding incomplete suppresses on its own.
+        assert!(!update_popup_should_open(
+            true,
+            UpdatePopupBlockers::default(),
+            false
+        ));
+
+        // Every higher-precedence surface suppresses the popup on
+        // its own (legacy update_popup::should_show): close
+        // confirm, autosave prompt, Settings (Manage Models and
+        // Connect nest above it), New Project, loading, export.
+        let blockers: [(&str, UpdatePopupBlockers); 6] = [
+            (
+                "close confirm",
+                UpdatePopupBlockers {
+                    close_pending: true,
+                    ..clear
+                },
+            ),
+            (
+                "autosave prompt",
+                UpdatePopupBlockers {
+                    autosave_prompt: true,
+                    ..clear
+                },
+            ),
+            (
+                "Settings",
+                UpdatePopupBlockers {
+                    settings_open: true,
+                    ..clear
+                },
+            ),
+            (
+                "New Project",
+                UpdatePopupBlockers {
+                    new_project_open: true,
+                    ..clear
+                },
+            ),
+            (
+                "loading project",
+                UpdatePopupBlockers {
+                    loading: true,
+                    ..clear
+                },
+            ),
+            (
+                "export",
+                UpdatePopupBlockers {
+                    exporting: true,
+                    ..clear
+                },
+            ),
+        ];
+        for (surface, blocked) in blockers {
+            assert!(
+                !update_popup_should_open(true, blocked, false),
+                "{surface} must suppress the update popup"
+            );
+        }
     }
 
     #[test]

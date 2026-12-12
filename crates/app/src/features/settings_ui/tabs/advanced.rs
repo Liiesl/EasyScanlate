@@ -1337,9 +1337,14 @@ impl AdvancedTab {
                             .debug_selector(|| DOWNLOAD_UPDATE_SELECTOR.to_string())
                             .primary()
                             .label("Download")
+                            // DL-06: the card starts the download in
+                            // place (legacy settings card parity).
+                            // The update popup is suppressed while
+                            // Settings is open, so only requesting
+                            // it here would leave the card inert.
                             .on_click(cx.listener(move |_this, _event, _window, cx| {
                                 let _ = download_flow.downgrade().update(cx, |flow, cx| {
-                                    flow.request_popup(cx);
+                                    flow.start_download(cx);
                                 });
                             })),
                     );
@@ -1576,7 +1581,8 @@ mod tests {
         EXPORT_PROFILE_SELECTOR, EXPORT_TRANSLATION_SELECTOR, IMPORT_NAME_SELECTOR,
         IMPORT_TARGET_SELECTOR, IMPORT_TRANSLATION_SELECTOR, MODELS_PATH_SELECTOR,
         PathExpectation, PathValidation, STUB_DETAIL, STUB_TITLE, TRANSFER_CARD_SELECTOR,
-        TRANSFER_STATUS_SELECTOR, DOWNLOAD_UPDATE_SELECTOR, UPDATES_CARD_SELECTOR,
+        CANCEL_UPDATE_SELECTOR, DOWNLOAD_UPDATE_SELECTOR, TRANSFER_STATUS_SELECTOR,
+        UPDATES_CARD_SELECTOR,
         UpdateCheckStatus, AdvancedTab, diagnostics_text, transfer_status_is_error,
         transfer_status_line, update_status_text, validate_path, validation_message,
     };
@@ -1998,6 +2004,51 @@ mod tests {
                 UpdatePhase::Disabled
             );
         }
+    }
+
+    /// DL-06 (#431): the Updates card starts the download in
+    /// place (legacy settings card parity) instead of only asking
+    /// the shell for the update popup, which is suppressed while
+    /// Settings is open.
+    #[gpui_kit::test]
+    fn wired_flow_download_action_starts_the_download_in_place(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton};
+
+        let (tab, _settings, vcx) = mount_tab!(cx, true);
+        let flow =
+            vcx.update(|_window, cx| cx.new(|_| UpdateFlow::new(UpdaterHandle::new())));
+        vcx.update(|_window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.set_update_flow(flow.clone(), cx);
+                tab.set_section(SettingsTab::Updates, cx);
+            });
+            flow.update(cx, |flow, _cx| {
+                flow.seed_available_for_test(UpdateDescriptor {
+                    version: "9.9.9".to_string(),
+                    notes: None,
+                });
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let download = vcx
+            .debug_bounds(DOWNLOAD_UPDATE_SELECTOR)
+            .expect("Download action drawn for the seeded update");
+        vcx.simulate_mouse_down(download.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(download.center(), MouseButton::Left, Modifiers::default());
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert!(
+            matches!(
+                flow.read_with(vcx, |flow, _cx| flow.phase().clone()),
+                UpdatePhase::Downloading { .. }
+            ),
+            "the card starts the download instead of only requesting the popup"
+        );
+        assert!(
+            vcx.debug_bounds(CANCEL_UPDATE_SELECTOR).is_some(),
+            "the in-place download exposes its Cancel action in the card"
+        );
     }
 
     #[gpui_kit::test]

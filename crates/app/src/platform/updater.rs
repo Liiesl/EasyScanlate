@@ -328,8 +328,8 @@ impl UpdateMachine {
 
     /// Land a finished check if it belongs to the current
     /// generation's in-flight check. Auto-check successes
-    /// request the popup; manual successes wait for an explicit
-    /// request (the Updates card shows availability first).
+    /// request the popup; manual successes surface in the Updates
+    /// card only (its Download starts the download in place).
     /// A failed re-check retains any pending descriptor so the
     /// earlier update stays downloadable.
     pub(crate) fn finish_check(&mut self, generation: u64, outcome: CheckOutcome) -> bool {
@@ -472,27 +472,6 @@ impl UpdateMachine {
     /// the update stays offered in Settings).
     pub(crate) fn dismiss_popup(&mut self) {
         self.popup_requested = false;
-    }
-
-    /// Ask the shell to host the popup (Updates card Download
-    /// button). Only phases with something to show qualify.
-    pub(crate) fn request_popup(&mut self) -> bool {
-        let qualifies = matches!(
-            self.phase,
-            UpdatePhase::Available
-                | UpdatePhase::Downloading { .. }
-                | UpdatePhase::ReadyToRestart
-        ) || matches!(
-            &self.phase,
-            UpdatePhase::Failed {
-                phase: FailurePhase::Download | FailurePhase::Apply,
-                ..
-            }
-        );
-        if qualifies {
-            self.popup_requested = true;
-        }
-        qualifies
     }
 }
 
@@ -786,15 +765,6 @@ impl UpdateFlow {
         cx.notify();
     }
 
-    /// Ask the shell to host the popup (see machine).
-    pub(crate) fn request_popup(&mut self, cx: &mut Context<Self>) -> bool {
-        let requested = self.machine.request_popup();
-        if requested {
-            cx.notify();
-        }
-        requested
-    }
-
     /// Seed an Available state for dialog/flow tests (no
     /// network, no Velopack info on real builds). The pending
     /// info exists only where the stub UpdateInfo can be
@@ -888,14 +858,10 @@ mod tests {
     }
 
     #[test]
-    fn manual_check_success_waits_for_a_popup_request() {
+    fn manual_check_success_waits_in_the_card() {
         let machine = available_machine(CheckSource::Manual);
         assert_eq!(*machine.phase(), UpdatePhase::Available);
         assert!(!machine.popup_requested(), "manual finds wait in the card");
-
-        let mut machine = machine;
-        assert!(machine.request_popup());
-        assert!(machine.popup_requested());
     }
 
     #[test]
@@ -1025,7 +991,6 @@ mod tests {
         machine.dismiss_popup();
         assert!(!machine.popup_requested());
         assert_eq!(machine.descriptor().map(|d| d.version.as_str()), Some("1.2.0"));
-        assert!(machine.request_popup(), "the card can re-open it");
     }
 
     #[test]
