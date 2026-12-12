@@ -8,8 +8,9 @@
 // The error-dialog service (errors.rs, #159) is consumed by
 // the feature failure paths (io open/save, translation
 // exchange, Save All, pipeline engine failures) and its
-// mounted tests; the direct-window entry points are test-only,
-// so the allow stays (the settings_state seam precedent).
+// mounted tests; the direct-window entry points exist for
+// those tests, and production paths use the active-window
+// entry points.
 pub(crate) mod errors;
 pub(crate) mod file_drop;
 pub(crate) mod single_instance;
