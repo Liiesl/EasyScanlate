@@ -1394,7 +1394,11 @@ impl HomeView {
         editor.into_any_element()
     }
 
-    fn render_main_column(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_main_column(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let rows = self.snapshot.visible_rows(&self.selection);
         let show_series = matches!(self.selection, HomeSelection::Recent);
         let title: SharedString = match &self.selection {
@@ -1663,7 +1667,7 @@ impl Render for HomeView {
                 on_open_project,
                 on_settings,
             ))
-            .child(self.render_main_column(cx))
+            .child(self.render_main_column(window, cx))
     }
 }
 

@@ -3005,8 +3005,11 @@ mod tests {
         vcx.run_until_parked();
 
         assert_eq!(
-            model.read_with(&vcx, |model, _cx| model.project().series()),
-            Some("Solo Leveling"),
+            model.read_with(&vcx, |model, _cx| model
+                .project()
+                .series()
+                .map(str::to_owned)),
+            Some("Solo Leveling".to_string()),
             "the open tab takes the Home reassignment"
         );
         assert!(
