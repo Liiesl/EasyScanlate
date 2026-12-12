@@ -145,6 +145,7 @@
 pub(crate) mod aurora;
 pub(crate) mod close_guard;
 pub(crate) mod commands;
+pub(crate) mod export_progress;
 pub(crate) mod loading_splash;
 pub(crate) mod menus;
 // The services bundle's individual handles are consumed by
@@ -199,6 +200,7 @@ use crate::features::project::editor_view::ProjectEditor;
 use crate::features::project::engine_wiring::EngineWiring;
 use crate::features::project::model::ProjectModel;
 use crate::features::project::project_settings::project_title;
+use crate::features::project::runs::export::ExportOverlayState;
 use crate::features::settings_ui::SettingsView;
 use crate::platform::errors::{
     ErrorDialogSpec, ErrorRetry, show_error_dialog_with_retry_on_active_window,
@@ -206,6 +208,7 @@ use crate::platform::errors::{
 use crate::preflight::PreflightOutcome;
 use self::aurora::{AuroraBackdrop, AuroraCache, logical_size};
 use self::commands::ShellTabPolicy;
+use self::export_progress::ExportOverlay;
 use self::loading_splash::OpenSplash;
 use crate::platform::updater::UpdateFlow;
 use self::services::ShellServices;
@@ -2514,6 +2517,19 @@ impl AppShell {
         Some((model.status().clone(), model.load_generation()))
     }
 
+    /// Raster-export progress state (SH-02, #324): the active editor
+    /// tab's in-flight manual export counters and destination, or
+    /// None when nothing is exporting. Iced gated its overlay on the
+    /// active non-Home tab's own `exporting` flag (loading took
+    /// precedence), so switching to Home hides the card without
+    /// cancelling the run.
+    fn export_overlay(&self, cx: &App) -> Option<ExportOverlayState> {
+        if self.gated_active_view() != ActiveView::Editor {
+            return None;
+        }
+        self.active_project_editor().read(cx).export_overlay(cx)
+    }
+
     /// Open the settings dialog through the window's Root layer
     /// (P3-06, #109), with the title-bar Settings button as the
     /// invoking control whose focus is restored on close. The
@@ -2731,6 +2747,29 @@ impl Render for AppShell {
         // title strip has no hitbox, so the tab bar stays live.
         if let Some((status, generation)) = self.open_splash(cx) {
             root = root.child(OpenSplash::new(status, generation));
+        }
+        // Raster-export progress overlay (SH-02, #324): block the
+        // editor while the active tab's manual export runs, with the
+        // legacy counts, bar, percent, folder and Cancel. Loading
+        // wins when both, as the Iced view gated `is_exporting` on
+        // `!is_loading`.
+        if self.open_splash(cx).is_none()
+            && let Some(state) = self.export_overlay(cx)
+        {
+            let folder = state
+                .folder
+                .as_ref()
+                .map(|folder| folder.display().to_string().into());
+            root = root.child(
+                ExportOverlay::new(state.done, state.total, state.failed, folder).on_cancel(
+                    cx.listener(|this, _event, _window, cx| {
+                        if this.gated_active_view() == ActiveView::Editor {
+                            this.active_project_editor()
+                                .update(cx, |editor, cx| editor.cancel_export(cx));
+                        }
+                    }),
+                ),
+            );
         }
         root
     }
@@ -3000,6 +3039,112 @@ mod tests {
             cx.debug_bounds(SPLASH_CARD_SELECTOR).is_none(),
             "a resolved load leaves no splash"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Raster-export overlay (SH-02 / #324): while the active tab's
+    /// manual export runs, the shell draws the legacy card (status,
+    /// percent, folder, Cancel) over a blocking scrim. Cancel stops the
+    /// run, unmounts the card and reports the legacy status line.
+    #[gpui_kit::test]
+    fn export_overlay_draws_progress_and_cancel_stops_the_run(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton};
+
+        use super::export_progress::{
+            EXPORT_CANCEL_SELECTOR, EXPORT_CARD_SELECTOR, EXPORT_FOLDER_SELECTOR,
+            EXPORT_PERCENT_SELECTOR, EXPORT_PROGRESS_SELECTOR, EXPORT_SCRIM_SELECTOR,
+            EXPORT_STATUS_SELECTOR,
+        };
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, _cx| window.activate_window());
+        shell.update(&mut vcx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx);
+            shell.set_active_view(ActiveView::Editor, cx);
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-shell-export-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        let editor = shell.read_with(&*vcx, |shell, _cx| shell.project_editor().clone());
+        let model = editor.read_with(&*vcx, |editor, cx| editor.model().clone());
+        model.update(&mut vcx, |model, cx| {
+            // Missing sources fail per page at export time, so the
+            // run stays in flight until the test cancels it.
+            for name in ["missing-a.png", "missing-b.png"] {
+                model.add_image(dir.join(name).display().to_string(), 10.0, 10.0, cx);
+            }
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let out = dir.join("out");
+        editor.update(&mut vcx, |editor, cx| {
+            editor
+                .start_export(out.clone(), cx)
+                .expect("manual export starts");
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let card = vcx
+            .debug_bounds(EXPORT_CARD_SELECTOR)
+            .expect("export card is drawn");
+        let scrim = vcx
+            .debug_bounds(EXPORT_SCRIM_SELECTOR)
+            .expect("export scrim is drawn");
+        let status = vcx
+            .debug_bounds(EXPORT_STATUS_SELECTOR)
+            .expect("export status line is drawn");
+        assert!(vcx.debug_bounds(EXPORT_PROGRESS_SELECTOR).is_some());
+        assert!(vcx.debug_bounds(EXPORT_PERCENT_SELECTOR).is_some());
+        assert!(vcx.debug_bounds(EXPORT_FOLDER_SELECTOR).is_some());
+        let cancel = vcx
+            .debug_bounds(EXPORT_CANCEL_SELECTOR)
+            .expect("export Cancel button is drawn");
+
+        // The card sits centered over the content; its lines paint
+        // inside it, as the Iced column did.
+        assert!(
+            f32::from(status.origin.y) >= f32::from(card.origin.y)
+                && f32::from(status.origin.y)
+                    < f32::from(card.origin.y) + f32::from(card.size.height),
+            "the status line paints inside the card"
+        );
+        assert!(
+            f32::from(cancel.origin.y) >= f32::from(card.origin.y)
+                && f32::from(cancel.origin.y) + f32::from(cancel.size.height)
+                    <= f32::from(card.origin.y) + f32::from(card.size.height),
+            "Cancel paints inside the card"
+        );
+        assert!(
+            f32::from(scrim.origin.y) >= f32::from(gpui_kit::component::TITLE_BAR_HEIGHT),
+            "the export scrim leaves the title bar band interactive"
+        );
+
+        vcx.simulate_mouse_down(cancel.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(cancel.center(), MouseButton::Left, Modifiers::default());
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert!(
+            vcx.debug_bounds(EXPORT_CARD_SELECTOR).is_none(),
+            "Cancel unmounts the export card"
+        );
+        assert!(
+            !editor.read_with(&*vcx, |editor, cx| editor.export_running(cx)),
+            "Cancel stops the run"
+        );
+        model.read_with(&*vcx, |model, _cx| {
+            assert_eq!(
+                model.status().as_str(),
+                "Export cancelled.",
+                "Cancel reports the legacy status line"
+            );
+        });
 
         let _ = std::fs::remove_dir_all(&dir);
     }

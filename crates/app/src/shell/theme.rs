@@ -175,6 +175,14 @@ pub(crate) fn splash_warning() -> Hsla {
     hsla(SPLASH_WARNING_RGBA)
 }
 
+/// Iced export overlay destination line: rgb(100, 116, 139).
+const EXPORT_FOLDER_RGBA: [u8; 4] = [100, 116, 139, 255];
+
+/// Destination folder line on the export progress overlay.
+pub(crate) fn export_folder_text() -> Hsla {
+    hsla(EXPORT_FOLDER_RGBA)
+}
+
 /// Manual-mode banner border (the lighter legacy card edge).
 pub(crate) fn manual_banner_border() -> Hsla {
     hsla(MANUAL_BANNER_BORDER_RGBA)

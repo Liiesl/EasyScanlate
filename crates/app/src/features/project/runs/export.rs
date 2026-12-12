@@ -1088,6 +1088,20 @@ pub(crate) fn export_status_line(status: &ExportRunStatus, folder: &Path) -> Str
     }
 }
 
+/// In-flight manual export reading for the shell progress overlay
+/// (SH-02, #324): the legacy `exporting` card's counters and
+/// destination folder. Taken only while the run is Running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExportOverlayState {
+    pub(crate) done: usize,
+    pub(crate) total: usize,
+    pub(crate) failed: usize,
+    /// Destination folder of the current dispatch (legacy
+    /// `export_folder`); set by `start` before the status flips to
+    /// Running.
+    pub(crate) folder: Option<PathBuf>,
+}
+
 /// The export-run entity owned by the project editor (or the
 /// pipeline in #154). Data-only (no Render): the editor
 /// observes it for the command policy and status, reads its
@@ -1149,6 +1163,27 @@ impl ExportRun {
 
     pub(crate) fn is_running(&self) -> bool {
         matches!(self.status, ExportRunStatus::Running { .. })
+    }
+
+    /// The shell progress overlay's reading of the run (SH-02, #324):
+    /// live counters and folder while Running, None otherwise. The
+    /// legacy overlay gated on the tab's `exporting` flag, which only
+    /// covered the in-flight stream.
+    pub(crate) fn overlay_state(&self) -> Option<ExportOverlayState> {
+        match self.status {
+            ExportRunStatus::Running {
+                total,
+                done,
+                failed,
+                ..
+            } => Some(ExportOverlayState {
+                done,
+                total,
+                failed,
+                folder: self.folder.clone(),
+            }),
+            _ => None,
+        }
     }
 
     fn mint_run_id(&mut self) -> u64 {
