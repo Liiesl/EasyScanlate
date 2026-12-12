@@ -32,8 +32,9 @@ use crate::features::project::commands::{
     DeleteEntry, EnterManualInpaint, EnterManualOcr, ExportProject, ManualCancel, ManualStart,
     OpenProject, ProjectCommand, ProjectCommandPolicy, RetranslateEntry, ReorderEntries,
     RevertTransform, SaveProject, SetViewMode, StartOcr, StopOcr, ToggleInpaintLayer,
-    ToggleOverlayText, Translate, EditorManualMode, EditorViewMode,
+    ToggleOverlayText, Translate, EditorViewMode,
 };
+use crate::features::project::toolbar::ManualToolMode;
 
 /// Install the native menu bar built from the current policies.
 /// Call only after the key bindings are registered (see the
@@ -118,10 +119,10 @@ fn view_menu(project: &ProjectCommandPolicy) -> Menu {
         .disabled(!item_enabled(project, ProjectCommand::SetViewMode)),
         MenuItem::separator(),
         MenuItem::action("Manual Inpaint", EnterManualInpaint)
-            .checked(project.manual_mode() == Some(EditorManualMode::Inpaint))
+            .checked(project.manual_mode() == ManualToolMode::Inpaint)
             .disabled(!item_enabled(project, ProjectCommand::EnterManualInpaint)),
         MenuItem::action("Manual OCR", EnterManualOcr)
-            .checked(project.manual_mode() == Some(EditorManualMode::Ocr))
+            .checked(project.manual_mode() == ManualToolMode::Ocr)
             .disabled(!item_enabled(project, ProjectCommand::EnterManualOcr)),
         MenuItem::action("Manual Start", ManualStart)
             .disabled(!item_enabled(project, ProjectCommand::ManualStart)),
@@ -158,8 +159,9 @@ mod tests {
     use super::{install_menus, menu_bar};
     use crate::bootstrap::init_app;
     use crate::features::project::commands::{
-        EditorManualMode, EditorViewMode, ProjectCommandPolicy, ProjectCommandSnapshot,
+        EditorViewMode, ProjectCommandPolicy, ProjectCommandSnapshot,
     };
+    use crate::features::project::toolbar::ManualToolMode;
     use crate::shell::commands::ShellTabPolicy;
 
     fn item<'a>(menus: &'a [Menu], menu_name: &str, label: &str) -> &'a MenuItem {
@@ -249,7 +251,7 @@ mod tests {
     fn menu_bar_reflects_manual_mode() {
         let project = ProjectCommandPolicy::from_snapshot(ProjectCommandSnapshot {
             has_images: true,
-            manual_mode: Some(EditorManualMode::Ocr),
+            manual_mode: ManualToolMode::Ocr,
             ..ProjectCommandSnapshot::default()
         });
         let menus = menu_bar(&project, &ShellTabPolicy::default());

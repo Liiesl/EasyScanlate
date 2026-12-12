@@ -41,6 +41,7 @@ use easyscanlate_model::{EntryId, ImageId};
 use gpui_kit::*;
 
 use super::editor_view::ProjectEditor;
+use super::toolbar::ManualToolMode;
 
 /// Key context carried by the focused editor region. Bindings
 /// registered for this context are eligible only while focus is
@@ -94,17 +95,6 @@ pub(crate) struct SetViewMode {
     pub(crate) mode: EditorViewMode,
 }
 
-/// Persistent manual-selection mode (legacy ManualMode): drags
-/// accumulate rubber bands until ManualStart / ManualCancel.
-/// The pending selections themselves belong to the viewer
-/// sibling; the editor owns only which mode is active (plan
-/// section 4.2 cross-cutting coordination state).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EditorManualMode {
-    Inpaint,
-    Ocr,
-}
-
 /// A project command whose handling this editor cannot finish
 /// itself, reported to subscribers (the shell) as an event.
 /// Editor-local commands do not appear here: their handlers
@@ -123,7 +113,7 @@ pub(crate) enum ProjectCommandEvent {
     /// Run the pending manual selections (viewer/run sibling
     /// consumes). Legacy parity: the manual mode stays active
     /// after a start; only ManualCancel exits it.
-    ManualStartRequested { mode: EditorManualMode },
+    ManualStartRequested { mode: ManualToolMode },
     /// Export the project (export run consumes).
     ExportProjectRequested,
 }
@@ -164,7 +154,7 @@ pub(crate) struct ProjectCommandSnapshot {
     pub has_visible_entries: bool,
     pub has_selection: bool,
     pub selection_has_transform: bool,
-    pub manual_mode: Option<EditorManualMode>,
+    pub manual_mode: ManualToolMode,
     /// Run-state inputs. No run entity exists yet, so the
     /// editor-derived snapshot always carries false here; the
     /// fields (and the Stop-command rules they enable) are the
@@ -184,7 +174,7 @@ impl Default for ProjectCommandSnapshot {
             has_visible_entries: false,
             has_selection: false,
             selection_has_transform: false,
-            manual_mode: None,
+            manual_mode: ManualToolMode::None,
             ocr_running: false,
             translate_running: false,
             export_running: false,
@@ -229,7 +219,7 @@ impl ProjectCommandPolicy {
         self.snapshot.view_mode
     }
 
-    pub(crate) fn manual_mode(&self) -> Option<EditorManualMode> {
+    pub(crate) fn manual_mode(&self) -> ManualToolMode {
         self.snapshot.manual_mode
     }
 
@@ -239,29 +229,31 @@ impl ProjectCommandPolicy {
         match command {
             ProjectCommand::SaveProject => s.has_images,
             ProjectCommand::OpenProject => true,
-            ProjectCommand::StartOcr => s.has_images && !s.ocr_running && s.manual_mode.is_none(),
+            ProjectCommand::StartOcr => {
+                s.has_images && !s.ocr_running && s.manual_mode == ManualToolMode::None
+            }
             ProjectCommand::StopOcr => s.ocr_running,
             ProjectCommand::Translate => {
-                s.has_visible_entries && !s.translate_running && s.manual_mode.is_none()
+                s.has_visible_entries && !s.translate_running && s.manual_mode == ManualToolMode::None
             }
             ProjectCommand::RetranslateEntry => s.has_selection && !s.translate_running,
             ProjectCommand::ToggleOverlayText => s.has_images,
             ProjectCommand::ToggleInpaintLayer => s.has_images,
-            ProjectCommand::SetViewMode => s.has_images && s.manual_mode.is_none(),
+            ProjectCommand::SetViewMode => s.has_images && s.manual_mode == ManualToolMode::None,
             ProjectCommand::EnterManualInpaint => {
                 s.has_images
-                    && s.manual_mode != Some(EditorManualMode::Inpaint)
+                    && s.manual_mode != ManualToolMode::Inpaint
                     && !s.ocr_running
                     && !s.translate_running
             }
             ProjectCommand::EnterManualOcr => {
                 s.has_images
-                    && s.manual_mode != Some(EditorManualMode::Ocr)
+                    && s.manual_mode != ManualToolMode::Ocr
                     && !s.ocr_running
                     && !s.translate_running
             }
-            ProjectCommand::ManualStart => s.manual_mode.is_some(),
-            ProjectCommand::ManualCancel => s.manual_mode.is_some(),
+            ProjectCommand::ManualStart => s.manual_mode != ManualToolMode::None,
+            ProjectCommand::ManualCancel => s.manual_mode != ManualToolMode::None,
             ProjectCommand::ReorderEntries => s.has_visible_entries,
             ProjectCommand::DeleteEntry => s.has_selection,
             ProjectCommand::RevertTransform => s.has_selection && s.selection_has_transform,
@@ -363,11 +355,9 @@ impl ProjectEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_enabled(ProjectCommand::StartOcr, cx) {
-            cx.propagate();
-            return;
-        }
-        cx.emit(ProjectCommandEvent::StartOcrRequested);
+        // Delegates to start_ocr, the seam the actions bar
+        // button also calls: one policy gate, one emit.
+        self.start_ocr(cx);
     }
 
     pub(crate) fn on_action_stop_ocr(
@@ -376,11 +366,9 @@ impl ProjectEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_enabled(ProjectCommand::StopOcr, cx) {
-            cx.propagate();
-            return;
-        }
-        cx.emit(ProjectCommandEvent::StopOcrRequested);
+        // Delegates to stop_ocr, the seam the actions bar also
+        // calls: one policy gate, one emit.
+        self.stop_ocr(cx);
     }
 
     pub(crate) fn on_action_translate(
@@ -467,7 +455,7 @@ impl ProjectEditor {
             cx.propagate();
             return;
         }
-        self.enter_manual_mode(EditorManualMode::Inpaint, cx);
+        self.enter_manual_mode(ManualToolMode::Inpaint, cx);
     }
 
     pub(crate) fn on_action_enter_manual_ocr(
@@ -480,7 +468,7 @@ impl ProjectEditor {
             cx.propagate();
             return;
         }
-        self.enter_manual_mode(EditorManualMode::Ocr, cx);
+        self.enter_manual_mode(ManualToolMode::Ocr, cx);
     }
 
     pub(crate) fn on_action_manual_start(
@@ -496,9 +484,8 @@ impl ProjectEditor {
         // Legacy parity: starting runs the pending selections
         // but the mode stays active (the run consumer owns the
         // selections; editor state does not change here).
-        if let Some(mode) = self.manual_mode() {
-            cx.emit(ProjectCommandEvent::ManualStartRequested { mode });
-        }
+        let mode = self.manual_mode();
+        cx.emit(ProjectCommandEvent::ManualStartRequested { mode });
     }
 
     pub(crate) fn on_action_manual_cancel(
@@ -607,7 +594,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
 
     use super::{
-        DeleteEntry, EditorManualMode, EditorViewMode, EnterManualInpaint, ManualCancel,
+        DeleteEntry, EditorViewMode, EnterManualInpaint, ManualCancel,
         ProjectCommand, ProjectCommandPolicy, ProjectCommandSnapshot,
         SetViewMode, ToggleOverlayText, bind_keys,
     };
@@ -615,6 +602,7 @@ mod tests {
     use crate::features::project::editor_view::ProjectEditor;
     use crate::features::project::fake::{FakeProject, populate_fake_project};
     use crate::features::project::model::ProjectModel;
+    use crate::features::project::toolbar::ManualToolMode;
 
     fn fake_model(cx: &mut TestAppContext) -> (Entity<ProjectModel>, FakeProject) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
@@ -691,7 +679,7 @@ mod tests {
         assert!(transformed.is_enabled(ProjectCommand::RevertTransform));
 
         let manual = ProjectCommandPolicy::from_snapshot(ProjectCommandSnapshot {
-            manual_mode: Some(EditorManualMode::Inpaint),
+            manual_mode: ManualToolMode::Inpaint,
             ..ProjectCommandSnapshot {
                 has_images: true,
                 has_visible_entries: true,
@@ -821,7 +809,7 @@ mod tests {
         assert_eq!(editor.read_with(cx, |e, _cx| e.view_mode()), EditorViewMode::Compare);
 
         dispatch(cx, &editor, &EnterManualInpaint);
-        assert_eq!(editor.read_with(cx, |e, _cx| e.manual_mode()), Some(EditorManualMode::Inpaint));
+        assert_eq!(editor.read_with(cx, |e, _cx| e.manual_mode()), ManualToolMode::Inpaint);
         assert_eq!(
             editor.read_with(cx, |e, _cx| e.view_mode()),
             EditorViewMode::View,
@@ -836,7 +824,7 @@ mod tests {
         assert_eq!(editor.read_with(cx, |e, _cx| e.view_mode()), EditorViewMode::View);
 
         dispatch(cx, &editor, &ManualCancel);
-        assert_eq!(editor.read_with(cx, |e, _cx| e.manual_mode()), None);
+        assert_eq!(editor.read_with(cx, |e, _cx| e.manual_mode()), ManualToolMode::None);
         assert_eq!(
             editor.read_with(cx, |e, _cx| e.view_mode()),
             EditorViewMode::Compare,
