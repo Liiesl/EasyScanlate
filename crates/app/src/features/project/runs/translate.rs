@@ -114,6 +114,9 @@ pub(crate) enum TranslateRunStatus {
         run_id: u64,
         message: String,
     },
+    /// Test-only: no production path cancels a translation run
+    /// (the retry/close flows drop the task instead).
+    #[cfg(test)]
     Cancelled {
         run_id: u64,
     },
@@ -136,6 +139,7 @@ pub(crate) enum TranslateRunEvent {
         run_id: u64,
         message: String,
     },
+    #[cfg(test)]
     Cancelled {
         run_id: u64,
     },
@@ -180,11 +184,13 @@ impl TranslateRun {
 
     /// The current (or last) run id. Zero before the first
     /// dispatch; a completion is current only while the run
-    /// is Running under this id.
+    /// is Running under this id. Test-only reader.
+    #[cfg(test)]
     pub(crate) fn run_id(&self) -> u64 {
         self.run_id
     }
 
+    #[cfg(test)]
     pub(crate) fn status(&self) -> &TranslateRunStatus {
         &self.status
     }
@@ -311,7 +317,8 @@ impl TranslateRun {
     /// handle cancels the work and clearing the pending plan
     /// makes any late completion stale. A no-op status-wise
     /// when idle/completed (the completed task handle is
-    /// dropped either way).
+    /// dropped either way). Test-only: no production caller.
+    #[cfg(test)]
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         self.task = None;
         if let TranslateRunStatus::Running { run_id, .. } = self.status {

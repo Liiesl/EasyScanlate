@@ -753,6 +753,7 @@ pub(crate) struct InpaintRun {
     repaint_replaces: Option<(ImageId, InpaintId, [f32; 4])>,
     applied: usize,
     failed: usize,
+    #[cfg(test)]
     failures: Vec<InpaintJobFailure>,
 }
 
@@ -779,6 +780,7 @@ impl InpaintRun {
             repaint_replaces: None,
             applied: 0,
             failed: 0,
+            #[cfg(test)]
             failures: Vec::new(),
         }
     }
@@ -802,6 +804,8 @@ impl InpaintRun {
     }
 
     /// Per-unit failures of the current/last dispatch.
+    /// Test-only: production reports failures as events.
+    #[cfg(test)]
     pub(crate) fn failures(&self) -> &[InpaintJobFailure] {
         &self.failures
     }
@@ -847,6 +851,7 @@ impl InpaintRun {
             return;
         }
         let run_id = self.run_id;
+        #[cfg(test)]
         self.failures.clear();
         self.status = InpaintRunStatus::Failed {
             run_id,
@@ -874,6 +879,7 @@ impl InpaintRun {
         let run_id = self.mint_run_id();
         self.applied = 0;
         self.failed = 0;
+        #[cfg(test)]
         self.failures.clear();
         self.repaint_replaces = None;
         self.active_snapshot = Some(snapshot.clone());
@@ -1227,9 +1233,10 @@ impl InpaintRun {
                         self.commit_patch(patch, cx);
                     }
                 }
-                PatchItem::JobFailed(failure) => {
+                PatchItem::JobFailed(_failure) => {
                     self.failed += 1;
-                    self.failures.push(failure);
+                    #[cfg(test)]
+                    self.failures.push(_failure);
                 }
                 PatchItem::Failed(message) => {
                     terminal = Some(message);

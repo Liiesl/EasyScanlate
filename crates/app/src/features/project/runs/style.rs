@@ -88,6 +88,8 @@ struct StyleUnitResult {
 
 /// One entry's classification failure, retained after a run
 /// so the editor can surface it and retry exactly that entry.
+/// Test-only: production reports failures as events.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StyleFailure {
     pub(crate) image_id: ImageId,
@@ -209,6 +211,7 @@ pub(crate) struct StyleRun {
     status: StyleRunStatus,
     applied: usize,
     failed: usize,
+    #[cfg(test)]
     failures: Vec<StyleFailure>,
     /// Entries already classified (legacy JobTracker done
     /// set, stable-id keyed): bulk runs skip these, manual
@@ -237,6 +240,7 @@ impl StyleRun {
             status: StyleRunStatus::Idle,
             applied: 0,
             failed: 0,
+            #[cfg(test)]
             failures: Vec::new(),
             done: HashSet::new(),
             pending: None,
@@ -248,7 +252,8 @@ impl StyleRun {
 
     /// The current (or last) run id. Zero before the first
     /// dispatch; a completion is current only while the run
-    /// is Running under this id.
+    /// is Running under this id. Test-only reader.
+    #[cfg(test)]
     pub(crate) fn run_id(&self) -> u64 {
         self.run_id
     }
@@ -268,14 +273,18 @@ impl StyleRun {
     }
 
     /// Per-unit failures of the current/last dispatch.
+    /// Test-only: production reports failures as events.
+    #[cfg(test)]
     pub(crate) fn failures(&self) -> &[StyleFailure] {
         &self.failures
     }
 
+    #[cfg(test)]
     pub(crate) fn is_done(&self, image_id: ImageId, entry_id: EntryId) -> bool {
         self.done.contains(&(image_id, entry_id))
     }
 
+    #[cfg(test)]
     pub(crate) fn done_count(&self) -> usize {
         self.done.len()
     }
@@ -373,6 +382,7 @@ impl StyleRun {
         let staged = Arc::new(Mutex::new(Vec::with_capacity(total)));
         self.applied = 0;
         self.failed = 0;
+        #[cfg(test)]
         self.failures.clear();
         self.pending = Some(PendingRun {
             staged: staged.clone(),
@@ -454,6 +464,7 @@ impl StyleRun {
             return;
         }
         let run_id = self.run_id;
+        #[cfg(test)]
         self.failures.clear();
         self.status = StyleRunStatus::Failed {
             run_id,
@@ -540,6 +551,7 @@ impl StyleRun {
                     self.applied += 1;
                 } else {
                     self.failed += 1;
+                    #[cfg(test)]
                     self.failures.push(StyleFailure {
                         image_id: unit.image_id,
                         entry_id: unit.entry_id,
@@ -547,12 +559,13 @@ impl StyleRun {
                     });
                 }
             }
-            Err(reason) => {
+            Err(_reason) => {
                 self.failed += 1;
+                #[cfg(test)]
                 self.failures.push(StyleFailure {
                     image_id: unit.image_id,
                     entry_id: unit.entry_id,
-                    reason,
+                    reason: _reason,
                 });
             }
         }

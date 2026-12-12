@@ -207,36 +207,43 @@ impl OnboardingView {
     }
 
     /// Current wizard step.
+    #[cfg(test)]
     pub(crate) fn step(&self) -> OnboardingStep {
         self.step
     }
 
     /// The download state (rows/tasks).
+    #[cfg(test)]
     pub(crate) fn downloads(&self) -> &ModelDownloads {
         &self.downloads
     }
 
     /// The shared translation-session entity.
+    #[cfg(test)]
     pub(crate) fn session(&self) -> &Entity<TranslationSession> {
         &self.session
     }
 
     /// The shell-owned settings entity.
+    #[cfg(test)]
     pub(crate) fn settings(&self) -> &Entity<SettingsState> {
         &self.settings
     }
 
     /// Provider whose connect form is expanded, if any.
+    #[cfg(test)]
     pub(crate) fn connect_provider(&self) -> Option<&str> {
         self.connect_provider.as_deref()
     }
 
     /// Retained masked API-key input handle.
+    #[cfg(test)]
     pub(crate) fn api_key_input(&self) -> &Entity<InputState> {
         &self.api_key_input
     }
 
     /// Current inline connect validation error, if any.
+    #[cfg(test)]
     pub(crate) fn connect_error(&self) -> Option<&SharedString> {
         self.connect_error.as_ref()
     }

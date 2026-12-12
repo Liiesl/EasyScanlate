@@ -75,7 +75,9 @@ use easyscanlate_model::{EntryId, EntrySource, ImageId, NewEntry, Quad};
 use gpui_kit::{Context, Entity, EventEmitter, Task};
 
 use super::super::model::ProjectModel;
-use crate::services::bridge::{BridgeReceiver, BridgeSender, channel, spawn_thread_with_cancel};
+use crate::services::bridge::{BridgeReceiver, BridgeSender, channel};
+#[cfg(test)]
+use crate::services::bridge::spawn_thread_with_cancel;
 use crate::services::engine_dispatch::{EngineDispatch, JobGuard, OwnerRegistration};
 use crate::settings_state::SettingsSnapshot;
 
@@ -265,13 +267,16 @@ impl OcrRunPlan {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn total_runs(&self) -> usize {
         self.plans.len()
     }
 }
 
 /// One unit failure, retained after the run so the editor can
-/// surface it per page.
+/// surface it per page. Test-only: production reports failures
+/// through `OcrRunEvent::UnitFailed`.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OcrUnitFailure {
     pub(crate) index: usize,
@@ -380,6 +385,7 @@ pub(crate) struct OcrRun {
     run_id: u64,
     status: OcrRunStatus,
     plan: Option<OcrRunPlan>,
+    #[cfg(test)]
     failures: Vec<OcrUnitFailure>,
     /// Legacy ocr_staged: out-of-order arrivals waiting for
     /// their commit turn.
@@ -414,6 +420,7 @@ impl OcrRun {
             run_id: 0,
             status: OcrRunStatus::Idle,
             plan: None,
+            #[cfg(test)]
             failures: Vec::new(),
             staged: BTreeMap::new(),
             next_commit: 0,
@@ -430,16 +437,20 @@ impl OcrRun {
 
     /// The current (or last) run id. Zero before the first
     /// dispatch; a result is current only while the run is
-    /// Running under this id.
+    /// Running under this id. Test-only reader.
+    #[cfg(test)]
     pub(crate) fn run_id(&self) -> u64 {
         self.run_id
     }
 
+    #[cfg(test)]
     pub(crate) fn status(&self) -> &OcrRunStatus {
         &self.status
     }
 
     /// Per-unit failures of the current/last dispatch.
+    /// Test-only: production reports each failure as an event.
+    #[cfg(test)]
     pub(crate) fn failures(&self) -> &[OcrUnitFailure] {
         &self.failures
     }
@@ -498,6 +509,7 @@ impl OcrRun {
             let run_id = self.run_id;
             let message = "No pages to OCR.".to_string();
             self.plan = Some(plan);
+            #[cfg(test)]
             self.failures.clear();
             self.staged.clear();
             self.next_commit = 0;
@@ -516,6 +528,7 @@ impl OcrRun {
         let run_id = self.mint_run_id();
         let total = plan.plans.len();
         self.plan = Some(plan);
+        #[cfg(test)]
         self.failures.clear();
         self.staged.clear();
         self.next_commit = 0;
@@ -540,7 +553,9 @@ impl OcrRun {
     /// owns the sender and the cancel flag: it should stop
     /// sending when the flag is set (cancel) and its sends
     /// fail once the consumer is dropped. Returns the new run
-    /// id, or None when busy or the plan is empty.
+    /// id, or None when busy or the plan is empty. Test-only
+    /// direct-bridge path; production uses `start_dispatched`.
+    #[cfg(test)]
     pub(crate) fn start(
         &mut self,
         plan: OcrRunPlan,
@@ -696,6 +711,7 @@ impl OcrRun {
                     // never staged (legacy verbatim).
                     self.failed_runs += 1;
                     let message = format!("out-of-range run {index} (total {total})");
+                    #[cfg(test)]
                     self.failures.push(OcrUnitFailure { index, message: message.clone() });
                     cx.emit(OcrRunEvent::UnitFailed {
                         run_id,
@@ -728,6 +744,7 @@ impl OcrRun {
             OcrRunItem::Failed { index, message } => {
                 if index >= total {
                     self.failed_runs += 1;
+                    #[cfg(test)]
                     self.failures.push(OcrUnitFailure { index, message: message.clone() });
                     cx.emit(OcrRunEvent::UnitFailed {
                         run_id,
@@ -848,6 +865,7 @@ impl OcrRun {
             match unit {
                 StagedUnit::Failed(message) => {
                     self.failed_runs += 1;
+                    #[cfg(test)]
                     self.failures.push(OcrUnitFailure {
                         index: next,
                         message: message.clone(),
@@ -875,6 +893,7 @@ impl OcrRun {
                     }
                     Err(reason) => {
                         self.failed_runs += 1;
+                        #[cfg(test)]
                         self.failures.push(OcrUnitFailure {
                             index: next,
                             message: reason.clone(),

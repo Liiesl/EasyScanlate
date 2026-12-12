@@ -427,16 +427,19 @@ impl InpaintTab {
     }
 
     /// Retained backend select handle.
+    #[cfg(test)]
     pub(crate) fn backend_select(&self) -> &Entity<SelectState<Vec<BackendOption>>> {
         &self.backend_select
     }
 
     /// Retained auto-model select handle.
+    #[cfg(test)]
     pub(crate) fn auto_model_select(&self) -> &Entity<SelectState<Vec<AutoModelOption>>> {
         &self.auto_model_select
     }
 
     /// Retained radius input handle.
+    #[cfg(test)]
     pub(crate) fn radius_input(&self) -> &Entity<InputState> {
         &self.radius_input
     }

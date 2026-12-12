@@ -74,7 +74,9 @@ use gpui_kit::component::dock::{
     BasePanel, DockArea, DockAreaState, DockEvent, DockSkin, Panel, PanelEvent, panel_handle,
     register_panel,
 };
-use gpui_kit::component::input::{InputEvent, TextareaState};
+use gpui_kit::component::input::InputEvent;
+#[cfg(test)]
+use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
 
 use easyscanlate_model::{EntryId, ImageId};
@@ -386,6 +388,7 @@ impl ViewerPanel {
     }
 
     /// The shared project model this panel renders from.
+    #[cfg(test)]
     pub(crate) fn model(&self) -> &Entity<ProjectModel> {
         &self.model
     }
@@ -406,6 +409,7 @@ impl ViewerPanel {
 
     /// Current compare presentation (#144), as last
     /// forwarded from the editor.
+    #[cfg(test)]
     pub(crate) fn compare_config(&self) -> CompareConfig {
         self.compare_config
     }
@@ -443,6 +447,7 @@ impl ViewerPanel {
     /// The retained editor state of the open overlay
     /// session (render and tests read it; production
     /// callers drive it only through the session).
+    #[cfg(test)]
     pub(crate) fn edit_state(&self) -> Option<Entity<TextareaState>> {
         self.edit_session
             .as_ref()
@@ -1776,6 +1781,7 @@ pub(crate) struct ProjectEditor {
 impl ProjectEditor {
     /// Open `model` into the default three-pane Dock layout,
     /// sized from the window viewport at construction.
+    #[cfg(test)]
     pub(crate) fn new(
         window: &mut Window,
         model: Entity<ProjectModel>,
@@ -1800,6 +1806,7 @@ impl ProjectEditor {
     /// Open `model` restored from a serialized DockAreaState.
     /// A state from another schema version is refused and the
     /// default arrangement is installed instead.
+    #[cfg(test)]
     pub(crate) fn with_saved_dock_state(
         window: &mut Window,
         model: Entity<ProjectModel>,
@@ -2190,6 +2197,7 @@ impl ProjectEditor {
     }
 
     /// The editor-owned translation run entity (issue #133).
+    #[cfg(test)]
     pub(crate) fn translate_run(&self) -> &Entity<TranslateRun> {
         &self.translate_run
     }
@@ -2470,6 +2478,8 @@ impl ProjectEditor {
     /// Per-entry failures of the last translation run,
     /// retained for display and retry. The actions bar /
     /// results UI renders these; the run entity owns them.
+    /// Test-only until #297 wires the retry chain.
+    #[cfg(test)]
     pub(crate) fn translation_failures(&self, cx: &App) -> Vec<EntryFailure> {
         self.translate_run.read(cx).failures().to_vec()
     }
@@ -2878,6 +2888,7 @@ impl ProjectEditor {
     /// append_manual_spans). The P6 manual run consumers
     /// read or drain these through the editor; the viewer
     /// only ever paints a snapshot of this list.
+    #[cfg(test)]
     pub(crate) fn manual_selections(&self) -> &[ManualSpan] {
         &self.manual_selections
     }
@@ -2910,6 +2921,7 @@ impl ProjectEditor {
     /// Clear the accumulated selections, staying in the
     /// manual mode (legacy ManualModeReset semantics).
     /// The viewer panel snapshot follows; notifies once.
+    #[cfg(test)]
     pub(crate) fn clear_manual_selections(&mut self, cx: &mut Context<Self>) {
         if self.manual_selections.is_empty() {
             return;
@@ -3148,16 +3160,19 @@ impl ProjectEditor {
 
     /// The DockArea entity (drag, dock, zoom and dump/load
     /// operations live there).
+    #[cfg(test)]
     pub(crate) fn dock_area(&self) -> &Entity<DockArea> {
         &self.dock_area
     }
 
     /// The live Results panel entity (refreshed on restore).
+    #[cfg(test)]
     pub(crate) fn results_panel(&self) -> &Entity<ResultsPanel> {
         &self.results_panel
     }
 
     /// The live Layers panel entity (refreshed on restore).
+    #[cfg(test)]
     pub(crate) fn layers_panel(&self) -> &Entity<LayersPanel> {
         &self.layers_panel
     }
@@ -3168,6 +3183,7 @@ impl ProjectEditor {
     }
 
     /// The live Styling panel entity (refreshed on restore).
+    #[cfg(test)]
     pub(crate) fn styling_panel(&self) -> &Entity<StylingPanel> {
         &self.styling_panel
     }

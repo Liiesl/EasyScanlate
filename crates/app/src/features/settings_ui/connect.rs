@@ -276,11 +276,13 @@ impl ConnectDialog {
     }
 
     /// The shared translation-session entity this dialog writes.
+    #[cfg(test)]
     pub(crate) fn session(&self) -> &Entity<TranslationSession> {
         &self.session
     }
 
     /// The shell-owned settings entity submits persist through.
+    #[cfg(test)]
     pub(crate) fn settings(&self) -> &Entity<SettingsState> {
         &self.settings
     }
@@ -291,26 +293,31 @@ impl ConnectDialog {
     }
 
     /// The retained (masked) API-key input handle.
+    #[cfg(test)]
     pub(crate) fn api_key_input(&self) -> &Entity<InputState> {
         &self.api_key_input
     }
 
     /// The retained base-URL input handle.
+    #[cfg(test)]
     pub(crate) fn base_url_input(&self) -> &Entity<InputState> {
         &self.base_url_input
     }
 
     /// The retained model-id input handle.
+    #[cfg(test)]
     pub(crate) fn model_input(&self) -> &Entity<InputState> {
         &self.model_input
     }
 
     /// The current inline validation error, if any.
+    #[cfg(test)]
     pub(crate) fn error(&self) -> Option<&SharedString> {
         self.error.as_ref()
     }
 
     /// Whether this dialog is currently open on the Root layer.
+    #[cfg(test)]
     pub(crate) fn is_open(&self) -> bool {
         self.dialog_id.is_some()
     }

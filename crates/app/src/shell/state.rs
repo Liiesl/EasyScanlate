@@ -28,9 +28,11 @@ pub(crate) enum ActiveView {
 
 impl ActiveView {
     /// All views in tab-bar display order.
+    #[cfg(test)]
     pub(crate) const ALL: [Self; 3] = [Self::Onboarding, Self::Home, Self::Editor];
 
     /// Position in the placeholder tab bar (the `TabBar` selected index).
+    #[cfg(test)]
     pub(crate) fn index(self) -> usize {
         match self {
             Self::Onboarding => 0,
@@ -40,6 +42,7 @@ impl ActiveView {
     }
 
     /// Inverse of [`Self::index`]; `None` for an out-of-range tab index.
+    #[cfg(test)]
     pub(crate) fn from_index(index: usize) -> Option<Self> {
         Self::ALL.iter().find(|view| view.index() == index).copied()
     }

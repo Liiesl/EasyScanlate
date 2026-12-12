@@ -79,16 +79,19 @@ impl ThumbnailStrip {
     }
 
     /// Current generation (stale-result guard).
+    #[cfg(test)]
     pub(crate) fn generation(&self) -> u64 {
         self.generation
     }
 
     /// Shown entries (pending, ready, or failed), in page order.
+    #[cfg(test)]
     pub(crate) fn entries(&self) -> &[ThumbnailEntry] {
         &self.entries
     }
 
     /// Total candidate images behind this strip.
+    #[cfg(test)]
     pub(crate) fn total(&self) -> usize {
         self.total
     }

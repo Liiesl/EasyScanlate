@@ -256,6 +256,7 @@ impl SettingsView {
     }
 
     /// The retained Manage Models dialog entity (#117).
+    #[cfg(test)]
     pub(crate) fn manage_models(&self) -> &Entity<ManageModelsDialog> {
         &self.manage_models
     }
@@ -279,6 +280,7 @@ impl SettingsView {
 
     /// Retained navigation state (active tab + per-tab scroll
     /// handles).
+    #[cfg(test)]
     pub(crate) fn navigation(&self) -> &SettingsNavigation {
         &self.navigation
     }
@@ -297,6 +299,7 @@ impl SettingsView {
     /// The retained Translation tab entity (#115), rendered
     /// for the Translation navigation tab in place of a tab
     /// stub; it owns the retained Connect dialog.
+    #[cfg(test)]
     pub(crate) fn translation_tab(&self) -> &Entity<TranslationTab> {
         &self.translation_tab
     }
@@ -324,6 +327,7 @@ impl SettingsView {
 
     /// Whether this shell's dialog is currently open on the
     /// Root layer.
+    #[cfg(test)]
     pub(crate) fn is_open(&self) -> bool {
         self.dialog_id.is_some()
     }

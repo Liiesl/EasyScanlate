@@ -83,6 +83,7 @@ impl CloseRequest {
     }
 
     /// First dirty target (the legacy 'pending_close' name).
+    #[cfg(test)]
     pub(crate) fn first_dirty(&self) -> Option<DocumentTabId> {
         self.dirty_ids().into_iter().next()
     }

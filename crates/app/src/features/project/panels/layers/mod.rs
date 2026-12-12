@@ -247,16 +247,19 @@ impl LayersPanel {
     }
 
     /// The shared project model this panel renders from.
+    #[cfg(test)]
     pub(crate) fn model(&self) -> &Entity<ProjectModel> {
         &self.model
     }
 
     /// The retained patch snapshot, in model order.
+    #[cfg(test)]
     pub(crate) fn rows(&self) -> &[LayerRowData] {
         &self.rows
     }
 
     /// Number of patches in the snapshot.
+    #[cfg(test)]
     pub(crate) fn row_count(&self) -> usize {
         self.rows.len()
     }
@@ -270,6 +273,7 @@ impl LayersPanel {
     }
 
     /// Whether the panel-global inpaint layer is shown.
+    #[cfg(test)]
     pub(crate) fn show_inpaint(&self) -> bool {
         self.show_inpaint
     }
@@ -560,6 +564,7 @@ impl LayersPanel {
     /// Scroll a patch into the viewport through the scroll
     /// handle (offsets come from the size table; no custom
     /// measurement). Unknown ids are silent no-ops.
+    #[cfg(test)]
     pub(crate) fn scroll_to_patch(&self, id: InpaintId) {
         if let Some(ix) = self.row_ix(id).and_then(|row| self.item_ix(row)) {
             self.scroll_handle.scroll_to_item(ix, ScrollStrategy::Top);

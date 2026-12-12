@@ -285,6 +285,7 @@ pub(crate) struct AuroraCache {
     /// Rasterizations performed so far (cache misses). Test seam for
     /// the "regenerates only when the key changes" and
     /// "no per-frame work in paint" acceptance criteria.
+    #[cfg(test)]
     generations: usize,
 }
 
@@ -298,11 +299,15 @@ impl AuroraCache {
             }
         }
         let image = rasterize_image(&key);
-        self.generations += 1;
+        #[cfg(test)]
+        {
+            self.generations += 1;
+        }
         self.entry = Some((key, Arc::clone(&image)));
         image
     }
 
+    #[cfg(test)]
     pub(crate) fn generation_count(&self) -> usize {
         self.generations
     }
@@ -319,6 +324,7 @@ pub(crate) struct AuroraBackdrop {
 }
 
 impl AuroraBackdrop {
+    #[cfg(test)]
     pub(crate) fn new(image: Option<Arc<RenderImage>>, fallback: Hsla) -> Self {
         Self { image, fallback }
     }

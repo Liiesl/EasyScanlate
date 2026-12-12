@@ -285,6 +285,7 @@ impl ProjectTab {
     }
 
     /// Retained series select handle.
+    #[cfg(test)]
     pub(crate) fn series_select(
         &self,
     ) -> &Entity<SelectState<SearchableVec<SeriesOption>>> {
@@ -292,6 +293,7 @@ impl ProjectTab {
     }
 
     /// Retained target-profile select handle.
+    #[cfg(test)]
     pub(crate) fn profile_select(&self) -> &Entity<SelectState<Vec<ProfileOption>>> {
         &self.profile_select
     }
