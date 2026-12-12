@@ -4,7 +4,9 @@
 //! run id for staleness rejection).
 //!
 //! Phase 6 (issue #148) generalizes the thread-to-async bridge
-//! and pipeline orchestration; this module today holds the
-//! translation run seam from issue #133 only.
+//! and pipeline orchestration; this module holds the
+//! translation run seam from issue #133 and the style run
+//! from issue #151.
 
+pub(crate) mod style;
 pub(crate) mod translate;

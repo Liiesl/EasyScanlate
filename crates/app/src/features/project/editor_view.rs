@@ -84,6 +84,7 @@ use super::panels::results::{ResultsPanel, ResultsPanelEvent};
 pub(crate) use super::panels::layers::{LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR};
 pub(crate) use super::panels::results::{RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR};
 use super::panels::styling::StylingPanel;
+use super::runs::style::StyleRun;
 use super::runs::translate::{EntryFailure, TranslateRun};
 // The Styling panel owns its stable persisted name and
 // selector (P4-08); re-exported here so the factory seam
@@ -802,6 +803,12 @@ pub(crate) struct ProjectEditor {
     /// results payload events and the Translate actions.
     translate_run: Entity<TranslateRun>,
     _translate_run_observation: Subscription,
+    /// The editor-owned style-classification run entity
+    /// (issue #151): one bulk/single classify run at a
+    /// time, dispatched through the shell EngineDispatch
+    /// by the pipeline/editor wiring (#154).
+    style_run: Entity<StyleRun>,
+    _style_run_observation: Subscription,
     /// Translation-session subscription persisting fresh
     /// provider listings to the offline cache on refresh
     /// (None without a session).
@@ -923,6 +930,13 @@ impl ProjectEditor {
         let translate_run = cx.new(|_| TranslateRun::new());
         let translate_run_observation =
             cx.observe(&translate_run, |_this, _run, cx| cx.notify());
+        // Style runs (issue #151): created and observed like
+        // the translation run so chrome refreshes when a
+        // classification starts/finishes; dispatch starts
+        // land with the pipeline wiring (#154).
+        let style_run = cx.new(|_| StyleRun::new());
+        let style_run_observation =
+            cx.observe(&style_run, |_this, _run, cx| cx.notify());
         let (translation_session_subscription, offline_cache_task) = match &session {
             Some(session_entity) => {
                 let session_for_save = session_entity.clone();
@@ -977,6 +991,8 @@ impl ProjectEditor {
             _viewer_mode_request: viewer_mode_request,
             translate_run,
             _translate_run_observation: translate_run_observation,
+            style_run,
+            _style_run_observation: style_run_observation,
             _translation_session_subscription: translation_session_subscription,
             _offline_cache_task: offline_cache_task,
             _translation_save_task: None,
@@ -1003,6 +1019,20 @@ impl ProjectEditor {
     /// (feeds the command policy snapshot in commands.rs).
     pub(crate) fn translate_running(&self, cx: &App) -> bool {
         self.translate_run.read(cx).is_running()
+    }
+
+    /// The editor-owned style-classification run entity
+    /// (issue #151).
+    #[allow(dead_code)]
+    pub(crate) fn style_run(&self) -> &Entity<StyleRun> {
+        &self.style_run
+    }
+
+    /// Whether a style-classification run is currently in
+    /// flight (feeds the command policy snapshot).
+    #[allow(dead_code)]
+    pub(crate) fn style_running(&self, cx: &App) -> bool {
+        self.style_run.read(cx).is_running()
     }
 
     /// Per-entry failures of the last translation run,
