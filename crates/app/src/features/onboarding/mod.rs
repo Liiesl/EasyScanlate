@@ -1634,4 +1634,68 @@ mod tests {
 
         restore_store(original);
     }
+
+    /// Acceptance (ON-07, #354): a failed download row keeps the
+    /// legacy danger tint on its progress bar, while every other
+    /// state keeps the accent bar (ui/src/onboarding.rs:647-670).
+    /// Failure resets the fraction to 0 in both toolkits, so the
+    /// kit Progress paints the tone through the track it derives
+    /// from the same bar color.
+    #[gpui_kit::test]
+    fn failed_download_row_tints_its_progress_bar(cx: &mut TestAppContext) {
+        use gpui_kit::Background;
+        use gpui_kit::component::ActiveTheme as _;
+
+        use super::steps::download_progress_selector;
+
+        /// The topmost non-transparent fill painted at a debug
+        /// target's bounds (the Home and shell tests' read): proves
+        /// the visible surface without rasterizing the frame.
+        fn painted_fill(vcx: &mut VisualTestContext, selector: &'static str) -> Background {
+            let bounds = vcx.debug_bounds(selector).expect("fill target is drawn");
+            vcx.update(|window, _cx| {
+                let scaled = bounds.scale(window.scale_factor());
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|quad| quad.bounds == scaled && !quad.background.is_transparent())
+                    .max_by_key(|quad| quad.order)
+                    .map(|quad| quad.background)
+                    .unwrap_or_else(|| panic!("a fill is painted at {selector}"))
+            })
+        }
+
+        let (view, _session, _settings, vcx) = mount_view(cx);
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        let danger = vcx.update(|_window, cx| cx.theme().danger);
+        let accent = vcx.update(|_window, cx| cx.theme().tokens.progress_bar.color);
+
+        view.update(vcx, |view, cx| {
+            view.downloads.replace_rows(vec![test_row(
+                "a",
+                DownloadStatus::Failed("network down".to_string()),
+            )]);
+            view.step = OnboardingStep::Models;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let bar = Box::leak(download_progress_selector("a").into_boxed_str());
+        assert_eq!(
+            painted_fill(vcx, bar),
+            Background::from(danger.opacity(0.2)),
+            "the failed row keeps the legacy danger bar tint"
+        );
+
+        view.update(vcx, |view, cx| {
+            view.downloads
+                .replace_rows(vec![test_row("a", DownloadStatus::NotStarted)]);
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            painted_fill(vcx, bar),
+            Background::from(accent.opacity(0.2)),
+            "a non-failed row keeps the accent bar"
+        );
+    }
 }
