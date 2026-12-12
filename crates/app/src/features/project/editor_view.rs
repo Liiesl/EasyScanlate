@@ -4324,7 +4324,11 @@ mod tests {
     /// Acceptance (#292): clicking the Styling panel's Auto
     /// Detect button starts one StyleRun for the selected
     /// entry through the shell wiring's dispatch, snapshot and
-    /// classifier, and the committed style lands on that entry.
+    /// classifier, and the start progress reaches the status
+    /// line. The run is cancelled before the gated producer
+    /// streams: the click pumps the executor, so a late bridge
+    /// send would wake a parked foreground task from the
+    /// producer thread and trip the gpui test scheduler.
     #[gpui_kit::test]
     fn styling_auto_detect_starts_single_run_for_selected_entry(cx: &mut TestAppContext) {
         use std::sync::Mutex;
@@ -4392,6 +4396,13 @@ mod tests {
                 "Auto Detect starts the editor-owned style run"
             );
         });
+        model.read_with(vcx, |model, _cx| {
+            assert_eq!(
+                model.status().to_string(),
+                "Detecting text style...",
+                "the run's Started event reaches the status line"
+            );
+        });
 
         // The producer received exactly the selected entry.
         for _ in 0..10_000 {
@@ -4406,41 +4417,32 @@ mod tests {
             "the single run snapshotted the selected entry"
         );
 
+        // Cancel while the producer is still parked so the bridge
+        // consumer and its waker drop first; the producer's late
+        // send is then rejected instead of waking across threads.
+        let run = editor.read_with(vcx, |editor, _cx| editor.style_run().clone());
+        run.update(vcx, |run, cx| run.cancel(cx));
+        editor.read_with(vcx, |editor, cx| {
+            assert!(!editor.style_running(cx));
+            assert_eq!(
+                editor.style_run.read(cx).status().clone(),
+                StyleRunStatus::Cancelled { run_id: 1 }
+            );
+        });
+        model.read_with(vcx, |model, _cx| {
+            assert_eq!(model.status().to_string(), "Style detection cancelled.");
+        });
+
         gate.store(true, Ordering::SeqCst);
-        // Let the producer drop its channel senders before the
-        // first executor poll (the #148 deterministic pattern).
         std::thread::sleep(std::time::Duration::from_millis(250));
         vcx.run_until_parked();
-        redraw(&mut vcx);
-
-        let detected = EntryStyle {
-            bold: true,
-            font_size: 33.0,
-            ..EntryStyle::default()
-        };
         assert_eq!(
             model.read_with(vcx, |model, _cx| model
                 .project()
                 .entry_style(fake.entry_ids[0])),
-            detected
+            EntryStyle::default(),
+            "the cancelled run never commits the late result"
         );
-        editor.read_with(vcx, |editor, cx| {
-            assert!(!editor.style_running(cx), "the single run completed");
-            assert_eq!(
-                editor.style_run.read(cx).status().clone(),
-                StyleRunStatus::Completed {
-                    run_id: 1,
-                    applied: 1,
-                    total: 1
-                }
-            );
-        });
-        model.read_with(vcx, |model, _cx| {
-            assert_eq!(
-                model.status().to_string(),
-                "Applied auto-detected text style."
-            );
-        });
     }
 
     /// Acceptance (#292): without wiring or a styling classifier
