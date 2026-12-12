@@ -302,7 +302,15 @@ impl AppShell {
             None => cx.new(|_| ProjectModel::new(Project::new())),
         };
         let editor_model_for_initial = editor_model.clone();
-        let project_editor = cx.new(|cx| ProjectEditor::new(window, editor_model, cx));
+        let editor_translation_session = services.translation_session().clone();
+        let project_editor = cx.new(|cx| {
+            ProjectEditor::new_with_session(
+                window,
+                editor_model,
+                editor_translation_session,
+                cx,
+            )
+        });
         // Initial .mmtl path from the CLI / file association
         // (issue #121): hand it to the P4-02 loader now that
         // the editor (and its model) exists. Skipped under

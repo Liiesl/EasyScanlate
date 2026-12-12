@@ -48,26 +48,62 @@
 //! SelectionChanged / EntryActivated events report both to
 //! the editor (consumers arrive with #126 and later).
 //!
-//! Out of scope here (issue #125): profile/model pickers,
-//! the translation bar (#126), inline editing, and the
-//! per-row action buttons (#130). The row shows the selected
-//! profile's name and display text only.
+//! The controls slice (#126) mounts on this panel: the
+//! header mode switch (Edit/Translate in modes.rs), the
+//! profile picker in Edit mode and base/target pickers in
+//! Translate mode (controls.rs), and the translate bar
+//! (translate_bar.rs) pinned under the list in Translate
+//! mode. Panel-local state for that slice - mode,
+//! translate_lang, base/target selection, the retained
+//! picker states, and the shared session handle - lives
+//! here; the editor reads it back through the handle when
+//! dispatching Translate/Retranslate (#124 actions, #133
+//! runs). Picker writes go straight through: profile picks
+//! select on the ProjectModel, model picks select on the
+//! shared TranslationSession, each in the same subscription
+//! that reports the pick.
+//!
+//! Out of scope here: translation execution (#133), the
+//! per-row action buttons (#130), and inline editing. The
+//! row shows the selected profile's name and display text
+//! in both modes; the legacy dual base/target row text
+//! lands with the row/editor issues that own row.rs.
 
 use std::rc::Rc;
 
-use easyscanlate_model::{EntryId, ModelEvent};
+use easyscanlate_model::{EntryId, ModelEvent, ProfileId};
+use easyscanlate_translation_session::{ModelGroup, TranslationSession};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::combobox::{ComboboxEvent, ComboboxState};
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
+use gpui_kit::component::searchable_list::SearchableVec;
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::{
+    IndexPath, Sizable as _, VirtualListScrollHandle, v_virtual_list,
+};
 use gpui_kit::*;
 
 use crate::features::project::model::ProjectModel;
 
+mod controls;
+mod modes;
 mod row;
+mod translate_bar;
 
+pub(crate) use modes::{ResultsPanelMode, TargetProfileSelection};
 pub(crate) use row::{EntryRow, EntryRowData, entry_row_selector};
+pub(crate) use translate_bar::TranslatePayload;
+use controls::{
+    LangSelectState, ModelComboboxState, ModelValue, ProfileOption, ProfileSelectState,
+    TargetOption, TargetSelectState,
+};
+use modes::{
+    ModeSwitch, default_target, normalized_target_for_translate, placeholder_name,
+    resolve_base, resolve_target,
+};
 use row::{EntryMouseDownHandler, row_height};
+use translate_bar::{TranslateBar, build_payload};
 
 /// Stable persisted name of the Results panel. Once chosen,
 /// never change it: saved Dock layouts key on it (owned by
@@ -79,11 +115,17 @@ pub(crate) const RESULTS_PANEL_SELECTOR: &str = "project-editor-results-panel";
 const RESULTS_LIST_ID: &str = "results-entries";
 /// Empty-list copy when the project has no visible entries.
 const EMPTY_TEXT: &str = "No entries yet.";
+/// Debug selector for the Edit-mode profile picker wrapper.
+pub(crate) const PROFILE_PICKER_SELECTOR: &str = "results-profile-picker";
+/// Debug selector for the translate-mode base picker wrapper.
+pub(crate) const BASE_PICKER_SELECTOR: &str = "results-base-picker";
+/// Debug selector for the translate-mode target picker wrapper.
+pub(crate) const TARGET_PICKER_SELECTOR: &str = "results-target-picker";
 
 /// Semantic events the panel reports to its owner (the
 /// editor). Selection is reported by stable EntryId, never
 /// by index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ResultsPanelEvent {
     /// The selected entry changed (None when the selection
     /// cleared because its entry left the visible list).
@@ -91,12 +133,71 @@ pub(crate) enum ResultsPanelEvent {
     /// The selected entry was activated (double-click or
     /// keyboard confirm).
     EntryActivated(EntryId),
+    /// The translate bar's Translate button was pressed.
+    /// The payload snapshots the session selection and this
+    /// panel's language/base/target at click time; the
+    /// editor forwards it to the translate run (#133).
+    TranslateRequested(TranslatePayload),
+    /// A single-entry retranslate was requested for a
+    /// visible entry (the seam the per-row actions in #130
+    /// and the editor's RetranslateEntry action in #124
+    /// dispatch through), with the same payload snapshot.
+    RetranslateRequested {
+        /// The visible entry to retranslate.
+        entry: EntryId,
+        /// The dispatch snapshot for the run.
+        payload: TranslatePayload,
+    },
 }
 
 /// The Results panel entity: retained list state over the
 /// shared ProjectModel.
 pub(crate) struct ResultsPanel {
     model: Entity<ProjectModel>,
+    /// The shared shell-owned translation session (#99,
+    /// #102): the model picker reads its groups/selection
+    /// and writes picks back through it. Panels built
+    /// without one (skeleton tests) hold an ephemeral empty
+    /// session, which renders as not connected.
+    session: Entity<TranslationSession>,
+    /// Current panel mode (Edit/Translate). Switching never
+    /// recreates the fields below, so per-mode state is
+    /// preserved across round trips.
+    mode: ResultsPanelMode,
+    /// Retained target language for translate dispatches
+    /// (legacy translate_lang), seeded with the first
+    /// language of the picker list.
+    translate_lang: SharedString,
+    /// Stored base profile choice; None means "follow the
+    /// selected profile" (resolved by resolve_base).
+    base: Option<ProfileId>,
+    /// Stored target selection; an AutoPlaceholder names
+    /// the not-yet-created "{Lang}(auto)" profile.
+    target: TargetProfileSelection,
+    /// Retained Edit-mode profile picker state.
+    profile_select: Entity<ProfileSelectState>,
+    /// Retained translate-mode base picker state.
+    base_select: Entity<ProfileSelectState>,
+    /// Retained translate-mode target picker state.
+    target_select: Entity<TargetSelectState>,
+    /// Retained target-language picker state.
+    lang_select: Entity<LangSelectState>,
+    /// Retained merged model combobox state.
+    model_combobox: Entity<ModelComboboxState>,
+    /// Picker items last pushed to the profile/base selects;
+    /// the sync guard compares against the model so ordinary
+    /// frames write nothing.
+    synced_profiles: Vec<ProfileOption>,
+    /// Target options last pushed to the target select.
+    synced_target_options: Vec<TargetOption>,
+    /// Model groups last pushed to the combobox.
+    synced_model_groups: Vec<ModelGroup>,
+    /// Model selection last pushed to the combobox.
+    synced_model_selection: Option<ModelValue>,
+    /// Set by the session observer (selection changes carry
+    /// no session event); the next frame's sync guard
+    /// consumes it.
+    controls_dirty: bool,
     focus_handle: FocusHandle,
     scroll_handle: VirtualListScrollHandle,
     /// Visible-entry snapshot in model order, rebuilt on
@@ -115,29 +216,289 @@ pub(crate) struct ResultsPanel {
     _subscriptions: Vec<Subscription>,
 }
 
+/// The session's current selection as a combobox value,
+/// when both ids are set and still offered by the groups.
+fn current_model_selection(
+    provider_id: &str,
+    model_id: &str,
+    groups: &[ModelGroup],
+) -> Option<ModelValue> {
+    if provider_id.is_empty() || model_id.is_empty() {
+        return None;
+    }
+    let value = ModelValue::new(provider_id, model_id);
+    controls::model_value_present(groups, &value).then_some(value)
+}
+
 impl ResultsPanel {
-    pub(crate) fn new(model: Entity<ProjectModel>, cx: &mut Context<Self>) -> Self {
+    /// Build the panel on an ephemeral empty translation
+    /// session (no providers connected). Production panels
+    /// use with_session with the shell-owned session handle;
+    /// this remains the skeleton/test seam from #125.
+    pub(crate) fn new(
+        window: &mut Window,
+        model: Entity<ProjectModel>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let session = cx.new(|_| TranslationSession::default());
+        Self::with_session(window, model, session, cx)
+    }
+
+    /// Build the panel bound to the shared project model and
+    /// the shell-owned translation session. Retained picker
+    /// states are created once here from the model's initial
+    /// profiles and the session's initial catalog/selection;
+    /// afterwards the sync guard keeps them aligned by value
+    /// (see sync_controls).
+    pub(crate) fn with_session(
+        window: &mut Window,
+        model: Entity<ProjectModel>,
+        session: Entity<TranslationSession>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let rows = Self::build_rows(&model, cx);
-        let observed = cx.observe(&model, |_this, _model, cx| cx.notify());
-        let subscribed = cx.subscribe(&model, |this, _model, _event: &ModelEvent, cx| {
-            this.rebuild(cx);
-            cx.notify();
+        let translate_lang = SharedString::from(controls::LANGUAGES[0]);
+        let (profile_items, selected_id, base_id, target_items, target_resolved) = {
+            let state = model.read(cx);
+            let project = state.project();
+            let items = controls::profile_options(&project.profiles);
+            let selected = project.profiles.selected_id();
+            let base = resolve_base(None, &project.profiles);
+            let placeholder = placeholder_name(translate_lang.as_str());
+            let targets = controls::target_options(&project.profiles, Some(base), &placeholder);
+            let resolved = resolve_target(&default_target(translate_lang.as_str()), &project.profiles, base);
+            (items, selected, base, targets, resolved)
+        };
+        let profile_ix = profile_items
+            .iter()
+            .position(|option| option.id == selected_id)
+            .map(IndexPath::new);
+        let base_ix = profile_items
+            .iter()
+            .position(|option| option.id == base_id)
+            .map(IndexPath::new);
+        let target_ix = target_items
+            .iter()
+            .position(|option| option.selection == target_resolved)
+            .map(IndexPath::new);
+        let profile_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(profile_items.clone()),
+                profile_ix,
+                window,
+                cx,
+            )
         });
+        let base_select = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(profile_items.clone()), base_ix, window, cx)
+        });
+        let target_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(target_items.clone()),
+                target_ix,
+                window,
+                cx,
+            )
+        });
+        let lang_items: Vec<SharedString> = controls::LANGUAGES
+            .iter()
+            .map(|lang| SharedString::from(*lang))
+            .collect();
+        let lang_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(lang_items),
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
+        let model_groups: Vec<ModelGroup> = session.read(cx).model_groups().to_vec();
+        let model_selection = {
+            let state = session.read(cx);
+            current_model_selection(state.selected_id(), state.selected_model(), &model_groups)
+        };
+        let model_indices: Vec<IndexPath> = model_selection
+            .as_ref()
+            .and_then(|value| controls::model_selected_index(&model_groups, value))
+            .into_iter()
+            .collect();
+        let model_combobox = cx.new(|cx| {
+            ComboboxState::new(
+                SearchableVec::new(controls::model_option_groups(&model_groups)),
+                model_indices,
+                window,
+                cx,
+            )
+            .searchable(true)
+        });
+
+        let mut subscriptions: Vec<Subscription> = Vec::new();
+        subscriptions.push(cx.observe(&model, |_this, _model, cx| cx.notify()));
+        subscriptions.push(cx.subscribe_in(
+            &model,
+            window,
+            |this, _model, _event: &ModelEvent, window, cx| {
+                this.rebuild(cx);
+                this.sync_controls(window, cx);
+                cx.notify();
+            },
+        ));
+        subscriptions.push(cx.observe(&session, |this, _session, cx| {
+            this.controls_dirty = true;
+            cx.notify();
+        }));
+        subscriptions.push(cx.subscribe_in(
+            &session,
+            window,
+            |this, _session, _event, window, cx| {
+                this.sync_controls(window, cx);
+                cx.notify();
+            },
+        ));
+        let profile_model = model.clone();
+        subscriptions.push(cx.subscribe_in(
+            &profile_select,
+            window,
+            move |_this, _state, event, _window, cx| {
+                if let SelectEvent::Confirm(Some(id)) = event {
+                    profile_model.update(cx, |model, cx| {
+                        model.select_profile(*id, cx);
+                    });
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &base_select,
+            window,
+            move |this, _state, event, _window, cx| {
+                if let SelectEvent::Confirm(Some(id)) = event {
+                    this.apply_base_pick(*id, cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &target_select,
+            window,
+            move |this, _state, event, _window, cx| {
+                if let SelectEvent::Confirm(Some(selection)) = event {
+                    this.apply_target_pick(selection.clone(), cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &lang_select,
+            window,
+            move |this, _state, event, _window, cx| {
+                if let SelectEvent::Confirm(Some(lang)) = event {
+                    this.apply_lang_pick(lang.clone(), cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &model_combobox,
+            window,
+            move |this, _state, event, _window, cx| {
+                if let ComboboxEvent::Change(values) = event
+                    && let Some(value) = values.first()
+                {
+                    this.apply_model_pick(value.clone(), cx);
+                }
+            },
+        ));
+
         Self {
             model,
+            session,
+            mode: ResultsPanelMode::Edit,
+            translate_lang,
+            base: None,
+            target: default_target(controls::LANGUAGES[0]),
+            profile_select,
+            base_select,
+            target_select,
+            lang_select,
+            model_combobox,
+            synced_profiles: profile_items,
+            synced_target_options: target_items,
+            synced_model_groups: model_groups,
+            synced_model_selection: model_selection,
+            controls_dirty: false,
             focus_handle: cx.focus_handle().tab_stop(true),
             scroll_handle: VirtualListScrollHandle::new(),
             rows,
             selected: None,
             snapshot_version: 0,
             cached_sizes: None,
-            _subscriptions: vec![observed, subscribed],
+            _subscriptions: subscriptions,
         }
     }
 
     /// The shared project model this panel renders from.
     pub(crate) fn model(&self) -> &Entity<ProjectModel> {
         &self.model
+    }
+
+    /// The shared translation session this panel's model
+    /// picker reads and writes.
+    pub(crate) fn session(&self) -> &Entity<TranslationSession> {
+        &self.session
+    }
+
+    /// Current panel mode (Edit/Translate).
+    pub(crate) fn mode(&self) -> ResultsPanelMode {
+        self.mode
+    }
+
+    /// Retained target language for translate dispatches.
+    pub(crate) fn translate_lang(&self) -> &SharedString {
+        &self.translate_lang
+    }
+
+    /// The retained Edit-mode profile picker state.
+    pub(crate) fn profile_select(&self) -> &Entity<ProfileSelectState> {
+        &self.profile_select
+    }
+
+    /// The retained translate-mode base picker state.
+    pub(crate) fn base_select(&self) -> &Entity<ProfileSelectState> {
+        &self.base_select
+    }
+
+    /// The retained translate-mode target picker state.
+    pub(crate) fn target_select(&self) -> &Entity<TargetSelectState> {
+        &self.target_select
+    }
+
+    /// The retained target-language picker state.
+    pub(crate) fn lang_select(&self) -> &Entity<LangSelectState> {
+        &self.lang_select
+    }
+
+    /// The retained merged model combobox state.
+    pub(crate) fn model_combobox(&self) -> &Entity<ModelComboboxState> {
+        &self.model_combobox
+    }
+
+    /// Effective base profile for translate mode: the stored
+    /// choice while it exists, else the selected profile.
+    /// Legacy renders no base picker without images, so
+    /// this reads None for an empty project.
+    pub(crate) fn base_profile(&self, cx: &App) -> Option<ProfileId> {
+        let state = self.model.read(cx);
+        let project = state.project();
+        if project.image_count() == 0 {
+            return None;
+        }
+        Some(resolve_base(self.base, &project.profiles))
+    }
+
+    /// Effective target selection (a matured placeholder
+    /// reads as its real profile).
+    pub(crate) fn target_profile(&self, cx: &App) -> TargetProfileSelection {
+        let state = self.model.read(cx);
+        let project = state.project();
+        let base = resolve_base(self.base, &project.profiles);
+        resolve_target(&self.target, &project.profiles, base)
     }
 
     /// The retained visible-entry snapshot, in model order.
@@ -265,6 +626,235 @@ impl ResultsPanel {
         }
     }
 
+    /// Switch the panel mode. Entering Translate seeds the
+    /// base from the selected profile (legacy
+    /// handle_panel_mode) and normalizes the stored target;
+    /// language, base, and target are retained fields and
+    /// survive the switch unchanged in either direction.
+    pub(crate) fn set_mode(&mut self, mode: ResultsPanelMode, cx: &mut Context<Self>) {
+        if self.mode == mode {
+            return;
+        }
+        if mode == ResultsPanelMode::Translate {
+            let (has_images, selected_id, stored_base) = {
+                let state = self.model.read(cx);
+                let project = state.project();
+                (
+                    project.image_count() > 0,
+                    project.profiles.selected_id(),
+                    self.base,
+                )
+            };
+            let base = resolve_base(stored_base, &self.model.read(cx).project().profiles);
+            if has_images && stored_base.is_none() {
+                self.base = Some(selected_id);
+            }
+            let profiles_snapshot = self.model.read(cx).project().profiles.clone();
+            self.target = normalized_target_for_translate(
+                &self.target.clone(),
+                &profiles_snapshot,
+                base,
+                self.translate_lang.as_str(),
+            );
+        }
+        self.mode = mode;
+        cx.notify();
+    }
+
+    /// Set the retained target language. A still-virtual
+    /// target placeholder follows the language (legacy
+    /// handle_translate_lang); an existing-profile target is
+    /// left alone.
+    pub(crate) fn set_translate_lang(
+        &mut self,
+        lang: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let lang: SharedString = lang.into();
+        if lang == self.translate_lang {
+            return;
+        }
+        self.translate_lang = lang;
+        if matches!(self.target, TargetProfileSelection::AutoPlaceholder(_)) {
+            self.target = default_target(self.translate_lang.as_str());
+        }
+        cx.notify();
+    }
+
+    /// Base picker commitment: store the choice, and move a
+    /// target that now equals the base back to the virtual
+    /// placeholder for the current language.
+    pub(crate) fn apply_base_pick(&mut self, id: ProfileId, cx: &mut Context<Self>) {
+        if self.base == Some(id) {
+            return;
+        }
+        self.base = Some(id);
+        let resolved = self.target_profile(cx);
+        if resolved == TargetProfileSelection::Existing(id) {
+            self.target = default_target(self.translate_lang.as_str());
+        }
+        cx.notify();
+    }
+
+    /// Target picker commitment.
+    pub(crate) fn apply_target_pick(
+        &mut self,
+        selection: TargetProfileSelection,
+        cx: &mut Context<Self>,
+    ) {
+        if self.target != selection {
+            self.target = selection;
+            cx.notify();
+        }
+    }
+
+    /// Language picker commitment.
+    pub(crate) fn apply_lang_pick(&mut self, lang: SharedString, cx: &mut Context<Self>) {
+        self.set_translate_lang(lang, cx);
+    }
+
+    /// Profile picker commitment: select on the shared
+    /// model. The model event rebuilds the row snapshot and
+    /// the sync guard re-aligns this picker by value.
+    pub(crate) fn apply_profile_pick(&self, id: ProfileId, cx: &mut App) {
+        self.model.update(cx, |model, cx| {
+            model.select_profile(id, cx);
+        });
+    }
+
+    /// Model combobox commitment: select provider+model on
+    /// the shared session in one step (its merged-picker
+    /// behavior; no notification when unchanged).
+    pub(crate) fn apply_model_pick(&self, value: ModelValue, cx: &mut App) {
+        self.session.update(cx, |session, cx| {
+            session.select_model(value.provider_id.clone(), value.model_id.clone(), cx);
+        });
+    }
+
+    /// The dispatch payload for the current session
+    /// selection and retained language/base/target, or None
+    /// while no provider/model is selected. The editor reads
+    /// this through the handle when its Translate actions
+    /// fire (#124/#133).
+    pub(crate) fn translate_payload(&self, cx: &App) -> Option<TranslatePayload> {
+        let (provider_id, model_id) = {
+            let session = self.session.read(cx);
+            (session.selected_id().to_string(), session.selected_model().to_string())
+        };
+        build_payload(
+            &provider_id,
+            &model_id,
+            self.translate_lang.clone(),
+            self.base_profile(cx),
+            self.target_profile(cx),
+        )
+    }
+
+    /// Dispatch a batch translate through the panel event
+    /// seam. Silent no-op while no payload can be built.
+    pub(crate) fn request_translate(&mut self, cx: &mut Context<Self>) {
+        if let Some(payload) = self.translate_payload(cx) {
+            cx.emit(ResultsPanelEvent::TranslateRequested(payload));
+        }
+    }
+
+    /// Dispatch a single-entry retranslate for a visible
+    /// entry. Unknown entries and a missing payload are
+    /// silent no-ops, matching the row/selection guards.
+    pub(crate) fn request_retranslate(&mut self, entry: EntryId, cx: &mut Context<Self>) {
+        if self.row_ix(entry).is_none() {
+            return;
+        }
+        if let Some(payload) = self.translate_payload(cx) {
+            cx.emit(ResultsPanelEvent::RetranslateRequested { entry, payload });
+        }
+    }
+
+    /// Align the retained picker states with the model and
+    /// session by value. Runs from the model/session
+    /// subscriptions (window in hand) and, for the
+    /// event-less session selection path, from the render
+    /// drift guard when controls_dirty is set. Snapshot
+    /// comparisons keep ordinary notifications write-free:
+    /// items are replaced only when the underlying lists
+    /// change, and selections only when the committed value
+    /// actually differs, so the guard cannot feedback into
+    /// the pick subscriptions (programmatic sets emit no
+    /// Confirm/Change, and the kit preserves selections by
+    /// value across set_items).
+    fn sync_controls(&mut self, window: &mut Window, cx: &mut App) {
+        let (options, selected_id, base_id, target_items, target_resolved) = {
+            let state = self.model.read(cx);
+            let project = state.project();
+            let options = controls::profile_options(&project.profiles);
+            let selected = project.profiles.selected_id();
+            let base = resolve_base(self.base, &project.profiles);
+            let placeholder = placeholder_name(self.translate_lang.as_str());
+            let targets =
+                controls::target_options(&project.profiles, Some(base), &placeholder);
+            let resolved = resolve_target(&self.target, &project.profiles, base);
+            (options, selected, base, targets, resolved)
+        };
+        if options != self.synced_profiles {
+            let base_options = options.clone();
+            self.profile_select.update(cx, |state, cx| {
+                state.set_items(SearchableVec::new(options), window, cx);
+            });
+            self.base_select.update(cx, |state, cx| {
+                state.set_items(SearchableVec::new(base_options), window, cx);
+            });
+            self.synced_profiles = options;
+        }
+        if self.profile_select.read(cx).selected_value() != Some(&selected_id) {
+            self.profile_select.update(cx, |state, cx| {
+                state.set_selected_value(&selected_id, window, cx);
+            });
+        }
+        if self.base_select.read(cx).selected_value() != Some(&base_id) {
+            self.base_select.update(cx, |state, cx| {
+                state.set_selected_value(&base_id, window, cx);
+            });
+        }
+        if target_items != self.synced_target_options {
+            let items = target_items.clone();
+            self.target_select.update(cx, |state, cx| {
+                state.set_items(SearchableVec::new(items), window, cx);
+            });
+            self.synced_target_options = target_items;
+        }
+        if self.target_select.read(cx).selected_value() != Some(&target_resolved) {
+            self.target_select.update(cx, |state, cx| {
+                state.set_selected_value(&target_resolved, window, cx);
+            });
+        }
+        if self.lang_select.read(cx).selected_value() != Some(&self.translate_lang) {
+            let lang = self.translate_lang.clone();
+            self.lang_select.update(cx, |state, cx| {
+                state.set_selected_value(&lang, window, cx);
+            });
+        }
+        let (groups, selection) = {
+            let state = self.session.read(cx);
+            let groups = state.model_groups().to_vec();
+            let selection = current_model_selection(
+                state.selected_id(),
+                state.selected_model(),
+                &groups,
+            );
+            (groups, selection)
+        };
+        if groups != self.synced_model_groups || selection != self.synced_model_selection {
+            let items = controls::model_option_groups(&groups);
+            let values: Vec<ModelValue> = selection.clone().into_iter().collect();
+            self.model_combobox.update(cx, |state, cx| {
+                state.set_items(SearchableVec::new(items), window, cx);
+                state.set_selected_values(&values, window, cx);
+            });
+            self.synced_model_groups = groups;
+            self.synced_model_selection = selection;
+        }
+    }
+
     /// Row press reported by EntryRow: left press selects,
     /// double-click also activates.
     fn handle_row_mouse_down(
@@ -357,7 +947,19 @@ impl Panel for ResultsPanel {
 
 impl Render for ResultsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drift guard for the event-less session selection
+        // path (see sync_controls): the subscriptions do the
+        // ordinary work, this only consumes the dirty flag.
+        if self.controls_dirty {
+            self.sync_controls(window, cx);
+            self.controls_dirty = false;
+        }
         let rem = window.rem_size();
+        let muted = cx.theme().muted_foreground;
+        let has_images = self.model.read(cx).project().image_count() > 0;
+        let connected = !self.session.read(cx).connected_ids().is_empty();
+        let can_translate = !self.rows.is_empty() && self.translate_payload(cx).is_some();
+        let panel_entity = cx.entity();
         let mut root = div()
             .id(RESULTS_PANEL_SELECTOR)
             .track_focus(&self.focus_handle)
@@ -370,18 +972,108 @@ impl Render for ResultsPanel {
             .flex_1()
             .size_full()
             .min_h_0()
+            .gap_2()
             .p_3();
+        // Header: TRANSLATION label plus the segmented mode
+        // switch, always visible in both modes (legacy
+        // profile_header). The switch reports through the
+        // panel entity; set_mode retains every per-mode
+        // field, so toggling loses nothing.
+        let mode_panel = panel_entity.clone();
+        root = root.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().text_xs().text_color(muted).child("TRANSLATION"))
+                .child(div().flex_1())
+                .child(ModeSwitch::new(
+                    self.mode,
+                    Rc::new(move |mode, _window, cx| {
+                        mode_panel.update(cx, |this, cx| this.set_mode(mode, cx));
+                    }),
+                )),
+        );
+        if self.mode == ResultsPanelMode::Edit {
+            root = root.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_sm().text_color(muted).child("Profile"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(|| PROFILE_PICKER_SELECTOR.to_string())
+                            .child(
+                                Select::new(&self.profile_select)
+                                    .placeholder("Profile...")
+                                    .accessibility_label("Profile")
+                                    .small()
+                                    .w_full(),
+                            ),
+                    ),
+            );
+        } else if has_images {
+            // Translate mode without images renders no
+            // pickers (legacy translate_profile_pickers).
+            root = root.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_xs().text_color(muted).child("Base"))
+                            .child(
+                                div()
+                                    .debug_selector(|| BASE_PICKER_SELECTOR.to_string())
+                                    .child(
+                                        Select::new(&self.base_select)
+                                            .placeholder("Base...")
+                                            .accessibility_label("Base profile")
+                                            .small()
+                                            .w_full(),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_xs().text_color(muted).child("Target"))
+                            .child(
+                                div()
+                                    .debug_selector(|| TARGET_PICKER_SELECTOR.to_string())
+                                    .child(
+                                        Select::new(&self.target_select)
+                                            .placeholder("Target...")
+                                            .accessibility_label("Target profile")
+                                            .small()
+                                            .w_full(),
+                                    ),
+                            ),
+                    ),
+            );
+        }
         if self.rows.is_empty() {
             root = root.child(
                 div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(EMPTY_TEXT),
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().text_sm().text_color(muted).child(EMPTY_TEXT)),
             );
-            return root;
-        }
+        } else {
         let sizes = self.item_sizes(rem);
-        let panel = cx.entity();
+        let panel = panel_entity.clone();
         let list_panel = panel.clone();
         let list = v_virtual_list(panel, RESULTS_LIST_ID, sizes, move |this, range, window, cx| {
             range
@@ -406,7 +1098,7 @@ impl Render for ResultsPanel {
         // The container owns the viewport edge for the
         // scrollbar (base guide: relative parent, scrollbar as
         // an overlay child); the list itself draws no chrome.
-        root.child(
+        root = root.child(
             div()
                 .relative()
                 .flex_1()
@@ -414,19 +1106,38 @@ impl Render for ResultsPanel {
                 .size_full()
                 .child(list)
                 .child(Scrollbar::vertical(&self.scroll_handle)),
-        )
+        );
+        }
+        if self.mode == ResultsPanelMode::Translate {
+            let bar_panel = panel_entity.clone();
+            root = root.child(TranslateBar::new(
+                connected,
+                self.model_combobox.clone(),
+                self.lang_select.clone(),
+                can_translate,
+                Rc::new(move |window, cx| {
+                    bar_panel.update(cx, |this, cx| this.request_translate(cx));
+                }),
+            ));
+        }
+        root
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use easyscanlate_model::{EntrySource, ImageId, NewEntry, Project, Quad};
+    use easyscanlate_model::{EntrySource, ImageId, NewEntry, ProfileId, Project, Quad};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext,
     };
 
-    use super::{RESULTS_PANEL_SELECTOR, ResultsPanel, ResultsPanelEvent, entry_row_selector};
+    use super::controls::ModelValue;
+    use super::translate_bar::{TRANSLATE_BUTTON_SELECTOR, TranslatePayload};
+    use super::{
+        RESULTS_PANEL_SELECTOR, ResultsPanel, ResultsPanelEvent, ResultsPanelMode,
+        TargetProfileSelection, entry_row_selector,
+    };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
 
@@ -440,7 +1151,7 @@ mod tests {
         fn new(panel: &Entity<ResultsPanel>, cx: &mut gpui_kit::Context<Self>) -> Self {
             let subscribed =
                 cx.subscribe(panel, |this, _panel, event: &ResultsPanelEvent, _cx| {
-                    this.events.push(*event);
+                    this.events.push(event.clone());
                 });
             Self {
                 events: Vec::new(),
@@ -488,8 +1199,69 @@ mod tests {
         model: Entity<ProjectModel>,
     ) -> (Entity<ResultsPanel>, VisualTestContext) {
         cx.update(init_app);
-        let (panel, vcx) = cx.add_window_view(|_window, cx| ResultsPanel::new(model, cx));
+        let (panel, vcx) =
+            cx.add_window_view(|window, cx| ResultsPanel::new(window, model, cx));
         (panel, vcx.clone())
+    }
+
+    /// A shell-style session with one connected provider
+    /// (catalog fallback models usable immediately).
+    fn session_on(
+        cx: &mut TestAppContext,
+    ) -> Entity<easyscanlate_translation_session::TranslationSession> {
+        cx.update(|cx| {
+            let mut settings = easyscanlate_settings::Settings::default();
+            settings.connections.insert(
+                "deepseek".to_string(),
+                easyscanlate_settings::Connection {
+                    api_key: "test-key".to_string(),
+                    base_url: None,
+                    model: None,
+                },
+            );
+            cx.new(|_| {
+                easyscanlate_translation_session::TranslationSession::from_settings(&settings)
+            })
+        })
+    }
+
+    fn panel_with_session_on(
+        cx: &mut TestAppContext,
+        model: Entity<ProjectModel>,
+        session: Entity<easyscanlate_translation_session::TranslationSession>,
+    ) -> (Entity<ResultsPanel>, VisualTestContext) {
+        cx.update(init_app);
+        let (panel, vcx) = cx.add_window_view(|window, cx| {
+            ResultsPanel::with_session(window, model, session, cx)
+        });
+        (panel, vcx.clone())
+    }
+
+    fn recorder_on(
+        cx: &mut TestAppContext,
+        panel: &Entity<ResultsPanel>,
+    ) -> Entity<Recorder> {
+        let panel = panel.clone();
+        cx.new(move |cx| Recorder::new(&panel, cx))
+    }
+
+    /// (provider id, a model other than the selected one)
+    /// from the session catalog, for pick assertions.
+    fn other_model(
+        cx: &mut TestAppContext,
+        session: &Entity<easyscanlate_translation_session::TranslationSession>,
+    ) -> (String, String) {
+        session.update(cx, |session, _cx| {
+            let provider = session.selected_id().to_string();
+            let current = session.selected_model().to_string();
+            let other = session
+                .models()
+                .iter()
+                .find(|model| **model != current)
+                .cloned()
+                .expect("catalog provider offers more than one model");
+            (provider, other)
+        })
     }
 
     fn draw(vcx: &mut VisualTestContext) {
@@ -672,6 +1444,195 @@ mod tests {
         assert!(
             row_drawn(&mut vcx, ids[999]),
             "last row drawn after scroll_to_entry"
+        );
+    }
+
+    /// Acceptance (#126): the mode switch preserves the
+    /// retained language/base/target across an
+    /// Edit -> Translate -> Edit round trip.
+    #[gpui_kit::test]
+    fn mode_switch_preserves_language_base_and_target(cx: &mut TestAppContext) {
+        let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let korean = model.update(cx, |model, cx| model.create_profile("Korean", cx));
+        let session = session_on(cx);
+        let (panel, mut vcx) = panel_with_session_on(cx, model.clone(), session);
+        draw(&mut vcx);
+
+        panel.update(cx, |panel, cx| {
+            panel.set_translate_lang("Korean", cx);
+            panel.apply_base_pick(ProfileId(0), cx);
+            panel.apply_target_pick(TargetProfileSelection::Existing(korean), cx);
+            panel.set_mode(ResultsPanelMode::Translate, cx);
+        });
+        draw(&mut vcx);
+        let (mode, lang, base, target) = panel.update(cx, |panel, cx| {
+            (
+                panel.mode(),
+                panel.translate_lang().clone(),
+                panel.base_profile(cx),
+                panel.target_profile(cx),
+            )
+        });
+        assert_eq!(mode, ResultsPanelMode::Translate);
+        assert_eq!(lang.as_str(), "Korean");
+        assert_eq!(base, Some(ProfileId(0)));
+        assert_eq!(target, TargetProfileSelection::Existing(korean));
+
+        panel.update(cx, |panel, cx| panel.set_mode(ResultsPanelMode::Edit, cx));
+        draw(&mut vcx);
+        let (mode, lang, base, target) = panel.update(cx, |panel, cx| {
+            (
+                panel.mode(),
+                panel.translate_lang().clone(),
+                panel.base_profile(cx),
+                panel.target_profile(cx),
+            )
+        });
+        assert_eq!(mode, ResultsPanelMode::Edit);
+        assert_eq!(lang.as_str(), "Korean", "language survives the round trip");
+        assert_eq!(base, Some(ProfileId(0)), "base survives the round trip");
+        assert_eq!(
+            target,
+            TargetProfileSelection::Existing(korean),
+            "target survives the round trip"
+        );
+    }
+
+    /// Acceptance (#126): a language pick re-points a still
+    /// virtual target placeholder at the new language.
+    #[gpui_kit::test]
+    fn language_pick_updates_the_virtual_placeholder(cx: &mut TestAppContext) {
+        let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let session = session_on(cx);
+        let (panel, mut _vcx) = panel_with_session_on(cx, model, session);
+        panel.update(cx, |panel, cx| panel.apply_lang_pick("Japanese".into(), cx));
+        let target = panel.update(cx, |panel, cx| panel.target_profile(cx));
+        assert_eq!(
+            target,
+            TargetProfileSelection::AutoPlaceholder("Japanese(auto)".to_string())
+        );
+    }
+
+    /// Acceptance (#126): pickers reflect the selected
+    /// profile and the session model selection. A profile
+    /// pick writes through to the model and the picker
+    /// follows by value; an external session selection
+    /// lands in the combobox on the next frame.
+    #[gpui_kit::test]
+    fn pickers_reflect_profile_and_session_selection(cx: &mut TestAppContext) {
+        let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let korean = model.update(cx, |model, cx| model.create_profile("Korean", cx));
+        let session = session_on(cx);
+        let (panel, mut vcx) = panel_with_session_on(cx, model.clone(), session.clone());
+        draw(&mut vcx);
+        let profile_select = panel.update(cx, |panel, _cx| panel.profile_select().clone());
+        let model_combobox = panel.update(cx, |panel, _cx| panel.model_combobox().clone());
+
+        panel.update(cx, |panel, cx| panel.apply_profile_pick(korean, cx));
+        cx.run_until_parked();
+        draw(&mut vcx);
+        let selected = model.update(cx, |model, _cx| model.project().profiles.selected_id());
+        assert_eq!(selected, korean, "the pick wrote through to the model");
+        let shown = profile_select.update(cx, |state, _cx| state.selected_value().copied());
+        assert_eq!(shown, Some(korean), "the profile picker reflects the model");
+
+        let (provider, other) = other_model(cx, &session);
+        session.update(cx, |session, cx| {
+            session.select_model(provider.clone(), other.clone(), cx);
+        });
+        cx.run_until_parked();
+        draw(&mut vcx);
+        draw(&mut vcx);
+        let shown_model = model_combobox.update(cx, |state, _cx| state.selected_value());
+        assert_eq!(
+            shown_model,
+            Some(ModelValue::new(provider, other)),
+            "the model combobox reflects the session selection"
+        );
+    }
+
+    /// Acceptance (#126): a model pick writes provider+model
+    /// through to the shared session.
+    #[gpui_kit::test]
+    fn model_pick_writes_through_to_the_session(cx: &mut TestAppContext) {
+        let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let session = session_on(cx);
+        let (panel, _vcx) = panel_with_session_on(cx, model, session.clone());
+        let (provider, other) = other_model(cx, &session);
+        panel.update(cx, |panel, cx| {
+            panel.apply_model_pick(ModelValue::new(provider.clone(), other.clone()), cx);
+        });
+        let shown = session.update(cx, |session, _cx| {
+            (session.selected_id().to_string(), session.selected_model().to_string())
+        });
+        assert_eq!(shown, (provider, other));
+    }
+
+    /// Acceptance (#126): the translate bar's Translate
+    /// button dispatches TranslateRequested with the right
+    /// target snapshot (session wire ids, retained language,
+    /// resolved base/target).
+    #[gpui_kit::test]
+    fn translate_button_dispatches_the_right_payload(cx: &mut TestAppContext) {
+        let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let session = session_on(cx);
+        let (panel, mut vcx) = panel_with_session_on(cx, model, session.clone());
+        panel.update(cx, |panel, cx| {
+            panel.set_translate_lang("Korean", cx);
+            panel.set_mode(ResultsPanelMode::Translate, cx);
+        });
+        draw(&mut vcx);
+        let recorder = recorder_on(cx, &panel);
+
+        let bounds = vcx
+            .debug_bounds(TRANSLATE_BUTTON_SELECTOR)
+            .expect("translate button drawn in translate mode");
+        vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+
+        let selected_model = session.update(cx, |session, _cx| session.selected_model().to_string());
+        let events = recorder.update(cx, |recorder, _cx| recorder.events.clone());
+        assert_eq!(
+            events,
+            vec![ResultsPanelEvent::TranslateRequested(TranslatePayload {
+                provider_id: "deepseek".to_string(),
+                model_id: selected_model,
+                lang: "Korean".into(),
+                base: Some(ProfileId(0)),
+                target: TargetProfileSelection::AutoPlaceholder("Korean(auto)".to_string()),
+            })]
+        );
+    }
+
+    /// Acceptance (#126): retranslate dispatches for a
+    /// visible entry with the same payload snapshot, and is
+    /// a no-op for an entry outside the visible list.
+    #[gpui_kit::test]
+    fn retranslate_dispatches_only_for_visible_entries(cx: &mut TestAppContext) {
+        let (model, _image, ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let session = session_on(cx);
+        let (panel, _vcx) = panel_with_session_on(cx, model, session.clone());
+        let recorder = recorder_on(cx, &panel);
+
+        panel.update(cx, |panel, cx| panel.request_retranslate(ids[0], cx));
+        panel.update(cx, |panel, cx| panel.request_retranslate(easyscanlate_model::EntryId(9999), cx));
+        cx.run_until_parked();
+
+        let selected_model = session.update(cx, |session, _cx| session.selected_model().to_string());
+        let events = recorder.update(cx, |recorder, _cx| recorder.events.clone());
+        assert_eq!(
+            events,
+            vec![ResultsPanelEvent::RetranslateRequested {
+                entry: ids[0],
+                payload: TranslatePayload {
+                    provider_id: "deepseek".to_string(),
+                    model_id: selected_model,
+                    lang: "English".into(),
+                    base: Some(ProfileId(0)),
+                    target: TargetProfileSelection::AutoPlaceholder("English(auto)".to_string()),
+                },
+            }]
         );
     }
 }
