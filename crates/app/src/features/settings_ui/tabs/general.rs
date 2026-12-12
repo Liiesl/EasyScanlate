@@ -1,81 +1,1330 @@
-//! General settings tab stub (issue #110; real fields land
-//! in #111).
+//! General + Appearance settings tab (issue #111, plan section
+//! 8.5; legacy parity: the General and Appearance sections of
+//! ui/src/settings.rs).
 //!
-//! Serves the General navigation tab and, additionally,
-//! Appearance: #111 owns both in this file (theme mode,
-//! UI font size, aurora options are Appearance fields;
-//! startup/automation toggles are General fields).
+//! This module serves two navigation tabs in one retained
+//! entity (\`GeneralTab\`): General (automation toggles,
+//! autosave) and Appearance (theme mode, UI font size, aurora
+//! color/blob count/schema). It replaces the #110 RenderOnce
+//! stub wholesale: the fields need retained component state
+//! (a \`SliderState\` for font size, \`InputState\`s for the
+//! aurora hex color and the autosave interval) and
+//! subscriptions, so per the coding guides this is an
+//! entity-backed \`Render\` view created once by \`SettingsView\`
+//! and told which section to show on tab switches -- never
+//! recreated by render.
 //!
-//! Stub only, per #110 scope: this module registers its
-//! (currently empty) descriptor slice and renders placeholder
-//! copy as a value-like 'RenderOnce' (onboarding placeholder
-//! precedent) -- no field entities are created here and no
-//! settings are read or written. #111 replaces the stub
-//! body and fills 'DESCRIPTORS' in this file only; the
-//! registration in 'mod.rs' and the descriptor types in
-//! 'registry.rs' stay untouched, and registry entries are
-//! never reordered or renamed (issue #110 integration notes).
+//! Write path (single, per ADR-0001 D7 / #102): every control
+//! commits through \`SettingsState::update\` on the shell-owned
+//! \`Entity<SettingsState>\` handle -- persist to the settings
+//! store, swap the in-memory value, bump the revision, notify
+//! and emit \`Changed\` exactly once per coherent edit. The
+//! temporary local \`apply\` helper below is that one funnel
+//! until the P3-16 write helper (#119) lands and replaces it
+//! at the call sites. Theme/zoom application is deliberately
+//! NOT done here: the shell already observes the settings
+//! entity (and polls the store each render), and its
+//! settings observer is the single theme-sync path (#91,
+//! shell/settings_observer.rs + shell/theme.rs). Because
+//! \`update\` persists through the store first, appearance
+//! edits apply live through that path with no direct
+//! \`Theme::update\` from this tab and no restart.
+//!
+//! Boundaries (not this tab, by sibling ownership):
+//! - \`ocr_language\` is the OCR tab (#112).
+//! - \`auto_check_updates\` is the Updates tab (#116, served
+//!   by advanced.rs); legacy also places it there.
+//! - The Setup Wizard replay card is onboarding, out of
+//!   scope for #111.
+//! - The aurora color is edited as validated hex text (the
+//!   legacy hex row); the visual wheel is the shared custom
+//!   color field, which lives outside this owned path.
+//! - Styling defaults/presets are #114; this module does not
+//!   claim the styling navigation mapping.
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::*;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
+use gpui_kit::component::radio::{Radio, RadioGroup};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
+};
 
-use super::super::registry::FieldDescriptor;
+use crate::settings_state::SettingsState;
+use crate::shell::theme::{MAX_FONT_SIZE, MIN_FONT_SIZE, clamped_font_size, parse_hex_color};
 
-/// Placeholder heading.
-pub(crate) const STUB_TITLE: &str = "General";
-/// Detail copy until the real tab lands (#111).
-pub(crate) const STUB_DETAIL: &str = "The General settings arrive in a later issue.";
-/// Field descriptors owned by this tab. Empty until #111
-/// fills it with declarative entries (see 'registry.rs'):
-/// labels, keywords, control kind, validation, and a value
-/// accessor -- never pre-built elements or component state.
-pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[];
+use super::super::navigation::SettingsTab;
+use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation, FieldValue};
 
-/// Value-like stub body for this tab. Owns no retained state;
-/// #111 replaces it with the real controlled fields,
-/// reading/writing through the shell-owned SettingsState
-/// entity (ADR-0001 D7) via the #119 write helper.
-#[derive(IntoElement)]
-pub(crate) struct GeneralTabStub;
+/// Autosave interval bounds (legacy \`autosave_interval_number\`:
+/// 15..=600 seconds, stepping 15).
+pub(crate) const AUTOSAVE_MIN_SECS: u64 = 15;
+/// See \`AUTOSAVE_MIN_SECS\`.
+pub(crate) const AUTOSAVE_MAX_SECS: u64 = 600;
 
-impl GeneralTabStub {
-    pub(crate) fn new() -> Self {
-        Self
+/// Aurora schema labels in persisted-index order (legacy
+/// \`AuroraSchema\` 0=Vibrant, 1=Analogous, 2=Contrast, 3=Neon).
+pub(crate) const AURORA_SCHEMA_LABELS: [&str; 4] =
+    ["Vibrant", "Analogous", "Contrast", "Neon"];
+
+/// Help & Support destinations (legacy ui/src/settings.rs
+/// constants, verbatim).
+const DOCS_URL: &str = "https://docs.easyscanlate.site/workflow/your-first-project/";
+const FEATURE_URL: &str =
+    "https://github.com/Liiesl/EasyScanlate/issues/new?template=feature_request.yml";
+const BUG_URL: &str =
+    "https://github.com/Liiesl/EasyScanlate/issues/new?template=bug_report.yml";
+
+/// Clamp a persisted aurora schema index to a label (legacy
+/// \`from_index\` wraps modulo 4).
+pub(crate) fn aurora_schema_label(index: u8) -> &'static str {
+    AURORA_SCHEMA_LABELS[(index % 4) as usize]
+}
+
+/// Legacy blob-count caption: 1 is a solid color, otherwise
+/// "N · {schema}".
+pub(crate) fn aurora_blob_label(count: u8, schema: u8) -> String {
+    let count = count.clamp(1, 5);
+    if count == 1 {
+        "Solid".to_string()
+    } else {
+        format!("{} · {}", count, aurora_schema_label(schema))
     }
 }
 
-impl RenderOnce for GeneralTabStub {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+/// Parse an autosave-interval edit: trim, parse as u64, clamp
+/// to the legacy 15..=600 range. \`None\` for non-numeric text
+/// (the caller keeps the stored value and shows an error).
+pub(crate) fn parse_autosave_interval_secs(text: &str) -> Option<u64> {
+    let parsed: u64 = text.trim().parse().ok()?;
+    Some(parsed.clamp(AUTOSAVE_MIN_SECS, AUTOSAVE_MAX_SECS))
+}
+
+/// Validate an aurora hex-color edit the way the legacy hex
+/// row did (commit only when \`AuroraConfig::from_hex\` parses):
+/// returns the trimmed text to persist when valid.
+pub(crate) fn normalized_aurora_color(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    parse_hex_color(trimmed).map(|_| trimmed.to_string())
+}
+
+fn auto_style_detect_value(s: &easyscanlate_settings::Settings) -> FieldValue {
+    FieldValue::Bool(s.auto_style_detect)
+}
+
+fn auto_sfx_filter_value(s: &easyscanlate_settings::Settings) -> FieldValue {
+    FieldValue::Bool(s.auto_sfx_filter)
+}
+
+fn auto_inpaint_value(s: &easyscanlate_settings::Settings) -> FieldValue {
+    FieldValue::Bool(s.auto_inpaint)
+}
+
+fn autosave_enabled_value(s: &easyscanlate_settings::Settings) -> FieldValue {
+    FieldValue::Bool(s.autosave_enabled)
+}
+
+fn autosave_interval_value(s: &easyscanlate_settings::Settings) -> FieldValue {
+    FieldValue::Number(s.autosave_interval_secs as f64)
+}
+
+fn aurora_is_dark_value(s: &easyscanlate_settings::Settings) -> FieldValue {
+    FieldValue::Choice(if s.aurora_is_dark { "Dark" } else { "Light" }.to_string())
+}
+
+fn ui_font_size_value(s: &easyscanlate_settings::Settings) -> FieldValue {
+    FieldValue::Number(f64::from(s.ui_font_size))
+}
+
+fn aurora_color_value(s: &easyscanlate_settings::Settings) -> FieldValue {
+    FieldValue::Text(s.aurora_color.clone())
+}
+
+fn aurora_blob_count_value(s: &easyscanlate_settings::Settings) -> FieldValue {
+    FieldValue::Number(f64::from(s.aurora_blob_count))
+}
+
+fn aurora_schema_value(s: &easyscanlate_settings::Settings) -> FieldValue {
+    FieldValue::Choice(aurora_schema_label(s.aurora_schema).to_string())
+}
+
+/// Field descriptors owned by this tab (General first, then
+/// Appearance, each in legacy card order). Static data only --
+/// accessors read a settings snapshot; the entity below renders
+/// the matching controlled components.
+pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
+    FieldDescriptor {
+        id: "auto_style_detect",
+        label: "Auto-detect entry styles",
+        tab: SettingsTab::General,
+        keywords: &["automation", "auto", "detect", "style", "classify", "onnx", "styling"],
+        control_kind: ControlKind::Switch,
+        validation: FieldValidation::None,
+        value_accessor: auto_style_detect_value,
+    },
+    FieldDescriptor {
+        id: "auto_sfx_filter",
+        label: "Auto-filter SFX",
+        tab: SettingsTab::General,
+        keywords: &["automation", "auto", "sfx", "filter", "balloon", "segment", "manga"],
+        control_kind: ControlKind::Switch,
+        validation: FieldValidation::None,
+        value_accessor: auto_sfx_filter_value,
+    },
+    FieldDescriptor {
+        id: "auto_inpaint",
+        label: "Auto-inpaint backgrounds",
+        tab: SettingsTab::General,
+        keywords: &["automation", "auto", "inpaint", "background", "bg-aware"],
+        control_kind: ControlKind::Switch,
+        validation: FieldValidation::None,
+        value_accessor: auto_inpaint_value,
+    },
+    FieldDescriptor {
+        id: "autosave_enabled",
+        label: "Back up open projects automatically",
+        tab: SettingsTab::General,
+        keywords: &["autosave", "auto", "save", "backup", "recovery", "crash"],
+        control_kind: ControlKind::Switch,
+        validation: FieldValidation::None,
+        value_accessor: autosave_enabled_value,
+    },
+    FieldDescriptor {
+        id: "autosave_interval_secs",
+        label: "Autosave interval",
+        tab: SettingsTab::General,
+        keywords: &["autosave", "interval", "seconds", "backup", "recovery"],
+        control_kind: ControlKind::NumberInput,
+        validation: FieldValidation::Range {
+            min: AUTOSAVE_MIN_SECS as f64,
+            max: AUTOSAVE_MAX_SECS as f64,
+        },
+        value_accessor: autosave_interval_value,
+    },
+    FieldDescriptor {
+        id: "aurora_is_dark",
+        label: "Theme mode",
+        tab: SettingsTab::Appearance,
+        keywords: &["appearance", "theme", "mode", "light", "dark", "aurora", "background"],
+        control_kind: ControlKind::RadioGroup,
+        validation: FieldValidation::None,
+        value_accessor: aurora_is_dark_value,
+    },
+    FieldDescriptor {
+        id: "ui_font_size",
+        label: "UI Font Size",
+        tab: SettingsTab::Appearance,
+        keywords: &["appearance", "interface", "font", "size", "scale", "zoom", "ui"],
+        control_kind: ControlKind::Slider,
+        validation: FieldValidation::Range {
+            min: MIN_FONT_SIZE as f64,
+            max: MAX_FONT_SIZE as f64,
+        },
+        value_accessor: ui_font_size_value,
+    },
+    FieldDescriptor {
+        id: "aurora_color",
+        label: "Primary Color",
+        tab: SettingsTab::Appearance,
+        keywords: &["appearance", "palette", "color", "primary", "hex", "aurora", "background"],
+        control_kind: ControlKind::TextInput,
+        validation: FieldValidation::NonEmpty,
+        value_accessor: aurora_color_value,
+    },
+    FieldDescriptor {
+        id: "aurora_blob_count",
+        label: "Aurora blobs",
+        tab: SettingsTab::Appearance,
+        keywords: &["appearance", "density", "blob", "count", "solid", "aurora"],
+        control_kind: ControlKind::RadioGroup,
+        validation: FieldValidation::Range { min: 1.0, max: 5.0 },
+        value_accessor: aurora_blob_count_value,
+    },
+    FieldDescriptor {
+        id: "aurora_schema",
+        label: "Color schema",
+        tab: SettingsTab::Appearance,
+        keywords: &[
+            "appearance",
+            "density",
+            "schema",
+            "vibrant",
+            "analogous",
+            "contrast",
+            "neon",
+            "aurora",
+        ],
+        control_kind: ControlKind::RadioGroup,
+        validation: FieldValidation::None,
+        value_accessor: aurora_schema_value,
+    },
+];
+
+/// Retained General/Appearance tab entity. Created once by
+/// \`SettingsView\` with the shell-owned settings handle; owns
+/// the font-size \`SliderState\` and the hex-color / autosave
+/// \`InputState\`s plus their subscriptions for its whole
+/// lifetime (dialog close/reopen included).
+pub(crate) struct GeneralTab {
+    settings: Entity<SettingsState>,
+    /// Section currently shown (General or Appearance); the
+    /// view sets it on tab switches via \`show\`.
+    section: SettingsTab,
+    font_slider: Entity<SliderState>,
+    aurora_color_input: Entity<InputState>,
+    autosave_input: Entity<InputState>,
+    hex_error: Option<SharedString>,
+    autosave_error: Option<SharedString>,
+    write_error: Option<String>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl GeneralTab {
+    /// Create the tab entity once, seeding every retained
+    /// control from the current settings value.
+    pub(crate) fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        settings: Entity<SettingsState>,
+    ) -> Self {
+        let initial = settings.read(cx).settings().clone();
+
+        let font_slider = cx.new(|_| {
+            SliderState::new()
+                .min(MIN_FONT_SIZE as f32)
+                .max(MAX_FONT_SIZE as f32)
+                .step(1.0)
+                .default_value(clamped_font_size(initial.ui_font_size) as f32)
+        });
+
+        let aurora_color_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("#3b0600"));
+        aurora_color_input.update(cx, |state, cx| {
+            state.set_value(initial.aurora_color.clone(), window, cx)
+        });
+
+        let autosave_secs = initial
+            .autosave_interval_secs
+            .clamp(AUTOSAVE_MIN_SECS, AUTOSAVE_MAX_SECS);
+        let autosave_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("60")
+                .min(AUTOSAVE_MIN_SECS as f64)
+                .max(AUTOSAVE_MAX_SECS as f64)
+                .step(15.0)
+        });
+        autosave_input.update(cx, |state, cx| {
+            state.set_value(autosave_secs.to_string(), window, cx)
+        });
+
+        let mut subscriptions = Vec::with_capacity(4);
+        // Re-render from the settings value on every committed
+        // edit (including this tab's own writes). The shell
+        // separately observes the same entity for theme sync;
+        // this observer only redraws the controlled fields.
+        subscriptions.push(cx.observe(&settings, |_this, _settings, cx| {
+            cx.notify();
+        }));
+        // Font slider: live label while dragging (Change), one
+        // persisted write on release / keyboard step (Release).
+        subscriptions.push(cx.subscribe(
+            &font_slider,
+            |this, _state, event: &SliderEvent, cx| match event {
+                SliderEvent::Change(_) => cx.notify(),
+                SliderEvent::Release(value) => {
+                    this.set_font_size_from_slider(value.start(), cx);
+                }
+            },
+        ));
+        // Hex color: legacy commits on input once the text
+        // parses; Enter surfaces an error for invalid text.
+        subscriptions.push(cx.subscribe_in(
+            &aurora_color_input,
+            window,
+            |this, _state, event, _window, cx| match event {
+                InputEvent::Change => {
+                    this.commit_aurora_color_if_valid(cx);
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.commit_aurora_color(cx);
+                }
+                _ => {}
+            },
+        ));
+        // Autosave interval: NumberInput step/typed commits
+        // write the clamped value; Enter surfaces an error
+        // for non-numeric text.
+        subscriptions.push(cx.subscribe_in(
+            &autosave_input,
+            window,
+            |this, _state, event, _window, cx| match event {
+                InputEvent::Change => {
+                    this.commit_autosave_if_valid(cx);
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.commit_autosave_interval(cx);
+                }
+                _ => {}
+            },
+        ));
+
+        Self {
+            settings,
+            section: SettingsTab::General,
+            font_slider,
+            aurora_color_input,
+            autosave_input,
+            hex_error: None,
+            autosave_error: None,
+            write_error: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The shell-owned settings entity this tab edits.
+    #[allow(dead_code)]
+    pub(crate) fn settings(&self) -> &Entity<SettingsState> {
+        &self.settings
+    }
+
+    /// Section currently shown.
+    pub(crate) fn section(&self) -> SettingsTab {
+        self.section
+    }
+
+    /// Retained font-size slider state (tests/debug seams).
+    #[allow(dead_code)]
+    pub(crate) fn font_slider(&self) -> &Entity<SliderState> {
+        &self.font_slider
+    }
+
+    /// Retained aurora hex input state.
+    #[allow(dead_code)]
+    pub(crate) fn aurora_color_input(&self) -> &Entity<InputState> {
+        &self.aurora_color_input
+    }
+
+    /// Retained autosave-interval input state.
+    #[allow(dead_code)]
+    pub(crate) fn autosave_input(&self) -> &Entity<InputState> {
+        &self.autosave_input
+    }
+
+    /// Show the General or Appearance section. Other tabs are
+    /// ignored (the view renders this entity only for those
+    /// two); a real change notifies exactly once.
+    pub(crate) fn show(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        if matches!(tab, SettingsTab::General | SettingsTab::Appearance)
+            && tab != self.section
+        {
+            self.section = tab;
+            cx.notify();
+        }
+    }
+
+    /// The one local write funnel until #119 lands: mutate a
+    /// clone of the current settings through
+    /// \`SettingsState::update\` (persist, swap, notify, emit --
+    /// once). Returns whether the write persisted; failures
+    /// are surfaced in the tab and the stored value is left
+    /// untouched (the entity never claims a change the store
+    /// did not accept).
+    fn apply(
+        &mut self,
+        cx: &mut Context<Self>,
+        mutate: impl FnOnce(&mut easyscanlate_settings::Settings),
+    ) -> bool {
+        let result = self.settings.update(cx, |state, cx| state.update(mutate, cx));
+        match result {
+            Ok(()) => {
+                self.write_error = None;
+                true
+            }
+            Err(error) => {
+                self.write_error = Some(error);
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    pub(crate) fn set_auto_style_detect(&mut self, value: bool, cx: &mut Context<Self>) -> bool {
+        self.apply(cx, |s| s.auto_style_detect = value)
+    }
+
+    pub(crate) fn set_auto_sfx_filter(&mut self, value: bool, cx: &mut Context<Self>) -> bool {
+        self.apply(cx, |s| s.auto_sfx_filter = value)
+    }
+
+    pub(crate) fn set_auto_inpaint(&mut self, value: bool, cx: &mut Context<Self>) -> bool {
+        self.apply(cx, |s| s.auto_inpaint = value)
+    }
+
+    pub(crate) fn set_autosave_enabled(&mut self, value: bool, cx: &mut Context<Self>) -> bool {
+        self.apply(cx, |s| s.autosave_enabled = value)
+    }
+
+    /// Theme mode (aurora dark/light). The theme itself is
+    /// applied by the shell observer on the resulting settings
+    /// change -- this tab never touches the theme.
+    pub(crate) fn set_theme_dark(&mut self, value: bool, cx: &mut Context<Self>) -> bool {
+        if self.settings.read(cx).settings().aurora_is_dark == value {
+            return true;
+        }
+        self.apply(cx, |s| s.aurora_is_dark = value)
+    }
+
+    /// UI font size / zoom, clamped to the legacy 8..=30 range
+    /// (the shell observer turns the persisted value into the
+    /// theme base font, which re-scales every rem helper).
+    pub(crate) fn set_font_size(&mut self, value: u32, cx: &mut Context<Self>) -> bool {
+        let value = clamped_font_size(value);
+        if self.settings.read(cx).settings().ui_font_size == value {
+            return true;
+        }
+        self.apply(cx, |s| s.ui_font_size = value)
+    }
+
+    fn set_font_size_from_slider(&mut self, value: f32, cx: &mut Context<Self>) {
+        let rounded = value.round().clamp(0.0, 1_000.0) as u32;
+        self.set_font_size(rounded, cx);
+    }
+
+    /// Aurora blob count, clamped to the legacy 1..=5 range
+    /// (1 = solid).
+    pub(crate) fn set_aurora_blob_count(&mut self, value: u8, cx: &mut Context<Self>) -> bool {
+        let value = value.clamp(1, 5);
+        if self.settings.read(cx).settings().aurora_blob_count == value {
+            return true;
+        }
+        self.apply(cx, |s| s.aurora_blob_count = value)
+    }
+
+    /// Aurora color-theory schema, stored modulo 4 like the
+    /// legacy \`from_index\` wrap.
+    pub(crate) fn set_aurora_schema(&mut self, value: u8, cx: &mut Context<Self>) -> bool {
+        let value = value % 4;
+        if self.settings.read(cx).settings().aurora_schema == value {
+            return true;
+        }
+        self.apply(cx, |s| s.aurora_schema = value)
+    }
+
+    /// Commit the hex input if it currently parses (the
+    /// per-keystroke path); clears a stale error. Invalid
+    /// in-progress text writes nothing and shows no error.
+    pub(crate) fn commit_aurora_color_if_valid(&mut self, cx: &mut Context<Self>) -> bool {
+        let text = self.aurora_color_input.read(cx).value();
+        match normalized_aurora_color(&text) {
+            Some(color) if self.settings.read(cx).settings().aurora_color == color => {
+                self.hex_error = None;
+                true
+            }
+            Some(color) => {
+                self.hex_error = None;
+                self.apply(cx, |s| s.aurora_color = color)
+            }
+            None => {
+                if self.hex_error.is_some() {
+                    self.hex_error = None;
+                    cx.notify();
+                }
+                false
+            }
+        }
+    }
+
+    /// Commit the hex input, surfacing an error when the text
+    /// does not parse (the Enter path).
+    pub(crate) fn commit_aurora_color(&mut self, cx: &mut Context<Self>) -> bool {
+        let text = self.aurora_color_input.read(cx).value();
+        match normalized_aurora_color(&text) {
+            Some(color) if self.settings.read(cx).settings().aurora_color == color => {
+                self.hex_error = None;
+                true
+            }
+            Some(color) => {
+                self.hex_error = None;
+                self.apply(cx, |s| s.aurora_color = color)
+            }
+            None => {
+                self.hex_error =
+                    Some(SharedString::from("Enter a hex color like #3b0600."));
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    /// Commit the autosave input if it currently parses
+    /// (stepper / typed path), writing the clamped value.
+    pub(crate) fn commit_autosave_if_valid(&mut self, cx: &mut Context<Self>) -> bool {
+        let text = self.autosave_input.read(cx).value();
+        match parse_autosave_interval_secs(&text) {
+            Some(secs)
+                if self.settings.read(cx).settings().autosave_interval_secs == secs =>
+            {
+                self.autosave_error = None;
+                true
+            }
+            Some(secs) => {
+                self.autosave_error = None;
+                self.apply(cx, |s| s.autosave_interval_secs = secs)
+            }
+            None => {
+                if self.autosave_error.is_some() {
+                    self.autosave_error = None;
+                    cx.notify();
+                }
+                false
+            }
+        }
+    }
+
+    /// Commit the autosave input, surfacing an error when the
+    /// text is not numeric (the Enter path).
+    pub(crate) fn commit_autosave_interval(&mut self, cx: &mut Context<Self>) -> bool {
+        let text = self.autosave_input.read(cx).value();
+        match parse_autosave_interval_secs(&text) {
+            Some(secs)
+                if self.settings.read(cx).settings().autosave_interval_secs == secs =>
+            {
+                self.autosave_error = None;
+                true
+            }
+            Some(secs) => {
+                self.autosave_error = None;
+                self.apply(cx, |s| s.autosave_interval_secs = secs)
+            }
+            None => {
+                self.autosave_error = Some(SharedString::from(
+                    "Enter an interval between 15 and 600 seconds.",
+                ));
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    fn switch_row<F>(
+        &self,
+        cx: &mut Context<Self>,
+        id: &'static str,
+        label: &'static str,
+        help: &'static str,
+        checked: bool,
+        apply: F,
+    ) -> impl IntoElement
+    where
+        F: Fn(&mut Self, bool, &mut Context<Self>) -> bool + 'static,
+    {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .debug_selector(move || id.to_string())
+                    .child(
+                        Switch::new(id)
+                            .checked(checked)
+                            .label(label)
+                            .on_change(cx.listener(move |this, next, _window, cx| {
+                                apply(this, *next, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(help.to_string()),
+            )
+    }
+
+    fn card(&self, cx: &mut App, title: &'static str, subtitle: &'static str) -> gpui_kit::Div {
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_xl().child(STUB_TITLE))
+            .p_3()
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(div().child(title))
             .child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(STUB_DETAIL),
+                    .child(subtitle),
             )
+    }
+
+    fn render_general(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // Copy the values out first: the read borrow must not
+        // outlive the &mut cx switch/card calls below.
+        let (auto_style_detect, auto_sfx_filter, auto_inpaint, autosave_enabled) = {
+            let s = self.settings.read(cx).settings();
+            (
+                s.auto_style_detect,
+                s.auto_sfx_filter,
+                s.auto_inpaint,
+                s.autosave_enabled,
+            )
+        };
+        let muted = cx.theme().muted_foreground;
+
+        let automation = self
+            .card(cx, "Automation", "Style & SFX filtering")
+            .child(self.switch_row(
+                cx,
+                "general-auto-style-detect",
+                "Auto-detect entry styles",
+                "Automatically identifies the style of each new text entry right after OCR.",
+                auto_style_detect,
+                Self::set_auto_style_detect,
+            ))
+            .child(self.switch_row(
+                cx,
+                "general-auto-sfx-filter",
+                "Auto-filter SFX",
+                "Hides sound effects that sit outside speech balloons so only dialogue gets translated. Sound effects drawn inside balloons are left alone.",
+                auto_sfx_filter,
+                Self::set_auto_sfx_filter,
+            ))
+            .child(self.switch_row(
+                cx,
+                "general-auto-inpaint",
+                "Auto-inpaint backgrounds",
+                "Inpaints gradient and artwork bubble backgrounds automatically after style detection.",
+                auto_inpaint,
+                Self::set_auto_inpaint,
+            ));
+
+        let autosave = self
+            .card(cx, "Autosave", "Recover your work after a crash")
+            .child(self.switch_row(
+                cx,
+                "general-autosave-enabled",
+                "Back up open projects automatically",
+                "Saves a backup of your project and any unsaved inpaint layers while you work. Reopen the project later and we'll offer to restore it.",
+                autosave_enabled,
+                Self::set_autosave_enabled,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child("Interval")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().w_40().child(NumberInput::new(&self.autosave_input)))
+                            .child(div().text_sm().text_color(muted).child("seconds")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(
+                                "How often we save, in seconds (15-600). Projects without changes are skipped.",
+                            ),
+                    ),
+            );
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(div().text_xl().child("General"))
+            .child(automation)
+            .child(autosave)
+            .child(self.render_help_card(cx));
+        if let Some(error) = &self.autosave_error {
+            body = body.child(div().text_sm().child(error.clone()));
+        }
+        if let Some(error) = &self.write_error {
+            body = body.child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(SharedString::from(format!(
+                        "Could not save settings: {error}"
+                    ))),
+            );
+        }
+        body
+    }
+
+    fn help_row(
+        &self,
+        cx: &mut Context<Self>,
+        id: &'static str,
+        title: &'static str,
+        detail: &'static str,
+        button_label: &'static str,
+        url: &'static str,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .child(title)
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(detail),
+                    ),
+            )
+            .child(
+                Button::new(id)
+                    .label(button_label)
+                    .on_click(cx.listener(move |_this, _event, _window, _cx| {
+                        let _ = open::that(url);
+                    })),
+            )
+    }
+
+    fn render_help_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.card(cx, "Help & Support", "Docs, ideas & bug reports")
+            .child(self.help_row(
+                cx,
+                "general-help-docs",
+                "First-project guide",
+                "New to EasyScanlate? Start here.",
+                "Documentation",
+                DOCS_URL,
+            ))
+            .child(self.help_row(
+                cx,
+                "general-help-feature",
+                "Request a feature",
+                "Got an idea that would make EasyScanlate better?",
+                "Request feature",
+                FEATURE_URL,
+            ))
+            .child(self.help_row(
+                cx,
+                "general-help-bug",
+                "Report an issue",
+                "Ran into something broken? Tell us about it.",
+                "Report issue",
+                BUG_URL,
+            ))
+    }
+
+    fn render_appearance(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // Copy the values out first (see render_general).
+        let (is_dark, blob_count_raw, schema_raw) = {
+            let s = self.settings.read(cx).settings();
+            (s.aurora_is_dark, s.aurora_blob_count, s.aurora_schema)
+        };
+        let blob_count = blob_count_raw.clamp(1, 5);
+        let muted = cx.theme().muted_foreground;
+
+        let slider_value = self.font_slider.read(cx).value().start();
+        let font_size_shown = slider_value.round() as i32;
+        let font_card = self
+            .card(
+                cx,
+                "UI Font Size",
+                "Bigger text also scales spacing and corner rounding, so the layout stays balanced.",
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .w_16()
+                            .child(format!("{font_size_shown}")),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(
+                                Slider::new(&self.font_slider)
+                                    .accessibility_label("UI font size"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(format!("Between {MIN_FONT_SIZE} and {MAX_FONT_SIZE}")),
+                    ),
+            );
+
+        let theme_mode = RadioGroup::horizontal("general-theme-mode")
+            .selected_index(Some(if is_dark { 1 } else { 0 }))
+            .on_change(cx.listener(|this, ix, _window, cx| {
+                this.set_theme_dark(*ix == 1, cx);
+            }))
+            .child(Radio::new("general-theme-light").label("Light"))
+            .child(Radio::new("general-theme-dark").label("Dark"));
+
+        let blob_options = ["Solid", "2", "3", "4", "5"];
+        let mut blob_group = RadioGroup::horizontal("general-aurora-blobs")
+            .selected_index(Some(usize::from(blob_count - 1)))
+            .on_change(cx.listener(|this, ix, _window, cx| {
+                this.set_aurora_blob_count((*ix + 1) as u8, cx);
+            }));
+        for (ix, label) in blob_options.iter().enumerate() {
+            let id = match ix {
+                0 => "general-blob-solid",
+                1 => "general-blob-2",
+                2 => "general-blob-3",
+                3 => "general-blob-4",
+                _ => "general-blob-5",
+            };
+            blob_group = blob_group.child(Radio::new(id).label(*label));
+        }
+
+        let mut schema_group = RadioGroup::horizontal("general-aurora-schema")
+            .selected_index(Some(usize::from(schema_raw % 4)))
+            .disabled(blob_count == 1)
+            .on_change(cx.listener(|this, ix, _window, cx| {
+                this.set_aurora_schema(*ix as u8, cx);
+            }));
+        for (ix, label) in AURORA_SCHEMA_LABELS.iter().enumerate() {
+            let id = match ix {
+                0 => "general-schema-vibrant",
+                1 => "general-schema-analogous",
+                2 => "general-schema-contrast",
+                _ => "general-schema-neon",
+            };
+            schema_group = schema_group.child(Radio::new(id).label(*label));
+        }
+
+        let aurora_card = self
+            .card(cx, "Aurora Background", "The animated gradient behind the app")
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child("Theme mode")
+                    .child(theme_mode),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child("Primary Color")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().w_40().child(Input::new(&self.aurora_color_input)))
+                            .child(div().text_sm().text_color(muted).child("Hex, e.g. #3b0600")),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child("Blobs")
+                    .child(blob_group)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(aurora_blob_label(blob_count_raw, schema_raw)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child("Color schema")
+                    .child(schema_group)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(
+                                if blob_count == 1 {
+                                    "A single color - no moving blobs."
+                                } else {
+                                    "Soft colored blobs blend into the background."
+                                },
+                            ),
+                    ),
+            );
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(div().text_xl().child("Appearance"))
+            .child(font_card)
+            .child(aurora_card);
+        if let Some(error) = &self.hex_error {
+            body = body.child(div().text_sm().child(error.clone()));
+        }
+        if let Some(error) = &self.write_error {
+            body = body.child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(SharedString::from(format!(
+                        "Could not save settings: {error}"
+                    ))),
+            );
+        }
+        body
+    }
+}
+
+impl Render for GeneralTab {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.section {
+            SettingsTab::Appearance => self.render_appearance(cx).into_any_element(),
+            _ => self.render_general(cx).into_any_element(),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DESCRIPTORS, STUB_DETAIL, STUB_TITLE};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::settings_state::SettingsState;
+    use crate::shell::settings_observer::SettingsObserver;
+    use crate::shell::theme::{AuroraSchema, AuroraSettings, parse_hex_color};
+
+    fn sample_settings() -> easyscanlate_settings::Settings {
+        easyscanlate_settings::Settings {
+            auto_style_detect: false,
+            auto_sfx_filter: false,
+            auto_inpaint: false,
+            autosave_enabled: false,
+            autosave_interval_secs: 120,
+            aurora_is_dark: false,
+            ui_font_size: 18,
+            aurora_color: "#112233".to_string(),
+            aurora_blob_count: 4,
+            aurora_schema: 2,
+            ..easyscanlate_settings::Settings::default()
+        }
+    }
+
+    /// Build the tab over a fresh entity seeded with \`sample\`.
+    /// Returns the settings handle (for assertions) and the tab.
+    fn setup<'a>(
+        cx: &'a mut TestAppContext,
+        sample: easyscanlate_settings::Settings,
+    ) -> (Entity<SettingsState>, Entity<GeneralTab>, &'a mut VisualTestContext) {
+        cx.update(crate::bootstrap::init_app);
+        let settings = cx.update(|cx| cx.new(|_| SettingsState::new(sample)));
+        let settings_for_tab = settings.clone();
+        let (tab, vcx) = cx.add_window_view(|window, cx| GeneralTab::new(window, cx, settings_for_tab));
+        (settings, tab, vcx)
+    }
+
+    /// Restore the process-wide store the entity writes touched
+    /// (SettingsState::update persists through it), so other
+    /// tests in the binary see undisturbed settings.
+    fn restore_store(
+        cx: &mut VisualTestContext,
+        settings: &Entity<SettingsState>,
+        original: easyscanlate_settings::Settings,
+    ) {
+        settings.update(cx, |state, cx| {
+            let _ = state.update(|s| *s = original, cx);
+        });
+    }
+
+    fn stored(cx: &mut VisualTestContext, settings: &Entity<SettingsState>) -> easyscanlate_settings::Settings {
+        settings.read_with(cx, |state, _cx| state.settings().clone())
+    }
+
+    fn revision(cx: &mut VisualTestContext, settings: &Entity<SettingsState>) -> u64 {
+        settings.read_with(cx, |state, _cx| state.revision())
+    }
 
     #[test]
-    fn stub_copy_is_stable_and_descriptors_start_empty() {
-        // Pin the placeholder #111 replaces wholesale,
-        // and the empty slice it fills in this file only.
-        assert_eq!(STUB_TITLE, "General");
+    fn descriptors_cover_legacy_general_and_appearance_fields() {
+        let ids: Vec<&str> = DESCRIPTORS.iter().map(|d| d.id).collect();
         assert_eq!(
-            STUB_DETAIL,
-            "The General settings arrive in a later issue."
+            ids,
+            [
+                "auto_style_detect",
+                "auto_sfx_filter",
+                "auto_inpaint",
+                "autosave_enabled",
+                "autosave_interval_secs",
+                "aurora_is_dark",
+                "ui_font_size",
+                "aurora_color",
+                "aurora_blob_count",
+                "aurora_schema",
+            ]
         );
+        for descriptor in &DESCRIPTORS[..5] {
+            assert_eq!(descriptor.tab, SettingsTab::General, "{}", descriptor.id);
+        }
+        for descriptor in &DESCRIPTORS[5..] {
+            assert_eq!(descriptor.tab, SettingsTab::Appearance, "{}", descriptor.id);
+        }
+
+        let settings = sample_settings();
+        let by_id = |id: &str| DESCRIPTORS.iter().find(|d| d.id == id).unwrap();
+        assert_eq!(by_id("auto_style_detect").value(&settings), FieldValue::Bool(false));
+        assert_eq!(by_id("autosave_enabled").value(&settings), FieldValue::Bool(false));
+        assert_eq!(
+            by_id("autosave_interval_secs").value(&settings),
+            FieldValue::Number(120.0)
+        );
+        assert_eq!(
+            by_id("aurora_is_dark").value(&settings),
+            FieldValue::Choice("Light".to_string())
+        );
+        assert_eq!(by_id("ui_font_size").value(&settings), FieldValue::Number(18.0));
+        assert_eq!(
+            by_id("aurora_color").value(&settings),
+            FieldValue::Text("#112233".to_string())
+        );
+        assert_eq!(by_id("aurora_blob_count").value(&settings), FieldValue::Number(4.0));
+        assert_eq!(
+            by_id("aurora_schema").value(&settings),
+            FieldValue::Choice("Contrast".to_string())
+        );
+
+        let font = by_id("ui_font_size");
+        assert!(font.validation.permits(&FieldValue::Number(8.0)));
+        assert!(font.validation.permits(&FieldValue::Number(30.0)));
+        assert!(!font.validation.permits(&FieldValue::Number(7.0)));
+        assert!(!font.validation.permits(&FieldValue::Number(31.0)));
+        let autosave = by_id("autosave_interval_secs");
+        assert!(autosave.validation.permits(&FieldValue::Number(15.0)));
+        assert!(!autosave.validation.permits(&FieldValue::Number(14.0)));
+        assert!(!autosave.validation.permits(&FieldValue::Number(601.0)));
+        let blobs = by_id("aurora_blob_count");
+        assert!(blobs.validation.permits(&FieldValue::Number(1.0)));
+        assert!(!blobs.validation.permits(&FieldValue::Number(6.0)));
+    }
+
+    #[test]
+    fn pure_commit_validation_matches_legacy_rules() {
+        assert_eq!(parse_autosave_interval_secs("60"), Some(60));
+        assert_eq!(parse_autosave_interval_secs(" 45 "), Some(45));
+        assert_eq!(parse_autosave_interval_secs("1"), Some(15));
+        assert_eq!(parse_autosave_interval_secs("9999"), Some(600));
+        assert_eq!(parse_autosave_interval_secs("abc"), None);
+        assert_eq!(parse_autosave_interval_secs(""), None);
+        assert_eq!(parse_autosave_interval_secs("12.5"), None);
+
+        assert_eq!(normalized_aurora_color("#3b0600"), Some("#3b0600".to_string()));
+        assert_eq!(normalized_aurora_color(" 3b0600 "), Some("3b0600".to_string()));
+        assert_eq!(normalized_aurora_color("#xyz"), None);
+        assert_eq!(normalized_aurora_color(""), None);
+        assert_eq!(normalized_aurora_color("#12345"), None);
+
+        assert_eq!(aurora_schema_label(0), "Vibrant");
+        assert_eq!(aurora_schema_label(1), "Analogous");
+        assert_eq!(aurora_schema_label(2), "Contrast");
+        assert_eq!(aurora_schema_label(3), "Neon");
+        assert_eq!(aurora_schema_label(5), "Analogous");
+        assert_eq!(aurora_blob_label(1, 2), "Solid");
+        assert_eq!(aurora_blob_label(3, 0), "3 · Vibrant");
+        assert_eq!(aurora_blob_label(9, 1), "5 · Analogous");
+    }
+
+    #[gpui_kit::test]
+    fn every_control_writes_through_the_settings_entity_once(cx: &mut TestAppContext) {
+        let original = easyscanlate_settings::get(|s| s.clone());
+        let (settings, tab, vcx) = setup(cx, sample_settings());
+        let mut expected_revision = 0u64;
+        let mut check = |cx: &mut VisualTestContext,
+                         tab: &Entity<GeneralTab>,
+                         f: &dyn Fn(&mut GeneralTab, &mut Context<GeneralTab>) -> bool| {
+            expected_revision += 1;
+            assert!(tab.update(cx, |t, cx| f(t, cx)));
+            assert_eq!(revision(cx, &settings), expected_revision);
+            stored(cx, &settings)
+        };
+
+        let mut s = check(vcx, &tab, &|t, cx| t.set_auto_style_detect(true, cx));
+        assert!(s.auto_style_detect);
+        s = check(vcx, &tab, &|t, cx| t.set_auto_sfx_filter(true, cx));
+        assert!(s.auto_sfx_filter);
+        s = check(vcx, &tab, &|t, cx| t.set_auto_inpaint(true, cx));
+        assert!(s.auto_inpaint);
+        s = check(vcx, &tab, &|t, cx| t.set_autosave_enabled(true, cx));
+        assert!(s.autosave_enabled);
+
+        s = check(vcx, &tab, &|t, cx| t.set_theme_dark(true, cx));
+        assert!(s.aurora_is_dark);
+        s = check(vcx, &tab, &|t, cx| t.set_font_size(99, cx));
+        assert_eq!(s.ui_font_size, MAX_FONT_SIZE);
+        s = check(vcx, &tab, &|t, cx| t.set_font_size(2, cx));
+        assert_eq!(s.ui_font_size, MIN_FONT_SIZE);
+        s = check(vcx, &tab, &|t, cx| t.set_aurora_blob_count(9, cx));
+        assert_eq!(s.aurora_blob_count, 5);
+        s = check(vcx, &tab, &|t, cx| t.set_aurora_blob_count(0, cx));
+        assert_eq!(s.aurora_blob_count, 1);
+        s = check(vcx, &tab, &|t, cx| t.set_aurora_schema(7, cx));
+        assert_eq!(s.aurora_schema, 3);
+
+        restore_store(vcx, &settings, original);
+    }
+
+    #[gpui_kit::test]
+    fn hex_and_autosave_inputs_commit_and_validate(cx: &mut TestAppContext) {
+        let original = easyscanlate_settings::get(|s| s.clone());
+        let (settings, tab, vcx) = setup(cx, sample_settings());
+
+        let hex_input = tab.read_with(vcx, |t, _cx| t.aurora_color_input().clone());
+        vcx.update(|window, cx| {
+            hex_input.update(cx, |state, cx| state.set_value("#aabbcc".to_string(), window, cx));
+        });
+        assert!(tab.update(vcx, |t, cx| t.commit_aurora_color_if_valid(cx)));
+        assert_eq!(stored(vcx, &settings).aurora_color, "#aabbcc");
+
+        vcx.update(|window, cx| {
+            hex_input.update(cx, |state, cx| state.set_value("not-a-color".to_string(), window, cx));
+        });
+        assert!(!tab.update(vcx, |t, cx| t.commit_aurora_color(cx)));
+        assert_eq!(stored(vcx, &settings).aurora_color, "#aabbcc");
         assert!(
-            DESCRIPTORS.is_empty(),
-            "no real fields in the #110 stub; #111 fills this slice"
+            tab.read_with(vcx, |t, _cx| t.hex_error.clone())
+                .is_some_and(|e| e.contains("hex color")),
+            "invalid hex must surface an inline error"
         );
+
+        let autosave_input = tab.read_with(vcx, |t, _cx| t.autosave_input().clone());
+        vcx.update(|window, cx| {
+            autosave_input.update(cx, |state, cx| state.set_value("9999".to_string(), window, cx));
+        });
+        assert!(tab.update(vcx, |t, cx| t.commit_autosave_if_valid(cx)));
+        assert_eq!(stored(vcx, &settings).autosave_interval_secs, 600);
+
+        vcx.update(|window, cx| {
+            autosave_input.update(cx, |state, cx| state.set_value("".to_string(), window, cx));
+        });
+        assert!(!tab.update(vcx, |t, cx| t.commit_autosave_interval(cx)));
+        assert_eq!(stored(vcx, &settings).autosave_interval_secs, 600);
+        assert!(
+            tab.read_with(vcx, |t, _cx| t.autosave_error.clone())
+                .is_some_and(|e| e.contains("15 and 600")),
+            "invalid interval must surface an inline error"
+        );
+
+        restore_store(vcx, &settings, original);
+    }
+
+    /// Appearance edits persist through the store and the
+    /// shell's settings observer (the single theme-sync path,
+    /// #91) applies them live -- no tab-side theme code.
+    #[gpui_kit::test]
+    fn appearance_edits_sync_theme_through_the_shell_observer(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let settings = cx.update(|cx| cx.new(|_| SettingsState::from_store()));
+        let (tab, vcx) = cx.add_window_view(|window, cx| GeneralTab::new(window, cx, settings.clone()));
+        let original = stored(vcx, &settings);
+
+        let mut observer = SettingsObserver::new();
+        let current_font = original.ui_font_size;
+        let target_font = if current_font == 24 { 19 } else { 24 };
+        let target_dark = !original.aurora_is_dark;
+
+        assert!(tab.update(vcx, |t, cx| t.set_font_size(target_font, cx)));
+        assert!(tab.update(vcx, |t, cx| t.set_theme_dark(target_dark, cx)));
+
+        // Decode the observer snapshot from the tab's entity
+        // value -- the same snapshot the shell observer derives
+        // after a persisted edit. Decoding from the entity
+        // (instead of polling the process-wide store) keeps
+        // this assertion deterministic while sibling tests run
+        // in parallel threads against that store.
+        let snap_of = |s: &easyscanlate_settings::Settings| AuroraSettings {
+            color: parse_hex_color(&s.aurora_color)
+                .unwrap_or(AuroraSettings::default().color),
+            blob_count: s.aurora_blob_count.clamp(1, 5),
+            is_dark: s.aurora_is_dark,
+            schema: AuroraSchema::from_index(s.aurora_schema),
+            ui_font_size: s.ui_font_size,
+        };
+        let edited = stored(vcx, &settings);
+        let snap = snap_of(&edited);
+        vcx.update(|_window, cx| {
+            assert!(
+                observer.sync_with(cx, &snap),
+                "the tab edit must be applied by the shell observer"
+            );
+            let theme = gpui_kit::component::Theme::global(cx);
+            assert_eq!(theme.font_size, gpui_kit::px(target_font as f32));
+            assert_eq!(theme.mode.is_dark(), target_dark);
+            assert!(
+                !observer.sync_with(cx, &snap),
+                "an unchanged snapshot must be a no-op"
+            );
+        });
+
+        assert!(tab.update(vcx, |t, cx| t.set_font_size(original.ui_font_size, cx)));
+        assert!(tab.update(vcx, |t, cx| t.set_theme_dark(original.aurora_is_dark, cx)));
+        let restored = stored(vcx, &settings);
+        let snap_restored = snap_of(&restored);
+        vcx.update(|_window, cx| {
+            observer.sync_with(cx, &snap_restored);
+        });
+    }
+
+    /// End-to-end wiring smoke: clicking the autosave switch
+    /// (rendered through the real listener) flips the
+    /// persisted value; section switching only shows the two
+    /// owned sections.
+    #[gpui_kit::test]
+    fn autosave_switch_click_and_section_switch(cx: &mut TestAppContext) {
+        let original = easyscanlate_settings::get(|s| s.clone());
+        let (settings, tab, vcx) = setup(cx, sample_settings());
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(tab.read_with(vcx, |t, _cx| t.section()), SettingsTab::General);
+
+        let bounds = vcx.debug_bounds("general-autosave-enabled").expect("autosave switch is drawn");
+        // The wrapper row spans the card; click near its start
+        // edge, where the switch track itself is.
+        let click_point =
+            gpui_kit::Point::new(bounds.origin.x + gpui_kit::px(12.), bounds.center().y);
+        vcx.simulate_mouse_down(click_point, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(click_point, MouseButton::Left, Modifiers::default());
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            stored(vcx, &settings).autosave_enabled,
+            "clicking the switch must persist the new value"
+        );
+
+        assert!(tab.update(vcx, |t, cx| {
+            t.show(SettingsTab::Appearance, cx);
+            true
+        }));
+        let _ = tab.update(vcx, |t, cx| t.show(SettingsTab::Ocr, cx));
+        assert_eq!(tab.read_with(vcx, |t, _cx| t.section()), SettingsTab::Appearance);
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        restore_store(vcx, &settings, original);
     }
 }

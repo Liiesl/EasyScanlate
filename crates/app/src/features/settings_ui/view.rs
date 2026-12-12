@@ -143,6 +143,11 @@ pub(crate) struct SettingsView {
     /// input) and it commits through the same settings
     /// handle stored above.
     ocr_tab: Entity<tabs::ocr::OcrTab>,
+    /// Retained General/Appearance tab entity (#111), created
+    /// once here with the settings handle; it owns its field
+    /// component states and is told which section to show on
+    /// tab switches.
+    general_tab: Entity<super::tabs::general::GeneralTab>,
     invoking_focus: Option<FocusHandle>,
     dialog_id: Option<DialogId>,
     _search_subscription: Subscription,
@@ -183,6 +188,9 @@ impl SettingsView {
             ManageModelsDialog::new(window, cx, translation_session.clone(), settings.clone())
         });
         let manage_models_focus = cx.focus_handle().tab_stop(true);
+        let general_tab = cx.new(|cx| {
+            super::tabs::general::GeneralTab::new(window, cx, settings.clone())
+        });
         Self {
             settings,
             translation_session,
@@ -192,6 +200,7 @@ impl SettingsView {
             navigation: SettingsNavigation::new(),
             search,
             ocr_tab,
+            general_tab,
             invoking_focus: None,
             dialog_id: None,
             _search_subscription: search_subscription,
@@ -255,6 +264,11 @@ impl SettingsView {
         &self.ocr_tab
     }
 
+    /// Retained General/Appearance tab entity (#111).
+    pub(crate) fn general_tab(&self) -> &Entity<super::tabs::general::GeneralTab> {
+        &self.general_tab
+    }
+
     /// The active settings tab.
     pub(crate) fn active_tab(&self) -> SettingsTab {
         self.navigation.active()
@@ -272,6 +286,10 @@ impl SettingsView {
     /// retained untouched by a switch.
     pub(crate) fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) -> bool {
         if self.navigation.select(tab) {
+            // The General module serves General + Appearance
+            // (#111); keep its retained section in step.
+            let general_tab = self.general_tab.clone();
+            general_tab.update(cx, |general, cx| general.show(tab, cx));
             cx.notify();
             true
         } else {
@@ -467,6 +485,10 @@ impl SettingsView {
                     );
                 }
             }
+        } else if matches!(active, SettingsTab::General | SettingsTab::Appearance) {
+            // #111: retained entity (owns field component
+            // state), not a RenderOnce stub.
+            body = body.child(self.general_tab.clone());
         } else if active == SettingsTab::Inpaint {
             // #113: the Inpaint tab is a retained entity
             // (Select/Input states created once), not a

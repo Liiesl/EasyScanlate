@@ -467,29 +467,35 @@ mod tests {
     #[test]
     fn production_registry_search_covers_the_filled_tab_slices() {
         // #110 registers the mechanism; per-tab issues fill
-        // slices in place. OCR (#112) and Inpaint (#113)
-        // have landed, so production search returns their
-        // descriptors in registration order (OCR slice
-        // first, then Inpaint) and nothing else yet.
+        // slices in place. General (#111), OCR (#112), and
+        // Inpaint (#113) have landed, so production search
+        // returns their descriptors in registration order
+        // (general, then OCR, then Inpaint) and nothing else yet.
+        let mut expected_ids: Vec<&str> =
+            crate::features::settings_ui::tabs::general::DESCRIPTORS
+                .iter()
+                .map(|d| d.id)
+                .collect();
+        expected_ids.extend([
+            "ocr_language",
+            "ocr_workers",
+            "ocr_text_score",
+            "ocr_min_text_height",
+            "ocr_max_text_height",
+            "ocr_merge_threshold",
+            "ocr_max_side_len",
+            "auto_inpaint",
+            "auto_inpaint_model",
+            "inpaint_backend",
+            "inpaint_radius",
+        ]);
         let all_ids: Vec<&str> = search_fields("").iter().map(|field| field.id).collect();
-        assert_eq!(
-            all_ids,
-            [
-                "ocr_language",
-                "ocr_workers",
-                "ocr_text_score",
-                "ocr_min_text_height",
-                "ocr_max_text_height",
-                "ocr_merge_threshold",
-                "ocr_max_side_len",
-                "auto_inpaint",
-                "auto_inpaint_model",
-                "inpaint_backend",
-                "inpaint_radius"
-            ]
-        );
+        assert_eq!(all_ids, expected_ids);
         assert_eq!(search_fields("ocr").len(), 7);
-        assert!(search_fields("font").is_empty(), "general slice not filled yet");
+        assert!(
+            search_fields("font").iter().any(|d| d.id == "ui_font_size"),
+            "filled general fields must be findable by search"
+        );
         assert_eq!(search_fields("radius").len(), 1);
         assert_eq!(search_fields("radius")[0].id, "inpaint_radius");
         // Tab metadata search covers all six registrations even
