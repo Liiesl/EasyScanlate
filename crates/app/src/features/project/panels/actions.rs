@@ -278,7 +278,7 @@ impl RenderOnce for ActionsBar {
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(super::PANEL_BODY_SIZE))
+                .text_size(super::PANEL_BODY_SIZE)
                 .text_color(cx.theme().foreground)
                 .truncate()
                 .child(status),

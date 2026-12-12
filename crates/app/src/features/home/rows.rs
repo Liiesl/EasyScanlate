@@ -34,7 +34,7 @@ use gpui_kit::*;
 
 use super::home_view::HomeSelection;
 use super::interactions::RowAction;
-use crate::shell::theme::{header_bg, panel_muted, panel_text, row_hover, selected_bg};
+use crate::shell::theme::{design_rems, header_bg, panel_muted, panel_text, row_hover, selected_bg};
 
 /// Column labels, mirroring the legacy Home table header.
 const HEADER_NAME: &str = "Name";
@@ -44,18 +44,23 @@ const HEADER_SERIES: &str = "Series";
 const HEADER_LAST_OPENED: &str = "Last Opened";
 
 /// Fixed column widths, legacy `ui/src/home.rs` parity (SIZE_W,
-/// SERIES_W, REL_W). Name and Path split the remaining width 1:2.
-const SIZE_W: Pixels = px(80.);
-const SERIES_W: Pixels = px(150.);
-const LAST_OPENED_W: Pixels = px(140.);
-/// Text size shared by the header and the row cells.
-const TABLE_TEXT_SIZE: Pixels = px(12.);
+/// SERIES_W, REL_W) as rems so `ui_font_size` widens the table with
+/// its text. Name and Path split the remaining width 1:2.
+const SIZE_W: Rems = design_rems(80.);
+const SERIES_W: Rems = design_rems(150.);
+const LAST_OPENED_W: Rems = design_rems(140.);
+/// Text size shared by the header and the row cells (scale::s(12)).
+const TABLE_TEXT_SIZE: Rems = design_rems(12.);
 /// Row padding and gap (legacy row padding 10, spacing 8).
-const ROW_PADDING_X: Pixels = px(10.);
-const ROW_PADDING_Y: Pixels = px(10.);
-const COLUMN_GAP: Pixels = px(8.);
-const ROW_RADIUS: Pixels = px(6.);
-const HEADER_RADIUS: Pixels = px(8.);
+const ROW_PADDING_X: Rems = design_rems(10.);
+const ROW_PADDING_Y: Rems = design_rems(10.);
+const COLUMN_GAP: Rems = design_rems(8.);
+const ROW_RADIUS: Rems = design_rems(6.);
+const HEADER_RADIUS: Rems = design_rems(8.);
+
+/// Debug selector for the project list header (the zoom gate
+/// measures its text + rem paddings at two base-font sizes).
+pub(crate) const HOME_LIST_HEADER_SELECTOR: &str = "home-list-header";
 
 /// Empty-state copy for the Recent view (legacy wording).
 pub(crate) const EMPTY_RECENTS: &str = "No recent projects. Create or open one to begin.";
@@ -283,11 +288,12 @@ impl ProjectListHeader {
 impl RenderOnce for ProjectListHeader {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let mut header = div()
+            .debug_selector(|| HOME_LIST_HEADER_SELECTOR.to_string())
             .flex()
             .items_center()
             .gap(COLUMN_GAP)
-            .px(px(12.))
-            .py(px(10.))
+            .px(design_rems(12.))
+            .py(design_rems(10.))
             .rounded(HEADER_RADIUS)
             .bg(header_bg())
             .text_size(TABLE_TEXT_SIZE)
@@ -343,7 +349,7 @@ impl RenderOnce for HomeEmptyState {
             .min_h_0()
             .items_center()
             .justify_center()
-            .text_size(px(13.))
+            .text_size(design_rems(13.))
             .text_color(panel_muted())
             .child(self.message)
     }

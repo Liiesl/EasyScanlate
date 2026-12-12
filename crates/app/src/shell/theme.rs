@@ -241,6 +241,17 @@ pub(crate) fn clamped_font_size(value: u32) -> u32 {
     value.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
 }
 
+/// Iced `scale::s(base)` as a rem length. Iced design sizes are
+/// authored at the 12pt default (`DEFAULT_FONT_SIZE`), and the
+/// component Root copies `theme.font_size` into the window rem size,
+/// so `base / 12` rem resolves to `base` px at the default zoom and
+/// scales linearly with `ui_font_size` - the same relationship as
+/// `base * font_size / 12` in the legacy scale module. Use this for
+/// ported Iced sizes instead of a literal `px(...)`.
+pub(crate) const fn design_rems(base: f32) -> Rems {
+    rems(base / DEFAULT_FONT_SIZE as f32)
+}
+
 /// Aurora color-theory schema (legacy `background.rs` `AuroraSchema`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum AuroraSchema {
@@ -765,7 +776,7 @@ mod tests {
     use crate::shell::theme::{
         FALLBACK_ACCENT_DARK, FALLBACK_ACCENT_LIGHT, AuroraSchema, AuroraSettings,
         aurora_accent_color, aurora_accent_hover_color, aurora_base_color,
-        aurora_label_color, clamped_font_size, color_to_hsv,
+        aurora_label_color, clamped_font_size, color_to_hsv, design_rems,
         generate_aurora_palette, hsla, hsv_to_color, parse_hex_color, sync_theme,
     };
 
@@ -783,6 +794,22 @@ mod tests {
         assert!(settings.is_dark);
         assert_eq!(settings.schema, AuroraSchema::Analogous);
         assert_eq!(settings.ui_font_size, 12);
+    }
+
+    #[test]
+    fn design_rems_reproduce_legacy_scale() {
+        // Iced `scale::s(base) = base * font_size / 12`; a design rem
+        // is `base / 12` and one rem is the base font in px.
+        for rem in [12.0f32, 14.0, 18.0, 24.0] {
+            for base in [9.0f32, 10.0, 11.0, 12.0, 13.0, 22.0] {
+                let scaled = design_rems(base).0 * rem;
+                assert!(
+                    (scaled - base * rem / 12.0).abs() < 1e-4,
+                    "base {base} at rem {rem}: {scaled}"
+                );
+            }
+            assert_eq!(design_rems(12.0).0, 1.0);
+        }
     }
 
     #[test]
