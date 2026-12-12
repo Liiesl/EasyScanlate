@@ -75,7 +75,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Icon;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent};
 use gpui_kit::{
@@ -567,9 +567,14 @@ impl SettingsView {
         // The kit's inherent `rounded` takes Pixels, so refine the
         // style through the Styled trait to keep the design rem.
         button = gpui_kit::Styled::rounded(button, TAB_ROW_RADIUS);
+        // The kit Button owns its own hover style, so a second
+        // Styled::hover would panic; the idle 6% hover comes from the
+        // custom variant instead (transparent at rest).
         button = match colors.selected_fill {
             Some(fill) => button.bg(fill),
-            None => button.hover(|style| style.bg(white().opacity(TAB_HOVER_FILL))),
+            None => button.custom(
+                ButtonCustomVariant::new(cx).hover(white().opacity(TAB_HOVER_FILL)),
+            ),
         };
         let selector = tab.element_id();
         div()
