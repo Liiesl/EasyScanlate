@@ -797,9 +797,15 @@ fn light_dark_screenshots_are_deterministic_and_theme_sensitive() {
         }
         sum / count.max(1) as f64
     };
+    // The WGPU headless renderer round-trips sRGB values
+    // (CI run 48957245686: exact [200,30,90] misses), so
+    // count near-colours within +-16 per channel: a solid
+    // painted raster still proves itself by volume.
     let page_color_pixels = |img: &image::RgbaImage, rgb: [u8; 3]| -> u64 {
         img.pixels()
-            .filter(|p| p[0] == rgb[0] && p[1] == rgb[1] && p[2] == rgb[2])
+            .filter(|p| {
+                (0..3).all(|c| (i32::from(p[c]) - i32::from(rgb[c])).abs() <= 16)
+            })
             .count() as u64
     };
 
@@ -810,13 +816,15 @@ fn light_dark_screenshots_are_deterministic_and_theme_sensitive() {
         mean_luma(&dark)
     );
     for (name, img) in [("light", &light), ("dark", &dark)] {
+        let reds = page_color_pixels(img, [200, 30, 90]);
         assert!(
-            page_color_pixels(img, [200, 30, 90]) > 100,
-            "{name} frame paints the red page raster"
+            reds > 100,
+            "{name} frame paints the red page raster ({reds} near-colour pixels)"
         );
+        let blues = page_color_pixels(img, [30, 90, 200]);
         assert!(
-            page_color_pixels(img, [30, 90, 200]) > 100,
-            "{name} frame paints the blue page raster"
+            blues > 100,
+            "{name} frame paints the blue page raster ({blues} near-colour pixels)"
         );
     }
 
