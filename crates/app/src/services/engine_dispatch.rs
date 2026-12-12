@@ -841,7 +841,16 @@ mod tests {
         });
         assert_eq!(handle.lock().queue.pending_len(), 1);
 
-        cx.run_until_parked();
+        // The threaded producer runs on a real thread: park
+        // until its closed channel completes job one and the
+        // dispatched second job delivers (bounded).
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if probe.read_with(cx, |p, _cx| p.delivered.clone()) == vec![second.id] {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert_eq!(
             probe.read_with(cx, |p, _cx| p.delivered.clone()),
             vec![second.id],

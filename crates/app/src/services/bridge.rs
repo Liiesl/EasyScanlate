@@ -411,7 +411,16 @@ mod tests {
             (handle, flag)
         });
 
-        cx.run_until_parked();
+        // The producer runs on a real thread: park until it has
+        // sent (bounded, so a broken bridge fails instead of
+        // hanging), then assert the applied items.
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if entity.read_with(cx, |probe, _cx| probe.items.clone()) == vec![42] {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert_eq!(
             entity.read_with(cx, |probe, _cx| probe.items.clone()),
             vec![42],
