@@ -237,8 +237,10 @@ fn rasterize_wheel(is_dark: bool, size: u32) -> image::RgbaImage {
         .expect("wheel raster dimensions match its buffer")
 }
 
-/// Frame data prepared in prepaint for paint.
-struct WheelPrepaint {
+/// Frame data prepared in prepaint for paint. Public
+/// because it is the `Element::PrepaintState` of the
+/// crate-visible wheel element.
+pub(crate) struct WheelPrepaint {
     hitbox: Hitbox,
     image: Arc<RenderImage>,
 }
