@@ -688,7 +688,7 @@ mod tests {
     use easyscanlate_model::{EntrySource, NewEntry, ProfileId, Quad};
     use easyscanlate_translation::{CompatKind, Model, ModelWire};
     use easyscanlate_translation_session::TranslationSession as SessionEntity;
-    use gpui_kit::{TestAppContext, VisualTestContext};
+    use gpui_kit::TestAppContext;
 
     use super::super::editor_view::ProjectEditor;
     use super::*;
@@ -977,7 +977,7 @@ mod tests {
         let (model, _image_id, entry_id) = model_with_entries(cx);
         let session = custom_session(cx);
         cx.update(crate::bootstrap::init_app);
-        let (editor, _vcx): (Entity<ProjectEditor>, VisualTestContext) =
+        let (editor, _vcx) =
             cx.add_window_view(|window, cx| {
                 ProjectEditor::new_with_session(window, model.clone(), session.clone(), cx)
             });
@@ -1011,7 +1011,7 @@ mod tests {
         let (model, _image_id, entry_id) = model_with_entries(cx);
         let session = custom_session(cx);
         cx.update(crate::bootstrap::init_app);
-        let (editor, _vcx): (Entity<ProjectEditor>, VisualTestContext) =
+        let (editor, _vcx) =
             cx.add_window_view(|window, cx| {
                 ProjectEditor::new_with_session(window, model.clone(), session.clone(), cx)
             });

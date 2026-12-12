@@ -731,7 +731,7 @@ impl ProjectEditor {
             Some(session_entity) => {
                 let session_for_save = session_entity.clone();
                 let subscription =
-                    cx.subscribe(session_entity, |this, _session, event: &TranslationSessionEvent, cx| {
+                    cx.subscribe(session_entity, move |this, _session, event: &TranslationSessionEvent, cx| {
                         if matches!(event, TranslationSessionEvent::ModelsRefreshed)
                             && let Some(provider) =
                                 session_for_save.read(cx).selected_provider()

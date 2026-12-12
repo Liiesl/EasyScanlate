@@ -77,8 +77,9 @@ pub(crate) struct BatchPlan {
 
 /// A single-entry retranslate dispatch: the job plus the
 /// same-image context window the pure service builds its
-/// prompt from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// prompt from. No PartialEq: the pure TranslateItem
+/// context DTO does not implement it.
+#[derive(Debug, Clone)]
 pub(crate) struct RetranslatePlan {
     pub(crate) target: TranslateTargetSnapshot,
     pub(crate) job: TranslateJob,
