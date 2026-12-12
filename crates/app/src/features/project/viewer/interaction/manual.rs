@@ -297,6 +297,8 @@ mod tests {
             ..Modifiers::default()
         };
         let centred = drag.adjusted_bounds(alt);
-        assert_eq!(centred.origin, at(0.0, 0.0), "alt centres on the start");
+        assert_eq!(centred.origin, at(-30.0, 0.0), "alt centres on the start");
+        assert_eq!(f32::from(centred.size.width), 80.0, "alt doubles the x travel");
+        assert_eq!(f32::from(centred.size.height), 20.0, "alt doubles the y travel");
     }
 }
