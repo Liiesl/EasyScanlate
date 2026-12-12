@@ -78,8 +78,8 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
     InteractiveElement,
     IntoElement,
-    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement, Styled as _,
-    Subscription, Window, div, px,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement, Styled as _,
+    Subscription, Window, div, rems,
 };
 
 use easyscanlate_translation_session::TranslationSession;
@@ -98,17 +98,22 @@ use super::tabs::inpaint::InpaintTab;
 use super::tabs::project::ProjectTab;
 use super::tabs::translation::TranslationTab;
 
-/// Requested width of the settings dialog. The Dialog layer
-/// caps it at the viewport minus margins (dialog guide), so a
-/// small window sees a narrower dialog, never an overflowing
-/// one. The legacy modal occupied 80% of the window; the
-/// fixed request keeps the two-column shell (sidebar + body)
-/// readable at normal window sizes.
-pub(crate) const SETTINGS_DIALOG_WIDTH: Pixels = px(860.);
+/// Fraction of the window the settings modal occupies in each
+/// axis (legacy `ui/src/settings.rs`: 80% of the window in both
+/// axes). The Dialog layer still caps width/height at the
+/// viewport minus its margin, so a small window shrinks the
+/// surface instead of overflowing it.
+pub(crate) const SETTINGS_DIALOG_WIDTH_RATIO: f32 = 0.8;
+pub(crate) const SETTINGS_DIALOG_HEIGHT_RATIO: f32 = 0.8;
 
-/// Requested height of the settings dialog (capped to the
-/// viewport by the Dialog layer; the body scrolls inside).
-pub(crate) const SETTINGS_DIALOG_HEIGHT: Pixels = px(600.);
+/// Sidebar width in legacy design points at the 12px base font.
+/// Expressed in rems so the `ui_font_size` zoom scales it like
+/// legacy `scale::s(170.0)` instead of leaving a fixed 208px
+/// column behind at large font sizes.
+pub(crate) const SETTINGS_SIDEBAR_WIDTH: f32 = 170.0 / 12.0;
+
+/// Debug selector for the sidebar column (ST-03 test seam).
+pub(crate) const SETTINGS_SIDEBAR_SELECTOR: &str = "settings-sidebar";
 
 /// Debug selector for the tab body shell.
 pub(crate) const SETTINGS_BODY_SELECTOR: &str = "settings-tab-body";
@@ -412,9 +417,10 @@ impl SettingsView {
                     .focus(window, cx);
             }
             let for_cancel = dialog_for_cancel.clone();
+            let viewport = window.viewport_size();
             dlg.title("Settings")
-                .w(SETTINGS_DIALOG_WIDTH)
-                .h(SETTINGS_DIALOG_HEIGHT)
+                .w(viewport.width * SETTINGS_DIALOG_WIDTH_RATIO)
+                .h(viewport.height * SETTINGS_DIALOG_HEIGHT_RATIO)
                 .centered()
                 .child(dialog_for_builder.clone())
                 .on_ok(|_event, _window, _cx| false)
@@ -672,11 +678,13 @@ impl Render for SettingsView {
             .min_h_0()
             .child(
                 div()
+                    .id(SETTINGS_SIDEBAR_SELECTOR)
                     .flex()
                     .flex_col()
                     .gap_1()
                     .p_3()
-                    .w(px(208.))
+                    .w(rems(SETTINGS_SIDEBAR_WIDTH))
+                    .debug_selector(|| SETTINGS_SIDEBAR_SELECTOR.to_string())
                     .border_r_1()
                     .border_color(cx.theme().border)
                     .child(div().text_sm().text_color(muted).child("Search"))
@@ -1168,6 +1176,60 @@ mod tests {
         cx.run_until_parked();
         let host_events = host.read_with(cx, |host, _cx| host.events.clone());
         assert_eq!(host_events, vec![SettingsViewEvent::Closed]);
+    }
+
+    /// ST-03 (#357): the modal follows the legacy 80% viewport
+    /// geometry in both axes, and the sidebar is sized in rems
+    /// (170 design points at the 12px base font) instead of a
+    /// fixed 208px column.
+    #[gpui_kit::test]
+    fn dialog_uses_eighty_percent_viewport_and_scaled_sidebar(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| HostView::new(window, cx))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, _host) = ready(opening).expect("host window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+        let viewport = vcx.update(|window, _cx| window.viewport_size());
+        let rem = vcx.update(|window, _cx| window.rem_size());
+
+        click_selector(&mut vcx, "host-open-settings");
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let surface = vcx
+            .debug_bounds("dialog-0")
+            .expect("the Settings dialog surface draws");
+        let expected_width = f32::from(viewport.width) * SETTINGS_DIALOG_WIDTH_RATIO;
+        let expected_height = f32::from(viewport.height) * SETTINGS_DIALOG_HEIGHT_RATIO;
+        assert!(
+            (f32::from(surface.size.width) - expected_width).abs() <= 1.5,
+            "dialog width follows the legacy 80% viewport: {} vs {expected_width}",
+            f32::from(surface.size.width)
+        );
+        assert!(
+            (f32::from(surface.size.height) - expected_height).abs() <= 1.5,
+            "dialog height follows the legacy 80% viewport: {} vs {expected_height}",
+            f32::from(surface.size.height)
+        );
+
+        let sidebar = vcx
+            .debug_bounds(SETTINGS_SIDEBAR_SELECTOR)
+            .expect("the Settings sidebar draws");
+        let expected_sidebar = f32::from(rem) * SETTINGS_SIDEBAR_WIDTH;
+        assert!(
+            (f32::from(sidebar.size.width) - expected_sidebar).abs() <= 1.0,
+            "sidebar width scales with the rem size: {} vs {expected_sidebar}",
+            f32::from(sidebar.size.width)
+        );
+        assert!(
+            f32::from(sidebar.size.width) < f32::from(surface.size.width) / 2.0,
+            "the body keeps the majority of the modal width"
+        );
     }
 
     /// Nested lifecycle (#117): Manage Models opens above
