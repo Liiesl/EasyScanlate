@@ -4,10 +4,12 @@
 //! run id for staleness rejection).
 //!
 //! Phase 6 (issue #148) generalizes the thread-to-async bridge
-//! and pipeline orchestration; this module holds the
-//! translation run seam from issue #133, the style run from
-//! issue #151, and the OCR run entity from issue #149.
+//! and pipeline orchestration. This module holds the
+//! translation run seam from issue #133, the OCR run entity
+//! from issue #149, the SFX-filter run entity from issue
+//! #150, and the style run entity from issue #151.
 
 pub(crate) mod ocr;
+pub(crate) mod segment;
 pub(crate) mod style;
 pub(crate) mod translate;

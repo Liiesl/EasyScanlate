@@ -86,6 +86,7 @@ use super::panels::results::{ResultsPanel, ResultsPanelEvent};
 pub(crate) use super::panels::layers::{LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR};
 pub(crate) use super::panels::results::{RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR};
 use super::panels::styling::StylingPanel;
+use super::runs::segment::SegmentRun;
 use super::runs::style::StyleRun;
 use super::runs::translate::{EntryFailure, TranslateRun};
 // The Styling panel owns its stable persisted name and
@@ -1137,6 +1138,11 @@ pub(crate) struct ProjectEditor {
     /// by the pipeline/editor wiring (#154).
     style_run: Entity<StyleRun>,
     _style_run_observation: Subscription,
+    /// The editor-owned SFX-filter run entity (issue
+    /// #150): one segment run at a time, submitted through
+    /// EngineDispatch by the pipeline (#154).
+    segment_run: Entity<SegmentRun>,
+    _segment_run_observation: Subscription,
     /// Translation-session subscription persisting fresh
     /// provider listings to the offline cache on refresh
     /// (None without a session).
@@ -1267,6 +1273,12 @@ impl ProjectEditor {
         let style_run = cx.new(|_| StyleRun::new());
         let style_run_observation =
             cx.observe(&style_run, |_this, _run, cx| cx.notify());
+        // SFX-filter runs (issue #150): created and observed
+        // like the translation run; dispatch starts land with
+        // the pipeline wiring (#154).
+        let segment_run = cx.new(|_| SegmentRun::new());
+        let segment_run_observation =
+            cx.observe(&segment_run, |_this, _run, cx| cx.notify());
         let (translation_session_subscription, offline_cache_task) = match &session {
             Some(session_entity) => {
                 let session_for_save = session_entity.clone();
@@ -1325,6 +1337,8 @@ impl ProjectEditor {
             _translate_run_observation: translate_run_observation,
             style_run,
             _style_run_observation: style_run_observation,
+            segment_run,
+            _segment_run_observation: segment_run_observation,
             _translation_session_subscription: translation_session_subscription,
             _offline_cache_task: offline_cache_task,
             _translation_save_task: None,
@@ -1345,6 +1359,20 @@ impl ProjectEditor {
     /// The editor-owned translation run entity (issue #133).
     pub(crate) fn translate_run(&self) -> &Entity<TranslateRun> {
         &self.translate_run
+    }
+
+    /// The editor-owned SFX-filter run entity (issue #150).
+    #[allow(dead_code)]
+    pub(crate) fn segment_run(&self) -> &Entity<SegmentRun> {
+        &self.segment_run
+    }
+
+    /// Whether an SFX-filter run is currently in flight
+    /// (legacy segment_filtering; the pipeline in #154 and
+    /// the command policy read it through here).
+    #[allow(dead_code)]
+    pub(crate) fn segment_filtering(&self, cx: &App) -> bool {
+        self.segment_run.read(cx).is_filtering()
     }
 
     /// Whether a translation run is currently in flight
