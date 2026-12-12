@@ -255,6 +255,18 @@ pub(crate) const fn design_rems(base: f32) -> Rems {
     rems(base / DEFAULT_FONT_SIZE as f32)
 }
 
+/// Iced's 11px label/helper role (`scale::s(11)`). The kit's
+/// `text_sm()` is Tailwind's 0.875rem, which resolves to 10.5px at the
+/// port's 12pt base - below the 11-13px Iced used for labels. Ported
+/// UI uses this role instead of the kit helper.
+pub(crate) const TEXT_LABEL: Rems = design_rems(11.0);
+
+/// Iced's 10px small/caption role (`scale::s(10)`). The kit's
+/// `text_xs()` is Tailwind's 0.75rem, which resolves to 9px at the
+/// port's 12pt base - below Iced's small text. Ported UI uses this
+/// role instead of the kit helper.
+pub(crate) const TEXT_SMALL: Rems = design_rems(10.0);
+
 /// Aurora color-theory schema (legacy `background.rs` `AuroraSchema`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum AuroraSchema {
@@ -777,13 +789,15 @@ mod tests {
     // Explicit imports only: the parent module's gpui_kit glob would
     // bring GPUI's `test` macro into scope and shadow Rust's #[test],
     // recursing during expansion (kit lib.rs test-support note).
-    use gpui_kit::TestAppContext;
     use gpui_kit::component::Theme;
-    use gpui_kit::px;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        ParentElement as _, Styled as _, TestAppContext, VisualTestContext, div, px,
+    };
 
     use crate::shell::theme::{
         FALLBACK_ACCENT_DARK, FALLBACK_ACCENT_LIGHT, TAB_INACTIVE_LIGHT_RGBA,
-        TAB_INACTIVE_RGBA, AuroraSchema, AuroraSettings, aurora_accent_color,
+        TAB_INACTIVE_RGBA, TEXT_LABEL, TEXT_SMALL, AuroraSchema, AuroraSettings, aurora_accent_color,
         aurora_accent_hover_color, aurora_base_color, aurora_label_color,
         clamped_font_size, color_to_hsv, design_rems, generate_aurora_palette,
         hsla, hsv_to_color, parse_hex_color, sync_theme,
@@ -841,6 +855,69 @@ mod tests {
             }
             assert_eq!(design_rems(12.0).0, 1.0);
         }
+    }
+
+    /// TH-03: the app's label/small roles are Iced's design sizes,
+    /// not the kit's Tailwind ratios. At the 12pt base they are 11px
+    /// and 10px; the kit helpers would be 10.5px and 9px.
+    #[test]
+    fn iced_type_roles_match_legacy_label_and_small_sizes() {
+        for rem in [12.0f32, 14.0, 18.0, 24.0] {
+            let label = TEXT_LABEL.0 * rem;
+            let small = TEXT_SMALL.0 * rem;
+            assert!(
+                (label - 11.0 * rem / 12.0).abs() < 1e-4,
+                "label at rem {rem}: {label}"
+            );
+            assert!(
+                (small - 10.0 * rem / 12.0).abs() < 1e-4,
+                "small at rem {rem}: {small}"
+            );
+        }
+    }
+
+    struct TypeRoleProbe;
+
+    impl gpui_kit::Render for TypeRoleProbe {
+        fn render(
+            &mut self,
+            _window: &mut gpui_kit::Window,
+            _cx: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            div().child(
+                div()
+                    .debug_selector(|| "th03-type-label".to_string())
+                    .text_size(TEXT_LABEL)
+                    .child("Section label"),
+            )
+        }
+    }
+
+    /// TH-03 interaction gate: a label painted with the Iced role has a
+    /// line box at the 12pt base and doubles with the 24pt zoom, proving
+    /// the role stays on the rem anchor rather than a literal px.
+    #[gpui_kit::test]
+    fn iced_type_role_renders_at_default_and_tracks_zoom(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let (_view, vcx) = cx.add_window_view(|_window, _cx| TypeRoleProbe);
+        let height_at = |vcx: &mut VisualTestContext, rem: f32| {
+            vcx.update(|window, _cx| window.set_rem_size(px(rem)));
+            vcx.update(|window, cx| window.render_frame(cx));
+            vcx.run_until_parked();
+            f32::from(
+                vcx.debug_bounds("th03-type-label")
+                    .expect("type-role label is drawn")
+                    .size
+                    .height,
+            )
+        };
+        let base = height_at(vcx, 12.0);
+        let zoomed = height_at(vcx, 24.0);
+        assert!(base > 0.0, "label has a line box: {base}");
+        assert!(
+            (zoomed / base - 2.0).abs() < 0.05,
+            "24px base font should double the label box: {zoomed} vs {base}"
+        );
     }
 
     #[test]

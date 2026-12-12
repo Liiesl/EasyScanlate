@@ -39,6 +39,7 @@ use gpui_kit::*;
 use crate::platform::updater::{
     FailurePhase, UpdateDescriptor, UpdateFlow, UpdateMachine, UpdatePhase,
 };
+use crate::shell::theme::TEXT_LABEL;
 
 /// Debug selector wrapping the Download button.
 pub(crate) const UPDATE_DOWNLOAD_SELECTOR: &str = "shell-update-download";
@@ -159,7 +160,7 @@ pub(crate) fn show_update_dialog(
             .child(version_line(&snap.current_version, snap.descriptor.as_ref()));
         if let Some(notes) = snap.descriptor.as_ref().and_then(|d| d.notes.as_ref()) {
             if !notes.trim().is_empty() {
-                content = content.child(div().text_sm().text_color(muted).child(notes.clone()));
+                content = content.child(div().text_size(TEXT_LABEL).text_color(muted).child(notes.clone()));
             }
         }
         match &snap.phase {
@@ -177,7 +178,7 @@ pub(crate) fn show_update_dialog(
             UpdatePhase::Failed { .. } => {
                 content = content.child(
                     div()
-                        .text_sm()
+                        .text_size(TEXT_LABEL)
                         .text_color(danger)
                         .child(UpdateMachine::status_text_for(&snap.phase, snap.enabled)),
                 );

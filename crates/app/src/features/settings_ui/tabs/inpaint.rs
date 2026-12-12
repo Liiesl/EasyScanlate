@@ -97,6 +97,7 @@ use super::super::navigation::SettingsTab;
 use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
 };
+use crate::shell::theme::TEXT_LABEL;
 
 /// Tab heading (legacy card title).
 pub(crate) const TAB_TITLE: &str = "Inpaint";
@@ -606,7 +607,7 @@ impl InpaintTab {
             .child(div().text_base().child(title))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().muted_foreground)
                     .child(subtitle),
             )
@@ -641,13 +642,13 @@ impl Render for InpaintTab {
                         this.set_auto_inpaint(*checked, window, cx);
                     })),
             )
-            .child(div().text_sm().text_color(muted).child(AUTO_HELPER))
+            .child(div().text_size(TEXT_LABEL).text_color(muted).child(AUTO_HELPER))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_sm().child(AUTO_MODEL_LABEL))
+                    .child(div().text_size(TEXT_LABEL).child(AUTO_MODEL_LABEL))
                     .child(
                         Select::new(&self.auto_model_select)
                             .accessibility_label(AUTO_MODEL_LABEL)
@@ -657,12 +658,12 @@ impl Render for InpaintTab {
         if auto_model == AutoInpaintModel::Mixed && !auto_style {
             if auto_inpaint {
                 auto_card = auto_card
-                    .child(div().text_sm().text_color(danger).child(MIXED_WARNING_INLINE));
+                    .child(div().text_size(TEXT_LABEL).text_color(danger).child(MIXED_WARNING_INLINE));
             }
             auto_card =
-                auto_card.child(div().text_sm().text_color(danger).child(MIXED_WARNING_HINT));
+                auto_card.child(div().text_size(TEXT_LABEL).text_color(danger).child(MIXED_WARNING_HINT));
         }
-        auto_card = auto_card.child(div().text_sm().text_color(muted).child(AUTO_RUNS_HELPER));
+        auto_card = auto_card.child(div().text_size(TEXT_LABEL).text_color(muted).child(AUTO_RUNS_HELPER));
 
         let mut manual_card = div()
             .flex()
@@ -678,7 +679,7 @@ impl Render for InpaintTab {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_sm().child(BACKEND_LABEL))
+                    .child(div().text_size(TEXT_LABEL).child(BACKEND_LABEL))
                     .child(
                         Select::new(&self.backend_select)
                             .accessibility_label(BACKEND_LABEL)
@@ -687,14 +688,14 @@ impl Render for InpaintTab {
             );
         for helper in BACKEND_HELPERS {
             manual_card =
-                manual_card.child(div().text_sm().text_color(muted).child(helper));
+                manual_card.child(div().text_size(TEXT_LABEL).text_color(muted).child(helper));
         }
         manual_card = manual_card.child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().text_sm().child(RADIUS_LABEL))
+                .child(div().text_size(TEXT_LABEL).child(RADIUS_LABEL))
                 .child(div().w(px(140.)).child(
                     NumberInput::new(&self.radius_input)
                         .accessibility_label(RADIUS_LABEL)
@@ -702,7 +703,7 @@ impl Render for InpaintTab {
                 )),
         );
         manual_card =
-            manual_card.child(div().text_sm().text_color(muted).child(RADIUS_HELPER));
+            manual_card.child(div().text_size(TEXT_LABEL).text_color(muted).child(RADIUS_HELPER));
 
         let mut body = div().flex().flex_col().gap_4();
         if !searching {
@@ -740,7 +741,7 @@ impl RenderOnce for InpaintTabStub {
             .child(div().text_xl().child(TAB_TITLE))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().muted_foreground)
                     .child("Inpaint settings are edited on the Inpaint tab."),
             )

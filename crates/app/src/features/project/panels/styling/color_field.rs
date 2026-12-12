@@ -62,6 +62,7 @@ use super::presets::rgba_to_hsla;
 use super::sections::ColorKind;
 use crate::features::project::color_library::{ColorLibrary, PickedColor};
 use crate::shell::theme::design_rems;
+use crate::shell::theme::TEXT_SMALL;
 
 /// The unified value shown by one `StyleColorField`:
 /// a solid RGBA, or a two-stop gradient with its angle
@@ -358,7 +359,7 @@ fn set_gradient_mode(
 /// "Recents").
 fn picker_title(label: &'static str, cx: &App) -> impl IntoElement {
     div()
-        .text_xs()
+        .text_size(TEXT_SMALL)
         .text_color(cx.theme().muted_foreground)
         .child(label)
 }
@@ -688,7 +689,7 @@ impl ColorPickerView {
                 div()
                     .w(px(72.0))
                     .flex_none()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(label),
             )
@@ -697,7 +698,7 @@ impl ColorPickerView {
                 div()
                     .w(px(28.0))
                     .flex_none()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .child(shown),
             )
     }
@@ -805,12 +806,12 @@ impl Render for ColorPickerView {
                             .border_color(border)
                             .bg(sample_bg),
                     )
-                    .child(div().text_xs().child(sample_text))
+                    .child(div().text_size(TEXT_SMALL).child(sample_text))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
+                            .text_size(TEXT_SMALL)
                             .text_color(muted)
                             .child("Click anywhere to pick the pixel under the cursor."),
                     ),
@@ -899,7 +900,7 @@ impl Render for ColorPickerView {
         hex_row = hex_row
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child(hex_label),
             )
@@ -939,7 +940,7 @@ impl Render for ColorPickerView {
                             div()
                                 .w(px(72.0))
                                 .flex_none()
-                                .text_xs()
+                                .text_size(TEXT_SMALL)
                                 .text_color(muted)
                                 .child("Angle"),
                         )
@@ -998,7 +999,7 @@ impl Render for ColorPickerView {
         if active_colors.is_empty() {
             library_grid = library_grid.child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child("No swatches in this set yet."),
             );
@@ -1058,7 +1059,7 @@ impl Render for ColorPickerView {
         if recents.is_empty() {
             recents_grid = recents_grid.child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child("No recent colors yet."),
             );
@@ -1204,7 +1205,7 @@ impl RenderOnce for StyleColorField {
                 .gap_1()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(TEXT_SMALL)
                         .text_color(cx.theme().muted_foreground)
                         .child(label),
                 )

@@ -101,6 +101,7 @@ use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
 };
 use super::super::write::{SettingsWriteOutcome, write_settings};
+use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
 /// Section heading.
 pub(crate) const TAB_TITLE: &str = "Styling";
@@ -1414,7 +1415,7 @@ impl StylingTab {
             .child(div().child(title))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(cx.theme().muted_foreground)
                     .child(subtitle),
             )
@@ -1452,7 +1453,7 @@ impl StylingTab {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(help.to_string()),
             )
@@ -1481,7 +1482,7 @@ impl StylingTab {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(helper.to_string()),
             )
@@ -1541,7 +1542,7 @@ impl StylingTab {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(helper.to_string()),
             )
@@ -1579,7 +1580,7 @@ impl StylingTab {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(helper.to_string()),
             )
@@ -1633,7 +1634,7 @@ impl StylingTab {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(muted)
                     .child(
                         "Edits save to the selected slot; editing an empty slot fills it. \
@@ -1714,7 +1715,7 @@ impl StylingTab {
             .child(self.number_row(NumberField::BgRadius, cx))
             .child(
                 div()
-                    .text_xs()
+                    .text_size(TEXT_SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(
                         "Gradient backgrounds are edited from the editor's styling panel; \
@@ -1753,7 +1754,7 @@ impl Render for StylingTab {
                     .flex_col()
                     .gap_1()
                     .child(div().text_xl().child(TAB_TITLE))
-                    .child(div().text_sm().text_color(muted).child(TAB_SUBTITLE)),
+                    .child(div().text_size(TEXT_LABEL).text_color(muted).child(TAB_SUBTITLE)),
             );
         }
         if self.search_matches(&["style_preset", "style_preset_add", "style_preset_remove"]) {
@@ -1794,7 +1795,7 @@ impl Render for StylingTab {
         if let Some(error) = &self.write_error {
             body = body.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(muted)
                     .child(SharedString::from(format!(
                         "Could not save settings: {error}"

@@ -41,6 +41,7 @@ use gpui_kit::*;
 
 use super::controls::{LangSelectState, ModelComboboxState};
 use super::modes::TargetProfileSelection;
+use crate::shell::theme::TEXT_LABEL;
 
 /// Debug selector for the whole translate bar.
 pub(crate) const TRANSLATE_BAR_SELECTOR: &str = "results-translate-bar";
@@ -132,7 +133,7 @@ impl RenderOnce for TranslateBar {
         if !self.connected {
             bar = bar.child(
                 div()
-                    .text_sm()
+                    .text_size(TEXT_LABEL)
                     .text_color(theme.muted_foreground)
                     .child("Translation service: Not connected"),
             );
@@ -153,7 +154,7 @@ impl RenderOnce for TranslateBar {
                 .flex()
                 .gap_2()
                 .items_center()
-                .child(div().text_sm().child("To:"))
+                .child(div().text_size(TEXT_LABEL).child("To:"))
                 .child(
                     div().flex_1().min_w_0().child(
                         Select::new(&self.lang_state)

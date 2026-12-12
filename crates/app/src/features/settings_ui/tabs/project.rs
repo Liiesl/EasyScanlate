@@ -49,6 +49,7 @@ use crate::features::project::project_settings::{ProjectSettings, project_title}
 
 use super::super::navigation::SettingsTab;
 use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
+use crate::shell::theme::TEXT_LABEL;
 
 /// Tab heading (navigation label, legacy wording).
 pub(crate) const PROJECT_TAB_TITLE: &str = "Project";
@@ -551,7 +552,7 @@ impl Render for ProjectTab {
                     .flex_col()
                     .gap_2()
                     .child(div().text_base().child("No project open"))
-                    .child(div().text_sm().text_color(muted).child(
+                    .child(div().text_size(TEXT_LABEL).text_color(muted).child(
                         "Open or create a project first, then you can assign it \
                          to a series and choose its target profile.",
                     )),
@@ -566,7 +567,7 @@ impl Render for ProjectTab {
                 state.mmtl_path().is_some(),
             )
         };
-        root = root.child(div().text_sm().text_color(muted).child(title));
+        root = root.child(div().text_size(TEXT_LABEL).text_color(muted).child(title));
 
         let mut series_card = div()
             .flex()
@@ -599,7 +600,7 @@ impl Render for ProjectTab {
                             })),
                     ),
             )
-            .child(div().text_sm().text_color(muted).child(
+            .child(div().text_size(TEXT_LABEL).text_color(muted).child(
                 "Group this project with others on the home screen. Saved \
                  with your project when you save.",
             ));
@@ -632,7 +633,7 @@ impl Render for ProjectTab {
                 );
             if let Some(error) = self.create_error.clone() {
                 create_row = create_row
-                    .child(div().text_sm().text_color(danger).child(error));
+                    .child(div().text_size(TEXT_LABEL).text_color(danger).child(error));
             }
             series_card = series_card.child(create_row);
         }
@@ -654,7 +655,7 @@ impl Render for ProjectTab {
                                 .w(px(280.)),
                         ),
                 )
-                .child(div().text_sm().text_color(muted).child(
+                .child(div().text_size(TEXT_LABEL).text_color(muted).child(
                     "The profile that receives new translations. Saved with \
                      your project when you save.",
                 )),
@@ -673,7 +674,7 @@ impl Render for ProjectTab {
         root.child(
             div()
                 .debug_selector(|| PROJECT_TAB_DIRTY_SELECTOR.to_string())
-                .text_sm()
+                .text_size(TEXT_LABEL)
                 .text_color(color)
                 .child(label),
         )
