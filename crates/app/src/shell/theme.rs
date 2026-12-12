@@ -146,6 +146,31 @@ pub(crate) fn panel_border() -> Hsla {
     hsla(PANEL_BORDER_RGBA)
 }
 
+/// Iced loading/export splash dim: 45% black over the covered area
+/// (`src/app/view.rs` used the same alpha for the title strip and the
+/// content card backdrop).
+const SPLASH_DIM_RGBA: [u8; 4] = [0, 0, 0, 115];
+
+/// Blocking dim behind the project-open splash card.
+pub(crate) fn splash_dim() -> Hsla {
+    hsla(SPLASH_DIM_RGBA)
+}
+
+/// Iced loading splash status text: rgb(148, 163, 184).
+const SPLASH_STATUS_RGBA: [u8; 4] = [148, 163, 184, 255];
+/// Iced loading splash failed status: rgb(240, 200, 80).
+const SPLASH_WARNING_RGBA: [u8; 4] = [240, 200, 80, 255];
+
+/// Cycling status line on the project-open splash card.
+pub(crate) fn splash_status_text() -> Hsla {
+    hsla(SPLASH_STATUS_RGBA)
+}
+
+/// Failed status line on the project-open splash card.
+pub(crate) fn splash_warning() -> Hsla {
+    hsla(SPLASH_WARNING_RGBA)
+}
+
 /// Transparent row hover fill.
 pub(crate) fn row_hover() -> Hsla {
     hsla(ROW_HOVER_RGBA)

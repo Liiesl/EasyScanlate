@@ -52,6 +52,15 @@
 //! events carry no Window, so their opens are deferred to
 //! the top of the next render, where editors can be built.
 //!
+//! Project-open splash (SH-01, #323): while the active document
+//! tab's `.mmtl` load is in flight, the shell layers the legacy
+//! blocking card over the content (loading_splash.rs) instead of
+//! exposing the empty editor: the title strip is dimmed but stays
+//! interactive, and the content area shows a centered
+//! "Opening project..." card with the cycling 11px status line.
+//! Home hides the splash without cancelling the load; the tab
+//! model's loading flag is the one gate.
+//!
 //! New Project workflow (P3-03, #251): the shell owns the one
 //! retained `NewProjectDialog` and opens it from Home's New Project
 //! event at render-top (HomeEvent carries no Window), passing the
@@ -136,6 +145,7 @@
 pub(crate) mod aurora;
 pub(crate) mod close_guard;
 pub(crate) mod commands;
+pub(crate) mod loading_splash;
 pub(crate) mod menus;
 // The services bundle's individual handles are consumed by
 // feature views landing in later issues (#93 home, #103 engine
@@ -196,6 +206,7 @@ use crate::platform::errors::{
 use crate::preflight::PreflightOutcome;
 use self::aurora::{AuroraBackdrop, AuroraCache, logical_size};
 use self::commands::ShellTabPolicy;
+use self::loading_splash::OpenSplash;
 use crate::platform::updater::UpdateFlow;
 use self::services::ShellServices;
 use self::settings_observer::SettingsObserver;
@@ -1264,7 +1275,12 @@ impl AppShell {
             let model = self.document_tabs[ix].model.clone();
             let title = project_title(Some(&normalized));
             model.update(cx, |model, cx| {
-                model.set_status(format!("Already open: {}", &*title), cx);
+                // A tab still loading keeps its placeholder status
+                // (legacy dedup_activate skipped loading tabs); the
+                // load completion writes "Loaded ..." over it.
+                if !model.is_loading() {
+                    model.set_status(format!("Already open: {}", &*title), cx);
+                }
             });
             crate::features::project::io::bump_opened(&normalized);
             self.select_document_tab(ix, cx);
@@ -2463,6 +2479,24 @@ impl AppShell {
             }))
     }
 
+    /// Project-open splash state (SH-01, #323): the active editor
+    /// tab's in-flight load as the (status, generation) pair the
+    /// splash renders, or None when no editor load is running.
+    /// Iced gated the splash on the active non-Home tab's own
+    /// loading flag, so switching Home hides it without cancelling
+    /// the load.
+    fn open_splash(&self, cx: &App) -> Option<(SharedString, u64)> {
+        if self.gated_active_view() != ActiveView::Editor {
+            return None;
+        }
+        let editor = self.active_project_editor().read(cx);
+        let model = editor.model().read(cx);
+        if !model.is_loading() {
+            return None;
+        }
+        Some((model.status().clone(), model.load_generation()))
+    }
+
     /// Open the settings dialog through the window's Root layer
     /// (P3-06, #109), with the title-bar Settings button as the
     /// invoking control whose focus is restored on close. The
@@ -2674,6 +2708,13 @@ impl Render for AppShell {
                     .border_color(cx.theme().primary),
             );
         }
+        // Project-open splash (SH-01, #323): block the empty editor
+        // while the active tab's load is still in flight. Painted
+        // last so it sits over the content and the drop ring; its
+        // title strip has no hitbox, so the tab bar stays live.
+        if let Some((status, generation)) = self.open_splash(cx) {
+            root = root.child(OpenSplash::new(status, generation));
+        }
         root
     }
 }
@@ -2831,6 +2872,119 @@ mod tests {
 
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// Project-open splash (SH-01 / #323): an unresolved `.mmtl` load
+    /// blocks the editor with the legacy card instead of exposing the
+    /// empty project. The title strip stays interactive (only the
+    /// content area occludes), Home hides the splash without
+    /// cancelling the load, and the resolved load unmounts it.
+    #[gpui_kit::test]
+    fn open_splash_covers_the_editor_until_the_load_resolves(cx: &mut TestAppContext) {
+        use gpui_kit::component::TITLE_BAR_HEIGHT;
+
+        use super::loading_splash::{
+            SPLASH_CARD_SELECTOR, SPLASH_SCRIM_SELECTOR, SPLASH_STATUS_SELECTOR,
+        };
+
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        shell.update(cx, |shell, cx| shell.set_onboarding_completed_override(true, cx));
+        cx.update(|window, cx| window.render_frame(cx));
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-shell-splash-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let file = dir.join("pending.mmtl");
+        std::fs::write(&file, b"x").expect("temp project file");
+
+        // Stage an open without pumping the background loader: this
+        // is the frame a slow load leaves on screen.
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_document_path(window, file.clone(), cx);
+            });
+        });
+        let model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("open adds a tab");
+        assert!(
+            model.read_with(cx, |model, _cx| model.is_loading()),
+            "the tab model is in its loading state"
+        );
+        assert!(shell.read_with(cx, |shell, cx| shell.open_splash(cx).is_some()));
+
+        cx.update(|window, cx| window.render_frame(cx));
+        let viewport = cx.update(|window, _cx| window.viewport_size());
+        let scrim = cx
+            .debug_bounds(SPLASH_SCRIM_SELECTOR)
+            .expect("content scrim is drawn");
+        let card = cx
+            .debug_bounds(SPLASH_CARD_SELECTOR)
+            .expect("splash card is drawn");
+        let status = cx
+            .debug_bounds(SPLASH_STATUS_SELECTOR)
+            .expect("status line is drawn");
+
+        // The title strip is dimmed only: the content scrim starts
+        // under the kit title bar and covers the rest of the window.
+        assert!(
+            f32::from(scrim.origin.y) >= f32::from(TITLE_BAR_HEIGHT),
+            "the splash leaves the title bar band interactive"
+        );
+        assert!(
+            (f32::from(scrim.origin.y) + f32::from(scrim.size.height)
+                - f32::from(viewport.height))
+            .abs()
+                <= 1.0,
+            "the scrim reaches the window bottom"
+        );
+        assert!(
+            (f32::from(scrim.size.width) - f32::from(viewport.width)).abs() <= 1.0,
+            "the scrim spans the window width"
+        );
+
+        // The card is centered in the dimmed content area; the status
+        // line paints inside it (top-left, legacy layout).
+        let card_center = f32::from(card.origin.y) + f32::from(card.size.height) / 2.0;
+        let content_center =
+            f32::from(scrim.origin.y) + f32::from(scrim.size.height) / 2.0;
+        assert!(
+            (card_center - content_center).abs() <= 1.0,
+            "the splash card is centered in the content area"
+        );
+        assert!(
+            f32::from(status.origin.y) >= f32::from(card.origin.y)
+                && f32::from(status.origin.y)
+                    < f32::from(card.origin.y) + f32::from(card.size.height),
+            "the status line paints inside the card"
+        );
+
+        // Home hides the splash without cancelling the load; returning
+        // to the tab restores it.
+        shell.update(cx, |shell, cx| shell.select_home(cx));
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(cx.debug_bounds(SPLASH_CARD_SELECTOR).is_none());
+        assert!(model.read_with(cx, |model, _cx| model.is_loading()));
+
+        shell.update(cx, |shell, cx| shell.select_document_tab(0, cx));
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(cx.debug_bounds(SPLASH_CARD_SELECTOR).is_some());
+
+        // Resolving the load (the fixture fails fast) clears the flag
+        // and unmounts the splash.
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(!model.read_with(cx, |model, _cx| model.is_loading()));
+        assert!(
+            cx.debug_bounds(SPLASH_CARD_SELECTOR).is_none(),
+            "a resolved load leaves no splash"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Issue #252 acceptance: an Open Project picker result from Home
