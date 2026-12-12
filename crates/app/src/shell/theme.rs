@@ -105,6 +105,10 @@ const PANEL_BORDER_RGBA: [u8; 4] = [50, 50, 62, 255];
 const TAB_INACTIVE_RGBA: [u8; 4] = [220, 220, 225, 255];
 /// Iced hover fill for transparent rows: 8% white.
 const ROW_HOVER_RGBA: [u8; 4] = [255, 255, 255, 20];
+/// Iced manual-mode banner border: rgba(80, 85, 110, 0.6).
+const MANUAL_BANNER_BORDER_RGBA: [u8; 4] = [80, 85, 110, 153];
+/// Iced manual-mode banner instruction text: rgb(160, 165, 180).
+const MANUAL_BANNER_MUTED_RGBA: [u8; 4] = [160, 165, 180, 255];
 
 /// Card/sidebar surface over the aurora backdrop.
 pub(crate) fn panel_bg() -> Hsla {
@@ -144,6 +148,16 @@ pub(crate) fn panel_muted() -> Hsla {
 /// Panel border / separator.
 pub(crate) fn panel_border() -> Hsla {
     hsla(PANEL_BORDER_RGBA)
+}
+
+/// Manual-mode banner border (the lighter legacy card edge).
+pub(crate) fn manual_banner_border() -> Hsla {
+    hsla(MANUAL_BANNER_BORDER_RGBA)
+}
+
+/// Manual-mode banner instruction text.
+pub(crate) fn manual_banner_muted() -> Hsla {
+    hsla(MANUAL_BANNER_MUTED_RGBA)
 }
 
 /// Transparent row hover fill.

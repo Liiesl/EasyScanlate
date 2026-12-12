@@ -278,6 +278,7 @@ These are **not** counted as lazy divergence. They are recorded so future parity
 | Screenshot backdrop blur dropped | ADR-0001 D1 | Modals sit on the flat Root scrim; no frosted/dimmed backdrop image. |
 | Custom kit TitleBar | ADR-0001 P0-02/D8 | Kit caption glyphs, 34px bar and stock hover metrics replace the Iced Lucide/32px accent-bordered frame. |
 | Dock panes | ADR-0001 D4 | Per-panel dock tab strips exist where Iced had no panel tabs; ED-01/ED-03 are the layout costs layered on top, not Dock itself. |
+| Editor chrome around one DockArea (ED-01) | ADR-0001 D4; ED-01 | The rail and Start OCR row are Dock siblings again (full-height rail, actions row above the grid), but a single DockArea spans all four panels, so the rail sits left of the Results column instead of between Results and Viewer, and the actions row also spans the Results column. Splitting them would need two dock areas, losing cross-area drag and one-layout persistence. |
 | Native glyph transforms only | ADR-0001 P0-03/D6 | If GPUI truly cannot transform glyph sprites, VW-14 (origins-only painting) is the accepted ceiling; if it can, VW-14 is a bug, not a decision. |
 | True vector glyph stroke | GPUI has no glyph-outline API | VW-17's 8-copy halo is the available approximation. |
 | Per-family previews inside a kit Combobox | Contested: one audit says no per-row font hook, another notes `searchable_list/delegate.rs` row customization | Treat SP-09 as implementation-choice, not a hard primitive limit. |
