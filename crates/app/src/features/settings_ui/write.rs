@@ -107,7 +107,7 @@ mod tests {
             let changed = Rc::new(Cell::new(0u64));
             let counter = changed.clone();
             let subscription =
-                cx.subscribe(&settings_in_probe, |_, _, event: &SettingsStateEvent, _cx| {
+                cx.subscribe(&settings_in_probe, move |_, _, event: &SettingsStateEvent, _cx| {
                     if matches!(event, SettingsStateEvent::Changed { .. }) {
                         counter.set(counter.get() + 1);
                     }
