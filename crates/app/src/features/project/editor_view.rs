@@ -2495,16 +2495,42 @@ impl ProjectEditor {
 
     /// Save the project to its recorded path, falling through
     /// to the save-as picker when never saved (P4-02, io::save).
+    /// The Styling working copy commits first (issue #309): the
+    /// snapshot reads the model, so an edit that never changed
+    /// selection would otherwise be left out of the written
+    /// `.mmtl`.
     pub(crate) fn save_project(&self, cx: &mut App) {
+        self.commit_styling_edits(cx);
         let pixels = self.inpaint_cache_pixels(cx);
         super::io::save(self.model.clone(), pixels, cx);
     }
 
     /// Save the project under a picked new path (P4-02,
-    /// io::pick_and_save_as).
+    /// io::pick_and_save_as). Commits the Styling working copy
+    /// first, like `save_project` (issue #309).
     pub(crate) fn save_project_as(&self, cx: &mut App) {
+        self.commit_styling_edits(cx);
         let pixels = self.inpaint_cache_pixels(cx);
         super::io::pick_and_save_as(self.model.clone(), pixels, cx);
+    }
+
+    /// Commit the Styling panel's working copy to its bound
+    /// entry (issue #309). Save, save-all and autosave snapshot
+    /// the model, so a pending style edit must reach it before
+    /// the snapshot; close decisions commit for the same reason
+    /// so dirty tracking sees the edit. One
+    /// `EntryStyleUpdated` event when the copy differs, a no-op
+    /// otherwise. Returns whether a commit landed.
+    pub(crate) fn commit_styling_edits(&self, cx: &mut App) -> bool {
+        self.styling_panel
+            .update(cx, |panel, cx| panel.commit(cx))
+    }
+
+    /// Whether the Styling panel holds edits that have not
+    /// reached the model yet (the dirty/close-guard input,
+    /// issue #309): committing is what clears it.
+    pub(crate) fn has_uncommitted_style_edits(&self, cx: &App) -> bool {
+        self.styling_panel.read(cx).has_uncommitted_edits()
     }
 
     /// The viewer's PageCache entity, the owner of in-session
@@ -4758,6 +4784,119 @@ mod tests {
                 "no other entry is touched"
             );
         });
+    }
+
+    /// Acceptance (#309): a Styling edit that never changed the
+    /// selection is committed by save before the model snapshot,
+    /// so the written `.mmtl` carries it. Before the save the
+    /// model stays clean and the editor reports the pending edit
+    /// (the dirty/close-guard input).
+    #[gpui_kit::test]
+    fn styling_edit_without_selection_change_commits_before_save(cx: &mut TestAppContext) {
+        use easyscanlate_model::{EntrySource, NewEntry, Quad};
+
+        cx.update(init_app);
+        let dir = layers_temp_dir("style-save");
+        let page_path = dir.join("page.png");
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            8,
+            8,
+            image::Rgba([240, 240, 240, 255]),
+        ))
+        .save(&page_path)
+        .expect("write page png");
+
+        let mut project = Project::new();
+        let image_id = project.add_image(page_path.to_string_lossy().into_owned(), 8.0, 8.0);
+        let event = project
+            .append_ocr_for_image_with_event(
+                image_id,
+                vec![NewEntry {
+                    source: EntrySource::AutoOcr,
+                    text: "style me".to_string(),
+                    score: 0.9,
+                    quad: Quad {
+                        points: [[1.0, 1.0], [5.0, 1.0], [5.0, 5.0], [1.0, 5.0]],
+                    },
+                }],
+            )
+            .expect("entry appended");
+        let ModelEvent::EntriesAdded { ids, .. } = event else {
+            panic!("expected EntriesAdded, got {event:?}");
+        };
+        let entry_id = ids[0];
+        let seed = dir.join("seed.mmtl");
+        easyscanlate_mmtl::save_mmtl(&project, &[], &seed).expect("seed mmtl");
+
+        let loaded = load_project_from_disk(&seed).expect("load seed");
+        let dest = loaded.path.clone();
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        model.update(cx, |model, cx| {
+            model.replace_loaded_project(
+                loaded.project,
+                loaded.path,
+                loaded.assets,
+                "Loaded seed".into(),
+                cx,
+            );
+        });
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        redraw(&mut vcx);
+
+        // Bind the entry through the editor (the real selection
+        // funnel): the panel loads its committed style.
+        editor.update(vcx, |editor, cx| {
+            editor.set_selected_entry(Some((image_id, entry_id)), cx);
+        });
+        redraw(&mut vcx);
+        let before = model.read_with(vcx, |model, _cx| model.project().entry_style(entry_id));
+
+        // Edit the style without changing selection.
+        let styling = editor.read_with(vcx, |editor, _cx| editor.styling_panel().clone());
+        styling.update(vcx, |panel, cx| panel.set_font_size(48.0, cx));
+        redraw(&mut vcx);
+
+        // The edit lives in the working copy only: the model
+        // still holds the old style and stays clean, while the
+        // editor reports the pending edit.
+        assert_eq!(
+            model.read_with(vcx, |model, _cx| model.project().entry_style(entry_id)),
+            before,
+            "the model is untouched until commit"
+        );
+        assert!(!model.read_with(vcx, |model, _cx| model.is_dirty()));
+        assert!(
+            editor.read_with(vcx, |editor, cx| editor.has_uncommitted_style_edits(cx)),
+            "the editor reports the pending style edit"
+        );
+
+        // Save commits the working copy, then writes the model.
+        editor.update(vcx, |editor, cx| editor.save_project(cx));
+        vcx.run_until_parked();
+        assert!(
+            !model.read_with(vcx, |model, _cx| model.is_dirty()),
+            "save clears dirty"
+        );
+        assert_eq!(
+            model.read_with(vcx, |model, _cx| model.project().entry_style(entry_id)).font_size,
+            48.0,
+            "save committed the working copy first"
+        );
+        assert!(
+            !editor.read_with(vcx, |editor, cx| editor.has_uncommitted_style_edits(cx)),
+            "nothing is left pending after save"
+        );
+
+        let reopened = load_project_from_disk(&dest).expect("reopen saved project");
+        assert_eq!(
+            reopened.project.entry_style(entry_id).font_size,
+            48.0,
+            "the edit persisted without a selection change"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Acceptance (#296): a viewer click reveals the clicked
