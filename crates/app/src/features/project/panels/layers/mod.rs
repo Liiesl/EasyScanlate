@@ -637,7 +637,7 @@ impl Render for LayersPanel {
         let sizes = self.item_sizes(rem);
         let panel = cx.entity();
         let list_panel = panel.clone();
-        let list = v_virtual_list(panel, LAYERS_LIST_ID, sizes, move |this, range, window, _cx| {
+        let list = v_virtual_list(panel, LAYERS_LIST_ID, sizes, move |this, range, window, cx| {
             range
                 .map(|ix| {
                     let item = this.items[ix].clone();
