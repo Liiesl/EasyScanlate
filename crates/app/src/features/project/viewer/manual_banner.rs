@@ -22,7 +22,7 @@ use std::rc::Rc;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::{InteractiveElement as _, *};
+use gpui_kit::{StatefulInteractiveElement as _, *};
 
 use crate::features::project::toolbar::ManualToolMode;
 use crate::shell::theme::{manual_banner_border, manual_banner_muted, panel_bg, panel_text};
