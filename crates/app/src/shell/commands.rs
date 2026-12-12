@@ -32,7 +32,10 @@ use gpui_kit::*;
 use super::AppShell;
 use super::state::ActiveView;
 use super::tab_bar::TAB_BAR_KEY_CONTEXT;
-use crate::features::project::commands::{PROJECT_EDITOR_KEY_CONTEXT, ProjectCommandPolicy};
+use crate::features::home::home_view::HOME_KEY_CONTEXT;
+use crate::features::project::commands::{
+    KEY_OPEN_PROJECT, OpenProject, PROJECT_EDITOR_KEY_CONTEXT, ProjectCommandPolicy,
+};
 
 /// Ctrl+T (legacy new-tab parity).
 pub(crate) const KEY_NEW_TAB: &str = "ctrl-t";
@@ -140,6 +143,22 @@ impl ShellTabPolicy {
 /// (keybinding.md). Production calls this once from
 /// AppShell::new.
 pub(crate) fn bind_keys(cx: &mut App) {
+    // Open Project from Home (issue #252): the same typed Action the
+    // editor binds under ProjectEditor. The Home binding serves focus
+    // inside the Home surface; the shell-chrome binding serves Ctrl+O
+    // while the tab bar or another chrome control holds focus and Home
+    // is hosted. The editor's deeper ProjectEditor context keeps
+    // precedence while an editor is focused (keybinding.md depth rule).
+    cx.bind_keys([KeyBinding::new(
+        KEY_OPEN_PROJECT,
+        OpenProject,
+        Some(HOME_KEY_CONTEXT),
+    )]);
+    cx.bind_keys([KeyBinding::new(
+        KEY_OPEN_PROJECT,
+        OpenProject,
+        Some(TAB_BAR_KEY_CONTEXT),
+    )]);
     for context in [PROJECT_EDITOR_KEY_CONTEXT, TAB_BAR_KEY_CONTEXT] {
         cx.bind_keys([
             KeyBinding::new(KEY_NEW_TAB, NewTab, Some(context)),
@@ -199,6 +218,26 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         self.new_document_tab(window, cx);
+    }
+
+    /// File > Open Project and Ctrl+O from Home chrome (issue #252):
+    /// while Home is the hosted view the shell forwards the editor's
+    /// shared `OpenProject` Action into Home's picker. The picker
+    /// result travels back as `HomeEvent::OpenProject` and enters
+    /// `open_document_path` as a new document tab. Any other view
+    /// declines so the editor's own handler stays authoritative.
+    pub(crate) fn on_action_open_project(
+        &mut self,
+        _: &OpenProject,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.gated_active_view(), ActiveView::Home) {
+            cx.propagate();
+            return;
+        }
+        self.home_view
+            .update(cx, |home, cx| home.request_open_project(cx));
     }
 
     pub(crate) fn on_action_close_tab(
