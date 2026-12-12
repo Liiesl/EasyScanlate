@@ -1323,7 +1323,10 @@ fn rounded_gradient_background_is_not_a_flat_midpoint() {
         Arc::new(()),
         gpui_kit::platform::current_headless_renderer,
     );
-    cx.update(|app| gpui_kit::init(app));
+    // Production bootstrap (not bare gpui_kit::init): registers the
+    // bundled entry faces, so the bubble's text shapes rather than
+    // silently producing no placement (and no background).
+    cx.update(init_app);
 
     let solid = |rgba: [u8; 4]| {
         Arc::new(RenderImage::new(vec![image::Frame::new(
