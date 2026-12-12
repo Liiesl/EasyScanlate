@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn missing_destination_is_a_destination_field_error() {
-        let errors =
+        let mut errors =
             validate_new_project("Chapter 1", "pages/", None, "Korean", &[], &[]);
         assert_eq!(
             errors.destination.as_deref(),
