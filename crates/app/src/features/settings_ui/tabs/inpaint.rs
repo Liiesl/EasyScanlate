@@ -94,7 +94,9 @@ use easyscanlate_settings::{AutoInpaintModel, InpaintBackend};
 use crate::settings_state::{SettingsState, SettingsStateEvent};
 
 use super::super::navigation::SettingsTab;
-use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
+use super::super::registry::{
+    ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
+};
 
 /// Tab heading (legacy card title).
 pub(crate) const TAB_TITLE: &str = "Inpaint";
@@ -317,6 +319,9 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
 /// settings snapshot and these retained controls only.
 pub(crate) struct InpaintTab {
     settings: Entity<SettingsState>,
+    /// Global-search filter (#355); `None` renders both
+    /// cards, `Some(query)` only the matching card.
+    search_filter: Option<String>,
     backend_select: Entity<SelectState<Vec<BackendOption>>>,
     auto_model_select: Entity<SelectState<Vec<AutoModelOption>>>,
     radius_input: Entity<InputState>,
@@ -419,10 +424,27 @@ impl InpaintTab {
 
         Self {
             settings,
+            search_filter: None,
             backend_select,
             auto_model_select,
             radius_input,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Apply the global-search filter (#355) before a render.
+    /// Notify-free by design: the owning SettingsView renders
+    /// this entity in the same frame.
+    pub(crate) fn set_search_filter(&mut self, query: Option<String>) {
+        self.search_filter = query;
+    }
+
+    /// Whether at least one of `ids` survives the active
+    /// search filter; without one every card stays visible.
+    fn search_matches(&self, ids: &[&str]) -> bool {
+        match &self.search_filter {
+            Some(query) => any_field_matches(ids, query),
+            None => true,
         }
     }
 
@@ -604,6 +626,7 @@ impl Render for InpaintTab {
         };
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
+        let searching = self.search_filter.is_some();
 
         let mut auto_card = div()
             .flex()
@@ -681,13 +704,17 @@ impl Render for InpaintTab {
         manual_card =
             manual_card.child(div().text_sm().text_color(muted).child(RADIUS_HELPER));
 
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(div().text_xl().child(TAB_TITLE))
-            .child(auto_card)
-            .child(manual_card)
+        let mut body = div().flex().flex_col().gap_4();
+        if !searching {
+            body = body.child(div().text_xl().child(TAB_TITLE));
+        }
+        if self.search_matches(&["auto_inpaint", "auto_inpaint_model"]) {
+            body = body.child(auto_card);
+        }
+        if self.search_matches(&["inpaint_backend", "inpaint_radius"]) {
+            body = body.child(manual_card);
+        }
+        body
     }
 }
 
