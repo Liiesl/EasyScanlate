@@ -103,6 +103,9 @@ const PANEL_MUTED_RGBA: [u8; 4] = [153, 153, 153, 255];
 const PANEL_BORDER_RGBA: [u8; 4] = [50, 50, 62, 255];
 /// Iced inactive tab text in dark mode: #dcdce1.
 const TAB_INACTIVE_RGBA: [u8; 4] = [220, 220, 225, 255];
+/// Iced inactive tab text in light mode: #28282d (the light strip is
+/// near-white; the dark-mode gray would be ≈1.1:1).
+const TAB_INACTIVE_LIGHT_RGBA: [u8; 4] = [40, 40, 45, 255];
 /// Iced hover fill for transparent rows: 8% white.
 const ROW_HOVER_RGBA: [u8; 4] = [255, 255, 255, 20];
 /// Iced manual-mode banner border: rgba(80, 85, 110, 0.6).
@@ -148,6 +151,31 @@ pub(crate) fn panel_muted() -> Hsla {
 /// Panel border / separator.
 pub(crate) fn panel_border() -> Hsla {
     hsla(PANEL_BORDER_RGBA)
+}
+
+/// Iced loading/export splash dim: 45% black over the covered area
+/// (`src/app/view.rs` used the same alpha for the title strip and the
+/// content card backdrop).
+const SPLASH_DIM_RGBA: [u8; 4] = [0, 0, 0, 115];
+
+/// Blocking dim behind the project-open splash card.
+pub(crate) fn splash_dim() -> Hsla {
+    hsla(SPLASH_DIM_RGBA)
+}
+
+/// Iced loading splash status text: rgb(148, 163, 184).
+const SPLASH_STATUS_RGBA: [u8; 4] = [148, 163, 184, 255];
+/// Iced loading splash failed status: rgb(240, 200, 80).
+const SPLASH_WARNING_RGBA: [u8; 4] = [240, 200, 80, 255];
+
+/// Cycling status line on the project-open splash card.
+pub(crate) fn splash_status_text() -> Hsla {
+    hsla(SPLASH_STATUS_RGBA)
+}
+
+/// Failed status line on the project-open splash card.
+pub(crate) fn splash_warning() -> Hsla {
+    hsla(SPLASH_WARNING_RGBA)
 }
 
 /// Manual-mode banner border (the lighter legacy card edge).
@@ -233,6 +261,17 @@ const ACCENT_PAPER: [u8; 4] = [255, 255, 255, 255];
 /// Clamp a stored `ui_font_size` to the legacy usable range.
 pub(crate) fn clamped_font_size(value: u32) -> u32 {
     value.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
+}
+
+/// Iced `scale::s(base)` as a rem length. Iced design sizes are
+/// authored at the 12pt default (`DEFAULT_FONT_SIZE`), and the
+/// component Root copies `theme.font_size` into the window rem size,
+/// so `base / 12` rem resolves to `base` px at the default zoom and
+/// scales linearly with `ui_font_size` - the same relationship as
+/// `base * font_size / 12` in the legacy scale module. Use this for
+/// ported Iced sizes instead of a literal `px(...)`.
+pub(crate) const fn design_rems(base: f32) -> Rems {
+    rems(base / DEFAULT_FONT_SIZE as f32)
 }
 
 /// Aurora color-theory schema (legacy `background.rs` `AuroraSchema`).
@@ -674,9 +713,14 @@ pub(crate) fn apply_aurora_theme(theme: &mut Theme, settings: &AuroraSettings) {
     theme.list_active_border = panel_bg();
     theme.list_head = header_bg();
 
-    // Tab strip: inactive text is the legacy light gray, active is
-    // main text.
-    theme.tab_foreground = hsla(TAB_INACTIVE_RGBA);
+    // Tab strip: inactive text keeps the legacy per-mode branch
+    // (#dcdce1 dark / #28282d light) so it stays readable on the
+    // near-white light strip; active is main text.
+    theme.tab_foreground = hsla(if settings.is_dark {
+        TAB_INACTIVE_RGBA
+    } else {
+        TAB_INACTIVE_LIGHT_RGBA
+    });
     theme.tab_active_foreground = panel_text();
 
     // Brand accent family.
@@ -758,15 +802,38 @@ mod tests {
 
     use crate::shell::theme::{
         FALLBACK_ACCENT_DARK, FALLBACK_ACCENT_LIGHT, INNER_CARD_BG_RGBA, INNER_CARD_BORDER_RGBA,
-        AuroraSchema, AuroraSettings, aurora_accent_color, aurora_accent_hover_color,
-        aurora_base_color, aurora_label_color, clamped_font_size, color_to_hsv,
-        generate_aurora_palette, hsla, hsv_to_color, parse_hex_color, sync_theme,
+        TAB_INACTIVE_LIGHT_RGBA, TAB_INACTIVE_RGBA, AuroraSchema, AuroraSettings,
+        aurora_accent_color, aurora_accent_hover_color, aurora_base_color, aurora_label_color,
+        clamped_font_size, color_to_hsv, design_rems, generate_aurora_palette, hsla,
+        hsv_to_color, parse_hex_color, sync_theme,
     };
 
     fn luminance(color: [u8; 4]) -> f32 {
         0.2126 * (color[0] as f32 / 255.0)
             + 0.7152 * (color[1] as f32 / 255.0)
             + 0.0722 * (color[2] as f32 / 255.0)
+    }
+
+    /// WCAG relative luminance for an opaque color.
+    fn relative_luminance(color: [u8; 4]) -> f32 {
+        let channel = |c: u8| {
+            let c = c as f32 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(color[0])
+            + 0.7152 * channel(color[1])
+            + 0.0722 * channel(color[2])
+    }
+
+    /// WCAG contrast ratio between two opaque colors.
+    fn contrast_ratio(a: [u8; 4], b: [u8; 4]) -> f32 {
+        let (a, b) = (relative_luminance(a), relative_luminance(b));
+        let (lighter, darker) = if a > b { (a, b) } else { (b, a) };
+        (lighter + 0.05) / (darker + 0.05)
     }
 
     #[test]
@@ -794,6 +861,22 @@ mod tests {
             [255, 255, 255, 20],
             "8% white card border and heading rule"
         );
+    }
+
+    #[test]
+    fn design_rems_reproduce_legacy_scale() {
+        // Iced `scale::s(base) = base * font_size / 12`; a design rem
+        // is `base / 12` and one rem is the base font in px.
+        for rem in [12.0f32, 14.0, 18.0, 24.0] {
+            for base in [9.0f32, 10.0, 11.0, 12.0, 13.0, 22.0] {
+                let scaled = design_rems(base).0 * rem;
+                assert!(
+                    (scaled - base * rem / 12.0).abs() < 1e-4,
+                    "base {base} at rem {rem}: {scaled}"
+                );
+            }
+            assert_eq!(design_rems(12.0).0, 1.0);
+        }
     }
 
     #[test]
@@ -930,6 +1013,23 @@ mod tests {
                 assert_eq!(
                     theme.background,
                     hsla(aurora_base_color(settings.color, is_dark))
+                );
+                // TH-02: inactive tab text keeps Iced's per-mode
+                // branch. The light title strip is near-white, so
+                // the dark-mode gray would be ≈1.1:1 there; assert
+                // the token and the contrast on the strip.
+                let tab_inactive = if is_dark {
+                    TAB_INACTIVE_RGBA
+                } else {
+                    TAB_INACTIVE_LIGHT_RGBA
+                };
+                assert_eq!(theme.tab_foreground, hsla(tab_inactive));
+                let base = aurora_base_color(settings.color, is_dark);
+                assert!(
+                    contrast_ratio(tab_inactive, base) >= 4.5,
+                    "inactive tab contrast {:.2}:1 in {} mode",
+                    contrast_ratio(tab_inactive, base),
+                    if is_dark { "dark" } else { "light" }
                 );
                 let accent = hsla(aurora_accent_color(settings.color, is_dark));
                 assert_eq!(theme.primary, accent);

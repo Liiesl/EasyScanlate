@@ -46,7 +46,8 @@
 //! (`sections.rs`), the font picker (`font.rs`), the
 //! preset strip (`presets.rs`), and the custom color
 //! picker (`color_field.rs`, issue #128): each color
-//! row is a `StyleColorField` whose popover edits the
+//! row is a `StyleColorField` whose closed pill edits
+//! inline hex/alpha/angle and whose popover edits the
 //! retained hex/angle states below through the same
 //! setters, backed by the shared `ColorLibrary`. The
 //! Background section also hosts the "Inpaint Background"
@@ -70,6 +71,7 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::*;
 
 use crate::features::project::color_library::ColorLibrary;
+use crate::shell::theme::design_rems;
 use crate::features::project::model::ProjectModel;
 use crate::settings_state::SettingsState;
 
@@ -78,7 +80,7 @@ pub(crate) mod font;
 pub(crate) mod presets;
 pub(crate) mod sections;
 
-use color_field::ColorPickerView;
+use color_field::{ColorFieldStates, ColorPickerView};
 use font::FontComboboxState;
 use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS};
 use sections::{
@@ -142,6 +144,23 @@ pub(crate) struct StyleControls {
     pub(crate) bg_gradient_a: Entity<InputState>,
     pub(crate) bg_gradient_b: Entity<InputState>,
     pub(crate) shadow_color: Entity<InputState>,
+    /// Closed-field inline editors: RGB hex (alpha kept in the
+    /// separate percent field), alpha percent, and separate
+    /// gradient-angle states (the popover keeps its own).
+    pub(crate) text_hex_inline: Entity<InputState>,
+    pub(crate) stroke_hex_inline: Entity<InputState>,
+    pub(crate) bg_hex_inline: Entity<InputState>,
+    pub(crate) shadow_hex_inline: Entity<InputState>,
+    pub(crate) text_alpha: Entity<InputState>,
+    pub(crate) stroke_alpha: Entity<InputState>,
+    pub(crate) bg_alpha: Entity<InputState>,
+    pub(crate) shadow_alpha: Entity<InputState>,
+    /// Closed-field angle editors (separate from the popover's
+    /// retained angle states so one state never backs two
+    /// rendered number inputs).
+    pub(crate) text_angle_inline: Entity<InputState>,
+    pub(crate) stroke_angle_inline: Entity<InputState>,
+    pub(crate) bg_angle_inline: Entity<InputState>,
     pub(crate) font_combobox: Entity<FontComboboxState>,
 }
 
@@ -159,6 +178,10 @@ enum NumberField {
     GradientAngle,
     StrokeGradientAngle,
     BgGradientAngle,
+    AlphaText,
+    AlphaStroke,
+    AlphaBackground,
+    AlphaShadow,
 }
 
 /// Which hex color field a hex-input change targets.
@@ -198,6 +221,43 @@ fn normalize_angle(angle: f32) -> f32 {
     angle.rem_euclid(360.0)
 }
 
+/// Alpha byte -> displayed percent (legacy `alpha_pct`:
+/// rounded to a whole point). The separate inline percent
+/// field owns alpha, so the inline hex shows RGB only.
+fn alpha_pct(alpha: u8) -> u8 {
+    (f32::from(alpha) / 2.55).round().clamp(0.0, 100.0) as u8
+}
+
+/// Inline closed-field hex text: `RRGGBB` without `#` and
+/// without alpha, matching the legacy pill. Alpha lives in
+/// the separate percent field.
+fn inline_hex_text(rgba: [u8; 4]) -> String {
+    format!("{:02X}{:02X}{:02X}", rgba[0], rgba[1], rgba[2])
+}
+
+/// Alpha byte of `kind`'s solid color.
+fn color_alpha(kind: ColorKind, style: &EntryStyle) -> u8 {
+    StylingPanel::solid_color(kind, style)[3]
+}
+
+/// Current bytes of one retained hex field (the inline
+/// RGB field only reads its solid variants, but the
+/// helper stays exhaustive for the shared field enum).
+fn hex_field_color(style: &EntryStyle, field: HexField) -> [u8; 4] {
+    match field {
+        HexField::TextColor => style.text_color,
+        HexField::GradientA => style.gradient_a,
+        HexField::GradientB => style.gradient_b,
+        HexField::StrokeColor => style.stroke_color,
+        HexField::StrokeGradientA => style.stroke_gradient_a,
+        HexField::StrokeGradientB => style.stroke_gradient_b,
+        HexField::BgColor => style.bg_color,
+        HexField::BgGradientA => style.bg_gradient_a,
+        HexField::BgGradientB => style.bg_gradient_b,
+        HexField::ShadowColor => style.shadow_color,
+    }
+}
+
 fn number_state(
     window: &mut Window,
     cx: &mut Context<StylingPanel>,
@@ -221,6 +281,14 @@ fn hex_state(
     color: [u8; 4],
 ) -> Entity<InputState> {
     cx.new(|cx| InputState::new(window, cx).default_value(format_hex_rgba(color)))
+}
+
+fn inline_hex_state(
+    window: &mut Window,
+    cx: &mut Context<StylingPanel>,
+    color: [u8; 4],
+) -> Entity<InputState> {
+    cx.new(|cx| InputState::new(window, cx).default_value(inline_hex_text(color)))
 }
 
 fn set_input_text(state: &Entity<InputState>, text: String, window: &mut Window, cx: &mut App) {
@@ -338,6 +406,66 @@ impl StylingPanel {
             bg_gradient_a: hex_state(window, cx, default.bg_gradient_a),
             bg_gradient_b: hex_state(window, cx, default.bg_gradient_b),
             shadow_color: hex_state(window, cx, default.shadow_color),
+            text_hex_inline: inline_hex_state(window, cx, default.text_color),
+            stroke_hex_inline: inline_hex_state(window, cx, default.stroke_color),
+            bg_hex_inline: inline_hex_state(window, cx, default.bg_color),
+            shadow_hex_inline: inline_hex_state(window, cx, default.shadow_color),
+            text_alpha: number_state(
+                window,
+                cx,
+                f32::from(alpha_pct(default.text_color[3])),
+                0.0,
+                100.0,
+                1.0,
+            ),
+            stroke_alpha: number_state(
+                window,
+                cx,
+                f32::from(alpha_pct(default.stroke_color[3])),
+                0.0,
+                100.0,
+                1.0,
+            ),
+            bg_alpha: number_state(
+                window,
+                cx,
+                f32::from(alpha_pct(default.bg_color[3])),
+                0.0,
+                100.0,
+                1.0,
+            ),
+            shadow_alpha: number_state(
+                window,
+                cx,
+                f32::from(alpha_pct(default.shadow_color[3])),
+                0.0,
+                100.0,
+                1.0,
+            ),
+            text_angle_inline: number_state(
+                window,
+                cx,
+                default.gradient_angle,
+                0.0,
+                360.0,
+                1.0,
+            ),
+            stroke_angle_inline: number_state(
+                window,
+                cx,
+                default.stroke_gradient_angle,
+                0.0,
+                360.0,
+                1.0,
+            ),
+            bg_angle_inline: number_state(
+                window,
+                cx,
+                default.bg_gradient_angle,
+                0.0,
+                360.0,
+                1.0,
+            ),
             font_combobox,
         };
 
@@ -415,9 +543,13 @@ impl StylingPanel {
                 let field = $field;
                 let state = $state.clone();
                 subscriptions.push(cx.subscribe_in(&state, window, move |this, state, event, _window, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        let text = state.read(cx).value();
-                        this.on_number_input(field, &text, cx);
+                    match event {
+                        InputEvent::Change => {
+                            let text = state.read(cx).value();
+                            this.on_number_input(field, &text, cx);
+                        }
+                        InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                        InputEvent::PressEnter { .. } => {}
                     }
                 }));
             }};
@@ -433,14 +565,41 @@ impl StylingPanel {
         number_subscription!(NumberField::GradientAngle, controls.gradient_angle);
         number_subscription!(NumberField::StrokeGradientAngle, controls.stroke_gradient_angle);
         number_subscription!(NumberField::BgGradientAngle, controls.bg_gradient_angle);
+        number_subscription!(NumberField::AlphaText, controls.text_alpha);
+        number_subscription!(NumberField::AlphaStroke, controls.stroke_alpha);
+        number_subscription!(NumberField::AlphaBackground, controls.bg_alpha);
+        number_subscription!(NumberField::AlphaShadow, controls.shadow_alpha);
+        number_subscription!(NumberField::GradientAngle, controls.text_angle_inline);
+        number_subscription!(NumberField::StrokeGradientAngle, controls.stroke_angle_inline);
+        number_subscription!(NumberField::BgGradientAngle, controls.bg_angle_inline);
         macro_rules! hex_subscription {
             ($field:expr, $state:expr) => {{
                 let field = $field;
                 let state = $state.clone();
                 subscriptions.push(cx.subscribe_in(&state, window, move |this, state, event, _window, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        let text = state.read(cx).value();
-                        this.apply_hex_input(field, &text, cx);
+                    match event {
+                        InputEvent::Change => {
+                            let text = state.read(cx).value();
+                            this.apply_hex_input(field, &text, cx);
+                        }
+                        InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                        InputEvent::PressEnter { .. } => {}
+                    }
+                }));
+            }};
+        }
+        macro_rules! inline_hex_subscription {
+            ($field:expr, $state:expr) => {{
+                let field = $field;
+                let state = $state.clone();
+                subscriptions.push(cx.subscribe_in(&state, window, move |this, state, event, _window, cx| {
+                    match event {
+                        InputEvent::Change => {
+                            let text = state.read(cx).value();
+                            this.apply_inline_hex_input(field, &text, cx);
+                        }
+                        InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                        InputEvent::PressEnter { .. } => {}
                     }
                 }));
             }};
@@ -455,6 +614,10 @@ impl StylingPanel {
         hex_subscription!(HexField::BgGradientA, controls.bg_gradient_a);
         hex_subscription!(HexField::BgGradientB, controls.bg_gradient_b);
         hex_subscription!(HexField::ShadowColor, controls.shadow_color);
+        inline_hex_subscription!(HexField::TextColor, controls.text_hex_inline);
+        inline_hex_subscription!(HexField::StrokeColor, controls.stroke_hex_inline);
+        inline_hex_subscription!(HexField::BgColor, controls.bg_hex_inline);
+        inline_hex_subscription!(HexField::ShadowColor, controls.shadow_hex_inline);
 
         let observed = cx.observe(&model, |this, model, cx| {
             this.on_model_changed(&model, cx);
@@ -588,6 +751,35 @@ impl StylingPanel {
     /// inside the field's popover).
     pub(crate) fn color_picker(&self, kind: ColorKind) -> Entity<ColorPickerView> {
         self.color_pickers[kind.ix()].clone()
+    }
+
+    /// The retained closed-field editors for `kind`:
+    /// inline RGB hex, alpha percent, and the gradient
+    /// angle (separate from the picker's states; None for
+    /// shadows).
+    pub(crate) fn color_field_states(&self, kind: ColorKind) -> ColorFieldStates {
+        match kind {
+            ColorKind::Fill => ColorFieldStates {
+                hex: self.controls.text_hex_inline.clone(),
+                alpha: self.controls.text_alpha.clone(),
+                angle: Some(self.controls.text_angle_inline.clone()),
+            },
+            ColorKind::Stroke => ColorFieldStates {
+                hex: self.controls.stroke_hex_inline.clone(),
+                alpha: self.controls.stroke_alpha.clone(),
+                angle: Some(self.controls.stroke_angle_inline.clone()),
+            },
+            ColorKind::Background => ColorFieldStates {
+                hex: self.controls.bg_hex_inline.clone(),
+                alpha: self.controls.bg_alpha.clone(),
+                angle: Some(self.controls.bg_angle_inline.clone()),
+            },
+            ColorKind::Shadow => ColorFieldStates {
+                hex: self.controls.shadow_hex_inline.clone(),
+                alpha: self.controls.shadow_alpha.clone(),
+                angle: None,
+            },
+        }
     }
 
     /// Request a control re-sync on the next render
@@ -730,6 +922,10 @@ impl StylingPanel {
             NumberField::GradientAngle => self.set_gradient_angle(value, cx),
             NumberField::StrokeGradientAngle => self.set_stroke_gradient_angle(value, cx),
             NumberField::BgGradientAngle => self.set_bg_gradient_angle(value, cx),
+            NumberField::AlphaText => self.set_color_alpha(ColorKind::Fill, value, cx),
+            NumberField::AlphaStroke => self.set_color_alpha(ColorKind::Stroke, value, cx),
+            NumberField::AlphaBackground => self.set_color_alpha(ColorKind::Background, value, cx),
+            NumberField::AlphaShadow => self.set_color_alpha(ColorKind::Shadow, value, cx),
         }
     }
 
@@ -762,6 +958,84 @@ impl StylingPanel {
             cx,
         );
         true
+    }
+
+    /// The solid color the closed field shows for `kind`
+    /// (gradient stops live in the picker).
+    fn solid_color(kind: ColorKind, style: &EntryStyle) -> [u8; 4] {
+        match kind {
+            ColorKind::Fill => style.text_color,
+            ColorKind::Stroke => style.stroke_color,
+            ColorKind::Background => style.bg_color,
+            ColorKind::Shadow => style.shadow_color,
+        }
+    }
+
+    /// Closed-field hex change: accept the legacy pill's
+    /// RGB forms (3/6 digits, or `"None"`) and keep the
+    /// field's current alpha, because the pill owns alpha
+    /// in its separate percent field. Four/eight-digit
+    /// input is an in-progress RGB entry, not an alpha
+    /// edit, so it is ignored until a valid length is
+    /// typed (Iced's parser accepts 3 or 6 only).
+    pub(crate) fn apply_inline_hex_input(
+        &mut self,
+        field: HexField,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let trimmed = text.trim();
+        let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
+        let transparent = trimmed.eq_ignore_ascii_case("none");
+        if !transparent && !matches!(digits.len(), 3 | 6) {
+            return false;
+        }
+        let Some(mut rgba) = parse_hex_rgba(text) else {
+            return false;
+        };
+        if !transparent {
+            rgba[3] = hex_field_color(self.working_style(), field)[3];
+        }
+        self.mutate_working(
+            |style| match field {
+                HexField::TextColor => style.text_color = rgba,
+                HexField::GradientA => style.gradient_a = rgba,
+                HexField::GradientB => style.gradient_b = rgba,
+                HexField::StrokeColor => style.stroke_color = rgba,
+                HexField::StrokeGradientA => style.stroke_gradient_a = rgba,
+                HexField::StrokeGradientB => style.stroke_gradient_b = rgba,
+                HexField::BgColor => style.bg_color = rgba,
+                HexField::BgGradientA => style.bg_gradient_a = rgba,
+                HexField::BgGradientB => style.bg_gradient_b = rgba,
+                HexField::ShadowColor => style.shadow_color = rgba,
+            },
+            cx,
+        );
+        true
+    }
+
+    /// Closed-field alpha percent: quantize to whole
+    /// points (legacy `alpha_pct`) and store the matching
+    /// byte. Programmatic control syncs use `set_value`,
+    /// which emits no change event, so this only runs for
+    /// a real edit.
+    pub(crate) fn set_color_alpha(
+        &mut self,
+        kind: ColorKind,
+        pct: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let pct = pct.round().clamp(0.0, 100.0) as u8;
+        let alpha = (f32::from(pct) * 2.55).round().clamp(0.0, 255.0) as u8;
+        self.mutate_working(
+            |style| match kind {
+                ColorKind::Fill => style.text_color[3] = alpha,
+                ColorKind::Stroke => style.stroke_color[3] = alpha,
+                ColorKind::Background => style.bg_color[3] = alpha,
+                ColorKind::Shadow => style.shadow_color[3] = alpha,
+            },
+            cx,
+        );
     }
 
     pub(crate) fn set_font_family(&mut self, name: String, cx: &mut Context<Self>) {
@@ -946,6 +1220,67 @@ impl StylingPanel {
         set_input_text(&self.controls.bg_gradient_a, format_hex_rgba(style.bg_gradient_a), window, cx);
         set_input_text(&self.controls.bg_gradient_b, format_hex_rgba(style.bg_gradient_b), window, cx);
         set_input_text(&self.controls.shadow_color, format_hex_rgba(style.shadow_color), window, cx);
+        set_input_text(
+            &self.controls.text_hex_inline,
+            inline_hex_text(style.text_color),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.stroke_hex_inline,
+            inline_hex_text(style.stroke_color),
+            window,
+            cx,
+        );
+        set_input_text(&self.controls.bg_hex_inline, inline_hex_text(style.bg_color), window, cx);
+        set_input_text(
+            &self.controls.shadow_hex_inline,
+            inline_hex_text(style.shadow_color),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.text_alpha,
+            alpha_pct(style.text_color[3]).to_string(),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.stroke_alpha,
+            alpha_pct(style.stroke_color[3]).to_string(),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.bg_alpha,
+            alpha_pct(style.bg_color[3]).to_string(),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.shadow_alpha,
+            alpha_pct(style.shadow_color[3]).to_string(),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.text_angle_inline,
+            fmt_num(style.gradient_angle),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.stroke_angle_inline,
+            fmt_num(style.stroke_gradient_angle),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.bg_angle_inline,
+            fmt_num(style.bg_gradient_angle),
+            window,
+            cx,
+        );
         if let Some(family) = style.font_family.clone() {
             self.controls.font_combobox.update(cx, |state, cx| {
                 state.set_selected_values(&[family], window, cx);
@@ -1111,7 +1446,7 @@ impl Render for StylingPanel {
                     .gap_2()
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(design_rems(12.0))
                             .text_color(cx.theme().muted_foreground)
                             .child("Typography"),
                     )
@@ -1205,7 +1540,7 @@ impl Render for StylingPanel {
         if !enabled {
             body = body.child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(design_rems(12.0))
                     .text_color(cx.theme().muted_foreground)
                     .child(NO_SELECTION_HINT),
             );

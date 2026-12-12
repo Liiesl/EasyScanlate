@@ -13,13 +13,15 @@
 //! their retained `InputState`s directly, so typing,
 //! stepping and focus survive every frame.
 //!
-//! Color rows are `StyleColorField`s (issue #128): a
-//! swatch + value button opening the project-owned
-//! custom picker popover (solid/gradient, hex, library,
-//! recents, eyedropper; see `color_field.rs`). The
-//! popover edits the same retained hex/angle states and
-//! panel setters the interim hex rows used, so panel
-//! state and commit logic are unchanged. Color values
+//! Color rows are `StyleColorField`s (issues #128,
+//! SP-01): an inline-editable pill (swatch, RGB hex,
+//! alpha percent, gradient angle) whose swatch opens the
+//! project-owned custom picker popover (solid/gradient,
+//! hex, library, recents, eyedropper; see
+//! `color_field.rs`). Both edit the working copy through
+//! the same panel setters (with separate retained text
+//! states), so panel state and commit logic are unchanged.
+//! Color values
 //! round-trip through the pure model helpers
 //! (`parse_hex_rgba` / `format_hex_rgba`); no picker
 //! types live in the model.
@@ -52,6 +54,7 @@ use gpui_kit::component::input::{InputState, NumberInput};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::*;
 
+use crate::shell::theme::design_rems;
 use super::StyleControls;
 use super::StylingPanel;
 use super::color_field::{ColorValue, StyleColorField, value_for_kind};
@@ -59,7 +62,7 @@ use super::color_field::{ColorValue, StyleColorField, value_for_kind};
 /// Muted section caption ("Fill", "Stroke", ...).
 fn section_title(label: &'static str, cx: &App) -> impl IntoElement {
     div()
-        .text_size(px(super::super::PANEL_LABEL_SIZE))
+        .text_size(super::super::PANEL_LABEL_SIZE)
         .text_color(cx.theme().muted_foreground)
         .child(label)
 }
@@ -116,7 +119,7 @@ impl RenderOnce for NumberField {
             .gap_1()
             .child(
                 div()
-                    .text_size(px(10.0))
+                    .text_size(design_rems(10.0))
                     .text_color(cx.theme().muted_foreground)
                     .child(self.label.clone()),
             )
@@ -365,7 +368,7 @@ impl RenderOnce for TypographySection {
                                 .gap_1()
                                 .child(
                                     div()
-                                        .text_size(px(10.0))
+                                        .text_size(design_rems(10.0))
                                         .text_color(_cx.theme().muted_foreground)
                                         .child("Case"),
                                 )
@@ -524,6 +527,7 @@ impl RenderOnce for ColorSection {
                 value,
                 self.enabled,
                 picker,
+                panel.clone(),
             ));
         let mut body_row = div()
             .flex()
@@ -600,6 +604,7 @@ impl RenderOnce for ShadowSection {
                         ColorValue::Solid(self.style.shadow_color),
                         self.enabled,
                         panel.read(cx).color_picker(ColorKind::Shadow),
+                        panel.clone(),
                     )))
                     .child(
                         Checkbox::new("styling-shadow-enabled")

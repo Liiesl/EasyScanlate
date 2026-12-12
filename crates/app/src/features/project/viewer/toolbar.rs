@@ -30,7 +30,7 @@
 
 use std::rc::Rc;
 
-use easyscanlate_model::EntryId;
+use easyscanlate_model::{EntryId, InpaintId};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Sizable as _, h_flex};
 use gpui_kit::{
@@ -195,12 +195,125 @@ impl RenderOnce for EntryToolbar {
     }
 }
 
+/// Debug selector for the whole selected-patch toolbar.
+pub(crate) const PATCH_TOOLBAR_SELECTOR: &str = "viewer-patch-toolbar";
+/// Debug selector wrapping the patch toolbar's Delete button.
+pub(crate) const PATCH_TOOLBAR_DELETE_SELECTOR: &str = "viewer-patch-toolbar-delete";
+/// Debug selector wrapping the patch toolbar's Repaint button.
+pub(crate) const PATCH_TOOLBAR_REPAINT_SELECTOR: &str = "viewer-patch-toolbar-repaint";
+
+/// Selected-patch toolbar width in rem (two labelled small
+/// buttons; the panel derives the px width from the window rem
+/// size so placement tracks app zoom).
+pub(crate) const PATCH_TOOLBAR_WIDTH_REM: f32 = 10.0;
+/// Selected-patch toolbar height in rem (the small button
+/// height; placement reads the same derivation).
+pub(crate) const PATCH_TOOLBAR_HEIGHT_REM: f32 = 2.0;
+
+/// One selected-patch command. Declaration order is the legacy
+/// inpaint_toolbar_buttons() order (Delete, Repaint - motion.rs
+/// and event.rs InpaintToolbarAction).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PatchToolbarButton {
+    Delete,
+    Repaint,
+}
+
+impl PatchToolbarButton {
+    /// Both buttons, left to right (legacy order).
+    pub(crate) const ALL: [Self; 2] = [Self::Delete, Self::Repaint];
+
+    /// Visible label; also the accessible name.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Delete => "Delete",
+            Self::Repaint => "Repaint",
+        }
+    }
+
+    /// Debug selector wrapping this button.
+    pub(crate) fn selector(self) -> &'static str {
+        match self {
+            Self::Delete => PATCH_TOOLBAR_DELETE_SELECTOR,
+            Self::Repaint => PATCH_TOOLBAR_REPAINT_SELECTOR,
+        }
+    }
+}
+
+/// The floating selected-patch toolbar (LY-02): the legacy
+/// Delete/Repaint pair (ui/src/main_area/viewer/draw.rs
+/// draw_inpaint_decorations) as real kit buttons, positioned by
+/// the hosting panel from the current render's patch rect. The
+/// panel handler owns the model effect and restores viewer focus.
+#[derive(IntoElement)]
+pub(crate) struct PatchToolbar {
+    patch: InpaintId,
+    on_action: Option<Rc<dyn Fn(PatchToolbarButton, &mut Window, &mut App) + 'static>>,
+}
+
+impl PatchToolbar {
+    pub(crate) fn new(patch: InpaintId) -> Self {
+        Self {
+            patch,
+            on_action: None,
+        }
+    }
+
+    /// Intent handler for either button. The handler must
+    /// restore viewer focus before returning (the toolbar focus
+    /// contract above).
+    pub(crate) fn on_action<F>(mut self, handler: F) -> Self
+    where
+        F: Fn(PatchToolbarButton, &mut Window, &mut App) + 'static,
+    {
+        self.on_action = Some(Rc::new(handler));
+        self
+    }
+
+    fn render_button(
+        button: PatchToolbarButton,
+        patch: InpaintId,
+        handler: Option<Rc<dyn Fn(PatchToolbarButton, &mut Window, &mut App) + 'static>>,
+    ) -> Div {
+        let id = match button {
+            PatchToolbarButton::Delete => "viewer-patch-delete",
+            PatchToolbarButton::Repaint => "viewer-patch-repaint",
+        };
+        let button_id = gpui_kit::SharedString::from(format!("{id}-{}", patch.0));
+        let mut element = Button::new(button_id)
+            .ghost()
+            .small()
+            .label(button.label())
+            .tooltip(button.label());
+        if let Some(handler) = handler {
+            element = element.on_click(move |_event, window, cx| handler(button, window, cx));
+        }
+        div()
+            .debug_selector(move || button.selector().to_string())
+            .child(element)
+    }
+}
+
+impl RenderOnce for PatchToolbar {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let handler = self.on_action.clone();
+        h_flex()
+            .debug_selector(|| PATCH_TOOLBAR_SELECTOR.to_string())
+            .gap_1()
+            .children(
+                PatchToolbarButton::ALL
+                    .into_iter()
+                    .map(|button| Self::render_button(button, self.patch, handler.clone())),
+            )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use easyscanlate_model::EntryId;
+    use easyscanlate_model::{EntryId, InpaintId};
     use gpui_kit::{
         AppContext as _, Bounds, Context, IntoElement, Modifiers, MouseButton, ParentElement as _,
         Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, size,
@@ -209,7 +322,8 @@ mod tests {
 
     use super::{
         ENTRY_TOOLBAR_DELETE_SELECTOR, ENTRY_TOOLBAR_RENAME_SELECTOR, EntryToolbar,
-        EntryToolbarButton, placement,
+        EntryToolbarButton, PATCH_TOOLBAR_DELETE_SELECTOR, PATCH_TOOLBAR_REPAINT_SELECTOR,
+        PATCH_TOOLBAR_SELECTOR, PatchToolbar, PatchToolbarButton, placement,
     };
     use crate::bootstrap::init_app;
 
@@ -280,6 +394,48 @@ mod tests {
         let target = bounds.center();
         cx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+    }
+
+    /// Acceptance (LY-02 visual): the patch toolbar draws
+    /// its Delete/Repaint pair and both report through real
+    /// pointer clicks in legacy order.
+    #[gpui_kit::test]
+    fn patch_toolbar_reports_delete_and_repaint(cx: &mut TestAppContext) {
+        struct PatchHost {
+            recorded: Rc<RefCell<Vec<PatchToolbarButton>>>,
+        }
+
+        impl Render for PatchHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let recorded = self.recorded.clone();
+                div().w(px(360.0)).h(px(120.0)).child(
+                    PatchToolbar::new(InpaintId(9)).on_action(move |button, _window, _cx| {
+                        recorded.borrow_mut().push(button);
+                    }),
+                )
+            }
+        }
+
+        cx.update(init_app);
+        let recorded: Rc<RefCell<Vec<PatchToolbarButton>>> = Rc::new(RefCell::new(Vec::new()));
+        let host_recorded = recorded.clone();
+        let (_host, vcx) = cx.add_window_view(move |_, _cx| PatchHost {
+            recorded: host_recorded,
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds(PATCH_TOOLBAR_SELECTOR).is_some(),
+            "the selected-patch toolbar is drawn"
+        );
+
+        click_button(vcx, PATCH_TOOLBAR_DELETE_SELECTOR);
+        click_button(vcx, PATCH_TOOLBAR_REPAINT_SELECTOR);
+        vcx.run_until_parked();
+        assert_eq!(
+            recorded.borrow().as_slice(),
+            [PatchToolbarButton::Delete, PatchToolbarButton::Repaint]
+        );
     }
 
     /// Acceptance (visual): both labelled buttons

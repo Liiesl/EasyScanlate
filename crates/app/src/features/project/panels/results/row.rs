@@ -49,6 +49,8 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::*;
 
+use crate::shell::theme::design_rems;
+
 /// Conservative characters-per-line estimate for wrapped row
 /// heights. Panel widths vary with the Dock layout, so the
 /// estimate assumes a narrow panel: real text wraps sooner in
@@ -272,9 +274,8 @@ impl EntryRow {
 }
 
 impl RenderOnce for EntryRow {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let rem = f32::from(window.rem_size());
         let on_mouse_down = self.on_mouse_down.clone();
         let on_retranslate = self.on_retranslate.clone();
         let on_delete = self.on_delete.clone();
@@ -301,8 +302,8 @@ impl RenderOnce for EntryRow {
             .tooltip("Retranslate")
             .accessibility_label("Retranslate entry")
             .disabled(!self.retranslate_enabled)
-            .w(px(24.0))
-            .h(px(24.0));
+            .w(design_rems(24.0))
+            .h(design_rems(24.0));
         retranslate = retranslate.on_click(move |event, window, cx| {
             on_retranslate(event, window, cx);
         });
@@ -314,14 +315,14 @@ impl RenderOnce for EntryRow {
             .on_click(move |event, window, cx| {
                 on_delete(event, window, cx);
             })
-            .w(px(24.0))
-            .h(px(24.0));
+            .w(design_rems(24.0))
+            .h(design_rems(24.0));
         let text_box = |text: SharedString| {
             div()
                 .bg(crate::shell::theme::panel_field_bg())
-                .rounded(px(4.0))
-                .p(px(6.0))
-                .text_size(px(12.0))
+                .rounded(design_rems(4.0))
+                .p(design_rems(6.0))
+                .text_size(design_rems(12.0))
                 .text_color(text_color)
                 .min_w_0()
                 .overflow_hidden()
@@ -333,8 +334,13 @@ impl RenderOnce for EntryRow {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
-                .child(div().text_size(px(10.0)).text_color(label_color).child(name))
+                .gap(design_rems(4.0))
+                .child(
+                    div()
+                        .text_size(design_rems(10.0))
+                        .text_color(label_color)
+                        .child(name),
+                )
                 .child(text_box(text))
         };
         let content = match &self.data.content {
@@ -349,7 +355,7 @@ impl RenderOnce for EntryRow {
                     .min_w_0()
                     .flex()
                     .flex_row()
-                    .gap(px(8.0))
+                    .gap(design_rems(8.0))
                     .child(
                         column(base.name.clone(), base.text.clone())
                             .debug_selector(move || base_selector.clone()),
@@ -365,14 +371,14 @@ impl RenderOnce for EntryRow {
             .debug_selector(move || selector.clone())
             .h(self.height)
             .w_full()
-            .px(px(16.0 / 12.0 * rem))
-            .py(px(14.0 / 12.0 * rem))
-            .rounded(px(12.0))
+            .px(design_rems(16.0))
+            .py(design_rems(14.0))
+            .rounded(design_rems(12.0))
             .bg(background)
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
+            .gap(design_rems(8.0))
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 on_mouse_down(event, window, cx)
             })
@@ -383,7 +389,7 @@ impl RenderOnce for EntryRow {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(design_rems(4.0))
                     .child(retranslate)
                     .child(delete),
             );

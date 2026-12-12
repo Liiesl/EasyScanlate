@@ -7,9 +7,10 @@
 //!   from the retained ViewerState into ViewerLayout,
 //!   which flows to both later phases (element.md).
 //! - prepaint is the first phase with resolved bounds, so
-//!   it computes the content width (rem-derived padding),
-//!   the stacked tile rects, and the visible range, and
-//!   keeps only the visible tiles for painting. Before the
+//!   it computes the content width (scrollbar gutter
+//!   reserved), the stacked tile rects, and the visible
+//!   range, and keeps only the visible tiles for painting.
+//!   Before the
 //!   range it resolves the scroll offset for this frame
 //!   geometry through ViewerState (#137: centre-anchor
 //!   preservation across resize/zoom, pending anchor and
@@ -67,9 +68,10 @@
 //! tile height = content width * source height / source
 //! width, stacked in order, and a tile is visible when
 //! its span intersects the scrolled viewport with strict
-//! inequalities (y + height > top && y < bottom). The
-//! GPUI constants it adds on top are the viewer padding
-//! and page spacing pinned in mod.rs.
+//! inequalities (y + height > top && y < bottom). Pages
+//! stack flush at x=0 with no inter-page gap; the only
+//! reserved band is the 10px scrollbar gutter on the
+//! trailing edge, matching the legacy content_width.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -106,8 +108,10 @@ use super::selection;
 use super::marquee::{ManualSpan, MarqueeTile};
 use super::paint_pages;
 use super::text::{self, EntryPlacement, EntryTextData};
-use super::scroll::{ScrollbarGeometry, scrollbar_geometry};
-use super::{ViewerState, viewer_page_padding, viewer_page_spacing};
+use super::scroll::{
+    SCROLLBAR_MARGIN, SCROLLBAR_WIDTH, ScrollbarGeometry, scrollbar_geometry,
+};
+use super::ViewerState;
 
 /// One page as the viewer needs it for one frame: stable
 /// identity, source geometry for the tile rect, and the
@@ -222,13 +226,12 @@ pub struct ViewerPrepaint {
     /// crosshair in manual modes, arrow otherwise).
     tile_hitboxes: Vec<(usize, Hitbox)>,
     scrollbar_hitboxes: Option<ScrollbarHitboxes>,
-    /// All-page stacked spans plus the column width and
-    /// padding (#143): the marquee release conversion
-    /// intersects every tile, including seam slices that
-    /// land off the visible range.
+    /// All-page stacked spans plus the column width
+    /// (#143): the marquee release conversion intersects
+    /// every tile, including seam slices that land off the
+    /// visible range.
     tile_spans: Rc<Vec<TileSpan>>,
     content_width: Pixels,
-    padding: Pixels,
     /// Window-space entry hit regions for the visible
     /// tiles (#138 resolver input, fed from the #140
     /// prepaint placements' quads).
@@ -256,13 +259,12 @@ pub struct ViewerPrepaint {
 }
 
 /// Width available to page tiles inside the viewport:
-/// the rem-derived page padding on both sides (#132 p_3),
-/// clamped at zero. Keyed by rem_size so an application
-/// zoom re-derives the width (coding-guides: cached layout
-/// must include window.rem_size() in its key).
-fn content_width(viewport_width: Pixels, rem_size: Pixels) -> Pixels {
-    let width = f32::from(viewport_width) - 2.0 * f32::from(viewer_page_padding(rem_size));
-    px(width.max(0.0))
+/// the viewport minus the scrollbar gutter (an 8px track
+/// plus its 2px margin, legacy content_width), clamped at
+/// zero. Pages stack flush from the viewport leading edge,
+/// so this is the whole inset.
+fn content_width(viewport_width: Pixels) -> Pixels {
+    px((f32::from(viewport_width) - SCROLLBAR_WIDTH - SCROLLBAR_MARGIN).max(0.0))
 }
 
 /// Intersection of two window-space rects, clamped to
@@ -321,26 +323,22 @@ pub struct TileSpan {
     pub height: Pixels,
 }
 
-/// Stack the pages at the given viewport width and rem
-/// size and return the spans, the total content height
-/// (padding included; 0 for an empty project), and the
-/// content width the heights were derived from. A page
-/// with no usable source width lays out at height 0, as
-/// in the legacy tile_layout.
+/// Stack the pages at the given viewport width and
+/// return the spans, the total content height (0 for an
+/// empty project), and the content width the heights were
+/// derived from. The first page sits at y=0 and each
+/// following page starts exactly where the previous one
+/// ends (legacy tile_layout: flush at x=0 with no gap). A
+/// page with no usable source width lays out at height 0,
+/// as in the legacy tile_layout.
 pub fn layout_tiles(
     pages: &[PageView],
     viewport_width: Pixels,
-    rem_size: Pixels,
 ) -> (Vec<TileSpan>, Pixels, Pixels) {
-    let width = content_width(viewport_width, rem_size);
-    let padding = viewer_page_padding(rem_size);
-    let spacing = viewer_page_spacing(rem_size);
+    let width = content_width(viewport_width);
     let mut spans = Vec::with_capacity(pages.len());
-    let mut y = padding;
-    for (index, page) in pages.iter().enumerate() {
-        if index > 0 {
-            y = y + spacing;
-        }
+    let mut y = px(0.0);
+    for page in pages {
         let height = if f32::from(width) > 0.0 && page.width > 0.0 {
             px(f32::from(width) * page.height / page.width)
         } else {
@@ -349,12 +347,7 @@ pub fn layout_tiles(
         spans.push(TileSpan { y, height });
         y = y + height;
     }
-    let content_height = if pages.is_empty() {
-        px(0.0)
-    } else {
-        y + padding
-    };
-    (spans, content_height, width)
+    (spans, y, width)
 }
 
 /// Pages intersecting the scrolled viewport, with the
@@ -416,6 +409,13 @@ pub struct ViewerElement {
     /// SelectedHit the resolver, handle painting, and
     /// handle hitboxes share.
     selected_entry: Option<EntryId>,
+    /// Whether a selected inpaint patch hides the OCR
+    /// overlay text this frame (LY-02, legacy tiles.rs
+    /// hide_ocr): text shaping and the entry hit regions
+    /// are suppressed while a patch is selected, and the
+    /// editor-owned toggle itself is untouched, so
+    /// deselecting restores whatever the user chose.
+    overlay_text_hidden: bool,
 }
 
 impl ViewerElement {
@@ -432,6 +432,7 @@ impl ViewerElement {
             manual_selections,
             compare: CompareConfig::default(),
             selected_entry: None,
+            overlay_text_hidden: false,
         }
     }
 
@@ -453,6 +454,17 @@ impl ViewerElement {
     /// layers from it in prepaint.
     pub fn with_compare_config(mut self, config: CompareConfig) -> Self {
         self.compare = config;
+        self
+    }
+
+    /// Hide the OCR overlay text this frame (LY-02): while a
+    /// patch is selected the legacy viewer drops the overlay
+    /// list for the current pane, so both the shaped text and
+    /// its hit regions disappear without changing the
+    /// editor-owned overlay toggle. The hosting panel forwards
+    /// the patch-selection snapshot through this flag.
+    pub fn with_overlay_text_hidden(mut self, hidden: bool) -> Self {
+        self.overlay_text_hidden = hidden;
         self
     }
 }
@@ -503,12 +515,10 @@ impl Element for ViewerElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         // Rem size is read here, in the first phase with a
-        // resolved window: padding, content width, and the
-        // state layout revision all key on it, so an
-        // application zoom re-derives the geometry instead
-        // of painting the old zoom layout.
+        // resolved window: the state layout revision keys on
+        // it, so an application zoom re-derives the cached
+        // text layout instead of painting the old zoom.
         let rem_size = window.rem_size();
-        let padding = viewer_page_padding(rem_size);
         // Compare panes (#144): one in View, original and
         // current side by side in Compare. Both panes
         // share the page list and the pane width, so one
@@ -523,8 +533,7 @@ impl Element for ViewerElement {
             .map(|pane| pane.bounds.size.width)
             .unwrap_or(bounds.size.width);
         let measure_bounds = panes.last().map(|pane| pane.bounds).unwrap_or(bounds);
-        let (spans, content_height, width) =
-            layout_tiles(&self.pages, pane_width, rem_size);
+        let (spans, content_height, width) = layout_tiles(&self.pages, pane_width);
         // Scroll resolution (#137): the offset captured at
         // request_layout is resolved against this frame
         // geometry (anchor preservation, pending anchor /
@@ -549,7 +558,7 @@ impl Element for ViewerElement {
                     index,
                     bounds: Bounds {
                         origin: point(
-                            pane.bounds.origin.x + padding,
+                            pane.bounds.origin.x,
                             pane.bounds.origin.y + span.y - effective_offset,
                         ),
                         size: size(width, span.height),
@@ -633,7 +642,11 @@ impl Element for ViewerElement {
                 // placements nor feeds hit regions. In
                 // View the single pane carries the
                 // show_overlay_text toggle (#144 seam).
-                if !tile.layers.show_translated_overlay {
+                // A selected inpaint patch hides the
+                // overlay list too (LY-02, legacy
+                // tiles.rs hide_ocr), including its hit
+                // regions, without touching the toggle.
+                if self.overlay_text_hidden || !tile.layers.show_translated_overlay {
                     continue;
                 }
                 let scale = if tile.source_width > 0.0 {
@@ -802,7 +815,6 @@ impl Element for ViewerElement {
             tiles,
             tile_spans: Rc::new(spans),
             content_width: width,
-            padding,
             visible_range: range,
             scrollbar,
             viewport_hitbox,
@@ -1119,7 +1131,6 @@ impl Element for ViewerElement {
         );
         let manual_mode_snapshot = self.manual_mode;
         let content_width_snapshot = prepaint.content_width;
-        let padding_snapshot = prepaint.padding;
 
         let down_state = self.viewer_state.clone();
         let down_rects = tile_rects.clone();
@@ -1425,7 +1436,6 @@ impl Element for ViewerElement {
         let up_state = self.viewer_state.clone();
         let up_tiles = marquee_tiles.clone();
         let up_content_width = content_width_snapshot;
-        let up_padding = padding_snapshot;
         window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
             if !phase.bubble() || event.button != MouseButton::Left {
                 return;
@@ -1443,7 +1453,6 @@ impl Element for ViewerElement {
                     let content_rect = super::marquee::content_bounds(
                         window_rect,
                         viewport_bounds.origin,
-                        up_padding,
                         state.scroll_offset_y(),
                     );
                     let spans = super::marquee::spans_for_content_bounds(
@@ -1559,31 +1568,31 @@ mod tests {
         (0..100).map(|id| page(id, 100.0, 100.0)).collect()
     }
 
-    /// Acceptance: content width and page spacing match
-    /// the rem-derived layout constants (page_list
-    /// p_3/gap_3 = 0.75rem: at a 16px rem that is the 12px
-    /// padding each side, 12px between pages the skeleton
-    /// pinned; at a 32px rem the same classes derive 24px).
+    /// Acceptance (VW-02): pages stack flush at the
+    /// leading edge with no inter-page gap, and the only
+    /// reserved band is the legacy scrollbar gutter (an 8px
+    /// track plus its 2px margin). The gutter is physical
+    /// chrome in the legacy viewer, so zoom never changes
+    /// it.
     #[test]
-    fn content_width_and_stacking_match_current_constants() {
-        let rem = px(16.0);
-        assert_eq!(content_width(px(412.0), rem), px(388.0));
-        assert_eq!(content_width(px(24.0), rem), px(0.0));
-        assert_eq!(content_width(px(10.0), rem), px(0.0));
-        // Rem invalidation: zooming the base font to 32px
-        // re-derives the padding instead of reusing 12px.
-        assert_eq!(content_width(px(124.0), px(32.0)), px(76.0));
+    fn content_width_reserves_scrollbar_gutter_and_stacks_flush() {
+        assert_eq!(content_width(px(412.0)), px(402.0));
+        assert_eq!(content_width(px(124.0)), px(114.0));
+        assert_eq!(content_width(px(10.0)), px(0.0));
+        assert_eq!(content_width(px(4.0)), px(0.0));
 
         let pages = vec![page(0, 100.0, 100.0), page(1, 100.0, 50.0), page(2, 50.0, 100.0)];
-        let (spans, content_height, width) = layout_tiles(&pages, px(124.0), rem);
-        assert_eq!(width, px(100.0));
-        assert_eq!(spans[0].y, px(12.0));
-        assert_eq!(spans[0].height, px(100.0));
-        assert_eq!(spans[1].y, px(124.0));
-        assert_eq!(spans[1].height, px(50.0));
-        assert_eq!(spans[2].y, px(186.0));
-        assert_eq!(spans[2].height, px(200.0));
-        assert_eq!(content_height, px(398.0));
+        let (spans, content_height, width) = layout_tiles(&pages, px(124.0));
+        assert_eq!(width, px(114.0));
+        assert_eq!(spans[0].y, px(0.0));
+        assert_eq!(spans[0].height, px(114.0));
+        // Flush: the next page starts exactly where the
+        // previous one ended.
+        assert_eq!(spans[1].y, px(114.0));
+        assert_eq!(spans[1].height, px(57.0));
+        assert_eq!(spans[2].y, px(171.0));
+        assert_eq!(spans[2].height, px(228.0));
+        assert_eq!(content_height, px(399.0));
     }
 
     /// Acceptance: a 100-page fixture resolves to only
@@ -1592,8 +1601,8 @@ mod tests {
     #[test]
     fn visible_range_covers_first_and_last_of_100_pages() {
         let pages = hundred_pages();
-        let (spans, content_height, _width) = layout_tiles(&pages, px(124.0), px(16.0));
-        assert_eq!(content_height, px(11212.0));
+        let (spans, content_height, _width) = layout_tiles(&pages, px(124.0));
+        assert_eq!(content_height, px(11400.0));
 
         let at_top = visible_range(&spans, px(0.0), px(224.0));
         assert_eq!(at_top, 0..2, "only the pages on screen are visible");
@@ -1605,7 +1614,7 @@ mod tests {
 
         // Strict legacy intersection: a tile ending
         // exactly at the scroll top is not visible.
-        let at_edge = visible_range(&spans, px(112.0), px(224.0));
+        let at_edge = visible_range(&spans, px(114.0), px(224.0));
         assert_eq!(at_edge, 1..3);
     }
 
@@ -1613,12 +1622,12 @@ mod tests {
     /// an empty range instead of a bogus page.
     #[test]
     fn visible_range_is_empty_without_pages_or_past_the_end() {
-        let (empty_spans, empty_height, _w) = layout_tiles(&[], px(124.0), px(16.0));
+        let (empty_spans, empty_height, _w) = layout_tiles(&[], px(124.0));
         assert_eq!(empty_height, px(0.0));
         assert_eq!(visible_range(&empty_spans, px(0.0), px(224.0)), 0..0);
 
         let pages = hundred_pages();
-        let (spans, _h, _w) = layout_tiles(&pages, px(124.0), px(16.0));
+        let (spans, _h, _w) = layout_tiles(&pages, px(124.0));
         assert_eq!(visible_range(&spans, px(99999.0), px(224.0)), 100..100);
     }
 
@@ -1687,13 +1696,12 @@ mod tests {
         assert_eq!(f32::from(bounds.size.width), 124.0);
         assert_eq!(f32::from(bounds.size.height), 224.0);
 
-        // Rem-derived stacking (#137): expected content
-        // height from the window rem size the frame
-        // actually resolved (0.75rem padding and spacing).
+        // Flush stacking (#137/VW-02): 100 square pages
+        // fill the 124px viewport minus the 10px scrollbar
+        // gutter, with no vertical padding or gaps.
         let rem = f32::from(cx.update(|window, _cx| window.rem_size()));
-        let padding = 0.75 * rem;
-        let page_height = (124.0 - 2.0 * padding).max(0.0);
-        let expected_content = padding + 100.0 * page_height + 99.0 * padding + padding;
+        let page_height = 124.0 - 10.0;
+        let expected_content = 100.0 * page_height;
         let content_height = state.read_with(cx, |state, _cx| state.content_height());
         assert!(
             (f32::from(content_height) - expected_content).abs() <= 0.01,
@@ -2267,22 +2275,22 @@ mod tests {
         });
         vcx.update(|window, cx| window.render_frame(cx));
 
-        // Page 0 tile geometry at the frame rem size:
-        // origin (padding, padding), square content width.
+        // Page 0 tile geometry: the page starts flush at
+        // the viewport origin (VW-02), content width is
+        // the 124px viewport minus the 10px scrollbar
+        // gutter.
         let viewport = state
             .read_with(vcx, |state, _cx| state.viewport_bounds())
             .expect("prepaint publishes viewport bounds");
-        let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
-        let padding = 0.75 * rem;
-        let scale = (124.0 - 2.0 * padding) / 100.0;
-        assert!(scale > 0.0, "content width positive at test rem");
+        let scale = (124.0 - 10.0) / 100.0;
+        assert!(scale > 0.0, "content width positive");
         let press = point(
-            viewport.origin.x + px(padding + 10.0),
-            viewport.origin.y + px(padding + 10.0),
+            viewport.origin.x + px(10.0),
+            viewport.origin.y + px(10.0),
         );
         let release = point(
-            viewport.origin.x + px(padding + 40.0),
-            viewport.origin.y + px(padding + 35.0),
+            viewport.origin.x + px(40.0),
+            viewport.origin.y + px(35.0),
         );
         let expected = ManualSpan {
             page_index: 0,
@@ -2472,19 +2480,18 @@ mod tests {
         vcx.update(|window, cx| window.render_frame(cx));
 
         // Tile geometry from the published measurement:
-        // rem-derived padding, uniform scale over the
-        // 1000px source (the move_resize.rs conversion).
+        // flush page origin and the scrollbar gutter,
+        // uniform scale over the 1000px source (the
+        // move_resize.rs conversion).
         let viewport = state
             .read_with(vcx, |state, _cx| state.viewport_bounds())
             .expect("prepaint publishes viewport bounds");
-        let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
-        let pad = 0.75 * rem;
-        let tile_width = 124.0 - 2.0 * pad;
+        let tile_width = 124.0 - 10.0;
         let scale = tile_width / 1000.0;
         let at_image = |x: f32, y: f32| {
             point(
-                viewport.origin.x + px(pad + x * scale),
-                viewport.origin.y + px(pad + y * scale),
+                viewport.origin.x + px(x * scale),
+                viewport.origin.y + px(y * scale),
             )
         };
         let centre = at_image(200.0, 150.0);
@@ -2637,14 +2644,12 @@ mod tests {
         let viewport = state
             .read_with(vcx, |state, _cx| state.viewport_bounds())
             .expect("prepaint publishes viewport bounds");
-        let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
-        let pad = 0.75 * rem;
-        let tile_width = 124.0 - 2.0 * pad;
+        let tile_width = 124.0 - 10.0;
         let scale = tile_width / 1000.0;
         let at_image = |x: f32, y: f32| {
             point(
-                viewport.origin.x + px(pad + x * scale),
-                viewport.origin.y + px(pad + y * scale),
+                viewport.origin.x + px(x * scale),
+                viewport.origin.y + px(y * scale),
             )
         };
         let control = Modifiers {

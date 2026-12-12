@@ -47,14 +47,15 @@ use gpui_kit::*;
 
 use super::super::commands::EditorViewMode;
 use super::compare::CompareConfig;
+use crate::shell::theme::design_rems;
 
 /// Debug selector for the pill surface.
 pub const MODE_PILL_SELECTOR: &str = "viewer-mode-pill";
 
-/// Pill width in px (legacy scale::s(180) container).
-pub const MODE_PILL_WIDTH: f32 = 180.0;
-/// Pill container padding in px (legacy padding 6).
-pub const MODE_PILL_PADDING: f32 = 6.0;
+/// Pill width as a rem (legacy scale::s(180) container).
+pub const MODE_PILL_WIDTH: Rems = design_rems(180.0);
+/// Pill container padding as a rem (legacy scale::s(6)).
+pub const MODE_PILL_PADDING: Rems = design_rems(6.0);
 
 /// TabBar index of a mode in the segmented pill.
 pub fn mode_index(mode: EditorViewMode) -> usize {
@@ -103,7 +104,7 @@ impl RenderOnce for ModePill {
         if self.config.manual_active {
             return div()
                 .debug_selector(|| MODE_PILL_SELECTOR.to_string())
-                .w(px(MODE_PILL_WIDTH))
+                .w(MODE_PILL_WIDTH)
                 .into_any_element();
         }
         let handler = self.on_mode_change.clone();
@@ -112,14 +113,14 @@ impl RenderOnce for ModePill {
         let idle = cx.theme().foreground;
         let tab_label = |ix: usize, label: &'static str| {
             div()
-                .text_size(px(12.0))
+                .text_size(design_rems(12.0))
                 .text_color(if ix == active_ix { active } else { idle })
                 .child(label)
         };
         div()
             .debug_selector(|| MODE_PILL_SELECTOR.to_string())
-            .w(px(MODE_PILL_WIDTH))
-            .p(px(MODE_PILL_PADDING))
+            .w(MODE_PILL_WIDTH)
+            .p(MODE_PILL_PADDING)
             .child(
                 TabBar::new("viewer-mode-pill")
                     .segmented()
@@ -206,6 +207,10 @@ mod tests {
             config,
             recorded: host_recorded,
         });
+        // Match the application's 12pt base font: the pill geometry is
+        // rem-based (legacy scale::s), and an unset test window would
+        // otherwise resolve it against GPUI's 16px default.
+        vcx.update(|window, _cx| window.set_rem_size(px(12.)));
         vcx.update(|window, cx| window.render_frame(cx));
         vcx.run_until_parked();
         (recorded, vcx)

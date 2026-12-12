@@ -60,12 +60,15 @@
 //! per-row entities. There is no custom scroll-measurement
 //! operation: scrolling to a patch goes through the scroll
 //! handle's scroll_to_item, whose offsets come from the size
-//! table. Rows form one flat chapter-wide list (the model
-//! list), each carrying its image file name in the subtitle;
-//! the legacy per-image group headers are not reproduced as
-//! separate virtual rows (the subtitle keeps the grouping
-//! information, and headers would spend virtual-list slots
-//! on non-patch content).
+//! table. Rows are page-grouped: pages in tab (insertion)
+//! order, each page's patches in model order under one
+//! per-image header - the legacy iteration over the loaded
+//! images (ui/src/panel/inpaint.rs:293-347). A patch added
+//! out of page order therefore files under its own page
+//! instead of opening a second header or pushing later pages
+//! up (LY-03). A patch whose page is unknown (unreachable:
+//! images are append-only) would follow in model order so no
+//! row is ever lost from the snapshot.
 //!
 //! Visibility: the legacy toggle is one panel-global
 //! show/hide (the old tab's show_inpaint, default shown),
@@ -103,7 +106,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use easyscanlate_model::{ImageId, InpaintId, ModelEvent};
+use easyscanlate_model::{ImageId, InpaintId, InpaintPatch, ModelEvent, Project};
 use gpui_kit::RenderImage;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
@@ -116,6 +119,7 @@ use gpui_kit::*;
 
 use crate::features::project::model::ProjectModel;
 use crate::features::project::page_cache::PageCache;
+use crate::shell::theme::design_rems;
 use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, PANEL_LABEL_SIZE, PANEL_SMALL_SIZE};
 
 mod row;
@@ -141,11 +145,16 @@ const LAYERS_LIST_ID: &str = "layers-patches";
 const SHOW_INPAINT_SWITCH_ID: &str = "layers-show-inpaint";
 
 /// One virtual-list slot: the per-image section header or one patch
-/// row. Iced interleaves the headers (`ui/src/panel/inpaint.rs`), so
-/// the flat patch list alone would lose the grouping.
+/// row. Iced interleaves one header per non-empty page in tab order
+/// (`ui/src/panel/inpaint.rs:328-330`), so the flat patch list alone
+/// would lose the grouping.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LayerItem {
-    Header { name: SharedString, count: usize },
+    Header {
+        image_id: ImageId,
+        name: SharedString,
+        count: usize,
+    },
     Row(usize),
 }
 /// Empty-list copy when the project has no images (legacy).
@@ -198,13 +207,19 @@ fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
+/// Stable debug selector for a page's group header, derived
+/// from the page's ImageId (one header per non-empty page).
+pub(crate) fn layer_image_header_selector(image_id: ImageId) -> String {
+    format!("layer-image-header-{}", image_id.0)
+}
+
 /// The Layers panel entity: retained list state over the
 /// shared ProjectModel.
 pub(crate) struct LayersPanel {
     model: Entity<ProjectModel>,
     focus_handle: FocusHandle,
     scroll_handle: VirtualListScrollHandle,
-    /// Patch snapshot in model order, rebuilt on model
+    /// Patch snapshot in page (tab) order, rebuilt on model
     /// events and on observed snapshot drift. The virtual
     /// list indexes into this.
     rows: Vec<LayerRowData>,
@@ -406,16 +421,40 @@ impl LayersPanel {
         )
     }
 
-    /// Snapshot rows from committed model state: every patch
-    /// in model order, titled by its per-image ordinal and
-    /// subtitled with its image file name and bounds.
+    /// Patches in display order: pages in tab (insertion) order,
+    /// each page's patches in model order. This is the legacy
+    /// iteration over the loaded images - one group per page,
+    /// `ui/src/panel/inpaint.rs:293-347` - not the model's flat
+    /// insertion order: a patch added to an earlier page after a
+    /// later page's patch must still file under that page (LY-03).
+    /// A patch whose page is unknown would follow in model order:
+    /// images are append-only so that is unreachable, but the row
+    /// list must stay a faithful view of every patch.
+    fn patches_in_page_order(project: &Project) -> Vec<&InpaintPatch> {
+        let mut ordered = Vec::with_capacity(project.inpaint_patches().len());
+        for image in project.images() {
+            ordered.extend(project.inpaint_for(image.id));
+        }
+        if ordered.len() < project.inpaint_patches().len() {
+            ordered.extend(
+                project
+                    .inpaint_patches()
+                    .iter()
+                    .filter(|patch| project.image(patch.image_id).is_none()),
+            );
+        }
+        ordered
+    }
+
+    /// Snapshot rows from committed model state: every patch in
+    /// page order (patches_in_page_order), titled by its per-page
+    /// ordinal and subtitled with its image file name and bounds.
     fn build_rows(model: &Entity<ProjectModel>, cx: &App) -> (Vec<LayerRowData>, bool) {
         let model = model.read(cx);
         let project = model.project();
         let mut ordinals: HashMap<ImageId, usize> = HashMap::new();
-        let rows = project
-            .inpaint_patches()
-            .iter()
+        let rows = Self::patches_in_page_order(project)
+            .into_iter()
             .map(|patch| {
                 let ordinal = {
                     let count = ordinals.entry(patch.image_id).or_insert(0);
@@ -438,8 +477,11 @@ impl LayersPanel {
         (rows, project.image_count() > 0)
     }
 
-    /// Interleave the per-image headers into the flat patch rows, in
-    /// the model's page order (the Iced panel groups by image).
+    /// Interleave one header per page into the page-ordered rows
+    /// (build_rows already walks the pages in tab order, so each
+    /// consecutive run of one image is exactly that page's group;
+    /// Iced emits one header per non-empty page, never twice,
+    /// `ui/src/panel/inpaint.rs:328-330`).
     fn build_items(rows: &[LayerRowData]) -> Vec<LayerItem> {
         let mut items = Vec::with_capacity(rows.len() + 1);
         let mut start = 0;
@@ -450,6 +492,7 @@ impl LayersPanel {
                 end += 1;
             }
             items.push(LayerItem::Header {
+                image_id,
                 name: rows[start].image_name.clone(),
                 count: end - start,
             });
@@ -463,17 +506,18 @@ impl LayersPanel {
 
     /// Whether the snapshot drifted from the model without a
     /// model event (a wholesale load likewise carries no
-    /// InpaintAdded/InpaintRemoved). Compared by patch id
-    /// sequence and image presence only: bounds are immutable
-    /// through ProjectModel (there is no patch-edit mutator),
-    /// so ids + count fully determine the snapshot.
+    /// InpaintAdded/InpaintRemoved). Compared by the page-ordered
+    /// patch id sequence and image presence only (the order the
+    /// snapshot keeps): bounds are immutable through ProjectModel
+    /// (there is no patch-edit mutator), so ids + count fully
+    /// determine the snapshot.
     fn snapshot_stale(&self, cx: &App) -> bool {
         let model = self.model.read(cx);
         let project = model.project();
+        let ordered = Self::patches_in_page_order(project);
         (project.image_count() > 0) != self.has_images
-            || project.inpaint_patches().len() != self.rows.len()
-            || project
-                .inpaint_patches()
+            || ordered.len() != self.rows.len()
+            || ordered
                 .iter()
                 .zip(self.rows.iter())
                 .any(|(patch, row)| patch.id != row.id)
@@ -749,7 +793,7 @@ impl Render for LayersPanel {
             .gap(px(6.0))
             .child(
                 div()
-                    .text_size(px(PANEL_LABEL_SIZE))
+                    .text_size(PANEL_LABEL_SIZE)
                     .text_color(muted)
                     .child("LAYERS"),
             )
@@ -759,7 +803,7 @@ impl Render for LayersPanel {
                     .bg(cx.theme().muted.opacity(0.35))
                     .px(px(6.0))
                     .py(px(1.0))
-                    .text_size(px(PANEL_SMALL_SIZE))
+                    .text_size(PANEL_SMALL_SIZE)
                     .child(SharedString::from(format!("{}", self.rows.len()))),
             )
             .child(div().flex_1())
@@ -819,8 +863,13 @@ impl Render for LayersPanel {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().text_size(px(12.0)).child(primary))
-                        .child(div().text_size(px(10.0)).text_color(muted).child(secondary)),
+                        .child(div().text_size(design_rems(12.0)).child(primary))
+                        .child(
+                            div()
+                                .text_size(design_rems(10.0))
+                                .text_color(muted)
+                                .child(secondary),
+                        ),
                 ),
             );
         }
@@ -832,9 +881,11 @@ impl Render for LayersPanel {
                 .map(|ix| {
                     let item = this.items[ix].clone();
                     return match item {
-                        LayerItem::Header { name, count } => {
+                        LayerItem::Header { image_id, name, count } => {
                             let header_height = px(f32::from(window.rem_size()) * 1.75);
+                            let selector = layer_image_header_selector(image_id);
                             div()
+                                .debug_selector(move || selector.clone())
                                 .h(header_height)
                                 .w_full()
                                 .flex()
@@ -843,14 +894,14 @@ impl Render for LayersPanel {
                                 .px(px(4.0))
                                 .child(
                                     div()
-                                        .text_size(px(PANEL_LABEL_SIZE))
+                                        .text_size(PANEL_LABEL_SIZE)
                                         .text_color(cx.theme().muted_foreground)
                                         .child(name),
                                 )
                                 .child(div().flex_1())
                                 .child(
                                     div()
-                                        .text_size(px(PANEL_SMALL_SIZE))
+                                        .text_size(PANEL_SMALL_SIZE)
                                         .text_color(cx.theme().muted_foreground)
                                         .child(SharedString::from(format!(
                                             "{count} patch{}",
@@ -924,7 +975,7 @@ impl Render for LayersPanel {
         );
         card = card.child(
             div()
-                .text_size(px(9.0))
+                .text_size(design_rems(9.0))
                 .text_color(cx.theme().muted_foreground)
                 .child("Inpaint • Notes (layers)"),
         );
@@ -936,12 +987,16 @@ impl Render for LayersPanel {
 mod tests {
     use easyscanlate_model::{ImageId, InpaintId, Project};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    use gpui_kit::{
+        AppContext as _, Entity, Modifiers, MouseButton, SharedString, TestAppContext,
+        VisualTestContext,
+    };
 
     use super::{
-        LAYERS_PANEL_SELECTOR, LAYERS_VISIBILITY_SELECTOR, LayersPanel, LayersPanelEvent,
-        layer_delete_selector, layer_repaint_selector, layer_row_selector,
-        layer_thumb_image_selector, layer_thumb_placeholder_selector,
+        LAYERS_PANEL_SELECTOR, LAYERS_VISIBILITY_SELECTOR, LayerItem, LayersPanel,
+        LayersPanelEvent, layer_delete_selector, layer_image_header_selector,
+        layer_repaint_selector, layer_row_selector, layer_thumb_image_selector,
+        layer_thumb_placeholder_selector,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
@@ -1059,6 +1114,17 @@ mod tests {
         Box::leak(layer_thumb_placeholder_selector(id).into_boxed_str())
     }
 
+    fn header_selector_static(image_id: ImageId) -> &'static str {
+        Box::leak(layer_image_header_selector(image_id).into_boxed_str())
+    }
+
+    /// Top edge of the drawn element under `selector` (panics
+    /// when it is not painted).
+    fn top_of(vcx: &mut VisualTestContext, selector: &'static str) -> f32 {
+        let bounds = vcx.debug_bounds(selector).expect("element is drawn");
+        f32::from(bounds.origin.y)
+    }
+
     fn row_drawn(vcx: &mut VisualTestContext, id: InpaintId) -> bool {
         vcx.debug_bounds(row_selector_static(id)).is_some()
     }
@@ -1132,6 +1198,97 @@ mod tests {
         });
         assert_eq!(layer_row_selector(ids[1]), p2_selector_before);
         assert!(row_drawn(&mut vcx, ids[1]));
+    }
+
+    /// Acceptance (LY-03): grouping follows the page (tab) order, not
+    /// consecutive runs of the flat patch list. A patch added to the
+    /// first page after one on the second must not open a second
+    /// first-page header or move the first page's rows below the
+    /// second: Iced iterates the loaded images in tab order with one
+    /// header per page (ui/src/panel/inpaint.rs:293-347).
+    #[gpui_kit::test]
+    fn rows_group_by_page_order_not_patch_insertion_order(cx: &mut TestAppContext) {
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let image1 = model.update(cx, |model, cx| {
+            model.add_image("pages/page-01.png", 900.0, 1200.0, cx)
+        });
+        let image2 = model.update(cx, |model, cx| {
+            model.add_image("pages/page-02.png", 900.0, 1200.0, cx)
+        });
+        let p1 = model.update(cx, |model, cx| {
+            model.add_inpaint_patch(image1, [10.0, 20.0, 30.0, 40.0], cx)
+        });
+        let p2 = model.update(cx, |model, cx| {
+            model.add_inpaint_patch(image2, [50.0, 60.0, 70.0, 80.0], cx)
+        });
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+        assert_eq!(row_ids(cx, &panel), vec![p1, p2]);
+
+        // Out of page order: a later patch on the first page. Iced
+        // files it under the first page, not after the second page.
+        let p3 = model.update(cx, |model, cx| {
+            model.add_inpaint_patch(image1, [90.0, 100.0, 110.0, 120.0], cx)
+        });
+        cx.run_until_parked();
+        draw(&mut vcx);
+
+        // Page order with one run per page: [p1, p3] under page 1 and
+        // [p2] under page 2 - not the insertion order [p1, p2, p3].
+        assert_eq!(row_ids(cx, &panel), vec![p1, p3, p2]);
+        panel.update(cx, |panel, _cx| {
+            assert_eq!(
+                panel.items,
+                vec![
+                    LayerItem::Header {
+                        image_id: image1,
+                        name: SharedString::from("page-01.png"),
+                        count: 2,
+                    },
+                    LayerItem::Row(0),
+                    LayerItem::Row(1),
+                    LayerItem::Header {
+                        image_id: image2,
+                        name: SharedString::from("page-02.png"),
+                        count: 1,
+                    },
+                    LayerItem::Row(2),
+                ],
+                "one header per page, pages in tab order"
+            );
+            assert_eq!(panel.rows()[0].title.as_str(), "Inpaint  1");
+            assert_eq!(panel.rows()[1].title.as_str(), "Inpaint  2");
+            assert_eq!(panel.rows()[2].title.as_str(), "Inpaint  1");
+        });
+
+        // The painted stack agrees: page 1's header and both rows sit
+        // above page 2's header and row.
+        let header1 = top_of(&mut vcx, header_selector_static(image1));
+        let row1 = top_of(&mut vcx, row_selector_static(p1));
+        let row3 = top_of(&mut vcx, row_selector_static(p3));
+        let header2 = top_of(&mut vcx, header_selector_static(image2));
+        let row2 = top_of(&mut vcx, row_selector_static(p2));
+        assert!(
+            header1 < row1 && row1 < row3 && row3 < header2 && header2 < row2,
+            "page 1 group stacks above page 2 (LY-03): {header1} {row1} {row3} {header2} {row2}"
+        );
+
+        // The per-page ordinal Repaint addresses follows the page, not
+        // the flat patch list position.
+        let recorder = recorder_on(cx, &panel);
+        panel.update(cx, |panel, cx| panel.select_patch(p3, cx));
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert!(panel.update(cx, |panel, cx| panel.request_repaint(p3, cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            events(cx, &recorder).last(),
+            Some(&LayersPanelEvent::RepaintRequested {
+                id: p3,
+                image_id: image1,
+                ordinal: 1,
+            })
+        );
     }
 
     /// Acceptance: rows keep identity across reorder-like

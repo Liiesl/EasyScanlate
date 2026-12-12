@@ -47,6 +47,12 @@
 //! The selected model lives only in the session entity (it is
 //! picker state, not a persisted setting), so it has no
 //! descriptor; the tab's status line above shows it live.
+//! Since #356 the module also exposes 'extra_search_matches':
+//! the live provider catalogue (ids and names), recommended
+//! descriptions and Docs links, and the legend section terms
+//! are searchable without inventing a descriptor per provider,
+//! and a render filters rows/sections with the same text so a
+//! hit shows only what matched.
 //!
 //! Ownership: 'TranslationTab' is a retained entity owned by
 //! SettingsView (constructed once there, like the OCR and
@@ -84,11 +90,14 @@ use crate::settings_state::SettingsState;
 use super::super::connect::{CUSTOM_PROVIDER_IDS, ConnectDialog, ConnectDialogEvent};
 use super::super::navigation::SettingsTab;
 use super::super::registry::{
-    ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
+    ControlKind, FieldDescriptor, FieldValidation, any_field_matches, matches_query,
 };
 
 /// Tab heading (legacy stub title, kept).
 pub(crate) const TAB_TITLE: &str = "Translation";
+/// Intro card heading while a search is active (legacy
+/// Translation Service card wording).
+const INTRO_TITLE: &str = "Translation Service";
 /// Intro copy (legacy Translation Service card wording).
 const TAB_INTRO: &str =
     "Connect a translation service to machine-translate your text. Disconnecting removes its API key.";
@@ -136,6 +145,20 @@ pub(crate) fn recommended_docs_selector(id: &str) -> String {
     format!("translation-recommended-docs:{id}")
 }
 
+/// Stable selector of one Connected/Available provider row.
+pub(crate) fn provider_row_selector(id: &str) -> String {
+    format!("translation-provider:{id}")
+}
+
+/// Stable selector of one Recommended provider row.
+pub(crate) fn recommended_row_selector(id: &str) -> String {
+    format!("translation-recommended:{id}")
+}
+
+/// Stable selector of the Options section (free-only switch +
+/// Manage Models row), the legacy Options card search target.
+pub(crate) const TRANSLATION_OPTIONS_SELECTOR: &str = "translation-options";
+
 /// Stable selector / focus key for a Connected row's
 /// Disconnect button for provider 'id'.
 pub(crate) fn connected_disconnect_selector(id: &str) -> String {
@@ -164,11 +187,127 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "free_models_only",
         label: FREE_ONLY_LABEL,
         tab: SettingsTab::Translation,
-        keywords: &["free", "paid", "filter", "models"],
+        // Legacy Options-card search terms (ui/src/settings.rs
+        // 'translation_cards'): the card also carries the
+        // Manage Models action, so 'manage' and 'dropdown'
+        // must find it even though the button itself lives on
+        // the settings sidebar (#117).
+        keywords: &[
+            "free",
+            "paid",
+            "filter",
+            "models",
+            "manage",
+            "dropdown",
+            "only show free",
+        ],
         control_kind: ControlKind::Switch,
         validation: FieldValidation::None,
     },
 ];
+
+/// Module-level search matcher (#356) for the content a static
+/// descriptor cannot name: the live provider catalog (ids and
+/// display names), the recommended providers' descriptions and
+/// docs links, and the legacy section terms. Mirrors the Iced
+/// 'translation_cards' filters, which matched provider rows by
+/// id + name, recommended rows by description/docs, and the
+/// Connected/Recommended/Available and intro headings. Static
+/// descriptors still match first; this only widens coverage.
+pub(crate) fn extra_search_matches(query: &str) -> bool {
+    let query = query.trim();
+    if query.is_empty() {
+        return true;
+    }
+    // Provider rows: the catalog gateways then the custom
+    // slots (legacy provider_matches/custom_matches).
+    if SUPPORTED_PROVIDERS
+        .iter()
+        .any(|provider| matches_query(query, &provider_haystack(&provider.id, &provider.name)))
+    {
+        return true;
+    }
+    if CUSTOM_PROVIDER_IDS
+        .iter()
+        .any(|id| matches_query(query, &provider_haystack(id, &provider_name(id))))
+    {
+        return true;
+    }
+    // Recommended rows: provider name, polished description,
+    // and the docs link (the row's Docs button).
+    if RECOMMENDED.iter().any(|info| {
+        matches_query(
+            query,
+            &recommended_haystack(info.id, info.description, info.docs_url),
+        )
+    }) {
+        return true;
+    }
+    // Section and intro headings (legacy matches_any lists).
+    [
+        "translation",
+        "service",
+        "connect",
+        "gateway",
+        "provider",
+        "connected",
+        "recommended",
+        "available",
+    ]
+    .iter()
+    .any(|term| matches_query(query, term))
+}
+
+/// Search haystack of one provider row: id + display name.
+fn provider_haystack(id: &str, name: &str) -> String {
+    format!("{id} {name}")
+}
+
+/// Whether 'haystack' survives the active search filter (no
+/// filter means visible, the normal tab body).
+fn search_text_visible(filter: Option<&str>, haystack: &str) -> bool {
+    filter.is_none_or(|query| matches_query(query, haystack))
+}
+
+/// Whether any of the legacy heading 'terms' matches the
+/// active filter; drives the intro card and the section
+/// headings (Connected/Recommended/Available) the same way the
+/// Iced 'matches_any' lists did.
+fn search_terms_visible(filter: Option<&str>, terms: &[&str]) -> bool {
+    filter.is_none_or(|query| {
+        terms.iter().any(|term| matches_query(query, term))
+    })
+}
+
+/// Empty-section copy: the legacy search wording when a filter
+/// is active, otherwise the normal empty message.
+fn search_empty_copy(
+    filter: Option<&str>,
+    search_prefix: &str,
+    empty: &'static str,
+) -> SharedString {
+    match filter {
+        Some(query) => {
+            SharedString::from(format!("{search_prefix} \u{201c}{query}\u{201d}."))
+        }
+        None => SharedString::from(empty),
+    }
+}
+
+/// Search haystack of one recommended row: id, display name,
+/// description, and docs URL. Shared with the module matcher so
+/// searching "docs" or a phrase from a description keeps the
+/// row it describes.
+pub(crate) fn recommended_haystack(
+    id: &str,
+    description: &str,
+    docs_url: &str,
+) -> String {
+    let name = catalog_provider(id)
+        .map(|provider| provider.name.as_str())
+        .unwrap_or(id);
+    format!("{id} {name} {description} {docs_url}")
+}
 
 /// The last-four style mask for status lines (legacy
 /// mask_key parity, char-safe): long keys show their first
@@ -599,7 +738,9 @@ impl TranslationTab {
                     .child(connect),
             );
         }
+        let row_selector = provider_row_selector(&row.id);
         div()
+            .debug_selector(move || row_selector.clone())
             .flex()
             .items_center()
             .gap_3()
@@ -659,7 +800,9 @@ impl TranslationTab {
         if let Some(handle) = self.focus_handles.get(&selector) {
             connect = connect.track_focus(handle);
         }
+        let row_selector = recommended_row_selector(&row.id);
         div()
+            .debug_selector(move || row_selector.clone())
             .flex()
             .items_start()
             .gap_3()
@@ -711,9 +854,53 @@ impl Render for TranslationTab {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
 
-        let searching = self.search_filter.is_some();
+        let filter = self.search_filter.as_deref();
+        let searching = filter.is_some();
+        // Row-level filtering mirrors the Iced predicates
+        // (provider id + name, recommended description + docs);
+        // section visibility also honors the legacy heading
+        // terms ("connected", "recommended", "available").
+        let connected_rows: Vec<&ProviderRow> = snapshot
+            .connected
+            .iter()
+            .filter(|row| search_text_visible(filter, &provider_haystack(&row.id, &row.name)))
+            .collect();
+        let available_rows: Vec<&ProviderRow> = snapshot
+            .available
+            .iter()
+            .filter(|row| search_text_visible(filter, &provider_haystack(&row.id, &row.name)))
+            .collect();
+        let recommended_rows: Vec<&RecommendedRow> = snapshot
+            .recommended
+            .iter()
+            .filter(|row| {
+                search_text_visible(
+                    filter,
+                    &recommended_haystack(&row.id, row.description, row.docs_url),
+                )
+            })
+            .collect();
+        let show_intro = search_terms_visible(
+            filter,
+            &["translation", "service", "connect", "gateway", "provider"],
+        );
+        let show_connected = !searching
+            || !connected_rows.is_empty()
+            || search_terms_visible(filter, &["connected"]);
+        let show_recommended = !RECOMMENDED.is_empty()
+            && (!searching
+                || !recommended_rows.is_empty()
+                || search_terms_visible(filter, &["recommended"]));
+        let show_available = !searching
+            || !available_rows.is_empty()
+            || search_terms_visible(filter, &["available"]);
         let provider_visible = self.search_matches(&["last_provider"]);
+        let show_status = !searching
+            || provider_visible
+            || !connected_rows.is_empty()
+            || !available_rows.is_empty();
         let options_visible = self.search_matches(&["free_models_only"]);
+
         let mut body = div().flex().flex_col().gap_4();
         if !searching {
             body = body.child(
@@ -724,9 +911,20 @@ impl Render for TranslationTab {
                     .child(div().text_xl().child(TAB_TITLE))
                     .child(div().text_sm().text_color(muted).child(TAB_INTRO)),
             );
+        } else if show_intro {
+            // Legacy intro card: it is searchable by its own
+            // terms even while the tab heading stays hidden.
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_base().child(INTRO_TITLE))
+                    .child(div().text_sm().text_color(muted).child(TAB_INTRO)),
+            );
         }
 
-        if provider_visible {
+        if show_status {
             if let Some(selected) = &snapshot.selected_provider {
                 let model = if snapshot.selected_model.is_empty() {
                     "\u{2014}"
@@ -762,89 +960,116 @@ impl Render for TranslationTab {
         }
 
         // Connected section.
-        let connected_count = if snapshot.connected.is_empty() {
-            "\u{2014}".to_string()
-        } else {
-            format!("{} connected", snapshot.connected.len())
-        };
-        let mut connected_section = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(Self::render_section_heading(
-                CONNECTED_TITLE,
-                connected_count,
-                cx,
-            ));
-        if snapshot.connected.is_empty() {
-            connected_section =
-                connected_section.child(div().text_sm().text_color(muted).child(CONNECTED_EMPTY));
-        } else {
-            for row in &snapshot.connected {
-                connected_section =
-                    connected_section.child(self.render_provider_row(row, cx));
+        if show_connected {
+            let connected_count = if connected_rows.is_empty() {
+                "\u{2014}".to_string()
+            } else {
+                format!("{} connected", connected_rows.len())
+            };
+            let mut connected_section = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(Self::render_section_heading(
+                    CONNECTED_TITLE,
+                    connected_count,
+                    cx,
+                ));
+            if connected_rows.is_empty() {
+                connected_section = connected_section.child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(search_empty_copy(
+                            filter,
+                            "No connected providers match",
+                            CONNECTED_EMPTY,
+                        )),
+                );
+            } else {
+                for row in &connected_rows {
+                    connected_section =
+                        connected_section.child(self.render_provider_row(row, cx));
+                }
             }
-        }
-        if provider_visible {
             body = body.child(connected_section);
         }
 
         // Recommended section.
-        let mut recommended_section = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(Self::render_section_heading(
-                RECOMMENDED_TITLE,
-                format!("{} recommended", snapshot.recommended.len()),
-                cx,
-            ))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(RECOMMENDED_SUBTITLE),
-            );
-        if snapshot.recommended.is_empty() {
-            recommended_section = recommended_section
-                .child(div().text_sm().text_color(muted).child(RECOMMENDED_EMPTY));
-        } else {
-            for row in &snapshot.recommended {
-                recommended_section =
-                    recommended_section.child(self.render_recommended_row(row, cx));
+        if show_recommended {
+            let mut recommended_section = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(Self::render_section_heading(
+                    RECOMMENDED_TITLE,
+                    format!("{} recommended", recommended_rows.len()),
+                    cx,
+                ))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(RECOMMENDED_SUBTITLE),
+                );
+            if recommended_rows.is_empty() {
+                recommended_section = recommended_section.child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(search_empty_copy(
+                            filter,
+                            "No recommendations match",
+                            RECOMMENDED_EMPTY,
+                        )),
+                );
+            } else {
+                for row in &recommended_rows {
+                    recommended_section =
+                        recommended_section.child(self.render_recommended_row(row, cx));
+                }
             }
-        }
-        if provider_visible {
             body = body.child(recommended_section);
         }
 
         // Available section.
-        let mut available_section = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(Self::render_section_heading(
-                AVAILABLE_TITLE,
-                format!("{} available", snapshot.available.len()),
-                cx,
-            ));
-        if snapshot.available.is_empty() {
-            available_section =
-                available_section.child(div().text_sm().text_color(muted).child(AVAILABLE_EMPTY));
-        } else {
-            for row in &snapshot.available {
-                available_section =
-                    available_section.child(self.render_provider_row(row, cx));
+        if show_available {
+            let mut available_section = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(Self::render_section_heading(
+                    AVAILABLE_TITLE,
+                    format!("{} available", available_rows.len()),
+                    cx,
+                ));
+            if available_rows.is_empty() {
+                available_section = available_section.child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(search_empty_copy(
+                            filter,
+                            "No available providers match",
+                            AVAILABLE_EMPTY,
+                        )),
+                );
+            } else {
+                for row in &available_rows {
+                    available_section =
+                        available_section.child(self.render_provider_row(row, cx));
+                }
             }
-        }
-        if provider_visible {
             body = body.child(available_section);
         }
 
-        // Options section.
+        // Options section (the legacy Options card: free-only
+        // switch and the Manage Models action, searchable by
+        // free/paid/filter/models/manage/dropdown).
         if options_visible {
             body = body.child(
                 div()
+                    .debug_selector(|| TRANSLATION_OPTIONS_SELECTOR.to_string())
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -970,6 +1195,74 @@ mod tests {
         assert_eq!(DESCRIPTORS[1].validation, FieldValidation::None);
         // #302: descriptors carry metadata only; the tab
         // reads and commits through the settings entity.
+        // #356: the Options card keeps every legacy search
+        // term, including the Manage Models action it hosts.
+        for term in ["free", "paid", "filter", "models", "manage", "dropdown"] {
+            assert!(
+                DESCRIPTORS[1].matches_query(term),
+                "{term} must find the translation options card"
+            );
+        }
+    }
+
+    #[test]
+    fn extra_search_covers_providers_recommendations_and_sections() {
+        // #356: provider ids and display names from the live
+        // catalogue match.
+        assert!(extra_search_matches("deepseek"));
+        assert!(extra_search_matches("DeepSeek"));
+        assert!(extra_search_matches("OpenAI"));
+        assert!(extra_search_matches("openai-compatible"));
+        // Recommended descriptions and Docs links match.
+        assert!(extra_search_matches("kilo"));
+        assert!(extra_search_matches("easiest"));
+        assert!(extra_search_matches("docs"));
+        // Legacy section headings match.
+        for term in ["connected", "recommended", "available"] {
+            assert!(extra_search_matches(term), "{term} heading must match");
+        }
+        assert!(extra_search_matches("   "));
+        assert!(!extra_search_matches("no-such-provider-term"));
+    }
+
+    #[test]
+    fn search_helpers_filter_rows_and_sections_like_iced() {
+        // Provider rows match on id + display name only.
+        assert!(search_text_visible(
+            Some("deepseek"),
+            &provider_haystack("deepseek", "DeepSeek")
+        ));
+        assert!(!search_text_visible(
+            Some("deepseek"),
+            &provider_haystack("openai", "OpenAI")
+        ));
+        // Recommended rows also match their description or
+        // docs link (the Docs button's searchable text).
+        let kilo = RECOMMENDED
+            .iter()
+            .find(|info| info.id == "kilo")
+            .expect("kilo is recommended");
+        let haystack = recommended_haystack(kilo.id, kilo.description, kilo.docs_url);
+        assert!(search_text_visible(Some("easiest"), &haystack));
+        assert!(search_text_visible(Some("docs"), &haystack));
+        assert!(!search_text_visible(Some("azure"), &haystack));
+        // Section headings follow the legacy matches_any terms.
+        assert!(search_terms_visible(Some("recommended"), &["recommended"]));
+        assert!(!search_terms_visible(Some("deepseek"), &["connected"]));
+        assert!(search_terms_visible(None, &["connected"]));
+        // Empty copy switches to the filtered wording.
+        assert_eq!(
+            search_empty_copy(
+                Some("deepseek"),
+                "No connected providers match",
+                CONNECTED_EMPTY,
+            ),
+            "No connected providers match \u{201c}deepseek\u{201d}."
+        );
+        assert_eq!(
+            search_empty_copy(None, "No connected providers match", CONNECTED_EMPTY),
+            CONNECTED_EMPTY
+        );
     }
 
     #[test]

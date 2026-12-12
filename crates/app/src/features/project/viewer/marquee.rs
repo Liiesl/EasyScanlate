@@ -9,9 +9,9 @@
 //! - window space: GPUI pointer positions and tile
 //!   bounds (scroll applied).
 //! - content space: the stacked page column, x measured
-//!   from the tile left edge (padding excluded), y from
-//!   the content top with the rem padding included - the
-//!   same frame element::layout_tiles stacks spans in.
+//!   from the tile left edge, y from the content top -
+//!   the same frame element::layout_tiles stacks spans in
+//!   (pages flush at 0,0 with no inter-page gap).
 //! - image space: source pixels of one page; the rect a
 //!   ManualSpan carries, so a zoom re-derives the display
 //!   rect instead of reusing stale window pixels.
@@ -56,7 +56,7 @@ pub struct ManualSpan {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MarqueeTile {
     pub page_index: usize,
-    /// Content-space y of the tile top (padding included).
+    /// Content-space y of the tile top.
     pub top: Pixels,
     /// Display height in window px at the current zoom.
     pub height: Pixels,
@@ -111,19 +111,19 @@ pub fn normalized_bounds(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels> {
 }
 
 /// Window-space drag bounds to content space: x loses
-/// the viewport origin and the left page padding, y
-/// loses the viewport origin and regains the scroll
-/// offset, so the result is independent of where the
-/// viewport sits in the window and how far it scrolled.
+/// the viewport origin (the pages start flush at the
+/// viewport leading edge), y loses the viewport origin
+/// and regains the scroll offset, so the result is
+/// independent of where the viewport sits in the window
+/// and how far it scrolled.
 pub fn content_bounds(
     window_rect: Bounds<Pixels>,
     viewport_origin: Point<Pixels>,
-    padding: Pixels,
     scroll_offset_y: Pixels,
 ) -> Bounds<Pixels> {
     Bounds {
         origin: point(
-            window_rect.origin.x - viewport_origin.x - padding,
+            window_rect.origin.x - viewport_origin.x,
             window_rect.origin.y - viewport_origin.y + scroll_offset_y,
         ),
         size: window_rect.size,
@@ -286,32 +286,32 @@ mod tests {
     /// image rect: zoom changes display px, not selection.
     #[test]
     fn spans_match_image_rect_at_two_zooms() {
-        // Zoom 1: display 100 wide, page top at content
-        // y 12 (padding), drag content (10..60, 22..72).
+        // Zoom 1: display 100 wide, flush page at content
+        // y 0, drag content (10..60, 10..60).
         let zoom1 = spans_for_content_bounds(
-            &[tile(0, 12.0, 100.0, 100.0)],
+            &[tile(0, 0.0, 100.0, 100.0)],
             px(100.0),
-            rect(10.0, 22.0, 50.0, 50.0),
+            rect(10.0, 10.0, 50.0, 50.0),
         );
         assert_eq!(zoom1, vec![span(0, 10.0, 10.0, 50.0, 50.0)]);
 
         // Zoom 2: display 200 wide (scale 2), the same
-        // source area is content (20..120, 32..132).
+        // source area is content (20..120, 20..120).
         let zoom2 = spans_for_content_bounds(
-            &[tile(0, 12.0, 200.0, 100.0)],
+            &[tile(0, 0.0, 200.0, 100.0)],
             px(200.0),
-            rect(20.0, 32.0, 100.0, 100.0),
+            rect(20.0, 20.0, 100.0, 100.0),
         );
         assert_eq!(zoom2, vec![span(0, 10.0, 10.0, 50.0, 50.0)]);
 
         // The inverse (painting) rect round-trips at zoom
-        // 2: tile at window (12,12) sized 200x200.
+        // 2: tile at window (0,0) sized 200x200.
         let painted = window_rect_for_span(
             &span(0, 10.0, 10.0, 50.0, 50.0),
-            rect(12.0, 12.0, 200.0, 200.0),
+            rect(0.0, 0.0, 200.0, 200.0),
             100.0,
         );
-        assert_eq!(painted, Some(rect(32.0, 32.0, 100.0, 100.0)));
+        assert_eq!(painted, Some(rect(20.0, 20.0, 100.0, 100.0)));
     }
 
     /// A drag crossing a page seam yields one span per
@@ -319,10 +319,10 @@ mod tests {
     /// top of page 1 (legacy span behaviour).
     #[test]
     fn drag_crossing_seam_splits_per_page() {
-        // Pages stack at content y 12 and 124 (12px
-        // spacing), each 100 display px tall at scale 1.
-        let tiles = [tile(0, 12.0, 100.0, 100.0), tile(1, 124.0, 100.0, 100.0)];
-        let spans = spans_for_content_bounds(&tiles, px(100.0), rect(10.0, 62.0, 50.0, 112.0));
+        // Pages stack flush at content y 0 and 100, each
+        // 100 display px tall at scale 1.
+        let tiles = [tile(0, 0.0, 100.0, 100.0), tile(1, 100.0, 100.0, 100.0)];
+        let spans = spans_for_content_bounds(&tiles, px(100.0), rect(10.0, 50.0, 50.0, 100.0));
         assert_eq!(
             spans,
             vec![
@@ -337,24 +337,24 @@ mod tests {
     /// zero-width drag selects nothing.
     #[test]
     fn undersized_slices_drop() {
-        let tiles = [tile(0, 12.0, 100.0, 100.0), tile(1, 124.0, 100.0, 100.0)];
+        let tiles = [tile(0, 0.0, 100.0, 100.0), tile(1, 100.0, 100.0, 100.0)];
         // 3px into page 1: filtered there, kept on page 0.
-        let spans = spans_for_content_bounds(&tiles, px(100.0), rect(10.0, 62.0, 50.0, 65.0));
+        let spans = spans_for_content_bounds(&tiles, px(100.0), rect(10.0, 50.0, 50.0, 53.0));
         assert_eq!(spans, vec![span(0, 10.0, 50.0, 50.0, 50.0)]);
 
         // 3px wide everywhere: nothing accepted.
-        let narrow = spans_for_content_bounds(&tiles, px(100.0), rect(10.0, 22.0, 3.0, 50.0));
+        let narrow = spans_for_content_bounds(&tiles, px(100.0), rect(10.0, 10.0, 3.0, 50.0));
         assert!(narrow.is_empty(), "sub-minimum width selects nothing");
 
         // Zero width (a click): nothing.
-        let click = spans_for_content_bounds(&tiles, px(100.0), rect(10.0, 22.0, 0.0, 50.0));
+        let click = spans_for_content_bounds(&tiles, px(100.0), rect(10.0, 10.0, 0.0, 50.0));
         assert!(click.is_empty());
 
         // Unusable tile (no source width) never spans.
         let dead = spans_for_content_bounds(
-            &[tile(0, 12.0, 100.0, 0.0)],
+            &[tile(0, 0.0, 100.0, 0.0)],
             px(100.0),
-            rect(10.0, 22.0, 50.0, 50.0),
+            rect(10.0, 10.0, 50.0, 50.0),
         );
         assert!(dead.is_empty());
     }
@@ -391,8 +391,8 @@ mod tests {
     }
 
     /// Window-to-content conversion removes viewport
-    /// origin, padding, and scroll, and back: normalized
-    /// rects ignore drag direction.
+    /// origin and scroll, and back: normalized rects
+    /// ignore drag direction.
     #[test]
     fn content_bounds_and_normalization() {
         let a: Point<Pixels> = point(px(100.0), px(200.0));
@@ -400,16 +400,15 @@ mod tests {
         assert_eq!(normalized_bounds(a, b), rect(60.0, 120.0, 40.0, 80.0));
 
         // Drag window (60,120)-(100,200) in a viewport at
-        // (50,100) with 12px padding scrolled 300:
-        // content x 60-50-12=-2 (clamp happens in spans),
-        // content y 120-100+300=320.
+        // (50,100) scrolled 300: pages start flush at the
+        // viewport leading edge, so content x
+        // 60-50=10 and content y 120-100+300=320.
         let content = content_bounds(
             rect(60.0, 120.0, 40.0, 80.0),
             point(px(50.0), px(100.0)),
-            px(12.0),
             px(300.0),
         );
-        assert_eq!(content, rect(-2.0, 320.0, 40.0, 80.0));
+        assert_eq!(content, rect(10.0, 320.0, 40.0, 80.0));
     }
 
     /// Normalisation sorts by (page, y, x) and drops

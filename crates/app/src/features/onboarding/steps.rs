@@ -32,7 +32,7 @@ use easyscanlate_translation_session::{
 
 use crate::features::settings_ui::connect::{CUSTOM_PROVIDER_IDS, ConnectDialogContent};
 use crate::features::settings_ui::tabs::translation::connection_status;
-use crate::shell::theme::{inner_card_bg, inner_card_border};
+use crate::shell::theme::{design_rems, inner_card_bg, inner_card_border};
 
 use super::OnboardingView;
 use super::downloads::DownloadStatus;
@@ -103,23 +103,16 @@ pub(crate) fn section_rule_selector(title: &str) -> String {
     format!("onboarding-section-rule:{title}")
 }
 
-/// Legacy `scale::s`: the theme base font size drives font-adjacent
-/// geometry (ui/src/scale.rs). The kit's rem helpers are 16px-based,
-/// so a 10px design value would land at 7.5px with the 12px theme
-/// rem; use the legacy scale directly, as the layer rows do.
-fn legacy_px(cx: &App, base: f32) -> gpui_kit::Pixels {
-    px(base / 12.0 * f32::from(cx.theme().font_size))
-}
-
 /// Legacy inner card surface (ui/src/onboarding.rs:22-33): 6% white
-/// fill, 8% white 1px border, radius 8. Callers add the legacy
-/// padding (12 for welcome benefits, 8 for model rows, 10 for the
-/// preference/translation cards) and their internal gap.
-fn inner_card(cx: &App) -> gpui_kit::Div {
+/// fill, 8% white 1px border, radius 8 at the 12pt design size.
+/// Callers add the legacy padding (12 for welcome benefits, 8 for
+/// model rows, 10 for the preference/translation cards) and their
+/// internal gap.
+fn inner_card() -> gpui_kit::Div {
     div()
         .flex()
         .flex_col()
-        .rounded(legacy_px(cx, 8.0))
+        .rounded(design_rems(8.0))
         .border_1()
         .border_color(inner_card_border())
         .bg(inner_card_bg())
@@ -128,7 +121,7 @@ fn inner_card(cx: &App) -> gpui_kit::Div {
 /// Legacy section heading rule (ui/src/onboarding.rs:44-54): a 1px
 /// 8%-white full-width rule, not the kit's default separator tone.
 fn section_rule() -> gpui_kit::Div {
-    div().h(px(1.)).w_full().bg(inner_card_border())
+    div().h(design_rems(1.0)).w_full().bg(inner_card_border())
 }
 
 /// Provider ids partitioned for the translation step, in
@@ -222,10 +215,10 @@ impl OnboardingView {
                 // Benefits card (ON-04, #350): the legacy welcome
                 // step wraps its three benefits in a 12px-padded
                 // inner card (ui/src/onboarding.rs:566-571).
-                inner_card(cx)
+                inner_card()
                     .debug_selector(|| WELCOME_CARD_SELECTOR.to_string())
                     .w_full()
-                    .p(legacy_px(cx, 12.0))
+                    .p(design_rems(12.0))
                     .gap_2()
                     .child(
                 div()
@@ -329,9 +322,9 @@ impl OnboardingView {
                     .text_color(muted)
                     .child("Changes apply instantly \u{2014} you can fine-tune everything later in Settings."),
             );
-        let appearance = inner_card(cx)
+        let appearance = inner_card()
             .debug_selector(|| APPEARANCE_CARD_SELECTOR.to_string())
-            .p(legacy_px(cx, 10.0))
+            .p(design_rems(10.0))
             .child(appearance_content);
 
         let mut automation_content = div()
@@ -382,9 +375,9 @@ impl OnboardingView {
                 .text_color(muted)
                 .child("You can change these anytime in Settings."),
         );
-        let automation = inner_card(cx)
+        let automation = inner_card()
             .debug_selector(|| AUTOMATION_CARD_SELECTOR.to_string())
-            .p(legacy_px(cx, 10.0))
+            .p(design_rems(10.0))
             .child(automation_content);
 
         div()
@@ -494,9 +487,9 @@ impl OnboardingView {
             // step wraps each row in an 8px-padded card
             // (ui/src/onboarding.rs:856-861).
             body = body.child(
-                inner_card(cx)
+                inner_card()
                     .debug_selector(move || model_card_selector(&card_id))
-                    .p(legacy_px(cx, 8.0))
+                    .p(design_rems(8.0))
                     .child(
                 div()
                     .flex()
@@ -737,9 +730,9 @@ impl OnboardingView {
                     ),
             );
 
-        let mut connected_card = inner_card(cx)
+        let mut connected_card = inner_card()
             .debug_selector(|| CONNECTED_CARD_SELECTOR.to_string())
-            .p(legacy_px(cx, 10.0))
+            .p(design_rems(10.0))
             .gap_1p5()
             .child(section_heading(
                 "Connected",
@@ -762,9 +755,9 @@ impl OnboardingView {
         body = body.child(connected_card);
 
         if !partition.recommended.is_empty() {
-            let mut recommended_card = inner_card(cx)
+            let mut recommended_card = inner_card()
                 .debug_selector(|| RECOMMENDED_CARD_SELECTOR.to_string())
-                .p(legacy_px(cx, 10.0))
+                .p(design_rems(10.0))
                 .gap_1p5()
                 .child(section_heading(
                     "Recommended",
@@ -858,9 +851,9 @@ impl OnboardingView {
             body = body.child(recommended_card);
         }
 
-        let mut available_card = inner_card(cx)
+        let mut available_card = inner_card()
             .debug_selector(|| AVAILABLE_CARD_SELECTOR.to_string())
-            .p(legacy_px(cx, 10.0))
+            .p(design_rems(10.0))
             .gap_1p5()
             .child(section_heading(
                 "Available",
@@ -885,9 +878,9 @@ impl OnboardingView {
         // Tip card (ON-04, #350): legacy wraps the tip in the same
         // 10px-padded inner card (ui/src/onboarding.rs:1082-1086).
         body.child(
-            inner_card(cx)
+            inner_card()
                 .debug_selector(|| TIP_CARD_SELECTOR.to_string())
-                .p(legacy_px(cx, 10.0))
+                .p(design_rems(10.0))
                 .gap_1()
                 .child(div().text_sm().child("Tip"))
                 .child(
@@ -919,10 +912,10 @@ impl OnboardingView {
             // wraps the list in a 10px-padded card
             // (ui/src/onboarding.rs:1038-1044).
             .child(
-                inner_card(cx)
+                inner_card()
                     .debug_selector(|| NEXT_STEPS_CARD_SELECTOR.to_string())
                     .w_full()
-                    .p(legacy_px(cx, 10.0))
+                    .p(design_rems(10.0))
                     .child(
                 div()
                     .flex()

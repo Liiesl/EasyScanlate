@@ -1,6 +1,7 @@
 //! Project-owned full custom color picker (issue #128,
 //! plan section 8.7, ADR-0001 D2/D5): `StyleColorField`
-//! is the closed field (swatch + value button) and
+//! is the closed pill (swatch opener plus inline RGB
+//! hex, alpha percent, and gradient-angle editors) and
 //! `ColorPickerView` is the retained popover body with
 //! solid + gradient editing, hex entry, the shared
 //! library/recents, and the Windows eyedropper.
@@ -46,11 +47,13 @@
 //! in [`eyedropper_available`]).
 
 use easyscanlate_model::{EntryStyle, format_hex_rgba};
+use gpui_kit::Focusable as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState, NumberInput};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
@@ -61,6 +64,7 @@ use super::StylingPanel;
 use super::presets::rgba_to_hsla;
 use super::sections::ColorKind;
 use crate::features::project::color_library::{ColorLibrary, PickedColor};
+use crate::shell::theme::design_rems;
 
 /// The unified value shown by one `StyleColorField`:
 /// a solid RGBA, or a two-stop gradient with its angle
@@ -547,6 +551,25 @@ impl ColorPickerView {
         }
     }
 
+    /// Sync the retained hex/angle texts to `value` when
+    /// they drift (closed-field edits, swatches, selection
+    /// loads). Focused fields keep the user's in-progress
+    /// text; the closed pill has the same guard.
+    fn sync_texts(&self, window: &mut Window, cx: &mut App, value: ColorValue) {
+        match value {
+            ColorValue::Solid(rgba) => {
+                sync_input_text(&self.solid_hex, format_hex_rgba(rgba), window, cx);
+            }
+            ColorValue::Gradient { a, b, angle } => {
+                sync_input_text(&self.gradient_a_hex, format_hex_rgba(a), window, cx);
+                sync_input_text(&self.gradient_b_hex, format_hex_rgba(b), window, cx);
+                if let Some(angle_state) = &self.angle_state {
+                    sync_input_text(angle_state, super::fmt_num(angle), window, cx);
+                }
+            }
+        }
+    }
+
     /// Apply one edited rgba to the slot the sliders/hex
     /// target (solid, or the active gradient stop),
     /// through the panel's hex setter so working-copy
@@ -724,6 +747,7 @@ impl Render for ColorPickerView {
                 panel_state.bound_entry().is_some(),
             )
         };
+        self.sync_texts(window, cx, value);
         self.sync_sliders(window, cx, self.edited_rgba(value));
         let gradient = matches!(value, ColorValue::Gradient { .. });
         let capable = self.kind != ColorKind::Shadow;
@@ -1088,11 +1112,108 @@ impl Render for ColorPickerView {
     }
 }
 
-/// Closed color field: current-value swatch plus a
-/// button (value label) opening the full picker
-/// popover. Value-like (`RenderOnce`): the caller
-/// passes the current value snapshot and the retained
-/// picker entity created once by the panel.
+/// The retained editors the closed field renders for one
+/// `ColorKind` (issue SP-01): inline RGB hex, inline alpha
+/// percent, and a separate inline gradient angle (None for
+/// solid-only shadows).
+#[derive(Clone)]
+pub(crate) struct ColorFieldStates {
+    pub(crate) hex: Entity<InputState>,
+    pub(crate) alpha: Entity<InputState>,
+    pub(crate) angle: Option<Entity<InputState>>,
+}
+
+/// Drift guard for a retained text state: rewrite it only
+/// when the value actually differs and the field is not
+/// being edited (an external apply must not move the
+/// caret mid-typing).
+fn sync_input_text(state: &Entity<InputState>, text: String, window: &mut Window, cx: &mut App) {
+    if state.read(cx).focus_handle(cx).is_focused(window) {
+        return;
+    }
+    if state.read(cx).value() != text {
+        state.update(cx, |state, cx| state.set_value(text, window, cx));
+    }
+}
+
+/// One wheel notch in edit units: `step` normally,
+/// `large` with Shift (legacy alpha 1/10 and angle 1/15).
+fn wheel_step(event: &ScrollEvent, window: &Window, step: f32, large: f32) -> Option<f32> {
+    let y = f32::from(event.delta.pixel_delta(window.line_height()).y);
+    if !y.is_finite() || y == 0.0 {
+        return None;
+    }
+    let magnitude = if event.modifiers.shift { large } else { step };
+    Some(if y > 0.0 { magnitude } else { -magnitude })
+}
+
+/// Step `kind`'s solid alpha by `delta` whole percent
+/// points through the panel setter, then re-sync the
+/// retained percent text.
+fn step_color_alpha(
+    panel: &Entity<StylingPanel>,
+    state: &Entity<InputState>,
+    kind: ColorKind,
+    delta: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if panel.read(cx).bound_entry().is_none() {
+        return;
+    }
+    let current = state.read(cx).value().trim().parse::<f32>().unwrap_or_else(|_| {
+        f32::from(super::alpha_pct(super::color_alpha(
+            kind,
+            panel.read(cx).working_style(),
+        )))
+    });
+    let next = (current + delta).clamp(0.0, 100.0);
+    if (next - current).abs() < 0.5 {
+        return;
+    }
+    state.update(cx, |state, cx| state.set_value(super::fmt_num(next), window, cx));
+    panel.update(cx, |panel, cx| panel.set_color_alpha(kind, next, cx));
+}
+
+/// Wrap-step `kind`'s gradient angle through the panel
+/// setter, then re-sync the retained angle text.
+fn step_color_angle(
+    panel: &Entity<StylingPanel>,
+    state: &Entity<InputState>,
+    kind: ColorKind,
+    delta: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let style = panel.read(cx).working_style().clone();
+    if panel.read(cx).bound_entry().is_none() {
+        return;
+    }
+    let current = match value_for_kind(kind, &style) {
+        ColorValue::Gradient { angle, .. } => angle,
+        ColorValue::Solid(_) => return,
+    };
+    let next = super::normalize_angle(current + delta);
+    if (next - current).abs() < f32::EPSILON {
+        return;
+    }
+    state.update(cx, |state, cx| state.set_value(super::fmt_num(next), window, cx));
+    panel.update(cx, |panel, cx| match kind {
+        ColorKind::Fill => panel.set_gradient_angle(next, cx),
+        ColorKind::Stroke => panel.set_stroke_gradient_angle(next, cx),
+        ColorKind::Background => panel.set_bg_gradient_angle(next, cx),
+        ColorKind::Shadow => {}
+    });
+}
+
+/// Closed color field: the Iced-style pill itself is the
+/// editor (issue SP-01) — swatch button opens the full
+/// picker popover, while the inline RGB hex, alpha percent
+/// and gradient angle stay editable in place with
+/// wheel/Shift-wheel and arrow stepping. Value-like
+/// (`RenderOnce`): the caller passes the current value
+/// snapshot, the panel handle (retained states + setters),
+/// and the picker entity created once by the panel.
 #[derive(IntoElement)]
 pub(crate) struct StyleColorField {
     kind: ColorKind,
@@ -1100,6 +1221,7 @@ pub(crate) struct StyleColorField {
     value: ColorValue,
     enabled: bool,
     picker: Entity<ColorPickerView>,
+    panel: Entity<StylingPanel>,
 }
 
 impl StyleColorField {
@@ -1109,6 +1231,7 @@ impl StyleColorField {
         value: ColorValue,
         enabled: bool,
         picker: Entity<ColorPickerView>,
+        panel: Entity<StylingPanel>,
     ) -> Self {
         Self {
             kind,
@@ -1116,32 +1239,66 @@ impl StyleColorField {
             value,
             enabled,
             picker,
+            panel,
         }
     }
 }
 
 impl RenderOnce for StyleColorField {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let ix = self.kind.ix();
+        let kind = self.kind;
+        let enabled = self.enabled;
+        let panel = self.panel.clone();
+        let states = panel.read(cx).color_field_states(kind);
         let theme = cx.theme();
+        let border = theme.border;
+        let hover_border = theme.foreground;
+        let focus_border = theme.primary;
+        let muted = theme.muted_foreground;
+        let pill_bg = theme.muted;
+        let gradient = matches!(self.value, ColorValue::Gradient { .. });
+        match self.value {
+            ColorValue::Solid(rgba) => {
+                sync_input_text(&states.hex, super::inline_hex_text(rgba), window, cx);
+                sync_input_text(&states.alpha, super::alpha_pct(rgba[3]).to_string(), window, cx);
+            }
+            ColorValue::Gradient { angle, .. } => {
+                if let Some(angle_state) = &states.angle {
+                    sync_input_text(angle_state, super::fmt_num(angle), window, cx);
+                }
+            }
+        }
+        let focused = if gradient {
+            states
+                .angle
+                .as_ref()
+                .is_some_and(|state| state.read(cx).focus_handle(cx).is_focused(window))
+        } else {
+            states.hex.read(cx).focus_handle(cx).is_focused(window)
+                || states.alpha.read(cx).focus_handle(cx).is_focused(window)
+        };
+
         let swatch = match self.value {
             ColorValue::Solid(rgba) => div()
+                .debug_selector(move || format!("style-color-swatch-{ix}"))
                 .w(px(20.0))
                 .h(px(20.0))
                 .flex_none()
                 .rounded(px(4.0))
                 .border_1()
-                .border_color(theme.border)
+                .border_color(border)
                 .bg(rgba_to_hsla(rgba))
                 .into_any_element(),
             ColorValue::Gradient { a, b, .. } => div()
+                .debug_selector(move || format!("style-color-swatch-{ix}"))
                 .w(px(20.0))
                 .h(px(20.0))
                 .flex_none()
                 .rounded(px(4.0))
                 .overflow_hidden()
                 .border_1()
-                .border_color(theme.border)
+                .border_color(border)
                 .child(
                     div().flex().flex_row()
                         .size_full()
@@ -1150,66 +1307,159 @@ impl RenderOnce for StyleColorField {
                 )
                 .into_any_element(),
         };
-        // Iced's unified color field is one control: swatch, hex and
-        // alpha percentage (gradient angle for gradient values) inside
-        // the same rounded box. The picker's Solid/Gradient tabs still
-        // own the representation switch.
-        let trailing = match self.value {
-            ColorValue::Solid(rgba) => {
-                Some(format!("{} %", (f32::from(rgba[3]) / 2.55).round() as i32))
-            }
-            ColorValue::Gradient { angle, .. } => Some(format!("{angle:.0}°")),
-        };
-        let mut trigger = Button::new(("style-color-field", ix))
-            .small()
+        let swatch_button = Button::new(("style-color-swatch-button", ix))
+            .ghost()
+            .compact()
             .accessibility_label(self.value.label())
-            .disabled(!self.enabled)
-            .w_full()
-            .child(swatch)
-            .child(
+            .disabled(!enabled)
+            .child(swatch);
+
+        // Hex is editable for solids; gradients keep Iced's static
+        // "gradient" label and expose the angle instead.
+        let hex_editor: AnyElement = if gradient {
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(design_rems(12.0))
+                .text_color(muted)
+                .child("gradient")
+                .into_any_element()
+        } else {
+            div()
+                .debug_selector(move || format!("style-color-hex-{ix}"))
+                .flex_1()
+                .min_w_0()
+                .child(
+                    Input::new(&states.hex)
+                        .small()
+                        .w_full()
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false)
+                        .aria_label("Color hex")
+                        .disabled(!enabled),
+                )
+                .into_any_element()
+        };
+
+        let alpha_editor = if gradient {
+            None
+        } else {
+            let alpha_state = states.alpha.clone();
+            let scroll_alpha = alpha_state.clone();
+            let scroll_panel = panel.clone();
+            Some(
                 div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(12.0))
-                    .child(self.value.label()),
-            )
-            .child(div().flex_1());
-        if let Some(trailing) = trailing {
-            trigger = trigger.child(
-                div()
+                    .id(("style-color-alpha", ix))
+                    .debug_selector(move || format!("style-color-alpha-{ix}"))
                     .flex_none()
-                    .text_size(px(12.0))
-                    .text_color(theme.muted_foreground)
-                    .child(trailing),
-            );
-        }
-        let row = div().flex().flex_row()
+                    .w(px(52.0))
+                    .on_scroll(move |event, window, cx| {
+                        if let Some(delta) = wheel_step(event, window, 1.0, 10.0) {
+                            step_color_alpha(
+                                &scroll_panel,
+                                &scroll_alpha,
+                                kind,
+                                delta,
+                                window,
+                                cx,
+                            );
+                        }
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        NumberInput::new(&alpha_state)
+                            .small()
+                            .w_full()
+                            .stepper(false)
+                            .appearance(false)
+                            .accessibility_label("Color alpha percent")
+                            .suffix(div().text_xs().text_color(muted).child("%"))
+                            .disabled(!enabled),
+                    ),
+            )
+        };
+
+        let angle_editor = if gradient {
+            states.angle.as_ref().map(|angle| {
+                let angle_state = angle.clone();
+                let scroll_angle = angle_state.clone();
+                let scroll_panel = panel.clone();
+                div()
+                    .id(("style-color-angle", ix))
+                    .debug_selector(move || format!("style-color-angle-{ix}"))
+                    .flex_none()
+                    .w(px(62.0))
+                    .on_scroll(move |event, window, cx| {
+                        if let Some(delta) = wheel_step(event, window, 1.0, 15.0) {
+                            step_color_angle(
+                                &scroll_panel,
+                                &scroll_angle,
+                                kind,
+                                delta,
+                                window,
+                                cx,
+                            );
+                        }
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        NumberInput::new(&angle_state)
+                            .small()
+                            .w_full()
+                            .stepper(false)
+                            .appearance(false)
+                            .accessibility_label("Gradient angle")
+                            .prefix(div().text_color(muted).child(IconName::Compass))
+                            .suffix(div().text_xs().text_color(muted).child("°"))
+                            .disabled(!enabled),
+                    )
+            })
+        } else {
+            None
+        };
+
+        let mut pill = div()
+            .id(("style-color-pill", ix))
+            .debug_selector(move || format!("style-color-field-{ix}"))
+            .flex()
+            .flex_row()
             .items_center()
+            .gap_1()
+            .w_full()
+            .h(px(26.0))
+            .px(px(2.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(if focused { focus_border } else { border })
+            .bg(pill_bg)
             .child(
-                div().flex_1().min_w_0().child(
-                    Popover::new(("style-color-popover", ix))
-                        .trigger(trigger)
-                        .child(self.picker.clone()),
-                ),
-            );
-        let selector_ix = ix;
-        let mut wrapped = div()
-            .debug_selector(move || format!("style-color-field-{selector_ix}"))
-            .child(row);
+                Popover::new(("style-color-popover", ix))
+                    .trigger(swatch_button)
+                    .child(self.picker.clone()),
+            )
+            .child(hex_editor);
+        if enabled && !focused {
+            pill = pill.hover(move |this| this.border_color(hover_border));
+        }
+        if let Some(alpha) = alpha_editor {
+            pill = pill.child(alpha);
+        }
+        if let Some(angle) = angle_editor {
+            pill = pill.child(angle);
+        }
+
         if let Some(label) = self.label {
-            wrapped = div()
+            div()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(label),
-                )
-                .child(wrapped);
+                .child(div().text_xs().text_color(muted).child(label))
+                .child(pill)
+                .into_any_element()
+        } else {
+            pill.into_any_element()
         }
-        wrapped
     }
 }
 
@@ -1217,7 +1467,10 @@ impl RenderOnce for StyleColorField {
 mod tests {
     use easyscanlate_model::{EntrySource, ImageId, NewEntry, Project, Quad};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    use gpui_kit::{
+        AppContext as _, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext,
+        VisualTestContext, point,
+    };
 
     use super::{
         ColorValue, colorref_to_rgba, eyedropper_available, hsv_to_rgba, lerp_rgba, rgba_to_hsv,
@@ -1429,8 +1682,8 @@ mod tests {
         draw(&mut vcx);
 
         let bounds = vcx
-            .debug_bounds("style-color-field-0")
-            .expect("fill color field is drawn");
+            .debug_bounds("style-color-swatch-0")
+            .expect("fill color field swatch is drawn");
         vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
         draw(&mut vcx);
@@ -1442,5 +1695,80 @@ mod tests {
             vcx.debug_bounds("color-picker-recents-0").is_some(),
             "picker popover shows the recents section"
         );
+    }
+
+    /// Acceptance (SP-01): the closed pill itself edits hex,
+    /// alpha and gradient angle — typing, arrow stepping and
+    /// wheel stepping land in the working copy without
+    /// opening the picker.
+    #[gpui_kit::test]
+    fn closed_field_edits_hex_alpha_and_angle_inline(cx: &mut TestAppContext) {
+        let (model, entry) = model_with_one_entry(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(entry), cx));
+        draw(&mut vcx);
+
+        // Inline RGB hex: type over the six digits.
+        let hex_bounds = vcx
+            .debug_bounds("style-color-hex-0")
+            .expect("closed field draws its inline hex editor");
+        vcx.simulate_mouse_down(hex_bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(hex_bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_keystrokes("ctrl-a");
+        vcx.simulate_input("FF8800");
+        draw(&mut vcx);
+        let working = panel.update(cx, |panel, _cx| panel.working_style().clone());
+        assert_eq!(working.text_color, [255, 136, 0, 255]);
+        assert!(
+            vcx.debug_bounds("color-picker-library-0").is_none(),
+            "inline hex editing does not open the picker"
+        );
+
+        // Alpha: arrow keys step the focused percent field.
+        let alpha_bounds = vcx
+            .debug_bounds("style-color-alpha-0")
+            .expect("solid field draws its inline alpha editor");
+        vcx.simulate_mouse_down(alpha_bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(alpha_bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_keystrokes("down down");
+        draw(&mut vcx);
+        let working = panel.update(cx, |panel, _cx| panel.working_style().clone());
+        assert_eq!(
+            working.text_color[3], 250,
+            "two percent points down from 100%"
+        );
+
+        // Alpha: one wheel notch steps one percent point.
+        vcx.simulate_event(ScrollEvent {
+            position: alpha_bounds.center(),
+            delta: ScrollDelta::Lines(point(0.0, 1.0)),
+            ..Default::default()
+        });
+        draw(&mut vcx);
+        let working = panel.update(cx, |panel, _cx| panel.working_style().clone());
+        assert_eq!(working.text_color[3], 252);
+
+        // Gradient mode exposes the inline angle editor.
+        panel.update(cx, |panel, cx| panel.set_fill_gradient(true, cx));
+        draw(&mut vcx);
+        let angle_bounds = vcx
+            .debug_bounds("style-color-angle-0")
+            .expect("gradient field draws its inline angle editor");
+        vcx.simulate_mouse_down(angle_bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(angle_bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_keystrokes("down");
+        draw(&mut vcx);
+        let working = panel.update(cx, |panel, _cx| panel.working_style().clone());
+        assert_eq!(working.gradient_angle, 179.0);
+
+        vcx.simulate_event(ScrollEvent {
+            position: angle_bounds.center(),
+            delta: ScrollDelta::Lines(point(0.0, 1.0)),
+            ..Default::default()
+        });
+        draw(&mut vcx);
+        let working = panel.update(cx, |panel, _cx| panel.working_style().clone());
+        assert_eq!(working.gradient_angle, 180.0);
     }
 }
