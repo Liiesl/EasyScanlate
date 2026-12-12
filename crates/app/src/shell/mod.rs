@@ -2688,7 +2688,7 @@ impl AppShell {
     }
 
     /// Document tab bar chrome (tab_bar.rs): a distinct Home entry
-    /// plus folder document tabs with overflow handling (P4-03).
+    /// plus the document chip strip with overflow handling (P4-03).
     /// Controlled: the shell passes live tab snapshots (title +
     /// dirty from each tab model) and its selection in, and
     /// applies click and close requests through
@@ -3591,7 +3591,7 @@ mod tests {
     /// Visual/interaction test for the shell chrome (issues
     /// #90/#122): the custom title bar content is drawn at the
     /// top, the tab row below it renders the Home entry plus one
-    /// folder tab per open document, clicking a document tab
+    /// chip per open document, clicking a document tab
     /// selects it, clicking Home selects Home, the close button
     /// removes a clean tab, a dirty model edit shows the dirty
     /// dot, the Ctrl-key actions dispatch through the shell
@@ -3667,7 +3667,7 @@ mod tests {
         );
 
         // Open two documents through the NewTab action (the
-        // Ctrl+T path): each renders one folder tab under a
+        // Ctrl+T path): each renders one chip under a
         // stable id, and the newest becomes the selection.
         let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
         for _ in 0..2 {
@@ -3839,16 +3839,107 @@ mod tests {
                 super::tab_bar::DocumentTabId(1),
             ))
             .expect("first document tab is drawn at narrow width");
+        assert_eq!(
+            tab.size.width,
+            super::tab_bar::TAB_CHIP_WIDTH,
+            "document chip keeps the fixed legacy width at narrow width"
+        );
+    }
+
+    /// SH-04 / #325: document tabs are the legacy 160x24 chips, not
+    /// kit folder tabs. The inactive chips stay transparent over the
+    /// strip, the selected chip paints the 0.70 panel fill with a
+    /// top-only 6px radius, and every chip keeps the fixed legacy
+    /// width instead of shrinking to its label.
+    #[gpui_kit::test]
+    fn document_tab_chips_use_the_iced_geometry(cx: &mut TestAppContext) {
+        use gpui_kit::{Background, px, size};
+
+        use super::tab_bar::{
+            DocumentTabId, TAB_CHIP_HEIGHT, TAB_CHIP_WIDTH, document_tab_selector,
+        };
+        use crate::shell::theme::panel_bg;
+
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        // Ready-state chrome: the strip is hidden while setup is
+        // mandatory (ON-02 hides it).
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx);
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(cx, &shell_focus);
+        create_document_tab(cx, &shell_focus);
+        cx.update(|window, cx| window.render_frame(cx));
+
+        let home = cx
+            .debug_bounds(super::tab_bar::HOME_ENTRY_SELECTOR)
+            .expect("Home chip is drawn");
+        let inactive =
+            selector_bounds(cx, document_tab_selector(DocumentTabId(1)))
+                .expect("first document chip is drawn");
+        let active =
+            selector_bounds(cx, document_tab_selector(DocumentTabId(2)))
+                .expect("second document chip is drawn");
+        for (name, bounds) in [("Home", home), ("inactive", inactive), ("active", active)] {
+            assert_eq!(
+                bounds.size,
+                size(TAB_CHIP_WIDTH, TAB_CHIP_HEIGHT),
+                "{name} chip keeps the legacy fixed chip size"
+            );
+        }
+
+        let active_fill: Background = panel_bg().into();
+        assert_eq!(
+            painted_button_fill(cx, active),
+            active_fill,
+            "the selected chip paints the 0.70 panel fill"
+        );
+        let inactive_fill = cx.update(|window, _cx| {
+            let scaled = inactive.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.bounds == scaled && !quad.background.is_transparent())
+                .max_by_key(|quad| quad.order)
+                .map(|quad| quad.background)
+        });
         assert!(
-            f32::from(tab.size.width) <= f32::from(super::tab_bar::MAX_TAB_WIDTH),
-            "document tab width stays capped at narrow width"
+            inactive_fill.is_none(),
+            "an inactive chip stays transparent (no opaque chip bar)"
+        );
+
+        let scale = cx.update(|window, _cx| window.scale_factor());
+        let radii = cx.update(|window, _cx| {
+            let scaled = active.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.bounds == scaled && !quad.background.is_transparent())
+                .max_by_key(|quad| quad.order)
+                .expect("the selected chip paints its fill")
+                .corner_radii
+        });
+        let radius = px(6.).scale(scale);
+        assert_eq!(radii.top_left, radius, "top-left radius is the legacy 6px");
+        assert_eq!(radii.top_right, radius, "top-right radius is the legacy 6px");
+        assert_eq!(
+            radii.bottom_left,
+            px(0.).scale(scale),
+            "the chip bottom stays square (no curve into the content)"
+        );
+        assert_eq!(
+            radii.bottom_right,
+            px(0.).scale(scale),
+            "the chip bottom stays square (no curve into the content)"
         );
     }
 
     /// SH-03 / #440: the tab-bar overflow menu names document tabs
-    /// with their titles. The kit builds overflow entries from
-    /// `Tab.label`; the shell used to leave it unset and draw the
-    /// title only in a child, so every document entry read "Unnamed".
+    /// with their titles. The menu lists the shell's snapshots; the
+    /// kit label-based menu used to read an unset `Tab.label` and
+    /// render "Unnamed" for every document entry.
     #[gpui_kit::test]
     fn document_tab_overflow_menu_uses_the_document_title(cx: &mut TestAppContext) {
         use gpui_kit::Modifiers;
@@ -3894,9 +3985,9 @@ mod tests {
         cx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
 
-        // The kit names each overflow entry from Tab.label; before
-        // the fix only the aria label and a child carried the title,
-        // so an untitled document read "Unnamed" here.
+        // Each overflow entry is named from the document title;
+        // before the fix the kit read an unset Tab.label, so an
+        // untitled document read "Unnamed" here.
         let labels: Vec<String> = cx.update(|window, _cx| {
             gpui_kit::base::test_support::snapshots(window)
                 .into_iter()
@@ -4248,10 +4339,11 @@ mod tests {
 
     /// Overflow with many tabs (P4-03 acceptance): at the
     /// default width every created tab is drawn under its
-    /// stable id; at a narrow width the folder bar caps tab
-    /// widths (the overflow menu and truncation configured in
-    /// tab_bar.rs) instead of clipping tabs at the window
-    /// edge, and the Home entry stays inside the window.
+    /// stable id; at a narrow width the chip strip keeps the
+    /// fixed chip widths scrollable (the overflow menu and
+    /// truncation configured in tab_bar.rs) instead of clipping
+    /// tabs at the window edge, and the Home entry stays inside
+    /// the window.
     #[gpui_kit::test]
     fn many_document_tabs_render_and_cap_at_narrow_width(cx: &mut TestAppContext) {
         use gpui_kit::{px, size};
@@ -4296,9 +4388,10 @@ mod tests {
         let first =
             selector_bounds(cx, super::tab_bar::document_tab_selector(DocumentTabId(1)))
             .expect("first document tab is drawn at narrow width");
-        assert!(
-            f32::from(first.size.width) <= f32::from(super::tab_bar::MAX_TAB_WIDTH),
-            "document tab width stays capped at narrow width"
+        assert_eq!(
+            first.size.width,
+            super::tab_bar::TAB_CHIP_WIDTH,
+            "document chip keeps the fixed legacy width at narrow width"
         );
     }
 
