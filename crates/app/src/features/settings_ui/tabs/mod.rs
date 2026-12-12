@@ -22,8 +22,11 @@
 //!   so the stub dispatch below returns None for OCR.
 //! - 'inpaint' serves its namesake; since #113 its body
 //!   is a retained entity rendered by SettingsView (its
-//!   stub is retained for by-id dispatch), and
-//!   'translation' serves its namesake.
+//!   stub is retained for by-id dispatch).
+//! - 'translation' serves its namesake; since #115 its
+//!   body is a retained entity rendered by SettingsView
+//!   (its stub is likewise retained for by-id dispatch) and
+//!   it owns the retained Connect dialog (connect.rs).
 //! - 'advanced' serves Advanced *and* Updates (#116 owns
 //! - 'advanced' serves Advanced *and* Updates (#116 owns
 //!   both in advanced.rs); since #116 its body is a
@@ -241,10 +244,11 @@ mod tests {
         assert_eq!(registered_id_for(SettingsTab::Updates), Some("advanced"));
         // descriptors_for returns the serving module's
         // slice (empty for the remaining #110 stubs; General
-        // is filled by #111, OCR by #112, and Inpaint by
-        // #113). Identity is asserted via the registration id
-        // above, not slice pointers: const promotion may give
-        // each REGISTERED_TABS expansion its own empty slice.
+        // is filled by #111, OCR by #112, Inpaint by #113,
+        // and Translation by #115). Identity is asserted via
+        // the registration id above, not slice pointers:
+        // const promotion may give each REGISTERED_TABS
+        // expansion its own empty slice.
         for tab in [
             SettingsTab::General,
             SettingsTab::Appearance,
@@ -286,6 +290,16 @@ mod tests {
                     !descriptors_for(tab).is_empty(),
                     "advanced slice is filled by #116"
                 );
+            } else if tab == SettingsTab::Translation {
+                assert_eq!(
+                    descriptors_for(tab).len(),
+                    super::translation::DESCRIPTORS.len(),
+                    "translation slice is filled by #115"
+                );
+                assert!(
+                    !descriptors_for(tab).is_empty(),
+                    "translation slice is filled by #115"
+                );
             } else {
                 assert!(descriptors_for(tab).is_empty(), "{tab:?} stub slice is empty");
             }
@@ -322,8 +336,9 @@ mod tests {
         );
         // Every registered slice is still the empty #110 stub
         // except General (#111), OCR (#112), Inpaint (#113),
-        // and Styling (#114), filled in place; the remaining
-        // tab issues do the same.
+        // Styling (#114), Translation (#115), and Advanced
+        // (#116), filled in place; the remaining tab issues
+        // do the same.
         for tab in REGISTERED_TABS {
             if tab.id == "general" {
                 assert!(!tab.descriptors.is_empty(), "general #111 slice is filled");
@@ -337,6 +352,8 @@ mod tests {
                 assert!(!tab.descriptors.is_empty(), "advanced slice is filled by #116");
             } else if tab.id == "styling" {
                 assert!(!tab.descriptors.is_empty(), "styling slice is filled by #114");
+            } else if tab.id == "translation" {
+                assert_eq!(tab.descriptors.len(), 2, "translation slice is filled by #115");
             } else {
                 assert!(tab.descriptors.is_empty(), "{} stub slice is empty", tab.id);
             }
