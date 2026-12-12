@@ -165,6 +165,25 @@ pub(crate) fn row_hover() -> Hsla {
     hsla(ROW_HOVER_RGBA)
 }
 
+/// Iced inner card fill: 6% white (ui/src/onboarding.rs:20,
+/// ui/src/settings.rs:41).
+const INNER_CARD_BG_RGBA: [u8; 4] = [255, 255, 255, 15];
+/// Iced inner card border and section rule: 8% white
+/// (ui/src/onboarding.rs:21,44-50).
+const INNER_CARD_BORDER_RGBA: [u8; 4] = [255, 255, 255, 20];
+
+/// Inner card surface on top of a panel (legacy onboarding
+/// `card_style`).
+pub(crate) fn inner_card_bg() -> Hsla {
+    hsla(INNER_CARD_BG_RGBA)
+}
+
+/// Inner card hairline border and heading rule (legacy
+/// onboarding `card_style` / `item_separator`).
+pub(crate) fn inner_card_border() -> Hsla {
+    hsla(INNER_CARD_BORDER_RGBA)
+}
+
 /// Shaded input box inside a results row (Iced `BOX_BG`).
 const PANEL_FIELD_BG_RGBA: [u8; 4] = [28, 30, 38, 255];
 /// Inner layers-list inset (Iced `INNER_BG`, 0.24).
@@ -738,9 +757,9 @@ mod tests {
     use gpui_kit::px;
 
     use crate::shell::theme::{
-        FALLBACK_ACCENT_DARK, FALLBACK_ACCENT_LIGHT, AuroraSchema, AuroraSettings,
-        aurora_accent_color, aurora_accent_hover_color, aurora_base_color,
-        aurora_label_color, clamped_font_size, color_to_hsv,
+        FALLBACK_ACCENT_DARK, FALLBACK_ACCENT_LIGHT, INNER_CARD_BG_RGBA, INNER_CARD_BORDER_RGBA,
+        AuroraSchema, AuroraSettings, aurora_accent_color, aurora_accent_hover_color,
+        aurora_base_color, aurora_label_color, clamped_font_size, color_to_hsv,
         generate_aurora_palette, hsla, hsv_to_color, parse_hex_color, sync_theme,
     };
 
@@ -758,6 +777,23 @@ mod tests {
         assert!(settings.is_dark);
         assert_eq!(settings.schema, AuroraSchema::Analogous);
         assert_eq!(settings.ui_font_size, 12);
+    }
+
+    /// Acceptance (ON-04, #350): the inner card keeps the legacy
+    /// 6% white fill and 8% white border/rule
+    /// (ui/src/onboarding.rs:20-21,44-54).
+    #[test]
+    fn inner_card_tokens_match_legacy_alphas() {
+        assert_eq!(
+            INNER_CARD_BG_RGBA,
+            [255, 255, 255, 15],
+            "6% white card fill"
+        );
+        assert_eq!(
+            INNER_CARD_BORDER_RGBA,
+            [255, 255, 255, 20],
+            "8% white card border and heading rule"
+        );
     }
 
     #[test]

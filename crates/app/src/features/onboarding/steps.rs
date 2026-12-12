@@ -32,6 +32,7 @@ use easyscanlate_translation_session::{
 
 use crate::features::settings_ui::connect::{CUSTOM_PROVIDER_IDS, ConnectDialogContent};
 use crate::features::settings_ui::tabs::translation::connection_status;
+use crate::shell::theme::{inner_card_bg, inner_card_border};
 
 use super::OnboardingView;
 use super::downloads::DownloadStatus;
@@ -67,6 +68,67 @@ pub(crate) fn provider_reconnect_selector(id: &str) -> String {
 /// Stable selector for a Recommended row's Docs button.
 pub(crate) fn provider_docs_selector(id: &str) -> String {
     format!("onboarding-docs:{id}")
+}
+
+/// Debug selector / element id of the welcome benefits card.
+pub(crate) const WELCOME_CARD_SELECTOR: &str = "onboarding-welcome-card";
+/// Debug selector / element id of the welcome benefits content.
+pub(crate) const WELCOME_BENEFITS_SELECTOR: &str = "onboarding-welcome-benefits";
+/// Debug selector / element id of the Appearance card.
+pub(crate) const APPEARANCE_CARD_SELECTOR: &str = "onboarding-appearance-card";
+/// Debug selector / element id of the Appearance card content.
+pub(crate) const APPEARANCE_CONTENT_SELECTOR: &str = "onboarding-appearance-content";
+/// Debug selector / element id of the Automation card.
+pub(crate) const AUTOMATION_CARD_SELECTOR: &str = "onboarding-automation-card";
+/// Debug selector / element id of the Automation card content.
+pub(crate) const AUTOMATION_CONTENT_SELECTOR: &str = "onboarding-automation-content";
+/// Debug selector / element id of the translation Connected card.
+pub(crate) const CONNECTED_CARD_SELECTOR: &str = "onboarding-connected-card";
+/// Debug selector / element id of the translation Recommended card.
+pub(crate) const RECOMMENDED_CARD_SELECTOR: &str = "onboarding-recommended-card";
+/// Debug selector / element id of the translation Available card.
+pub(crate) const AVAILABLE_CARD_SELECTOR: &str = "onboarding-available-card";
+/// Debug selector / element id of the translation Tip card.
+pub(crate) const TIP_CARD_SELECTOR: &str = "onboarding-tip-card";
+/// Debug selector / element id of the Done step's Next steps card.
+pub(crate) const NEXT_STEPS_CARD_SELECTOR: &str = "onboarding-next-steps-card";
+
+/// Stable selector for one model row's card.
+pub(crate) fn model_card_selector(id: &str) -> String {
+    format!("onboarding-model-card:{id}")
+}
+
+/// Stable selector for one translation section's heading rule.
+pub(crate) fn section_rule_selector(title: &str) -> String {
+    format!("onboarding-section-rule:{title}")
+}
+
+/// Legacy `scale::s`: the theme base font size drives font-adjacent
+/// geometry (ui/src/scale.rs). The kit's rem helpers are 16px-based,
+/// so a 10px design value would land at 7.5px with the 12px theme
+/// rem; use the legacy scale directly, as the layer rows do.
+fn legacy_px(cx: &App, base: f32) -> gpui_kit::Pixels {
+    px(base / 12.0 * f32::from(cx.theme().font_size))
+}
+
+/// Legacy inner card surface (ui/src/onboarding.rs:22-33): 6% white
+/// fill, 8% white 1px border, radius 8. Callers add the legacy
+/// padding (12 for welcome benefits, 8 for model rows, 10 for the
+/// preference/translation cards) and their internal gap.
+fn inner_card(cx: &App) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_col()
+        .rounded(legacy_px(cx, 8.0))
+        .border_1()
+        .border_color(inner_card_border())
+        .bg(inner_card_bg())
+}
+
+/// Legacy section heading rule (ui/src/onboarding.rs:44-54): a 1px
+/// 8%-white full-width rule, not the kit's default separator tone.
+fn section_rule() -> gpui_kit::Div {
+    div().h(px(1.)).w_full().bg(inner_card_border())
 }
 
 /// Provider ids partitioned for the translation step, in
@@ -157,10 +219,20 @@ impl OnboardingView {
                     .child("EasyScanlate \u{2014} manga / manhwa OCR, translation and inpainting."),
             )
             .child(
+                // Benefits card (ON-04, #350): the legacy welcome
+                // step wraps its three benefits in a 12px-padded
+                // inner card (ui/src/onboarding.rs:566-571).
+                inner_card(cx)
+                    .debug_selector(|| WELCOME_CARD_SELECTOR.to_string())
+                    .w_full()
+                    .p(legacy_px(cx, 12.0))
+                    .gap_2()
+                    .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_2()
+                    .debug_selector(|| WELCOME_BENEFITS_SELECTOR.to_string())
                     .child(div().text_sm().child(
                         "\u{2022} Downloads required models (OCR, styling, segmentation, inpainting)",
                     ))
@@ -170,6 +242,7 @@ impl OnboardingView {
                     .child(div().text_sm().child(
                         "\u{2022} Connect a translation service (optional \u{2014} you can skip this)",
                     )),
+                    ),
             )
             .child(
                 div()
@@ -197,10 +270,14 @@ impl OnboardingView {
         };
         let auto_values = [auto_style, auto_sfx, auto_inpaint];
 
-        let appearance = div()
+        // Appearance + Automation cards (ON-04, #350): the legacy
+        // preference step wraps each group in a 10px-padded inner
+        // card (ui/src/onboarding.rs:686-691,800-801).
+        let appearance_content = div()
             .flex()
             .flex_col()
             .gap_2()
+            .debug_selector(|| APPEARANCE_CONTENT_SELECTOR.to_string())
             .child(div().text_base().child("Appearance"))
             .child(
                 div()
@@ -252,15 +329,20 @@ impl OnboardingView {
                     .text_color(muted)
                     .child("Changes apply instantly \u{2014} you can fine-tune everything later in Settings."),
             );
+        let appearance = inner_card(cx)
+            .debug_selector(|| APPEARANCE_CARD_SELECTOR.to_string())
+            .p(legacy_px(cx, 10.0))
+            .child(appearance_content);
 
-        let mut automation = div()
+        let mut automation_content = div()
             .flex()
             .flex_col()
             .gap_2()
+            .debug_selector(|| AUTOMATION_CONTENT_SELECTOR.to_string())
             .child(div().text_base().child("Automation"));
         for (preference, value) in AutoPreference::ALL.into_iter().zip(auto_values.iter()) {
             let selector = preference.selector();
-            automation = automation.child(
+            automation_content = automation_content.child(
                 div()
                     .flex()
                     .items_center()
@@ -294,12 +376,16 @@ impl OnboardingView {
                     ),
             );
         }
-        automation = automation.child(
+        automation_content = automation_content.child(
             div()
                 .text_xs()
                 .text_color(muted)
                 .child("You can change these anytime in Settings."),
         );
+        let automation = inner_card(cx)
+            .debug_selector(|| AUTOMATION_CARD_SELECTOR.to_string())
+            .p(legacy_px(cx, 10.0))
+            .child(automation_content);
 
         div()
             .flex()
@@ -403,7 +489,15 @@ impl OnboardingView {
                 );
             }
             let row_debug_id = row.id.clone();
+            let card_id = row.id.clone();
+            // Per-model inner card (ON-04, #350): the legacy models
+            // step wraps each row in an 8px-padded card
+            // (ui/src/onboarding.rs:856-861).
             body = body.child(
+                inner_card(cx)
+                    .debug_selector(move || model_card_selector(&card_id))
+                    .p(legacy_px(cx, 8.0))
+                    .child(
                 div()
                     .flex()
                     .flex_col()
@@ -435,6 +529,7 @@ impl OnboardingView {
                         Progress::new(format!("onboarding-model-progress:{}", row.id))
                             .value(row.status.fraction() * 100.0),
                     ),
+                ),
             );
         }
 
@@ -620,6 +715,10 @@ impl OnboardingView {
             .map(|id| build_row(id))
             .collect();
 
+        // Translation sections (ON-04, #350): the legacy step wraps
+        // Connected / Recommended / Available and the Tip in
+        // 10px-padded inner cards, and each heading carries a
+        // full-width 8%-white rule (ui/src/onboarding.rs:985-1113).
         let mut body = div()
             .flex()
             .flex_col()
@@ -636,14 +735,20 @@ impl OnboardingView {
                             .text_color(muted)
                             .child("Connect a translation service to machine-translate your text \u{2014} optional, and you can skip it. You can also connect later from Settings \u{2192} Translation."),
                     ),
-            )
+            );
+
+        let mut connected_card = inner_card(cx)
+            .debug_selector(|| CONNECTED_CARD_SELECTOR.to_string())
+            .p(legacy_px(cx, 10.0))
+            .gap_1p5()
             .child(section_heading(
                 "Connected",
                 format!("{} connected", connected_rows.len()),
+                None,
                 cx,
             ));
         if connected_rows.is_empty() {
-            body = body.child(
+            connected_card = connected_card.child(
                 div()
                     .text_xs()
                     .text_color(muted)
@@ -651,16 +756,22 @@ impl OnboardingView {
             );
         } else {
             for row in &connected_rows {
-                body = body.child(self.render_provider_row(row, cx));
+                connected_card = connected_card.child(self.render_provider_row(row, cx));
             }
         }
+        body = body.child(connected_card);
 
         if !partition.recommended.is_empty() {
-            body = body.child(section_heading(
-                "Recommended",
-                format!("{} recommended", partition.recommended.len()),
-                cx,
-            ));
+            let mut recommended_card = inner_card(cx)
+                .debug_selector(|| RECOMMENDED_CARD_SELECTOR.to_string())
+                .p(legacy_px(cx, 10.0))
+                .gap_1p5()
+                .child(section_heading(
+                    "Recommended",
+                    format!("{} recommended", partition.recommended.len()),
+                    Some("Not sure where to start? Try one of these."),
+                    cx,
+                ));
             for id in &partition.recommended {
                 let Some(info) = RECOMMENDED.iter().find(|info| info.id == id.as_str()) else {
                     continue;
@@ -742,17 +853,23 @@ impl OnboardingView {
                 {
                     row_column = row_column.child(form);
                 }
-                body = body.child(row_column);
+                recommended_card = recommended_card.child(row_column);
             }
+            body = body.child(recommended_card);
         }
 
-        body = body.child(section_heading(
-            "Available",
-            format!("{} available", available_rows.len()),
-            cx,
-        ));
+        let mut available_card = inner_card(cx)
+            .debug_selector(|| AVAILABLE_CARD_SELECTOR.to_string())
+            .p(legacy_px(cx, 10.0))
+            .gap_1p5()
+            .child(section_heading(
+                "Available",
+                format!("{} available", available_rows.len()),
+                None,
+                cx,
+            ));
         if available_rows.is_empty() {
-            body = body.child(
+            available_card = available_card.child(
                 div()
                     .text_xs()
                     .text_color(muted)
@@ -760,14 +877,17 @@ impl OnboardingView {
             );
         } else {
             for row in &available_rows {
-                body = body.child(self.render_provider_row(row, cx));
+                available_card = available_card.child(self.render_provider_row(row, cx));
             }
         }
+        body = body.child(available_card);
 
+        // Tip card (ON-04, #350): legacy wraps the tip in the same
+        // 10px-padded inner card (ui/src/onboarding.rs:1082-1086).
         body.child(
-            div()
-                .flex()
-                .flex_col()
+            inner_card(cx)
+                .debug_selector(|| TIP_CARD_SELECTOR.to_string())
+                .p(legacy_px(cx, 10.0))
                 .gap_1()
                 .child(div().text_sm().child("Tip"))
                 .child(
@@ -795,7 +915,15 @@ impl OnboardingView {
                     .text_color(muted)
                     .child("Your models are ready and your preferences are saved. You can run this setup again anytime from Settings \u{2192} General."),
             )
+            // Next steps card (ON-04, #350): the legacy done step
+            // wraps the list in a 10px-padded card
+            // (ui/src/onboarding.rs:1038-1044).
             .child(
+                inner_card(cx)
+                    .debug_selector(|| NEXT_STEPS_CARD_SELECTOR.to_string())
+                    .w_full()
+                    .p(legacy_px(cx, 10.0))
+                    .child(
                 div()
                     .flex()
                     .flex_col()
@@ -813,21 +941,35 @@ impl OnboardingView {
                             .text_color(muted)
                             .child("\u{2022} Fine-tune anything in Settings \u{2014} appearance, OCR, inpaint"),
                     ),
+                    ),
             )
     }
 }
 
-/// Section heading row for the translation step (title plus a
-/// muted count, Translation tab precedent).
-fn section_heading(title: &'static str, count: String, cx: &mut App) -> impl IntoElement {
+/// Section heading for the translation step (title plus a muted
+/// count, Translation tab precedent), optionally followed by the
+/// section's description, and closed by the legacy full-width
+/// 8%-white rule (ui/src/onboarding.rs:44-54,985-1113).
+fn section_heading(
+    title: &'static str,
+    count: String,
+    description: Option<&'static str>,
+    cx: &mut App,
+) -> impl IntoElement {
     let muted = cx.theme().muted_foreground;
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(div().text_base().child(title))
-        .child(div().flex_1())
-        .child(div().text_xs().text_color(muted).child(count))
+    let mut heading = div().flex().flex_col().gap_1p5().child(
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().text_base().child(title))
+            .child(div().flex_1())
+            .child(div().text_xs().text_color(muted).child(count)),
+    );
+    if let Some(description) = description {
+        heading = heading.child(div().text_xs().text_color(muted).child(description));
+    }
+    heading.child(section_rule().debug_selector(move || section_rule_selector(title)))
 }
 
 #[cfg(test)]

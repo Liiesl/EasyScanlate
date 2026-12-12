@@ -69,6 +69,8 @@ pub(crate) const BACK_SELECTOR: &str = "onboarding-back";
 pub(crate) const SKIP_SELECTOR: &str = "onboarding-skip";
 /// Debug selector / element id of the wizard card surface.
 pub(crate) const CARD_SELECTOR: &str = "onboarding-card";
+/// Debug selector / element id of the scrollable step body.
+pub(crate) const STEP_BODY_SELECTOR: &str = "onboarding-step-body";
 
 /// Wizard card width: the legacy wizard card is a fixed 560px
 /// wide (ui/src/onboarding.rs:1209-1221).
@@ -709,6 +711,7 @@ impl Render for OnboardingView {
             .child(
                 div()
                     .id("onboarding-step-body")
+                    .debug_selector(|| STEP_BODY_SELECTOR.to_string())
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -826,6 +829,220 @@ mod tests {
             (f32::from(card.origin.y) - 40.0).abs() < 0.5,
             "card is vertically centered, got {:?}",
             card.origin
+        );
+    }
+
+    /// Acceptance (ON-04, #350): the wizard keeps the legacy inner
+    /// cards - 6% white fill, 8% white 1px border, radius 8, and the
+    /// legacy padding - around the welcome benefits, every model
+    /// row, Appearance/Automation, the translation sections plus
+    /// Tip, and Next steps; translation section headings keep their
+    /// full-width 8% rule (ui/src/onboarding.rs:22-33,44-54,
+    /// 566-571,686-691,800-801,856-861,985-1113,1038-1044).
+    #[gpui_kit::test]
+    fn inner_cards_and_section_rules_match_legacy(cx: &mut TestAppContext) {
+        use gpui_kit::{ScrollDelta, ScrollEvent, point};
+
+        use super::steps::{
+            APPEARANCE_CARD_SELECTOR, APPEARANCE_CONTENT_SELECTOR, AUTOMATION_CARD_SELECTOR,
+            AUTOMATION_CONTENT_SELECTOR, AVAILABLE_CARD_SELECTOR, CONNECTED_CARD_SELECTOR,
+            NEXT_STEPS_CARD_SELECTOR, RECOMMENDED_CARD_SELECTOR, TIP_CARD_SELECTOR,
+            WELCOME_BENEFITS_SELECTOR, WELCOME_CARD_SELECTOR, model_card_selector,
+            section_rule_selector,
+        };
+
+        let (view, _session, _settings, vcx) = mount_view(cx);
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        vcx.update(|window, cx| window.render_frame(cx));
+        // Legacy scale::s is base_px / 12 * ui_font_size; the theme
+        // rem is that size, so derive the expected insets from it
+        // instead of assuming the default 12pt.
+        let rem = vcx.update(|_window, cx| f32::from(cx.theme().font_size));
+        let welcome_inset = rem + 1.0;
+        let model_inset = 8.0 / 12.0 * rem + 1.0;
+        let card_inset = 10.0 / 12.0 * rem + 1.0;
+
+        let body = vcx
+            .debug_bounds(STEP_BODY_SELECTOR)
+            .expect("the step body is drawn");
+
+        // Welcome benefits: a full-width card with the legacy 12px
+        // padding inside its 1px border.
+        let welcome = vcx
+            .debug_bounds(WELCOME_CARD_SELECTOR)
+            .expect("the welcome benefits card is drawn");
+        assert_eq!(
+            f32::from(welcome.size.width),
+            f32::from(body.size.width),
+            "the welcome card fills the step body"
+        );
+        let benefits = vcx
+            .debug_bounds(WELCOME_BENEFITS_SELECTOR)
+            .expect("the welcome benefits content is drawn");
+        assert!(
+            (f32::from(benefits.origin.x) - f32::from(welcome.origin.x) - welcome_inset).abs()
+                < 0.5,
+            "the welcome card keeps its 12px padding + 1px border, got {:?} vs {:?}",
+            benefits.origin,
+            welcome.origin
+        );
+        assert!(
+            (f32::from(benefits.origin.y) - f32::from(welcome.origin.y) - welcome_inset).abs()
+                < 0.5,
+            "the welcome card keeps its 12px padding + 1px border, got {:?} vs {:?}",
+            benefits.origin,
+            welcome.origin
+        );
+
+        // Models: every row is an 8px-padded card.
+        view.update(vcx, |view, cx| {
+            view.downloads
+                .replace_rows(vec![test_row("a", DownloadStatus::NotStarted)]);
+            view.step = OnboardingStep::Models;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let body = vcx
+            .debug_bounds(STEP_BODY_SELECTOR)
+            .expect("the step body is drawn");
+        let model_card = vcx
+            .debug_bounds(Box::leak(model_card_selector("a").into_boxed_str()))
+            .expect("the model row card is drawn");
+        let model_row = vcx
+            .debug_bounds("onboarding-model-row:a")
+            .expect("the model row content is drawn");
+        assert_eq!(
+            f32::from(model_card.size.width),
+            f32::from(body.size.width),
+            "the model row card fills the step body"
+        );
+        assert!(
+            (f32::from(model_row.origin.x) - f32::from(model_card.origin.x) - model_inset)
+                .abs()
+                < 0.5,
+            "the model row card keeps its 8px padding + 1px border"
+        );
+        assert!(
+            (f32::from(model_row.origin.y) - f32::from(model_card.origin.y) - model_inset)
+                .abs()
+                < 0.5,
+            "the model row card keeps its 8px padding + 1px border"
+        );
+
+        // Preferences: Appearance and Automation are 10px-padded cards.
+        view.update(vcx, |view, cx| {
+            view.step = OnboardingStep::Preferences;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let body = vcx.debug_bounds(STEP_BODY_SELECTOR).expect("step body");
+        for (card_selector, content_selector) in [
+            (APPEARANCE_CARD_SELECTOR, APPEARANCE_CONTENT_SELECTOR),
+            (AUTOMATION_CARD_SELECTOR, AUTOMATION_CONTENT_SELECTOR),
+        ] {
+            let card = vcx
+                .debug_bounds(card_selector)
+                .expect("the preference card is drawn");
+            let content = vcx
+                .debug_bounds(content_selector)
+                .expect("the preference card content is drawn");
+            assert_eq!(
+                f32::from(card.size.width),
+                f32::from(body.size.width),
+                "{card_selector} fills the step body"
+            );
+            assert!(
+                (f32::from(content.origin.x) - f32::from(card.origin.x) - card_inset).abs()
+                    < 0.5,
+                "{card_selector} keeps its 10px padding + 1px border"
+            );
+            assert!(
+                (f32::from(content.origin.y) - f32::from(card.origin.y) - card_inset).abs()
+                    < 0.5,
+                "{card_selector} keeps its 10px padding + 1px border"
+            );
+        }
+
+        // Translation: section cards carry a 1px 8%-white heading
+        // rule spanning the card inside its 10px padding.
+        view.update(vcx, |view, cx| {
+            view.step = OnboardingStep::Translation;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let body = vcx.debug_bounds(STEP_BODY_SELECTOR).expect("step body");
+        for (card_selector, title) in [
+            (CONNECTED_CARD_SELECTOR, "Connected"),
+            (RECOMMENDED_CARD_SELECTOR, "Recommended"),
+        ] {
+            let card = vcx
+                .debug_bounds(card_selector)
+                .expect("the translation section card is drawn");
+            assert_eq!(
+                f32::from(card.size.width),
+                f32::from(body.size.width),
+                "{title} card fills the step body"
+            );
+            let rule = vcx
+                .debug_bounds(Box::leak(section_rule_selector(title).into_boxed_str()))
+                .expect("the section heading rule is drawn");
+            assert_eq!(
+                f32::from(rule.size.height),
+                1.0,
+                "{title} keeps its 1px heading rule"
+            );
+            assert!(
+                (f32::from(rule.size.width)
+                    - (f32::from(card.size.width) - 2.0 * card_inset))
+                    .abs()
+                    < 0.5,
+                "{title} heading rule spans the card inside its 10px padding"
+            );
+        }
+
+        // The sections below the fold appear once the body scrolls.
+        let body = vcx.debug_bounds(STEP_BODY_SELECTOR).expect("step body");
+        vcx.simulate_event(ScrollEvent {
+            position: body.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-2_000.0))),
+            ..Default::default()
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let available = vcx
+            .debug_bounds(AVAILABLE_CARD_SELECTOR)
+            .expect("the Available card is drawn after scrolling");
+        assert!(
+            vcx.debug_bounds(TIP_CARD_SELECTOR).is_some(),
+            "the Tip card is drawn after scrolling"
+        );
+        let rule = vcx
+            .debug_bounds(Box::leak(
+                section_rule_selector("Available").into_boxed_str(),
+            ))
+            .expect("the Available heading rule is drawn after scrolling");
+        assert_eq!(f32::from(rule.size.height), 1.0);
+        assert!(
+            (f32::from(rule.size.width)
+                - (f32::from(available.size.width) - 2.0 * card_inset))
+                .abs()
+                < 0.5,
+            "the Available heading rule spans the card inside its 10px padding"
+        );
+
+        // Done: the Next steps list is a 10px-padded card.
+        view.update(vcx, |view, cx| {
+            view.step = OnboardingStep::Done;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let body = vcx.debug_bounds(STEP_BODY_SELECTOR).expect("step body");
+        let next = vcx
+            .debug_bounds(NEXT_STEPS_CARD_SELECTOR)
+            .expect("the Next steps card is drawn");
+        assert_eq!(
+            f32::from(next.size.width),
+            f32::from(body.size.width),
+            "the Next steps card fills the step body"
         );
     }
 
