@@ -453,6 +453,11 @@ pub(crate) struct AppShell {
     /// translate bar's not-connected gear asks for Translation).
     /// None keeps the dialog's retained tab.
     pending_settings_tab: Option<SettingsTab>,
+    /// The translate bar's model-dropdown footer requested the
+    /// retained Manage Models dialog (RES-04, #449). Opened at
+    /// render-top above Settings, where the Root layer is
+    /// reachable.
+    pending_manage_models_open: bool,
     /// Series-tag persistence failures from the deferred background
     /// write (HM-01, #333), surfaced as notifications at render-top
     /// where the Root layer is reachable.
@@ -869,6 +874,7 @@ impl AppShell {
             pending_open_paths: Vec::new(),
             pending_settings_open: false,
             pending_settings_tab: None,
+            pending_manage_models_open: false,
             pending_series_notices: VecDeque::new(),
             file_drop_hovered: false,
             close_pending: None,
@@ -1014,10 +1020,12 @@ impl AppShell {
     /// request (#253) enters the same pending-open funnel as a
     /// Home open, so Ctrl+O opens a tab instead of replacing
     /// the requesting model; Settings opens the Root dialog.
-    /// Engine commands run inside the editor through its wiring
-    /// (#250), so no other event is staged here. The open funnel
-    /// is deferred to render because the subscription carries no
-    /// Window for building the tab editor.
+    /// RES-04's manage-models request opens that dialog with the
+    /// nested Manage Models dialog. Engine commands run inside
+    /// the editor through its wiring (#250), so no other event
+    /// is staged here. The open funnel is deferred to render
+    /// because the subscription carries no Window for building
+    /// the tab editor.
     fn on_project_command_event(&mut self, event: &ProjectCommandEvent, cx: &mut Context<Self>) {
         match event {
             ProjectCommandEvent::OpenProjectRequested { path } => {
@@ -1027,6 +1035,9 @@ impl AppShell {
             ProjectCommandEvent::OpenSettingsRequested { tab } => {
                 self.pending_settings_open = true;
                 self.pending_settings_tab = *tab;
+            }
+            ProjectCommandEvent::ManageModelsRequested => {
+                self.pending_manage_models_open = true;
             }
             _ => {}
         }
@@ -2367,7 +2378,10 @@ impl AppShell {
     }
 
     /// Open a settings request raised from Home (which has no Window)
-    /// at render-top, where the Root dialog layer is reachable.
+    /// at render-top, where the Root dialog layer is reachable. A
+    /// manage-models request (RES-04) raises Settings first when it
+    /// is closed, then opens the retained Manage Models dialog as
+    /// its nested dialog, matching the Settings sidebar action.
     fn process_pending_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending_settings_open {
             self.pending_settings_open = false;
@@ -2376,6 +2390,16 @@ impl AppShell {
                     .update(cx, |view, cx| view.select_tab(tab, cx));
             }
             self.open_settings(window, cx);
+        }
+        if self.pending_manage_models_open {
+            self.pending_manage_models_open = false;
+            if !self.settings_view.read(cx).is_open() {
+                self.open_settings(window, cx);
+            }
+            let settings_view = self.settings_view.clone();
+            settings_view.update(cx, |view, cx| {
+                view.open_manage_models(window, cx);
+            });
         }
     }
 
@@ -4497,6 +4521,45 @@ mod tests {
             settings_view.read_with(&vcx, |view, _cx| view.active_tab()),
             SettingsTab::Translation,
             "the dialog lands on the Translation tab"
+        );
+    }
+
+    /// Acceptance (RES-04, #449): the translate bar's model
+    /// dropdown footer reports the manage-models intent; the
+    /// shell raises the retained Settings dialog below the
+    /// retained Manage Models dialog instead of dropping the
+    /// footer action.
+    #[gpui_kit::test]
+    fn manage_models_request_opens_settings_and_the_nested_dialog(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::features::project::panels::results::ResultsPanelEvent;
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(&vcx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(&mut vcx, &shell_focus);
+        let editor = shell.read_with(&vcx, |shell, _cx| shell.active_project_editor().clone());
+        let settings_view = shell.read_with(&vcx, |shell, _cx| shell.settings_view.clone());
+        let manage_models =
+            settings_view.read_with(&vcx, |view, _cx| view.manage_models().clone());
+        assert!(!settings_view.read_with(&vcx, |view, _cx| view.is_open()));
+
+        let results = editor.read_with(&vcx, |editor, _cx| editor.results_panel().clone());
+        results.update(&mut vcx, |_panel, cx| {
+            cx.emit(ResultsPanelEvent::ManageModelsRequested);
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert!(
+            settings_view.read_with(&vcx, |view, _cx| view.is_open()),
+            "the footer request raises Settings below the nested dialog"
+        );
+        assert!(
+            manage_models.read_with(&vcx, |dialog, _cx| dialog.is_open()),
+            "the footer request opens Manage Models"
         );
     }
 

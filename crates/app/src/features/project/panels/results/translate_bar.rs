@@ -18,7 +18,11 @@
 //! reports an open-settings intent through the panel's event
 //! seam (the panel owns no settings dialog handle), so the
 //! editor can route it to the shell-owned Settings dialog on
-//! the Translation tab (RES-03, #448).
+//! the Translation tab (RES-03, #448). Likewise the model
+//! dropdown keeps the Iced footer row: "Manage models..."
+//! reports a manage-models intent through the same seam and
+//! the shell opens the retained Manage Models dialog above
+//! Settings (RES-04, #449).
 //!
 //! Dispatch is a seam, not an execution (issue #126 scope;
 //! runs are #133): the button reports through the handler
@@ -49,6 +53,11 @@ use crate::shell::theme::TEXT_LABEL;
 pub(crate) const TRANSLATE_BAR_SELECTOR: &str = "results-translate-bar";
 /// Debug selector wrapping the Translate button.
 pub(crate) const TRANSLATE_BUTTON_SELECTOR: &str = "results-translate-button";
+/// Debug selector wrapping the model combobox trigger.
+pub(crate) const TRANSLATE_MODEL_COMBOBOX_SELECTOR: &str = "results-translate-model-combobox";
+/// Debug selector wrapping the model dropdown's
+/// "Manage models..." footer row.
+pub(crate) const TRANSLATE_MANAGE_MODELS_SELECTOR: &str = "results-translate-manage-models";
 /// Debug selector wrapping the not-connected gear that opens
 /// Settings on the Translation tab.
 pub(crate) const TRANSLATE_SETTINGS_BUTTON_SELECTOR: &str = "results-translate-settings";
@@ -104,6 +113,7 @@ pub(crate) struct TranslateBar {
     can_translate: bool,
     on_translate: Rc<dyn Fn(&mut Window, &mut App) + 'static>,
     on_open_settings: Rc<dyn Fn(&mut Window, &mut App) + 'static>,
+    on_manage_models: Rc<dyn Fn(&mut Window, &mut App) + 'static>,
 }
 
 impl TranslateBar {
@@ -114,6 +124,7 @@ impl TranslateBar {
         can_translate: bool,
         on_translate: Rc<dyn Fn(&mut Window, &mut App) + 'static>,
         on_open_settings: Rc<dyn Fn(&mut Window, &mut App) + 'static>,
+        on_manage_models: Rc<dyn Fn(&mut Window, &mut App) + 'static>,
     ) -> Self {
         Self {
             connected,
@@ -122,6 +133,7 @@ impl TranslateBar {
             can_translate,
             on_translate,
             on_open_settings,
+            on_manage_models,
         }
     }
 }
@@ -173,14 +185,36 @@ impl RenderOnce for TranslateBar {
             return bar;
         }
         let handler = self.on_translate.clone();
+        let manage_handler = self.on_manage_models.clone();
         bar = bar.child(
-            div().flex_1().min_w_0().child(
-                Combobox::new(&self.model_state)
-                    .placeholder("Select a model...")
-                    .search_placeholder("Search models...")
-                    .small()
-                    .w_full(),
-            ),
+            div()
+                .debug_selector(|| TRANSLATE_MODEL_COMBOBOX_SELECTOR.to_string())
+                .flex_1()
+                .min_w_0()
+                .child(
+                    Combobox::new(&self.model_state)
+                        .placeholder("Select a model...")
+                        .search_placeholder("Search models...")
+                        .small()
+                        .w_full()
+                        .footer(move |_window, _cx| {
+                            let handler = manage_handler.clone();
+                            div()
+                                .debug_selector(|| TRANSLATE_MANAGE_MODELS_SELECTOR.to_string())
+                                .w_full()
+                                .child(
+                                    Button::new("results-translate-manage-models")
+                                        .ghost()
+                                        .small()
+                                        .label("Manage models…")
+                                        .w_full()
+                                        .on_click(move |_event, window, cx| {
+                                            handler(window, cx);
+                                        }),
+                                )
+                                .into_any_element()
+                        }),
+                ),
         );
         bar = bar.child(
             div()

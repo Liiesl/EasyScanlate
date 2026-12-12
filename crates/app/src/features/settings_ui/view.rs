@@ -323,7 +323,6 @@ impl SettingsView {
 
     /// Whether this shell's dialog is currently open on the
     /// Root layer.
-    #[cfg(test)]
     pub(crate) fn is_open(&self) -> bool {
         self.dialog_id.is_some()
     }
