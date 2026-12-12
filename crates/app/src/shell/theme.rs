@@ -819,7 +819,8 @@ mod tests {
     use gpui_kit::component::Theme;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        ParentElement as _, Styled as _, TestAppContext, VisualTestContext, div, px,
+        InteractiveElement as _, ParentElement as _, Styled as _, TestAppContext,
+        VisualTestContext, div, px,
     };
 
     use crate::shell::theme::{
