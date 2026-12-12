@@ -33,8 +33,12 @@
 //! entities they build, so the editor's retained panel
 //! handles are refreshed to the restored panels after a
 //! load. dump_dock_state / restore_dock_state are the
-//! serialize seam; writing the snapshot to disk (debounced,
-//! per the Dock guide) belongs to the open/save issue.
+//! serialize seam; dock_layout.rs writes the snapshot per
+//! project (debounced after DockEvent::LayoutChanged, per the
+//! Dock guide) under the settings config dir and restores it
+//! when the model records an existing .mmtl path. The state's
+//! schema version is checked on restore; a mismatch or an
+//! unreadable file leaves the default arrangement.
 //!
 //! The Viewer panel body replaced in place by issue
 //! #132 (static PageList over the basic PageCache) is
@@ -56,8 +60,9 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
@@ -76,6 +81,7 @@ use easyscanlate_model::{EntryId, ImageId};
 use easyscanlate_translation_session::{TranslationSession, TranslationSessionEvent};
 
 use super::commands::{EditorViewMode, PROJECT_EDITOR_KEY_CONTEXT, ProjectCommandEvent};
+use super::dock_layout::DockLayoutStore;
 use super::edit_session::PanelEditSession;
 use super::engine_wiring::EngineWiring;
 use super::layout::{self, DefaultLayoutSizes};
@@ -135,6 +141,12 @@ pub(crate) const DOCK_AREA_ID: &str = "project-editor-dock";
 /// changes incompatibly; restore refuses other versions and
 /// installs the default arrangement instead.
 pub(crate) const DOCK_SCHEMA_VERSION: usize = 1;
+
+/// Quiet period between the last Dock layout change and the
+/// per-project snapshot write. A drag or resize emits a burst
+/// of LayoutChanged events; only the settled layout reaches
+/// disk.
+const DOCK_LAYOUT_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
 
 /// Stable persisted name of the Viewer panel.
 pub(crate) const VIEWER_PANEL_NAME: &str = "ViewerPanel";
@@ -1567,9 +1579,30 @@ pub(crate) struct ProjectEditor {
     /// intake; cleared on mode switch/exit/reset.
     manual_selections: Vec<ManualSpan>,
     /// Last serialized layout: dumped at construction and on
-    /// every DockEvent::LayoutChanged (in-memory only; disk
-    /// persistence debouncing lands with open/save).
+    /// every DockEvent::LayoutChanged, then written to the
+    /// per-project file after a short quiet period.
     dock_state: Option<DockAreaState>,
+    /// Per-project persisted layout store (the settings
+    /// config dir in production, an explicit test root in the
+    /// layout tests).
+    dock_layouts: DockLayoutStore,
+    /// The project path this editor's Dock is bound to. None
+    /// until the model records an existing .mmtl path; a path
+    /// change queues the new project's restore.
+    layout_path: Option<PathBuf>,
+    /// The model's last observed .mmtl path, existing or not;
+    /// lets sync_layout_binding skip repeat disk probes on
+    /// unrelated model events (pipelines notify per entry).
+    observed_layout_path: Option<PathBuf>,
+    /// Path whose saved layout is owed a restore at
+    /// render-top (the model observer carries no Window).
+    pending_layout_restore: Option<PathBuf>,
+    /// True while restore_dock_state runs, so the load's own
+    /// LayoutChanged echo does not schedule another write.
+    restoring_layout: bool,
+    /// Retained debounce timer for the pending snapshot
+    /// write; replacing it restarts the quiet period.
+    _layout_save_task: Option<Task<()>>,
     _model_observation: Subscription,
     _dock_subscription: Subscription,
     /// Results-selection forwarding to the Styling panel:
@@ -1742,6 +1775,24 @@ impl ProjectEditor {
         });
         let styling_panel = make_styling_panel(window, &model, cx);
 
+        // Per-project layout persistence (#299): an editor
+        // built for an already-pathed model restores that
+        // project's snapshot; later opens bind through the
+        // model observer. Only a real .mmtl (an existing file)
+        // is restorable, so fresh/fake test models stay in
+        // memory.
+        let dock_layouts = DockLayoutStore::config();
+        let observed_layout_path = model.read(cx).mmtl_path().map(Path::to_path_buf);
+        let layout_path = observed_layout_path
+            .as_deref()
+            .filter(|path| path.exists())
+            .map(Path::to_path_buf);
+        let saved = saved.or_else(|| {
+            layout_path
+                .as_deref()
+                .and_then(|path| dock_layouts.load(path))
+        });
+
         let restored = match saved.filter(|s| s.version == Some(DOCK_SCHEMA_VERSION)) {
             Some(state) => {
                 *sink.borrow_mut() = CreatedPanels::default();
@@ -1775,11 +1826,16 @@ impl ProjectEditor {
         let styling_panel = created.styling.unwrap_or(styling_panel);
 
         let dock_state = Some(dock_area.read(cx).dump(cx));
-        let model_observation = cx.observe(&model, |_this, _model, cx| cx.notify());
+        let model_observation = cx.observe(&model, |this, _model, cx| {
+            this.sync_layout_binding(cx);
+            cx.notify();
+        });
         let dock_subscription =
-            cx.subscribe(&dock_area, |this, area, event: &DockEvent, cx| {
+            cx.subscribe(&dock_area, |this, _area, event: &DockEvent, cx| {
                 if matches!(event, DockEvent::LayoutChanged) {
-                    this.dock_state = Some(area.read(cx).dump(cx));
+                    let state = this.dump_dock_state(cx);
+                    this.dock_state = Some(state);
+                    this.schedule_dock_layout_save(cx);
                 }
             });
         let results_selection = subscribe_results_selection(&results_panel, cx);
@@ -1963,6 +2019,12 @@ impl ProjectEditor {
             manual_prev_view_mode: None,
             manual_selections: Vec::new(),
             dock_state,
+            dock_layouts,
+            layout_path,
+            observed_layout_path,
+            pending_layout_restore: None,
+            restoring_layout: false,
+            _layout_save_task: None,
             _model_observation: model_observation,
             _dock_subscription: dock_subscription,
             _results_selection: results_selection,
@@ -3046,6 +3108,79 @@ impl ProjectEditor {
         );
         self.dock_state = Some(self.dock_area.read(cx).dump(cx));
     }
+
+    /// Bind layout persistence to the model's current `.mmtl`
+    /// path. Only a real project file is persisted (a fresh or
+    /// fake path has no layout); a path this Dock is not bound
+    /// to yet queues its restore for the next render, because
+    /// the observer callback carries no Window.
+    fn sync_layout_binding(&mut self, cx: &mut Context<Self>) {
+        let observed = self.model.read(cx).mmtl_path().map(Path::to_path_buf);
+        if observed == self.observed_layout_path {
+            return;
+        }
+        self.observed_layout_path = observed;
+        let path = self
+            .observed_layout_path
+            .as_deref()
+            .filter(|path| path.exists())
+            .map(Path::to_path_buf);
+        if path == self.layout_path {
+            return;
+        }
+        self.layout_path = path.clone();
+        self.pending_layout_restore = path;
+        // A queued write belongs to the previous project; the
+        // new binding supersedes it.
+        self._layout_save_task = None;
+    }
+
+    /// Restore the layout persisted for the path bound since
+    /// the last frame, before the Dock paints. A state whose
+    /// schema version does not match falls back to the default
+    /// arrangement inside restore_dock_state; a missing or
+    /// corrupt file keeps the current (default) arrangement.
+    fn apply_pending_layout_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.pending_layout_restore.take() else {
+            return;
+        };
+        let Some(state) = self.dock_layouts.load(&path) else {
+            return;
+        };
+        self.restoring_layout = true;
+        self.restore_dock_state(state, window, cx);
+        self.restoring_layout = false;
+        // The load rewrote the live tree and re-dumped it; that
+        // echo must not be written back or re-scheduled.
+        self._layout_save_task = None;
+    }
+
+    /// Debounce the snapshot write: every LayoutChanged restarts
+    /// the quiet period, and only the settled state reaches
+    /// disk. The write itself runs on the background executor
+    /// so a slow filesystem never blocks the frame.
+    fn schedule_dock_layout_save(&mut self, cx: &mut Context<Self>) {
+        if self.restoring_layout {
+            return;
+        }
+        let Some(path) = self.layout_path.clone() else {
+            return;
+        };
+        let Some(state) = self.dock_state().cloned() else {
+            return;
+        };
+        let store = self.dock_layouts.clone();
+        self._layout_save_task = Some(cx.spawn(async move |_this, cx| {
+            cx.background_executor()
+                .timer(DOCK_LAYOUT_SAVE_DEBOUNCE)
+                .await;
+            // Best-effort: a failed write keeps the previous
+            // snapshot and must not interrupt editing.
+            let _ = cx
+                .background_spawn(async move { store.save(&path, &state) })
+                .await;
+        }));
+    }
 }
 
 impl Focusable for ProjectEditor {
@@ -3055,7 +3190,11 @@ impl Focusable for ProjectEditor {
 }
 
 impl Render for ProjectEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A project's persisted layout is restored before the
+        // Dock paints; the model observer only flags it because
+        // it carries no Window.
+        self.apply_pending_layout_restore(window, cx);
         // The Iced shell is a padded card grid. The rail + Start OCR
         // row belong to the centre Viewer column now, so the editor
         // root is just the 4px outer frame (with the 6px card margins,
@@ -3124,6 +3263,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
 
     use easyscanlate_mmtl::InpaintImageData;
     use easyscanlate_model::{ModelEvent, Project};
@@ -3142,6 +3282,7 @@ mod tests {
         STYLING_PANEL_SELECTOR, VIEWER_PANEL_NAME, VIEWER_PANEL_SELECTOR, ViewerPanelEvent,
     };
     use crate::bootstrap::init_app;
+    use crate::features::project::dock_layout::{DockLayoutStore, layout_file_in_root};
     use crate::features::project::fake::populate_fake_project;
     use crate::features::project::io::{
         InpaintSavePayload, load_project_from_disk, save_project_to_disk,
@@ -3219,6 +3360,54 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
+    }
+
+    /// Serial number so the Dock-layout persistence test never
+    /// shares a scratch dir with another test.
+    static LAYOUT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    /// Unique scratch dir for the Dock-layout persistence test,
+    /// removed best-effort by the caller.
+    fn layout_temp_dir(tag: &str) -> PathBuf {
+        let n = LAYOUT_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-editor-layout-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    /// The tab drag that moves Results into the Viewer group
+    /// (the edit a real tab drop applies), so the persisted
+    /// layout differs from the default order.
+    fn redock_results_beside_viewer(editor: &Entity<ProjectEditor>, vcx: &mut VisualTestContext) {
+        vcx.update(|window, cx| {
+            let (results_id, viewer_node) = editor.update(cx, |editor, cx| {
+                let results_id = PanelId::from(editor.results_panel().entity_id());
+                let viewer_id = PanelId::from(editor.viewer_panel().entity_id());
+                let area = editor.dock_area().read(cx);
+                let tree = area.layout(DockPlacement::Center).expect("center tree");
+                (results_id, tree.find_panel_node(viewer_id).expect("viewer node"))
+            });
+            editor.update(cx, |editor, cx| {
+                editor.dock_area().update(cx, |area, cx| {
+                    area.move_panel(
+                        results_id,
+                        InsertTarget::Tabs {
+                            node: viewer_node,
+                            ix: None,
+                            activate: true,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            });
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
     }
 
     /// Leak a runtime selector for debug_bounds, which needs a
@@ -3492,6 +3681,109 @@ mod tests {
         assert_all_panels_drawn(cx);
         let state = editor.read_with(cx, |e, cx| e.dump_dock_state(cx));
         assert_eq!(panel_names(&state), default_names());
+    }
+
+    /// Acceptance (#299): a moved panel layout is debounced to
+    /// a per-project file under the layout store, reopening the
+    /// same project restores it, and a snapshot from another
+    /// schema version falls back to the default arrangement.
+    #[gpui_kit::test]
+    fn dock_layout_persists_and_restores_per_project(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let dir = layout_temp_dir("roundtrip");
+        let store_root = dir.join("layouts");
+        let project = dir.join("chapter.mmtl");
+        std::fs::write(&project, b"fixture").expect("project fixture");
+
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let (editor, vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        editor.update(vcx, |editor, _cx| {
+            editor.dock_layouts = DockLayoutStore::in_root(store_root.clone());
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        // Finishing an open (the model records the .mmtl path)
+        // binds persistence without changing the default layout.
+        model.update(vcx, |model, cx| model.mark_saved(project.clone(), cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        redock_results_beside_viewer(&editor, vcx);
+
+        // The move's LayoutChanged starts the debounce: no file
+        // until the quiet period passes, then the settled
+        // snapshot lands.
+        let file = layout_file_in_root(&store_root, &project);
+        assert!(
+            !file.exists(),
+            "the snapshot is debounced, not written on the event"
+        );
+        vcx.executor().advance_clock(Duration::from_millis(600));
+        vcx.run_until_parked();
+
+        let saved: DockAreaState =
+            serde_json::from_slice(&std::fs::read(&file).expect("snapshot written"))
+                .expect("snapshot parses");
+        assert_eq!(saved.version, Some(DOCK_SCHEMA_VERSION));
+        let moved_names = vec![
+            LAYERS_PANEL_NAME.to_string(),
+            VIEWER_PANEL_NAME.to_string(),
+            RESULTS_PANEL_NAME.to_string(),
+            STYLING_PANEL_NAME.to_string(),
+        ];
+        assert_eq!(
+            panel_names(&saved),
+            moved_names,
+            "the moved arrangement is what reached disk"
+        );
+
+        // Reopen: a fresh editor bound to the same project path
+        // restores the saved arrangement.
+        let reopened_model = cx.new(|_| ProjectModel::new(Project::new()));
+        let (reopened, rcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, reopened_model.clone(), cx));
+        reopened.update(rcx, |editor, _cx| {
+            editor.dock_layouts = DockLayoutStore::in_root(store_root.clone());
+        });
+        reopened_model.update(rcx, |model, cx| model.mark_saved(project.clone(), cx));
+        rcx.update(|window, cx| window.render_frame(cx));
+        rcx.run_until_parked();
+        reopened.read_with(rcx, |editor, cx| {
+            assert_eq!(
+                panel_names(&editor.dump_dock_state(cx)),
+                moved_names,
+                "the reopened editor restored the saved layout"
+            );
+        });
+
+        // A snapshot from another schema version is refused:
+        // the next open installs the default arrangement.
+        let mut foreign = reopened.read_with(rcx, |editor, cx| editor.dump_dock_state(cx));
+        foreign.version = Some(DOCK_SCHEMA_VERSION + 99);
+        DockLayoutStore::in_root(store_root.clone())
+            .save(&project, &foreign)
+            .expect("seed foreign layout");
+
+        let stale_model = cx.new(|_| ProjectModel::new(Project::new()));
+        let (stale, scx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, stale_model.clone(), cx));
+        stale.update(scx, |editor, _cx| {
+            editor.dock_layouts = DockLayoutStore::in_root(store_root.clone());
+        });
+        stale_model.update(scx, |model, cx| model.mark_saved(project.clone(), cx));
+        scx.update(|window, cx| window.render_frame(cx));
+        scx.run_until_parked();
+        stale.read_with(scx, |editor, cx| {
+            assert_eq!(
+                panel_names(&editor.dump_dock_state(cx)),
+                default_names(),
+                "a foreign schema version falls back to the default arrangement"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn click_selector(cx: &mut VisualTestContext, selector: &'static str) {
