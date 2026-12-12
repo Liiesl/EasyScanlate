@@ -1121,11 +1121,16 @@ mod tests {
             );
         });
 
+        let target_profile = run.read_with(vcx, |run, _cx| {
+            run.target()
+                .map(|target| target.target_profile_name.clone())
+                .expect("retained target")
+        });
         model.read_with(vcx, |model, _cx| {
             let project = model.project();
             let profile_id = project
                 .profiles
-                .find_by_name("Korean(auto)")
+                .find_by_name(&target_profile)
                 .expect("target profile");
             let profile = project
                 .profiles
