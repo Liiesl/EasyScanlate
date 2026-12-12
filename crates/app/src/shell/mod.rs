@@ -3595,6 +3595,32 @@ mod tests {
         (VisualTestContext::from_window(handle, cx), shell)
     }
 
+    /// Draw a just-opened dialog's entrance to rest so its painted
+    /// bounds and accessibility registration are stable (DL-02/DL-03).
+    fn settle_dialog(vcx: &mut gpui_kit::VisualTestContext, cx: &mut TestAppContext) {
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+    }
+
+    /// Labels of the dialogs registered in the last painted frame;
+    /// the dialog builder stores its plain-text title there
+    /// (gpui-component dialog.rs accessible_title).
+    fn dialog_labels(vcx: &mut gpui_kit::VisualTestContext) -> Vec<String> {
+        vcx.update(|window, _cx| {
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|node| node.role() == Some(gpui_kit::Role::Dialog))
+                .filter_map(|node| node.label().map(str::to_owned))
+                .collect()
+        })
+    }
+
     fn create_document_tab(
         cx: &mut gpui_kit::VisualTestContext,
         shell_focus: &gpui_kit::FocusHandle,
@@ -4755,6 +4781,115 @@ mod tests {
             shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
             1,
             "cancel keeps the dirty tab (and the window)"
+        );
+    }
+
+    /// DL-03 (#428): the dirty-close dialog keeps Iced's copy
+    /// (confirm_close.rs:74-79) - the question quotes a single tab
+    /// name, a batch counts the blocking tabs and lists one quoted
+    /// row per tab, and the consequence line follows both. The
+    /// dialog's accessibility label pins the question text; the
+    /// painted body pins the listing and the consequence line.
+    #[gpui_kit::test]
+    fn close_dialog_quotes_the_tab_and_lists_every_blocking_tab(cx: &mut TestAppContext) {
+        use std::path::PathBuf;
+
+        use gpui_kit::{Modifiers, MouseButton};
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+
+        create_document_tab(&mut vcx, &shell_focus);
+        let first_model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("first tab model exists");
+        first_model.update(cx, |model, cx| {
+            model.mark_saved(PathBuf::from("chapter.mmtl"), cx);
+            let _ = model.set_series(Some("Dirty Series".to_owned()), cx);
+        });
+        cx.run_until_parked();
+        let first_title = shell.read_with(cx, |shell, cx| shell.document_tabs[0].title(cx));
+
+        assert!(!vcx.simulate_close(), "dirty window close must block");
+        settle_dialog(&mut vcx, cx);
+
+        assert_eq!(
+            dialog_labels(&mut vcx),
+            [format!("Save changes to \"{first_title}\"?")],
+            "one tab is named in quotes in the question"
+        );
+        let body = vcx
+            .debug_bounds(super::close_guard::CLOSE_BODY_SELECTOR)
+            .expect("close dialog body is drawn");
+        let consequence = vcx
+            .debug_bounds(super::close_guard::CLOSE_CONSEQUENCE_SELECTOR)
+            .expect("the consequence line is drawn");
+        assert!(
+            consequence.top() >= body.top() && consequence.bottom() <= body.bottom(),
+            "the consequence line lives in the body: body {body:?}, line {consequence:?}"
+        );
+        assert_eq!(
+            selector_bounds(&mut vcx, super::close_guard::close_tab_row_selector(0)),
+            None,
+            "a single target needs no per-tab row"
+        );
+
+        let cancel = vcx
+            .debug_bounds(super::close_guard::CLOSE_CANCEL_SELECTOR)
+            .expect("Cancel is drawn");
+        vcx.simulate_mouse_down(cancel.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(cancel.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        settle_dialog(&mut vcx, cx);
+
+        // A second dirty tab: the batch counts the targets and lists
+        // one quoted row per tab instead of joining names in a sentence.
+        create_document_tab(&mut vcx, &shell_focus);
+        let second_model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(1))
+            .expect("second tab model exists");
+        second_model.update(cx, |model, cx| {
+            model.mark_saved(PathBuf::from("chapter-2.mmtl"), cx);
+            let _ = model.set_series(Some("Dirty Series".to_owned()), cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            first_model.read_with(cx, |model, _cx| model.is_dirty())
+                && second_model.read_with(cx, |model, _cx| model.is_dirty()),
+            "both tabs are dirty"
+        );
+
+        vcx.update(|window, cx| {
+            shell_focus.dispatch_action(&super::commands::CloseAllTabs, window, cx);
+        });
+        cx.run_until_parked();
+        settle_dialog(&mut vcx, cx);
+
+        assert_eq!(
+            dialog_labels(&mut vcx),
+            [String::from("Save changes to 2 tabs?")],
+            "a batch counts the blocking tabs"
+        );
+        let first_row = selector_bounds(&mut vcx, super::close_guard::close_tab_row_selector(0))
+            .expect("first per-tab row is drawn");
+        let second_row = selector_bounds(&mut vcx, super::close_guard::close_tab_row_selector(1))
+            .expect("second per-tab row is drawn");
+        assert!(
+            second_row.top() > first_row.top(),
+            "per-tab rows stack: {first_row:?}, {second_row:?}"
+        );
+        assert_eq!(
+            selector_bounds(&mut vcx, super::close_guard::close_tab_row_selector(2)),
+            None,
+            "one row per blocking tab"
+        );
+        let consequence = vcx
+            .debug_bounds(super::close_guard::CLOSE_CONSEQUENCE_SELECTOR)
+            .expect("the consequence line follows the listing");
+        assert!(
+            consequence.top() > second_row.top(),
+            "the consequence line sits under the listing: row {second_row:?}, line {consequence:?}"
         );
     }
 
