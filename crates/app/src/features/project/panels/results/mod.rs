@@ -54,9 +54,12 @@
 //! The controls slice (#126) mounts on this panel: the
 //! header mode switch (Edit/Translate in modes.rs), the
 //! profile picker in Edit mode and base/target pickers in
-//! Translate mode (controls.rs), and the translate bar
+//! Translate mode (controls.rs), the "+ New Profile" action
+//! beside the Edit-mode picker (#268), and the translate bar
 //! (translate_bar.rs) pinned under the list in Translate
-//! mode. Panel-local state for that slice - mode,
+//! mode. The create action names, creates, and selects the
+//! profile through the model and reports the legacy status
+//! line. Panel-local state for that slice - mode,
 //! translate_lang, base/target selection, the retained
 //! picker states, and the shared session handle - lives
 //! here; the editor reads it back through the handle when
@@ -81,6 +84,7 @@ use std::rc::Rc;
 use easyscanlate_model::{EntryId, ModelEvent, ProfileId};
 use easyscanlate_translation_session::{ModelGroup, TranslationSession};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::combobox::{ComboboxEvent, ComboboxState};
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::scroll::Scrollbar;
@@ -127,6 +131,8 @@ const RESULTS_LIST_ID: &str = "results-entries";
 const EMPTY_TEXT: &str = "No entries yet.";
 /// Debug selector for the Edit-mode profile picker wrapper.
 pub(crate) const PROFILE_PICKER_SELECTOR: &str = "results-profile-picker";
+/// Debug selector wrapping the Edit-mode "+ New Profile" action.
+pub(crate) const NEW_PROFILE_SELECTOR: &str = "results-new-profile";
 /// Debug selector for the translate-mode base picker wrapper.
 pub(crate) const BASE_PICKER_SELECTOR: &str = "results-base-picker";
 /// Debug selector for the translate-mode target picker wrapper.
@@ -243,6 +249,13 @@ fn current_model_selection(
     }
     let value = ModelValue::new(provider_id, model_id);
     controls::model_value_present(groups, &value).then_some(value)
+}
+
+/// Legacy status line after the "+ New Profile" action
+/// (`src/app/profile.rs` `handle_create`): the new profile is
+/// selected, then reported as `Profile: {name} (created)`.
+pub(crate) fn profile_created_status(name: &str) -> String {
+    format!("Profile: {name} (created)")
 }
 
 impl ResultsPanel {
@@ -766,6 +779,28 @@ impl ResultsPanel {
         self.set_translate_lang(lang, cx);
     }
 
+    /// The Edit-mode "+ New Profile" action (legacy
+    /// `UiEvent::ProfileCreate` -> `profile::handle_create`):
+    /// commit any open edit draft first (it belongs to the
+    /// pre-create selected profile), create a fresh
+    /// empty profile under the model's next available name,
+    /// select it on the shared model, and report the legacy
+    /// status wording. Returns the new profile id; the model
+    /// events rebuild the row snapshot and the sync guard
+    /// re-aligns the picker by value.
+    pub(crate) fn create_profile(&mut self, cx: &mut Context<Self>) -> ProfileId {
+        self.commit_edit_session_deferred(cx);
+        let name = self.model.read(cx).project().profiles.next_available_name();
+        let id = self.model.update(cx, |model, cx| {
+            let id = model.create_profile(name.as_str(), cx);
+            model.select_profile(id, cx);
+            model.set_status(profile_created_status(&name), cx);
+            id
+        });
+        cx.notify();
+        id
+    }
+
     /// Profile picker commitment: commit any open edit
     /// draft first (it belongs to the pre-pick selected
     /// profile), then select on the shared model. The
@@ -1137,6 +1172,24 @@ impl Render for ResultsPanel {
                                     .small()
                                     .w_full(),
                             ),
+                    )
+                    .child(
+                        // Legacy "+ New Profile" footer of the
+                        // profile dropdown (#268): the Select
+                        // family has no footer slot, so the
+                        // action sits beside the picker with the
+                        // legacy wording and behavior.
+                        div()
+                            .debug_selector(|| NEW_PROFILE_SELECTOR.to_string())
+                            .child(
+                                Button::new("results-new-profile")
+                                    .ghost()
+                                    .small()
+                                    .label("+ New Profile")
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.create_profile(cx);
+                                    })),
+                            ),
                     ),
             );
         } else if has_images {
@@ -1322,8 +1375,8 @@ mod tests {
     use super::controls::ModelValue;
     use super::translate_bar::{TRANSLATE_BUTTON_SELECTOR, TranslatePayload};
     use super::{
-        RESULTS_PANEL_SELECTOR, ResultsPanel, ResultsPanelEvent, ResultsPanelMode,
-        TargetProfileSelection, entry_row_selector,
+        NEW_PROFILE_SELECTOR, RESULTS_PANEL_SELECTOR, ResultsPanel, ResultsPanelEvent,
+        ResultsPanelMode, TargetProfileSelection, entry_row_selector, profile_created_status,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
@@ -1736,6 +1789,79 @@ mod tests {
             Some(ModelValue::new(provider, other)),
             "the model combobox reflects the session selection"
         );
+    }
+
+    /// Acceptance (#268): the Edit-mode "+ New Profile"
+    /// action creates and selects a fresh profile through
+    /// the model with the legacy status wording, the profile
+    /// picker shows it, and it can be picked as the
+    /// translation target (and lands in the dispatch
+    /// payload) once the base is a different profile.
+    #[gpui_kit::test]
+    fn new_profile_action_creates_selects_and_targets(cx: &mut TestAppContext) {
+        let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let session = session_on(cx);
+        let (panel, mut vcx) = panel_with_session_on(cx, model.clone(), session);
+        draw(&mut vcx);
+
+        let bounds = vcx
+            .debug_bounds(NEW_PROFILE_SELECTOR)
+            .expect("new profile action drawn in Edit mode");
+        vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        draw(&mut vcx);
+
+        let (count, created, selected_name, status) = model.update(cx, |model, _cx| {
+            let project = model.project();
+            (
+                project.profiles.len(),
+                project.profiles.selected_id(),
+                project.profiles.selected().name.clone(),
+                model.status().to_string(),
+            )
+        });
+        assert_eq!(count, 2, "the action adds one profile");
+        assert_eq!(selected_name, "Profile 1", "the new profile is selected");
+        assert_eq!(
+            status,
+            "Profile: Profile 1 (created)",
+            "legacy create status wording"
+        );
+        assert_eq!(status, profile_created_status("Profile 1"));
+
+        let profile_select = panel.update(cx, |panel, _cx| panel.profile_select().clone());
+        let shown = profile_select.update(cx, |state, _cx| state.selected_value().copied());
+        assert_eq!(
+            shown,
+            Some(created),
+            "the profile picker shows the new profile"
+        );
+
+        // Translate target: keep a different base and target the
+        // created profile; the picker resolves it and the
+        // dispatch payload carries it.
+        panel.update(cx, |panel, cx| {
+            panel.set_mode(ResultsPanelMode::Translate, cx);
+            panel.apply_base_pick(ProfileId(0), cx);
+            panel.apply_target_pick(TargetProfileSelection::Existing(created), cx);
+        });
+        cx.run_until_parked();
+        draw(&mut vcx);
+        let (base, target) = panel.update(cx, |panel, cx| {
+            (panel.base_profile(cx), panel.target_profile(cx))
+        });
+        assert_eq!(base, Some(ProfileId(0)));
+        assert_eq!(
+            target,
+            TargetProfileSelection::Existing(created),
+            "the created profile is the translation target"
+        );
+        let payload = panel
+            .update(cx, |panel, cx| panel.translate_payload(cx))
+            .expect("connected session offers a dispatch payload");
+        assert_eq!(payload.base, Some(ProfileId(0)));
+        assert_eq!(payload.target, TargetProfileSelection::Existing(created));
     }
 
     /// Acceptance (#126): a model pick writes provider+model
