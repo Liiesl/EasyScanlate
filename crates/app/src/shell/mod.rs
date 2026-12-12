@@ -2456,11 +2456,21 @@ impl AppShell {
     /// opened with TitleBar::window_options(), so no native title bar
     /// exists behind it (ADR-0001 P0-02/D8).
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        ShellTitleBar::new(self.settings_focus.clone())
-            .tabs(self.render_tab_bar(cx))
+        let mut title_bar = ShellTitleBar::new(self.settings_focus.clone())
             .on_settings_click(cx.listener(|this, _event, window, cx| {
                 this.open_settings(window, cx);
-            }))
+            }));
+        // Chrome-blocking setup (legacy Iced passes no tab bar while
+        // onboarding is mandatory): keep the title bar and its
+        // Settings control, drop the tab strip until setup completes.
+        // test-ui bypasses the onboarding gate entirely (render
+        // dispatch), so it keeps the strip.
+        let onboarding_hosted =
+            self.test_ui_view.is_none() && self.gated_active_view() == ActiveView::Onboarding;
+        if !onboarding_hosted {
+            title_bar = title_bar.tabs(self.render_tab_bar(cx));
+        }
+        title_bar
     }
 
     /// Open the settings dialog through the window's Root layer
@@ -3083,6 +3093,7 @@ mod tests {
         // Production init sequence first, as in the test above.
         cx.update(init_app);
         let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        shell.update(cx, |shell, cx| shell.set_onboarding_completed_override(true, cx));
         cx.update(|window, cx| window.render_frame(cx));
 
         assert_eq!(
@@ -3308,6 +3319,45 @@ mod tests {
         assert!(
             f32::from(tab.size.width) <= f32::from(super::tab_bar::MAX_TAB_WIDTH),
             "document tab width stays capped at narrow width"
+        );
+    }
+
+    /// Acceptance (ON-02): the legacy wizard is chrome-blocking -
+    /// Iced hides the tab strip while setup is mandatory. The title
+    /// bar and its Settings control stay, the tab strip (Home entry,
+    /// document tabs, New Tab) is not drawn, and completing setup
+    /// restores it.
+    #[gpui_kit::test]
+    fn onboarding_hides_the_tab_strip(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        shell.update(cx, |shell, cx| shell.set_onboarding_completed_override(false, cx));
+        cx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.gated_active_view()),
+            ActiveView::Onboarding,
+            "the test gate override must host Onboarding"
+        );
+        assert!(
+            cx.debug_bounds(super::title_bar::TITLE_BAR_CONTENT_SELECTOR)
+                .is_some(),
+            "the title bar stays while setup is mandatory"
+        );
+        assert!(
+            cx.debug_bounds(super::title_bar::SETTINGS_BUTTON_SELECTOR)
+                .is_some(),
+            "the Settings control stays while setup is mandatory"
+        );
+        assert!(
+            cx.debug_bounds(super::tab_bar::TAB_BAR_SELECTOR).is_none(),
+            "no tab strip is drawn while setup is mandatory"
+        );
+
+        shell.update(cx, |shell, cx| shell.set_onboarding_completed_override(true, cx));
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            cx.debug_bounds(super::tab_bar::TAB_BAR_SELECTOR).is_some(),
+            "completing setup restores the tab strip"
         );
     }
 
@@ -3549,6 +3599,7 @@ mod tests {
 
         cx.update(init_app);
         let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        shell.update(cx, |shell, cx| shell.set_onboarding_completed_override(true, cx));
         cx.update(|window, cx| window.render_frame(cx));
         let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
 

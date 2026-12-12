@@ -114,6 +114,11 @@ impl RenderOnce for ShellTitleBar {
                     .overflow_hidden()
                     .child(tabs),
             );
+        } else {
+            // Chrome-blocking onboarding hides the tab strip (see
+            // shell/mod.rs); the spacer keeps the Settings gear at
+            // the trailing edge where the strip used to end.
+            content = content.child(div().flex_1());
         }
         content = content.child(
             div()
