@@ -1024,6 +1024,7 @@ fn manual_banner_blocks_start_while_busy(cx: &mut gpui_kit::TestAppContext) {
     };
     use gpui_kit::{Modifiers, MouseButton};
 
+    cx.update(init_app);
     let recorded: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
     let host_recorded = recorded.clone();
     let (_host, vcx) = cx.add_window_view(move |_, _cx| ManualBannerHost {
