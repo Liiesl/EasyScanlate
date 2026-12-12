@@ -2290,27 +2290,38 @@ impl AppShell {
             window.close_dialog_by_id(id, cx);
         }
         self.process_autosave_found(cx);
-        // Update popup (P7-03, #158): the pure gate in
-        // update_dialog.rs carries the legacy precedence
-        // (close/autosave/onboarding win, open once); an open
-        // popup closes by id when dismissed or suppressed.
+        // Update popup (P7-03, #158; DL-06): the pure gate in
+        // update_dialog.rs carries the legacy precedence - close
+        // confirm, autosave, onboarding, Settings (with the nested
+        // Manage Models/Connect dialogs), New Project, the active
+        // project's loading splash, and export all win - and it
+        // opens once; an open popup closes by id when dismissed or
+        // suppressed, and reopens when the blocking surface clears.
         {
             let popup_requested = self.update_flow.read(cx).popup_requested();
-            let onboarding_completed = self.onboarding_completed();
-            let suppressed = self.close_pending.is_some()
-                || self.autosave_prompt.is_some()
-                || !onboarding_completed;
+            let loading = self.open_splash(cx).is_some();
+            // Legacy gated export on !loading; loading wins when both.
+            let exporting = !loading && self.export_overlay(cx).is_some();
+            let blockers = update_dialog::UpdatePopupBlockers {
+                close_pending: self.close_pending.is_some(),
+                autosave_prompt: self.autosave_prompt.is_some(),
+                onboarding_completed: self.onboarding_completed(),
+                settings_open: self.settings_view.read(cx).is_open(),
+                new_project_open: self.new_project_dialog.read(cx).is_open(),
+                loading,
+                exporting,
+            };
             if update_dialog::update_popup_should_open(
                 popup_requested,
-                self.close_pending.is_some(),
-                self.autosave_prompt.is_some(),
-                onboarding_completed,
+                blockers,
                 self.update_dialog_id.is_some(),
             ) {
                 let flow = self.update_flow.clone();
                 self.update_dialog_id =
                     Some(update_dialog::show_update_dialog(window, cx, flow));
-            } else if self.update_dialog_id.is_some() && (!popup_requested || suppressed) {
+            } else if self.update_dialog_id.is_some()
+                && (!popup_requested || blockers.is_suppressed())
+            {
                 if let Some(id) = self.update_dialog_id.take() {
                     window.close_dialog_by_id(id, cx);
                 }
@@ -2699,7 +2710,7 @@ impl AppShell {
     }
 
     /// Document tab bar chrome (tab_bar.rs): a distinct Home entry
-    /// plus folder document tabs with overflow handling (P4-03).
+    /// plus the document chip strip with overflow handling (P4-03).
     /// Controlled: the shell passes live tab snapshots (title +
     /// dirty from each tab model) and its selection in, and
     /// applies click and close requests through
@@ -3602,7 +3613,7 @@ mod tests {
     /// Visual/interaction test for the shell chrome (issues
     /// #90/#122): the custom title bar content is drawn at the
     /// top, the tab row below it renders the Home entry plus one
-    /// folder tab per open document, clicking a document tab
+    /// chip per open document, clicking a document tab
     /// selects it, clicking Home selects Home, the close button
     /// removes a clean tab, a dirty model edit shows the dirty
     /// dot, the Ctrl-key actions dispatch through the shell
@@ -3678,7 +3689,7 @@ mod tests {
         );
 
         // Open two documents through the NewTab action (the
-        // Ctrl+T path): each renders one folder tab under a
+        // Ctrl+T path): each renders one chip under a
         // stable id, and the newest becomes the selection.
         let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
         for _ in 0..2 {
@@ -3850,16 +3861,107 @@ mod tests {
                 super::tab_bar::DocumentTabId(1),
             ))
             .expect("first document tab is drawn at narrow width");
+        assert_eq!(
+            tab.size.width,
+            super::tab_bar::TAB_CHIP_WIDTH,
+            "document chip keeps the fixed legacy width at narrow width"
+        );
+    }
+
+    /// SH-04 / #325: document tabs are the legacy 160x24 chips, not
+    /// kit folder tabs. The inactive chips stay transparent over the
+    /// strip, the selected chip paints the 0.70 panel fill with a
+    /// top-only 6px radius, and every chip keeps the fixed legacy
+    /// width instead of shrinking to its label.
+    #[gpui_kit::test]
+    fn document_tab_chips_use_the_iced_geometry(cx: &mut TestAppContext) {
+        use gpui_kit::{Background, px, size};
+
+        use super::tab_bar::{
+            DocumentTabId, TAB_CHIP_HEIGHT, TAB_CHIP_WIDTH, document_tab_selector,
+        };
+        use crate::shell::theme::panel_bg;
+
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        // Ready-state chrome: the strip is hidden while setup is
+        // mandatory (ON-02 hides it).
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx);
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+        create_document_tab(cx, &shell_focus);
+        create_document_tab(cx, &shell_focus);
+        cx.update(|window, cx| window.render_frame(cx));
+
+        let home = cx
+            .debug_bounds(super::tab_bar::HOME_ENTRY_SELECTOR)
+            .expect("Home chip is drawn");
+        let inactive =
+            selector_bounds(cx, document_tab_selector(DocumentTabId(1)))
+                .expect("first document chip is drawn");
+        let active =
+            selector_bounds(cx, document_tab_selector(DocumentTabId(2)))
+                .expect("second document chip is drawn");
+        for (name, bounds) in [("Home", home), ("inactive", inactive), ("active", active)] {
+            assert_eq!(
+                bounds.size,
+                size(TAB_CHIP_WIDTH, TAB_CHIP_HEIGHT),
+                "{name} chip keeps the legacy fixed chip size"
+            );
+        }
+
+        let active_fill: Background = panel_bg().into();
+        assert_eq!(
+            painted_button_fill(cx, active),
+            active_fill,
+            "the selected chip paints the 0.70 panel fill"
+        );
+        let inactive_fill = cx.update(|window, _cx| {
+            let scaled = inactive.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.bounds == scaled && !quad.background.is_transparent())
+                .max_by_key(|quad| quad.order)
+                .map(|quad| quad.background)
+        });
         assert!(
-            f32::from(tab.size.width) <= f32::from(super::tab_bar::MAX_TAB_WIDTH),
-            "document tab width stays capped at narrow width"
+            inactive_fill.is_none(),
+            "an inactive chip stays transparent (no opaque chip bar)"
+        );
+
+        let scale = cx.update(|window, _cx| window.scale_factor());
+        let radii = cx.update(|window, _cx| {
+            let scaled = active.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.bounds == scaled && !quad.background.is_transparent())
+                .max_by_key(|quad| quad.order)
+                .expect("the selected chip paints its fill")
+                .corner_radii
+        });
+        let radius = px(6.).scale(scale);
+        assert_eq!(radii.top_left, radius, "top-left radius is the legacy 6px");
+        assert_eq!(radii.top_right, radius, "top-right radius is the legacy 6px");
+        assert_eq!(
+            radii.bottom_left,
+            px(0.).scale(scale),
+            "the chip bottom stays square (no curve into the content)"
+        );
+        assert_eq!(
+            radii.bottom_right,
+            px(0.).scale(scale),
+            "the chip bottom stays square (no curve into the content)"
         );
     }
 
     /// SH-03 / #440: the tab-bar overflow menu names document tabs
-    /// with their titles. The kit builds overflow entries from
-    /// `Tab.label`; the shell used to leave it unset and draw the
-    /// title only in a child, so every document entry read "Unnamed".
+    /// with their titles. The menu lists the shell's snapshots; the
+    /// kit label-based menu used to read an unset `Tab.label` and
+    /// render "Unnamed" for every document entry.
     #[gpui_kit::test]
     fn document_tab_overflow_menu_uses_the_document_title(cx: &mut TestAppContext) {
         use gpui_kit::Modifiers;
@@ -3905,9 +4007,9 @@ mod tests {
         cx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
 
-        // The kit names each overflow entry from Tab.label; before
-        // the fix only the aria label and a child carried the title,
-        // so an untitled document read "Unnamed" here.
+        // Each overflow entry is named from the document title;
+        // before the fix the kit read an unset Tab.label, so an
+        // untitled document read "Unnamed" here.
         let labels: Vec<String> = cx.update(|window, _cx| {
             gpui_kit::base::test_support::snapshots(window)
                 .into_iter()
@@ -4259,10 +4361,11 @@ mod tests {
 
     /// Overflow with many tabs (P4-03 acceptance): at the
     /// default width every created tab is drawn under its
-    /// stable id; at a narrow width the folder bar caps tab
-    /// widths (the overflow menu and truncation configured in
-    /// tab_bar.rs) instead of clipping tabs at the window
-    /// edge, and the Home entry stays inside the window.
+    /// stable id; at a narrow width the chip strip keeps the
+    /// fixed chip widths scrollable (the overflow menu and
+    /// truncation configured in tab_bar.rs) instead of clipping
+    /// tabs at the window edge, and the Home entry stays inside
+    /// the window.
     #[gpui_kit::test]
     fn many_document_tabs_render_and_cap_at_narrow_width(cx: &mut TestAppContext) {
         use gpui_kit::{px, size};
@@ -4307,9 +4410,10 @@ mod tests {
         let first =
             selector_bounds(cx, super::tab_bar::document_tab_selector(DocumentTabId(1)))
             .expect("first document tab is drawn at narrow width");
-        assert!(
-            f32::from(first.size.width) <= f32::from(super::tab_bar::MAX_TAB_WIDTH),
-            "document tab width stays capped at narrow width"
+        assert_eq!(
+            first.size.width,
+            super::tab_bar::TAB_CHIP_WIDTH,
+            "document chip keeps the fixed legacy width at narrow width"
         );
     }
 
@@ -4583,6 +4687,254 @@ mod tests {
             manage_models.read_with(&vcx, |dialog, _cx| dialog.is_open()),
             "the footer request opens Manage Models"
         );
+    }
+
+    /// DL-06 (#431): the update popup follows the Iced
+    /// `update_popup::should_show` precedence over modals. Settings
+    /// (including Manage Models nested above it) and the New Project
+    /// dialog suppress it; the pending request surfaces again once
+    /// the modal closes instead of stacking over it or being lost.
+    #[gpui_kit::test]
+    fn update_popup_waits_for_settings_and_new_project(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton};
+
+        use crate::platform::updater::UpdateDescriptor;
+
+        fn seed_update(shell: &gpui_kit::Entity<AppShell>, cx: &mut TestAppContext) {
+            shell.update(cx, |shell, cx| {
+                shell.update_flow.update(cx, |flow, _cx| {
+                    flow.seed_available_for_test(UpdateDescriptor {
+                        version: "9.9.9".to_string(),
+                        notes: None,
+                    });
+                });
+            });
+            cx.run_until_parked();
+        }
+
+        fn update_popup_drawn(vcx: &mut gpui_kit::VisualTestContext) -> bool {
+            dialog_labels(vcx)
+                .iter()
+                .any(|label| label == "Update available")
+        }
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        shell.update(cx, |shell, cx| shell.set_onboarding_completed_override(true, cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.gated_active_view()),
+            ActiveView::Home
+        );
+        let settings_view = shell.read_with(cx, |shell, _cx| shell.settings_view.clone());
+        let manage_models =
+            settings_view.read_with(cx, |view, _cx| view.manage_models().clone());
+
+        // The check finds an update while Settings is up: the popup
+        // stays hidden instead of stacking over the modal.
+        vcx.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.open_settings(window, cx));
+        });
+        settle_dialog(&mut vcx, cx);
+        assert!(settings_view.read_with(cx, |view, _cx| view.is_open()));
+        seed_update(&shell, cx);
+        settle_dialog(&mut vcx, cx);
+        assert!(
+            !update_popup_drawn(&mut vcx),
+            "no update popup over Settings: {:?}",
+            dialog_labels(&mut vcx)
+        );
+
+        // Manage Models nests above Settings (#117); the popup stays
+        // below both.
+        vcx.update(|window, cx| {
+            settings_view.update(cx, |view, cx| {
+                view.open_manage_models(window, cx);
+            });
+        });
+        settle_dialog(&mut vcx, cx);
+        assert!(manage_models.read_with(cx, |dialog, _cx| dialog.is_open()));
+        assert!(
+            !update_popup_drawn(&mut vcx),
+            "no update popup over Manage Models"
+        );
+
+        // Closing the modal stack releases the pending request.
+        vcx.update(|window, cx| {
+            manage_models.update(cx, |dialog, cx| dialog.close(window, cx));
+            settings_view.update(cx, |view, cx| view.close(window, cx));
+        });
+        settle_dialog(&mut vcx, cx);
+        assert!(
+            update_popup_drawn(&mut vcx),
+            "the deferred popup opens once the modal stack clears: {:?}",
+            dialog_labels(&mut vcx)
+        );
+
+        // Later dismisses it; New Project then blocks the next find.
+        shell.update(cx, |shell, cx| {
+            shell.update_flow.update(cx, |flow, cx| flow.dismiss_popup(cx));
+        });
+        settle_dialog(&mut vcx, cx);
+        assert!(!update_popup_drawn(&mut vcx));
+
+        let new_project = vcx
+            .debug_bounds(crate::features::home::sidebar::NEW_PROJECT_BUTTON_ID)
+            .expect("New Project button is drawn on Home");
+        vcx.simulate_mouse_down(new_project.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(new_project.center(), MouseButton::Left, Modifiers::default());
+        settle_dialog(&mut vcx, cx);
+        let new_project_dialog =
+            shell.read_with(cx, |shell, _cx| shell.new_project_dialog.clone());
+        assert!(
+            new_project_dialog.read_with(cx, |dialog, _cx| dialog.is_open()),
+            "the New Project dialog opens from the Home sidebar"
+        );
+
+        seed_update(&shell, cx);
+        settle_dialog(&mut vcx, cx);
+        assert!(
+            !update_popup_drawn(&mut vcx),
+            "no update popup over New Project: {:?}",
+            dialog_labels(&mut vcx)
+        );
+
+        // Cancel restores the deferred popup.
+        vcx.update(|window, cx| {
+            new_project_dialog.update(cx, |dialog, cx| dialog.cancel(window, cx));
+        });
+        settle_dialog(&mut vcx, cx);
+        assert!(
+            update_popup_drawn(&mut vcx),
+            "the deferred popup opens after New Project closes: {:?}",
+            dialog_labels(&mut vcx)
+        );
+    }
+
+    /// DL-06 (#431): a loading project suppresses the popup the same
+    /// way Iced gated on the active tab's `loading` flag; the opening
+    /// splash, not the update card, owns the frame.
+    #[gpui_kit::test]
+    fn update_popup_waits_for_a_loading_project(cx: &mut TestAppContext) {
+        use crate::platform::updater::UpdateDescriptor;
+
+        use super::loading_splash::SPLASH_CARD_SELECTOR;
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        shell.update(cx, |shell, cx| shell.set_onboarding_completed_override(true, cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-dl06-loading-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let file = dir.join("pending.mmtl");
+        std::fs::write(&file, b"x").expect("temp project file");
+
+        // Stage the open without pumping the loader: this is the
+        // frame a slow load leaves on screen.
+        vcx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_document_path(window, file.clone(), cx);
+            });
+        });
+        let model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("open adds a tab");
+        assert!(model.read_with(cx, |model, _cx| model.is_loading()));
+
+        shell.update(cx, |shell, cx| {
+            shell.update_flow.update(cx, |flow, _cx| {
+                flow.seed_available_for_test(UpdateDescriptor {
+                    version: "9.9.9".to_string(),
+                    notes: None,
+                });
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds(SPLASH_CARD_SELECTOR).is_some(),
+            "the loading splash owns the frame"
+        );
+        assert!(
+            !dialog_labels(&mut vcx)
+                .iter()
+                .any(|label| label == "Update available"),
+            "no update popup over the loading splash"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// DL-06 (#431): an in-flight export suppresses the popup (Iced
+    /// gated `is_exporting` on `!is_loading`); the export card keeps
+    /// the frame.
+    #[gpui_kit::test]
+    fn update_popup_waits_for_an_export(cx: &mut TestAppContext) {
+        use crate::platform::updater::UpdateDescriptor;
+
+        use super::export_progress::EXPORT_CARD_SELECTOR;
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        vcx.update(|window, _cx| window.activate_window());
+        shell.update(&mut vcx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx);
+            shell.set_active_view(ActiveView::Editor, cx);
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "easyscanlate-dl06-export-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        let editor = shell.read_with(&vcx, |shell, _cx| shell.project_editor().clone());
+        let model = editor.read_with(&vcx, |editor, cx| editor.model().clone());
+        model.update(&mut vcx, |model, cx| {
+            for name in ["missing-a.png", "missing-b.png"] {
+                model.add_image(dir.join(name).display().to_string(), 10.0, 10.0, cx);
+            }
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let out = dir.join("out");
+        editor.update(&mut vcx, |editor, cx| {
+            editor
+                .start_export(out.clone(), cx)
+                .expect("manual export starts");
+            // Hold the run so page failures cannot finalize it
+            // before the assertion.
+            editor.export_run().update(cx, |run, _cx| run.hold_for_test());
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(vcx.debug_bounds(EXPORT_CARD_SELECTOR).is_some());
+
+        shell.update(cx, |shell, cx| {
+            shell.update_flow.update(cx, |flow, _cx| {
+                flow.seed_available_for_test(UpdateDescriptor {
+                    version: "9.9.9".to_string(),
+                    notes: None,
+                });
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds(EXPORT_CARD_SELECTOR).is_some(),
+            "the export card owns the frame"
+        );
+        assert!(
+            !dialog_labels(&mut vcx)
+                .iter()
+                .any(|label| label == "Update available"),
+            "no update popup over the export card"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Window close guard (P4-04, #123, plan section 3.3): a

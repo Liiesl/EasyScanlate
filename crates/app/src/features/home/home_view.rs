@@ -102,6 +102,13 @@ pub(crate) const HOME_VIEW_ID: &str = "home-view";
 /// anywhere inside Home, so the command does not need an editor.
 pub(crate) const HOME_KEY_CONTEXT: &str = "Home";
 
+/// Home content padding, legacy frame parity (HM-04): the Iced shell
+/// insets the Home view by the 10px `OUTER_PADDING`
+/// (`ui/src/shell/mod.rs:22`; `ui/src/layout.rs:31`) on top of the
+/// view's own 16px card padding (`ui/src/home.rs:653`), so the
+/// sidebar and list cards sit 26px from the window edge.
+const HOME_PADDING: Rems = design_rems(26.);
+
 /// Stable id and debug selector of the inline new-series editor row
 /// (HM-01, #333).
 const SERIES_EDITOR_ID: &str = "home-series-editor";
@@ -1672,7 +1679,7 @@ impl Render for HomeView {
             .flex()
             .items_stretch()
             .size_full()
-            .p(design_rems(16.))
+            .p(HOME_PADDING)
             .gap(design_rems(12.))
             .child(HomeSidebar::new(
                 self.snapshot.recents().len(),
@@ -1709,12 +1716,15 @@ mod tests {
         AppContext as _, MouseButton, Modifiers, TestAppContext, VisualTestContext, px,
     };
 
-    use super::super::rows::HOME_LIST_HEADER_SELECTOR;
-    use super::super::sidebar::{
-        NEW_PROJECT_BUTTON_ID, OPEN_PROJECT_BUTTON_ID, RECENT_ITEM_ID, SERIES_ITEM_SELECTOR,
-        SETTINGS_BUTTON_ID, SIDEBAR_ID,
+    use super::super::rows::{
+        HOME_HEADER_NAME_SELECTOR, HOME_LIST_HEADER_SELECTOR, PROJECT_NAME_SELECTOR,
     };
-    use crate::shell::theme::{panel_bg, panel_hover};
+    use super::super::sidebar::{
+        NEW_PROJECT_BUTTON_ID, OPEN_PROJECT_BUTTON_ID, RECENT_ITEM_ID, RECENT_LABEL_SELECTOR,
+        SERIES_HEADER_CONTENT_SELECTOR, SERIES_ITEM_SELECTOR, SERIES_TOGGLE_ID, SETTINGS_BUTTON_ID,
+        SIDEBAR_ID,
+    };
+    use crate::shell::theme::{panel_bg, panel_hover, panel_pressed};
 
     /// Click the center of a debug-selector target (the settings tests'
     /// helper shape).
@@ -1739,6 +1749,35 @@ mod tests {
                 .map(|quad| quad.background)
                 .unwrap_or_else(|| panic!("a fill is painted at {selector}"))
         })
+    }
+
+    /// Assert the four insets between an outer element and its
+    /// content are all `expected` (the HM-04 rhythm gates).
+    fn assert_padding(
+        outer: gpui_kit::Bounds<gpui_kit::Pixels>,
+        inner: gpui_kit::Bounds<gpui_kit::Pixels>,
+        expected: f32,
+        name: &str,
+    ) {
+        let left = f32::from(inner.origin.x) - f32::from(outer.origin.x);
+        let top = f32::from(inner.origin.y) - f32::from(outer.origin.y);
+        let right = f32::from(outer.origin.x) + f32::from(outer.size.width)
+            - f32::from(inner.origin.x)
+            - f32::from(inner.size.width);
+        let bottom = f32::from(outer.origin.y) + f32::from(outer.size.height)
+            - f32::from(inner.origin.y)
+            - f32::from(inner.size.height);
+        for (side, value) in [
+            ("left", left),
+            ("top", top),
+            ("right", right),
+            ("bottom", bottom),
+        ] {
+            assert!(
+                (value - expected).abs() <= 0.51,
+                "{name} {side} padding is {value}px, expected {expected}px"
+            );
+        }
     }
 
     fn recent(path: &str, last_opened: i64) -> RecentProject {
@@ -2001,6 +2040,130 @@ mod tests {
         assert!(
             series.size.width < sidebar.size.width,
             "the series row stays inside the sidebar card: {series:?} vs {sidebar:?}"
+        );
+    }
+
+    /// HM-04 visual gate: the port flattened the Iced row/nav
+    /// rhythm. Nav items pad 10 on all sides and paint the pressed
+    /// fill while down (`ui/src/home.rs:125`;
+    /// `ui/src/panel/mod.rs:32-35`), the Series group header pads 8
+    /// (`ui/src/home.rs:438`), the table header pads 12
+    /// (`ui/src/home.rs:624`), the Name cell runs at 13px inside the
+    /// 12px table (`ui/src/home.rs:340`), and the shell insets Home
+    /// by the 10px `OUTER_PADDING` on top of the card's 16px
+    /// (`ui/src/shell/mod.rs:22`; `ui/src/layout.rs:31`).
+    ///
+    /// Every value is read from layout bounds and painted quads, so
+    /// a drift fails without rasterizing.
+    #[gpui_kit::test]
+    fn home_nav_and_row_rhythm_matches_legacy(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let (_view, mut vcx) =
+            cx.add_window_view(|_window, cx| HomeView::with_snapshot(sample_snapshot(), cx));
+        // Design rems resolve to their authored pixels at the 12pt
+        // base; 18pt proves the rhythm scales with the app zoom
+        // instead of staying at fixed pixels.
+        for design_base in [12.0f32, 18.0] {
+            vcx.update(|window, _cx| window.set_rem_size(px(design_base)));
+            vcx.update(|window, cx| window.render_frame(cx));
+            vcx.run_until_parked();
+            let rem = vcx.update(|window, _cx| f32::from(window.rem_size()));
+            let scale = |design: f32| design * rem / 12.0;
+
+            // The shell gutter plus the card inset: 10 + 16 = 26.
+            let sidebar = vcx
+                .debug_bounds(SIDEBAR_ID)
+                .expect("the sidebar card is drawn");
+            assert!(
+                (f32::from(sidebar.origin.x) - scale(26.0)).abs() <= 0.51
+                    && (f32::from(sidebar.origin.y) - scale(26.0)).abs() <= 0.51,
+                "the legacy shell gutter puts the card 26 design px from \
+                 the window edge: {:?} at rem {rem}",
+                sidebar.origin
+            );
+
+            let recent = vcx
+                .debug_bounds(RECENT_ITEM_ID)
+                .expect("the Recent row is drawn");
+            let recent_label = vcx
+                .debug_bounds(RECENT_LABEL_SELECTOR)
+                .expect("the Recent label is drawn");
+            assert_padding(recent, recent_label, scale(10.0), "Recent nav row");
+
+            let header = vcx
+                .debug_bounds(SERIES_TOGGLE_ID)
+                .expect("the Series group header is drawn");
+            let header_content = vcx
+                .debug_bounds(SERIES_HEADER_CONTENT_SELECTOR)
+                .expect("the group header content is drawn");
+            assert_padding(header, header_content, scale(8.0), "Series group header");
+
+            let table_header = vcx
+                .debug_bounds(HOME_LIST_HEADER_SELECTOR)
+                .expect("the list header is drawn");
+            let header_name = vcx
+                .debug_bounds(HOME_HEADER_NAME_SELECTOR)
+                .expect("the header Name cell is drawn");
+            // The Name cell is a flexible column, so only its leading
+            // edge and its vertical insets equal the header padding.
+            let header_left =
+                f32::from(header_name.origin.x) - f32::from(table_header.origin.x);
+            let header_top =
+                f32::from(header_name.origin.y) - f32::from(table_header.origin.y);
+            let header_bottom = f32::from(table_header.origin.y)
+                + f32::from(table_header.size.height)
+                - f32::from(header_name.origin.y)
+                - f32::from(header_name.size.height);
+            assert!(
+                (header_left - scale(12.0)).abs() <= 0.51
+                    && (header_top - scale(12.0)).abs() <= 0.51
+                    && (header_bottom - scale(12.0)).abs() <= 0.51,
+                "the table header pads 12 around its cells: left {header_left}, \
+                 top {header_top}, bottom {header_bottom} at rem {rem}"
+            );
+
+            // The name cell's 13px line box is taller than the
+            // header's 12px one; reverting the name to the table size
+            // makes the ratio 1.0 and fails.
+            let name = vcx
+                .debug_bounds(PROJECT_NAME_SELECTOR)
+                .expect("a row name cell is drawn");
+            let ratio = f32::from(name.size.height) / f32::from(header_name.size.height);
+            assert!(
+                ratio > 1.02 && ratio < 1.15,
+                "the row name runs at 13 design px against the 12px header: \
+                 {ratio} ({:?} vs {:?}) at rem {rem}",
+                name.size.height,
+                header_name.size.height
+            );
+        }
+
+        // Unselected nav rows use the panel button states: the
+        // raised hover fill, then the pressed fill while down.
+        let hover: gpui_kit::Background = panel_hover().into();
+        let pressed: gpui_kit::Background = panel_pressed().into();
+        let series = vcx
+            .debug_bounds(SERIES_ITEM_SELECTOR)
+            .expect("a series nav row is drawn");
+        // Park the pointer on the row first: the hit test used by the
+        // press listener is refreshed by a paint.
+        vcx.simulate_mouse_move(
+            series.center(),
+            None::<MouseButton>,
+            Modifiers::default(),
+        );
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            painted_fill(&mut vcx, SERIES_ITEM_SELECTOR),
+            hover,
+            "a hovered nav row paints the raised panel fill"
+        );
+        vcx.simulate_mouse_down(series.center(), MouseButton::Left, Modifiers::default());
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            painted_fill(&mut vcx, SERIES_ITEM_SELECTOR),
+            pressed,
+            "a pressed nav row paints the Iced pressed fill"
         );
     }
 
