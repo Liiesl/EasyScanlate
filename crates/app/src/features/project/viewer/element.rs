@@ -49,7 +49,11 @@
 //!   SelectedHit (selection.rs), and entry/handle
 //!   presses route to the move/resize machine
 //!   (interaction/move_resize.rs) instead of the
-//!   pointer machine. Toolbar painting is #146.
+//!   pointer machine. The entry toolbar (#146) is a
+//!   hosted overlay of real buttons (viewer/toolbar.rs)
+//!   positioned from the published selected bounds;
+//!   its painted hit region resolves ahead of entries
+//!   here only for hover/context targeting.
 //!
 //! Geometry mirrors the legacy tile maths
 //! (ui/src/main_area/viewer/layout.rs + scroll.rs):
@@ -757,6 +761,22 @@ impl Element for ViewerElement {
                 }
             }
         }
+        // Selected-entry bounds publish (#146):
+        // panel-relative (element origin removed) so
+        // the hosting panel can position the entry
+        // toolbar overlay from last frame's rect (the
+        // plan 7.4 lag). Measurement only; prepaint
+        // never notifies.
+        let published_bounds = selected_hit.map(|hit| Bounds {
+            origin: point(
+                hit.bounds.origin.x - bounds.origin.x,
+                hit.bounds.origin.y - bounds.origin.y,
+            ),
+            size: hit.bounds.size,
+        });
+        let _ = self.viewer_state.update(cx, |state, _cx| {
+            state.publish_selected_entry_bounds(published_bounds)
+        });
         ViewerPrepaint {
             tiles,
             tile_spans: Rc::new(spans),
@@ -1066,7 +1086,44 @@ impl Element for ViewerElement {
         let down_gradient = prepaint.gradient_handles.clone();
         let down_viewport_hitbox = prepaint.viewport_hitbox.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if !phase.bubble() || event.button != MouseButton::Left {
+            if !phase.bubble() {
+                return;
+            }
+            // Right press (#146): record the hovered
+            // region so the panel's context-menu
+            // builder resolves its target at the
+            // pointer (focus::context_target). The
+            // kit ContextMenuExt trigger owns opening
+            // the menu itself; this only refreshes
+            // hover, and only while no gesture owns
+            // the pointer.
+            if event.button == MouseButton::Right {
+                if down_viewport_hitbox.is_hovered_at(event.position, window) {
+                    let ctx = HitContext {
+                        viewport: viewport_bounds,
+                        tiles: &down_rects,
+                        entries: &down_regions,
+                        selected: down_selected.as_ref(),
+                        scrollbar: scrollbar_snapshot,
+                        show_overlay_buttons: false,
+                    };
+                    let region = resolve_hit(&ctx, event.position);
+                    let position = event.position;
+                    let modifiers = event.modifiers;
+                    let _ = down_state.update(cx, |state, _cx| {
+                        if !state.pointer().is_press_active()
+                            && state.manual().active().is_none()
+                            && state.move_resize().active().is_none()
+                        {
+                            state
+                                .pointer_mut()
+                                .on_move(region, position, modifiers, None);
+                        }
+                    });
+                }
+                return;
+            }
+            if event.button != MouseButton::Left {
                 return;
             }
             if !down_viewport_hitbox.is_hovered_at(event.position, window) {
@@ -1196,6 +1253,16 @@ impl Element for ViewerElement {
                     if begun {
                         return;
                     }
+                }
+                // Entry toolbar (#146): the panel's
+                // hosted overlay buttons own toolbar
+                // clicks. The painted hit region keeps
+                // resolver precedence (hover cursor,
+                // context-menu target) but must not
+                // start a pointer press underneath the
+                // overlay.
+                if matches!(region, Some(HitRegion::ToolbarButton { .. })) {
+                    return;
                 }
                 let outcome = state.pointer_mut().on_down(
                     region,

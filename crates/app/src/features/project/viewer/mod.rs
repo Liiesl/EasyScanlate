@@ -76,8 +76,10 @@
 //!   whole-list window (#135 seam).
 
 pub(crate) mod compare;
+pub(crate) mod context_menu;
 pub(crate) mod element;
 pub(crate) mod handles;
+pub(crate) mod focus;
 pub(crate) mod hit_test;
 pub(crate) mod inline_editor;
 pub(crate) mod input;
@@ -94,6 +96,7 @@ pub(crate) mod selection;
 pub(crate) mod state;
 pub(crate) mod text;
 pub(crate) mod text_cache;
+pub(crate) mod toolbar;
 
 use gpui_kit::{Pixels, px};
 

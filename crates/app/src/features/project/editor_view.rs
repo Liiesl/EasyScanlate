@@ -62,6 +62,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
+use gpui_kit::component::Sizable as _;
+use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 use gpui_kit::component::dock::{
     BasePanel, DockArea, DockAreaState, DockEvent, DockSkin, Panel, PanelEvent, panel_handle,
     register_panel,
@@ -100,7 +104,15 @@ use super::panels::actions::{ACTIONS_BAR_HEIGHT_REM, ActionsBar, ActionsBarSnaps
 use super::toolbar::{TOOL_RAIL_WIDTH_REM, ManualToolMode, ToolRail, ToolRailSnapshot};
 use super::viewer::inline_editor;
 use super::viewer::input::ViewerEvent;
+use super::viewer::context_menu::{EntryMenuSnapshot, entry_menu, save_menu};
+use super::viewer::focus::{
+    VIEWER_KEY_CONTEXT, context_target, is_focus_visible, restore_focus,
+};
 use super::viewer::text::EntryTextData;
+use super::viewer::toolbar::{
+    ENTRY_TOOLBAR_HEIGHT_REM, ENTRY_TOOLBAR_WIDTH_REM, EntryToolbar, EntryToolbarButton,
+    placement as toolbar_placement,
+};
 use super::viewer::{CompareConfig, ModePill, PageView, ViewerElement, ViewerState};
 use super::viewer::interaction::manual::ManualEvent;
 use super::viewer::interaction::move_resize::MoveResizeEvent;
@@ -277,6 +289,13 @@ pub(crate) struct ViewerPanel {
     /// panel session. The editor is the only draft
     /// buffer for the overlay; no second buffer exists.
     edit_session: Option<PanelEditSession>,
+    /// Context/save menu dismiss tracking (#146,
+    /// guide menu.md): replaced on every menu open,
+    /// sets restore_focus_pending when the menu
+    /// closes so the panel returns focus to the
+    /// viewer handle on the next render.
+    _menu_dismiss_subscription: Option<Subscription>,
+    restore_focus_pending: bool,
 }
 
 impl ViewerPanel {
@@ -295,7 +314,12 @@ impl ViewerPanel {
             page_list,
             viewer_state,
             compare_config: CompareConfig::default(),
-            focus_handle: cx.focus_handle(),
+            // Tab stop (#146): the viewer panel is a
+            // keyboard region of its own; its tracked
+            // root carries the Viewer key context.
+            focus_handle: cx.focus_handle().tab_stop(true),
+            _menu_dismiss_subscription: None,
+            restore_focus_pending: false,
             _page_list_observation: page_list_observation,
             _viewer_state_observation: viewer_state_observation,
             manual_mode: ManualToolMode::None,
@@ -544,6 +568,19 @@ impl ViewerPanel {
             _ => {}
         }
     }
+
+    /// An entry-toolbar or context-menu intent
+    /// (#146): report it to the editor, which owns
+    /// the model effect (the mode-pill pattern). The
+    /// caller restores viewer focus after reporting.
+    fn request_entry_action(
+        &mut self,
+        button: EntryToolbarButton,
+        id: EntryId,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(ViewerPanelEvent::EntryActionRequested { button, id });
+    }
 }
 
 impl EventEmitter<PanelEvent> for ViewerPanel {}
@@ -555,6 +592,15 @@ impl EventEmitter<PanelEvent> for ViewerPanel {}
 pub(crate) enum ViewerPanelEvent {
     /// The mode pill requested a presentation mode.
     ViewModeRequested(EditorViewMode),
+    /// The floating entry toolbar requested an
+    /// action on an entry (#146). The editor applies
+    /// Delete here; Rename is handled panel-side
+    /// (the #145 inline session), kept in the match
+    /// so the intent vocabulary stays exhaustive.
+    EntryActionRequested {
+        button: EntryToolbarButton,
+        id: EntryId,
+    },
 }
 
 impl EventEmitter<ViewerPanelEvent> for ViewerPanel {}
@@ -600,6 +646,16 @@ impl Render for ViewerPanel {
             self.edit_session = None;
         }
         let editing_entry = self.editing_entry();
+        // Menu-dismiss focus restore (#146): a menu
+        // closed since the last frame (its DismissEvent
+        // subscription set this flag) returns focus to
+        // the viewer handle exactly once. Consumed
+        // here, the first phase with a window after
+        // the dismissal - never unconditional.
+        if self.restore_focus_pending {
+            self.restore_focus_pending = false;
+            restore_focus(&self.focus_handle, window, cx);
+        }
         // Fresh per-render snapshot (plan 7.2): metadata
         // plus cloned Arc handles read from the cache
         // entity; no decode or cache mutation here. The
@@ -614,8 +670,8 @@ impl Render for ViewerPanel {
             // page's visible entries from the pure model
             // (selected-profile display text, view quad,
             // per-entry style — the legacy tiles.rs
-            // resolution) into owned snapshot data. The
-            // The entry being edited inline hides its
+            // resolution) into owned snapshot data. The entry
+            // being edited inline hides its
             // canvas text under the floating editor
             // (#145 legacy parity).
             let project = self.model.read(cx).project();
@@ -688,14 +744,63 @@ impl Render for ViewerPanel {
             .with_selected_entry(self.selected_snapshot)
             .into_any_element()
         };
+        // Accessible name (#146): the panel surface
+        // names itself and, when an entry is
+        // selected, the entry text it carries (the
+        // eight handles belong to that selection).
+        let viewer_aria: SharedString = {
+            let mut label = SharedString::from("Page viewer");
+            if let Some(id) = self.selected_snapshot {
+                let model = self.model.read(cx);
+                let project = model.project();
+                if let Some(entry) = project.entry(id) {
+                    let text: String = project.display_text(entry).chars().take(60).collect();
+                    if !text.is_empty() {
+                        label = SharedString::from(format!("Page viewer: selected entry, {text}"));
+                    }
+                }
+            }
+            label
+        };
+        // Entry-menu snapshot (#146): hover resolved
+        // by the element listeners (right-press too),
+        // selection fallback inside EntryMenuSnapshot.
+        let hover_region = self.viewer_state.read(cx).pointer().hover();
+        let menu_target = context_target(hover_region, self.selected_snapshot);
+        let menu_has_transform = menu_target
+            .is_some_and(|id| self.model.read(cx).project().has_view_quad(id));
+        let menu_snapshot = EntryMenuSnapshot::new(
+            hover_region,
+            self.selected_snapshot,
+            menu_has_transform,
+            self.compare_config.effective_mode(),
+            self.compare_config.show_overlay_text,
+            self.compare_config.show_inpaint_layer,
+        );
+        // Tracked keyboard region (#146): the panel
+        // handle (a Tab stop) on the root, with the
+        // Viewer key context on the same node; the
+        // ProjectEditor handlers sit on the ancestor
+        // root the dispatch path reaches from here.
         let mut root = div()
+            .id("viewer-panel")
+            .aria_label(viewer_aria)
             .debug_selector(|| VIEWER_PANEL_SELECTOR.to_string())
+            .track_focus(&self.focus_handle)
+            .key_context(VIEWER_KEY_CONTEXT)
             .relative()
             .flex()
             .flex_col()
             .flex_1()
             .size_full()
             .child(body);
+        // Visible keyboard focus (#146): the ring
+        // draws only for keyboard-reached focus
+        // (focus::is_focus_visible), in the
+        // foreground token (the Home-row precedent).
+        if is_focus_visible(&self.focus_handle, window) {
+            root = root.border_1().border_color(cx.theme().foreground);
+        }
         // Mode pill (#144): the legacy View|Compare
         // switcher pinned centre-top over the viewer,
         // present only when pages exist (the legacy
@@ -737,7 +842,122 @@ impl Render for ViewerPanel {
                 cx,
             ));
         }
-        root
+        // Entry toolbar (#146): real buttons over
+        // the selected entry, positioned from the
+        // last prepaint's published bounds (panel-
+        // relative; one-frame lag per plan 7.4).
+        // The handler reports the intent to the
+        // editor and restores viewer focus, so the
+        // buttons never keep focus permanently.
+        if !is_empty
+            && let Some(entry_id) = self.selected_snapshot
+            && let Some(entry_bounds) = self.viewer_state.read(cx).selected_entry_bounds()
+            && let Some(viewport) = self.viewer_state.read(cx).viewport_bounds()
+        {
+            let rem = f32::from(window.rem_size());
+            let bar_size = size(
+                px(ENTRY_TOOLBAR_WIDTH_REM * rem),
+                px(ENTRY_TOOLBAR_HEIGHT_REM * rem),
+            );
+            let origin = toolbar_placement(entry_bounds, viewport.size, bar_size);
+            let panel = cx.entity();
+            let focus_handle = self.focus_handle.clone();
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(origin.x)
+                    .top(origin.y)
+                    .child(
+                        EntryToolbar::new(entry_id).on_action(move |button, window, cx| {
+                            match button {
+                                // Rename opens the inline editor
+                                // (#145): the session takes focus
+                                // and its close path restores the
+                                // viewer handle, so no restore here.
+                                EntryToolbarButton::Rename => {
+                                    panel.update(cx, |this, cx| {
+                                        this.start_inline_edit(entry_id, window, cx);
+                                    });
+                                }
+                                EntryToolbarButton::Delete => {
+                                    panel.update(cx, |this, cx| {
+                                        this.request_entry_action(button, entry_id, cx);
+                                    });
+                                    restore_focus(&focus_handle, window, cx);
+                                }
+                            }
+                        }),
+                    ),
+            );
+        }
+        // Save menu (#146): the legacy overlay Save
+        // split button's GPUI home, bottom-left over
+        // the viewer. Its menu dispatches Save/Export
+        // through the viewer focus; dismiss restores
+        // focus via the subscription (guide pattern).
+        if !is_empty {
+            let panel = cx.entity().downgrade();
+            let viewer_focus = self.focus_handle.clone();
+            root = root.child(
+                div()
+                    .absolute()
+                    .left_2()
+                    .bottom_2()
+                    .child(
+                        Button::new("viewer-save-menu")
+                            .ghost()
+                            .small()
+                            .label("Save")
+                            .accessibility_label("Save menu")
+                            .dropdown_menu(move |menu, _window, cx| {
+                                let popup = cx.entity();
+                                let _ = panel.update(cx, |this, cx| {
+                                    this._menu_dismiss_subscription = Some(cx.subscribe(
+                                        &popup,
+                                        |this, _popup, _: &DismissEvent, cx| {
+                                            this.restore_focus_pending = true;
+                                            cx.notify();
+                                        },
+                                    ));
+                                });
+                                save_menu(menu, true, viewer_focus.clone())
+                            }),
+                    ),
+            );
+        }
+        // Entry context menu (#146): right-click at
+        // the pointer and Shift+F10 on the focused
+        // panel open the same menu; dismissal (Escape,
+        // activation, outside click) restores viewer
+        // focus through the DismissEvent subscription.
+        let panel = cx.entity().downgrade();
+        let viewer_focus = self.focus_handle.clone();
+        let rename_target = menu_snapshot.target;
+        root.context_menu(move |menu, _window, cx| {
+            let popup = cx.entity();
+            let _ = panel.update(cx, |this, cx| {
+                this._menu_dismiss_subscription = Some(cx.subscribe(
+                    &popup,
+                    |this, _popup, _: &DismissEvent, cx| {
+                        this.restore_focus_pending = true;
+                        cx.notify();
+                    },
+                ));
+            });
+            let rename_panel = panel.clone();
+            // Rename opens the inline editor (#145)
+            // directly on the panel; the session owns
+            // focus and restores the viewer handle on
+            // commit/cancel (its close path).
+            let on_rename = Rc::new(move |window: &mut Window, cx: &mut App| {
+                if let Some(id) = rename_target {
+                    let _ = rename_panel.update(cx, |this, cx| {
+                        this.start_inline_edit(id, window, cx);
+                    });
+                }
+            });
+            entry_menu(menu, menu_snapshot, viewer_focus.clone(), on_rename)
+        })
     }
 }
 
@@ -1047,11 +1267,44 @@ fn subscribe_viewer_mode(
     cx: &mut Context<ProjectEditor>,
 ) -> Subscription {
     cx.subscribe(viewer, |this, _panel, event: &ViewerPanelEvent, cx| {
-        if let ViewerPanelEvent::ViewModeRequested(mode) = event
-            && this.set_view_mode(*mode)
-        {
-            this.sync_viewer_compare(cx);
-            cx.notify();
+        match event {
+            ViewerPanelEvent::ViewModeRequested(mode) => {
+                if this.set_view_mode(*mode) {
+                    this.sync_viewer_compare(cx);
+                    cx.notify();
+                }
+            }
+            // Entry toolbar / context-menu intents
+            // (#146): Delete applies through the model
+            // exactly like the DeleteEntry action
+            // handler (clearing a selection that
+            // pointed at the deleted entry). Rename
+            // opens panel-side (#145 session); this
+            // arm only re-selects defensively.
+            ViewerPanelEvent::EntryActionRequested { button, id } => {
+                let (button, id) = (*button, *id);
+                match button {
+                    EntryToolbarButton::Delete => {
+                        let deleted = this
+                            .model()
+                            .update(cx, |model, cx| model.delete_entry(id, cx));
+                        if deleted
+                            && this.selected_entry().map(|(_, eid)| eid) == Some(id)
+                        {
+                            this.set_selected_entry(None, cx);
+                        }
+                    }
+                    EntryToolbarButton::Rename => {
+                        let resolved = this
+                            .model
+                            .read(cx)
+                            .project()
+                            .entry(id)
+                            .map(|entry| (entry.image_id, id));
+                        this.set_selected_entry(resolved, cx);
+                    }
+                }
+            }
         }
     })
 }
@@ -2126,6 +2379,7 @@ impl Render for ProjectEditor {
             .on_action(cx.listener(Self::on_action_reorder_entries))
             .on_action(cx.listener(Self::on_action_delete_entry))
             .on_action(cx.listener(Self::on_action_revert_transform))
+            .on_action(cx.listener(Self::on_action_nudge_selection))
             .on_action(cx.listener(Self::on_action_export_project))
             .flex()
             .flex_1()
@@ -2610,6 +2864,93 @@ mod tests {
             assert!(!e.show_overlay_text());
         });
     }
+    /// Acceptance (#146): with the viewer panel
+    /// focused, arrow keys nudge the selected
+    /// entry's quad in image px (Shift = large
+    /// step), Shift+F10/Escape round-trips focus to
+    /// the viewer, and Delete removes the selection.
+    #[gpui_kit::test]
+    fn viewer_keyboard_nudges_deletes_and_restores_focus(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        cx.update(crate::features::project::commands::bind_keys);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        let (editor, vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        let entry_id = fake.entry_ids[0];
+        editor.update(vcx, |editor, cx| {
+            editor.set_selected_entry(Some((fake.image_id, entry_id)), cx);
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        // Focus the viewer panel through its own
+        // retained handle (the Tab-stop region).
+        let viewer_handle = editor.read_with(vcx, |editor, cx| {
+            let panel = editor.viewer_panel().read(cx);
+            <super::ViewerPanel as gpui_kit::Focusable>::focus_handle(panel, cx).clone()
+        });
+        vcx.update(|window, cx| viewer_handle.focus(window, cx));
+        vcx.run_until_parked();
+
+        let quad_of = |vcx: &mut VisualTestContext| {
+            model.read_with(vcx, |model, _cx| {
+                let project = model.project();
+                project
+                    .entry(entry_id)
+                    .map(|entry| project.view_quad(entry).points)
+            })
+        };
+        let before = quad_of(vcx).expect("entry exists");
+
+        // Arrow down: +1 image px on y.
+        vcx.simulate_keystrokes("down");
+        vcx.run_until_parked();
+        let after_down = quad_of(vcx).expect("entry still exists");
+        assert_eq!(
+            after_down.map(|p| p[1]),
+            before.map(|p| p[1] + 1.0),
+            "down nudges every point +1y: {before:?} -> {after_down:?}"
+        );
+
+        // Shift+right: +10 image px on x.
+        vcx.simulate_keystrokes("shift-right");
+        vcx.run_until_parked();
+        let after_shift = quad_of(vcx).expect("entry still exists");
+        assert_eq!(
+            after_shift.map(|p| p[0]),
+            after_down.map(|p| p[0] + 10.0),
+            "shift-right nudges every point +10x"
+        );
+        assert!(vcx.update(|window, cx| viewer_handle.is_focused(window)));
+
+        // Context-menu round trip: Shift+F10 opens,
+        // Escape dismisses, focus returns to viewer.
+        vcx.simulate_keystrokes("shift-f10");
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+        assert!(
+            vcx.update(|window, cx| viewer_handle.is_focused(window)),
+            "viewer focus restored after menu dismiss"
+        );
+
+        // Delete key: entry removed, selection cleared.
+        vcx.simulate_keystrokes("delete");
+        vcx.run_until_parked();
+        assert!(
+            model.read_with(vcx, |model, cx| model.project().entry(entry_id).is_none()),
+            "delete key removes the selected entry"
+        );
+        assert_eq!(editor.read_with(vcx, |e, _cx| e.selected_entry()), None);
+    }
+
     /// Acceptance (#143): viewer marquee completions
     /// accumulate into the editor-owned selection list
     /// (the single source of truth), cancel/reset clear

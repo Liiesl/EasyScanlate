@@ -63,6 +63,12 @@ pub(crate) struct ViewerState {
     scroll_offset_y: Pixels,
     viewport_bounds: Option<Bounds<Pixels>>,
     visible_range: Option<Range<usize>>,
+    /// Panel-relative selected-entry bounds published
+    /// by the element prepaint (#146): the hosting
+    /// panel positions the entry toolbar overlay from
+    /// the last published rect (the plan 7.4 one-frame
+    /// lag). Measurement only, like visible_range.
+    selected_entry_bounds: Option<Bounds<Pixels>>,
     content_height: Pixels,
     scrollbar: Option<ScrollbarGeometry>,
     last_anchor: Option<f32>,
@@ -103,6 +109,7 @@ impl ViewerState {
             scroll_offset_y: px(0.0),
             viewport_bounds: None,
             visible_range: None,
+            selected_entry_bounds: None,
             content_height: px(0.0),
             scrollbar: None,
             last_anchor: None,
@@ -529,6 +536,27 @@ impl ViewerState {
     /// schedule a render from inside prepaint. The host
     /// panel forwards the range to the PageCache from its
     /// observer path.
+    /// Panel-relative bounds of the selected entry
+    /// from the last prepaint (#146), or None when
+    /// nothing is selected (or nothing has painted).
+    pub(crate) fn selected_entry_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.selected_entry_bounds
+    }
+
+    /// Record the selected entry's panel-relative
+    /// bounds for this frame (measurement only, from
+    /// prepaint; does not notify, like
+    /// publish_visible_range). Returns whether it
+    /// changed.
+    pub(crate) fn publish_selected_entry_bounds(
+        &mut self,
+        bounds: Option<Bounds<Pixels>>,
+    ) -> bool {
+        let changed = self.selected_entry_bounds != bounds;
+        self.selected_entry_bounds = bounds;
+        changed
+    }
+
     pub(crate) fn publish_visible_range(&mut self, visible_range: Range<usize>) -> bool {
         let changed = self.visible_range.as_ref() != Some(&visible_range);
         self.visible_range = Some(visible_range);

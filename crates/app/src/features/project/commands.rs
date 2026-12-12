@@ -42,6 +42,9 @@ use gpui_kit::*;
 
 use super::editor_view::ProjectEditor;
 use super::toolbar::ManualToolMode;
+use super::viewer::focus::{
+    NUDGE_LARGE_STEP, NUDGE_STEP, NudgeSelection, VIEWER_KEY_CONTEXT, nudged_quad,
+};
 
 /// Key context carried by the focused editor region. Bindings
 /// registered for this context are eligible only while focus is
@@ -142,6 +145,12 @@ pub(crate) enum ProjectCommand {
     ReorderEntries,
     DeleteEntry,
     RevertTransform,
+    /// Arrow nudge of the selected entry (#146): the
+    /// viewer-local command whose Action lives in
+    /// viewer/focus.rs; the policy vocabulary gains
+    /// the matching entry so enabled state derives
+    /// from the same snapshot as every other command.
+    NudgeSelection,
     ExportProject,
 }
 
@@ -257,6 +266,7 @@ impl ProjectCommandPolicy {
             ProjectCommand::ReorderEntries => s.has_visible_entries,
             ProjectCommand::DeleteEntry => s.has_selection,
             ProjectCommand::RevertTransform => s.has_selection && s.selection_has_transform,
+            ProjectCommand::NudgeSelection => s.has_selection,
             ProjectCommand::ExportProject => s.has_images && !s.export_running,
         }
     }
@@ -279,6 +289,58 @@ pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(KEY_SAVE_PROJECT, SaveProject, Some(PROJECT_EDITOR_KEY_CONTEXT)),
         KeyBinding::new(KEY_OPEN_PROJECT, OpenProject, Some(PROJECT_EDITOR_KEY_CONTEXT)),
+        // Viewer keyboard (#146): bound under the
+        // Viewer context the tracked panel root
+        // carries, so they fire only while the
+        // viewer holds focus (the editor-root
+        // ProjectEditor context stays on the path
+        // above it for chords like Ctrl+S). Arrows
+        // nudge in image px (Shift = large step);
+        // Delete deletes the selection. Revert and
+        // the mode switches stay unbound (no legacy
+        // chord) and remain reachable from the
+        // focused viewer through its context menu.
+        KeyBinding::new(
+            "up",
+            NudgeSelection { dx: 0.0, dy: -NUDGE_STEP },
+            Some(VIEWER_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "down",
+            NudgeSelection { dx: 0.0, dy: NUDGE_STEP },
+            Some(VIEWER_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "left",
+            NudgeSelection { dx: -NUDGE_STEP, dy: 0.0 },
+            Some(VIEWER_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "right",
+            NudgeSelection { dx: NUDGE_STEP, dy: 0.0 },
+            Some(VIEWER_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "shift-up",
+            NudgeSelection { dx: 0.0, dy: -NUDGE_LARGE_STEP },
+            Some(VIEWER_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "shift-down",
+            NudgeSelection { dx: 0.0, dy: NUDGE_LARGE_STEP },
+            Some(VIEWER_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "shift-left",
+            NudgeSelection { dx: -NUDGE_LARGE_STEP, dy: 0.0 },
+            Some(VIEWER_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "shift-right",
+            NudgeSelection { dx: NUDGE_LARGE_STEP, dy: 0.0 },
+            Some(VIEWER_KEY_CONTEXT),
+        ),
+        KeyBinding::new("delete", DeleteEntry, Some(VIEWER_KEY_CONTEXT)),
     ]);
 }
 
@@ -546,6 +608,14 @@ impl ProjectEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // While the inline editor (#145) owns the
+        // viewer, Delete belongs to the text being
+        // edited, not to the entry: decline so the
+        // textarea keeps the keystroke.
+        if self.viewer_panel().read(cx).editing_entry().is_some() {
+            cx.propagate();
+            return;
+        }
         if !self.is_enabled(ProjectCommand::DeleteEntry, cx) {
             cx.propagate();
             return;
@@ -582,6 +652,46 @@ impl ProjectEditor {
         // already required one); no editor notify needed.
         self.model()
             .update(cx, |model, cx| model.revert_transform(entry_id, cx));
+    }
+
+    /// Arrow nudge (#146): shift the selected
+    /// entry's committed view quad by the Action's
+    /// image-px delta (focus.rs nudged_quad) through
+    /// ProjectModel::set_view_quad - one model commit
+    /// per keystroke, the keyboard analogue of the
+    /// #141 drag-end commit. Declines (propagates)
+    /// with no live selection, per the shared policy.
+    pub(crate) fn on_action_nudge_selection(
+        &mut self,
+        action: &NudgeSelection,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Same inline-editor guard as Delete: while
+        // #145 owns the viewer, arrows move the caret.
+        if self.viewer_panel().read(cx).editing_entry().is_some() {
+            cx.propagate();
+            return;
+        }
+        if !self.is_enabled(ProjectCommand::NudgeSelection, cx) {
+            cx.propagate();
+            return;
+        }
+        let Some((_, entry_id)) = self.selected_entry() else {
+            return;
+        };
+        let quad = {
+            let model = self.model().read(cx);
+            let Some(entry) = model.project().entry(entry_id) else {
+                return;
+            };
+            model.project().view_quad(entry)
+        };
+        let moved = nudged_quad(quad, action.dx, action.dy);
+        if moved != quad {
+            self.model()
+                .update(cx, |model, cx| model.set_view_quad(entry_id, moved, cx));
+        }
     }
 
     pub(crate) fn on_action_export_project(
