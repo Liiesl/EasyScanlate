@@ -48,10 +48,10 @@
 //! General/Appearance (#111) and the Styling section
 //! (#114), which SettingsView hosts on the Appearance
 //! page below the General entity (the legacy sidebar
-//! has no Styling tab; see tabs/mod.rs). Out of scope
-//! here, by issue boundary: the remaining real tab
-//! fields (#115, one tab module) and the settings
-//! write helper (#119).
+//! has no Styling tab; see tabs/mod.rs), as is the
+//! Translation tab (#115) with its retained Connect
+//! dialog (connect.rs). Out of scope here, by issue
+//! boundary: the settings write helper (#119).
 //! The body below delegates to the retained OCR/Inpaint
 //! entities and the #110 tab stubs (tabs/) for the
 //! remaining tabs, and, while a search query is active,
@@ -86,6 +86,7 @@ use super::registry;
 use super::search::SettingsSearch;
 use super::tabs;
 use super::tabs::inpaint::InpaintTab;
+use super::tabs::translation::TranslationTab;
 
 /// Requested width of the settings dialog. The Dialog layer
 /// caps it at the viewport minus margins (dialog guide), so a
@@ -165,6 +166,11 @@ pub(crate) struct SettingsView {
     /// Appearance page below the General entity (styling
     /// has no navigation tab of its own; see tabs/mod.rs).
     styling_tab: Entity<super::tabs::styling::StylingTab>,
+    /// Retained Translation tab entity (#115); created once
+    /// in new() and rendered directly for the Translation
+    /// tab (it owns the retained ConnectDialog, opened
+    /// nested above this dialog).
+    translation_tab: Entity<TranslationTab>,
     invoking_focus: Option<FocusHandle>,
     dialog_id: Option<DialogId>,
     _search_subscription: Subscription,
@@ -208,6 +214,9 @@ impl SettingsView {
         let manage_models = cx.new(|cx| {
             ManageModelsDialog::new(window, cx, translation_session.clone(), settings.clone())
         });
+        let translation_tab = cx.new(|cx| {
+            TranslationTab::new(window, cx, settings.clone(), translation_session.clone())
+        });
         let manage_models_focus = cx.focus_handle().tab_stop(true);
         let general_tab = cx.new(|cx| {
             super::tabs::general::GeneralTab::new(window, cx, settings.clone())
@@ -227,6 +236,7 @@ impl SettingsView {
             general_tab,
             advanced_tab,
             styling_tab,
+            translation_tab,
             invoking_focus: None,
             dialog_id: None,
             _search_subscription: search_subscription,
@@ -305,6 +315,13 @@ impl SettingsView {
     /// the Appearance page below the General entity.
     pub(crate) fn styling_tab(&self) -> &Entity<super::tabs::styling::StylingTab> {
         &self.styling_tab
+    }
+
+    /// The retained Translation tab entity (#115), rendered
+    /// for the Translation navigation tab in place of a tab
+    /// stub; it owns the retained Connect dialog.
+    pub(crate) fn translation_tab(&self) -> &Entity<TranslationTab> {
+        &self.translation_tab
     }
 
     /// The active settings tab.
@@ -476,6 +493,8 @@ impl SettingsView {
     /// - Advanced / Updates tabs: the retained
     ///   'AdvancedTab' entity (#116), section synced by
     ///   'select_tab'.
+    /// - Translation tab: the retained 'TranslationTab'
+    ///   entity (#115), which owns the Connect dialog.
     /// - Otherwise: the active tab's registered stub
     ///   (tabs/), which carries its own heading -- or, for
     ///   a navigation tab with no #110 module (Project),
@@ -555,6 +574,10 @@ impl SettingsView {
             // #116: the retained Advanced entity (section
             // synced by select_tab) serves both tabs.
             body = body.child(self.advanced_tab.clone());
+        } else if active == SettingsTab::Translation {
+            // #115: likewise a retained entity (it owns the
+            // retained Connect dialog).
+            body = body.child(self.translation_tab.clone());
         } else if let Some(stub) = tabs::render_tab_stub(active) {
             body = body.child(stub);
         } else {

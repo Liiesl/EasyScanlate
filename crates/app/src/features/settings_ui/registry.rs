@@ -468,10 +468,11 @@ mod tests {
     fn production_registry_search_covers_the_filled_tab_slices() {
         // #110 registers the mechanism; per-tab issues fill
         // slices in place. General (#111), OCR (#112),
-        // Inpaint (#113), Styling (#114), and Advanced
-        // (#116) have landed, so production search returns
-        // their descriptors in registration order (general,
-        // OCR, Inpaint, Styling, then Advanced) and nothing
+        // Inpaint (#113), Styling (#114), Translation
+        // (#115), and Advanced (#116) have landed, so
+        // production search returns their descriptors in
+        // registration order (general, OCR, Inpaint,
+        // Styling, Translation, then Advanced) and nothing
         // else yet.
         let mut expected_ids: Vec<&str> =
             crate::features::settings_ui::tabs::general::DESCRIPTORS
@@ -497,6 +498,8 @@ mod tests {
                 .map(|d| d.id),
         );
         expected_ids.extend([
+            "last_provider",
+            "free_models_only",
             "models_dir",
             "autosave_root",
             "config_file_path",
@@ -519,8 +522,15 @@ mod tests {
         // fields match theirs.
         assert_eq!(search_fields("updates").len(), 2);
         assert_eq!(search_fields("advanced").len(), 4);
-        assert_eq!(search_fields("models").len(), 1);
-        assert_eq!(search_fields("models")[0].id, "models_dir");
+        // "models" also matches the translation slice's
+        // free_models_only label (#115), which is
+        // registered before Advanced.
+        assert_eq!(search_fields("models").len(), 2);
+        assert_eq!(search_fields("models")[0].id, "free_models_only");
+        assert_eq!(search_fields("models")[1].id, "models_dir");
+        assert_eq!(search_fields("translation").len(), 2);
+        assert_eq!(search_fields("provider").len(), 1);
+        assert_eq!(search_fields("provider")[0].id, "last_provider");
         // Tab metadata search covers all six registrations even
         // before any field exists.
         assert_eq!(search_tabs("").len(), 6);

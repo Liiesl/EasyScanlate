@@ -25,12 +25,18 @@
 //!   SettingsView and opens as a nested dialog above Settings
 //!   through the same Root layer; SettingsView's stored
 //!   DialogId keeps its own close targeted meanwhile.
+//! - #115: the Connect dialog (connect.rs) is retained on
+//!   the Translation tab and opens nested above Settings
+//!   through the same Root layer; its field body
+//!   (ConnectDialogContent) is the RenderOnce seam the
+//!   onboarding translation step reuses (#118).
 //! - #119: the settings write helper (write.rs) is the one
 //!   foreground write path through the shell-owned
 //!   Entity<SettingsState> handle stored on SettingsView
 //!   (ADR-0001 D7); see
 //!   docs-internal/decisions/settings-notifications.md.
 
+pub(crate) mod connect;
 pub(crate) mod manage_models;
 pub(crate) mod navigation;
 pub(crate) mod registry;
