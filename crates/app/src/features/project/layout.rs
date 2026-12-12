@@ -44,6 +44,13 @@ pub(crate) const RESULTS_TOP_RATIO: f32 = 0.70;
 /// (MAIN_AREA_DEFAULT_RATIO): Viewer vs Styling.
 pub(crate) const MAIN_AREA_RATIO: f32 = 0.55;
 
+/// Width the tool rail plus its gutter occupy inside the Viewer
+/// slot: the 36px rail and the 12px gap before the page card.
+/// The legacy right side measured the Viewer/Styling share from
+/// the space right of the rail, not from the whole window, so the
+/// slot math adds this back after applying MAIN_AREA_RATIO.
+pub(crate) const VIEWER_RAIL_GUTTER: f32 = 48.0;
+
 /// Reference window width the default ratios are checked at
 /// (issue #120 acceptance: 1024x600).
 pub(crate) const REFERENCE_WIDTH: f32 = 1024.0;
@@ -82,7 +89,15 @@ impl DefaultLayoutSizes {
         let height = if height > 0.0 { height } else { REFERENCE_HEIGHT };
         let left_width = width * EDITOR_LEFT_RATIO;
         let right_width = width - left_width;
-        let viewer_width = right_width * MAIN_AREA_RATIO;
+        // The Iced main/styling split measured from the space right
+        // of the 36px rail and its 12px gap; the Viewer Dock slot
+        // contains that rail now, so the share is applied to the
+        // remainder and the gutter is added back. Without this the
+        // Viewer slot's page card loses the rail width while Styling
+        // gains it (audit ED-01).
+        let rail_gutter = VIEWER_RAIL_GUTTER.min(right_width.max(0.0));
+        let viewer_width =
+            (right_width - rail_gutter).max(0.0) * MAIN_AREA_RATIO + rail_gutter;
         let results_height = height * RESULTS_TOP_RATIO;
         Self {
             left_width,
@@ -156,7 +171,7 @@ pub(crate) fn default_layout(
 mod tests {
     use super::{
         DefaultLayoutSizes, EDITOR_LEFT_RATIO, MAIN_AREA_RATIO, REFERENCE_HEIGHT,
-        REFERENCE_WIDTH, RESULTS_TOP_RATIO,
+        REFERENCE_WIDTH, RESULTS_TOP_RATIO, VIEWER_RAIL_GUTTER,
     };
 
     fn close(actual: f32, expected: f32, label: &str) {
@@ -184,9 +199,13 @@ mod tests {
         close(sizes.results_height, 420.0, "results px");
         close(sizes.layers_height, 180.0, "layers px");
         let right = REFERENCE_WIDTH - sizes.left_width;
-        close(sizes.viewer_width, right * MAIN_AREA_RATIO, "viewer");
-        close(sizes.viewer_width, 394.24, "viewer px");
-        close(sizes.styling_width, 322.56, "styling px");
+        close(
+            sizes.viewer_width,
+            (right - VIEWER_RAIL_GUTTER) * MAIN_AREA_RATIO + VIEWER_RAIL_GUTTER,
+            "viewer",
+        );
+        close(sizes.viewer_width, 415.84, "viewer px");
+        close(sizes.styling_width, 300.96, "styling px");
         close(
             sizes.left_width + sizes.viewer_width + sizes.styling_width,
             REFERENCE_WIDTH,
@@ -208,12 +227,36 @@ mod tests {
         let doubled = DefaultLayoutSizes::at(2048.0, 1200.0);
         close(doubled.left_width, 614.4, "scaled left");
         close(doubled.results_height, 840.0, "scaled results");
-        close(doubled.viewer_width, 788.48, "scaled viewer");
-        close(doubled.styling_width, 645.12, "scaled styling");
+        close(doubled.viewer_width, 810.08, "scaled viewer");
+        close(doubled.styling_width, 623.52, "scaled styling");
 
         let fallback = DefaultLayoutSizes::at(0.0, 0.0);
         assert_eq!(fallback, DefaultLayoutSizes::at_reference());
         let negative = DefaultLayoutSizes::at(-10.0, -1.0);
         assert_eq!(negative, fallback);
+    }
+
+    /// The Viewer slot contains the tool rail now, but the page
+    /// card must still hold the legacy 55% of the space right of
+    /// the rail (audit ED-01): subtracting the rail gutter from
+    /// the Viewer slot yields exactly MAIN_AREA_RATIO of the
+    /// rail-free right side, and Styling keeps the rest.
+    #[test]
+    fn page_card_keeps_legacy_share_right_of_the_rail() {
+        let sizes = DefaultLayoutSizes::at_reference();
+        let right = REFERENCE_WIDTH - sizes.left_width;
+        let card = sizes.viewer_width - VIEWER_RAIL_GUTTER;
+        let rail_free_right = right - VIEWER_RAIL_GUTTER;
+        close(card, rail_free_right * MAIN_AREA_RATIO, "page card");
+        close(
+            card / (card + sizes.styling_width),
+            MAIN_AREA_RATIO,
+            "card vs styling share",
+        );
+        close(
+            card + VIEWER_RAIL_GUTTER + sizes.styling_width,
+            right,
+            "rail gutter + card + styling fills the right side",
+        );
     }
 }

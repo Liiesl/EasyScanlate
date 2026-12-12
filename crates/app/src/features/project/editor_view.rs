@@ -1013,11 +1013,14 @@ impl Render for ViewerPanel {
                     ),
             );
         }
-        // Centre-column chrome (Iced shell layout): the tool rail is
-        // left of the Start OCR row + page card, not a sibling of the
-        // whole dock. Everything reports back through the editor's
-        // weak handle; the rail starts at the page-card top, while the
-        // actions row sits above only the centre column.
+        // Centre-column chrome (Iced shell layout): the tool rail is a
+        // full-height sibling of the Start OCR row + page card. The
+        // single DockArea keeps this chrome inside the Viewer slot, so
+        // the actions row still spans only the Viewer (the Iced row ran
+        // on across Styling); the audit records that residual. The rail
+        // itself now starts at the slot top and runs the full height,
+        // like the Iced toolbar, instead of starting below the actions
+        // row. Everything reports back through the editor's weak handle.
         let editor_weak = self.editor.clone();
         if let (Some(editor), Some(rail_snapshot), Some(bar_snapshot)) = (
             editor_weak.as_ref().and_then(|weak| weak.upgrade()),
@@ -1072,16 +1075,7 @@ impl Render for ViewerPanel {
                     .min_h_0()
                     .p(px(super::panels::EDITOR_CARD_MARGIN))
                     .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex_none()
-                            .h_full()
-                            .pt(px(
-                                super::panels::ACTIONS_ROW_HEIGHT
-                                    + super::panels::EDITOR_CARD_MARGIN,
-                            ))
-                            .child(rail),
-                    )
+                    .child(div().flex_none().h_full().child(rail))
                     .child(
                         div()
                             .flex()
@@ -3481,6 +3475,8 @@ mod tests {
     use crate::bootstrap::init_app;
     use crate::features::project::dock_layout::{DockLayoutStore, layout_file_in_root};
     use crate::features::project::fake::populate_fake_project;
+    use crate::features::project::layout::VIEWER_RAIL_GUTTER;
+    use crate::features::project::panels::EDITOR_CARD_MARGIN;
     use crate::features::project::io::{
         InpaintSavePayload, load_project_from_disk, save_project_to_disk,
     };
@@ -3707,12 +3703,16 @@ mod tests {
         let layers = cx.debug_bounds(LAYERS_PANEL_SELECTOR).expect("layers drawn");
         let viewer = cx.debug_bounds(VIEWER_PANEL_SELECTOR).expect("viewer drawn");
         let styling = cx.debug_bounds(STYLING_PANEL_SELECTOR).expect("styling drawn");
+        let rail = cx.debug_bounds(TOOL_RAIL_SELECTOR).expect("rail drawn");
 
         let results_w = f32::from(results.size.width);
         let viewer_w = f32::from(viewer.size.width);
         let styling_w = f32::from(styling.size.width);
         let results_h = f32::from(results.size.height);
         let layers_h = f32::from(layers.size.height);
+        let viewer_h = f32::from(viewer.size.height);
+        let rail_h = f32::from(rail.size.height);
+        let rail_top = f32::from(rail.origin.y) - f32::from(viewer.origin.y);
 
         // Column order: left column, then Viewer, then Styling.
         assert!(f32::from(results.origin.x) < f32::from(viewer.origin.x));
@@ -3728,10 +3728,25 @@ mod tests {
             (left_share - 0.30).abs() < 0.02,
             "left column share is 0.30, got {left_share}"
         );
-        let viewer_share = viewer_w / (viewer_w + styling_w);
+        // The Viewer slot contains the rail and its gutter; the page
+        // card must keep the legacy 55% of the rail-free right side
+        // (audit ED-01).
+        let card_w = viewer_w - VIEWER_RAIL_GUTTER - 2.0 * EDITOR_CARD_MARGIN;
+        let card_share = card_w / (card_w + styling_w - 2.0 * EDITOR_CARD_MARGIN);
         assert!(
-            (viewer_share - 0.55).abs() < 0.02,
-            "viewer share of right side is 0.55, got {viewer_share}"
+            (card_share - 0.55).abs() < 0.02,
+            "page card share of the rail-free right side is 0.55, got {card_share}"
+        );
+        // The rail is a full-height sibling of the actions row and the
+        // page card now: it starts at the slot top (inside the card
+        // margin) and runs the slot's height.
+        assert!(
+            (rail_top - EDITOR_CARD_MARGIN).abs() < 1.0,
+            "rail starts at the viewer slot top, got {rail_top}"
+        );
+        assert!(
+            (viewer_h - rail_h - 2.0 * EDITOR_CARD_MARGIN).abs() < 1.0,
+            "rail spans the viewer slot height, got {rail_h} of {viewer_h}"
         );
         let results_share = results_h / (results_h + layers_h);
         assert!(
