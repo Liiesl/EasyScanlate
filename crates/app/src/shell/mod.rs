@@ -4440,9 +4440,15 @@ mod tests {
         shell.update(&mut vcx, |shell, cx| {
             shell.close_document_tab(DocumentTabId(1), cx);
         });
-        vcx.update(|window, cx| window.render_frame(cx));
+        // A per-tab close records the request from the entity
+        // update; open the confirm dialog eagerly (the Window is
+        // at hand here) instead of waiting for the render-top pass.
+        vcx.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.open_close_dialog_now(window, cx));
+        });
         cx.run_until_parked();
         vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
 
         let discard = vcx
             .debug_bounds(CLOSE_WITHOUT_SELECTOR)
