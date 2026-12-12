@@ -996,13 +996,17 @@ impl HomeView {
         input.update(cx, |state, cx| state.set_value("", window, cx));
         self.series_creating = Some(path);
         self.series_error = None;
-        // Focus now, then again on the next effect: the footer's
-        // Cancel action closes the combobox first and restores focus to
-        // its trigger, so the deferred pass is the one that sticks.
+        // Focus now, then again across two effects. The footer click
+        // dispatches the combobox's Cancel first; that close schedules
+        // its own deferred focus restore, so the editor focus has to be
+        // queued after it (one more defer) to stick.
         input.read(cx).focus_handle(cx).focus(window, cx);
         let focus = input.read(cx).focus_handle(cx).clone();
         cx.defer_in(window, move |_this, window, cx| {
-            focus.focus(window, cx);
+            let focus = focus.clone();
+            cx.defer_in(window, move |_this, window, cx| {
+                focus.focus(window, cx);
+            });
         });
         cx.notify();
     }
