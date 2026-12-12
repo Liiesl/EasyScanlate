@@ -1057,6 +1057,241 @@ fn light_dark_screenshots_are_deterministic_and_theme_sensitive() {
     // implementation above and gpui-guide/docs/test.md.
 }
 
+/// Viewer chrome host for the VW-03 visual gate: the
+/// production ViewerElement over one red 100x100 page,
+/// either with a selected entry (outline/handles/rotate
+/// decor) or with one completed manual marquee.
+struct ViewerChromeHost {
+    pages: Rc<Vec<PageView>>,
+    state: gpui_kit::Entity<ViewerState>,
+    mode: ManualToolMode,
+    spans: Rc<Vec<ManualSpan>>,
+    selected: Option<EntryId>,
+}
+
+impl gpui_kit::Render for ViewerChromeHost {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::component::Theme;
+        use gpui_kit::{ParentElement as _, Styled as _, div};
+        let background = Theme::global(cx).background;
+        div()
+            .w(px(260.0))
+            .h(px(300.0))
+            .bg(background)
+            .child(
+                ViewerElement::new(
+                    self.pages.clone(),
+                    self.state.clone(),
+                    self.mode,
+                    self.spans.clone(),
+                )
+                .with_selected_entry(self.selected),
+            )
+    }
+}
+
+/// Acceptance (VW-03 visual gate): viewer chrome takes the
+/// semantic brand accent (`primary`), never `accent` -- this
+/// theme maps `accent` to the 8% white row-hover wash, which
+/// made the selection outline, rotate stem, handle frames and
+/// inpaint marquee nearly invisible. Resize handles and the
+/// rotate knob keep the legacy white fill, and the manual OCR
+/// marquee keeps its fixed green mode coding. Pixel capture
+/// needs a real headless renderer (Linux WGPU), as in the
+/// light/dark screenshot gate above.
+#[cfg(target_os = "linux")]
+#[test]
+fn viewer_chrome_uses_the_brand_accent_not_the_hover_wash() {
+    use gpui_kit::component::Theme;
+    use gpui_kit::{RenderImage, Rgba};
+
+    let has_renderer = matches!(
+        gpui_kit::platform::current_headless_renderer(),
+        Ok(Some(_renderer))
+    );
+    if !has_renderer {
+        eprintln!("viewer chrome screenshots skipped: no headless renderer on this runner");
+        return;
+    }
+
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
+    let mut cx = gpui_kit::HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(()),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|app| gpui_kit::init(app));
+
+    // Channel-order-proof roles: the headless readback reports
+    // RGBA or BGRA depending on the renderer, so the asserted
+    // colours are invariant under an R/B swap. The chrome must
+    // paint `primary` (pure green) and never `accent`
+    // (magenta); the two OCR greens differ in their side
+    // channels; white handles are swap-invariant. The old
+    // handle centres painted `theme.background` (now dark)
+    // instead of the legacy white fill.
+    let color = |r: f32, g: f32, b: f32| -> gpui_kit::Hsla {
+        Rgba { r, g, b, a: 1.0 }.into()
+    };
+    let primary = color(0.0, 1.0, 0.0);
+    let accent = color(1.0, 0.0, 1.0);
+    let background = color(0.08, 0.08, 0.08);
+    cx.update(|app| {
+        Theme::update(app, |theme| {
+            theme.primary = primary;
+            theme.accent = accent;
+            theme.background = background;
+        });
+    });
+
+    let solid = |rgba: [u8; 4]| {
+        Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::from_pixel(4, 4, image::Rgba(rgba)),
+        )]))
+    };
+    let page_raster = solid([70, 70, 70, 255]);
+    let mut selected_page = blank_page(0, 100.0, 100.0);
+    selected_page.image = Some(Arc::clone(&page_raster));
+    selected_page.thumb = Some(Arc::clone(&page_raster));
+    selected_page.entries = vec![entry_data(1, Quad::from_xyxy(10.0, 10.0, 90.0, 40.0))];
+    let selection_pages = Rc::new(vec![selected_page]);
+    let mut marquee_page = blank_page(0, 100.0, 100.0);
+    marquee_page.image = Some(Arc::clone(&page_raster));
+    marquee_page.thumb = Some(Arc::clone(&page_raster));
+    let marquee_pages = Rc::new(vec![marquee_page]);
+    let span = ManualSpan {
+        page_index: 0,
+        rect: PageRect {
+            x: 10.0,
+            y: 10.0,
+            width: 40.0,
+            height: 20.0,
+        },
+    };
+
+    let mut capture = |cx: &mut gpui_kit::HeadlessAppContext,
+                       pages: Rc<Vec<PageView>>,
+                       mode: ManualToolMode,
+                       spans: Rc<Vec<ManualSpan>>,
+                       selected: Option<EntryId>|
+     -> image::RgbaImage {
+        let state = cx.update(|app| app.new(|_| ViewerState::new()));
+        let window = cx
+            .open_window(size(px(260.0), px(300.0)), move |_window, app| {
+                app.new(|_| ViewerChromeHost {
+                    pages,
+                    state,
+                    mode,
+                    spans,
+                    selected,
+                })
+            })
+            .expect("headless viewer window opens");
+        let any_window: gpui_kit::AnyWindowHandle = window.into();
+        cx.update_window(any_window, |_, window, app| {
+            window.render_frame(app);
+        })
+        .expect("frame renders");
+        cx.capture_screenshot(any_window)
+            .expect("screenshot captures with a renderer")
+    };
+
+    let selection = capture(
+        &mut cx,
+        selection_pages,
+        ManualToolMode::None,
+        Rc::new(Vec::new()),
+        Some(EntryId(1)),
+    );
+    let inpaint = capture(
+        &mut cx,
+        Rc::clone(&marquee_pages),
+        ManualToolMode::Inpaint,
+        Rc::new(vec![span]),
+        None,
+    );
+    let ocr = capture(
+        &mut cx,
+        marquee_pages,
+        ManualToolMode::Ocr,
+        Rc::new(vec![span]),
+        None,
+    );
+
+    // The headless platform renders the 260x300 window at
+    // scale 2.0 (the light/dark gate asserts 520x600). The
+    // readback's R/B order varies by renderer, hence the
+    // swap-invariant colours above; the un-swap keeps the
+    // sample in paint order for a stable diagnostic.
+    let sample = |img: &image::RgbaImage, x: u32, y: u32| -> [u8; 3] {
+        let p = img.get_pixel(x, y);
+        [p[2], p[1], p[0]]
+    };
+    // Pure green (0, 255, 0) is R/B-swap-invariant; the
+    // legacy OCR marquee keeps its 120 side channels, so the
+    // two greens never alias.
+    let brand_green = |c: [u8; 3]| {
+        i32::from(c[1]) > 200 && i32::from(c[0]) < 80 && i32::from(c[2]) < 80
+    };
+    let ocr_green = |c: [u8; 3]| {
+        i32::from(c[1]) > 180
+            && i32::from(c[0]) > 80
+            && i32::from(c[2]) > 80
+            && i32::from(c[1]) > i32::from(c[0]) + 40
+    };
+    let white = |c: [u8; 3]| c.iter().all(|channel| *channel > 230);
+
+    // Pages fill the 250px content column flush, so the
+    // 10..90 x 10..40 image quad maps to 25..225 x 25..100.
+    let outline = sample(&selection, 150, 200);
+    assert!(
+        brand_green(outline),
+        "selection outline is the brand accent, not the hover wash: {outline:?}"
+    );
+    let handle_frame = sample(&selection, 43, 50);
+    assert!(
+        brand_green(handle_frame),
+        "resize handle frame is the brand accent: {handle_frame:?}"
+    );
+    let handle = sample(&selection, 50, 50);
+    assert!(
+        white(handle),
+        "resize handle centre is the legacy white fill: {handle:?}"
+    );
+    let stem = sample(&selection, 250, 34);
+    assert!(brand_green(stem), "rotate stem is the brand accent: {stem:?}");
+    let knob = sample(&selection, 250, 18);
+    assert!(
+        white(knob),
+        "rotate knob centre is the legacy white fill: {knob:?}"
+    );
+
+    // The span maps to 25..125 x 25..75; sample the solid
+    // 1px stroke on its left edge (device 51,100).
+    let inpaint_edge = sample(&inpaint, 51, 100);
+    assert!(
+        brand_green(inpaint_edge),
+        "inpaint marquee follows the brand accent: {inpaint_edge:?}"
+    );
+    let ocr_edge = sample(&ocr, 51, 100);
+    assert!(
+        ocr_green(ocr_edge),
+        "OCR marquee keeps the legacy green mode coding: {ocr_edge:?}"
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn viewer_chrome_uses_the_brand_accent_not_the_hover_wash() {
+    // Headless pixel capture needs the Linux WGPU renderer (see
+    // above); the role split itself is asserted cross-platform
+    // in shell::theme's aurora-token unit test.
+}
+
 /// Manual-banner host for the VW-01 visual gate: a fixed
 /// 640x180 window holding the production ManualBanner over a
 /// supplied mode/count/busy snapshot, recording each action
