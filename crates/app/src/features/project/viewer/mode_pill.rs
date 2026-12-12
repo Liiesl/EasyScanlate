@@ -21,10 +21,12 @@
 //! uses (panels/results/modes.rs).
 //!
 //! Manual modes hide the tabs entirely (legacy: the
-//! pill is replaced by the manual banner, #143 -- the
-//! banner owns that surface; here the pill renders an
-//! empty slot and CompareConfig::effective_mode forces
-//! View, so there is nothing to switch).
+//! pill is replaced by the manual banner -- ManualBanner
+//! owns that surface since #407; the editor swaps the two
+//! before this pill is built. The pill keeps an inert
+//! empty slot for direct hosts, and CompareConfig::
+//! effective_mode forces View, so there is nothing to
+//! switch).
 //!
 //! Reduced motion: the pill owns no clock. The segmented
 //! indicator is kit/Base motion, which snaps to its
