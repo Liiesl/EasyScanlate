@@ -69,13 +69,15 @@
 //! show/hide (the old tab's show_inpaint, default shown),
 //! not a per-patch flag - the pure model carries no
 //! visibility field and this issue must not invent one
-//! there. The header Switch is the controlled value
-//! (coding-guides: controlled toggles): checked is the
-//! panel's show_inpaint, a change writes it here and emits
-//! VisibilityChanged for the editor/viewer to sync (the
-//! cross-cutting owner in plan section 4.2; the toolbar
-//! twin #130 reads it via the panel handle). Rows dim while
-//! hidden (legacy eye-off parity) but stay listed.
+//! there. The editor is the single owner (issue #255; plan
+//! section 4.2 cross-cutting owner): the header Switch
+//! renders the value the editor mirrors in through
+//! sync_show_inpaint, and a change only emits
+//! VisibilityChanged as a request. The editor applies it
+//! through set_show_inpaint_layer, which also drives the
+//! toolbar twin #130 and the viewer compare config, so the
+//! panel and rail switches can never disagree. Rows dim
+//! while hidden (legacy eye-off parity) but stay listed.
 //!
 //! Out of scope here (issue #129): inpaint execution (the
 //! legacy Repaint action), viewer layer painting and
@@ -141,16 +143,25 @@ const EMPTY_NO_PATCHES: (&str, &str) = (
 /// Semantic events the panel reports to its owner (the
 /// editor). Selection and deletion are reported by stable
 /// InpaintId, never by index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum LayersPanelEvent {
     /// The selected patch changed (None when the selection
     /// cleared because its patch left the model).
     SelectionChanged(Option<InpaintId>),
-    /// The panel-global inpaint visibility changed.
+    /// The header switch requested a visibility change. The
+    /// editor owns the value; it applies the request and
+    /// mirrors the result back through sync_show_inpaint.
     VisibilityChanged(bool),
     /// A patch was deleted through the panel (the model also
-    /// emitted its own InpaintRemoved for observers).
-    PatchDeleted(InpaintId),
+    /// emitted its own InpaintRemoved for observers). Carries
+    /// the owning page and pixel bounds captured before the
+    /// removal so the editor can drop the PageCache layer and
+    /// the retained save file without re-reading the model.
+    PatchDeleted {
+        id: InpaintId,
+        image_id: ImageId,
+        bounds: [f32; 4],
+    },
 }
 
 /// File name of an image path, the legacy subtitle source.
@@ -174,8 +185,10 @@ pub(crate) struct LayersPanel {
     has_images: bool,
     /// Selected patch by stable id (never an index).
     selected: Option<InpaintId>,
-    /// Panel-global layer visibility (legacy tab default:
-    /// shown). The controlled header Switch renders this.
+    /// Layer visibility mirror (legacy tab default: shown).
+    /// The editor owns the value (issue #255); this field only
+    /// renders it for the header Switch and rows, written
+    /// solely by sync_show_inpaint.
     show_inpaint: bool,
     /// Cached VirtualList size table keyed by (row count,
     /// rem size): rebuilt only when either changes.
@@ -405,22 +418,29 @@ impl LayersPanel {
         }
     }
 
-    /// Set the panel-global inpaint visibility (the header
-    /// Switch's controlled value), emitting
-    /// VisibilityChanged only on an actual change.
-    pub(crate) fn set_show_inpaint(&mut self, show: bool, cx: &mut Context<Self>) {
+    /// Ask the owner to change the panel-global inpaint
+    /// visibility (the header Switch's click). The panel does
+    /// not apply the request itself: the editor owns the value
+    /// (issue #255) and mirrors the result back through
+    /// sync_show_inpaint, so the rail and panel switches read
+    /// and write one state. Emits VisibilityChanged only when
+    /// the request differs from the currently rendered value.
+    pub(crate) fn request_show_inpaint(&mut self, show: bool, cx: &mut Context<Self>) {
         if self.show_inpaint != show {
-            self.show_inpaint = show;
             cx.emit(LayersPanelEvent::VisibilityChanged(show));
-            cx.notify();
         }
     }
 
-    /// Flip the panel-global inpaint visibility (the toolbar
-    /// twin in #130 binds here through the panel handle).
-    pub(crate) fn toggle_show_inpaint(&mut self, cx: &mut Context<Self>) {
-        let show = !self.show_inpaint;
-        self.set_show_inpaint(show, cx);
+    /// Mirror the editor-owned inpaint visibility into the
+    /// panel's render state. One-way owner push (the
+    /// ViewerPanel::set_compare_config pattern): no event, no
+    /// second source of truth; notifies only on an actual
+    /// change so an unchanged sync schedules no frame.
+    pub(crate) fn sync_show_inpaint(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.show_inpaint != show {
+            self.show_inpaint = show;
+            cx.notify();
+        }
     }
 
     /// Delete a patch by stable id through the model,
@@ -430,6 +450,22 @@ impl LayersPanel {
     /// change. The snapshot itself rebuilds from the model's
     /// InpaintRemoved delivery like every other mutation.
     pub(crate) fn delete_patch(&mut self, id: InpaintId, cx: &mut Context<Self>) -> bool {
+        // Capture the page and bounds before the removal: the
+        // editor needs them to drop the PageCache layer and the
+        // retained save file, and the model no longer carries
+        // the patch after this call.
+        let target = {
+            let model = self.model.read(cx);
+            model
+                .project()
+                .inpaint_patches()
+                .iter()
+                .find(|patch| patch.id == id)
+                .map(|patch| (patch.image_id, patch.bounds))
+        };
+        let Some((image_id, bounds)) = target else {
+            return false;
+        };
         let removed = self
             .model
             .update(cx, |model, cx| model.remove_inpaint_patch(id, cx));
@@ -440,7 +476,11 @@ impl LayersPanel {
             self.selected = None;
             cx.emit(LayersPanelEvent::SelectionChanged(None));
         }
-        cx.emit(LayersPanelEvent::PatchDeleted(id));
+        cx.emit(LayersPanelEvent::PatchDeleted {
+            id,
+            image_id,
+            bounds,
+        });
         cx.notify();
         true
     }
@@ -590,7 +630,7 @@ impl Render for LayersPanel {
                             .w(px(24.0))
                             .h(px(24.0))
                             .on_click(cx.listener(|this, checked, _window, cx| {
-                                this.set_show_inpaint(*checked, cx);
+                                this.request_show_inpaint(*checked, cx);
                             })),
                     ),
             );
@@ -972,7 +1012,7 @@ mod tests {
     /// emits PatchDeleted. Unknown ids are no-ops.
     #[gpui_kit::test]
     fn click_selects_and_delete_button_updates_the_model(cx: &mut TestAppContext) {
-        let (model, _image1, _image2, ids) = model_with_patches(cx);
+        let (model, image1, _image2, ids) = model_with_patches(cx);
         let (panel, mut vcx) = panel_on(cx, model.clone());
         let recorder = recorder_on(cx, &panel);
         draw(&mut vcx);
@@ -1009,7 +1049,11 @@ mod tests {
             vec![
                 LayersPanelEvent::SelectionChanged(Some(ids[1])),
                 LayersPanelEvent::SelectionChanged(None),
-                LayersPanelEvent::PatchDeleted(ids[1]),
+                LayersPanelEvent::PatchDeleted {
+                    id: ids[1],
+                    image_id: image1,
+                    bounds: [50.0, 60.0, 70.0, 80.0],
+                },
             ]
         );
 
@@ -1021,52 +1065,68 @@ mod tests {
         assert_eq!(events(cx, &recorder).len(), 3);
     }
 
-    /// The header visibility toggle is a controlled panel-
-    /// global switch: default shown (legacy), changes emit
-    /// VisibilityChanged once, redundant sets emit nothing,
-    /// and hiding dims but never unlists the rows.
+    /// The header visibility toggle is controlled by its
+    /// owner (issue #255): default shown (legacy), a request
+    /// emits VisibilityChanged once without mutating the
+    /// panel, the owner's sync_show_inpaint is the only write
+    /// path, redundant requests/syncs stay silent, and hiding
+    /// dims but never unlists the rows.
     #[gpui_kit::test]
-    fn visibility_toggle_is_controlled_and_emits(cx: &mut TestAppContext) {
+    fn visibility_toggle_requests_and_mirrors_the_owner(cx: &mut TestAppContext) {
         let (model, _image1, _image2, ids) = model_with_patches(cx);
         let (panel, mut vcx) = panel_on(cx, model.clone());
         let recorder = recorder_on(cx, &panel);
         draw(&mut vcx);
 
-        let shown = panel.update(cx, |panel, _cx| panel.show_inpaint());
-        assert!(shown, "legacy default: inpaint layer shown");
+        assert!(
+            panel.update(cx, |panel, _cx| panel.show_inpaint()),
+            "legacy default: inpaint layer shown"
+        );
 
-        panel.update(cx, |panel, cx| panel.set_show_inpaint(false, cx));
+        // A request reports intent and does not own the value.
+        panel.update(cx, |panel, cx| panel.request_show_inpaint(false, cx));
         cx.run_until_parked();
-        draw(&mut vcx);
-        assert!(!panel.update(cx, |panel, _cx| panel.show_inpaint()));
+        assert!(
+            panel.update(cx, |panel, _cx| panel.show_inpaint()),
+            "request alone leaves the rendered value with the owner"
+        );
         assert_eq!(
             events(cx, &recorder),
             vec![LayersPanelEvent::VisibilityChanged(false)]
         );
+
+        // The owner's mirror is the one write path; it emits
+        // nothing (no feedback loop).
+        panel.update(cx, |panel, cx| panel.sync_show_inpaint(false, cx));
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert!(!panel.update(cx, |panel, _cx| panel.show_inpaint()));
+        assert_eq!(events(cx, &recorder).len(), 1);
         assert!(row_drawn(&mut vcx, ids[0]), "hidden rows stay listed");
 
-        // Redundant set: no second event.
-        panel.update(cx, |panel, cx| panel.set_show_inpaint(false, cx));
+        // Redundant request and sync: no second event/frame.
+        panel.update(cx, |panel, cx| panel.request_show_inpaint(false, cx));
+        panel.update(cx, |panel, cx| panel.sync_show_inpaint(false, cx));
         cx.run_until_parked();
         assert_eq!(events(cx, &recorder).len(), 1);
 
-        panel.update(cx, |panel, cx| panel.toggle_show_inpaint(cx));
+        // The header Switch is the same request path: it asks
+        // for the opposite value, and the owner mirrors it back.
+        click_selector(&mut vcx, LAYERS_VISIBILITY_SELECTOR);
         cx.run_until_parked();
-        assert!(panel.update(cx, |panel, _cx| panel.show_inpaint()));
+        assert!(
+            !panel.update(cx, |panel, _cx| panel.show_inpaint()),
+            "switch click only requests until the owner syncs"
+        );
         assert_eq!(
             events(cx, &recorder).last(),
             Some(&LayersPanelEvent::VisibilityChanged(true))
         );
-
-        // The header Switch drives the same controlled value.
-        click_selector(&mut vcx, LAYERS_VISIBILITY_SELECTOR);
+        panel.update(cx, |panel, cx| panel.sync_show_inpaint(true, cx));
         cx.run_until_parked();
         draw(&mut vcx);
-        assert!(!panel.update(cx, |panel, _cx| panel.show_inpaint()));
-        assert_eq!(
-            events(cx, &recorder).last(),
-            Some(&LayersPanelEvent::VisibilityChanged(false))
-        );
+        assert!(panel.update(cx, |panel, _cx| panel.show_inpaint()));
+        assert!(row_drawn(&mut vcx, ids[0]));
     }
 
     /// Empty states follow the legacy copy split: no images

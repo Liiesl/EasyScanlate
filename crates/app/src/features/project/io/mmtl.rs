@@ -52,6 +52,23 @@ impl LoadedAssets {
     pub(crate) fn inpaint_files(&self) -> &[(ImageId, [f32; 4], PathBuf)] {
         &self.inpaint_files
     }
+
+    /// Forget the retained PNG belonging to one patch (issue
+    /// #255). Save packages every retained file, so a patch
+    /// deleted from the model must drop its pixels here too or
+    /// the next save would write an orphan inpaint entry that
+    /// reload pairs back with a patch. Returns whether a file
+    /// was removed.
+    pub(crate) fn forget_inpaint_file(
+        &mut self,
+        image_id: ImageId,
+        bounds: [f32; 4],
+    ) -> bool {
+        let before = self.inpaint_files.len();
+        self.inpaint_files
+            .retain(|(id, b, _path)| !(*id == image_id && *b == bounds));
+        before != self.inpaint_files.len()
+    }
 }
 
 /// Inpaint pixels gathered for one save or autosave write: the

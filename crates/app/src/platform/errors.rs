@@ -45,8 +45,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::{
-    App, InteractiveElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
-    px,
+    AnyWindowHandle, App, InteractiveElement as _, ParentElement as _, SharedString, Styled as _,
+    Window, div, px,
 };
 
 /// Debug selector wrapping the dialog body text.
@@ -162,6 +162,7 @@ impl ErrorDialogSpec {
 /// app (so the action may itself open a fresh dialog),
 /// matching the action-handler shape feature code already
 /// uses. The caller owns whatever state the closure captures.
+#[derive(Clone)]
 pub(crate) struct ErrorRetry {
     label: SharedString,
     action: Rc<dyn Fn(&mut Window, &mut App)>,
@@ -189,7 +190,8 @@ pub(crate) fn show_error_dialog(
     cx: &mut App,
     spec: ErrorDialogSpec,
 ) -> DialogId {
-    show_error_impl(window, cx, spec, None)
+    log_error(&spec);
+    show_error_impl(window, cx, Rc::new(spec), None)
 }
 
 /// Show the error dialog with an additional retry button
@@ -200,21 +202,107 @@ pub(crate) fn show_error_dialog_with_retry(
     spec: ErrorDialogSpec,
     retry: ErrorRetry,
 ) -> DialogId {
-    show_error_impl(window, cx, spec, Some(retry))
+    log_error(&spec);
+    show_error_impl(window, cx, Rc::new(spec), Some(Rc::new(retry)))
+}
+
+/// Show 'spec' on the app's active window (the focused window,
+/// else the first open one).
+///
+/// Background completions and entity updates have no
+/// '&mut Window', so feature code reports blocking failures
+/// through this entry point instead of holding a window. When
+/// the failure is raised from inside that window's own update
+/// (action/render paths), the window cannot be re-entered; the
+/// dialog is deferred until the update cycle ends rather than
+/// being silently dropped. Windows without the kit Root
+/// (test-only 'add_window_view' fixtures) have no dialog layer,
+/// so the call is a no-op there - the same gate the shell
+/// close-guard dialog uses.
+///
+/// Returns None when no window exists, when the window has no
+/// Root, or when the opening was deferred.
+pub(crate) fn show_error_dialog_on_active_window(
+    cx: &mut App,
+    spec: ErrorDialogSpec,
+) -> Option<DialogId> {
+    show_error_on_window_impl(cx, spec, None)
+}
+
+/// Retry variant of [`show_error_dialog_on_active_window`].
+pub(crate) fn show_error_dialog_with_retry_on_active_window(
+    cx: &mut App,
+    spec: ErrorDialogSpec,
+    retry: ErrorRetry,
+) -> Option<DialogId> {
+    show_error_on_window_impl(cx, spec, Some(retry))
+}
+
+fn show_error_on_window_impl(
+    cx: &mut App,
+    spec: ErrorDialogSpec,
+    retry: Option<ErrorRetry>,
+) -> Option<DialogId> {
+    let spec = Rc::new(spec);
+    let retry: Option<Rc<ErrorRetry>> = retry.map(Rc::new);
+    if let Some(window) = dialog_window(cx) {
+        let opened = window
+            .update(cx, |_, window, cx| {
+                if !has_kit_root(window) {
+                    return None;
+                }
+                log_error(&spec);
+                Some(show_error_impl(window, cx, spec.clone(), retry.clone()))
+            })
+            .ok()
+            .flatten();
+        if opened.is_some() {
+            return opened;
+        }
+    }
+    // No window yet (startup), or the window is mid-update (or
+    // just went away): retry once at the end of the current
+    // update cycle, when it can be borrowed again.
+    cx.defer(move |cx| {
+        let Some(window) = dialog_window(cx) else {
+            return;
+        };
+        let _ = window.update(cx, |_, window, cx| {
+            if !has_kit_root(window) {
+                return;
+            }
+            log_error(&spec);
+            let _ = show_error_impl(window, cx, spec.clone(), retry.clone());
+        });
+    });
+    None
+}
+
+fn dialog_window(cx: &App) -> Option<AnyWindowHandle> {
+    cx.active_window()
+        .or_else(|| cx.windows().into_iter().next())
+}
+
+fn has_kit_root(window: &Window) -> bool {
+    window
+        .root::<gpui_kit::base::Root>()
+        .flatten()
+        .is_some()
+}
+
+/// Once per opening (never in the builder): the stderr record
+/// legacy 'show' kept, useful in debug runs where release has
+/// no console.
+fn log_error(spec: &ErrorDialogSpec) {
+    eprintln!("[error] {}: {}", spec.title(), spec.dialog_body());
 }
 
 fn show_error_impl(
     window: &mut Window,
     cx: &mut App,
-    spec: ErrorDialogSpec,
-    retry: Option<ErrorRetry>,
+    spec: Rc<ErrorDialogSpec>,
+    retry: Option<Rc<ErrorRetry>>,
 ) -> DialogId {
-    // Once per opening (never in the builder): the stderr record
-    // legacy 'show' kept, useful in debug runs where release
-    // has no console.
-    eprintln!("[error] {}: {}", spec.title(), spec.dialog_body());
-    let spec = Rc::new(spec);
-    let retry: Option<Rc<ErrorRetry>> = retry.map(Rc::new);
     let spec_for_builder = spec.clone();
     let retry_for_builder = retry.clone();
     window.open_dialog(cx, move |dlg, _window, _cx| {
@@ -483,6 +571,91 @@ mod tests {
         assert!(
             vcx.debug_bounds(ERROR_OK_SELECTOR).is_none(),
             "retry dismisses the dialog"
+        );
+    }
+}
+
+/// Test fixture shared by feature tests that assert the error
+/// service is wired (io, translation exchange, pipeline): a
+/// real kit window (Root present) made active, plus the frame
+/// and click helpers the dialog layer needs.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, ParentElement as _, Styled as _, TestAppContext, VisualTestContext,
+    };
+
+    struct HostView;
+
+    impl gpui_kit::Render for HostView {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            _: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            gpui_kit::div().size_full().child("host")
+        }
+    }
+
+    fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
+        use std::future::Future as _;
+        let mut task = std::pin::pin!(task);
+        match task
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        {
+            std::task::Poll::Ready(output) => output,
+            std::task::Poll::Pending => {
+                panic!("the task has not finished; run the executor first")
+            }
+        }
+    }
+
+    /// Open the host in a real kit window (Root present) and
+    /// make it the active window, so the error service's
+    /// active-window entry point resolves it.
+    pub(crate) fn open_host(cx: &mut TestAppContext) -> VisualTestContext {
+        cx.update(crate::bootstrap::init_app);
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| HostView)
+            })
+        });
+        cx.run_until_parked();
+        let (handle, _view) = ready(opening).expect("host window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        vcx.update(|window, _cx| window.activate_window());
+        vcx
+    }
+
+    pub(crate) fn frame(vcx: &mut VisualTestContext) {
+        vcx.update(|window, cx| window.render_frame(cx));
+    }
+
+    /// Run pending work and draw the dialog layer twice (the
+    /// Root rebuilds its overlay one frame after opening).
+    pub(crate) fn render_dialog(vcx: &mut VisualTestContext) {
+        vcx.run_until_parked();
+        frame(vcx);
+        vcx.run_until_parked();
+        frame(vcx);
+    }
+
+    pub(crate) fn click(vcx: &mut VisualTestContext, selector: &'static str) {
+        let center = vcx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"))
+            .center();
+        vcx.simulate_mouse_down(
+            center,
+            gpui_kit::MouseButton::Left,
+            gpui_kit::Modifiers::default(),
+        );
+        vcx.simulate_mouse_up(
+            center,
+            gpui_kit::MouseButton::Left,
+            gpui_kit::Modifiers::default(),
         );
     }
 }
