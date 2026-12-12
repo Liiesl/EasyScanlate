@@ -42,8 +42,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::stepper::{Stepper, StepperItem};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
-    Styled as _, Subscription, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement as _, Render, ScrollHandle,
+    StatefulInteractiveElement, SharedString, Styled as _, Subscription, Window, div, px,
 };
 
 use easyscanlate_translation_session::{SUPPORTED_PROVIDERS, TranslationSession, is_local};
@@ -403,7 +403,7 @@ impl OnboardingView {
         #[cfg(all(feature = "models", not(test)))]
         {
             use std::sync::mpsc::TryRecvError;
-            let (mut progress_rx, mut outcome_rx) = downloads::spawn_producer(id, flag);
+            let (progress_rx, outcome_rx) = downloads::spawn_producer(id, flag);
             let model_id = id.to_string();
             let task = cx.spawn(async move |this, cx| {
                 loop {
@@ -737,8 +737,8 @@ mod tests {
         cx: &mut TestAppContext,
     ) -> (
         Entity<OnboardingView>,
-        Entity<SettingsState>,
         Entity<TranslationSession>,
+        Entity<SettingsState>,
         &mut VisualTestContext,
     ) {
         cx.update(crate::bootstrap::init_app);

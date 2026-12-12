@@ -22,7 +22,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::{
-    AnyElement, App, Context, IntoElement, ParentElement as _, SharedString, Styled as _, div, px,
+    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement as _, SharedString,
+    Styled as _, div, px,
 };
 
 use easyscanlate_translation_session::{
