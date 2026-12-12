@@ -22,6 +22,8 @@ use gpui_kit::component::searchable_list::{
 };
 use gpui_kit::*;
 
+use crate::shell::theme::design_rems;
+
 /// One font family offered by the picker. The value is the
 /// family name itself, stored verbatim into
 /// `EntryStyle::font_family` on selection.
@@ -117,7 +119,7 @@ impl RenderOnce for FontField {
             .gap_1()
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(design_rems(11.0))
                     .text_color(cx.theme().muted_foreground)
                     .child("Font"),
             )

@@ -64,6 +64,7 @@ use super::StylingPanel;
 use super::presets::rgba_to_hsla;
 use super::sections::ColorKind;
 use crate::features::project::color_library::{ColorLibrary, PickedColor};
+use crate::shell::theme::design_rems;
 
 /// The unified value shown by one `StyleColorField`:
 /// a solid RGBA, or a two-stop gradient with its angle
@@ -1319,7 +1320,7 @@ impl RenderOnce for StyleColorField {
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(12.0))
+                .text_size(design_rems(12.0))
                 .text_color(muted)
                 .child("gradient")
                 .into_any_element()

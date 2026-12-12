@@ -96,6 +96,7 @@ pub mod manual_banner;
 pub mod marquee;
 pub mod mode_pill;
 pub mod paint_pages;
+pub mod patch;
 pub mod scroll;
 pub mod selection;
 pub mod state;
@@ -109,6 +110,7 @@ pub use compare::CompareConfig;
 pub use element::{PageView, ViewerElement};
 pub use manual_banner::ManualBanner;
 pub use mode_pill::ModePill;
+pub use patch::SelectedPatch;
 pub use state::ViewerState;
 
 /// Page-column inset on every side, in rem: the p_3 inset

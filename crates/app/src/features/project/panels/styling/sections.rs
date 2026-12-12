@@ -54,6 +54,7 @@ use gpui_kit::component::input::{InputState, NumberInput};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::*;
 
+use crate::shell::theme::design_rems;
 use super::StyleControls;
 use super::StylingPanel;
 use super::color_field::{ColorValue, StyleColorField, value_for_kind};
@@ -61,7 +62,7 @@ use super::color_field::{ColorValue, StyleColorField, value_for_kind};
 /// Muted section caption ("Fill", "Stroke", ...).
 fn section_title(label: &'static str, cx: &App) -> impl IntoElement {
     div()
-        .text_size(px(super::super::PANEL_LABEL_SIZE))
+        .text_size(super::super::PANEL_LABEL_SIZE)
         .text_color(cx.theme().muted_foreground)
         .child(label)
 }
@@ -118,7 +119,7 @@ impl RenderOnce for NumberField {
             .gap_1()
             .child(
                 div()
-                    .text_size(px(10.0))
+                    .text_size(design_rems(10.0))
                     .text_color(cx.theme().muted_foreground)
                     .child(self.label.clone()),
             )
@@ -367,7 +368,7 @@ impl RenderOnce for TypographySection {
                                 .gap_1()
                                 .child(
                                     div()
-                                        .text_size(px(10.0))
+                                        .text_size(design_rems(10.0))
                                         .text_color(_cx.theme().muted_foreground)
                                         .child("Case"),
                                 )

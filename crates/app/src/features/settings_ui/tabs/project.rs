@@ -47,8 +47,23 @@ use gpui_kit::*;
 use crate::features::project::model::ProjectModel;
 use crate::features::project::project_settings::{ProjectSettings, project_title};
 
+use super::super::navigation::SettingsTab;
+use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
+
 /// Tab heading (navigation label, legacy wording).
 pub(crate) const PROJECT_TAB_TITLE: &str = "Project";
+/// Field descriptor owned by this tab (#356): the legacy
+/// Project card is a single search unit gated on these terms
+/// ('project_cards' in ui/src/settings.rs), so one descriptor
+/// carries the whole card into global search.
+pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[FieldDescriptor {
+    id: "project_series",
+    label: "Series",
+    tab: SettingsTab::Project,
+    keywords: &["project", "series", "group", "sidebar"],
+    control_kind: ControlKind::Select,
+    validation: FieldValidation::None,
+}];
 /// Debug selector of the series Select wrapper.
 pub(crate) const PROJECT_TAB_SERIES_SELECTOR: &str = "settings-project-series";
 /// Debug selector of the target-profile Select wrapper.
@@ -680,10 +695,35 @@ mod tests {
     use crate::features::project::model::ProjectModel;
 
     use super::{
-        PROJECT_TAB_EMPTY_SELECTOR, ProjectTab, profile_options, series_options,
+        ControlKind, DESCRIPTORS, FieldValidation, PROJECT_TAB_EMPTY_SELECTOR,
+        ProjectTab, profile_options, series_options,
     };
+    use crate::features::settings_ui::navigation::SettingsTab;
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn descriptors_carry_the_legacy_project_search_terms() {
+        // #356: the Project tab contributes its series card to
+        // global search under the same terms Iced's
+        // 'project_cards' gate uses.
+        assert_eq!(DESCRIPTORS.len(), 1);
+        assert_eq!(DESCRIPTORS[0].id, "project_series");
+        assert_eq!(DESCRIPTORS[0].label, "Series");
+        assert_eq!(DESCRIPTORS[0].tab, SettingsTab::Project);
+        assert_eq!(
+            DESCRIPTORS[0].keywords.to_vec(),
+            ["project", "series", "group", "sidebar"]
+        );
+        assert_eq!(DESCRIPTORS[0].control_kind, ControlKind::Select);
+        assert_eq!(DESCRIPTORS[0].validation, FieldValidation::None);
+        for term in ["project", "series", "group", "sidebar"] {
+            assert!(
+                DESCRIPTORS[0].matches_query(term),
+                "{term} must find the project series card"
+            );
+        }
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);

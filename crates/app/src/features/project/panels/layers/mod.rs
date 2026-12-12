@@ -116,6 +116,7 @@ use gpui_kit::*;
 
 use crate::features::project::model::ProjectModel;
 use crate::features::project::page_cache::PageCache;
+use crate::shell::theme::design_rems;
 use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, PANEL_LABEL_SIZE, PANEL_SMALL_SIZE};
 
 mod row;
@@ -749,7 +750,7 @@ impl Render for LayersPanel {
             .gap(px(6.0))
             .child(
                 div()
-                    .text_size(px(PANEL_LABEL_SIZE))
+                    .text_size(PANEL_LABEL_SIZE)
                     .text_color(muted)
                     .child("LAYERS"),
             )
@@ -759,7 +760,7 @@ impl Render for LayersPanel {
                     .bg(cx.theme().muted.opacity(0.35))
                     .px(px(6.0))
                     .py(px(1.0))
-                    .text_size(px(PANEL_SMALL_SIZE))
+                    .text_size(PANEL_SMALL_SIZE)
                     .child(SharedString::from(format!("{}", self.rows.len()))),
             )
             .child(div().flex_1())
@@ -819,8 +820,13 @@ impl Render for LayersPanel {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().text_size(px(12.0)).child(primary))
-                        .child(div().text_size(px(10.0)).text_color(muted).child(secondary)),
+                        .child(div().text_size(design_rems(12.0)).child(primary))
+                        .child(
+                            div()
+                                .text_size(design_rems(10.0))
+                                .text_color(muted)
+                                .child(secondary),
+                        ),
                 ),
             );
         }
@@ -843,14 +849,14 @@ impl Render for LayersPanel {
                                 .px(px(4.0))
                                 .child(
                                     div()
-                                        .text_size(px(PANEL_LABEL_SIZE))
+                                        .text_size(PANEL_LABEL_SIZE)
                                         .text_color(cx.theme().muted_foreground)
                                         .child(name),
                                 )
                                 .child(div().flex_1())
                                 .child(
                                     div()
-                                        .text_size(px(PANEL_SMALL_SIZE))
+                                        .text_size(PANEL_SMALL_SIZE)
                                         .text_color(cx.theme().muted_foreground)
                                         .child(SharedString::from(format!(
                                             "{count} patch{}",
@@ -924,7 +930,7 @@ impl Render for LayersPanel {
         );
         card = card.child(
             div()
-                .text_size(px(9.0))
+                .text_size(design_rems(9.0))
                 .text_color(cx.theme().muted_foreground)
                 .child("Inpaint • Notes (layers)"),
         );

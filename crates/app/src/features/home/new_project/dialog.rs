@@ -55,9 +55,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Subscription, Window, div,
+    App, AppContext as _, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 
 use super::intake::NewProjectIntake;
@@ -91,6 +91,20 @@ pub(crate) enum NewProjectDialogEvent {
 pub(crate) const NEW_PROJECT_DESTINATION_SELECTOR: &str = "new-project-destination";
 /// Debug selector of the Change control that picks the save location.
 pub(crate) const NEW_PROJECT_CHANGE_DESTINATION_SELECTOR: &str = "new-project-change-destination";
+/// Debug selector of the pinned Cancel/Create row (NP-02).
+pub(crate) const NEW_PROJECT_ACTIONS_SELECTOR: &str = "new-project-actions";
+
+/// Requested card width (NP-02): Iced draws the modal at a fixed
+/// 640x520 (ui/src/new_project.rs:19-20,624-626). The Dialog
+/// layer caps the request at the viewport minus margins (dialog
+/// guide), so a small window sees a narrower card rather than
+/// one that runs off the window.
+pub(crate) const NEW_PROJECT_DIALOG_WIDTH: Pixels = px(640.);
+
+/// Requested card height (NP-02). The form keeps its own
+/// scroll region and the action row stays pinned, as in the
+/// legacy scrollable body plus footer.
+pub(crate) const NEW_PROJECT_DIALOG_HEIGHT: Pixels = px(520.);
 
 /// Normalized, validated create request emitted on submit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -375,7 +389,14 @@ impl NewProjectDialog {
             }
             let for_ok = dialog_for_ok.clone();
             let for_cancel = dialog_for_cancel.clone();
+            // NP-02 parity: Iced centers a fixed 640x520 card
+            // (new_project.rs:19-20,624-626). Size and placement
+            // are dialog props, so they apply on every rebuild;
+            // the surface radius/border stay on the kit tokens.
             dlg.title("New project")
+                .w(NEW_PROJECT_DIALOG_WIDTH)
+                .h(NEW_PROJECT_DIALOG_HEIGHT)
+                .centered()
                 .child(dialog_for_builder.clone())
                 .on_ok(move |_event, window, cx| {
                     for_ok.update(cx, |this, cx| this.submit(window, cx))
@@ -647,28 +668,19 @@ impl Render for NewProjectDialog {
         } else {
             cx.theme().border
         };
-        let mut form = div()
+        // NP-02: the fixed-height card scrolls the fields while
+        // keeping Cancel/Create pinned, matching Iced's
+        // scrollable body above a fixed footer row
+        // (new_project.rs:610-630). Without this inner scroll
+        // region the kit body would clip the action row instead.
+        let mut fields = div()
+            .id("new-project-fields")
             .flex()
             .flex_col()
             .gap_3()
-            .id("new-project-drop-zone")
-            .border_1()
-            .border_color(drop_border)
-            .rounded(cx.theme().radius)
-            .p_3()
-            .on_drag_move(cx.listener(
-                |this, event: &DragMoveEvent<ExternalPaths>, _window, cx| {
-                    super::drop_zone::on_drag_move(this, event, cx);
-                },
-            ))
-            .on_drop(cx.listener(
-                |this, paths: &ExternalPaths, _window, cx| {
-                    super::drop_zone::on_drop(this, paths, cx);
-                },
-            ))
-            .on_file_drop_exit(cx.listener(|this, _event, _window, cx| {
-                super::drop_zone::on_file_drop_exit(this, cx);
-            }))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .child(Self::render_text_field(
                 "Project name",
                 self.inputs.name(),
@@ -725,40 +737,69 @@ impl Render for NewProjectDialog {
             .child(self.render_destination_field(cx))
             .child(self.series_picker.clone());
         if let Some(images_error) = self.errors.images.clone() {
-            form = form.child(
+            fields = fields.child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().danger)
                     .child(images_error),
             );
         }
-        form.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap_2()
-                .child(
-                    Button::new("new-project-cancel")
-                        .label("Cancel")
-                        .on_click(cx.listener(|this, _event, window, cx| {
-                            this.cancel(window, cx);
-                        })),
-                )
-                .child(
-                    Button::new("new-project-create")
-                        .primary()
-                        .label("Create project")
-                        // NP-01 / Iced parity: Create stays gated
-                        // until "Save to" has a location.
-                        .disabled(self.destination.is_none())
-                        .on_click(cx.listener(|this, _event, window, cx| {
-                            if this.submit(window, cx) {
-                                this.close_dialog(window, cx);
-                            }
-                        })),
-                ),
-        )
+        // The bordered drop zone spans the scrolling fields and
+        // the pinned action row, so a drop anywhere on the card
+        // still routes into the dialog (#107, ADR-0001 D3).
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .h_full()
+            .id("new-project-drop-zone")
+            .border_1()
+            .border_color(drop_border)
+            .rounded(cx.theme().radius)
+            .p_3()
+            .on_drag_move(cx.listener(
+                |this, event: &DragMoveEvent<ExternalPaths>, _window, cx| {
+                    super::drop_zone::on_drag_move(this, event, cx);
+                },
+            ))
+            .on_drop(cx.listener(
+                |this, paths: &ExternalPaths, _window, cx| {
+                    super::drop_zone::on_drop(this, paths, cx);
+                },
+            ))
+            .on_file_drop_exit(cx.listener(|this, _event, _window, cx| {
+                super::drop_zone::on_file_drop_exit(this, cx);
+            }))
+            .child(fields)
+            .child(
+                div()
+                    .id("new-project-actions")
+                    .debug_selector(|| NEW_PROJECT_ACTIONS_SELECTOR.to_string())
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("new-project-cancel")
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _event, window, cx| {
+                                this.cancel(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("new-project-create")
+                            .primary()
+                            .label("Create project")
+                            // NP-01 / Iced parity: Create stays gated
+                            // until "Save to" has a location.
+                            .disabled(self.destination.is_none())
+                            .on_click(cx.listener(|this, _event, window, cx| {
+                                if this.submit(window, cx) {
+                                    this.close_dialog(window, cx);
+                                }
+                            })),
+                    ),
+            )
     }
 }
 
@@ -769,9 +810,9 @@ mod tests {
     use gpui_kit::component::button::Button;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, Entity, FocusHandle, Focusable as _, ParentElement as _,
-        Render, SharedString, Styled as _, Subscription, TestAppContext, VisualTestContext,
-        WindowOptions, div,
+        AppContext as _, Context, Entity, FocusHandle, Focusable as _, ParentElement as _, Render,
+        SharedString, Styled as _, Subscription, TestAppContext, VisualTestContext, WindowOptions,
+        div, px,
     };
 
     use super::super::inputs::NewProjectField;
@@ -1301,5 +1342,116 @@ mod tests {
         });
         let host_events = host.read_with(cx, |host, _cx| host.events.clone());
         assert_eq!(host_events, vec![NewProjectDialogEvent::Cancelled]);
+    }
+
+    /// NP-02 parity: Iced centers a fixed 640x520 card
+    /// (ui/src/new_project.rs:19-20,624-626). The port kept the
+    /// kit's 448px top-anchored default, which squeezed the
+    /// eight-cell strip (8x48 + 7x8 = 440px) below the ~390px
+    /// content width and cramped the four intake buttons. Open
+    /// through the real Root layer and assert the painted card
+    /// keeps the legacy geometry, that the strip keeps its full
+    /// cell width, and that the action row stays pinned inside
+    /// the card while the taller form scrolls.
+    #[gpui_kit::test]
+    fn root_dialog_keeps_the_legacy_fixed_centered_geometry(cx: &mut TestAppContext) {
+        use super::super::thumbnails::{
+            MAX_THUMBS_SHOWN, THUMB_DISPLAY_HEIGHT, THUMB_DISPLAY_WIDTH,
+        };
+
+        cx.update(|cx| {
+            crate::bootstrap::init_app(cx);
+            // The card must rest at its centered position before
+            // the geometry assertions; the entrance slides down.
+            cx.set_reduce_motion(true);
+        });
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| HostView::new(window, cx))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, host) = ready(opening).expect("host window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let dialog = host.read_with(cx, |host, _cx| host.dialog.clone());
+
+        // Fill the strip's shown window: placeholders keep the
+        // cells laid out while the background decodes settle.
+        dialog.update(cx, |dialog, cx| {
+            dialog.set_image_paths(
+                (0..MAX_THUMBS_SHOWN)
+                    .map(|index| PathBuf::from(format!("pages/{index:03}.png")))
+                    .collect(),
+                cx,
+            );
+        });
+
+        vcx.update(|window, cx| {
+            NewProjectDialog::open(&dialog, None, window, cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let surface = vcx
+            .debug_bounds("dialog-0")
+            .expect("the dialog surface is painted");
+        let viewport = vcx.update(|window, _cx| window.viewport_size());
+        assert_eq!(
+            surface.size.width, NEW_PROJECT_DIALOG_WIDTH,
+            "the card keeps the legacy width"
+        );
+        assert_eq!(
+            surface.size.height, NEW_PROJECT_DIALOG_HEIGHT,
+            "the card keeps the legacy height"
+        );
+        assert_eq!(
+            surface.origin.x,
+            (viewport.width - NEW_PROJECT_DIALOG_WIDTH) * 0.5,
+            "the card is horizontally centered"
+        );
+        assert_eq!(
+            surface.origin.y,
+            (viewport.height - NEW_PROJECT_DIALOG_HEIGHT) * 0.5,
+            "the card is vertically centered"
+        );
+
+        // The strip keeps its fixed 48x64 cells inside the card
+        // instead of shrinking below them at the old 448px
+        // content width.
+        let first = vcx
+            .debug_bounds("new-project-thumb-0")
+            .expect("first strip cell is painted");
+        let last = vcx
+            .debug_bounds("new-project-thumb-7")
+            .expect("last strip cell is painted");
+        assert_eq!(
+            first.size.width,
+            px(THUMB_DISPLAY_WIDTH),
+            "cells keep the legacy 48px width"
+        );
+        assert_eq!(
+            last.size.height,
+            px(THUMB_DISPLAY_HEIGHT),
+            "cells keep the legacy 64px height"
+        );
+        assert!(
+            first.left() >= surface.left() && last.right() <= surface.right(),
+            "the strip stays inside the card: {first:?}..{last:?} vs {surface:?}"
+        );
+
+        // The scrolling fields must not push the action row out of
+        // the fixed-height card: Iced pins it below the body.
+        let actions = vcx
+            .debug_bounds(NEW_PROJECT_ACTIONS_SELECTOR)
+            .expect("the action row is painted");
+        assert!(
+            actions.top() >= surface.top() && actions.bottom() <= surface.bottom(),
+            "the action row stays inside the card: {actions:?} vs {surface:?}"
+        );
+        assert!(
+            surface.bottom() - actions.bottom() <= px(40.),
+            "the action row stays pinned at the bottom: {actions:?} vs {surface:?}"
+        );
     }
 }

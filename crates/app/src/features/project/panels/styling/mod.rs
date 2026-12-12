@@ -71,6 +71,7 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::*;
 
 use crate::features::project::color_library::ColorLibrary;
+use crate::shell::theme::design_rems;
 use crate::features::project::model::ProjectModel;
 use crate::settings_state::SettingsState;
 
@@ -1445,7 +1446,7 @@ impl Render for StylingPanel {
                     .gap_2()
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(design_rems(12.0))
                             .text_color(cx.theme().muted_foreground)
                             .child("Typography"),
                     )
@@ -1539,7 +1540,7 @@ impl Render for StylingPanel {
         if !enabled {
             body = body.child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(design_rems(12.0))
                     .text_color(cx.theme().muted_foreground)
                     .child(NO_SELECTION_HINT),
             );
