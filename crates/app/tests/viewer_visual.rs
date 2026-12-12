@@ -1424,6 +1424,176 @@ fn rounded_gradient_background_is_not_a_flat_midpoint() {
     // cross-platform in viewer::text's unit suite.
 }
 
+/// Acceptance (VW-04 visual gate): a page with no decoded
+/// tier paints an opaque muted tile with the legacy 16px
+/// centered label, and a failed thumb decode paints the
+/// danger-tinted surface with "Failed to load" -- not the
+/// same translucent blank quad in both states. The theme
+/// roles are set to R/B-swap-invariant test colours: muted
+/// white (opaque loading surface), muted foreground black
+/// (loading label), danger green (failure tint) and danger
+/// foreground green (failed label). The real dark-red
+/// composition of muted + danger is pinned cross-platform
+/// in paint_pages' unit test.
+///
+/// Pixel capture needs a real headless renderer (Linux
+/// WGPU), as in the gates above.
+#[cfg(target_os = "linux")]
+#[test]
+fn viewer_placeholder_labels_and_failed_tint_are_visible() {
+    use gpui_kit::Rgba;
+    use gpui_kit::component::Theme;
+
+    let has_renderer = matches!(
+        gpui_kit::platform::current_headless_renderer(),
+        Ok(Some(_renderer))
+    );
+    if !has_renderer {
+        eprintln!("viewer placeholder screenshots skipped: no headless renderer on this runner");
+        return;
+    }
+
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
+    let mut cx = gpui_kit::HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(()),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(init_app);
+
+    // Swap-invariant roles (the readback's R/B order varies
+    // by renderer): the loading tile is white, its label
+    // black; the failure tint mixes green into that white
+    // and the failed label is pure green. Black/white/green
+    // read the same in paint or readback order.
+    let color = |r: f32, g: f32, b: f32| -> gpui_kit::Hsla {
+        Rgba { r, g, b, a: 1.0 }.into()
+    };
+    cx.update(|app| {
+        Theme::update(app, |theme| {
+            theme.background = color(0.0, 0.0, 0.0);
+            theme.muted = color(1.0, 1.0, 1.0);
+            theme.muted_foreground = color(0.0, 0.0, 0.0);
+            theme.danger = color(0.0, 1.0, 0.0);
+            theme.danger_foreground = color(0.0, 1.0, 0.0);
+        });
+    });
+
+    let loading_pages = Rc::new(vec![blank_page(0, 100.0, 100.0)]);
+    let mut failed_page = blank_page(1, 100.0, 100.0);
+    failed_page.thumb_failed = true;
+    let failed_pages = Rc::new(vec![failed_page]);
+
+    let mut capture = |cx: &mut gpui_kit::HeadlessAppContext,
+                       pages: Rc<Vec<PageView>>|
+     -> image::RgbaImage {
+        let state = cx.update(|app| app.new(|_| ViewerState::new()));
+        let window = cx
+            .open_window(size(px(260.0), px(300.0)), move |_window, app| {
+                app.new(|_| ViewerChromeHost {
+                    pages,
+                    state,
+                    mode: ManualToolMode::None,
+                    spans: Rc::new(Vec::new()),
+                    selected: None,
+                })
+            })
+            .expect("headless viewer window opens");
+        let any_window: gpui_kit::AnyWindowHandle = window.into();
+        cx.update_window(any_window, |_, window, app| {
+            window.render_frame(app);
+        })
+        .expect("frame renders");
+        cx.capture_screenshot(any_window)
+            .expect("screenshot captures with a renderer")
+    };
+
+    let loading = capture(&mut cx, loading_pages);
+    let failed = capture(&mut cx, failed_pages);
+
+    let sample = |img: &image::RgbaImage, x: u32, y: u32| -> [u8; 3] {
+        let p = img.get_pixel(x, y);
+        // Un-swap BGRA readback into paint order (diagnostics only).
+        [p[2], p[1], p[0]]
+    };
+
+    // Pages fill the 250px column flush at 250px tall; the
+    // window renders at scale 2, so the tile spans device
+    // 0..500 and its centre is (250,250). Sample a corner
+    // clear of the centered label.
+    let loading_bg = sample(&loading, 20, 20);
+    let failed_bg = sample(&failed, 20, 20);
+    let white = |c: [u8; 3]| c.iter().all(|channel| *channel > 240);
+    // White (255) + green (0,255,0) at 18%: (209,255,209);
+    // green stays the max channel in either readback order.
+    let tinted = |c: [u8; 3]| {
+        c[1] > 240 && c[0] > 170 && c[0] < 240 && c[2] > 170 && c[2] < 240
+    };
+    assert!(
+        white(loading_bg),
+        "loading tile is the opaque muted surface: {loading_bg:?}"
+    );
+    assert!(
+        tinted(failed_bg),
+        "failed tile carries the danger tint: {failed_bg:?}"
+    );
+
+    // Locate the label ink inside the tile: present, several
+    // glyphs wide, 16px-scale tall, and centered on the tile.
+    let ink_box = |img: &image::RgbaImage,
+                   owner: &dyn Fn([u8; 3]) -> bool|
+     -> Option<(u32, u32, u32, u32, u32)> {
+        let (mut min_x, mut min_y, mut max_x, mut max_y, mut count) =
+            (u32::MAX, u32::MAX, 0, 0, 0u32);
+        for y in 0..500u32 {
+            for x in 0..500u32 {
+                if owner(sample(img, x, y)) {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                    count += 1;
+                }
+            }
+        }
+        (count > 0).then_some((min_x, min_y, max_x, max_y, count))
+    };
+    let black = |c: [u8; 3]| c.iter().all(|channel| *channel < 60);
+    let green = |c: [u8; 3]| c[1] > 200 && c[0] < 60 && c[2] < 60;
+    let loading_ink = ink_box(&loading, &black).expect("Loading... label paints");
+    let failed_ink = ink_box(&failed, &green).expect("Failed to load label paints");
+    for (name, ink) in [("loading", loading_ink), ("failed", failed_ink)] {
+        let (min_x, min_y, max_x, max_y, count) = ink;
+        assert!(
+            count > 150,
+            "{name} label has visible glyphs: {count} px"
+        );
+        assert!(
+            max_x - min_x > 60,
+            "{name} label spans several glyphs: {min_x}..{max_x}"
+        );
+        let height = max_y - min_y;
+        assert!(
+            (8..=48).contains(&height),
+            "{name} label is 16px-scale text: {height} px tall"
+        );
+        let centre_x = (min_x + max_x) / 2;
+        let centre_y = (min_y + max_y) / 2;
+        assert!(
+            centre_x.abs_diff(250) <= 20 && centre_y.abs_diff(250) <= 20,
+            "{name} label is centered on the tile: ({centre_x},{centre_y})"
+        );
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn viewer_placeholder_labels_and_failed_tint_are_visible() {
+    // Headless pixel capture needs the Linux WGPU renderer (see
+    // above); the surface/label maths itself is asserted
+    // cross-platform in paint_pages' unit suite.
+}
+
 /// Manual-banner host for the VW-01 visual gate: a fixed
 /// 640x180 window holding the production ManualBanner over a
 /// supplied mode/count/busy snapshot, recording each action
