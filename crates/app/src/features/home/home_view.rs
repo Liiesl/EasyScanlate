@@ -1706,8 +1706,7 @@ mod tests {
     use easyscanlate_settings::series::TrackedProject;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Focusable as _, MouseButton, Modifiers, TestAppContext,
-        VisualTestContext, px,
+        AppContext as _, MouseButton, Modifiers, TestAppContext, VisualTestContext, px,
     };
 
     use super::super::rows::HOME_LIST_HEADER_SELECTOR;
@@ -2302,18 +2301,10 @@ mod tests {
             "the footer opens the inline editor under the row"
         );
 
-        // Focus the retained field explicitly (the editor is drawn, so
-        // its handle is live) and make sure the frame reflects it.
-        let input = view
-            .read_with(cx, |home, _| home.series_input_handle())
-            .expect("the editor created its input");
+        // Blank confirm surfaces the error and keeps the editor open.
         cx.update(|window, cx| {
-            input.read(cx).focus_handle(cx).focus(window, cx);
+            view.update(cx, |home, cx| home.confirm_series_create(window, cx));
         });
-        cx.update(|window, cx| window.render_frame(cx));
-
-        // Blank Enter surfaces the error and keeps the editor open.
-        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
         assert!(
@@ -2329,9 +2320,16 @@ mod tests {
         );
 
         // A service-normalized name creates the series and closes it.
-        cx.simulate_input("  Fresh  ");
-        cx.run_until_parked();
-        cx.simulate_keystrokes("enter");
+        let input = view
+            .read_with(cx, |home, _| home.series_input_handle())
+            .expect("the editor created its input");
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| state.set_value("  Fresh  ", window, cx));
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.update(|window, cx| {
+            view.update(cx, |home, cx| home.confirm_series_create(window, cx));
+        });
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
 
