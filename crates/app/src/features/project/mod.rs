@@ -41,8 +41,10 @@
 //! project translation glue: batch/retranslate planning,
 //! provider snapshots, coherent apply, offline listing
 //! cache) and runs/translate.rs (the editor-owned
-//! TranslateRun entity).
+//! TranslateRun entity). P4-04 (#123) adds autosave.rs
+//! (the legacy autosave delta write/check/recover port).
 
+pub(crate) mod autosave;
 pub(crate) mod color_library;
 pub(crate) mod commands;
 pub(crate) mod decode_scheduler;

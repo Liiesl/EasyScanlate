@@ -161,6 +161,25 @@ impl ProjectModel {
         cx.notify();
     }
 
+    /// Swap in a recovered autosave project (P4-04, #123):
+    /// replaces the inner project and marks dirty (recovered
+    /// work stays unsaved until the next manual save - legacy
+    /// parity), preserving the recorded path and retained
+    /// loaded assets (extracted page images stay addressable).
+    /// One notify, no ModelEvent (a recovery swap is
+    /// load-equivalent, like replace_loaded_project).
+    pub(crate) fn apply_autosave_recovery(
+        &mut self,
+        project: Project,
+        status: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        self.project = project;
+        self.dirty = true;
+        self.status = status;
+        cx.notify();
+    }
+
     /// Extracted inpaint PNG files retained from the last load
     /// (empty for a fresh/fake model); the save path decodes
     /// their pixels off-thread.
