@@ -56,6 +56,8 @@ use gpui_kit::component::dock::{
 };
 use gpui_kit::*;
 
+use easyscanlate_translation_session::TranslationSession;
+
 use super::layout::{self, DefaultLayoutSizes};
 use super::model::ProjectModel;
 use super::page_list::PageList;
@@ -301,8 +303,18 @@ fn take_created(sink: &CreatedPanelsRef) -> CreatedPanels {
     std::mem::take(&mut *sink.borrow_mut())
 }
 
-fn make_results_panel(model: &Entity<ProjectModel>, cx: &mut App) -> Entity<ResultsPanel> {
-    cx.new(|cx| ResultsPanel::new(model.clone(), cx))
+fn make_results_panel(
+    window: &mut Window,
+    model: &Entity<ProjectModel>,
+    session: &Option<Entity<TranslationSession>>,
+    cx: &mut App,
+) -> Entity<ResultsPanel> {
+    match session {
+        Some(session) => cx.new(|cx| {
+            ResultsPanel::with_session(window, model.clone(), session.clone(), cx)
+        }),
+        None => cx.new(|cx| ResultsPanel::new(window, model.clone(), cx)),
+    }
 }
 
 fn make_layers_panel(model: &Entity<ProjectModel>, cx: &mut App) -> Entity<LayersPanel> {
@@ -321,13 +333,20 @@ fn make_styling_panel(model: &Entity<ProjectModel>, cx: &mut App) -> Entity<Styl
 /// panel bound to `model` and recording the entity in `sink`.
 fn register_panel_factories(
     model: &Entity<ProjectModel>,
+    session: &Option<Entity<TranslationSession>>,
     sink: &CreatedPanelsRef,
     cx: &mut App,
 ) {
     let results_model = model.clone();
+    let results_session = session.clone();
     let results_sink = sink.clone();
-    register_panel(cx, RESULTS_PANEL_NAME, move |_ctx, _window, cx| {
-        let panel = cx.new(|cx| ResultsPanel::new(results_model.clone(), cx));
+    register_panel(cx, RESULTS_PANEL_NAME, move |_ctx, window, cx| {
+        let panel = match &results_session {
+            Some(session) => cx.new(|cx| {
+                ResultsPanel::with_session(window, results_model.clone(), session.clone(), cx)
+            }),
+            None => cx.new(|cx| ResultsPanel::new(window, results_model.clone(), cx)),
+        };
         results_sink.borrow_mut().results = Some(panel.clone());
         panel_handle(panel)
     });
@@ -404,6 +423,11 @@ pub(crate) struct ProjectEditor {
     show_inpaint_layer: bool,
     manual_mode: ManualToolMode,
     model: Entity<ProjectModel>,
+    /// The shell-owned translation session handed to the
+    /// results panel (None on the skeleton constructor);
+    /// retained so dock-state restores rebuild the panel
+    /// against the same session.
+    translation_session: Option<Entity<TranslationSession>>,
     dock_area: Entity<DockArea>,
     dock_skin: Rc<DockSkin>,
     results_panel: Entity<ResultsPanel>,
@@ -426,7 +450,20 @@ impl ProjectEditor {
         model: Entity<ProjectModel>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::build(window, model, None, cx)
+        Self::build(window, model, None, None, cx)
+    }
+
+    /// Open 'model' with the shell-owned translation session
+    /// handed through to the results panel (#126), so the
+    /// panel's model picker reads and writes the one shared
+    /// session entity instead of an ephemeral stand-in.
+    pub(crate) fn new_with_session(
+        window: &mut Window,
+        model: Entity<ProjectModel>,
+        session: Entity<TranslationSession>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(window, model, Some(session), None, cx)
     }
 
     /// Open `model` restored from a serialized DockAreaState.
@@ -438,25 +475,26 @@ impl ProjectEditor {
         state: DockAreaState,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::build(window, model, Some(state), cx)
+        Self::build(window, model, None, Some(state), cx)
     }
 
     fn build(
         window: &mut Window,
         model: Entity<ProjectModel>,
+        session: Option<Entity<TranslationSession>>,
         saved: Option<DockAreaState>,
         cx: &mut Context<Self>,
     ) -> Self {
         // Factories first: a load below rebuilds panels
         // through them, bound to this editor's model.
         let sink: CreatedPanelsRef = Rc::new(RefCell::new(CreatedPanels::default()));
-        register_panel_factories(&model, &sink, cx);
+        register_panel_factories(&model, &session, &sink, cx);
 
         let (dock_area, dock_skin) =
             DockSkin::dock_area(DOCK_AREA_ID, Some(DOCK_SCHEMA_VERSION), window, cx);
         dock_skin.set_close_button_visible(true, cx);
 
-        let results_panel = make_results_panel(&model, cx);
+        let results_panel = make_results_panel(window, &model, &session, cx);
         let layers_panel = make_layers_panel(&model, cx);
         let viewer_panel = make_viewer_panel(&model, cx);
         let styling_panel = make_styling_panel(&model, cx);
@@ -508,6 +546,7 @@ impl ProjectEditor {
             show_inpaint_layer: true,
             manual_mode: ManualToolMode::None,
             model,
+            translation_session: session,
             dock_area,
             dock_skin,
             results_panel,
@@ -523,6 +562,12 @@ impl ProjectEditor {
     /// The shared project model this editor renders.
     pub(crate) fn model(&self) -> &Entity<ProjectModel> {
         &self.model
+    }
+
+    /// The translation session handed to the results panel,
+    /// when the editor was built with one.
+    pub(crate) fn translation_session(&self) -> &Option<Entity<TranslationSession>> {
+        &self.translation_session
     }
 
     /// Open a project via the native file picker (P4-02,
@@ -690,7 +735,7 @@ impl ProjectEditor {
             return false;
         }
         let sink: CreatedPanelsRef = Rc::new(RefCell::new(CreatedPanels::default()));
-        register_panel_factories(&self.model, &sink, cx);
+        register_panel_factories(&self.model, &self.translation_session, &sink, cx);
         let mut loaded = false;
         self.dock_area.update(cx, |area, cx| {
             loaded = area.load(state, window, cx).is_ok();
