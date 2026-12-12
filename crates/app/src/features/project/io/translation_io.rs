@@ -23,9 +23,9 @@
 //! foreground executor via `cx.spawn`
 //! (`rfd::AsyncFileDialog`, plan section 11.1); results
 //! are applied back through the (weak) model handle.
-//! Errors report in the model status line - the io
-//! module's established error surface (Root alert
-//! dialogs are shell surface work, as for open/save).
+//! Errors keep the io module's status-line record *and*
+//! raise the platform error dialog (Copy details, retry),
+//! matching the legacy Advanced handlers.
 //!
 //! The picker entry points are the seams the Settings
 //! Advanced transfer card binds (legacy `adv_export_profile`
@@ -43,6 +43,9 @@ use gpui_kit::{App, AppContext as _, Context, Entity};
 
 use super::super::model::ProjectModel;
 use super::super::project_settings::project_title;
+use crate::platform::errors::{
+    ErrorDialogSpec, ErrorRetry, show_error_dialog_with_retry_on_active_window,
+};
 
 /// Async/IO result of reading + parsing a translation
 /// XML file: `(file_profile_name, lines)`.
@@ -442,11 +445,33 @@ fn export_snapshot(
 fn apply_export_result(
     model: &mut ProjectModel,
     result: Result<String, String>,
+    dest: &Path,
+    profile: Option<ProfileId>,
     cx: &mut Context<ProjectModel>,
 ) {
     match result {
         Ok(msg) => model.set_status(msg, cx),
-        Err(e) => model.set_status(format!("Export failed: {e}"), cx),
+        Err(error) => {
+            model.set_status(format!("Export failed: {error}"), cx);
+            // Blocking exchange failure: the status line stays the
+            // record, and the error service interrupts with Copy
+            // details plus a retry of the same destination.
+            let retry = ErrorRetry::new("Try again", {
+                let weak = cx.weak_entity();
+                let dest = dest.to_path_buf();
+                move |_window, cx| {
+                    if let Some(model) = weak.upgrade() {
+                        export_translation_to(model, profile, dest.clone(), cx);
+                    }
+                }
+            });
+            show_error_dialog_with_retry_on_active_window(
+                cx,
+                ErrorDialogSpec::new("Couldn't export translations", error)
+                    .with_details(dest.display().to_string()),
+                retry,
+            );
+        }
     }
 }
 
@@ -454,13 +479,33 @@ fn apply_import_result(
     model: &mut ProjectModel,
     target: Option<ProfileId>,
     new_name: &str,
+    src: &Path,
     result: TranslationImportResult,
     cx: &mut Context<ProjectModel>,
 ) {
     let (file_profile, lines) = match result {
         Ok(v) => v,
-        Err(e) => {
-            model.set_status(format!("Import failed: {e}"), cx);
+        Err(error) => {
+            model.set_status(format!("Import failed: {error}"), cx);
+            // Legacy Advanced parity: a read/parse failure is
+            // blocking; plan/validation refusals below stay on the
+            // status line only.
+            let retry = ErrorRetry::new("Try again", {
+                let weak = cx.weak_entity();
+                let src = src.to_path_buf();
+                let new_name = new_name.to_string();
+                move |_window, cx| {
+                    if let Some(model) = weak.upgrade() {
+                        import_translation_from(model, target, new_name.clone(), src.clone(), cx);
+                    }
+                }
+            });
+            show_error_dialog_with_retry_on_active_window(
+                cx,
+                ErrorDialogSpec::new("Couldn't import translations", error)
+                    .with_details(src.display().to_string()),
+                retry,
+            );
             return;
         }
     };
@@ -478,8 +523,9 @@ fn apply_import_result(
 /// without a picker (the picker's continuation and tests
 /// call this seam shape). The snapshot is taken on the
 /// foreground thread; the file write runs off-thread.
-/// Refusals and failures report in the status line and
-/// change no model state.
+/// Refusals change no model state and stay on the status
+/// line; a failed write keeps the status and raises the
+/// error dialog with a retry of the same destination.
 pub(crate) fn export_translation_to(
     model: Entity<ProjectModel>,
     profile: Option<ProfileId>,
@@ -494,12 +540,19 @@ pub(crate) fn export_translation_to(
         Ok(snapshot) => {
             let weak = model.downgrade();
             cx.spawn(async move |cx| {
+                let dest_for_write = dest.clone();
                 let result = cx
                     .background_spawn(async move {
-                        write_export_to_disk(&dest, &snapshot.profile_name, &snapshot.lines)
+                        write_export_to_disk(
+                            &dest_for_write,
+                            &snapshot.profile_name,
+                            &snapshot.lines,
+                        )
                     })
                     .await;
-                let _ = weak.update(cx, |model, cx| apply_export_result(model, result, cx));
+                let _ = weak.update(cx, |model, cx| {
+                    apply_export_result(model, result, &dest, profile, cx)
+                });
             })
             .detach();
         }
@@ -510,8 +563,10 @@ pub(crate) fn export_translation_to(
 /// `target`/`new_name` are the legacy Settings Advanced
 /// selections (explicit name wins, then target profile,
 /// then the file's profile). The read/parse runs
-/// off-thread; a failed read or plan changes no model
-/// state and reports in the status line.
+/// off-thread; a failed read changes no model state,
+/// reports in the status line, and raises the error
+/// dialog with a retry of the same file. Plan/validation
+/// refusals stay status-only.
 pub(crate) fn import_translation_from(
     model: Entity<ProjectModel>,
     target: Option<ProfileId>,
@@ -521,11 +576,12 @@ pub(crate) fn import_translation_from(
 ) {
     let weak = model.downgrade();
     cx.spawn(async move |cx| {
+        let src_for_read = src.clone();
         let result = cx
-            .background_spawn(async move { read_import_from_disk(&src) })
+            .background_spawn(async move { read_import_from_disk(&src_for_read) })
             .await;
         let _ = weak.update(cx, |model, cx| {
-            apply_import_result(model, target, &new_name, result, cx)
+            apply_import_result(model, target, &new_name, &src, result, cx)
         });
     })
     .detach();
@@ -580,12 +636,19 @@ pub(crate) fn pick_and_export_translation(
                 return;
             }
         };
+        let dest_for_write = dest.clone();
         let result = cx
             .background_spawn(async move {
-                write_export_to_disk(&dest, &snapshot.profile_name, &snapshot.lines)
+                write_export_to_disk(
+                    &dest_for_write,
+                    &snapshot.profile_name,
+                    &snapshot.lines,
+                )
             })
             .await;
-        let _ = weak.update(cx, |model, cx| apply_export_result(model, result, cx));
+        let _ = weak.update(cx, |model, cx| {
+            apply_export_result(model, result, &dest, profile, cx)
+        });
     })
     .detach();
 }
@@ -611,11 +674,12 @@ pub(crate) fn pick_and_import_translation(
             return;
         };
         let src = file.path().to_path_buf();
+        let src_for_read = src.clone();
         let result = cx
-            .background_spawn(async move { read_import_from_disk(&src) })
+            .background_spawn(async move { read_import_from_disk(&src_for_read) })
             .await;
         let _ = weak.update(cx, |model, cx| {
-            apply_import_result(model, target, &new_name, result, cx)
+            apply_import_result(model, target, &new_name, &src, result, cx)
         });
     })
     .detach();
@@ -639,6 +703,8 @@ mod tests {
     };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
+    use crate::platform::errors::test_support::{click, open_host, render_dialog};
+    use crate::platform::errors::{ERROR_MESSAGE_SELECTOR, ERROR_OK_SELECTOR};
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -1162,5 +1228,38 @@ mod tests {
             Err(status) => status,
         };
         assert_eq!(err, "Run OCR first.");
+    }
+
+    /// Acceptance (#260): a failed export write opens the
+    /// in-window error dialog while the status keeps the legacy
+    /// "Export failed:" record; OK dismisses it.
+    #[gpui_kit::test]
+    fn failing_export_opens_dialog_and_ok_dismisses(cx: &mut TestAppContext) {
+        let dir = temp_dir("exportdialog");
+        let bad = dir.join("missing").join("out.xml");
+        let mut vcx = open_host(cx);
+        let (model, _ids, _en, _original) = model_with_sample(&mut vcx);
+
+        vcx.update(|_, cx| {
+            export_translation_to(model.clone(), None, bad.clone(), cx)
+        });
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_MESSAGE_SELECTOR).is_some(),
+            "export failure draws the dialog body"
+        );
+        assert!(
+            vcx.update(|_, cx| model.read(cx).status().starts_with("Export failed:")),
+            "status keeps the persistent export record"
+        );
+
+        click(&mut vcx, ERROR_OK_SELECTOR);
+        render_dialog(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ERROR_OK_SELECTOR).is_none(),
+            "OK dismisses the export dialog"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

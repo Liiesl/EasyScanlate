@@ -74,7 +74,7 @@ legacy-compile claim is not overstated.
 | 7 | Updates: auto-check, popup, download progress, apply/restart; Settings manual check | PASS (CI, state machine + packaging) + MANUAL | Pure machine + entity in `platform/updater.rs` (auto check gated on `auto_check_updates` with the legacy 2 s startup delay, manual vs auto popup rules, progress clamped 0..=100, generation-stale rejection, failure phases retaining the descriptor for retry, stub builds reporting "Updates are not available in this build."); popup precedence in `shell/update_dialog.rs` (never covers close/autosave/onboarding); Settings > Advanced > Updates card (#228). Packaging smoke proves the Velopack install -> update (v1 -> v2) -> uninstall cycle and registry/shortcut state on Windows (run 48962030990). | Linux CI exercises only the stub configuration: no live GitHub release check/download and no in-app restart-apply against a real feed are proven. Manual pass: #248 step 7. |
 | 8 | Close guard (dirty-close confirmation; autosave prompt) | PASS (CI) + MANUAL | `window.on_window_should_close` registered in `AppShell::new` returns false for dirty closes and opens the one Root dialog (`shell/close_guard.rs`): Save All only closes when every save completes clean (failure stays inline), Close Without Saving, Cancel; per-tab, close-others/all and window closes share the one pending state (#219). | Real OS close gestures (taskbar close, Alt+F4, session end) arrive through the same callback but are not exercisable headlessly: #248 step 4 vicinity. |
 | 9 | Window size/position persistence | PASS (CI, pure) + MANUAL | `shell/window_state.rs`: sibling `window-state.toml`, capture immediately before an allowed close and before confirmed `remove_window()`, restore clamped fully inside the most-overlapped visible display rect (primary-first fallback, off-screen/disconnected rects recenter), maximized/fullscreen stored as flags beside the restore rect, corrupt/invalid store sanitizes to the platform default, degenerate captures never overwrite a good placement; bootstrap passes restored bounds through `WindowOptions.window_bounds` (#234). | Multi-monitor moves, monitor disconnect, and cross-DPI moves are interactive-only: #248 step 2. |
-| 10 | Errors (in-window dialogs) and crash reporter | PASS (CI) + MANUAL | One Root-hosted error service (`platform/errors.rs`, #233): short body capped at 900 chars with a truncation note, full text reaches the clipboard only on Copy, optional Retry dismisses first then runs, one `[error]` stderr line per opening, no `rfd` dialog inside any window. Crash path (`crash.rs`, `preflight.rs` order): panic hook writes the log and spawns the detached `--crash-report` child; the native `rfd` TaskDialog exists only in that pre-window child. Hidden `--crash-test` / `--error-test` self-tests keep legacy precedence. | Showing the crash dialog and the `--error-test` dialog on a real Windows desktop, and screen-reader announcement of dialog text: #248 steps 4-5. |
+| 10 | Errors (in-window dialogs) and crash reporter | PASS (CI, service + wiring) + MANUAL | One Root-hosted error service (`platform/errors.rs`, #233): short body capped at 900 chars with a truncation note, full text reaches the clipboard only on Copy, optional Retry dismisses first then runs, one `[error]` stderr line per opening, no `rfd` dialog inside any window. Crash path (`crash.rs`, `preflight.rs` order): panic hook writes the log and spawns the detached `--crash-report` child; the native `rfd` TaskDialog exists only in that pre-window child. Hidden `--crash-test` / `--error-test` self-tests keep legacy precedence. **Audit correction (P7-09, #260):** the P7-08 PASS above described the service only - it had zero production call sites, so "service exists" was overstated as "service wired". Wiring now has real call sites and CI tests: open/load and missing-file, save/save-as (`features/project/io.rs`; Copy/Retry/OK drive `failing_save_opens_dialog_and_copy_retry_ok_behave`, dialog open/dismiss in `failing_open_opens_dialog_and_ok_dismisses`), Save All (`shell/mod.rs`; `failed_save_all_opens_error_dialog`, with the close dialog keeping its inline record behind the error dialog), translation export/import (`io/translation_io.rs`; `failing_export_opens_dialog_and_ok_dismisses`), and pipeline engine/export start failures with the legacy stage titles (`features/project/pipeline.rs`; `engine_unavailable_start_opens_error_dialog`, pure title map test). Background completions and entity updates route through the new active-window entry points, which defer out of a window's own update and no-op on Root-less test windows. | Showing the crash dialog and the `--error-test` dialog on a real Windows desktop, and screen-reader announcement of dialog text: #248 steps 4-5. The wired dialogs themselves also need a real-desktop read-through in #248 (focus return, Copy feedback). |
 | 11 | `test-ui` build (fake page + fake OCR, no engine deps) | PASS (CI) | The `test-ui` feature is empty by construction; manifest audit in `crates/app/tests/run_staleness.rs` pins defaults, exact engine-feature forwarding, the empty `test-ui` set, and the workspace pool handle staying default-features-off (#245); fake-tab proofs live in the `shell::test_ui` / project fake tests run by `CI - test`; second-binary existence is black-box pinned in `smoke.rs`. | None in CI scope. |
 
 ## 2. Keyboard, focus, and accessibility audit
@@ -235,6 +235,14 @@ re-filed.
   section 13.1 platform row (CLI, updates, close guard, single
   instance, file association, errors, window persistence, test-ui
   audit) has CI evidence as itemized in section 1.
+- **Phase 7 §13.1 gate status (row 10 correction, P7-09 / #260):**
+  the gate is **not complete**. Row 10's P7-08 PASS overstated
+  the product: the error service existed but had no callers. P7-09
+  wires those callers and adds the CI tests named in row 10; the
+  verdict now means service + wiring, not a finished app surface.
+  #246/#247 remain open Phase 8 blockers, and #248's manual
+  Windows/DPI/light-dark/screen-reader rows are still outstanding.
+  A green platform CI job does not close section 13.1.
 - **Accessibility audit: CONDITIONAL PASS** - keyboard/focus wiring
   and reduced-motion delegation follow the guide and are CI-proven
   at the state level; screen-reader naming has the two filed
@@ -242,8 +250,11 @@ re-filed.
   matrix is unproven by construction in CI (#248).
 - **Phase 8 gate:** P8-01 (#164) and P8-02 (#165) stay blocked
   until #246 and #247 are closed and #248's manual rows are
-  observed (or the owner waives them here in writing). Nothing in
-  this issue starts Phase 8 deletion/cutover scope.
+  observed (or the owner waives them here in writing). The
+  section 13.1 Phase 7 gate still has those open rows plus the
+  manual residue above; this sign-off records CI evidence, not a
+  closed gate. Nothing in this issue starts Phase 8
+  deletion/cutover scope.
 - Recorded by the P7-08 agent for Liiesl (issue assignee),
   2026-12-12. Owner countersignature for the manual rows lands in
   #248.
