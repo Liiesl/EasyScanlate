@@ -963,13 +963,14 @@ impl Element for ViewerElement {
             window.set_cursor_style(handle.cursor(), hitbox);
         }
         // Transform-handle hover cursors (#142, legacy
-        // mouse_interaction): grabbing over the rotate
-        // knob and the gradient stop squares.
+        // mouse_interaction Grabbing, the closed hand
+        // in GPUI) over the rotate knob and the
+        // gradient stop squares.
         if let Some(hitbox) = &prepaint.rotate_hitbox {
-            window.set_cursor_style(CursorStyle::Grabbing, hitbox);
+            window.set_cursor_style(CursorStyle::ClosedHand, hitbox);
         }
         for (_endpoint, hitbox) in &prepaint.gradient_hitboxes {
-            window.set_cursor_style(CursorStyle::Grabbing, hitbox);
+            window.set_cursor_style(CursorStyle::ClosedHand, hitbox);
         }
         // An active press grabs everywhere (legacy: every
         // non-None interaction), including past the

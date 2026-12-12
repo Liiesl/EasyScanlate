@@ -948,7 +948,9 @@ fn subscribe_viewer_transform(
                 this.model()
                     .update(cx, |model, cx| model.set_view_quad(id, quad, cx));
             }
-            TransformEvent::GradientAngleChanged { id, field, angle } => {
+            TransformEvent::GradientAngleChanged {
+                id, field, angle, ..
+            } => {
                 let (id, field, angle) = (*id, *field, *angle);
                 this.model().update(cx, |model, cx| {
                     let mut style = model.project().entry_style(id);

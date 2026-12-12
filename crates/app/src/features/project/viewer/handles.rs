@@ -792,8 +792,8 @@ mod tests {
             }
             assert_eq!(resolved.hit(start), Some(0));
             assert_eq!(resolved.hit(end), Some(1));
-            let near = pt(start.x + px(10.0), start.y);
-            let far = pt(start.x + px(12.0), start.y);
+            let near = point(start.x + px(10.0), start.y);
+            let far = point(start.x + px(12.0), start.y);
             assert_eq!(
                 gradient_handle_hit(box_bounds, 180.0, 1.0, near),
                 Some(0),
