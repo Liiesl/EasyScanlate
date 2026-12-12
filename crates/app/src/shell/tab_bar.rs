@@ -362,15 +362,17 @@ impl ShellTabBar {
         for (ix, snapshot) in self.document_tabs.iter().enumerate() {
             let id = snapshot.id();
             let title = snapshot.title().clone();
+            // Carry the title as the tab label, not only as a child:
+            // the kit overflow menu reads Tab.label and renders
+            // "Unnamed" for label-less tabs (SH-03 / #440). With a
+            // capped width the kit ellipsizes the label itself, so the
+            // old truncating child stays gone and the debug selector
+            // moves to the tab root.
             let mut tab = Tab::new()
                 .aria_label(title.clone())
+                .label(title)
                 .w(MAX_TAB_WIDTH)
-                .child(
-                    div()
-                        .truncate()
-                        .debug_selector(move || document_tab_selector(id))
-                        .child(title),
-                );
+                .debug_selector(move || document_tab_selector(id));
             if let Some(handler) = on_tab_click.clone() {
                 tab = tab.on_click(move |_event, window, cx| handler(&ix, window, cx));
             }

@@ -1710,7 +1710,10 @@ mod tests {
     };
 
     use super::super::rows::HOME_LIST_HEADER_SELECTOR;
-    use super::super::sidebar::SIDEBAR_ID;
+    use super::super::sidebar::{
+        NEW_PROJECT_BUTTON_ID, OPEN_PROJECT_BUTTON_ID, SETTINGS_BUTTON_ID, SIDEBAR_ID,
+    };
+    use crate::shell::theme::{panel_bg, panel_hover};
 
     /// Click the center of a debug-selector target (the settings tests'
     /// helper shape).
@@ -1718,6 +1721,23 @@ mod tests {
         let bounds = cx.debug_bounds(selector).expect("click target is drawn");
         cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+    }
+
+    /// The topmost non-transparent fill painted at a debug target's
+    /// bounds (the shell tests' DL-02 read): proves the visible surface
+    /// of a control without rasterizing the frame.
+    fn painted_fill(cx: &mut VisualTestContext, selector: &'static str) -> gpui_kit::Background {
+        let bounds = cx.debug_bounds(selector).expect("fill target is drawn");
+        cx.update(|window, _cx| {
+            let scaled = bounds.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.bounds == scaled && !quad.background.is_transparent())
+                .max_by_key(|quad| quad.order)
+                .map(|quad| quad.background)
+                .unwrap_or_else(|| panic!("a fill is painted at {selector}"))
+        })
     }
 
     fn recent(path: &str, last_opened: i64) -> RecentProject {
@@ -1910,6 +1930,42 @@ mod tests {
         cx.update(crate::bootstrap::init_app);
         let (_view, cx) = cx.add_window_view(|_window, cx| HomeView::with_snapshot(sample_snapshot(), cx));
         cx.update(|window, cx| window.render_frame(cx));
+    }
+
+    /// HM-02 visual gate: the footer CTA stack rests on the card's
+    /// PANEL_BG and only brightens on hover. Iced's panel button maps
+    /// Active to PANEL_BG, Hovered to the raised fill and Pressed to
+    /// the pressed fill (`ui/src/panel/mod.rs:32-35`); the port painted
+    /// the hover fill at rest, leaving New/Open and the gear lit.
+    #[gpui_kit::test]
+    fn footer_cta_rest_fill_matches_the_card_and_hover_brightens(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let (_view, mut vcx) =
+            cx.add_window_view(|_window, cx| HomeView::with_snapshot(sample_snapshot(), cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        let rest: gpui_kit::Background = panel_bg().into();
+        let hover: gpui_kit::Background = panel_hover().into();
+        assert_ne!(rest, hover, "the legacy rest and hover fills differ");
+        for selector in [NEW_PROJECT_BUTTON_ID, OPEN_PROJECT_BUTTON_ID, SETTINGS_BUTTON_ID] {
+            assert_eq!(
+                painted_fill(&mut vcx, selector),
+                rest,
+                "{selector} must rest on the card fill, not the hover fill"
+            );
+        }
+
+        let bounds = vcx
+            .debug_bounds(NEW_PROJECT_BUTTON_ID)
+            .expect("New Project is drawn");
+        vcx.simulate_mouse_move(bounds.center(), None::<MouseButton>, Modifiers::default());
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            painted_fill(&mut vcx, NEW_PROJECT_BUTTON_ID),
+            hover,
+            "hovering a footer action brightens it to the raised fill"
+        );
     }
 
     /// TH-01 zoom gate: the sidebar card and the table header are

@@ -11,14 +11,20 @@
 //! library/recents seeding (ADR D5), so the whole
 //! surface is composed here from kit primitives that do
 //! exist: `Popover` (trigger + dismissal/focus),
-//! `Slider` (hue/saturation/brightness/alpha), `Input`
-//! (the panel's retained hex states), `NumberInput`
-//! (gradient angle), and plain `div` swatches. The
-//! gradient preview is a row of interpolated segments;
-//! the SV-square of the legacy 12k-line Iced widget is
-//! replaced by H/S/B sliders (the guide slider example
-//! uses the same composition), which keeps every edit
-//! keyboard-operable through the sliders' own handling.
+//! `Slider` (the invisible interaction layer under the
+//! hue and alpha tracks), `Input` (the panel's retained
+//! hex states), `NumberInput` (gradient angle), and plain
+//! `div` swatches. The gradient preview is a row of
+//! interpolated segments.
+//!
+//! Iced parity (SP-02): the legacy 149px saturation/value
+//! square plus the colored hue strip are painted here from
+//! layered linear gradients and flex segments instead of
+//! four flat theme-colored slider tracks. Each strip keeps
+//! a transparent kit `Slider` over it so drag, focus and
+//! keyboard stepping still work; the square keeps the
+//! remembered hue while saturation/value reach zero (iced
+//! never re-derives it there).
 //!
 //! Ownership: one `ColorPickerView` entity per field,
 //! created once by the Styling panel alongside its
@@ -55,6 +61,7 @@ use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState, NumberInput};
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::*;
@@ -66,6 +73,15 @@ use super::sections::ColorKind;
 use crate::features::project::color_library::{ColorLibrary, PickedColor};
 use crate::shell::theme::design_rems;
 use crate::shell::theme::TEXT_SMALL;
+
+/// Iced parity (SP-02): the 149px saturation/value square
+/// (`color_picker/overlay.rs` `SQUARE_DIM`).
+const SV_SQUARE_DIM: f32 = 149.0;
+/// Height of the colored hue/alpha strips (iced's
+/// `HUE_SLIDER_HEIGHT`).
+const TRACK_HEIGHT: f32 = 16.0;
+/// Diameter of a strip handle and of the square indicator.
+const TRACK_HANDLE_DIM: f32 = 16.0;
 
 /// The unified value shown by one `StyleColorField`:
 /// a solid RGBA, or a two-stop gradient with its angle
@@ -404,10 +420,92 @@ fn swatch(
         .on_click(move |_event, window, cx| on_click(window, cx))
 }
 
-/// Retained popover body for one color field: sliders,
-/// hex input, gradient controls, library/recents, and
-/// the eyedropper state machine. Created once by the
-/// panel; rendered by `StyleColorField`'s popover.
+/// One colored slider strip (SP-02): a gradient track,
+/// a handle at `fraction`, and an invisible kit `Slider`
+/// on top. The slider owns hit testing, drag capture,
+/// focus and keyboard stepping; its track and thumb are
+/// transparent so the gradient below is what shows.
+fn colored_track_row(
+    key: &'static str,
+    ix: usize,
+    label: &'static str,
+    state: &Entity<SliderState>,
+    fraction: f32,
+    track: AnyElement,
+    shown: String,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let transparent = theme.transparent;
+    let handle_bg = theme.foreground;
+    let handle_border = theme.background;
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .w(px(72.0))
+                .flex_none()
+                .text_size(TEXT_SMALL)
+                .text_color(muted)
+                .child(label),
+        )
+        .child(
+            div()
+                .debug_selector(move || format!("{key}-{ix}"))
+                .flex_1()
+                .min_w_0()
+                .h(px(24.0))
+                .relative()
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px((24.0 - TRACK_HEIGHT) / 2.0))
+                        .h(px(TRACK_HEIGHT))
+                        .rounded(px(4.0))
+                        .overflow_hidden()
+                        .child(track),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px((24.0 - TRACK_HANDLE_DIM) / 2.0))
+                        .left(relative(fraction.clamp(0.0, 1.0)))
+                        .ml(px(-TRACK_HANDLE_DIM / 2.0))
+                        .w(px(TRACK_HANDLE_DIM))
+                        .h(px(TRACK_HANDLE_DIM))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(handle_border)
+                        .bg(handle_bg),
+                )
+                .child(
+                    Slider::new(state)
+                        .h(px(24.0))
+                        .bg(transparent)
+                        .text_color(transparent)
+                        .accessibility_label(label),
+                ),
+        )
+        .child(
+            div()
+                .w(px(28.0))
+                .flex_none()
+                .text_size(TEXT_SMALL)
+                .child(shown),
+        )
+}
+
+/// Retained popover body for one color field: the S/V
+/// square, colored hue/alpha tracks, hex input, gradient
+/// controls, library/recents, and the eyedropper state
+/// machine. Created once by the panel; rendered by
+/// `StyleColorField`'s popover.
 pub(crate) struct ColorPickerView {
     /// Weak back-reference (the panel owns this view).
     panel: WeakEntity<StylingPanel>,
@@ -427,6 +525,11 @@ pub(crate) struct ColorPickerView {
     brightness: Entity<SliderState>,
     alpha: Entity<SliderState>,
     active_stop: GradientStop,
+    /// Measured S/V square bounds (written from prepaint,
+    /// read by the pointer handlers).
+    sv_bounds: Option<Bounds<Pixels>>,
+    /// Whether a square drag is in progress.
+    sv_dragging: bool,
     /// Eyedropper picking loop state (Windows).
     picking: bool,
     /// True once the arming click has been released, so
@@ -486,6 +589,8 @@ impl ColorPickerView {
             brightness,
             alpha,
             active_stop: GradientStop::Start,
+            sv_bounds: None,
+            sv_dragging: false,
             picking: false,
             pick_armed: false,
             pick_sample: None,
@@ -529,16 +634,25 @@ impl ColorPickerView {
         }
     }
 
-    /// Sync the four sliders to `rgba` when they drift
-    /// (external edits: hex typing, swatches, selection
-    /// loads). `set_value` emits no event, so this
-    /// cannot feedback into the change handlers; the
+    /// Sync the retained slider states to `rgba` when they
+    /// drift (external edits: hex typing, swatches,
+    /// selection loads). `set_value` emits no event, so
+    /// this cannot feedback into the change handlers; the
     /// half-step epsilon keeps an active drag stable
-    /// (HSV round-trips land well inside it).
+    /// (HSV round-trips land well inside it). Achromatic
+    /// colors report hue 0, so the hue keeps its last
+    /// remembered value instead of snapping the square to
+    /// red (iced keeps `state.hue` the same way).
     fn sync_sliders(&self, window: &mut Window, cx: &mut App, rgba: [u8; 4]) {
         let (hue, saturation, value) = rgba_to_hsv(rgba);
-        let targets: [(&Entity<SliderState>, f32); 4] = [
-            (&self.hue, hue),
+        if saturation > 0.0 && value > 0.0 {
+            if (self.hue.read(cx).value().start() - hue).abs() > 0.5 {
+                self.hue.update(cx, |slider, cx| {
+                    slider.set_value(hue, window, cx);
+                });
+            }
+        }
+        let targets: [(&Entity<SliderState>, f32); 3] = [
             (&self.saturation, saturation * 100.0),
             (&self.brightness, value * 100.0),
             (&self.alpha, f32::from(rgba[3])),
@@ -625,7 +739,7 @@ impl ColorPickerView {
         cx.notify();
     }
 
-    /// Live slider drag: recompose HSVA from the four
+    /// Live slider drag: recompose HSVA from the retained
     /// slider values and apply to the edited slot.
     fn on_slider_change(&mut self, cx: &mut Context<Self>) {
         let rgba = self.slider_rgba(cx);
@@ -646,6 +760,94 @@ impl ColorPickerView {
         let value = self.brightness.read(cx).value().start() / 100.0;
         let alpha = self.alpha.read(cx).value().start().round().clamp(0.0, 255.0) as u8;
         hsv_to_rgba(hue, saturation, value, alpha)
+    }
+
+    /// Saturation/value at a window point inside the square,
+    /// clamped to its edges (iced clamps the drag the same
+    /// way). `None` before the square's first measured frame.
+    fn sv_point(&self, position: Point<Pixels>) -> Option<(f32, f32)> {
+        let bounds = self.sv_bounds?;
+        let width = f32::from(bounds.size.width).max(1.0);
+        let height = f32::from(bounds.size.height).max(1.0);
+        let saturation = f32::from(position.x - bounds.origin.x) / width;
+        let value = f32::from(position.y - bounds.origin.y) / height;
+        Some((saturation.clamp(0.0, 1.0), value.clamp(0.0, 1.0)))
+    }
+
+    /// Apply a saturation/value pair from the square: step
+    /// the retained slider states (the square now owns S/V
+    /// editing), then apply the composed color to the
+    /// edited slot.
+    fn apply_sv(
+        &mut self,
+        saturation: f32,
+        value: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saturation = (saturation.clamp(0.0, 1.0) * 100.0).round();
+        let value = (value.clamp(0.0, 1.0) * 100.0).round();
+        if (self.saturation.read(cx).value().start() - saturation).abs() >= 0.5 {
+            self.saturation
+                .update(cx, |state, cx| state.set_value(saturation, window, cx));
+        }
+        if (self.brightness.read(cx).value().start() - value).abs() >= 0.5 {
+            self.brightness
+                .update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+        let rgba = self.slider_rgba(cx);
+        self.apply_edited(rgba, cx);
+        cx.notify();
+    }
+
+    /// Square press: start the drag and apply the point.
+    fn on_sv_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.panel.upgrade() else {
+            return;
+        };
+        if panel.read(cx).bound_entry().is_none() {
+            return;
+        }
+        if let Some((saturation, value)) = self.sv_point(event.position) {
+            self.sv_dragging = true;
+            self.apply_sv(saturation, value, window, cx);
+        }
+    }
+
+    /// Square drag: apply every move while the press is held.
+    fn on_sv_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.sv_dragging {
+            return;
+        }
+        if let Some((saturation, value)) = self.sv_point(event.position) {
+            self.apply_sv(saturation, value, window, cx);
+        }
+    }
+
+    /// Square release: end the drag and record the settled
+    /// color as a recent (live drags never do).
+    fn on_sv_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sv_dragging {
+            self.sv_dragging = false;
+            let rgba = self.slider_rgba(cx);
+            self.record_recent(PickedColor::Solid(rgba), cx);
+            cx.notify();
+        }
     }
 
     /// Toggle solid/gradient mode (gradient-capable
@@ -696,34 +898,6 @@ impl ColorPickerView {
         cx.notify();
     }
 
-    /// One labeled slider row (label, slider, value).
-    fn slider_row(
-        &self,
-        label: &'static str,
-        state: &Entity<SliderState>,
-        shown: String,
-        cx: &App,
-    ) -> impl IntoElement {
-        div().flex().flex_row()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .w(px(72.0))
-                    .flex_none()
-                    .text_size(TEXT_SMALL)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(label),
-            )
-            .child(div().flex_1().min_w_0().child(Slider::new(state)))
-            .child(
-                div()
-                    .w(px(28.0))
-                    .flex_none()
-                    .text_size(TEXT_SMALL)
-                    .child(shown),
-            )
-    }
 }
 
 impl Render for ColorPickerView {
@@ -841,36 +1015,139 @@ impl Render for ColorPickerView {
             );
         }
 
-        // HSVA sliders for the edited slot.
+        // HSV picker (SP-02, iced parity): the 149px
+        // saturation/value square plus colored hue and
+        // alpha tracks. Saturation/brightness keep their
+        // retained slider states (sync + tests) but are
+        // driven by pointer drags inside the square.
         let hue_value = self.hue.read(cx).value().start();
         let saturation_value = self.saturation.read(cx).value().start();
         let brightness_value = self.brightness.read(cx).value().start();
         let alpha_value = self.alpha.read(cx).value().start();
+        let saturation_fraction = saturation_value / 100.0;
+        let value_fraction = brightness_value / 100.0;
+        let white = rgba_to_hsla([255, 255, 255, 255]);
+        let black = rgba_to_hsla([0, 0, 0, 255]);
+        let indicator = if value_fraction >= 0.5 { black } else { white };
+        let square_this = this.clone();
+        let square_down = cx.listener(Self::on_sv_mouse_down);
+        let square_move = cx.listener(Self::on_sv_mouse_move);
+        let square_up = cx.listener(Self::on_sv_mouse_up);
+        let square_up_out = cx.listener(Self::on_sv_mouse_up);
         body = body
-            .child(self.slider_row(
-                "Hue",
-                &self.hue,
-                format!("{}", hue_value.round() as i32),
-                cx,
-            ))
-            .child(self.slider_row(
-                "Saturation",
-                &self.saturation,
-                format!("{}%", saturation_value.round() as i32),
-                cx,
-            ))
-            .child(self.slider_row(
-                "Brightness",
-                &self.brightness,
-                format!("{}%", brightness_value.round() as i32),
-                cx,
-            ))
-            .child(self.slider_row(
-                "Alpha",
-                &self.alpha,
-                format!("{}", alpha_value.round() as i32),
-                cx,
-            ));
+            .child(
+                div()
+                    .id(("color-picker-sv-square", ix))
+                    .debug_selector(move || format!("color-picker-sv-square-{ix}"))
+                    .relative()
+                    .w(px(SV_SQUARE_DIM))
+                    .h(px(SV_SQUARE_DIM))
+                    .self_center()
+                    .rounded(px(4.0))
+                    .overflow_hidden()
+                    .bg(rgba_to_hsla(hsv_to_rgba(hue_value, 1.0, 1.0, 255)))
+                    .child(div().absolute().size_full().bg(linear_gradient(
+                        90.0,
+                        linear_color_stop(white, 0.0),
+                        linear_color_stop(white.opacity(0.0), 1.0),
+                    )))
+                    .child(div().absolute().size_full().bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(black.opacity(0.0), 0.0),
+                        linear_color_stop(black, 1.0),
+                    )))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(relative(saturation_fraction))
+                            .top(relative(value_fraction))
+                            .ml(px(-6.0))
+                            .mt(px(-6.0))
+                            .w(px(12.0))
+                            .h(px(12.0))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(indicator),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .size_full()
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(border),
+                    )
+                    .on_prepaint(move |bounds, _window, cx| {
+                        square_this.update(cx, |this, _| this.sv_bounds = Some(bounds));
+                    })
+                    .on_mouse_down(MouseButton::Left, square_down)
+                    .on_mouse_move(square_move)
+                    .on_mouse_up(MouseButton::Left, square_up)
+                    .on_mouse_up_out(MouseButton::Left, square_up_out),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_center()
+                    .gap_3()
+                    .text_size(TEXT_SMALL)
+                    .text_color(muted)
+                    .child(format!("S {}%", saturation_value.round() as i32))
+                    .child(format!("V {}%", brightness_value.round() as i32)),
+            );
+
+        // Colored hue strip (iced's 16px rainbow bar).
+        let hue_track = div()
+            .flex()
+            .flex_row()
+            .size_full()
+            .children((0..60).map(|step| {
+                let hue = step as f32 / 60.0 * 360.0;
+                div()
+                    .flex_1()
+                    .h_full()
+                    .bg(rgba_to_hsla(hsv_to_rgba(hue, 1.0, 1.0, 255)))
+            }));
+        body = body.child(colored_track_row(
+            "color-picker-hue-track",
+            ix,
+            "Hue",
+            &self.hue,
+            hue_value / 360.0,
+            hue_track.into_any_element(),
+            format!("{}", hue_value.round() as i32),
+            cx,
+        ));
+
+        // Colored alpha strip: checkerboard under a
+        // transparent -> opaque gradient of the edited color.
+        let alpha_color = rgba_to_hsla(self.edited_rgba(value));
+        let alpha_track = div()
+            .relative()
+            .size_full()
+            .bg(white)
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .bg(checkerboard(black.opacity(0.12), 6.0)),
+            )
+            .child(div().absolute().size_full().bg(linear_gradient(
+                90.0,
+                linear_color_stop(alpha_color.opacity(0.0), 0.0),
+                linear_color_stop(alpha_color, 1.0),
+            )));
+        body = body.child(colored_track_row(
+            "color-picker-alpha-track",
+            ix,
+            "Alpha",
+            &self.alpha,
+            alpha_value / 255.0,
+            alpha_track.into_any_element(),
+            format!("{}", alpha_value.round() as i32),
+            cx,
+        ));
 
         // Hex entry for the edited slot (+ stop picker).
         let (hex_label, hex_state) = if gradient {
@@ -1700,6 +1977,103 @@ mod tests {
         assert!(
             vcx.debug_bounds("color-picker-recents-0").is_some(),
             "picker popover shows the recents section"
+        );
+    }
+
+    /// Acceptance (SP-02): the picker draws iced's 149px
+    /// S/V square plus colored hue/alpha tracks, and pointer
+    /// input on the square and strips edits the working color.
+    #[gpui_kit::test]
+    fn picker_draws_sv_square_and_colored_tracks(cx: &mut TestAppContext) {
+        let (model, entry) = model_with_one_entry(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(entry), cx));
+        draw(&mut vcx);
+
+        let swatch = vcx
+            .debug_bounds("style-color-swatch-0")
+            .expect("fill color swatch is drawn");
+        vcx.simulate_click(swatch.center(), Modifiers::default());
+        draw(&mut vcx);
+
+        let square = vcx
+            .debug_bounds("color-picker-sv-square-0")
+            .expect("picker draws the saturation/value square");
+        assert!(
+            (f32::from(square.size.width) - 149.0).abs() < 0.5,
+            "iced's square is 149px, got {:?}",
+            square.size.width
+        );
+        assert!(
+            vcx.debug_bounds("color-picker-hue-track-0").is_some(),
+            "picker draws the colored hue track"
+        );
+        assert!(
+            vcx.debug_bounds("color-picker-alpha-track-0").is_some(),
+            "picker draws the colored alpha track"
+        );
+
+        // Square click: the center of a red field is 50%
+        // saturation at 50% value.
+        let picker = panel.update(cx, |panel, _cx| panel.color_picker(ColorKind::Fill));
+        picker.update(cx, |picker, cx| {
+            picker.apply_picked_color(PickedColor::Solid([255, 0, 0, 255]), cx)
+        });
+        draw(&mut vcx);
+        let square = vcx.debug_bounds("color-picker-sv-square-0").unwrap();
+        vcx.simulate_click(square.center(), Modifiers::default());
+        draw(&mut vcx);
+        let color = panel.update(cx, |panel, _cx| panel.working_style().text_color);
+        assert!(
+            (i32::from(color[0]) - 128).abs() <= 2
+                && (i32::from(color[1]) - 64).abs() <= 2
+                && (i32::from(color[2]) - 64).abs() <= 2,
+            "center of the square is 50% saturation/value red: {color:?}"
+        );
+
+        // Drag to the bottom-right: saturation and value rise to full.
+        let bottom_right = point(
+            square.origin.x + square.size.width * 0.98,
+            square.origin.y + square.size.height * 0.98,
+        );
+        vcx.simulate_mouse_down(square.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(bottom_right, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(bottom_right, MouseButton::Left, Modifiers::default());
+        draw(&mut vcx);
+        let color = panel.update(cx, |panel, _cx| panel.working_style().text_color);
+        assert!(
+            color[0] >= 250 && color[1] <= 5 && color[2] <= 5,
+            "bottom-right of the square is full red: {color:?}"
+        );
+
+        // Hue track: a third of the way is 120 degrees (green).
+        let hue_track = vcx.debug_bounds("color-picker-hue-track-0").unwrap();
+        let hue_click = point(
+            hue_track.origin.x + hue_track.size.width * (1.0 / 3.0),
+            hue_track.center().y,
+        );
+        vcx.simulate_click(hue_click, Modifiers::default());
+        draw(&mut vcx);
+        let hue = picker.update(cx, |picker, cx| picker.hue.read(cx).value().start());
+        assert!(
+            (hue - 120.0).abs() <= 3.0,
+            "a third across the hue track is 120 degrees, got {hue}"
+        );
+        let color = panel.update(cx, |panel, _cx| panel.working_style().text_color);
+        assert!(
+            color[1] > color[0] && color[1] > color[2],
+            "hue 120 at full value is green: {color:?}"
+        );
+
+        // Alpha track: the midpoint is ~50% opacity.
+        let alpha_track = vcx.debug_bounds("color-picker-alpha-track-0").unwrap();
+        vcx.simulate_click(alpha_track.center(), Modifiers::default());
+        draw(&mut vcx);
+        let color = panel.update(cx, |panel, _cx| panel.working_style().text_color);
+        assert!(
+            (i32::from(color[3]) - 128).abs() <= 3,
+            "the middle of the alpha track is ~50%: {color:?}"
         );
     }
 
