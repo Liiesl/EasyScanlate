@@ -171,6 +171,10 @@ pub(crate) fn first_save_error(failures: &[(SharedString, String)]) -> Option<St
 #[derive(Debug, Clone)]
 pub(crate) struct AutosavePrompt {
     pub(crate) tab_id: DocumentTabId,
+    /// Display title of the tab the backup belongs to; the
+    /// dialog opens "Load autosave for "<title>"?" (legacy
+    /// autosave.rs:74).
+    pub(crate) title: SharedString,
     pub(crate) dir: PathBuf,
     pub(crate) saved_at_display: SharedString,
     /// Inline load-failure message; files are kept on failure
@@ -180,10 +184,30 @@ pub(crate) struct AutosavePrompt {
     pub(crate) loading: bool,
 }
 
+/// Consequence line naming what Load and Discard do (legacy
+/// autosave.rs:79-81, verbatim).
+pub(crate) const AUTOSAVE_CONSEQUENCE: &str =
+    "Load restores the autosaved text and inpaint layers. Discard deletes the backup.";
+
+/// Dialog title naming the tab (legacy autosave.rs:74).
+pub(crate) fn autosave_title(tab_title: &str) -> String {
+    format!("Load autosave for \"{tab_title}\"?")
+}
+
+/// Second body line (legacy autosave.rs:75-77).
+pub(crate) fn autosave_found_line(saved_at_display: &str) -> String {
+    format!("Unsaved changes from {saved_at_display} were found.")
+}
+
 impl AutosavePrompt {
-    pub(crate) fn new(tab_id: DocumentTabId, found: AutosaveFound) -> Self {
+    pub(crate) fn new(
+        tab_id: DocumentTabId,
+        title: impl Into<SharedString>,
+        found: AutosaveFound,
+    ) -> Self {
         Self {
             tab_id,
+            title: title.into(),
             dir: found.dir,
             saved_at_display: found.saved_at_display.into(),
             error: None,
@@ -327,13 +351,14 @@ pub(crate) fn show_autosave_dialog(
     let shell_for_cancel = shell.clone();
     window.open_dialog(cx, move |dlg, _window, cx| {
         let prompt = shell_for_builder.read(cx).autosave_prompt().cloned();
-        let (when, error, loading) = match &prompt {
+        let (tab_title, when, error, loading) = match &prompt {
             Some(p) => (
+                p.title.to_string(),
                 p.saved_at_display.to_string(),
                 p.error.clone(),
                 p.loading,
             ),
-            None => (String::new(), None, false),
+            None => (String::new(), String::new(), None, false),
         };
         let load_label = if loading {
             "Loading..."
@@ -343,10 +368,9 @@ pub(crate) fn show_autosave_dialog(
         let mut content = div()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(format!(
-                "An autosave from {when} is newer than the saved project. Load it?"
-            ));
+            .gap_2()
+            .child(autosave_found_line(&when))
+            .child(AUTOSAVE_CONSEQUENCE);
         if let Some(error) = error {
             content = content.child(format!("Couldn't restore the autosave: {error}"));
         }
@@ -355,7 +379,7 @@ pub(crate) fn show_autosave_dialog(
         let shell_later = shell_for_builder.clone();
         let for_ok = shell_for_ok.clone();
         let for_cancel = shell_for_cancel.clone();
-        dlg.title("Autosave found")
+        dlg.title(autosave_title(&tab_title))
             .w(px(440.))
             .centered()
             .overlay_closable(true)
@@ -422,7 +446,8 @@ mod tests {
     use gpui_kit::SharedString;
 
     use super::{
-        ClosePhase, ClosePending, CloseRequest, first_save_error,
+        AUTOSAVE_CONSEQUENCE, ClosePhase, ClosePending, CloseRequest, autosave_found_line,
+        autosave_title, first_save_error,
     };
     use crate::shell::tab_bar::DocumentTabId;
 
@@ -482,6 +507,22 @@ mod tests {
             dirty: vec![DocumentTabId(1)],
         };
         assert!(!gone_keep.retain_existing(&existing));
+    }
+
+    #[test]
+    fn autosave_copy_names_the_tab_and_explains_the_actions() {
+        assert_eq!(
+            autosave_title("chapter 1"),
+            "Load autosave for \"chapter 1\"?"
+        );
+        assert_eq!(
+            autosave_found_line("2024-01-01 00:00:00 UTC"),
+            "Unsaved changes from 2024-01-01 00:00:00 UTC were found."
+        );
+        assert_eq!(
+            AUTOSAVE_CONSEQUENCE,
+            "Load restores the autosaved text and inpaint layers. Discard deletes the backup."
+        );
     }
 
     #[test]

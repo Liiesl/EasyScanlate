@@ -1918,8 +1918,14 @@ impl AppShell {
             self.pending_autosave_found.push((id, found));
             return;
         }
+        let title = self
+            .document_tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| tab.title(cx))
+            .unwrap_or_default();
         self.autosave_prompt =
-            Some(close_guard::AutosavePrompt::new(id, found));
+            Some(close_guard::AutosavePrompt::new(id, title, found));
         cx.notify();
     }
 
@@ -1937,8 +1943,14 @@ impl AppShell {
                 .find(|tab| tab.id == id)
                 .is_some_and(|tab| !tab.is_dirty(cx));
             if still_clean {
+                let title = self
+                    .document_tabs
+                    .iter()
+                    .find(|tab| tab.id == id)
+                    .map(|tab| tab.title(cx))
+                    .unwrap_or_default();
                 self.autosave_prompt =
-                    Some(close_guard::AutosavePrompt::new(id, found));
+                    Some(close_guard::AutosavePrompt::new(id, title, found));
                 return;
             }
         }
