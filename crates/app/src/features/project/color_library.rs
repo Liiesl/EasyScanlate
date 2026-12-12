@@ -24,7 +24,8 @@
 use std::path::PathBuf;
 
 use easyscanlate_settings::color_library::{
-    MAX_RECENT, MAX_SWATCHES_PER_SET, StoredLibrary, StoredPicked, StoredStop, load, save_to,
+    MAX_RECENT, MAX_SWATCHES_PER_SET, StoredLibrary, StoredPicked, StoredStop, StoredSwatchSet,
+    load, save_to,
 };
 use gpui_kit::*;
 
@@ -177,6 +178,38 @@ impl ColorLibrary {
             return false;
         }
         self.stored.active_tab = index;
+        true
+    }
+
+    /// Create a new empty swatch set named `name` and
+    /// select it (iced `add_swatch_set` parity): the name
+    /// is trimmed and a blank one is ignored, leaving the
+    /// library untouched. Returns whether a set was added.
+    pub(crate) fn add_set(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        self.stored.sets.push(StoredSwatchSet {
+            name: name.to_owned(),
+            colors: Vec::new(),
+        });
+        self.stored.active_tab = self.stored.sets.len() - 1;
+        true
+    }
+
+    /// Remove the swatch set at `index`, refusing the last
+    /// remaining set (iced `swatch_remove_index`: a single
+    /// real tab cannot be closed). The active tab follows
+    /// iced exactly: the removed index clamped to the new
+    /// last set, not the previously active set. Returns
+    /// whether a set was removed.
+    pub(crate) fn remove_set(&mut self, index: usize) -> bool {
+        if self.stored.sets.len() <= 1 || index >= self.stored.sets.len() {
+            return false;
+        }
+        self.stored.sets.remove(index);
+        self.stored.active_tab = index.min(self.stored.sets.len() - 1);
         true
     }
 
@@ -337,6 +370,57 @@ mod tests {
         assert!(!lib.stored().sets[0].colors.contains(&StoredPicked::Solid {
             rgba: [(MAX_SWATCHES_PER_SET - 1) as u8, 0, 0, 255]
         }));
+    }
+
+    #[test]
+    fn add_set_trims_names_selects_the_new_set_and_ignores_blanks() {
+        let mut lib = library_with(
+            vec![StoredSwatchSet {
+                name: "Default".to_string(),
+                colors: vec![StoredPicked::Solid { rgba: RED }],
+            }],
+            Vec::new(),
+            0,
+        );
+        // A blank name leaves the library as it was (iced
+        // ignored empty submissions instead of adding a tab).
+        assert!(!lib.add_set("   "));
+        assert_eq!(lib.stored().sets.len(), 1);
+        assert!(lib.add_set("  Ink  "));
+        assert_eq!(lib.stored().sets.len(), 2);
+        assert_eq!(lib.stored().sets[1].name, "Ink");
+        assert!(lib.stored().sets[1].colors.is_empty());
+        // The new set becomes the active one.
+        assert_eq!(lib.stored().active_tab, 1);
+        assert!(lib.add_set("Shade"));
+        assert_eq!(lib.stored().active_tab, 2);
+    }
+
+    #[test]
+    fn remove_set_refuses_the_last_set_and_follows_iced_active_tab() {
+        let set = |name: &str| StoredSwatchSet {
+            name: name.to_string(),
+            colors: Vec::new(),
+        };
+        let mut lib = library_with(
+            vec![set("One"), set("Two"), set("Three")],
+            Vec::new(),
+            0,
+        );
+        // Removing the last set while "One" is active still
+        // selects iced's clamped index (len - 2), not the
+        // pane's previous active tab.
+        assert!(lib.remove_set(2));
+        assert_eq!(lib.stored().sets.len(), 2);
+        assert_eq!(lib.stored().active_tab, 1);
+        assert!(lib.remove_set(0));
+        assert_eq!(lib.stored().sets.len(), 1);
+        assert_eq!(lib.stored().active_tab, 0);
+        // The last real set cannot be closed, and an
+        // out-of-range index is a no-op.
+        assert!(!lib.remove_set(0));
+        assert!(!lib.remove_set(5));
+        assert_eq!(lib.stored().sets.len(), 1);
     }
 
     #[test]
