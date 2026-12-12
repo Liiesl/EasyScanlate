@@ -63,7 +63,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use gpui_kit::{App, Context, Task, WeakEntity};
+use gpui_kit::{App, AppContext as _, AsyncApp, Context, Task, WeakEntity};
 
 use easyscanlate_engine_pool::{EngineOutcome, JobKind, OwnerId, QueuedJob};
 
@@ -73,7 +73,8 @@ use crate::shell::services::EngineHandle;
 
 /// Type-erased owner sink: delivers one outcome to its run
 /// entity, returning false when the entity is already gone.
-type OwnerSink = Arc<Mutex<Box<dyn FnMut(EngineOutcome, &mut App) -> bool + Send + 'static>>>;
+type OwnerSink =
+    Arc<Mutex<Box<dyn FnMut(EngineOutcome, &mut AsyncApp) -> bool + Send + 'static>>>;
 
 /// Caller work factory for the background_spawn path: given the
 /// popped job and the submit-time snapshot, build the future to
@@ -170,7 +171,7 @@ impl EngineDispatch {
         E: 'static,
     {
         let sink: OwnerSink = Arc::new(Mutex::new(Box::new(
-            move |outcome: EngineOutcome, cx: &mut App| {
+            move |outcome: EngineOutcome, cx: &mut AsyncApp| {
                 entity
                     .update(cx, |this, ctx| on_outcome(this, outcome, ctx))
                     .is_ok()
@@ -289,10 +290,34 @@ impl EngineDispatch {
     /// cancelled queued job is completed and skipped here).
     #[allow(dead_code)]
     pub(crate) fn dispatch_pending(&self, cx: &mut App) {
+        while let Some((job_id, factory)) = self.launch_next() {
+            let task = cx.spawn(factory);
+            self.store_task(job_id, task);
+        }
+    }
+
+    /// dispatch_pending from a consumer task context (the
+    /// completion tail runs inside the finishing job's own
+    /// foreground task, whose context is AsyncApp, not App).
+    fn dispatch_pending_async(&self, cx: &mut AsyncApp) {
+        while let Some((job_id, factory)) = self.launch_next() {
+            let task = cx.spawn(factory);
+            self.store_task(job_id, task);
+        }
+    }
+
+    /// Pop the next dispatchable job and build its consumer
+    /// factory: a closure that, given the foreground async
+    /// context, spawns the job body as a future. Returns None
+    /// when no pending job fits the remaining weight.
+    fn launch_next(
+        &self,
+    ) -> Option<(
+        u64,
+        Box<dyn FnOnce(&mut AsyncApp) -> Pin<Box<dyn Future<Output = ()> + Send>>> ,
+    )> {
         loop {
-            let Some(job) = self.engines.lock().queue.try_pop_dispatchable() else {
-                break;
-            };
+            let job = self.engines.lock().queue.try_pop_dispatchable()?;
             let taken = {
                 let mut inner = self.lock_inner();
                 match inner.jobs.get_mut(&job.id) {
@@ -314,33 +339,36 @@ impl EngineDispatch {
                 self.engines.lock().queue.complete_by_id(job.id);
                 continue;
             };
-            match work {
-                PendingWork::Future(factory) => {
-                    let future = factory(job.clone(), snapshot);
-                    let this = self.clone();
-                    let job_id = job.id;
-                    let task = cx.spawn(async move |cx| {
-                        let outcome = cx.background_spawn(future).await;
-                        this.finish_job(cx, job_id, Some(outcome));
-                    });
-                    self.store_task(job_id, task);
+            let job_id = job.id;
+            let this = self.clone();
+            let factory: Box<
+                dyn FnOnce(&mut AsyncApp) -> Pin<Box<dyn Future<Output = ()> + Send>>,
+            > = match work {
+                PendingWork::Future(work_factory) => {
+                    let future = work_factory(job.clone(), snapshot);
+                    Box::new(move |cx: &mut AsyncApp| {
+                        Box::pin(async move {
+                            let outcome = cx.background_spawn(future).await;
+                            this.finish_job(cx, job_id, Some(outcome));
+                        }) as Pin<Box<dyn Future<Output = ()> + Send>>
+                    })
                 }
                 PendingWork::Threaded(producer) => {
-                    let job_id = job.id;
                     let mut rx = spawn_thread_with_cancel(
                         move |tx, flag| producer(job.clone(), snapshot, tx, flag),
                         cancel,
                     );
-                    let this = self.clone();
-                    let task = cx.spawn(async move |cx| {
-                        while let Some(outcome) = rx.recv().await {
-                            this.deliver(cx, owner, outcome);
-                        }
-                        this.finish_job(cx, job_id, None);
-                    });
-                    self.store_task(job_id, task);
+                    Box::new(move |cx: &mut AsyncApp| {
+                        Box::pin(async move {
+                            while let Some(outcome) = rx.recv().await {
+                                this.deliver(cx, owner, outcome);
+                            }
+                            this.finish_job(cx, job_id, None);
+                        }) as Pin<Box<dyn Future<Output = ()> + Send>>
+                    })
                 }
-            }
+            };
+            return Some((job_id, factory));
         }
     }
 
@@ -356,7 +384,7 @@ impl EngineDispatch {
     /// A dead entity makes the weak update fail inside the sink;
     /// the outcome is then dropped (returns false signal ignored
     /// here - slot accounting belongs to finish_job).
-    fn deliver(&self, cx: &mut App, owner: OwnerId, outcome: EngineOutcome) {
+    fn deliver(&self, cx: &mut AsyncApp, owner: OwnerId, outcome: EngineOutcome) {
         let sink = {
             let inner = self.lock_inner();
             inner.owners.get(&owner).map(|entry| entry.sink.clone())
@@ -370,7 +398,7 @@ impl EngineDispatch {
     /// Completion tail for one job: deliver its final outcome
     /// (future path), detach its own consumer task handle,
     /// complete the queue slot, and backfill dispatch.
-    fn finish_job(&self, cx: &mut App, job_id: u64, outcome: Option<EngineOutcome>) {
+    fn finish_job(&self, cx: &mut AsyncApp, job_id: u64, outcome: Option<EngineOutcome>) {
         let owner = {
             let inner = self.lock_inner();
             inner.jobs.get(&job_id).map(|slot| slot.owner)
@@ -388,7 +416,7 @@ impl EngineDispatch {
             }
         }
         self.engines.lock().queue.complete_by_id(job_id);
-        self.dispatch_pending(cx);
+        self.dispatch_pending_async(cx);
     }
 
     /// Cancel one job by id (guard-drop path): set its producer

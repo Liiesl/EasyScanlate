@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::task::{Context as TaskContext, Poll, Waker};
 
-use gpui_kit::{App, Context, Task, WeakEntity};
+use gpui_kit::{App, AsyncApp, Context, Task, WeakEntity};
 
 /// Shared state between one bridge sender side and its receiver:
 /// the std channel plus the consumer's registered waker and the
@@ -164,7 +164,7 @@ pub(crate) fn channel<T>() -> (BridgeSender<T>, BridgeReceiver<T>) {
 /// handed; when the closure returns, its sender drops and the
 /// consumer sees channel closure after draining queued items.
 #[allow(dead_code)]
-pub(crate) fn spawn_thread<T>(
+pub(crate) fn spawn_thread<T: Send + 'static>(
     producer: impl FnOnce(BridgeSender<T>) + Send + 'static,
 ) -> BridgeReceiver<T> {
     let (tx, rx) = channel();
@@ -176,7 +176,7 @@ pub(crate) fn spawn_thread<T>(
 /// caller-supplied cancel flag (the engine dispatch service
 /// shares one flag between its job guard and the thread).
 #[allow(dead_code)]
-pub(crate) fn spawn_thread_with_cancel<T>(
+pub(crate) fn spawn_thread_with_cancel<T: Send + 'static>(
     producer: impl FnOnce(BridgeSender<T>, Arc<AtomicBool>) + Send + 'static,
     cancel: Arc<AtomicBool>,
 ) -> BridgeReceiver<T> {
@@ -190,7 +190,7 @@ pub(crate) fn spawn_thread_with_cancel<T>(
 /// producer. Setting the flag is the producer loop's cue to
 /// stop; its sends also start failing once the consumer drops
 /// the receiver.
-pub(crate) fn spawn_thread_cancellable<T>(
+pub(crate) fn spawn_thread_cancellable<T: Send + 'static>(
     producer: impl FnOnce(BridgeSender<T>, Arc<AtomicBool>) + Send + 'static,
 ) -> (BridgeReceiver<T>, Arc<AtomicBool>) {
     let cancel = Arc::new(AtomicBool::new(false));
@@ -238,10 +238,10 @@ impl Drop for BridgeHandle {
 /// it (dropping it cancels the consumer and drops the receiver).
 /// The consumer ends when the channel closes.
 #[allow(dead_code)]
-pub(crate) fn spawn_consumer<T>(
+pub(crate) fn spawn_consumer<T: Send + 'static>(
     cx: &mut App,
     mut rx: BridgeReceiver<T>,
-    mut on_item: impl FnMut(T, &mut App) + 'static,
+    mut on_item: impl FnMut(T, &mut AsyncApp) + 'static,
 ) -> Task<()> {
     cx.spawn(async move |cx| {
         while let Some(item) = rx.recv().await {
@@ -257,7 +257,7 @@ pub(crate) fn spawn_consumer<T>(
 /// BridgeHandle the run entity stores: dropping it cancels the
 /// producer (flag + closed receiver) and the consumer task.
 #[allow(dead_code)]
-pub(crate) fn spawn_into_entity<E, T>(
+pub(crate) fn spawn_into_entity<E, T: Send + 'static>(
     cx: &mut App,
     entity: WeakEntity<E>,
     producer: impl FnOnce(BridgeSender<T>, Arc<AtomicBool>) + Send + 'static,
