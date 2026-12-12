@@ -358,11 +358,10 @@ mod tests {
         // #110 registers the mechanism; per-tab issues fill
         // slices in place. General (#111), OCR (#112),
         // Inpaint (#113), Styling (#114), Translation
-        // (#115), and Advanced (#116) have landed, so
-        // production search returns their descriptors in
-        // registration order (general, OCR, Inpaint,
-        // Styling, Translation, then Advanced) and nothing
-        // else yet.
+        // (#115/#356), Advanced (#116) and Project (#261/#356)
+        // have landed, so production search returns their
+        // descriptors in registration order (general, OCR,
+        // Inpaint, Styling, Translation, Advanced, Project).
         let mut expected_ids: Vec<&str> =
             crate::features::settings_ui::tabs::general::DESCRIPTORS
                 .iter()
@@ -389,6 +388,8 @@ mod tests {
         expected_ids.extend([
             "last_provider",
             "free_models_only",
+            "translation_providers",
+            "translation_manage_models",
             "models_dir",
             "autosave_root",
             "config_file_path",
@@ -398,6 +399,7 @@ mod tests {
             "auto_check_updates",
             "check_for_updates",
         ]);
+        expected_ids.extend(["project_series", "project_target_profile"]);
         let all_ids: Vec<&str> = search_fields("").iter().map(|field| field.id).collect();
         assert_eq!(all_ids, expected_ids);
         assert_eq!(search_fields("ocr").len(), 7);
@@ -413,14 +415,46 @@ mod tests {
         // match theirs.
         assert_eq!(search_fields("updates").len(), 2);
         assert_eq!(search_fields("advanced").len(), 6);
-        // "models" also matches the translation slice's
-        // free_models_only label (#115), which is
-        // registered before Advanced.
-        assert_eq!(search_fields("models").len(), 2);
+        // "models" matches the translation slice's
+        // free_models_only label (#115), the ST-02 provider /
+        // Manage Models targets, and models_dir; the
+        // translation module is registered before Advanced.
+        assert_eq!(search_fields("models").len(), 4);
         assert_eq!(search_fields("models")[0].id, "free_models_only");
-        assert_eq!(search_fields("models")[1].id, "models_dir");
-        assert_eq!(search_fields("translation").len(), 4);
-        assert_eq!(search_fields("provider").len(), 1);
+        assert_eq!(search_fields("models")[1].id, "translation_providers");
+        assert_eq!(search_fields("models")[2].id, "translation_manage_models");
+        assert_eq!(search_fields("models")[3].id, "models_dir");
+        // Four translation descriptors plus the Advanced
+        // export/import fields and the Project target-profile
+        // keyword carry the word "translation".
+        assert_eq!(search_fields("translation").len(), 7);
+        assert_eq!(search_fields("provider").len(), 2);
         assert_eq!(search_fields("provider")[0].id, "last_provider");
+        assert_eq!(search_fields("provider")[1].id, "translation_providers");
+        // ST-02: legacy provider names, docs, Manage Models
+        // and the project/series/group/sidebar vocabulary.
+        assert_eq!(search_fields("openrouter")[0].id, "translation_providers");
+        assert_eq!(search_fields("docs")[0].id, "translation_providers");
+        assert_eq!(search_fields("gemini")[0].id, "translation_providers");
+        assert_eq!(
+            search_fields("manage models")[0].id,
+            "translation_manage_models"
+        );
+        // The General autosave label ("Back up open projects
+        // automatically") is the third Project-term match.
+        assert_eq!(search_fields("project").len(), 3);
+        assert_eq!(search_fields("project")[0].id, "autosave_enabled");
+        assert_eq!(search_fields("project")[1].id, "project_series");
+        for term in ["series", "group", "sidebar"] {
+            assert_eq!(
+                search_fields(term)[0].id,
+                "project_series",
+                "{term} must find the Project series field"
+            );
+        }
+        assert_eq!(
+            search_fields("target profile")[0].id,
+            "project_target_profile"
+        );
     }
 }

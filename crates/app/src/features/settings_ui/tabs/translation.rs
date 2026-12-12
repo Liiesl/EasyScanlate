@@ -43,10 +43,13 @@
 //!
 //! Descriptors: static search metadata only (#302), covering
 //! the settings-backed fields -- 'last_provider' (the selected
-//! provider the session boots from) and 'free_models_only'.
-//! The selected model lives only in the session entity (it is
-//! picker state, not a persisted setting), so it has no
-//! descriptor; the tab's status line above shows it live.
+//! provider the session boots from) and 'free_models_only' --
+//! plus the ST-02 action targets: the provider rows with their
+//! legacy names, recommended descriptions and docs terms, and
+//! the sidebar Manage Models action. The selected model lives
+//! only in the session entity (it is picker state, not a
+//! persisted setting), so it has no descriptor; the tab's
+//! status line above shows it live.
 //!
 //! Ownership: 'TranslationTab' is a retained entity owned by
 //! SettingsView (constructed once there, like the OCR and
@@ -164,6 +167,73 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         tab: SettingsTab::Translation,
         keywords: &["free", "paid", "filter", "models"],
         control_kind: ControlKind::Switch,
+        validation: FieldValidation::None,
+    },
+    // ST-02: the provider rows, their names and docs, and the
+    // sidebar Manage Models action are real search targets in
+    // the legacy translation card filter. They are action
+    // metadata only (#302); the tab renders the rows from the
+    // session and never from these descriptors.
+    FieldDescriptor {
+        id: "translation_providers",
+        label: "Providers",
+        tab: SettingsTab::Translation,
+        keywords: &[
+            "provider",
+            "providers",
+            "gateway",
+            "service",
+            "connect",
+            "connection",
+            "disconnect",
+            "reconnect",
+            "api key",
+            "model",
+            "models",
+            "recommended",
+            "description",
+            "docs",
+            "documentation",
+            "setup",
+            "guide",
+            "custom",
+            "openai",
+            "anthropic",
+            "google",
+            "gemini",
+            "xai",
+            "grok",
+            "openrouter",
+            "nvidia",
+            "deepseek",
+            "kilo",
+            "moonshot",
+            "kimi",
+            "zai",
+            "glm",
+            "minimax",
+            "opencode",
+            "mistral",
+            "ollama",
+            "vllm",
+            "llama cpp",
+        ],
+        control_kind: ControlKind::Action,
+        validation: FieldValidation::None,
+    },
+    FieldDescriptor {
+        id: "translation_manage_models",
+        label: "Manage models",
+        tab: SettingsTab::Translation,
+        keywords: &[
+            "manage models",
+            "model list",
+            "catalog",
+            "refresh models",
+            "download models",
+            "models",
+        ],
+        control_kind: ControlKind::Action,
         validation: FieldValidation::None,
     },
 ];
@@ -924,9 +994,25 @@ mod tests {
     #[test]
     fn descriptors_pin_translation_settings_fields() {
         let ids: Vec<&str> = DESCRIPTORS.iter().map(|field| field.id).collect();
-        assert_eq!(ids, ["last_provider", "free_models_only"]);
+        assert_eq!(
+            ids,
+            [
+                "last_provider",
+                "free_models_only",
+                "translation_providers",
+                "translation_manage_models",
+            ]
+        );
         let labels: Vec<&str> = DESCRIPTORS.iter().map(|field| field.label).collect();
-        assert_eq!(labels, ["Translation provider", "Only show free models"]);
+        assert_eq!(
+            labels,
+            [
+                "Translation provider",
+                "Only show free models",
+                "Providers",
+                "Manage models",
+            ]
+        );
         for field in DESCRIPTORS {
             assert_eq!(field.tab, SettingsTab::Translation);
         }
@@ -934,6 +1020,28 @@ mod tests {
         assert_eq!(DESCRIPTORS[0].validation, FieldValidation::NonEmpty);
         assert_eq!(DESCRIPTORS[1].control_kind, ControlKind::Switch);
         assert_eq!(DESCRIPTORS[1].validation, FieldValidation::None);
+        assert_eq!(DESCRIPTORS[2].control_kind, ControlKind::Action);
+        assert_eq!(DESCRIPTORS[3].control_kind, ControlKind::Action);
+        // ST-02 (#356): the legacy provider/description/docs
+        // and Manage Models search terms find the translation
+        // rows, which the card filter used to match directly.
+        for term in [
+            "provider",
+            "openrouter",
+            "gemini",
+            "deepseek",
+            "recommended",
+            "docs",
+            "documentation",
+            "api key",
+        ] {
+            assert!(
+                DESCRIPTORS[2].matches_query(term),
+                "{term} must find the provider rows"
+            );
+        }
+        assert!(DESCRIPTORS[3].matches_query("manage models"));
+        assert!(DESCRIPTORS[3].matches_query("model list"));
         // #302: descriptors carry metadata only; the tab
         // reads and commits through the settings entity.
     }

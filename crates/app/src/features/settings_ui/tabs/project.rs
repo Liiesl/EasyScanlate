@@ -47,6 +47,9 @@ use gpui_kit::*;
 use crate::features::project::model::ProjectModel;
 use crate::features::project::project_settings::{ProjectSettings, project_title};
 
+use super::super::navigation::SettingsTab;
+use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
+
 /// Tab heading (navigation label, legacy wording).
 pub(crate) const PROJECT_TAB_TITLE: &str = "Project";
 /// Debug selector of the series Select wrapper.
@@ -59,6 +62,49 @@ pub(crate) const PROJECT_TAB_EMPTY_SELECTOR: &str = "settings-project-empty";
 pub(crate) const PROJECT_TAB_DIRTY_SELECTOR: &str = "settings-project-dirty";
 /// Label of the standalone dropdown option (legacy wording).
 const NO_SERIES_LABEL: &str = "No series";
+
+/// Field descriptors owned by this tab (ST-02): the legacy
+/// `project_cards` search vocabulary, so "project", "series",
+/// "group" and "sidebar" find the Project tab like they did
+/// in Iced. Metadata only (#302): the tab renders from the
+/// project model, never from these entries.
+pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
+    FieldDescriptor {
+        id: "project_series",
+        label: "Series",
+        tab: SettingsTab::Project,
+        keywords: &[
+            "project",
+            "series",
+            "group",
+            "grouping",
+            "sidebar",
+            "home",
+            "assign",
+            "assignment",
+            "standalone",
+            "new series",
+        ],
+        control_kind: ControlKind::Select,
+        validation: FieldValidation::None,
+    },
+    FieldDescriptor {
+        id: "project_target_profile",
+        label: "Target profile",
+        tab: SettingsTab::Project,
+        keywords: &[
+            "project",
+            "target",
+            "profile",
+            "translation",
+            "selected",
+            "default",
+            "current",
+        ],
+        control_kind: ControlKind::Select,
+        validation: FieldValidation::None,
+    },
+];
 
 /// One series dropdown option: `None` = standalone ("No
 /// series"), `Some(name)` = a known series. Same shape as the
@@ -680,8 +726,9 @@ mod tests {
     use crate::features::project::model::ProjectModel;
 
     use super::{
-        PROJECT_TAB_EMPTY_SELECTOR, ProjectTab, profile_options, series_options,
+        DESCRIPTORS, PROJECT_TAB_EMPTY_SELECTOR, ProjectTab, profile_options, series_options,
     };
+    use crate::features::settings_ui::navigation::SettingsTab;
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -693,6 +740,27 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
+    }
+
+    /// ST-02 (#356): the Project tab contributes descriptors
+    /// so the legacy `project_cards` vocabulary (project,
+    /// series, group, sidebar) finds it in global search.
+    #[test]
+    fn descriptors_cover_the_legacy_project_card_vocabulary() {
+        let ids: Vec<&str> = DESCRIPTORS.iter().map(|field| field.id).collect();
+        assert_eq!(ids, ["project_series", "project_target_profile"]);
+        for field in DESCRIPTORS {
+            assert_eq!(field.tab, SettingsTab::Project);
+        }
+        for term in ["project", "series", "group", "sidebar"] {
+            assert!(
+                DESCRIPTORS.iter().any(|field| field.matches_query(term)),
+                "{term} must find the Project tab"
+            );
+        }
+        assert!(DESCRIPTORS[0].matches_query("new series"));
+        assert!(DESCRIPTORS[1].matches_query("target profile"));
+        assert!(!DESCRIPTORS[0].matches_query("inpaint radius"));
     }
 
     #[test]
