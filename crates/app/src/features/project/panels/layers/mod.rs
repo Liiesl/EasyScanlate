@@ -99,6 +99,7 @@ use crate::features::project::model::ProjectModel;
 
 mod row;
 
+#[allow(unused_imports)]
 pub(crate) use row::{LayerRow, LayerRowData, layer_delete_selector, layer_row_selector};
 use row::{LayerDeleteHandler, LayerMouseDownHandler, row_height};
 
@@ -262,7 +263,7 @@ impl LayersPanel {
     fn snapshot_stale(&self, cx: &App) -> bool {
         let model = self.model.read(cx);
         let project = model.project();
-        project.image_count() > 0 != self.has_images
+        (project.image_count() > 0) != self.has_images
             || project.inpaint_patches().len() != self.rows.len()
             || project
                 .inpaint_patches()
@@ -513,7 +514,7 @@ impl Render for LayersPanel {
                             })),
                     ),
             );
-        let mut root = div()
+        let root = div()
             .id(LAYERS_PANEL_SELECTOR)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, event, _window, cx| {
@@ -546,7 +547,7 @@ impl Render for LayersPanel {
         let sizes = self.item_sizes(rem);
         let panel = cx.entity();
         let list_panel = panel.clone();
-        let list = v_virtual_list(panel, LAYERS_LIST_ID, sizes, move |this, range, window, cx| {
+        let list = v_virtual_list(panel, LAYERS_LIST_ID, sizes, move |this, range, window, _cx| {
             range
                 .map(|ix| {
                     let data = this.rows[ix].clone();
@@ -556,7 +557,7 @@ impl Render for LayersPanel {
                     let entity = list_panel.clone();
                     let id = data.id;
                     let handler: LayerMouseDownHandler =
-                        Rc::new(move |event: &MouseDownEvent, _window, cx| {
+                        Rc::new(move |_event: &MouseDownEvent, _window, cx| {
                             entity.update(cx, |this, cx| {
                                 this.handle_row_mouse_down(id, cx);
                             });
