@@ -141,7 +141,8 @@ use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, PANEL_LABEL_SIZE};
 /// never change it: saved Dock layouts key on it (owned by
 /// the panel now; editor_view re-exports it for its seam).
 pub(crate) const RESULTS_PANEL_NAME: &str = "ResultsPanel";
-/// Debug selector for the Results panel body.
+/// Debug selector for the Results panel slot (the dock gutter edge,
+/// like the Styling panel).
 pub(crate) const RESULTS_PANEL_SELECTOR: &str = "project-editor-results-panel";
 /// Debug selector for the Results card inside the dock slot.
 pub(crate) const RESULTS_CARD_SELECTOR: &str = "project-editor-results-card";
@@ -1355,7 +1356,6 @@ impl Render for ResultsPanel {
                     this.commit_edit_session_deferred(cx);
                 }
             }))
-            .debug_selector(|| RESULTS_PANEL_SELECTOR.to_string())
             .flex()
             .flex_col()
             .flex_1()
@@ -1585,9 +1585,9 @@ impl Render for ResultsPanel {
         }
         // Iced card chrome: rounded PANEL_BG inside the dock slot's
         // gutter. The focus/key handlers stay on the inner root so
-        // row presses and the panel session keep working unchanged
-        // (the wrapper carries the card selector; the root keeps the
-        // panel selector and padding).
+        // row presses and the panel session keep working unchanged;
+        // the outer wrapper is the panel slot (gutter edge), the card
+        // wrapper is the rounded surface, exactly like Styling.
         let card = div()
             .debug_selector(|| RESULTS_CARD_SELECTOR.to_string())
             .flex()
@@ -1598,6 +1598,7 @@ impl Render for ResultsPanel {
             .bg(crate::shell::theme::panel_bg())
             .child(root);
         div()
+            .debug_selector(|| RESULTS_PANEL_SELECTOR.to_string())
             .flex()
             .flex_col()
             .size_full()
