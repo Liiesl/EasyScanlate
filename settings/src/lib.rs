@@ -37,6 +37,35 @@ fn default_aurora_schema() -> u8 {
     1
 }
 
+/// The material painted behind the application.
+///
+/// `Aurora` is the app's generated gradient. `Mica` asks Windows 11 to composite the DWM Mica
+/// material behind a transparent client surface; the setting is only offered on Windows, and a
+/// config carried over from Windows falls back to Aurora elsewhere without being rewritten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BackgroundStyle {
+    #[default]
+    Aurora,
+    Mica,
+}
+
+impl BackgroundStyle {
+    /// Whether this build can render the style (Mica is Windows-only).
+    pub fn is_supported(self) -> bool {
+        self == Self::Aurora || cfg!(windows)
+    }
+
+    /// The style this build can actually render: Mica falls back to Aurora off Windows.
+    pub fn effective(self) -> Self {
+        if self.is_supported() {
+            self
+        } else {
+            Self::Aurora
+        }
+    }
+}
+
 fn default_inpaint_radius() -> String {
     "5".to_string()
 }
@@ -496,6 +525,10 @@ pub struct Settings {
     /// Color-theory schema 0=Vibrant,1=Analogous,2=Contrast,3=Neon.
     #[serde(default = "default_aurora_schema")]
     pub aurora_schema: u8,
+    /// Window background material: the aurora gradient or the Windows 11 Mica backdrop.
+    /// Off Windows only Aurora exists; a stored `Mica` falls back at apply time.
+    #[serde(default)]
+    pub background_style: BackgroundStyle,
     /// Base UI font size in points, like VS Code's `editor.fontSize`. Integer
     /// only, scaled everywhere that has a connection to a font (text, padding,
     /// border radius, gaps between items). Window chrome (`GAP`,
@@ -582,6 +615,7 @@ impl Default for Settings {
             aurora_blob_count: default_aurora_blob_count(),
             aurora_is_dark: default_aurora_is_dark(),
             aurora_schema: default_aurora_schema(),
+            background_style: BackgroundStyle::default(),
             ui_font_size: default_ui_font_size(),
             auto_sfx_filter: true,
             auto_inpaint: true,
@@ -908,6 +942,7 @@ mod tests {
             aurora_blob_count: 4,
             aurora_is_dark: false,
             aurora_schema: 2,
+            background_style: BackgroundStyle::Mica,
             ui_font_size: 14,
             auto_sfx_filter: true,
             auto_inpaint: true,
@@ -917,6 +952,8 @@ mod tests {
             auto_check_updates: true,
             autosave_enabled: true,
             autosave_interval_secs: 60,
+            onboarding_completed: true,
+            onboarding_version: CURRENT_ONBOARDING_VERSION,
         };
         let text = toml::to_string(&settings).unwrap();
         let back: Settings = toml::from_str(&text).unwrap();
@@ -946,7 +983,10 @@ mod tests {
         assert_eq!(back.aurora_blob_count, 4);
         assert!(!back.aurora_is_dark);
         assert_eq!(back.aurora_schema, 2);
+        assert_eq!(back.background_style, BackgroundStyle::Mica);
         assert_eq!(back.ui_font_size, 14);
+        assert!(back.onboarding_completed);
+        assert_eq!(back.onboarding_version, CURRENT_ONBOARDING_VERSION);
         assert!(back.auto_sfx_filter);
         assert!(back.auto_inpaint);
         assert_eq!(back.auto_inpaint_model, AutoInpaintModel::Mixed);
@@ -975,6 +1015,7 @@ mod tests {
         assert_eq!(back.aurora_blob_count, 2);
         assert!(back.aurora_is_dark);
         assert_eq!(back.aurora_schema, 1);
+        assert_eq!(back.background_style, BackgroundStyle::Aurora);
         assert_eq!(back.ui_font_size, 12);
         assert!(back.auto_sfx_filter);
         assert!(back.auto_inpaint);

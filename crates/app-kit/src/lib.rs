@@ -6,8 +6,9 @@
 //! design-system or platform seam (theme, segmented control, error dialogs, fonts, image channel
 //! conversion, settings observer, file association).
 //!
-//! `init_app` is the one GPUI app initialization path: GPUI Kit layers, bundled fonts, settings
-//! store, and theme sync, before the first view is built (plan section 3.3).
+//! `init_app` is the one GPUI app initialization path: GPUI Kit layers, the Root surface
+//! material plugin, bundled fonts, settings store, and theme sync, before the first view is built
+//! (plan section 3.3).
 
 pub mod bgra;
 pub mod errors;
@@ -25,6 +26,10 @@ use gpui_kit::App;
 /// configured base font. The app bootstrap calls this; tests call it to mount production views.
 pub fn init_app(cx: &mut App) {
     gpui_kit::init(cx);
+    // Root surface override (this crate's theme module): `gpui_kit::init` registered the component
+    // window-state plugin first, so this later plugin wins the Root frame fill. It is what lets
+    // Mica show through while opaque component surfaces keep their own theme tokens.
+    theme::register_root_surface(cx);
     // Bundled entry faces/fallbacks must be registered before anything
     // measures text (issue #256): the styling picker reads
     // `all_font_names()` and the viewer shapes Anime Ace on the first

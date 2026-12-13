@@ -56,6 +56,7 @@
 //! and the aurora colors are applied in a second `Theme::update`, because `change` reloads the
 //! registered stock theme for the mode (kit `Theme::update` docs).
 
+use easyscanlate_settings::BackgroundStyle;
 use gpui_kit::component::{Theme, ThemeColor, ThemeMode, scroll::ScrollbarMode};
 use gpui_kit::*;
 
@@ -427,6 +428,9 @@ pub struct AuroraSettings {
     /// Dark (true) or light (false) aurora mode; also the theme mode.
     pub is_dark: bool,
     pub schema: AuroraSchema,
+    /// Background material behind the app; Mica only renders on Windows (see
+    /// [`BackgroundStyle::effective`]).
+    pub background_style: BackgroundStyle,
     /// Raw stored `ui_font_size`; clamped at apply time.
     pub ui_font_size: u32,
 }
@@ -438,6 +442,7 @@ impl Default for AuroraSettings {
             blob_count: 2,
             is_dark: true,
             schema: AuroraSchema::Analogous,
+            background_style: BackgroundStyle::Aurora,
             ui_font_size: DEFAULT_FONT_SIZE,
         }
     }
@@ -451,8 +456,15 @@ impl AuroraSettings {
             blob_count: s.aurora_blob_count.clamp(1, 5),
             is_dark: s.aurora_is_dark,
             schema: AuroraSchema::from_index(s.aurora_schema),
+            background_style: s.background_style.effective(),
             ui_font_size: s.ui_font_size,
         })
+    }
+
+    /// Whether this snapshot paints the Windows Mica backdrop instead of the aurora raster.
+    /// Off Windows a stored Mica style has already fallen back to Aurora.
+    pub fn is_mica(&self) -> bool {
+        self.background_style.effective() == BackgroundStyle::Mica
     }
 
     /// The GPUI component theme mode for this snapshot.
@@ -751,6 +763,79 @@ fn text_selection(accent: [u8; 4]) -> Hsla {
 // Theme application
 // ---------------------------------------------------------------------------
 
+/// The window surface fill for a background style. Aurora paints the opaque aurora base under the
+/// cached raster; Mica leaves the Root frame transparent so DWM's material shows through, while
+/// every component surface keeps its own opaque theme token.
+fn window_surface_fill_for(base: Hsla, material: BackgroundStyle) -> Fill {
+    if material.effective() == BackgroundStyle::Mica {
+        transparent_black().into()
+    } else {
+        base.into()
+    }
+}
+
+/// The window surface fill for the current material. The shell root paints this, and the Root
+/// surface plugin applies the same transparent fill in Mica mode. Component surfaces keep using
+/// `Theme::tokens`.
+pub fn window_surface_fill(cx: &App) -> Fill {
+    window_surface_fill_for(Theme::global(cx).background, window_material(cx))
+}
+
+/// The material behind the app, mirrored from the last applied settings snapshot. Kept outside the
+/// component `Theme` so making the Root frame transparent never turns opaque component surfaces
+/// (dialogs, sheets, tabs) transparent with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct WindowMaterial(BackgroundStyle);
+
+impl Global for WindowMaterial {}
+
+fn window_material(cx: &App) -> BackgroundStyle {
+    cx.try_global::<WindowMaterial>()
+        .map_or(BackgroundStyle::Aurora, |material| material.0.effective())
+}
+
+/// The kit Root's surface plugin. `gpui_component::WindowState` registers first during
+/// `gpui_kit::init` and styles the Root with `tokens.background`; when Mica is active this later
+/// plugin overrides that one frame fill, leaving every other component surface untouched.
+pub struct RootSurfacePlugin;
+
+impl Render for RootSurfacePlugin {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        // No overlay: the plugin exists for its surface style.
+        div()
+    }
+}
+
+impl gpui_kit::base::RootPlugin for RootSurfacePlugin {
+    fn style(&self, surface: &mut Stateful<Div>, _window: &mut Window, cx: &mut App) {
+        // Aurora keeps the component WindowState fill (the opaque base).
+        if window_material(cx) == BackgroundStyle::Mica {
+            surface.bg(transparent_black());
+        }
+    }
+
+    fn has_open_layers(&self, _cx: &App) -> bool {
+        false
+    }
+}
+
+/// Register the Root surface override. Call after `gpui_kit::init`, which registers the component
+/// window-state plugin this one intentionally styles over.
+pub fn register_root_surface(cx: &mut App) {
+    gpui_kit::base::Root::register_plugin::<RootSurfacePlugin>(cx, |_window, _cx| {
+        RootSurfacePlugin
+    });
+}
+
+/// Platform window composition for a background style. Mica is Windows 11 only; every other
+/// platform (and the Aurora style) keeps the opaque client surface the aurora raster needs.
+pub fn window_background_appearance(style: BackgroundStyle) -> WindowBackgroundAppearance {
+    match style.effective() {
+        BackgroundStyle::Mica => WindowBackgroundAppearance::MicaBackdrop,
+        BackgroundStyle::Aurora => WindowBackgroundAppearance::Opaque,
+    }
+}
+
 /// Write one aurora snapshot into a theme value. Mode must already match (see `sync_theme`): this
 /// function only edits colors and the base font size. It resets to the stock palette for the mode
 /// first, then applies the aurora-derived roles from the module mapping table.
@@ -903,6 +988,9 @@ pub fn apply_aurora_theme(theme: &mut Theme, settings: &AuroraSettings) {
 /// a mode load in the same closure would overwrite color edits). Returns the snapshot that was
 /// applied.
 pub fn sync_theme(cx: &mut App, settings: &AuroraSettings) -> AuroraSettings {
+    // Mirror the material beside the theme: the Root surface plugin and the shell root read it,
+    // while component surfaces continue to read their opaque `Theme` tokens.
+    cx.set_global(WindowMaterial(settings.background_style.effective()));
     let desired_mode = settings.theme_mode();
     if Theme::global(cx).mode != desired_mode {
         Theme::change(desired_mode, None, cx);
@@ -928,9 +1016,10 @@ mod tests {
     use gpui_kit::component::scroll::Scrollbar;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        Context, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Render,
+        Context, Fill, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Render,
         ScrollHandle, StatefulInteractiveElement as _, Styled as _, TestAppContext,
-        VisualTestContext, Window, div, point, px, size,
+        VisualTestContext, Window, WindowBackgroundAppearance, div, point, px, size,
+        transparent_black,
     };
 
     use crate::theme::{
@@ -940,6 +1029,7 @@ mod tests {
         aurora_base_color, aurora_label_color, clamped_font_size, color_to_hsv, design_rems,
         dialog_overlay, dialog_overlay_alpha, generate_aurora_palette, hsla, hsv_to_color,
         input_bg, parse_hex_color, row_hover, sync_theme, text_selection,
+        window_background_appearance, window_material, window_surface_fill_for,
     };
 
     fn luminance(color: [u8; 4]) -> f32 {
@@ -1181,6 +1271,77 @@ mod tests {
         assert!(luminance(aurora_accent_hover_color(main, false)) < luminance(light_accent));
     }
 
+    #[test]
+    fn window_surface_is_transparent_only_for_supported_mica() {
+        use easyscanlate_settings::BackgroundStyle;
+
+        let base = hsla([12, 20, 40, 255]);
+        assert_eq!(
+            window_surface_fill_for(base, BackgroundStyle::Aurora),
+            Fill::from(base)
+        );
+
+        let mica = window_surface_fill_for(base, BackgroundStyle::Mica);
+        if cfg!(windows) {
+            assert_eq!(
+                mica,
+                Fill::from(transparent_black()),
+                "Mica leaves the Root surface transparent"
+            );
+        } else {
+            assert_eq!(
+                mica,
+                Fill::from(base),
+                "off Windows Mica falls back to the opaque aurora base"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn sync_theme_mirrors_the_window_material(cx: &mut TestAppContext) {
+        use easyscanlate_settings::BackgroundStyle;
+
+        cx.update(|cx| gpui_kit::init(cx));
+        let aurora = AuroraSettings {
+            background_style: BackgroundStyle::Aurora,
+            ..AuroraSettings::default()
+        };
+        let mica = AuroraSettings {
+            background_style: BackgroundStyle::Mica,
+            ..aurora
+        };
+        cx.update(|cx| {
+            sync_theme(cx, &aurora);
+            assert_eq!(window_material(cx), BackgroundStyle::Aurora);
+            sync_theme(cx, &mica);
+            let expected = if cfg!(windows) {
+                BackgroundStyle::Mica
+            } else {
+                BackgroundStyle::Aurora
+            };
+            assert_eq!(window_material(cx), expected);
+        });
+    }
+
+    #[test]
+    fn mica_window_composition_is_windows_only() {
+        use easyscanlate_settings::BackgroundStyle;
+
+        let expected = if cfg!(windows) {
+            WindowBackgroundAppearance::MicaBackdrop
+        } else {
+            WindowBackgroundAppearance::Opaque
+        };
+        assert_eq!(
+            window_background_appearance(BackgroundStyle::Mica),
+            expected
+        );
+        assert_eq!(
+            window_background_appearance(BackgroundStyle::Aurora),
+            WindowBackgroundAppearance::Opaque
+        );
+    }
+
     #[gpui_kit::test]
     fn theme_sync_applies_aurora_tokens_and_rem_zoom(cx: &mut TestAppContext) {
         cx.update(|cx| gpui_kit::init(cx));
@@ -1192,6 +1353,7 @@ mod tests {
                 blob_count: 2,
                 is_dark,
                 schema: AuroraSchema::Analogous,
+                background_style: easyscanlate_settings::BackgroundStyle::Aurora,
                 ui_font_size: size,
             };
             cx.update(|cx| {
@@ -1306,6 +1468,7 @@ mod tests {
                 blob_count: 2,
                 is_dark,
                 schema: AuroraSchema::Analogous,
+                background_style: easyscanlate_settings::BackgroundStyle::Aurora,
                 ui_font_size: 12,
             };
             cx.update(|cx| {

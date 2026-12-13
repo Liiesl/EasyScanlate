@@ -136,6 +136,7 @@ use gpui_kit::*;
 
 use easyscanlate_mmtl::InpaintImageData;
 use easyscanlate_model::{ImageId, Project};
+use easyscanlate_settings::BackgroundStyle;
 
 use crate::features::home::HomeView;
 use crate::features::home::home_view::HomeSnapshot;
@@ -296,6 +297,11 @@ pub(crate) struct AppShell {
     /// P1-07 aurora raster cache: retained across frames (elements are frame-local), keyed by
     /// (config, tiny size, rem_size). See aurora.rs.
     aurora_cache: AuroraCache,
+    /// Background material last applied to the platform window. Mica is a DWM composition
+    /// attribute, not a theme token, so render-top applies it once per persisted change. `None`
+    /// until the first frame, which reconciles the window with the store even if it changed
+    /// between bootstrap's `WindowOptions` read and this shell's construction.
+    window_background: Option<BackgroundStyle>,
     /// Subscription observing the settings entity in `services`: applies theme changes through the
     /// settings observer when the GPUI-owned settings value is replaced. Declared before `services`
     /// so field drop order unsubscribes before the shell releases its service handles at shutdown.
@@ -768,6 +774,7 @@ impl AppShell {
             ipc_focus_requested: false,
             settings_observer: SettingsObserver::new(),
             aurora_cache: AuroraCache::default(),
+            window_background: None,
             _settings_subscription: settings_subscription,
             services,
             engine_wiring,
@@ -2530,6 +2537,21 @@ impl AppShell {
     }
 }
 
+impl AppShell {
+    /// Apply a changed background material to the platform window. The window is opaque in Aurora
+    /// mode and asks DWM for the Mica backdrop in Mica mode; the render root and Root frame go
+    /// transparent in the same frame (the theme observer mirrors the material for
+    /// `theme::window_surface_fill`). Off Windows the effective style is always Aurora, so the
+    /// window stays opaque.
+    fn sync_window_background(&mut self, window: &mut Window, background: BackgroundStyle) {
+        if self.window_background == Some(background) {
+            return;
+        }
+        self.window_background = Some(background);
+        window.set_background_appearance(self::theme::window_background_appearance(background));
+    }
+}
+
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Settings observer (P1-06): applies a changed aurora/font
@@ -2560,24 +2582,24 @@ impl Render for AppShell {
         // prompt share this one pass, close taking precedence).
         self.process_autosave_checks(cx);
         self.process_dialogs(window, cx);
-        // Aurora backdrop (P1-07): cached raster behind content,
-        // resolved from theme tokens + the settings snapshot scalars.
-        // The observer just synced the theme from the same snapshot,
-        // so blob colors/count/dark agree within this frame. Cache
-        // hits clone an Arc only; rasterization happens on misses.
+        // Background (P1-07): the cached aurora raster behind content in
+        // Aurora mode, or the DWM Mica material showing through the
+        // transparent Root/shell surface in Mica mode. The snapshot is
+        // shared with the observer above, so the raster colors and the
+        // surface fill agree within this frame. Cache hits clone an Arc
+        // only; rasterization happens on misses.
         let settings = AuroraSettings::from_store();
-        let backdrop = AuroraBackdrop::cached(
-            &mut self.aurora_cache,
-            cx.theme(),
-            settings.blob_count,
-            settings.is_dark,
-            logical_size(window.viewport_size()),
-            window.rem_size(),
-        );
+        // Window material (same snapshot): Mica is a DWM attribute on the live
+        // window, not a theme token, so apply it before painting. Off Windows
+        // the snapshot is always Aurora.
+        self.sync_window_background(window, settings.background_style);
         let mut root = div()
             .relative()
             .size_full()
-            .bg(cx.theme().background)
+            // The same Root surface fill the surface plugin applies: the
+            // aurora base normally, transparent while Mica supplies the
+            // backdrop. Component tokens stay opaque.
+            .bg(self::theme::window_surface_fill(cx))
             .text_color(cx.theme().foreground)
             // Tab-bar keyboard context (issues #90/#122): the tracked
             // shell focus keeps Ctrl+1..9 dispatchable from any
@@ -2610,23 +2632,33 @@ impl Render for AppShell {
             }))
             .on_file_drop_exit(cx.listener(|this, _event, _window, cx| {
                 this.set_file_drop_hovered(false, cx);
-            }))
-            .child(
+            }));
+        if !settings.is_mica() {
+            let backdrop = AuroraBackdrop::cached(
+                &mut self.aurora_cache,
+                cx.theme(),
+                settings.blob_count,
+                settings.is_dark,
+                logical_size(window.viewport_size()),
+                window.rem_size(),
+            );
+            root = root.child(
                 div()
                     .absolute()
                     .top_0()
                     .left_0()
                     .size_full()
                     .child(backdrop),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .size_full()
-                    .child(self.render_title_bar(cx))
-                    .child(self.render_active_view(cx)),
             );
+        }
+        root = root.child(
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(self.render_title_bar(cx))
+                .child(self.render_active_view(cx)),
+        );
         // External-drop hover ring (P7-02, #157): a primary
         // border over the window edges while an Explorer drag
         // hovers the shell; dropped .mmtl opening is the

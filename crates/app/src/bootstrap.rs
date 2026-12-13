@@ -66,6 +66,12 @@ fn open_shell_window_with_bounds(
 ) -> Task<Result<(AnyWindowHandle, Entity<AppShell>)>> {
     let mut options = TitleBar::window_options();
     options.window_bounds = Some(window_bounds);
+    // Background material from the persisted snapshot. Mica is a DWM
+    // attribute set at window creation; off Windows the helper returns
+    // Opaque, so non-Windows builds never compose a Mica surface.
+    let background_style = easyscanlate_settings::get(|s| s.background_style);
+    options.window_background =
+        easyscanlate_app_kit::theme::window_background_appearance(background_style);
     open_window(options, cx, move |window, cx| {
         cx.new(move |cx| AppShell::new(window, cx, startup))
     })

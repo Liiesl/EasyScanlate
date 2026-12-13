@@ -3,7 +3,7 @@
 //!
 //! This module serves two navigation tabs in one retained entity (\`GeneralTab\`): General
 //! (automation toggles, autosave) and Appearance (theme mode, UI font size, aurora color/blob
-//! count/schema). It replaces the
+//! count/schema, plus the Windows-only Mica window material). It replaces the
 //! #110 RenderOnce stub wholesale: the fields need retained component state (a
 //! NumberInput \`InputState\` for font size, \`InputState\`s for the aurora hex color and the
 //! autosave interval) and subscriptions, so per the coding guides this is an entity-backed
@@ -50,20 +50,21 @@ use gpui_kit::{
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
 };
 
-use easyscanlate_settings_state::SettingsState;
 use easyscanlate_app_kit::theme::{
     AuroraSchema, AuroraSettings, MAX_FONT_SIZE, MIN_FONT_SIZE, clamped_font_size, design_rems,
     parse_hex_color,
 };
+use easyscanlate_settings::BackgroundStyle;
+use easyscanlate_settings_state::SettingsState;
 
 use super::super::card::{card, plain_separator};
 use super::super::navigation::SettingsTab;
 use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches, matches_query,
 };
-use easyscanlate_settings_state::{SettingsWriteOutcome, write_settings};
 use super::aurora_wheel::{AuroraWheel, wheel_size};
 use easyscanlate_app_kit::theme::{TEXT_LABEL, TEXT_SMALL};
+use easyscanlate_settings_state::{SettingsWriteOutcome, write_settings};
 
 /// Autosave interval bounds (legacy \`autosave_interval_number\`: 15..=600 seconds, stepping 15).
 pub const AUTOSAVE_MIN_SECS: u64 = 15;
@@ -280,6 +281,26 @@ pub const DESCRIPTORS: &[FieldDescriptor] = &[
             "contrast",
             "neon",
             "aurora",
+        ],
+        control_kind: ControlKind::RadioGroup,
+        validation: FieldValidation::None,
+    },
+    // Mica is Windows 11 only, so non-Windows builds do not register the
+    // field: the Appearance card renders without a background-material row
+    // and a search for `mica` has nothing to match.
+    #[cfg(windows)]
+    FieldDescriptor {
+        id: "background_style",
+        label: "Background material",
+        tab: SettingsTab::Appearance,
+        keywords: &[
+            "appearance",
+            "background",
+            "aurora",
+            "mica",
+            "material",
+            "transparent",
+            "windows",
         ],
         control_kind: ControlKind::RadioGroup,
         validation: FieldValidation::None,
@@ -550,6 +571,16 @@ impl GeneralTab {
             return true;
         }
         self.apply(cx, |s| s.aurora_is_dark = value)
+    }
+
+    /// Background material behind the app. Mica is Windows 11 only; off Windows the effective
+    /// style falls back to Aurora, so the Windows-only control can never persist a dead value.
+    pub fn set_background_style(&mut self, value: BackgroundStyle, cx: &mut Context<Self>) -> bool {
+        let value = value.effective();
+        if self.settings.read(cx).settings().background_style == value {
+            return true;
+        }
+        self.apply(cx, |s| s.background_style = value)
     }
 
     /// UI font size / zoom, clamped to the legacy 8..=30 range (the shell observer turns the
@@ -1003,16 +1034,18 @@ impl GeneralTab {
 
     fn render_appearance(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Copy the values out first (see render_general).
-        let (is_dark, blob_count_raw, schema_raw, aurora_color) = {
+        let (is_dark, blob_count_raw, schema_raw, aurora_color, background_style) = {
             let s = self.settings.read(cx).settings();
             (
                 s.aurora_is_dark,
                 s.aurora_blob_count,
                 s.aurora_schema,
                 parse_hex_color(&s.aurora_color).unwrap_or(AuroraSettings::default().color),
+                s.background_style.effective(),
             )
         };
         let blob_count = blob_count_raw.clamp(1, 5);
+        let is_mica = background_style == BackgroundStyle::Mica;
         let muted = cx.theme().muted_foreground;
         // The wheel zooms with the UI font (legacy
         // scale::s(WHEEL_SIZE)); the raster cache keys on
@@ -1113,14 +1146,75 @@ impl GeneralTab {
             schema_group = schema_group.child(Radio::new(id).label(*label));
         }
 
-        let aurora_card =
-            card(
-                AURORA_CARD_SELECTOR,
-                IconName::Palette,
-                "Aurora Background",
-                "The animated gradient behind the app",
-                cx,
-            )
+        // Windows 11 only: the material selector appears when this build can
+        // ask DWM for Mica. Non-Windows builds render the aurora controls only
+        // (and their descriptor slice omits background_style entirely).
+        let background_mode = cfg!(windows).then(|| {
+            TabBar::new("general-background-mode")
+                .segmented()
+                .w_full()
+                .selected_index(if is_mica { 1 } else { 0 })
+                .on_click(cx.listener(|this, ix, _window, cx| {
+                    let style = if *ix == 1 {
+                        BackgroundStyle::Mica
+                    } else {
+                        BackgroundStyle::Aurora
+                    };
+                    this.set_background_style(style, cx);
+                }))
+                .child(
+                    Tab::new()
+                        .debug_selector(|| "general-background-aurora".to_string())
+                        .aria_label("Aurora")
+                        .label("Aurora")
+                        .flex_1(),
+                )
+                .child(
+                    Tab::new()
+                        .debug_selector(|| "general-background-mica".to_string())
+                        .aria_label("Mica")
+                        .label("Mica")
+                        .flex_1(),
+                )
+        });
+
+        let mut aurora_card = card(
+            AURORA_CARD_SELECTOR,
+            IconName::Palette,
+            if is_mica {
+                "Background"
+            } else {
+                "Aurora Background"
+            },
+            if is_mica {
+                "The Windows 11 Mica material behind the app"
+            } else {
+                "The animated gradient behind the app"
+            },
+            cx,
+        );
+        if let Some(background_mode) = background_mode {
+            aurora_card = aurora_card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child("Background")
+                    .child(
+                        div()
+                            .debug_selector(|| "general-background-mode".to_string())
+                            .child(background_mode),
+                    )
+                    .child(
+                        div().text_size(TEXT_SMALL).text_color(muted).child(if is_mica {
+                            "Mica draws the window material; the accent color still themes the app."
+                        } else {
+                            "Aurora paints the generated gradient behind every view."
+                        }),
+                    ),
+            );
+        }
+        aurora_card = aurora_card
             .child(
                 div().flex().flex_col().gap_1().child("Theme mode").child(
                     div()
@@ -1208,6 +1302,7 @@ impl GeneralTab {
             body = body.child(font_card);
         }
         if self.search_matches(&[
+            "background_style",
             "aurora_is_dark",
             "aurora_color",
             "aurora_blob_count",
@@ -1256,9 +1351,9 @@ mod tests {
 
     use super::super::aurora_wheel;
     use super::*;
-    use easyscanlate_settings_state::SettingsState;
     use easyscanlate_app_kit::settings_observer::SettingsObserver;
     use easyscanlate_app_kit::theme::{AuroraSchema, AuroraSettings, parse_hex_color};
+    use easyscanlate_settings_state::SettingsState;
 
     fn sample_settings() -> easyscanlate_settings::Settings {
         easyscanlate_settings::Settings {
@@ -1320,21 +1415,22 @@ mod tests {
     #[test]
     fn descriptors_cover_legacy_general_and_appearance_fields() {
         let ids: Vec<&str> = DESCRIPTORS.iter().map(|d| d.id).collect();
-        assert_eq!(
-            ids,
-            [
-                "auto_style_detect",
-                "auto_sfx_filter",
-                "auto_inpaint",
-                "autosave_enabled",
-                "autosave_interval_secs",
-                "aurora_is_dark",
-                "ui_font_size",
-                "aurora_color",
-                "aurora_blob_count",
-                "aurora_schema",
-            ]
-        );
+        #[allow(unused_mut)]
+        let mut expected = vec![
+            "auto_style_detect",
+            "auto_sfx_filter",
+            "auto_inpaint",
+            "autosave_enabled",
+            "autosave_interval_secs",
+            "aurora_is_dark",
+            "ui_font_size",
+            "aurora_color",
+            "aurora_blob_count",
+            "aurora_schema",
+        ];
+        #[cfg(windows)]
+        expected.push("background_style");
+        assert_eq!(ids, expected);
         for descriptor in &DESCRIPTORS[..5] {
             assert_eq!(descriptor.tab, SettingsTab::General, "{}", descriptor.id);
         }
@@ -1461,6 +1557,31 @@ mod tests {
         s = check(vcx, &tab, &|t, cx| t.set_aurora_schema(7, cx));
         assert_eq!(s.aurora_schema, 3);
 
+        // Mica exists only where DWM can draw it. Off Windows the
+        // setter clamps back to Aurora and commits nothing.
+        #[cfg(windows)]
+        {
+            s = check(vcx, &tab, &|t, cx| {
+                t.set_background_style(BackgroundStyle::Mica, cx)
+            });
+            assert_eq!(s.background_style, BackgroundStyle::Mica);
+            s = check(vcx, &tab, &|t, cx| {
+                t.set_background_style(BackgroundStyle::Aurora, cx)
+            });
+            assert_eq!(s.background_style, BackgroundStyle::Aurora);
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(tab.update(vcx, |t, cx| {
+                t.set_background_style(BackgroundStyle::Mica, cx)
+            }));
+            assert_eq!(
+                stored(vcx, &settings).background_style,
+                BackgroundStyle::Aurora,
+                "non-Windows builds must never persist a Mica background"
+            );
+        }
+
         restore_store(vcx, &settings, original);
     }
 
@@ -1544,6 +1665,7 @@ mod tests {
             blob_count: s.aurora_blob_count.clamp(1, 5),
             is_dark: s.aurora_is_dark,
             schema: AuroraSchema::from_index(s.aurora_schema),
+            background_style: s.background_style.effective(),
             ui_font_size: s.ui_font_size,
         };
         let edited = stored(vcx, &settings);
@@ -1625,6 +1747,14 @@ mod tests {
         }));
         vcx.update(|window, cx| window.render_frame(cx));
         vcx.update(|window, cx| window.render_frame(cx));
+
+        // The background-material row exists only on Windows: elsewhere
+        // Aurora is the only renderer, so there is no Mica setting at all.
+        #[cfg(not(windows))]
+        assert!(
+            vcx.debug_bounds("general-background-mica").is_none(),
+            "the Mica setting must not be rendered off Windows"
+        );
 
         // Equal-width segments on one row (legacy
         // segmented_group), not two radio circles.
