@@ -34,7 +34,7 @@
 //! | aurora palette blobs | `chart_1`..=`chart_5` |
 //! | track blend (12% over base) | `muted` |
 //! | slate label gray | `muted_foreground` |
-//! | base blended 35% toward accent | `selection` |
+//! | aurora accent at 35% alpha | `selection` (text selection) |
 //!
 //! Everything else (foreground, borders, danger/success/info/warning,
 //! secondary, popover, table, ...) keeps the stock GPUI light/dark
@@ -708,6 +708,19 @@ pub(crate) fn hsla(color: [u8; 4]) -> Hsla {
     .into()
 }
 
+/// Alpha byte for the text-selection wash: Iced's
+/// `accent_translucent(0.35)` (ui/src/panel/results.rs:112,
+/// ui/src/main_area/edit.rs:104), 89/255 ≈ 0.35.
+const TEXT_SELECTION_ALPHA: u8 = 89;
+
+/// Text selection fill: the aurora accent at 35% alpha. Unlike
+/// `selected_bg` (the opaque selected-row slate), a text selection
+/// must tint the glyphs underneath it, exactly like Iced's
+/// `text_editor::Style.selection` (RES-08, #385).
+fn text_selection(accent: [u8; 4]) -> Hsla {
+    hsla([accent[0], accent[1], accent[2], TEXT_SELECTION_ALPHA])
+}
+
 // ---------------------------------------------------------------------------
 // Theme application
 // ---------------------------------------------------------------------------
@@ -754,7 +767,11 @@ pub(crate) fn apply_aurora_theme(theme: &mut Theme, settings: &AuroraSettings) {
     theme.sidebar_border = panel_border();
     theme.sidebar_accent = selected_bg();
     theme.sidebar_accent_foreground = panel_text();
-    theme.selection = selected_bg();
+    // Text selection is the 35% accent wash Iced gave its
+    // editors, not the opaque selected-row slate: the selected
+    // row supplies its own `selected_bg` background (RES-08,
+    // #385).
+    theme.selection = text_selection(accent);
 
     // Neutral hover/selected roles now read as the Iced slate fills.
     // This is the 8% row-hover wash, not the brand accent: viewer chrome
@@ -896,7 +913,7 @@ mod tests {
         AuroraSchema, AuroraSettings, aurora_accent_color, aurora_accent_hover_color,
         aurora_base_color, aurora_label_color, clamped_font_size, color_to_hsv, design_rems,
         generate_aurora_palette, hsla, hsv_to_color, input_bg, parse_hex_color, row_hover,
-        sync_theme,
+        sync_theme, text_selection,
     };
 
     fn luminance(color: [u8; 4]) -> f32 {
@@ -1193,9 +1210,19 @@ mod tests {
                     contrast_ratio(tab_inactive, base),
                     if is_dark { "dark" } else { "light" }
                 );
-                let accent = hsla(aurora_accent_color(settings.color, is_dark));
+                let accent_bytes = aurora_accent_color(settings.color, is_dark);
+                let accent = hsla(accent_bytes);
                 assert_eq!(theme.primary, accent);
                 assert_eq!(theme.progress_bar, accent);
+                // RES-08: text selection is the 35% accent wash
+                // Iced gave its editors (accent_translucent(0.35)),
+                // not the opaque selected-row slate.
+                assert_eq!(theme.selection, text_selection(accent_bytes));
+                assert!(
+                    (theme.selection.a - 0.35).abs() < 0.01,
+                    "text selection is a 35% accent wash: {}",
+                    theme.selection.a
+                );
                 // VW-03: `accent` is the 8% row-hover wash, not the
                 // brand accent, so viewer chrome (selection outline,
                 // handles, rotate decor, gradient hover, inline

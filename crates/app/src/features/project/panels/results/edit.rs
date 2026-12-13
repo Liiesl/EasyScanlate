@@ -347,7 +347,10 @@ pub(super) fn render_edit_row(
         .child(
             div()
                 .text_size(TEXT_SMALL)
-                .text_color(theme.accent_foreground)
+                // Iced's panel editor keeps the profile label on
+                // MUTED_FG while the row is edited; only the
+                // textarea content is bright (RES-08, #385).
+                .text_color(theme.muted_foreground)
                 .child(profile_name),
         )
         .child(
