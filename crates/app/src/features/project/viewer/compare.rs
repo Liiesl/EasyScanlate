@@ -58,11 +58,11 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{Bounds, Hsla, Pixels, RenderImage, Window, point, px, size};
+use gpui_kit::{App, Bounds, Pixels, RenderImage, Window, point, px, size};
 
 use super::super::commands::EditorViewMode;
 use super::super::page_cache::PageInpaintLayer;
-use super::paint_pages;
+use super::paint_pages::{self, PlaceholderTokens};
 use super::scroll;
 
 /// Gap between the two Compare panes, in px: the legacy
@@ -270,6 +270,7 @@ pub fn pane_scroll_offset(
 /// the current pane). No text is shaped in this module.
 pub fn paint_pane_tile(
     window: &mut Window,
+    cx: &mut App,
     pane_bounds: Bounds<Pixels>,
     tile_bounds: Bounds<Pixels>,
     source_width: f32,
@@ -278,7 +279,7 @@ pub fn paint_pane_tile(
     thumb_failed: bool,
     inpaint_layers: &[PageInpaintLayer],
     layers: PaneLayers,
-    muted_foreground: Hsla,
+    placeholders: PlaceholderTokens,
 ) {
     // #140 seam: overlay text consumes
     // layers.show_translated_overlay here. Reading it
@@ -287,6 +288,7 @@ pub fn paint_pane_tile(
     let _translated_overlay = layers.show_translated_overlay;
     paint_pages::paint_tile(
         window,
+        cx,
         pane_bounds,
         tile_bounds,
         source_width,
@@ -294,7 +296,7 @@ pub fn paint_pane_tile(
         full,
         thumb_failed,
         active_inpaint_layers(layers, inpaint_layers),
-        muted_foreground,
+        placeholders,
     );
 }
 

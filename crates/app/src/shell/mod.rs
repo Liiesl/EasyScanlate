@@ -3936,6 +3936,48 @@ mod tests {
         );
     }
 
+    /// SH-05 / #326: the title/tab strip is transparent over the
+    /// aurora. Iced used a transparent palette with the aurora stacked
+    /// under the 32px title bar; the kit TitleBar painted an opaque
+    /// title-bar gradient and a 1px bottom border, flattening the top
+    /// 34px. The bar clears both chrome fills the way the editor dock
+    /// skin clears its frames, so no bar-wide opaque fill covers the
+    /// strip and the aurora backdrop shows behind the tabs.
+    #[gpui_kit::test]
+    fn title_strip_is_transparent_over_the_aurora(cx: &mut TestAppContext) {
+        use gpui_kit::component::TITLE_BAR_HEIGHT;
+
+        cx.update(init_app);
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
+        // Ready-state chrome: the strip is hidden while setup is
+        // mandatory (ON-02).
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx);
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+
+        let content = cx
+            .debug_bounds(super::title_bar::TITLE_BAR_CONTENT_SELECTOR)
+            .expect("custom title bar content is drawn");
+        let fills = cx.update(|window, _cx| {
+            let scale = window.scale_factor();
+            let bar_height = TITLE_BAR_HEIGHT.scale(scale);
+            let content_width = content.size.width.scale(scale);
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| !quad.background.is_transparent())
+                .filter(|quad| quad.bounds.size.height == bar_height)
+                .filter(|quad| quad.bounds.size.width >= content_width)
+                .map(|quad| (quad.bounds, quad.background))
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            fills.is_empty(),
+            "the title strip paints no opaque chrome over the aurora; painted {fills:?}"
+        );
+    }
+
     /// SH-03 / #440: the tab-bar overflow menu names document tabs
     /// with their titles. The menu lists the shell's snapshots; the
     /// kit label-based menu used to read an unset `Tab.label` and

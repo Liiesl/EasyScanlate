@@ -53,6 +53,17 @@ impl ResultsPanelMode {
             Self::Translate => 1,
         }
     }
+
+    /// The status line a mode switch reports (legacy
+    /// `handle_panel_mode` in `src/app/translation.rs`). Iced
+    /// writes it on every switch, including a re-click of the
+    /// active tab, so a re-pick also confirms the current mode.
+    pub(crate) fn status_line(self) -> &'static str {
+        match self {
+            Self::Edit => "Edit mode: single profile.",
+            Self::Translate => "Translate mode: base → target.",
+        }
+    }
 }
 
 /// The mode named by a segmented-switch tab index, if valid.
@@ -226,6 +237,18 @@ mod tests {
         assert_eq!(mode_for_index(1), Some(ResultsPanelMode::Translate));
         assert_eq!(mode_for_index(2), None);
         assert_eq!(ResultsPanelMode::default(), ResultsPanelMode::Edit);
+    }
+
+    #[test]
+    fn mode_status_lines_match_the_legacy_wording() {
+        assert_eq!(
+            ResultsPanelMode::Edit.status_line(),
+            "Edit mode: single profile."
+        );
+        assert_eq!(
+            ResultsPanelMode::Translate.status_line(),
+            "Translate mode: base → target."
+        );
     }
 
     #[test]
