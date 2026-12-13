@@ -17,11 +17,16 @@
 //! panel positions this bar from the last prepaint's
 //! published selected-entry bounds (ViewerState,
 //! panel-relative) - the one-frame-lag rect plan 7.4
-//! accepts for render-computed overlays. Legacy
-//! icon squares (Pencil/Trash2) render blank in the
-//! app's bundled asset subset (the tool-rail icon
-//! note), so the GPUI bar carries visible text
-//! labels, which are also the accessible names.
+//! accepts for render-computed overlays.
+//!
+//! Visual parity (VW-13, issue #420): Iced draws the bar
+//! as a 56x22 strip of two flush 28x22 chips - dark 70%
+//! translucent fill, 4px radii, 12px Pencil/Trash2
+//! glyphs, 5px below the entry - not text labels.
+//! bootstrap registers AllAssets (the complete Lucide
+//! catalog), so the chips carry the real icons; the
+//! labels remain the accessible names and tooltips.
+//! Revert (VW-06) appends a third flush chip.
 //!
 //! Focus contract: a button press focuses the
 //! button; the panel handler restores the viewer
@@ -36,14 +41,17 @@
 use std::rc::Rc;
 
 use easyscanlate_model::{EntryId, InpaintId};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::{Sizable as _, h_flex};
 use gpui_kit::{
     App, Bounds, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
-    RenderOnce, Size, StatefulInteractiveElement as _, Styled, Window, div, point, px,
+    RenderOnce, Rems, Size, StatefulInteractiveElement as _, Styled, Window, div, point, px, rems,
 };
 
 use super::hit_test::TOOLBAR_GAP;
+use crate::shell::theme::{design_rems, panel_bg, panel_hover, panel_pressed, viewer_chip_text};
 
 /// Debug selector for the whole entry toolbar.
 pub(crate) const ENTRY_TOOLBAR_SELECTOR: &str = "viewer-entry-toolbar";
@@ -54,13 +62,26 @@ pub(crate) const ENTRY_TOOLBAR_DELETE_SELECTOR: &str = "viewer-entry-toolbar-del
 /// Debug selector wrapping the Revert button.
 pub(crate) const ENTRY_TOOLBAR_REVERT_SELECTOR: &str = "viewer-entry-toolbar-revert";
 
-/// Entry toolbar width in rem (up to three labelled small
-/// buttons; the panel derives the px width from the
-/// window rem size so placement tracks app zoom).
-pub(crate) const ENTRY_TOOLBAR_WIDTH_REM: f32 = 10.0;
-/// Entry toolbar height in rem (small button height;
-/// placement reads the same derivation).
-pub(crate) const ENTRY_TOOLBAR_HEIGHT_REM: f32 = 2.0;
+/// Width of one icon chip (legacy button_width: the 22px
+/// toolbar height plus 6px of padding). The panel derives
+/// the px size from the window rem, so the strip tracks
+/// app zoom like the legacy scale.
+pub(crate) const ENTRY_TOOLBAR_BUTTON_WIDTH: Rems = design_rems(28.0);
+/// Entry toolbar height (legacy TOOLBAR_HEIGHT), shared by
+/// the chips and the placement derivation.
+pub(crate) const ENTRY_TOOLBAR_HEIGHT: Rems = design_rems(22.0);
+/// Chip corner radius (legacy 4px rounded rectangle).
+const ENTRY_TOOLBAR_RADIUS: Rems = design_rems(4.0);
+/// Icon size inside a chip (legacy 12px glyph).
+const ENTRY_TOOLBAR_ICON: Rems = design_rems(12.0);
+
+/// The bar's footprint: one flush chip per visible button
+/// (Revert only for a view-quad override), the legacy 56px
+/// Rename/Delete strip or its 84px three-chip form.
+pub(crate) fn entry_toolbar_width(show_revert: bool) -> Rems {
+    let count = if show_revert { 3.0 } else { 2.0 };
+    rems(ENTRY_TOOLBAR_BUTTON_WIDTH.0 * count)
+}
 
 /// One entry-toolbar command. Declaration order is
 /// the legacy toolbar_buttons() order (Rename,
@@ -96,12 +117,24 @@ impl EntryToolbarButton {
         }
     }
 
-    /// Visible label; also the accessible name.
+    /// Accessible name and tooltip: the chip is icon-only,
+    /// but the control must still announce its action.
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Rename => "Rename",
             Self::Delete => "Delete",
             Self::Revert => "Revert",
+        }
+    }
+
+    /// Chip glyph (legacy toolbar_buttons Pencil/Trash2, and
+    /// the VW-06 canvas Revert Undo2). The shared Lucide
+    /// catalog ships Trash rather than the legacy Trash2 name.
+    pub(crate) fn icon(self) -> IconName {
+        match self {
+            Self::Rename => IconName::Pencil,
+            Self::Delete => IconName::Trash,
+            Self::Revert => IconName::Undo2,
         }
     }
 
@@ -185,18 +218,38 @@ impl EntryToolbar {
         self
     }
 
-    fn render_button(self_button: EntryToolbarButton, entry: EntryId, handler: Option<Rc<dyn Fn(EntryToolbarButton, &mut Window, &mut App) + 'static>>) -> Div {
+    fn render_button(
+        self_button: EntryToolbarButton,
+        entry: EntryId,
+        handler: Option<Rc<dyn Fn(EntryToolbarButton, &mut Window, &mut App) + 'static>>,
+        rem: Pixels,
+        cx: &App,
+    ) -> Div {
         let id = match self_button {
             EntryToolbarButton::Rename => "viewer-entry-rename",
             EntryToolbarButton::Delete => "viewer-entry-delete",
             EntryToolbarButton::Revert => "viewer-entry-revert",
         };
         let button_id = gpui_kit::SharedString::from(format!("{id}-{}", entry.0));
+        let radius = ENTRY_TOOLBAR_RADIUS.to_pixels(rem);
         let mut button = Button::new(button_id)
-            .ghost()
-            .small()
-            .label(self_button.label())
-            .tooltip(self_button.label());
+            .custom(chip_variant(cx))
+            .accessibility_label(self_button.label())
+            .tooltip(self_button.label())
+            .w(ENTRY_TOOLBAR_BUTTON_WIDTH)
+            .h(ENTRY_TOOLBAR_HEIGHT)
+            // Iced's action chips are icon-only squares with no
+            // padding; the kit's default horizontal padding would
+            // clip the 12px glyph in a 28px chip.
+            .px(px(0.0))
+            .flex_none()
+            .rounded(px(f32::from(radius)))
+            .bg(panel_bg())
+            .child(
+                Icon::new(self_button.icon())
+                    .size(ENTRY_TOOLBAR_ICON)
+                    .text_color(viewer_chip_text()),
+            );
         if let Some(handler) = handler {
             button = button.on_click(move |_event, window, cx| handler(self_button, window, cx));
         }
@@ -206,20 +259,32 @@ impl EntryToolbar {
     }
 }
 
+/// The kit custom variant carries the legacy chip fills: the
+/// ghost variant's own hover is the 8% row wash, which would
+/// wash the dark chip out instead of lightening it.
+fn chip_variant(cx: &App) -> ButtonCustomVariant {
+    ButtonCustomVariant::new(cx)
+        .foreground(viewer_chip_text())
+        .hover(panel_hover())
+        .active(panel_pressed())
+}
+
 impl RenderOnce for EntryToolbar {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let handler = self.on_action.clone();
         let show_revert = self.show_revert;
+        let rem = window.rem_size();
         h_flex()
             .debug_selector(|| ENTRY_TOOLBAR_SELECTOR.to_string())
-            .gap_1()
             .children(
                 EntryToolbarButton::ALL
                     .into_iter()
                     .filter(move |button| {
                         *button != EntryToolbarButton::Revert || show_revert
                     })
-                    .map(|button| Self::render_button(button, self.entry, handler.clone())),
+                    .map(|button| {
+                        Self::render_button(button, self.entry, handler.clone(), rem, cx)
+                    }),
             )
     }
 }
@@ -350,10 +415,11 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
 
     use super::{
-        ENTRY_TOOLBAR_DELETE_SELECTOR, ENTRY_TOOLBAR_RENAME_SELECTOR,
-        ENTRY_TOOLBAR_REVERT_SELECTOR, EntryToolbar, EntryToolbarButton,
-        PATCH_TOOLBAR_DELETE_SELECTOR, PATCH_TOOLBAR_REPAINT_SELECTOR, PATCH_TOOLBAR_SELECTOR,
-        PatchToolbar, PatchToolbarButton, placement,
+        ENTRY_TOOLBAR_BUTTON_WIDTH, ENTRY_TOOLBAR_DELETE_SELECTOR, ENTRY_TOOLBAR_HEIGHT,
+        ENTRY_TOOLBAR_RENAME_SELECTOR, ENTRY_TOOLBAR_REVERT_SELECTOR, ENTRY_TOOLBAR_SELECTOR,
+        EntryToolbar, EntryToolbarButton, PATCH_TOOLBAR_DELETE_SELECTOR,
+        PATCH_TOOLBAR_REPAINT_SELECTOR, PATCH_TOOLBAR_SELECTOR, PatchToolbar, PatchToolbarButton,
+        entry_toolbar_width, placement,
     };
     use crate::bootstrap::init_app;
 
@@ -362,6 +428,10 @@ mod tests {
             origin: point(px(x), px(y)),
             size: size(px(w), px(h)),
         }
+    }
+
+    fn approx(actual: f32, expected: f32) -> bool {
+        (actual - expected).abs() <= 0.05
     }
 
     #[test]
@@ -416,14 +486,20 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let recorded = self.recorded.clone();
             div()
+                .relative()
                 .w(px(360.0))
                 .h(px(120.0))
+                // The panel positions the bar in an absolute
+                // container; the host mirrors that so the bar
+                // shrink-wraps its chips like production.
                 .child(
-                    EntryToolbar::new(EntryId(9))
-                        .show_revert(self.show_revert)
-                        .on_action(move |button, _window, _cx| {
-                            recorded.borrow_mut().push(button);
-                        }),
+                    div().absolute().left(px(0.0)).top(px(0.0)).child(
+                        EntryToolbar::new(EntryId(9))
+                            .show_revert(self.show_revert)
+                            .on_action(move |button, _window, _cx| {
+                                recorded.borrow_mut().push(button);
+                            }),
+                    ),
                 )
         }
     }
@@ -477,9 +553,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (visual): both labelled buttons
-    /// activate through real pointer clicks and
-    /// report in legacy order.
+    /// Acceptance (visual): both icon chips activate
+    /// through real pointer clicks and report in legacy
+    /// order.
     #[gpui_kit::test]
     fn toolbar_buttons_report_rename_and_delete(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -505,6 +581,115 @@ mod tests {
         );
     }
 
+    /// Acceptance (VW-13 visual): the entry bar is Iced's
+    /// 56x22 icon strip - two flush 28x22 dark chips - not a
+    /// text bar, and its footprint is exactly the legacy
+    /// painted hit strip, so no invisible rect remains.
+    #[gpui_kit::test]
+    fn entry_toolbar_matches_the_legacy_icon_strip(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let (_host, vcx) = cx.add_window_view(|_, _cx| ToolbarHost {
+            recorded: Rc::new(RefCell::new(Vec::new())),
+            show_revert: false,
+        });
+        // Production Root copies the theme base font (12pt) into
+        // the window rem; the bare test host sets it explicitly.
+        vcx.update(|window, _cx| window.set_rem_size(px(12.0)));
+        for _ in 0..2 {
+            vcx.update(|window, cx| window.render_frame(cx));
+            vcx.run_until_parked();
+        }
+
+        let bar = vcx
+            .debug_bounds(ENTRY_TOOLBAR_SELECTOR)
+            .expect("the entry toolbar draws");
+        let rename = vcx
+            .debug_bounds(ENTRY_TOOLBAR_RENAME_SELECTOR)
+            .expect("Rename chip draws");
+        let delete = vcx
+            .debug_bounds(ENTRY_TOOLBAR_DELETE_SELECTOR)
+            .expect("Delete chip draws");
+
+        assert!(
+            approx(f32::from(bar.size.width), 56.0)
+                && approx(f32::from(bar.size.height), 22.0),
+            "the legacy 56x22 strip: {:?}",
+            bar.size
+        );
+        for (name, rect) in [("Rename", rename), ("Delete", delete)] {
+            assert!(
+                approx(f32::from(rect.size.width), 28.0)
+                    && approx(f32::from(rect.size.height), 22.0),
+                "{name} is a legacy 28x22 chip: {:?}",
+                rect.size
+            );
+            assert!(
+                approx(f32::from(rect.origin.y), f32::from(bar.origin.y)),
+                "{name} fills the strip height"
+            );
+        }
+        assert!(
+            approx(f32::from(rename.origin.x), f32::from(bar.origin.x)),
+            "Rename opens the strip"
+        );
+        assert!(
+            approx(
+                f32::from(delete.origin.x),
+                f32::from(rename.origin.x + rename.size.width)
+            ),
+            "chips are flush, no gap: rename {:?}, delete {:?}",
+            rename,
+            delete
+        );
+        assert!(
+            approx(
+                f32::from(delete.origin.x + delete.size.width),
+                f32::from(bar.origin.x + bar.size.width)
+            ),
+            "Delete closes the strip"
+        );
+
+        // The #138 painted hit strip is the bar's own footprint:
+        // placement over the same entry/viewport lands on it, so
+        // the legacy 56x22 rect is no longer an invisible ghost.
+        let entry = bounds(100.0, 100.0, 200.0, 50.0);
+        let viewport = bounds(0.0, 0.0, 400.0, 300.0);
+        let strip = crate::features::project::viewer::hit_test::toolbar_rect(entry, viewport);
+        let origin = placement(entry, viewport.size, bar.size);
+        assert!(
+            approx(f32::from(origin.x), f32::from(strip.origin.x))
+                && approx(f32::from(origin.y), f32::from(strip.origin.y)),
+            "the bar lands on the legacy strip: {origin:?} vs {:?}",
+            strip.origin
+        );
+        assert!(
+            approx(f32::from(bar.size.width), f32::from(strip.size.width))
+                && approx(f32::from(bar.size.height), f32::from(strip.size.height)),
+            "the bar is the legacy strip size: {:?} vs {:?}",
+            bar.size,
+            strip.size
+        );
+
+        // The panel derives placement from the same chip count:
+        // the helper and the drawn strip agree at any zoom.
+        let rem = vcx.update(|window, _cx| window.rem_size());
+        assert!(
+            approx(
+                f32::from(ENTRY_TOOLBAR_BUTTON_WIDTH.to_pixels(rem)),
+                28.0
+            ) && approx(f32::from(ENTRY_TOOLBAR_HEIGHT.to_pixels(rem)), 22.0),
+            "one design rem resolves to the legacy chip at the 12pt base"
+        );
+        assert!(approx(
+            f32::from(entry_toolbar_width(false).to_pixels(rem)),
+            f32::from(bar.size.width)
+        ));
+        assert!(approx(
+            f32::from(entry_toolbar_width(true).to_pixels(rem)),
+            84.0
+        ));
+    }
+
     /// Acceptance (VW-06): with a view-quad override the
     /// selected-entry bar carries a real Revert button (the
     /// on-canvas access Iced drew beside the rotate knob), and
@@ -518,12 +703,37 @@ mod tests {
             recorded: host_recorded,
             show_revert: true,
         });
+        vcx.update(|window, _cx| window.set_rem_size(px(12.0)));
         vcx.update(|window, cx| window.render_frame(cx));
         vcx.run_until_parked();
 
+        let bar = vcx
+            .debug_bounds(ENTRY_TOOLBAR_SELECTOR)
+            .expect("the entry toolbar draws");
+        let delete = vcx
+            .debug_bounds(ENTRY_TOOLBAR_DELETE_SELECTOR)
+            .expect("Delete chip draws");
+        let revert = vcx
+            .debug_bounds(ENTRY_TOOLBAR_REVERT_SELECTOR)
+            .expect("a transformed entry offers Revert on the canvas");
         assert!(
-            vcx.debug_bounds(ENTRY_TOOLBAR_REVERT_SELECTOR).is_some(),
-            "a transformed entry offers Revert on the canvas"
+            approx(f32::from(bar.size.width), 84.0)
+                && approx(f32::from(bar.size.height), 22.0),
+            "Revert appends a third chip to the 56x22 strip: {:?}",
+            bar.size
+        );
+        assert!(
+            approx(f32::from(revert.size.width), 28.0)
+                && approx(f32::from(revert.size.height), 22.0)
+                && approx(
+                    f32::from(revert.origin.x),
+                    f32::from(delete.origin.x + delete.size.width)
+                )
+                && approx(
+                    f32::from(revert.origin.x + revert.size.width),
+                    f32::from(bar.origin.x + bar.size.width)
+                ),
+            "Revert is a flush 28x22 chip closing the strip: {revert:?}"
         );
         click_button(vcx, ENTRY_TOOLBAR_REVERT_SELECTOR);
         vcx.run_until_parked();

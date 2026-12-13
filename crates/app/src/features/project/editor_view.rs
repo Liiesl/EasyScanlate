@@ -135,8 +135,8 @@ use super::viewer::patch::{
 use super::viewer::quick_actions::{self, QuickActions};
 use super::viewer::text::EntryTextData;
 use super::viewer::toolbar::{
-    ENTRY_TOOLBAR_HEIGHT_REM, ENTRY_TOOLBAR_WIDTH_REM, EntryToolbar, EntryToolbarButton,
-    PATCH_TOOLBAR_HEIGHT_REM, PATCH_TOOLBAR_WIDTH_REM, PatchToolbar, PatchToolbarButton,
+    ENTRY_TOOLBAR_HEIGHT, EntryToolbar, EntryToolbarButton, PATCH_TOOLBAR_HEIGHT_REM,
+    PATCH_TOOLBAR_WIDTH_REM, PatchToolbar, PatchToolbarButton, entry_toolbar_width,
     placement as toolbar_placement,
 };
 use super::viewer::{
@@ -1111,16 +1111,16 @@ impl Render for ViewerPanel {
             && let Some(entry_bounds) = self.viewer_state.read(cx).selected_entry_bounds()
             && let Some(viewport) = self.viewer_state.read(cx).viewport_bounds()
         {
-            let rem = f32::from(window.rem_size());
-            let bar_size = size(
-                px(ENTRY_TOOLBAR_WIDTH_REM * rem),
-                px(ENTRY_TOOLBAR_HEIGHT_REM * rem),
-            );
-            let origin = toolbar_placement(entry_bounds, viewport.size, bar_size);
+            let rem = window.rem_size();
             // Revert (VW-06): the legacy canvas chip appeared only
             // while a transform override existed; the bar mirrors
             // that gate through the project's view-quad check.
             let show_revert = self.model.read(cx).project().has_view_quad(entry_id);
+            let bar_size = size(
+                entry_toolbar_width(show_revert).to_pixels(rem),
+                ENTRY_TOOLBAR_HEIGHT.to_pixels(rem),
+            );
+            let origin = toolbar_placement(entry_bounds, viewport.size, bar_size);
             let panel = cx.entity();
             let focus_handle = self.focus_handle.clone();
             card = card.child(
