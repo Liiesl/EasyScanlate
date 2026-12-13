@@ -78,10 +78,12 @@
 //!   setting, so the shell hands the active project model
 //!   in through 'AdvancedTab::set_project' whenever it
 //!   opens this dialog (SettingsView itself owns no project
-//!   handle). Export resolves the project's selected
-//!   profile until the card's picker chooses another; import
-//!   keeps the legacy precedence (typed name, then picked
-//!   overwrite target, then the file's profile). The native
+//!   handle). Export resolves the card's picker profile (the
+//!   project selection until it chooses another), and the
+//!   description follows that pick; import keeps the legacy
+//!   precedence (typed name, then picked overwrite target, then
+//!   the file's profile), with Enter in the name field running
+//!   the Import action (legacy text_input on_submit). The native
 //!   file pickers and the off-thread XML read/write stay in
 //!   'project::io::translation_io'; its model status line
 //!   (success, refusal, cancel, or failure) is shown inside
@@ -245,6 +247,8 @@ pub(crate) const IMPORT_NAME_SELECTOR: &str = "advanced-import-name";
 pub(crate) const EXPORT_TRANSLATION_SELECTOR: &str = "advanced-export-translation";
 /// Debug selector wrapping the Import action.
 pub(crate) const IMPORT_TRANSLATION_SELECTOR: &str = "advanced-import-translation";
+/// Debug selector wrapping the export description line.
+pub(crate) const TRANSFER_DESCRIPTION_SELECTOR: &str = "advanced-transfer-description";
 /// Debug selector wrapping the transfer status/error line.
 pub(crate) const TRANSFER_STATUS_SELECTOR: &str = "advanced-transfer-status";
 
@@ -253,6 +257,10 @@ const TRANSFER_CARD_TITLE: &str = "Translation transfer";
 /// Translation transfer card subtitle (legacy wording).
 const TRANSFER_CARD_SUBTITLE: &str =
     "Export one profile to a file, or import one back";
+/// Translation transfer card subtitle without an open project
+/// (legacy wording; Iced swapped the subtitle, not just the body).
+const TRANSFER_CARD_SUBTITLE_NO_PROJECT: &str =
+    "Save a translation profile to a file \u{2014} or bring one back";
 /// Shown instead of the transfer controls without a project.
 const TRANSFER_NO_PROJECT: &str =
     "Open or create a project first, then you can export or import its translations.";
@@ -303,6 +311,43 @@ fn transfer_profile_options(project: &Project) -> Vec<TransferProfileOption> {
             name: SharedString::from(profile.name.clone()),
         })
         .collect()
+}
+
+/// The transfer card subtitle for the current project state;
+/// Iced swapped the wording (not only the body) when no project
+/// was open.
+fn transfer_card_subtitle(has_project: bool) -> &'static str {
+    if has_project {
+        TRANSFER_CARD_SUBTITLE
+    } else {
+        TRANSFER_CARD_SUBTITLE_NO_PROJECT
+    }
+}
+
+/// The export description and line count for the profile the
+/// Export picker resolved to. Iced read the picker's profile
+/// first and fell back to the project-selected one only when the
+/// picker held no valid profile, so the copy must follow the
+/// picker rather than always describe the project selection.
+fn transfer_export_summary(project: &Project, requested: Option<ProfileId>) -> (usize, String) {
+    let Some((_id, profile_name, total, translated)) =
+        resolve_export_profile(project, requested)
+    else {
+        return (0, "No profiles yet.".to_string());
+    };
+    if profile_name.is_empty() {
+        (total, "No profiles yet.".to_string())
+    } else if total == 0 {
+        (total, "Run OCR first \u{2014} there are no lines to export.".to_string())
+    } else {
+        let line_word = if total == 1 { "line" } else { "lines" };
+        (
+            total,
+            format!(
+                "Exports {total} {line_word} in reading order \u{2014} the original OCR text plus the \u{201c}{profile_name}\u{201d} translation ({translated} already done)."
+            ),
+        )
+    }
 }
 
 /// The transfer status/error line to show in the card, or
@@ -662,6 +707,10 @@ pub(crate) struct AdvancedTab {
     synced_profiles: Vec<TransferProfileOption>,
     /// A model notification asked for a picker re-sync.
     controls_dirty: bool,
+    /// The last import request the Enter/Import path assembled
+    /// (tests observe it instead of opening the native picker).
+    #[cfg(test)]
+    last_import_request: Option<(Option<ProfileId>, String)>,
     _project_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -716,10 +765,14 @@ impl AdvancedTab {
         let import_name_subscription = cx.subscribe_in(
             &import_name,
             window,
-            |_this, _state, event: &InputEvent, _window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
+            |this, _state, event: &InputEvent, _window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                // ST-15: the legacy text_input's on_submit made
+                // Enter in this field run the Import action.
+                InputEvent::PressEnter { .. } => {
+                    this.submit_import_name(cx);
                 }
+                _ => {}
             },
         );
         Self {
@@ -741,6 +794,8 @@ impl AdvancedTab {
             import_name,
             synced_profiles: Vec::new(),
             controls_dirty: false,
+            #[cfg(test)]
+            last_import_request: None,
             _project_subscription: None,
             _subscriptions: vec![
                 subscription,
@@ -829,6 +884,12 @@ impl AdvancedTab {
             }));
         }
         self.synced_profiles.clear();
+        // A new project starts from its own selected profile; a
+        // same-id profile in the previous project must not leak
+        // its picker choice across.
+        self.export_select.update(cx, |state, cx| {
+            state.set_selected_index(None, window, cx);
+        });
         self.sync_transfer_profiles(window, cx);
         self.controls_dirty = false;
         cx.notify();
@@ -836,9 +897,10 @@ impl AdvancedTab {
 
     /// Push the project's current profile list into both pickers
     /// and keep their selections valid (the results panel's
-    /// controls-sync shape). Export falls back to the project's
-    /// selected profile; an import target the project no longer
-    /// has is cleared.
+    /// controls-sync shape). Export keeps a still-valid picker
+    /// choice and otherwise falls back to the project's selected
+    /// profile (legacy's filtered adv_export_profile); an import
+    /// target the project no longer has is cleared.
     fn sync_transfer_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (options, selected_id) = match &self.project {
             Some(project) => {
@@ -859,11 +921,19 @@ impl AdvancedTab {
                 state.set_items(SearchableVec::new(options.clone()), window, cx);
             });
         }
-        match selected_id {
-            Some(selected_id) => {
-                if self.export_select.read(cx).selected_value() != Some(&selected_id) {
+        // A picker choice that still names a real profile is the
+        // user's explicit pick and survives model notifications;
+        // only a missing/invalid choice falls back to the
+        // project-selected profile.
+        let current = self.export_select.read(cx).selected_value().copied();
+        let desired = current
+            .filter(|id| options.iter().any(|option| option.id == *id))
+            .or(selected_id);
+        match desired {
+            Some(desired) => {
+                if self.export_select.read(cx).selected_value() != Some(&desired) {
                     self.export_select.update(cx, |state, cx| {
-                        state.set_selected_value(&selected_id, window, cx);
+                        state.set_selected_value(&desired, window, cx);
                     });
                 }
             }
@@ -896,6 +966,25 @@ impl AdvancedTab {
         pick_and_export_translation(project, profile, cx);
     }
 
+    /// Whether the Import action is enabled: a typed new-profile
+    /// name or a picked overwrite target must exist (the legacy
+    /// Import button's disabled predicate).
+    fn import_ready(&self, cx: &App) -> bool {
+        !self.import_name.read(cx).value().trim().is_empty()
+            || self.import_select.read(cx).selected_value().is_some()
+    }
+
+    /// Enter in the new-profile-name field (legacy text_input
+    /// on_submit): runs the same Import action when its predicate
+    /// is satisfied, and reports whether it did.
+    pub(crate) fn submit_import_name(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.import_ready(cx) {
+            return false;
+        }
+        self.import_translation(cx);
+        true
+    }
+
     /// Import action: pick a file, then apply it through the
     /// project io seam with the card's overwrite target and typed
     /// new-profile name (legacy precedence).
@@ -905,7 +994,18 @@ impl AdvancedTab {
         };
         let target = self.import_select.read(cx).selected_value().copied();
         let new_name = self.import_name.read(cx).value().to_string();
+        #[cfg(test)]
+        {
+            self.last_import_request = Some((target, new_name.clone()));
+        }
         pick_and_import_translation(project, target, new_name, cx);
+    }
+
+    /// The last import request assembled by Enter/Import (tests
+    /// observe it instead of opening the native picker).
+    #[cfg(test)]
+    pub(crate) fn last_import_request(&self) -> Option<&(Option<ProfileId>, String)> {
+        self.last_import_request.as_ref()
     }
 
     /// Picker-free export continuation (the seam the Export
@@ -1270,10 +1370,12 @@ impl AdvancedTab {
     }
 
     /// The legacy Advanced "Translation transfer" card: export
-    /// the resolved profile to XML, or import one back into a
-    /// picked existing profile or a typed new name. Shows the
-    /// project model's transfer status/error line (written by the
-    /// project io seam) and its open-a-project copy without one.
+    /// the picker's profile to XML, or import one back into a
+    /// picked existing profile or a typed new name. The export
+    /// copy follows the picker, and without a project the card
+    /// swaps both its subtitle and body to the legacy copy. Shows
+    /// the project model's transfer status/error line (written by
+    /// the project io seam).
     fn render_transfer_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
@@ -1285,35 +1387,22 @@ impl AdvancedTab {
             .gap_2()
             .child(Self::render_card_heading(
                 TRANSFER_CARD_TITLE,
-                TRANSFER_CARD_SUBTITLE,
+                transfer_card_subtitle(self.project.is_some()),
                 cx,
             ));
         let Some(project) = &self.project else {
             return card
                 .child(div().text_size(TEXT_LABEL).text_color(muted).child(TRANSFER_NO_PROJECT));
         };
-        let (profile_name, total, translated, status) = {
+        // ST-15: the description follows the Export picker (legacy
+        // adv_export_profile), not always the project selection.
+        let requested = self.export_select.read(cx).selected_value().copied();
+        let (total, description, status) = {
             let state = project.read(cx);
-            let resolved = resolve_export_profile(state.project(), None);
-            let (name, total, translated) = match resolved {
-                Some((_id, name, total, translated)) => (name, total, translated),
-                None => (String::new(), 0, 0),
-            };
-            (name, total, translated, state.status().clone())
+            let (total, description) = transfer_export_summary(state.project(), requested);
+            (total, description, state.status().clone())
         };
-        let description = if profile_name.is_empty() {
-            SharedString::from("No profiles yet.")
-        } else if total == 0 {
-            SharedString::from("Run OCR first \u{2014} there are no lines to export.")
-        } else {
-            let line_word = if total == 1 { "line" } else { "lines" };
-            SharedString::from(format!(
-                "Exports {total} {line_word} in reading order \u{2014} the original OCR text plus the \u{201c}{profile_name}\u{201d} translation ({translated} already done)."
-            ))
-        };
-        let typed_name = self.import_name.read(cx).value();
-        let has_target = self.import_select.read(cx).selected_value().is_some();
-        let can_import = !typed_name.trim().is_empty() || has_target;
+        let can_import = self.import_ready(cx);
         card = card
             .child(div().text_size(TEXT_LABEL).child(EXPORT_PROFILE_LABEL))
             .child(
@@ -1327,7 +1416,15 @@ impl AdvancedTab {
                             .w_full(),
                     ),
             )
-            .child(div().text_size(TEXT_LABEL).text_color(muted).child(description))
+            // The description and helper lines use the Iced 11px
+            // label role (TH-03), not the kit's flattened text_sm.
+            .child(
+                div()
+                    .debug_selector(|| TRANSFER_DESCRIPTION_SELECTOR.to_string())
+                    .text_size(TEXT_LABEL)
+                    .text_color(muted)
+                    .child(SharedString::from(description)),
+            )
             .child(
                 div().flex().justify_end().child(
                     Button::new(EXPORT_TRANSLATION_SELECTOR)
@@ -1845,8 +1942,9 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use easyscanlate_model::{
-        EntryId, EntrySource, ModelEvent, NewEntry, Project, Quad,
+        EntryId, EntrySource, ModelEvent, NewEntry, ProfileId, Project, Quad,
     };
+    use gpui_kit::component::input::InputEvent;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, TestAppContext};
 
@@ -1863,9 +1961,10 @@ mod tests {
         EXPORT_TRANSLATION_SELECTOR, IMPORT_NAME_SELECTOR, IMPORT_TARGET_SELECTOR,
         IMPORT_TRANSLATION_SELECTOR, LATER_UPDATE_SELECTOR, MODELS_PATH_SELECTOR,
         PathExpectation, PathValidation, RESTART_UPDATE_SELECTOR, STUB_DETAIL, STUB_TITLE,
-        TRANSFER_CARD_SELECTOR, TRANSFER_STATUS_SELECTOR, UPDATE_LIVE_SELECTOR,
-        UPDATE_NOTES_SELECTOR, UPDATE_PROGRESS_SELECTOR, UPDATE_VERSION_SELECTOR,
-        UPDATES_CARD_SELECTOR, UpdateCheckStatus, AdvancedTab, diagnostics_text,
+        TRANSFER_CARD_SELECTOR, TRANSFER_DESCRIPTION_SELECTOR, TRANSFER_STATUS_SELECTOR,
+        UPDATE_LIVE_SELECTOR, UPDATE_NOTES_SELECTOR, UPDATE_PROGRESS_SELECTOR,
+        UPDATE_VERSION_SELECTOR, UPDATES_CARD_SELECTOR, UpdateCheckStatus, AdvancedTab,
+        diagnostics_text, transfer_card_subtitle, transfer_export_summary,
         transfer_status_is_error, transfer_status_line, update_available_line, update_ready_line,
         update_status_text, validate_path, validation_message,
     };
@@ -1923,6 +2022,19 @@ mod tests {
             let _translated = project
                 .set_translation_with_event(ids[0], Some("first translated".to_string()));
         }
+        (project, ids)
+    }
+
+    /// The sample page plus a second ES profile holding one line
+    /// of its own; EN stays the project-selected profile.
+    fn sample_project_with_two_profiles(translated: bool) -> (Project, Vec<EntryId>) {
+        let (mut project, ids) = sample_project(translated);
+        let en = project.profiles.find_by_name("EN").expect("EN profile");
+        let (es, _created) = project.create_profile_with_event("ES");
+        let _selected = project.select_profile_with_event(es);
+        let _translated = project
+            .set_translation_with_event(ids[1], Some("second translated".to_string()));
+        let _selected = project.select_profile_with_event(en);
         (project, ids)
     }
 
@@ -2465,6 +2577,61 @@ mod tests {
         });
     }
 
+    /// ST-15: the export copy follows the Export picker's
+    /// profile (legacy adv_export_profile), falling back to the
+    /// project selection only for a stale pick.
+    #[test]
+    fn transfer_export_summary_follows_the_requested_profile() {
+        let (project, _ids) = sample_project_with_two_profiles(true);
+        let en = project.profiles.find_by_name("EN").expect("EN profile");
+        let es = project.profiles.find_by_name("ES").expect("ES profile");
+        assert_eq!(
+            project.profiles.selected_id(),
+            en,
+            "the fixture keeps EN project-selected"
+        );
+
+        let (total, description) = transfer_export_summary(&project, Some(en));
+        assert_eq!(total, 2);
+        assert!(description.contains("\u{201c}EN\u{201d}"), "{description}");
+        assert!(description.contains("(1 already done)"), "{description}");
+
+        let (total, description) = transfer_export_summary(&project, Some(es));
+        assert_eq!(total, 2);
+        assert!(description.contains("\u{201c}ES\u{201d}"), "{description}");
+        assert!(
+            description.contains("(1 already done)"),
+            "the count belongs to the picked profile: {description}"
+        );
+
+        // A stale pick falls back to the project selection.
+        let (_, description) = transfer_export_summary(&project, Some(ProfileId(999)));
+        assert!(description.contains("\u{201c}EN\u{201d}"), "{description}");
+
+        // No OCR lines keeps the legacy pre-export copy.
+        let fresh = Project::new();
+        let (total, description) = transfer_export_summary(&fresh, None);
+        assert_eq!(total, 0);
+        assert_eq!(
+            description,
+            "Run OCR first \u{2014} there are no lines to export."
+        );
+    }
+
+    /// ST-15: Iced swapped the transfer card subtitle when no
+    /// project was open, rather than keeping the export verb.
+    #[test]
+    fn transfer_card_subtitle_swaps_with_the_project_state() {
+        assert_eq!(
+            transfer_card_subtitle(true),
+            "Export one profile to a file, or import one back"
+        );
+        assert_eq!(
+            transfer_card_subtitle(false),
+            "Save a translation profile to a file \u{2014} or bring one back"
+        );
+    }
+
     /// Pure layer: only this card's statuses render in the card
     /// and only failures take the danger color.
     #[test]
@@ -2646,6 +2813,129 @@ mod tests {
                 .expect("imported profile exists");
             assert_eq!(model.project().profiles.selected_id(), imported);
         });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ST-15: the Export picker drives the card copy, its pick
+    /// survives model notifications and the actual export, and
+    /// Enter in the new-profile-name field submits the Import
+    /// action (legacy on_submit).
+    #[gpui_kit::test]
+    fn transfer_card_follows_the_export_picker_and_enters_to_import(cx: &mut TestAppContext) {
+        let (tab, _settings, vcx) = mount_tab!(cx, true);
+        let (project, _ids) = sample_project_with_two_profiles(true);
+        let model = vcx.update(|_window, cx| cx.new(|_| ProjectModel::new(project)));
+        vcx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.set_project(window, Some(model.clone()), cx);
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds(TRANSFER_DESCRIPTION_SELECTOR).is_some(),
+            "the description line draws"
+        );
+
+        let en_id = model.read_with(vcx, |model, _cx| {
+            model.project().profiles.find_by_name("EN").expect("EN")
+        });
+        let es_id = model.read_with(vcx, |model, _cx| {
+            model.project().profiles.find_by_name("ES").expect("ES")
+        });
+        let description =
+            |vcx: &gpui_kit::VisualTestContext, tab: &Entity<AdvancedTab>| {
+                tab.read_with(vcx, |tab, cx| {
+                    let requested = tab.export_select.read(cx).selected_value().copied();
+                    let project = tab.project().expect("project").read(cx).project();
+                    transfer_export_summary(project, requested).1
+                })
+            };
+        let before = description(vcx, &tab);
+        assert!(before.contains("\u{201c}EN\u{201d}"), "{before}");
+        assert_eq!(
+            tab.read_with(vcx, |tab, cx| tab
+                .export_select
+                .read(cx)
+                .selected_value()
+                .copied()),
+            Some(en_id),
+            "the picker starts on the project selection"
+        );
+
+        let export_select = tab.read_with(vcx, |tab, _cx| tab.export_select.clone());
+        vcx.update(|window, cx| {
+            export_select.update(cx, |state, cx| {
+                state.set_selected_value(&es_id, window, cx);
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let after = description(vcx, &tab);
+        assert!(after.contains("\u{201c}ES\u{201d}"), "{after}");
+
+        // A project notification (status writes included) must not
+        // snap the picker back to the project selection.
+        vcx.update(|_window, cx| {
+            model.update(cx, |model, cx| model.set_status("Saved", cx));
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            tab.read_with(vcx, |tab, cx| tab
+                .export_select
+                .read(cx)
+                .selected_value()
+                .copied()),
+            Some(es_id),
+            "the explicit pick survives a model notification"
+        );
+        let after_notice = description(vcx, &tab);
+        assert!(after_notice.contains("\u{201c}ES\u{201d}"), "{after_notice}");
+
+        // The export action resolves the same picked profile.
+        let dir = temp_dir("picked-profile");
+        let xml = dir.join("ES.xml");
+        vcx.update(|_window, cx| {
+            tab.update(cx, |tab, cx| tab.export_translation_to(xml.clone(), cx));
+        });
+        vcx.run_until_parked();
+        let (profile, lines) = read_import_from_disk(&xml).expect("exported file parses");
+        assert_eq!(profile, "ES");
+        assert!(
+            lines.iter().any(|line| line.text == "second translated"),
+            "the picked profile's text was exported"
+        );
+
+        // Enter in the new-profile-name field is the legacy
+        // on_submit: inert while Import is disabled, then it
+        // assembles the same request the Import action sends.
+        let input = tab.read_with(vcx, |tab, _cx| tab.import_name_input().clone());
+        vcx.update(|_window, cx| {
+            input.update(cx, |_state, cx| {
+                cx.emit(InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                });
+            });
+        });
+        assert!(
+            tab.read_with(vcx, |tab, _cx| tab.last_import_request().is_none()),
+            "Enter with no name and no target is inert"
+        );
+        vcx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("Entered ES".to_string(), window, cx);
+            });
+            input.update(cx, |_state, cx| {
+                cx.emit(InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                });
+            });
+        });
+        assert_eq!(
+            tab.read_with(vcx, |tab, _cx| tab.last_import_request().cloned()),
+            Some((None, "Entered ES".to_string()))
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
