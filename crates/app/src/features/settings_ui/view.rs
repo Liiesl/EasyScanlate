@@ -1849,7 +1849,7 @@ mod tests {
             (
                 SettingsTab::Advanced,
                 "advanced-export-profile-row",
-                "advanced-export-profile-helper",
+                super::super::tabs::advanced::TRANSFER_DESCRIPTION_SELECTOR,
             ),
         ];
         for (tab, row_id, helper_id) in cases {
