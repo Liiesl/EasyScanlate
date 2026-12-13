@@ -885,7 +885,7 @@ mod tests {
     use gpui_kit::component::scroll::Scrollbar;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        Context, InteractiveElement as _, IntoElement as _, Modifiers, ParentElement as _, Render,
+        Context, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Render,
         ScrollHandle, StatefulInteractiveElement as _, Styled as _, TestAppContext,
         VisualTestContext, Window, div, point, px, size,
     };
