@@ -211,7 +211,6 @@ pub(crate) fn show_update_dialog(
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
         let accent = cx.theme().primary;
-        let downloading = snap.phase.is_downloading();
 
         let mut content = div()
             .flex()
@@ -399,10 +398,11 @@ pub(crate) fn show_update_dialog(
             .w(px(UPDATE_W))
             .h(px(UPDATE_H))
             .centered()
-            // Blocking while downloading (legacy parity): no
-            // backdrop-click dismiss; Later/Cancel are explicit.
-            // Escape still routes through on_cancel (Later).
-            .overlay_closable(!downloading)
+            // Blocking (legacy parity): Iced's popup is `opaque` with
+            // no backdrop press handler (update_popup.rs:36-47), so a
+            // press on the dim layer never dismisses it; Later and
+            // Escape stay explicit.
+            .overlay_closable(false)
             .close_button(false)
             .child(content)
             .footer(footer)
@@ -687,6 +687,62 @@ mod tests {
         assert_eq!(
             flow.read_with(cx, |flow, _cx| flow.descriptor().map(|d| d.version.clone())),
             Some("1.2.0".to_string())
+        );
+    }
+
+    /// DL-08 (#433): Iced's update popup is `opaque` and installs no
+    /// backdrop press handler (update_popup.rs:36-47) - a press on the
+    /// dim layer never dismisses it; Later and Escape stay explicit.
+    #[gpui_kit::test]
+    fn backdrop_press_does_not_dismiss_the_update_popup(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton, VisualTestContext, WindowOptions};
+
+        cx.update(crate::bootstrap::init_app);
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |_window, cx| {
+                let flow = cx.new(|_| UpdateFlow::new(UpdaterHandle::new()));
+                flow.update(cx, |flow, _cx| {
+                    flow.seed_available_for_test(UpdateDescriptor {
+                        version: "1.2.0".to_string(),
+                        notes: None,
+                    });
+                });
+                cx.new(|_| Harness { flow })
+            })
+        });
+        cx.run_until_parked();
+        let (handle, harness) = ready(opening).expect("harness window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let flow = harness.read_with(cx, |harness, _cx| harness.flow.clone());
+
+        vcx.update(|window, cx| {
+            show_update_dialog(window, cx, flow.clone());
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        let surface = vcx
+            .debug_bounds("dialog-0")
+            .expect("the update card is drawn");
+
+        let below = gpui_kit::point(surface.center().x, surface.bottom() + gpui_kit::px(40.));
+        vcx.simulate_mouse_down(below, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(below, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+
+        assert!(
+            vcx.debug_bounds(UPDATE_BODY_SELECTOR).is_some(),
+            "a backdrop press leaves the popup open (Iced blocked it)"
+        );
+        assert!(
+            vcx.debug_bounds(UPDATE_DOWNLOAD_SELECTOR).is_some(),
+            "its Available actions stay reachable"
+        );
+        assert!(
+            flow.read_with(cx, |flow, _cx| flow.popup_requested()),
+            "the popup request survives the backdrop press"
         );
     }
 
