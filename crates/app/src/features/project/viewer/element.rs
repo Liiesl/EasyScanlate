@@ -288,6 +288,39 @@ fn selection_chrome_visible(
     manual_mode == ManualToolMode::None && !hide_text && !interacting
 }
 
+/// The selected entry whose chrome paints this frame.
+/// Entering a manual mode clears the selection in legacy
+/// (src/app/manual.rs handle_enter) and the mode owns the
+/// canvas, so the outline, handles and hosted toolbar never
+/// reappear while OCR/inpaint selection is active (VW-09);
+/// gating here keeps even a stale snapshot from painting or
+/// publishing chrome.
+fn selection_visible(
+    manual_mode: ManualToolMode,
+    selected: Option<EntryId>,
+) -> Option<EntryId> {
+    (manual_mode == ManualToolMode::None)
+        .then_some(selected)
+        .flatten()
+}
+
+/// The page a left press starts a manual marquee on. Legacy
+/// manual mode runs before entry/handle/toolbar hit-testing
+/// and asks hit_tile first, so a press over an entry or a
+/// handle belongs to the page's marquee, never to move/resize
+/// or selection (VW-09). The scrollbar and overlay buttons
+/// stay outside.
+fn manual_press_page(region: Option<HitRegion>) -> Option<usize> {
+    match region {
+        Some(
+            HitRegion::Tile { page_index }
+            | HitRegion::Entry { page_index, .. }
+            | HitRegion::ResizeHandle { page_index, .. },
+        ) => Some(page_index),
+        _ => None,
+    }
+}
+
 /// Width available to page tiles inside the viewport:
 /// the viewport minus the scrollbar gutter (an 8px track
 /// plus its 2px margin, legacy content_width), clamped at
@@ -812,7 +845,10 @@ impl Element for ViewerElement {
         // derived from this frame's regions (preview
         // quad included while dragging). Hitboxes are
         // inserted front-most, after tiles and text.
-        let selected_hit = selection::selected_hit(&entry_regions, self.selected_entry);
+        let selected_hit = selection::selected_hit(
+            &entry_regions,
+            selection_visible(self.manual_mode, self.selected_entry),
+        );
         // Selection decorations (#141, VW-06): legacy
         // draw_selection_decorations returns while the entry
         // is edited inline (hide_text) or while a started drag
@@ -999,8 +1035,7 @@ impl Element for ViewerElement {
                     // Selected-entry outline (VW-06): the text
                     // layer strokes the background path under the
                     // glyphs, the legacy draw_entries order.
-                    let selection = self
-                        .selected_entry
+                    let selection = selection_visible(self.manual_mode, self.selected_entry)
                         .is_some_and(|selected| selected == placement.entry_id)
                         .then_some(accent);
                     text::paint_placement(window, placement, mask, selection);
@@ -1356,22 +1391,31 @@ impl Element for ViewerElement {
             };
             let region = resolve_hit(&ctx, event.position);
             let _ = down_state.update(cx, |state, cx| {
-                // Manual marquee (#143): in an active manual
-                // mode a tile press starts the drag here
-                // instead of the pointer machine (the resolver
-                // already claimed scrollbar/overlay regions
-                // first, so scrollbar drags still scroll in
-                // manual mode, as in legacy).
-                if manual_mode_snapshot != ManualToolMode::None
-                    && let Some(HitRegion::Tile { page_index }) = region
-                {
-                    if state
-                        .manual_mut()
-                        .begin(page_index, event.position, event.modifiers)
-                    {
-                        cx.notify();
+                // Manual marquee (#143, VW-09): in an active
+                // manual mode any press over a page starts the
+                // drag here, even over an entry or handle
+                // (legacy hit_tile runs before every entry
+                // affordance), instead of move/resize,
+                // transform or selection. The resolver already
+                // claimed the scrollbar first, so scrollbar
+                // drags still scroll in manual mode, as in
+                // legacy; every other region is swallowed.
+                if manual_mode_snapshot != ManualToolMode::None {
+                    if let Some(page_index) = manual_press_page(region) {
+                        if state
+                            .manual_mut()
+                            .begin(page_index, event.position, event.modifiers)
+                        {
+                            cx.notify();
+                        }
+                        return;
                     }
-                    return;
+                    if !matches!(
+                        region,
+                        Some(HitRegion::ScrollbarThumb | HitRegion::ScrollbarTrack)
+                    ) {
+                        return;
+                    }
                 }
                 // Gradient-angle press (#142): the stop
                 // squares claim the press ahead of the
@@ -1722,8 +1766,8 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
 
     use super::{
-        CompareConfig, PageView, ViewerElement, content_width, layout_tiles,
-        selection_chrome_visible, visible_range,
+        CompareConfig, HitRegion, PageView, ViewerElement, content_width, layout_tiles,
+        manual_press_page, selection_chrome_visible, selection_visible, visible_range,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::toolbar::ManualToolMode;
@@ -1747,6 +1791,56 @@ mod tests {
         assert!(!selection_chrome_visible(ManualToolMode::None, true, false));
         assert!(!selection_chrome_visible(ManualToolMode::None, false, true));
         assert!(!selection_chrome_visible(ManualToolMode::Ocr, true, true));
+    }
+
+    /// Acceptance (VW-09): a manual mode owns the canvas, so
+    /// even a stale selected-entry snapshot paints no outline,
+    /// handles or toolbar; outside a mode the snapshot passes
+    /// through.
+    #[test]
+    fn manual_mode_hides_the_selection_snapshot() {
+        let id = easyscanlate_model::EntryId(1);
+        assert_eq!(selection_visible(ManualToolMode::None, Some(id)), Some(id));
+        assert_eq!(selection_visible(ManualToolMode::Inpaint, Some(id)), None);
+        assert_eq!(selection_visible(ManualToolMode::Ocr, Some(id)), None);
+        assert_eq!(selection_visible(ManualToolMode::None, None), None);
+    }
+
+    /// Acceptance (VW-09): in a manual mode a press over a
+    /// page starts the marquee even when the resolver reports
+    /// an entry or a resize handle there; the scrollbar,
+    /// toolbar and bare viewport never start one.
+    #[test]
+    fn manual_press_maps_page_regions_to_the_marquee() {
+        let id = easyscanlate_model::EntryId(1);
+        assert_eq!(manual_press_page(Some(HitRegion::Tile { page_index: 2 })), Some(2));
+        assert_eq!(
+            manual_press_page(Some(HitRegion::Entry {
+                page_index: 2,
+                id
+            })),
+            Some(2)
+        );
+        assert_eq!(
+            manual_press_page(Some(HitRegion::ResizeHandle {
+                page_index: 1,
+                id,
+                handle: super::super::hit_test::ResizeHandle::SE
+            })),
+            Some(1)
+        );
+        assert_eq!(manual_press_page(Some(HitRegion::ScrollbarThumb)), None);
+        assert_eq!(manual_press_page(Some(HitRegion::ScrollbarTrack)), None);
+        assert_eq!(
+            manual_press_page(Some(HitRegion::ToolbarButton {
+                page_index: 0,
+                id,
+                button: 0
+            })),
+            None
+        );
+        assert_eq!(manual_press_page(Some(HitRegion::Viewport)), None);
+        assert_eq!(manual_press_page(None), None);
     }
 
     fn page(id: u64, width: f32, height: f32) -> PageView {

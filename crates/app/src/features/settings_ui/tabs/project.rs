@@ -11,23 +11,25 @@
 //! modules. The tab never owns project state - it holds the
 //! active project's `Entity<ProjectModel>` handle (the shell
 //! hands it to `SettingsView::set_project` before opening the
-//! dialog), the retained Select/Input states, and the model
-//! subscriptions. Every commit snapshots the model through
+//! dialog), the retained dropdown/Select/Input states, and the
+//! model subscriptions. Every commit snapshots the model through
 //! `ProjectSettings::from_model`, changes exactly one field,
 //! and applies through `ProjectSettings::apply_to_model`, so
 //! the model's own dirty + notify path remains the single
 //! writer (series via the wrapper's dirty+notify path,
 //! profile via the `ProfileSelected` event path).
 //!
-//! Series control: the dropdown offers "No series" (standalone)
-//! plus every known series from the settings series index, plus
-//! the model's current series when it is not tracked yet. A
-//! "+ New series" inline field mirrors the New Project picker
-//! (#108): blank and duplicate names surface an error and keep
-//! the field open, and a new name is applied to the model
-//! immediately (it enters the index when the project is saved,
-//! through the existing io `record_opened` path). Target
-//! profile: a Select over the project's profiles by stable
+//! Series control (visual parity ST-20, `ui/src/settings.rs:1310-1398`):
+//! the searchable dropdown offers "No series" (standalone) above a
+//! "Series" group carrying every known series from the settings series
+//! index plus the model's current series when it is not tracked yet.
+//! The legacy "+ New series" footer opens the inline field that mirrors
+//! the New Project picker (#108): blank and duplicate names surface an
+//! error and keep the field open, and a new name is applied to the model
+//! immediately. A series commit also retags the settings series index
+//! (legacy `assign_project_series`), so Home's sidebar reflects the
+//! assignment as soon as it is shown instead of waiting for the project
+//! save. Target profile: a Select over the project's profiles by stable
 //! `ProfileId`.
 //!
 //! With no active project (the title-bar Settings button on
@@ -36,23 +38,30 @@
 //! Confirm/commit events, so syncing from the model cannot loop
 //! back into a write.
 
+use std::rc::Rc;
+
 use easyscanlate_model::{ProfileId, Profiles};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
+use gpui_kit::component::searchable_list::{
+    SearchableListDelegate, SearchableListItem,
+};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::IndexPath;
 use gpui_kit::*;
 
 use crate::features::project::model::ProjectModel;
 use crate::features::project::project_settings::{ProjectSettings, project_title};
 
-use super::super::card::card;
+use super::super::card::{card, plain_separator};
 use super::super::form::{field_row, helper_text};
 use super::super::navigation::SettingsTab;
 use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
-use crate::shell::theme::TEXT_LABEL;
+use crate::shell::theme::{TEXT_LABEL, design_rems};
 
 /// Tab heading (navigation label, legacy wording).
 pub(crate) const PROJECT_TAB_TITLE: &str = "Project";
@@ -68,8 +77,14 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[FieldDescriptor {
     control_kind: ControlKind::Select,
     validation: FieldValidation::None,
 }];
-/// Debug selector of the series Select wrapper.
+/// Debug selector of the series dropdown wrapper.
 pub(crate) const PROJECT_TAB_SERIES_SELECTOR: &str = "settings-project-series";
+/// Debug selector of the dropdown's "+ New series" footer action.
+pub(crate) const PROJECT_TAB_SERIES_CREATE_SELECTOR: &str =
+    "settings-project-series-create";
+/// Debug selector of the inline new-series row.
+pub(crate) const PROJECT_TAB_SERIES_CREATE_ROW_SELECTOR: &str =
+    "settings-project-series-create-row";
 /// Debug selector of the target-profile Select wrapper.
 pub(crate) const PROJECT_TAB_PROFILE_SELECTOR: &str = "settings-project-profile";
 /// Debug selector of the no-project empty state.
@@ -78,6 +93,26 @@ pub(crate) const PROJECT_TAB_EMPTY_SELECTOR: &str = "settings-project-empty";
 pub(crate) const PROJECT_TAB_DIRTY_SELECTOR: &str = "settings-project-dirty";
 /// Label of the standalone dropdown option (legacy wording).
 const NO_SERIES_LABEL: &str = "No series";
+/// Group label above the known series (legacy `MenuItem::Label`).
+const SERIES_GROUP_LABEL: &str = "Series";
+/// Debug selector of the drawn group header.
+pub(crate) const PROJECT_TAB_SERIES_GROUP_SELECTOR: &str =
+    "settings-project-series-group";
+/// Debug selector prefix of one dropdown option row.
+pub(crate) const PROJECT_TAB_SERIES_OPTION_PREFIX: &str =
+    "settings-project-series-option:";
+/// Blank label of the standalone section's invisible header twin: a
+/// no-break space keeps the same line box as "Series" without
+/// repeating the label to assistive technology.
+const STANDALONE_HEADER_LABEL: &str = "\u{00A0}";
+/// Dropdown footer action that opens the inline creator.
+const CREATE_SERIES_LABEL: &str = "+ New series";
+/// Legacy helper under the series row (`ui/src/settings.rs:1394`).
+const SERIES_HELPER: &str =
+    "Saved with your project when you save. The home sidebar updates right away.";
+/// Legacy no-project copy (`ui/src/settings.rs:1317`).
+const NO_PROJECT_HELPER: &str =
+    "Open or create a project first, then you can assign it to a series.";
 
 /// One series dropdown option: `None` = standalone ("No
 /// series"), `Some(name)` = a known series. Same shape as the
@@ -106,6 +141,14 @@ impl SearchableListItem for SeriesOption {
             Some(name) => SharedString::from(name.clone()),
             None => SharedString::from(NO_SERIES_LABEL),
         }
+    }
+
+    fn render(&self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let selector =
+            format!("{}{}", PROJECT_TAB_SERIES_OPTION_PREFIX, self.title());
+        div()
+            .debug_selector(move || selector.clone())
+            .child(self.title())
     }
 
     fn value(&self) -> &Option<String> {
@@ -166,6 +209,173 @@ fn series_options(available: &[String], current: Option<&str>) -> Vec<SeriesOpti
     items
 }
 
+/// Split the dropdown options into Iced's two sections: the
+/// standalone "No series" row and the known names under the "Series"
+/// label (`ui/src/settings.rs:1320-1346`).
+fn series_parts(
+    available: &[String],
+    current: Option<&str>,
+) -> (SeriesOption, Vec<SeriesOption>) {
+    let mut options = series_options(available, current).into_iter();
+    let standalone = options
+        .next()
+        .unwrap_or_else(SeriesOption::standalone);
+    (standalone, options.collect())
+}
+
+/// Iced's group header: a 1px rule above a muted 11px label.
+fn series_group_header(label: impl Into<SharedString>, cx: &App) -> Div {
+    let label: SharedString = label.into();
+    div()
+        .flex()
+        .flex_col()
+        .gap(design_rems(2.))
+        .py(design_rems(2.))
+        .child(plain_separator())
+        .child(
+            div()
+                .px(design_rems(8.))
+                .text_size(design_rems(11.))
+                .text_color(cx.theme().muted_foreground)
+                .child(label),
+        )
+}
+
+/// The series dropdown's two-section delegate (`ui/src/settings.rs:1320-1346`):
+/// section 0 carries the standalone "No series" row, section 1 the
+/// known names under Iced's "Series" separator/label. The kit measures
+/// one section-header height from section 0, so section 0's header is
+/// an invisible twin of the visible "Series" header: the measurement
+/// matches, but "No series" stays unlabeled. Sections stay stable
+/// while a search filters rows, so the label never moves to section 0.
+#[derive(Debug, Clone)]
+pub(crate) struct SeriesGroups {
+    standalone: SeriesOption,
+    named: Vec<SeriesOption>,
+    standalone_visible: bool,
+    named_visible: Vec<SeriesOption>,
+}
+
+impl SeriesGroups {
+    fn new(available: &[String], current: Option<&str>) -> Self {
+        let (standalone, named) = series_parts(available, current);
+        Self {
+            standalone,
+            named_visible: named.clone(),
+            named,
+            standalone_visible: true,
+        }
+    }
+
+    fn has_named(&self) -> bool {
+        !self.named.is_empty()
+    }
+}
+
+impl SearchableListDelegate for SeriesGroups {
+    type Item = SeriesOption;
+
+    fn sections_count(&self, _: &App) -> usize {
+        if self.has_named() {
+            2
+        } else {
+            1
+        }
+    }
+
+    fn items_count(&self, section: usize) -> usize {
+        match section {
+            0 if self.standalone_visible => 1,
+            1 => self.named_visible.len(),
+            _ => 0,
+        }
+    }
+
+    fn item(&self, ix: IndexPath) -> Option<&Self::Item> {
+        match ix.section {
+            0 if ix.row == 0 && self.standalone_visible => Some(&self.standalone),
+            1 => self.named_visible.get(ix.row),
+            _ => None,
+        }
+    }
+
+    fn position<V>(&self, value: &V) -> Option<IndexPath>
+    where
+        Self::Item: SearchableListItem<Value = V>,
+        V: PartialEq,
+    {
+        if self.standalone_visible && self.standalone.value() == value {
+            return Some(IndexPath::new(0));
+        }
+        self.named_visible
+            .iter()
+            .position(|item| item.value() == value)
+            .map(|row| IndexPath::default().section(1).row(row))
+    }
+
+    fn perform_search(
+        &mut self,
+        query: &str,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Task<()> {
+        let query = query.trim();
+        self.standalone_visible = query.is_empty() || self.standalone.matches(query);
+        self.named_visible = self
+            .named
+            .iter()
+            .filter(|item| item.matches(query))
+            .cloned()
+            .collect();
+        Task::ready(())
+    }
+
+    fn render_section_header(
+        &self,
+        section: usize,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        // One section means standalone only: no divider/label.
+        if !self.has_named() {
+            return None;
+        }
+        if section == 0 {
+            // No named rows means no divider/label below; the
+            // standalone section then needs no header space at all.
+            if self.named_visible.is_empty() {
+                return None;
+            }
+            Some(
+                series_group_header(STANDALONE_HEADER_LABEL, cx)
+                    .opacity(0.)
+                    .into_any_element(),
+            )
+        } else {
+            Some(
+                series_group_header(SERIES_GROUP_LABEL, cx)
+                    .debug_selector(|| {
+                        PROJECT_TAB_SERIES_GROUP_SELECTOR.to_string()
+                    })
+                    .into_any_element(),
+            )
+        }
+    }
+}
+
+/// Retained state type of the series dropdown.
+pub(crate) type SeriesComboboxState = ComboboxState<SeriesGroups>;
+
+/// Writer behind a series commit: retags the settings series index
+/// (legacy `assign_project_series`) in production; tests inject a
+/// normalize-only seam so they never write the real index (the Home
+/// Series cell's seam, HM-01).
+type SeriesAssigner = Rc<dyn Fn(&str, Option<String>) -> Option<String>>;
+
+fn settings_series_assigner() -> SeriesAssigner {
+    Rc::new(|path, series| easyscanlate_settings::series::assign_series(path, series))
+}
+
 /// Every profile as a dropdown option, in project order.
 fn profile_options(profiles: &Profiles) -> Vec<ProfileOption> {
     profiles
@@ -185,10 +395,13 @@ pub(crate) struct ProjectTab {
     /// Weak so a closed document tab's model is not kept alive
     /// by this app-lifetime dialog entity.
     model: Option<WeakEntity<ProjectModel>>,
-    series_select: Entity<SelectState<SearchableVec<SeriesOption>>>,
+    series_combobox: Entity<SeriesComboboxState>,
     profile_select: Entity<SelectState<Vec<ProfileOption>>>,
     /// Retained inline new-series name field.
     create_input: Entity<InputState>,
+    /// Series index writer behind a commit (settings service in
+    /// production; a normalize-only seam in tests).
+    series_assigner: SeriesAssigner,
     /// Known series names from the settings index, refreshed
     /// when the tab is pointed at a project and after a create.
     available_series: Vec<String>,
@@ -201,20 +414,21 @@ pub(crate) struct ProjectTab {
     /// Per-project subscription (the model observer); replaced
     /// when `set_project` swaps the model.
     model_subscriptions: Vec<Subscription>,
-    /// Control subscriptions (series/profile Confirm, inline
-    /// input events); retained for the entity's lifetime.
+    /// Control subscriptions (series Change, profile Confirm,
+    /// inline input events); retained for the entity's lifetime.
     _select_subscriptions: Vec<Subscription>,
     _input_subscription: Subscription,
 }
 
 impl ProjectTab {
-    /// Create the tab once. Selects start empty; a project
-    /// arrives through `set_project`.
+    /// Create the tab once. The series dropdown starts standalone
+    /// ("No series"), the profile Select empty; a project arrives
+    /// through `set_project`.
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let series_select: Entity<SelectState<SearchableVec<SeriesOption>>> = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::<SeriesOption>::new(Vec::new()),
-                None,
+        let series_combobox: Entity<SeriesComboboxState> = cx.new(|cx| {
+            ComboboxState::new(
+                SeriesGroups::new(&[], None),
+                vec![IndexPath::new(0)],
                 window,
                 cx,
             )
@@ -237,12 +451,19 @@ impl ProjectTab {
         );
         let mut select_subscriptions = Vec::new();
         select_subscriptions.push(cx.subscribe_in(
-            &series_select,
+            &series_combobox,
             window,
-            |this, _state, event, window, cx| {
-                if let SelectEvent::Confirm(Some(series)) = event {
-                    let series = series.clone();
-                    this.select_series(series, window, cx);
+            |_this, _state, event, window, cx| {
+                // Change fires only when the pick actually moved;
+                // Confirm also fires on every menu dismissal. The
+                // combobox is mid-update when Change fires, so the
+                // commit (which re-syncs the same entity) is
+                // deferred past that update.
+                if let ComboboxEvent::Change(values) = event {
+                    let series = values.first().cloned().flatten();
+                    cx.defer_in(window, move |this, window, cx| {
+                        let _ = this.select_series(series, window, cx);
+                    });
                 }
             },
         ));
@@ -257,9 +478,10 @@ impl ProjectTab {
         ));
         Self {
             model: None,
-            series_select,
+            series_combobox,
             profile_select,
             create_input,
+            series_assigner: settings_series_assigner(),
             available_series: Vec::new(),
             synced_series: Vec::new(),
             synced_profiles: Vec::new(),
@@ -303,12 +525,10 @@ impl ProjectTab {
         self.model.as_ref().and_then(WeakEntity::upgrade)
     }
 
-    /// Retained series select handle.
+    /// Retained series dropdown handle.
     #[cfg(test)]
-    pub(crate) fn series_select(
-        &self,
-    ) -> &Entity<SelectState<SearchableVec<SeriesOption>>> {
-        &self.series_select
+    pub(crate) fn series_combobox(&self) -> &Entity<SeriesComboboxState> {
+        &self.series_combobox
     }
 
     /// Retained target-profile select handle.
@@ -340,8 +560,9 @@ impl ProjectTab {
     }
 
     /// Series pick commit: normalize through the settings
-    /// service, apply, close the inline creator, and keep the
-    /// dropdown selection aligned with the model.
+    /// service, apply, retag the series index, close the inline
+    /// creator, and keep the dropdown selection aligned with the
+    /// model.
     pub(crate) fn select_series(
         &mut self,
         series: Option<String>,
@@ -351,10 +572,29 @@ impl ProjectTab {
         let series = easyscanlate_settings::series::normalize_series(series);
         let stored = series.clone();
         let changed = self.apply_settings(cx, move |settings| settings.series = stored);
+        self.retag_series_index(series, cx);
         self.close_creator(window, cx);
         self.rebuild_series_items(window, cx);
         cx.notify();
         changed
+    }
+
+    /// Legacy `assign_project_series` (`src/app/settings.rs`): a
+    /// committed series retags the settings series index right away,
+    /// so Home's sidebar shows the assignment on its next activation
+    /// instead of waiting for the project save. Untitled projects have
+    /// no index entry yet (legacy guarded on the path).
+    fn retag_series_index(&self, series: Option<String>, cx: &App) {
+        let Some(model) = self.upgrade_model() else {
+            return;
+        };
+        let path = model
+            .read(cx)
+            .mmtl_path()
+            .map(|path| path.to_string_lossy().into_owned());
+        if let Some(path) = path {
+            let _ = (self.series_assigner)(&path, series);
+        }
     }
 
     /// Target-profile pick commit. The #121 contract guards
@@ -489,19 +729,25 @@ impl ProjectTab {
         let current = model.as_ref().and_then(|model| {
             model.read(cx).project().series().map(str::to_owned)
         });
+        let has_model = model.is_some();
         let options = series_options(&self.available_series, current.as_deref());
         if options != self.synced_series {
-            let items = SearchableVec::new(options.clone());
-            self.series_select.update(cx, |state, cx| {
-                state.set_items(items, window, cx);
-            });
+            let items =
+                SeriesGroups::new(&self.available_series, current.as_deref());
             self.synced_series = options;
-        }
-        if model.is_some()
-            && self.series_select.read(cx).selected_value() != Some(&current)
+            self.series_combobox.update(cx, |state, cx| {
+                state.set_items(items, window, cx);
+                if has_model {
+                    // Re-resolve the value against the new
+                    // sections (the old index path may have moved).
+                    state.set_selected_values(&[current.clone()], window, cx);
+                }
+            });
+        } else if has_model
+            && self.series_combobox.read(cx).selected_value() != Some(current.clone())
         {
-            self.series_select.update(cx, |state, cx| {
-                state.set_selected_value(&current, window, cx);
+            self.series_combobox.update(cx, |state, cx| {
+                state.set_selected_values(&[current.clone()], window, cx);
             });
         }
     }
@@ -556,18 +802,11 @@ impl Render for ProjectTab {
                     "Group this project with others on the home screen",
                     cx,
                 )
-                .child(
-                    div()
-                        .debug_selector(|| PROJECT_TAB_EMPTY_SELECTOR.to_string())
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().text_base().child("No project open"))
-                        .child(div().text_size(TEXT_LABEL).text_color(muted).child(
-                            "Open or create a project first, then you can assign it \
-                             to a series and choose its target profile.",
-                        )),
-                ),
+                .child(helper_text(
+                    PROJECT_TAB_EMPTY_SELECTOR,
+                    NO_PROJECT_HELPER,
+                    cx,
+                )),
             );
         };
 
@@ -581,6 +820,29 @@ impl Render for ProjectTab {
         };
         root = root.child(div().text_size(TEXT_LABEL).text_color(muted).child(title));
 
+        // The footer closure receives only `App`, so it re-enters the
+        // tab through a weak handle (the HM-01 / NP-06 pattern).
+        // Closing the menu first lets its deferred focus restore run
+        // before the creator focuses its name input.
+        let weak = cx.entity().downgrade();
+        let footer = move |_window: &mut Window, _cx: &mut App| -> AnyElement {
+            let weak = weak.clone();
+            Button::new(PROJECT_TAB_SERIES_CREATE_SELECTOR)
+                .debug_selector(|| PROJECT_TAB_SERIES_CREATE_SELECTOR.to_string())
+                .ghost()
+                .label(CREATE_SERIES_LABEL)
+                .w_full()
+                .justify_start()
+                .on_click(move |_event, window, cx| {
+                    window.dispatch_action(Box::new(Cancel), cx);
+                    _ = weak.update(cx, |_this, cx| {
+                        cx.defer_in(window, |this, window, cx| {
+                            this.start_create(window, cx);
+                        });
+                    });
+                })
+                .into_any_element()
+        };
         let mut series_card = card(
             "project-series-card",
             IconName::Folder,
@@ -592,37 +854,21 @@ impl Render for ProjectTab {
             "project-series",
             "Series",
             div()
-                .flex()
-                .items_center()
-                .gap_2()
+                .id("settings-project-series-control")
+                .debug_selector(|| PROJECT_TAB_SERIES_SELECTOR.to_string())
+                .aria_label("Series")
+                .w_full()
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .debug_selector(|| PROJECT_TAB_SERIES_SELECTOR.to_string())
-                        .child(
-                            Select::new(&self.series_select)
-                                .placeholder(NO_SERIES_LABEL)
-                                .accessibility_label("Series")
-                                .w_full(),
-                        ),
-                )
-                .child(
-                    Button::new("settings-project-new-series")
-                        .ghost()
-                        .label("+ New series")
-                        .on_click(cx.listener(|this, _event, window, cx| {
-                            this.start_create(window, cx);
-                        })),
+                    Combobox::new(&self.series_combobox)
+                        .placeholder(NO_SERIES_LABEL)
+                        .w_full()
+                        .footer(footer),
                 ),
         ))
-        .child(helper_text(
-            "project-series-helper",
-            "Saved with your project when you save.",
-            cx,
-        ));
+        .child(helper_text("project-series-helper", SERIES_HELPER, cx));
         if self.creating {
             let mut create_row = div()
+                .debug_selector(|| PROJECT_TAB_SERIES_CREATE_ROW_SELECTOR.to_string())
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -701,12 +947,17 @@ impl Render for ProjectTab {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::path::PathBuf;
+    use std::rc::Rc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use easyscanlate_model::Project;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::{
+        AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext,
+        px,
+    };
 
     use crate::features::project::io::{
         InpaintSavePayload, load_project_from_disk, save_project_to_disk,
@@ -715,7 +966,9 @@ mod tests {
 
     use super::{
         ControlKind, DESCRIPTORS, FieldValidation, PROJECT_TAB_EMPTY_SELECTOR,
-        ProjectTab, profile_options, series_options,
+        PROJECT_TAB_SERIES_CREATE_ROW_SELECTOR, PROJECT_TAB_SERIES_CREATE_SELECTOR,
+        PROJECT_TAB_SERIES_GROUP_SELECTOR, PROJECT_TAB_SERIES_SELECTOR, ProjectTab,
+        SeriesAssigner, profile_options, series_options, series_parts,
     };
     use crate::features::settings_ui::navigation::SettingsTab;
 
@@ -754,6 +1007,59 @@ mod tests {
         dir
     }
 
+    /// Normalize-only series index seam: tests never write the real
+    /// settings index (the Home Series cell's pattern, HM-01).
+    fn no_write_assigner() -> SeriesAssigner {
+        Rc::new(|_path: &str, series: Option<String>| {
+            easyscanlate_settings::series::normalize_series(series)
+        })
+    }
+
+    /// Click the center of a debug-selector target (the Home tests'
+    /// helper shape).
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} must be drawn"));
+        cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+    }
+
+    fn render(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+    }
+
+    /// One tab pointed at a saved project (optionally already in a
+    /// series), with the no-write index seam.
+    fn setup_tab<'a>(
+        cx: &'a mut TestAppContext,
+        series: Option<&str>,
+    ) -> (
+        Entity<ProjectTab>,
+        Entity<ProjectModel>,
+        &'a mut VisualTestContext,
+    ) {
+        cx.update(crate::bootstrap::init_app);
+        let mut project = Project::new();
+        project.set_series(series.map(str::to_owned));
+        let model = cx.new(move |_| {
+            ProjectModel::with_mmtl_path(project, PathBuf::from("chapter.mmtl"))
+        });
+        let (tab, vcx) = cx.add_window_view(|window, cx| {
+            let mut tab = ProjectTab::new(window, cx);
+            tab.series_assigner = no_write_assigner();
+            tab.set_project(Some(model.clone()), window, cx);
+            // Keep the fixture independent of the machine's series
+            // index: only the model's current series is offered.
+            tab.available_series.clear();
+            tab.rebuild_series_items(window, cx);
+            tab
+        });
+        (tab, model, vcx)
+    }
+
     #[test]
     fn series_options_offer_standalone_known_and_current_names() {
         let options = series_options(
@@ -777,6 +1083,38 @@ mod tests {
 
         let blank = series_options(&[], Some("   "));
         assert_eq!(blank.len(), 1, "blank current means standalone only");
+    }
+
+    /// ST-20: the dropped Iced grouping is back -- the standalone
+    /// "No series" row is its own section, and the known names form
+    /// the "Series" section (the header the interaction test pins).
+    #[test]
+    fn series_parts_keep_standalone_and_named_sections_separate() {
+        let (standalone, named) = series_parts(
+            &["Solo Leveling".to_string(), "Bar".to_string()],
+            None,
+        );
+        assert_eq!(standalone.name, None);
+        let names: Vec<&str> = named
+            .iter()
+            .filter_map(|option| option.name.as_deref())
+            .collect();
+        assert_eq!(names, vec!["Solo Leveling", "Bar"]);
+
+        let (standalone, named) = series_parts(&[], None);
+        assert_eq!(standalone.name, None);
+        assert!(
+            named.is_empty(),
+            "no Series section when the index has no names"
+        );
+
+        let (standalone, named) = series_parts(&[], Some("Solo Leveling"));
+        assert_eq!(standalone.name, None);
+        assert_eq!(
+            named[0].name.as_deref(),
+            Some("Solo Leveling"),
+            "an untracked current series joins the Series section"
+        );
     }
 
     #[test]
@@ -811,6 +1149,7 @@ mod tests {
         });
         let (tab, vcx) = cx.add_window_view(|window, cx| {
             let mut tab = ProjectTab::new(window, cx);
+            tab.series_assigner = no_write_assigner();
             tab.set_project(Some(model.clone()), window, cx);
             tab
         });
@@ -821,10 +1160,9 @@ mod tests {
         );
         let initial = tab.read_with(vcx, |tab, cx| {
             (
-                tab.series_select()
+                tab.series_combobox()
                     .read(cx)
                     .selected_value()
-                    .cloned()
                     .flatten(),
                 tab.profile_select()
                     .read(cx)
@@ -859,10 +1197,9 @@ mod tests {
         });
         let shown = tab.read_with(vcx, |tab, cx| {
             (
-                tab.series_select()
+                tab.series_combobox()
                     .read(cx)
                     .selected_value()
-                    .cloned()
                     .flatten(),
                 tab.profile_select()
                     .read(cx)
@@ -884,6 +1221,132 @@ mod tests {
         assert_eq!(loaded.project.series(), Some("Solo Leveling"));
         assert_eq!(loaded.project.profiles.selected_id(), target);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ST-20: "No series" and the "+ New series" footer live inside
+    /// the dropdown, not beside the trigger, and the trigger fills
+    /// the legacy form row's control slot (no inline button eats its
+    /// width).
+    #[gpui_kit::test]
+    fn series_create_lives_in_the_dropdown_footer_and_the_trigger_fills_the_row(
+        cx: &mut TestAppContext,
+    ) {
+        let (tab, _model, cx) = setup_tab(cx, Some("Solo Leveling"));
+        cx.update(|window, _cx| window.set_rem_size(px(12.)));
+        render(cx);
+
+        // The trigger spans the field row's control slot (the legacy
+        // 160px label spine + 8px gap are covered by form.rs).
+        let slot = cx
+            .debug_bounds("project-series-control")
+            .expect("the field row control slot draws");
+        let trigger = cx
+            .debug_bounds(PROJECT_TAB_SERIES_SELECTOR)
+            .expect("the series trigger draws");
+        assert!(
+            (f32::from(trigger.size.width) - f32::from(slot.size.width)).abs() <= 1.0,
+            "the trigger fills the control slot: {:?} vs {:?}",
+            trigger.size,
+            slot.size
+        );
+
+        // The create action is not a standalone control.
+        assert!(
+            cx.debug_bounds(PROJECT_TAB_SERIES_CREATE_SELECTOR).is_none(),
+            "the footer action is not drawn outside the dropdown"
+        );
+        click(cx, PROJECT_TAB_SERIES_SELECTOR);
+        render(cx);
+        assert!(
+            cx.debug_bounds(PROJECT_TAB_SERIES_CREATE_SELECTOR).is_some(),
+            "the dropdown footer carries + New series"
+        );
+        let header = cx
+            .debug_bounds(PROJECT_TAB_SERIES_GROUP_SELECTOR)
+            .expect("the Series group header draws");
+        let option = cx
+            .debug_bounds("settings-project-series-option:Solo Leveling")
+            .expect("the known series row draws");
+        assert!(
+            header.bottom() <= option.top(),
+            "the Series divider/label sits above its options: {header:?} vs {option:?}"
+        );
+
+        // The footer closes the menu and opens the inline creator.
+        click(cx, PROJECT_TAB_SERIES_CREATE_SELECTOR);
+        render(cx);
+        assert!(
+            tab.read_with(cx, |tab, _cx| tab.creating),
+            "the footer starts the inline creator"
+        );
+        assert!(
+            cx.debug_bounds(PROJECT_TAB_SERIES_CREATE_ROW_SELECTOR).is_some(),
+            "the inline name row is painted"
+        );
+        assert!(
+            cx.debug_bounds(PROJECT_TAB_SERIES_CREATE_SELECTOR).is_none(),
+            "the menu closes when the creator opens"
+        );
+    }
+
+    /// ST-20: a series commit retags the settings series index right
+    /// away (legacy `assign_project_series`), so Home's sidebar sees
+    /// the assignment without waiting for the project save. Untitled
+    /// projects have no index row yet.
+    #[gpui_kit::test]
+    fn series_commit_retags_the_home_series_index(cx: &mut TestAppContext) {
+        let (tab, _model, cx) = setup_tab(cx, None);
+        let writes = Rc::new(RefCell::new(Vec::new()));
+        let sink = writes.clone();
+        tab.update(cx, move |tab, _cx| {
+            tab.series_assigner = Rc::new(move |path: &str, series: Option<String>| {
+                sink.borrow_mut()
+                    .push((path.to_owned(), series.clone()));
+                easyscanlate_settings::series::normalize_series(series)
+            });
+        });
+
+        cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.select_series(Some("  Solo Leveling ".to_string()), window, cx)
+            })
+        });
+        assert_eq!(
+            writes.borrow().clone(),
+            vec![(
+                "chapter.mmtl".to_string(),
+                Some("Solo Leveling".to_string())
+            )],
+            "the commit retags the saved project's index row"
+        );
+
+        cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| tab.select_series(None, window, cx))
+        });
+        assert_eq!(
+            writes.borrow().last().cloned(),
+            Some(("chapter.mmtl".to_string(), None)),
+            "standalone clears the index row too"
+        );
+
+        // Untitled projects have no path, so no index write.
+        let untitled = cx.new(|_| ProjectModel::new(Project::new()));
+        cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.set_project(Some(untitled.clone()), window, cx)
+            });
+        });
+        let before = writes.borrow().len();
+        cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.select_series(Some("Unsaved".to_string()), window, cx)
+            })
+        });
+        assert_eq!(
+            writes.borrow().len(),
+            before,
+            "an untitled project has no index row to retag"
+        );
     }
 
     /// With no active project the tab draws the empty state
