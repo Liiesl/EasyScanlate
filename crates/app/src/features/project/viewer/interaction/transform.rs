@@ -191,6 +191,15 @@ impl ActiveTransform {
         self.id
     }
 
+    /// Whether the drag has crossed the legacy 3px
+    /// threshold. The element hides the selection
+    /// decorations while a started transform owns the
+    /// entry (legacy draw_selection_decorations), so a
+    /// sub-threshold press keeps them visible.
+    pub(crate) fn is_started(&self) -> bool {
+        self.started
+    }
+
     /// Live preview quad (image space): the press quad
     /// until the threshold crosses, the drag result
     /// after. Gradient drags report None (their preview

@@ -2,7 +2,12 @@
 //! the floating Rename/Delete bar over the selected
 //! entry, as a value-like RenderOnce of real kit
 //! Buttons hosted by the ViewerPanel (the mode-pill
-//! pattern, #144).
+//! pattern, #144). A third Revert button appears only
+//! when the entry carries a view-quad override: Iced drew
+//! that action as a canvas chip beside the rotate knob
+//! (VW-06); the kit bar keeps it on the canvas with an
+//! accessible name instead of leaving only the context
+//! menu.
 //!
 //! Why real buttons over painted quads: the kit
 //! Button owns its accessible name, tooltip, focus,
@@ -46,8 +51,10 @@ pub(crate) const ENTRY_TOOLBAR_SELECTOR: &str = "viewer-entry-toolbar";
 pub(crate) const ENTRY_TOOLBAR_RENAME_SELECTOR: &str = "viewer-entry-toolbar-rename";
 /// Debug selector wrapping the Delete button.
 pub(crate) const ENTRY_TOOLBAR_DELETE_SELECTOR: &str = "viewer-entry-toolbar-delete";
+/// Debug selector wrapping the Revert button.
+pub(crate) const ENTRY_TOOLBAR_REVERT_SELECTOR: &str = "viewer-entry-toolbar-revert";
 
-/// Entry toolbar width in rem (two labelled small
+/// Entry toolbar width in rem (up to three labelled small
 /// buttons; the panel derives the px width from the
 /// window rem size so placement tracks app zoom).
 pub(crate) const ENTRY_TOOLBAR_WIDTH_REM: f32 = 10.0;
@@ -57,18 +64,22 @@ pub(crate) const ENTRY_TOOLBAR_HEIGHT_REM: f32 = 2.0;
 
 /// One entry-toolbar command. Declaration order is
 /// the legacy toolbar_buttons() order (Rename,
-/// Delete - motion.rs), which is also the painted
-/// 56px hit region's button index order (#138:
-/// index 0 Rename, 1 Delete).
+/// Delete - motion.rs), followed by the canvas Revert
+/// action Iced drew beside the rotate knob (VW-06).
+/// The painted 56px hit region (#138) still sequences
+/// only Rename/Delete (index 0/1); Revert is a real kit
+/// button whose clicks report through its own handler,
+/// never through that strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EntryToolbarButton {
     Rename,
     Delete,
+    Revert,
 }
 
 impl EntryToolbarButton {
-    /// Both buttons, left to right.
-    pub(crate) const ALL: [Self; 2] = [Self::Rename, Self::Delete];
+    /// Every button, left to right.
+    pub(crate) const ALL: [Self; 3] = [Self::Rename, Self::Delete, Self::Revert];
 
     /// The button at a painted hit-region index
     /// (#138 toolbar sequencing), if valid.
@@ -81,6 +92,7 @@ impl EntryToolbarButton {
         match self {
             Self::Rename => 0,
             Self::Delete => 1,
+            Self::Revert => 2,
         }
     }
 
@@ -89,6 +101,7 @@ impl EntryToolbarButton {
         match self {
             Self::Rename => "Rename",
             Self::Delete => "Delete",
+            Self::Revert => "Revert",
         }
     }
 
@@ -97,6 +110,7 @@ impl EntryToolbarButton {
         match self {
             Self::Rename => ENTRY_TOOLBAR_RENAME_SELECTOR,
             Self::Delete => ENTRY_TOOLBAR_DELETE_SELECTOR,
+            Self::Revert => ENTRY_TOOLBAR_REVERT_SELECTOR,
         }
     }
 }
@@ -139,6 +153,7 @@ pub(crate) fn placement(
 #[derive(IntoElement)]
 pub(crate) struct EntryToolbar {
     entry: EntryId,
+    show_revert: bool,
     on_action: Option<Rc<dyn Fn(EntryToolbarButton, &mut Window, &mut App) + 'static>>,
 }
 
@@ -146,8 +161,17 @@ impl EntryToolbar {
     pub(crate) fn new(entry: EntryId) -> Self {
         Self {
             entry,
+            show_revert: false,
             on_action: None,
         }
+    }
+
+    /// Show the Revert button. The host sets this from the
+    /// entry's view-quad override: Iced drew the chip only
+    /// while a transform could be reverted (VW-06).
+    pub(crate) fn show_revert(mut self, show: bool) -> Self {
+        self.show_revert = show;
+        self
     }
 
     /// Intent handler for either button. The handler
@@ -165,6 +189,7 @@ impl EntryToolbar {
         let id = match self_button {
             EntryToolbarButton::Rename => "viewer-entry-rename",
             EntryToolbarButton::Delete => "viewer-entry-delete",
+            EntryToolbarButton::Revert => "viewer-entry-revert",
         };
         let button_id = gpui_kit::SharedString::from(format!("{id}-{}", entry.0));
         let mut button = Button::new(button_id)
@@ -184,12 +209,16 @@ impl EntryToolbar {
 impl RenderOnce for EntryToolbar {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let handler = self.on_action.clone();
+        let show_revert = self.show_revert;
         h_flex()
             .debug_selector(|| ENTRY_TOOLBAR_SELECTOR.to_string())
             .gap_1()
             .children(
                 EntryToolbarButton::ALL
                     .into_iter()
+                    .filter(move |button| {
+                        *button != EntryToolbarButton::Revert || show_revert
+                    })
                     .map(|button| Self::render_button(button, self.entry, handler.clone())),
             )
     }
@@ -321,9 +350,10 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
 
     use super::{
-        ENTRY_TOOLBAR_DELETE_SELECTOR, ENTRY_TOOLBAR_RENAME_SELECTOR, EntryToolbar,
-        EntryToolbarButton, PATCH_TOOLBAR_DELETE_SELECTOR, PATCH_TOOLBAR_REPAINT_SELECTOR,
-        PATCH_TOOLBAR_SELECTOR, PatchToolbar, PatchToolbarButton, placement,
+        ENTRY_TOOLBAR_DELETE_SELECTOR, ENTRY_TOOLBAR_RENAME_SELECTOR,
+        ENTRY_TOOLBAR_REVERT_SELECTOR, EntryToolbar, EntryToolbarButton,
+        PATCH_TOOLBAR_DELETE_SELECTOR, PATCH_TOOLBAR_REPAINT_SELECTOR, PATCH_TOOLBAR_SELECTOR,
+        PatchToolbar, PatchToolbarButton, placement,
     };
     use crate::bootstrap::init_app;
 
@@ -337,14 +367,20 @@ mod tests {
     #[test]
     fn button_indices_match_the_painted_hit_region_order() {
         // Legacy toolbar_buttons(): Rename then Delete;
-        // the #138 index resolver sequences the same.
+        // the #138 index resolver sequences the same. The
+        // Revert action (VW-06) sits after them: the painted
+        // 56px strip cannot produce index 2, so it never
+        // aliases a legacy toolbar cell.
         assert_eq!(EntryToolbarButton::from_index(0), Some(EntryToolbarButton::Rename));
         assert_eq!(EntryToolbarButton::from_index(1), Some(EntryToolbarButton::Delete));
-        assert_eq!(EntryToolbarButton::from_index(2), None);
+        assert_eq!(EntryToolbarButton::from_index(2), Some(EntryToolbarButton::Revert));
+        assert_eq!(EntryToolbarButton::from_index(3), None);
         assert_eq!(EntryToolbarButton::Rename.index(), 0);
         assert_eq!(EntryToolbarButton::Delete.index(), 1);
+        assert_eq!(EntryToolbarButton::Revert.index(), 2);
         assert_eq!(EntryToolbarButton::Rename.label(), "Rename");
         assert_eq!(EntryToolbarButton::Delete.label(), "Delete");
+        assert_eq!(EntryToolbarButton::Revert.label(), "Revert");
     }
 
     #[test]
@@ -373,6 +409,7 @@ mod tests {
 
     struct ToolbarHost {
         recorded: Rc<RefCell<Vec<EntryToolbarButton>>>,
+        show_revert: bool,
     }
 
     impl Render for ToolbarHost {
@@ -382,9 +419,11 @@ mod tests {
                 .w(px(360.0))
                 .h(px(120.0))
                 .child(
-                    EntryToolbar::new(EntryId(9)).on_action(move |button, _window, _cx| {
-                        recorded.borrow_mut().push(button);
-                    }),
+                    EntryToolbar::new(EntryId(9))
+                        .show_revert(self.show_revert)
+                        .on_action(move |button, _window, _cx| {
+                            recorded.borrow_mut().push(button);
+                        }),
                 )
         }
     }
@@ -448,10 +487,15 @@ mod tests {
         let host_recorded = recorded.clone();
         let (_host, vcx) = cx.add_window_view(move |_, _cx| ToolbarHost {
             recorded: host_recorded,
+            show_revert: false,
         });
         vcx.update(|window, cx| window.render_frame(cx));
         vcx.run_until_parked();
 
+        assert!(
+            vcx.debug_bounds(ENTRY_TOOLBAR_REVERT_SELECTOR).is_none(),
+            "no Revert button without a transform override"
+        );
         click_button(vcx, ENTRY_TOOLBAR_RENAME_SELECTOR);
         click_button(vcx, ENTRY_TOOLBAR_DELETE_SELECTOR);
         vcx.run_until_parked();
@@ -459,5 +503,30 @@ mod tests {
             recorded.borrow().as_slice(),
             [EntryToolbarButton::Rename, EntryToolbarButton::Delete]
         );
+    }
+
+    /// Acceptance (VW-06): with a view-quad override the
+    /// selected-entry bar carries a real Revert button (the
+    /// on-canvas access Iced drew beside the rotate knob), and
+    /// a pointer click reports it like the other actions.
+    #[gpui_kit::test]
+    fn toolbar_shows_and_reports_revert_for_a_transformed_entry(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let recorded: Rc<RefCell<Vec<EntryToolbarButton>>> = Rc::new(RefCell::new(Vec::new()));
+        let host_recorded = recorded.clone();
+        let (_host, vcx) = cx.add_window_view(move |_, _cx| ToolbarHost {
+            recorded: host_recorded,
+            show_revert: true,
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        assert!(
+            vcx.debug_bounds(ENTRY_TOOLBAR_REVERT_SELECTOR).is_some(),
+            "a transformed entry offers Revert on the canvas"
+        );
+        click_button(vcx, ENTRY_TOOLBAR_REVERT_SELECTOR);
+        vcx.run_until_parked();
+        assert_eq!(recorded.borrow().as_slice(), [EntryToolbarButton::Revert]);
     }
 }
