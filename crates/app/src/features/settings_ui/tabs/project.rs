@@ -37,6 +37,7 @@
 //! back into a write.
 
 use easyscanlate_model::{ProfileId, Profiles};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -47,6 +48,7 @@ use gpui_kit::*;
 use crate::features::project::model::ProjectModel;
 use crate::features::project::project_settings::{ProjectSettings, project_title};
 
+use super::super::card::card;
 use super::super::navigation::SettingsTab;
 use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
 use crate::shell::theme::TEXT_LABEL;
@@ -546,16 +548,25 @@ impl Render for ProjectTab {
 
         let Some(model) = self.upgrade_model() else {
             return root.child(
-                div()
-                    .debug_selector(|| PROJECT_TAB_EMPTY_SELECTOR.to_string())
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(div().text_base().child("No project open"))
-                    .child(div().text_size(TEXT_LABEL).text_color(muted).child(
-                        "Open or create a project first, then you can assign it \
-                         to a series and choose its target profile.",
-                    )),
+                card(
+                    "project-series-card",
+                    IconName::Folder,
+                    "Series",
+                    "Group this project with others on the home screen",
+                    cx,
+                )
+                .child(
+                    div()
+                        .debug_selector(|| PROJECT_TAB_EMPTY_SELECTOR.to_string())
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_base().child("No project open"))
+                        .child(div().text_size(TEXT_LABEL).text_color(muted).child(
+                            "Open or create a project first, then you can assign it \
+                             to a series and choose its target profile.",
+                        )),
+                ),
             );
         };
 
@@ -569,12 +580,14 @@ impl Render for ProjectTab {
         };
         root = root.child(div().text_size(TEXT_LABEL).text_color(muted).child(title));
 
-        let mut series_card = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().text_base().child("Series"))
-            .child(
+        let mut series_card = card(
+            "project-series-card",
+            IconName::Folder,
+            "Series",
+            "Group this project with others on the home screen",
+            cx,
+        )
+        .child(
                 div()
                     .flex()
                     .items_center()
@@ -601,8 +614,7 @@ impl Render for ProjectTab {
                     ),
             )
             .child(div().text_size(TEXT_LABEL).text_color(muted).child(
-                "Group this project with others on the home screen. Saved \
-                 with your project when you save.",
+                "Saved with your project when you save.",
             ));
         if self.creating {
             let mut create_row = div()
@@ -640,11 +652,13 @@ impl Render for ProjectTab {
         root = root.child(series_card);
 
         root = root.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(div().text_base().child("Target profile"))
+            card(
+                "project-profile-card",
+                IconName::Languages,
+                "Target profile",
+                "The profile that receives new translations",
+                cx,
+            )
                 .child(
                     div()
                         .debug_selector(|| PROJECT_TAB_PROFILE_SELECTOR.to_string())
@@ -656,8 +670,7 @@ impl Render for ProjectTab {
                         ),
                 )
                 .child(div().text_size(TEXT_LABEL).text_color(muted).child(
-                    "The profile that receives new translations. Saved with \
-                     your project when you save.",
+                    "Saved with your project when you save.",
                 )),
         );
 

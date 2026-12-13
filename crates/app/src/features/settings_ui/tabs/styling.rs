@@ -125,6 +125,7 @@ use super::super::navigation::SettingsTab;
 use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
 };
+use super::super::card::{card, plain_separator};
 use super::super::write::{SettingsWriteOutcome, write_settings};
 use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
@@ -1803,23 +1804,6 @@ impl StylingTab {
         }
     }
 
-    fn card(&self, cx: &mut App, title: &'static str, subtitle: &'static str) -> gpui_kit::Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(div().child(title))
-            .child(
-                div()
-                    .text_size(TEXT_LABEL)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(subtitle),
-            )
-    }
-
     fn switch_row<F>(
         &self,
         cx: &mut Context<Self>,
@@ -2350,14 +2334,21 @@ impl StylingTab {
                 .get(selected)
                 .is_some_and(|slot| slot.is_some()),
         );
-        self.card(cx, "Presets", "Saved styles you can apply from the editor")
-            .child(
+        card(
+            "styling-presets-card",
+            IconName::Star,
+            "Presets",
+            "Saved styles you can apply from the editor",
+            cx,
+        )
+        .child(
                 div()
                     .flex()
                     .flex_row()
                     .gap(px(4.0))
                     .children(columns),
             )
+            .child(plain_separator())
             .child(
                 div()
                     .text_size(TEXT_SMALL)
@@ -2471,8 +2462,14 @@ impl StylingTab {
                 "Title case",
                 CapsMode::TitleCase,
             ));
-        self.card(cx, "Typography", "Font, alignment, case and spacing")
-            .child(self.select_row(
+        card(
+            "styling-typography-card",
+            IconName::Type,
+            "Typography",
+            "Font, alignment, case and spacing",
+            cx,
+        )
+        .child(self.select_row(
                 cx,
                 "Font",
                 "Featured bundled families and all installed system fonts, previewed in their own face.",
@@ -2480,18 +2477,21 @@ impl StylingTab {
                     .small()
                     .accessibility_label("Font"),
             ))
+            .child(plain_separator())
             .child(self.choice_row(
                 cx,
                 "Alignment",
                 "Circular lays text along the bubble's ellipse; Left, Center and Right align straight.",
                 align_buttons,
             ))
+            .child(plain_separator())
             .child(self.choice_row(
                 cx,
                 "Case",
                 "Transforms the text before layout; click the active mode again to clear it.",
                 caps_buttons,
             ))
+            .child(plain_separator())
             .child(self.switch_row(
                 cx,
                 "styling-auto-size",
@@ -2501,6 +2501,7 @@ impl StylingTab {
                 true,
                 Self::set_auto_size,
             ))
+            .child(plain_separator())
             .child(self.switch_row(
                 cx,
                 "styling-bold",
@@ -2510,6 +2511,7 @@ impl StylingTab {
                 support.has_bold,
                 Self::set_bold,
             ))
+            .child(plain_separator())
             .child(self.switch_row(
                 cx,
                 "styling-italic",
@@ -2519,22 +2521,40 @@ impl StylingTab {
                 support.has_italic,
                 Self::set_italic,
             ))
+            .child(plain_separator())
             .child(self.number_row(NumberField::FontSize, cx))
+            .child(plain_separator())
             .child(self.number_row(NumberField::LineHeight, cx))
+            .child(plain_separator())
             .child(self.number_row(NumberField::LetterSpacing, cx))
     }
 
     fn render_fill_stroke_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.card(cx, "Fill & Stroke", "Text fill and outline")
-            .child(self.color_row(ColorField::Text, cx))
-            .child(self.color_row(ColorField::Stroke, cx))
-            .child(self.number_row(NumberField::StrokeWidth, cx))
+        card(
+            "styling-fill-stroke-card",
+            IconName::Pencil,
+            "Fill & Stroke",
+            "Text fill and outline",
+            cx,
+        )
+        .child(self.color_row(ColorField::Text, cx))
+        .child(plain_separator())
+        .child(self.color_row(ColorField::Stroke, cx))
+        .child(plain_separator())
+        .child(self.number_row(NumberField::StrokeWidth, cx))
     }
 
     fn render_background_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.card(cx, "Background", "Bubble fill and corner radius")
-            .child(self.color_row(ColorField::Bg, cx))
-            .child(self.number_row(NumberField::BgRadius, cx))
+        card(
+            "styling-background-card",
+            IconName::Image,
+            "Background",
+            "Bubble fill and corner radius",
+            cx,
+        )
+        .child(self.color_row(ColorField::Bg, cx))
+        .child(plain_separator())
+        .child(self.number_row(NumberField::BgRadius, cx))
             .child(
                 div()
                     .text_size(TEXT_SMALL)
@@ -2548,8 +2568,14 @@ impl StylingTab {
 
     fn render_shadow_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = self.working.shadow_enabled;
-        self.card(cx, "Shadow", "Drop shadow for the text")
-            .child(self.switch_row(
+        card(
+            "styling-shadow-card",
+            IconName::SquareRoundCorner,
+            "Shadow",
+            "Drop shadow for the text",
+            cx,
+        )
+        .child(self.switch_row(
                 cx,
                 "styling-shadow-enabled",
                 "Enabled",
@@ -2558,9 +2584,13 @@ impl StylingTab {
                 true,
                 Self::set_shadow_enabled,
             ))
+            .child(plain_separator())
             .child(self.color_row(ColorField::Shadow, cx))
+            .child(plain_separator())
             .child(self.number_row(NumberField::ShadowAngle, cx))
+            .child(plain_separator())
             .child(self.number_row(NumberField::ShadowDistance, cx))
+            .child(plain_separator())
             .child(self.number_row(NumberField::ShadowBlur, cx))
     }
 }

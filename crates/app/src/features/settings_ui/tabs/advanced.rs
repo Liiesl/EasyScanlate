@@ -118,6 +118,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::progress::Progress;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
@@ -141,6 +142,7 @@ use crate::platform::updater::{FailurePhase, UpdateFlow, UpdatePhase};
 use crate::settings_state::{SettingsState, SettingsStateEvent};
 use crate::shell::services::UpdaterHandle;
 
+use super::super::card::{card, plain_separator};
 use super::super::navigation::SettingsTab;
 use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
@@ -1086,24 +1088,6 @@ impl AdvancedTab {
         cx.notify();
     }
 
-    fn render_card_heading(
-        title: &'static str,
-        subtitle: &'static str,
-        cx: &mut App,
-    ) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(div().text_base().child(title))
-            .child(
-                div()
-                    .text_size(TEXT_LABEL)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(subtitle),
-            )
-    }
-
     /// One derived-path row: label, path text, inline
     /// validation line, and an Open action. 'selector' is
     /// the row debug identity for tests.
@@ -1157,17 +1141,14 @@ impl AdvancedTab {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
 
-        let mut paths_card = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .debug_selector(|| ADVANCED_SECTION_SELECTOR.to_string())
-            .child(Self::render_card_heading(
-                PATHS_CARD_TITLE,
-                PATHS_CARD_SUBTITLE,
-                cx,
-            ))
-            .child(Self::render_path_row(
+        let mut paths_card = card(
+            ADVANCED_SECTION_SELECTOR,
+            IconName::Folder,
+            PATHS_CARD_TITLE,
+            PATHS_CARD_SUBTITLE,
+            cx,
+        )
+        .child(Self::render_path_row(
                 MODELS_LABEL,
                 &easyscanlate_settings::models_dir(),
                 PathExpectation::Folder,
@@ -1175,6 +1156,7 @@ impl AdvancedTab {
                 MODELS_PATH_SELECTOR,
                 cx,
             ))
+            .child(plain_separator())
             .child(Self::render_path_row(
                 AUTOSAVE_LABEL,
                 &easyscanlate_settings::autosave_root(),
@@ -1183,6 +1165,7 @@ impl AdvancedTab {
                 AUTOSAVE_PATH_SELECTOR,
                 cx,
             ))
+            .child(plain_separator())
             .child(Self::render_path_row(
                 CONFIG_LABEL,
                 &easyscanlate_settings::config_file_path(),
@@ -1196,16 +1179,14 @@ impl AdvancedTab {
                 paths_card.child(div().text_size(TEXT_LABEL).text_color(danger).child(error.clone()));
         }
 
-        let mut assoc_card = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(Self::render_card_heading(
-                ASSOC_CARD_TITLE,
-                ASSOC_CARD_SUBTITLE,
-                cx,
-            ))
-            .child(
+        let mut assoc_card = card(
+            "advanced-file-association-card",
+            IconName::FileText,
+            ASSOC_CARD_TITLE,
+            ASSOC_CARD_SUBTITLE,
+            cx,
+        )
+        .child(
                 Switch::new("advanced-file-association")
                     .label(ASSOC_LABEL)
                     .checked(self.assoc_registered)
@@ -1213,22 +1194,21 @@ impl AdvancedTab {
                         this.set_association(*checked, cx);
                     })),
             )
+            .child(plain_separator())
             .child(div().text_size(TEXT_LABEL).text_color(muted).child(ASSOC_HELPER));
         if let Some(error) = &self.assoc_error {
             assoc_card =
                 assoc_card.child(div().text_size(TEXT_LABEL).text_color(danger).child(error.clone()));
         }
 
-        let mut diagnostics_card = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(Self::render_card_heading(
-                DIAGNOSTICS_CARD_TITLE,
-                DIAGNOSTICS_HELPER,
-                cx,
-            ))
-            .child(
+        let mut diagnostics_card = card(
+            "advanced-diagnostics-card",
+            IconName::Info,
+            DIAGNOSTICS_CARD_TITLE,
+            DIAGNOSTICS_HELPER,
+            cx,
+        )
+        .child(
                 div().flex().gap_2().child(
                     Button::new("advanced-copy-diagnostics")
                         .label("Copy diagnostics")
@@ -1277,17 +1257,13 @@ impl AdvancedTab {
     fn render_transfer_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
-        let border = cx.theme().border;
-        let mut card = div()
-            .debug_selector(|| TRANSFER_CARD_SELECTOR.to_string())
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(Self::render_card_heading(
-                TRANSFER_CARD_TITLE,
-                TRANSFER_CARD_SUBTITLE,
-                cx,
-            ));
+        let mut card = card(
+            TRANSFER_CARD_SELECTOR,
+            IconName::Wrench,
+            TRANSFER_CARD_TITLE,
+            TRANSFER_CARD_SUBTITLE,
+            cx,
+        );
         let Some(project) = &self.project else {
             return card
                 .child(div().text_size(TEXT_LABEL).text_color(muted).child(TRANSFER_NO_PROJECT));
@@ -1339,7 +1315,7 @@ impl AdvancedTab {
                         })),
                 ),
             )
-            .child(div().h(px(1.)).w_full().bg(border))
+            .child(plain_separator())
             .child(div().text_size(TEXT_LABEL).child(IMPORT_TARGET_LABEL))
             .child(
                 div()
@@ -1401,31 +1377,27 @@ impl AdvancedTab {
         let accent = cx.theme().primary;
         let foreground = cx.theme().foreground;
         let danger = cx.theme().danger;
-        let border = cx.theme().border;
         let notes_bg = cx.theme().muted;
         let enabled = self.updater.is_enabled();
         let checking = self.update_status == UpdateCheckStatus::Checking;
         let current = self.current_version.clone();
 
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .debug_selector(|| UPDATES_CARD_SELECTOR.to_string());
+        let mut body = div().flex().flex_col().gap_4();
         if !searching {
             body = body.child(div().text_xl().child(UPDATES_TITLE));
         }
-        body = body.child(
+        let mut updates_card = card(
+            UPDATES_CARD_SELECTOR,
+            IconName::Download,
+            UPDATES_TITLE,
+            "Get the latest version of EasyScanlate",
+            cx,
+        )
+        .child(
             div()
                 .flex()
                 .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .text_size(TEXT_LABEL)
-                        .text_color(muted)
-                        .child("Get the latest version of EasyScanlate"),
-                )
+                .gap_1()
                 .child(
                     div()
                         .debug_selector(|| AUTO_CHECK_SELECTOR.to_string())
@@ -1438,16 +1410,18 @@ impl AdvancedTab {
                                 })),
                         ),
                 )
-                .child(div().text_size(TEXT_LABEL).text_color(muted).child(AUTO_CHECK_HELPER))
-                .child(
-                    div()
-                        .text_size(TEXT_LABEL)
-                        .text_color(muted)
-                        .child(SharedString::from(format!(
-                            "Current version: {current}"
-                        ))),
-                ),
-        );
+                .child(div().text_size(TEXT_LABEL).text_color(muted).child(AUTO_CHECK_HELPER)),
+        )
+        .child(plain_separator())
+        .child(
+            div()
+                .text_size(TEXT_LABEL)
+                .text_color(muted)
+                .child(SharedString::from(format!(
+                    "Current version: {current}"
+                ))),
+        )
+        .child(plain_separator());
 
         // P7-03 (#158): a wired flow owns the live block (version
         // line, release notes, progress, and actions) so the card
@@ -1471,7 +1445,6 @@ impl AdvancedTab {
                 .and_then(|descriptor| descriptor.notes.clone())
                 .filter(|notes| !notes.trim().is_empty());
 
-            live = live.child(div().h(px(1.)).w_full().bg(border));
             match &phase {
                 UpdatePhase::Available => {
                     live = live.child(
@@ -1754,7 +1727,8 @@ impl AdvancedTab {
                 cx,
             ));
         }
-        body.child(live)
+        updates_card = updates_card.child(live);
+        body.child(updates_card)
     }
 
     /// The Updates-card manual check button (shared by the

@@ -1676,6 +1676,70 @@ mod tests {
         );
     }
 
+    /// Visual parity ST-07: every tab draws its fields inside the
+    /// legacy card primitive -- a surface with the accent 14px
+    /// header icon, the 10px inset, a 13px title and a 11px muted
+    /// subtitle -- instead of bare gap columns.
+    #[gpui_kit::test]
+    fn every_tab_draws_the_legacy_settings_card_primitive(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::bootstrap::init_app);
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let settings = default_settings(cx);
+            let translation_session = default_translation_session(cx);
+            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let cases: &[(SettingsTab, &str)] = &[
+            (SettingsTab::General, "general-automation-card"),
+            (SettingsTab::Project, "project-series-card"),
+            (SettingsTab::Appearance, "general-font-card"),
+            (SettingsTab::Ocr, "ocr-engine-card"),
+            (SettingsTab::Inpaint, "inpaint-auto-card"),
+            (SettingsTab::Translation, "translation-connected-card"),
+            (SettingsTab::Advanced, "advanced-paths-section"),
+            (SettingsTab::Updates, "advanced-updates-card"),
+        ];
+        for (tab, card_id) in cases {
+            view.update(vcx, |view, cx| {
+                view.select_tab(*tab, cx);
+            });
+            vcx.update(|window, cx| window.render_frame(cx));
+
+            let card = vcx
+                .debug_bounds(card_id)
+                .unwrap_or_else(|| panic!("{tab:?} card is missing: {card_id}"));
+            let icon_id = format!("{card_id}-icon");
+            let icon = vcx
+                .debug_bounds(&icon_id)
+                .unwrap_or_else(|| panic!("{tab:?} card icon is missing: {icon_id}"));
+            let title_id = format!("{card_id}-title");
+            assert!(
+                vcx.debug_bounds(&title_id).is_some(),
+                "{tab:?} card title is missing"
+            );
+            assert!(
+                (f32::from(icon.size.width) - 14.0).abs() <= 0.5
+                    && (f32::from(icon.size.height) - 14.0).abs() <= 0.5,
+                "{tab:?} card icon is not 14px: {:?}",
+                icon.size
+            );
+            let inset_x = f32::from(icon.origin.x) - f32::from(card.origin.x);
+            let inset_y = f32::from(icon.origin.y) - f32::from(card.origin.y);
+            assert!(
+                (10.0..=11.5).contains(&inset_x) && (10.0..=11.5).contains(&inset_y),
+                "{tab:?} card icon does not keep the border + 10px padding inset: {inset_x}x{inset_y}"
+            );
+            assert!(
+                card.size.height > icon.size.height,
+                "{tab:?} card is only the header height: {:?}",
+                card.size
+            );
+        }
+    }
+
     /// ST-04: the selected row swaps its bar and icon to the accent
     /// color, its label to white and its resting fill to 9% white;
     /// idle rows are muted with no resting fill (hover is 6%).

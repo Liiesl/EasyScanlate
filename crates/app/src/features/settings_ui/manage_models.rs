@@ -61,13 +61,17 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
     InteractiveElement, IntoElement, ParentElement as _, Pixels, Render, SharedString, Size,
-    Styled as _, Subscription, Window, div, px, size,
+    Styled as _, Subscription, Window, div, px, size, white,
 };
 
 use easyscanlate_translation_session::TranslationSession;
 
 use crate::settings_state::SettingsState;
 use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
+
+use super::card::{
+    CARD_FILL_ALPHA, CARD_LINE_ALPHA, PROVIDER_CARD_PADDING, PROVIDER_CARD_RADIUS,
+};
 
 /// Requested width of the manage-models dialog. The Dialog layer
 /// caps it to the viewport minus margins (dialog guide); the
@@ -591,13 +595,24 @@ impl ManageModelsDialog {
             } => {
                 let master_on = visible_count > 0;
                 let provider_for_change = provider_id.clone();
-                div()
+                // Visual parity ST-07/ST-21: the legacy provider
+                // header begins a 6% white card with an 8px inset;
+                // every provider after the first starts with a
+                // hairline so the cards stay distinct.
+                let mut header_row = div()
                     .h(HEADER_ROW_HEIGHT)
                     .flex()
                     .items_center()
                     .gap_2()
-                    .px_2()
-                    .child(
+                    .px(PROVIDER_CARD_PADDING)
+                    .rounded_t(PROVIDER_CARD_RADIUS)
+                    .bg(white().opacity(CARD_FILL_ALPHA));
+                if ix > 0 {
+                    header_row = header_row
+                        .border_t_1()
+                        .border_color(white().opacity(CARD_LINE_ALPHA));
+                }
+                header_row.child(
                         div()
                             .flex_1()
                             .min_w_0()
@@ -638,13 +653,26 @@ impl ManageModelsDialog {
             } => {
                 let provider_for_change = provider_id.clone();
                 let model_for_change = model_id.clone();
-                div()
+                // The model rows continue the provider card; each
+                // starts with the legacy item_separator hairline and
+                // the last one closes the card's rounded foot.
+                let last_of_provider = self
+                    .items
+                    .get(ix + 1)
+                    .is_none_or(|next| matches!(next, ManageModelsItem::Header { .. }));
+                let mut model_row = div()
                     .h(MODEL_ROW_HEIGHT)
                     .flex()
                     .items_center()
                     .gap_2()
-                    .px_2()
-                    .child(
+                    .px(PROVIDER_CARD_PADDING)
+                    .border_t_1()
+                    .border_color(white().opacity(CARD_LINE_ALPHA))
+                    .bg(white().opacity(CARD_FILL_ALPHA));
+                if last_of_provider {
+                    model_row = model_row.rounded_b(PROVIDER_CARD_RADIUS);
+                }
+                model_row.child(
                         div()
                             .flex_1()
                             .min_w_0()
