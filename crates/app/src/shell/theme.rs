@@ -123,6 +123,10 @@ const HANDLE_FILL_RGBA: [u8; 4] = [255, 255, 255, 255];
 /// Legacy manual OCR marquee (Iced `OCR_STROKE`, its `OCR_FILL` the same
 /// bytes at 16%). Inpaint instead follows the aurora brand accent.
 const OCR_MARQUEE_RGBA: [u8; 4] = [120, 220, 120, 255];
+/// Legacy viewer canvas snap / Shift axis-lock guide (Iced
+/// `ALIGN_GUIDE`): the Figma-style pink smart-guide line, fixed
+/// rather than theme-derived (VW-07).
+const ALIGN_GUIDE_RGBA: [u8; 4] = [255, 45, 120, 255];
 /// Legacy viewer quick-action foreground (Iced `TOOLBAR_FG`): the icon and
 /// label ink on the dark Save chip. Its background and hover fill are the
 /// byte-identical `PANEL_BG`/`PANEL_HOVER` above (`TOOLBAR_BG`/`TOOLBAR_HOVER_BG`),
@@ -248,6 +252,13 @@ pub(crate) fn handle_fill() -> Hsla {
 /// the legacy blue/green mode coding.
 pub(crate) fn ocr_marquee() -> Hsla {
     hsla(OCR_MARQUEE_RGBA)
+}
+
+/// Canvas snap and Shift axis-lock guide line (legacy
+/// `ALIGN_GUIDE`): the one fixed pink smart-guide tone in both
+/// theme modes.
+pub(crate) fn align_guide() -> Hsla {
+    hsla(ALIGN_GUIDE_RGBA)
 }
 
 /// Viewer quick-action icon/label ink (legacy `TOOLBAR_FG`). The chip

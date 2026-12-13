@@ -89,6 +89,7 @@ use gpui_kit::{
 
 use super::super::page_cache::{PageEntry, PageInpaintLayer};
 use super::super::toolbar::ManualToolMode;
+use super::align::{AxisLockGuide, DragGuides};
 use super::compare::{CompareConfig, PaneLayers};
 use super::hit_test::{
     EntryHitRegion, ResizeHandle, handle_anchors, handle_rect, resolve_entry_region,
@@ -249,6 +250,11 @@ pub struct ViewerPrepaint {
     /// started drag owns it. The selection outline is a
     /// text-layer paint and is not gated here.
     selection_chrome: bool,
+    /// Canvas snap / Shift axis-lock guides for a started
+    /// move drag (P8 VW-07), in tile-local view
+    /// coordinates plus the dragged pane column and page.
+    /// Paint draws the legacy pink 1px segments.
+    drag_guides: Option<DragGuides>,
     /// Resize-handle hitboxes (#141), one per handle
     /// in handle_anchors order, carrying the resize
     /// cursors in paint.
@@ -338,6 +344,44 @@ fn paint_marquee_rect(window: &mut Window, rect: Bounds<Pixels>, color: Hsla) {
     for quad in [top, bottom, left, right] {
         window.paint_quad(fill(quad, color));
     }
+}
+
+/// Paint one 1px vertical smart-guide segment (P8 VW-07,
+/// legacy draw_align_guide), clipped to `visible`: an x
+/// outside the visible span draws nothing.
+fn paint_vertical_guide(window: &mut Window, x: Pixels, visible: Bounds<Pixels>, color: Hsla) {
+    let left = f32::from(visible.origin.x);
+    let right = left + f32::from(visible.size.width);
+    let x = f32::from(x);
+    if !x.is_finite() || x < left || x > right {
+        return;
+    }
+    window.paint_quad(fill(
+        Bounds {
+            origin: point(px(x), visible.origin.y),
+            size: size(px(1.0), visible.size.height),
+        },
+        color,
+    ));
+}
+
+/// Paint one 1px horizontal smart-guide segment (P8 VW-07,
+/// legacy draw_axis_h_guide), clipped to `visible`: a y
+/// outside the visible span draws nothing.
+fn paint_horizontal_guide(window: &mut Window, y: Pixels, visible: Bounds<Pixels>, color: Hsla) {
+    let top = f32::from(visible.origin.y);
+    let bottom = top + f32::from(visible.size.height);
+    let y = f32::from(y);
+    if !y.is_finite() || y < top || y > bottom {
+        return;
+    }
+    window.paint_quad(fill(
+        Bounds {
+            origin: point(visible.origin.x, px(y)),
+            size: size(visible.size.width, px(1.0)),
+        },
+        color,
+    ));
 }
 
 /// One page's span in stacked content coordinates.
@@ -649,6 +693,23 @@ impl Element for ViewerElement {
             .map(|active| (active.id(), active.current_quad()))
             .or_else(|| transform_active.and_then(|active| active.quad_preview()));
         let gradient_preview = transform_active.and_then(|active| active.gradient_preview());
+        // Canvas snap / axis-lock guides (P8 VW-07):
+        // resolve the started move drag's tile-local
+        // lines once here, with the pane column and page
+        // paint filters on. An unstarted press and a
+        // resize carry none.
+        let drag_guides = move_resize_active
+            .filter(|active| active.is_started())
+            .and_then(|active| {
+                let align_x = active.align_guide();
+                let axis_lock = active.axis_lock_guide();
+                (align_x.is_some() || axis_lock.is_some()).then_some(DragGuides {
+                    page_index: active.page_index(),
+                    pane_origin_x: active.tile_bounds().origin.x,
+                    align_x,
+                    axis_lock,
+                })
+            });
         {
             let mut cache = self
                 .viewer_state
@@ -874,6 +935,7 @@ impl Element for ViewerElement {
             entry_regions,
             selected_hit,
             selection_chrome,
+            drag_guides,
             handle_hitboxes,
             rotate_handle: rotate_geom,
             rotate_hitbox,
@@ -1036,6 +1098,43 @@ impl Element for ViewerElement {
         if let Some(gradient) = &prepaint.gradient_handles {
             let theme = Theme::global(cx);
             paint_gradient_handles(window, gradient, theme.primary);
+        }
+
+        // Canvas snap / Shift axis-lock guides (P8 VW-07,
+        // legacy draw_align_guide / draw_axis_h_guide): the
+        // fixed pink 1px line at the snapped canvas line or
+        // the locked axis, over the page/text/marquee/handle
+        // layers and under the scrollbar. The vertical guide
+        // repeats per visible tile of the dragged pane, so
+        // it reads continuous down the strip; the
+        // horizontal lock paints only the dragged page's
+        // tile (it marks one content Y).
+        if let Some(guides) = prepaint.drag_guides {
+            let color = crate::shell::theme::align_guide();
+            for tile in &prepaint.tiles {
+                if tile.bounds.origin.x != guides.pane_origin_x {
+                    continue;
+                }
+                let visible = intersect_bounds(
+                    intersect_bounds(tile.bounds, tile.pane_bounds),
+                    bounds,
+                );
+                if f32::from(visible.size.width) <= 0.0 || f32::from(visible.size.height) <= 0.0 {
+                    continue;
+                }
+                if let Some(align_x) = guides.align_x {
+                    paint_vertical_guide(window, tile.bounds.origin.x + align_x, visible, color);
+                }
+                match guides.axis_lock {
+                    Some(AxisLockGuide::Vertical(x)) => {
+                        paint_vertical_guide(window, tile.bounds.origin.x + x, visible, color);
+                    }
+                    Some(AxisLockGuide::Horizontal(y)) if tile.index == guides.page_index => {
+                        paint_horizontal_guide(window, tile.bounds.origin.y + y, visible, color);
+                    }
+                    _ => {}
+                }
+            }
         }
 
         // Scrollbar (#137): theme-derived track and thumb
@@ -2596,7 +2695,7 @@ mod tests {
         // Move drag: preview lives in the retained
         // state mid-drag (no event yet), one
         // EntryMoved at release with the image delta.
-        let drag_to = point(centre.x + px(20.0), centre.y + px(10.0));
+        let drag_to = point(centre.x + px(12.0), centre.y + px(10.0));
         vcx.simulate_mouse_down(centre, MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_move(
             point(centre.x + px(10.0), centre.y + px(5.0)),
@@ -2609,7 +2708,7 @@ mod tests {
                 state.move_resize().active().map(|active| active.current_quad())
             })
             .expect("drag in flight previews");
-        let expected = [100.0 + 20.0 / scale, 100.0 + 10.0 / scale, 300.0 + 20.0 / scale, 200.0 + 10.0 / scale];
+        let expected = [100.0 + 12.0 / scale, 100.0 + 10.0 / scale, 300.0 + 12.0 / scale, 200.0 + 10.0 / scale];
         for (actual, want) in preview.bounds().iter().zip(expected) {
             assert!((actual - want).abs() <= 0.05, "preview bounds {actual} vs {want}");
         }

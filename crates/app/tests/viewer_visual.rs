@@ -712,12 +712,12 @@ fn move_drag_preview_stable_across_mid_drag_scroll(cx: &mut gpui_kit::TestAppCon
 
     vcx.simulate_mouse_down(centre, MouseButton::Left, Modifiers::default());
     vcx.simulate_mouse_move(
-        point(centre.x + px(20.0), centre.y + px(10.0)),
+        point(centre.x + px(10.0), centre.y + px(10.0)),
         Some(MouseButton::Left),
         Modifiers::default(),
     );
     let before_scroll = preview_bounds(vcx);
-    for (actual, want) in before_scroll.iter().zip(want_bounds(20.0, 10.0)) {
+    for (actual, want) in before_scroll.iter().zip(want_bounds(10.0, 10.0)) {
         assert!((actual - want).abs() <= 0.05, "preview {actual} vs {want}");
     }
     assert_eq!(seen_events.borrow().len(), 0, "no commit mid-drag");
@@ -736,7 +736,7 @@ fn move_drag_preview_stable_across_mid_drag_scroll(cx: &mut gpui_kit::TestAppCon
 
     // Continue the drag press-relative and release: one
     // commit at the final preview.
-    let release = point(centre.x + px(30.0), centre.y + px(20.0));
+    let release = point(centre.x + px(12.0), centre.y + px(20.0));
     vcx.simulate_mouse_move(release, Some(MouseButton::Left), Modifiers::default());
     vcx.simulate_mouse_up(release, MouseButton::Left, Modifiers::default());
     vcx.run_until_parked();
@@ -749,12 +749,325 @@ fn move_drag_preview_stable_across_mid_drag_scroll(cx: &mut gpui_kit::TestAppCon
             quad,
         } => {
             assert_eq!((page_index, id), (0, EntryId(7)));
-            for (actual, want) in quad.bounds().iter().zip(want_bounds(30.0, 20.0)) {
+            for (actual, want) in quad.bounds().iter().zip(want_bounds(12.0, 20.0)) {
                 assert!((actual - want).abs() <= 0.05, "commit {actual} vs {want}");
             }
         }
         other => panic!("expected EntryMoved, got {other:?}"),
     }
+}
+
+/// Acceptance (VW-07 interaction): a started move snaps the
+/// preview's box edge onto the canvas centre within the
+/// legacy 6px threshold and records the pink guide; Shift
+/// records its axis-lock guide and Alt disables the snap;
+/// release commits the snapped preview and clears the
+/// guides.
+#[gpui_kit::test]
+fn move_snaps_to_canvas_and_records_smart_guides(cx: &mut gpui_kit::TestAppContext) {
+    use easyscanlate_gpui::features::project::viewer::align::AxisLockGuide;
+    use gpui_kit::{Modifiers, MouseButton, point};
+
+    cx.update(init_app);
+    let mut page = blank_page(0, 1000.0, 1000.0);
+    page.entries = vec![entry_data(
+        7,
+        Quad::from_xyxy(100.0, 100.0, 300.0, 200.0),
+    )];
+    let pages = Rc::new(vec![page]);
+    let state = cx.new(|_| ViewerState::new());
+
+    let seen_events = Rc::new(RefCell::new(Vec::new()));
+    let seen = seen_events.clone();
+    let _subscription = cx.update(|app| {
+        app.subscribe(&state, move |_entity, event: &MoveResizeEvent, _app| {
+            seen.borrow_mut().push(*event);
+        })
+    });
+
+    let host_pages = pages.clone();
+    let host_state = state.clone();
+    let (_host, vcx) = cx.add_window_view(move |_window, _cx| ViewerHost {
+        pages: host_pages,
+        state: host_state,
+        manual_mode: ManualToolMode::None,
+        compare: CompareConfig::default(),
+        selected: Some(EntryId(7)),
+        overlay_text_hidden: false,
+    });
+    vcx.update(|window, cx| window.render_frame(cx));
+
+    let viewport = state
+        .read_with(vcx, |state, _cx| state.viewport_bounds())
+        .expect("prepaint publishes viewport bounds");
+    let tile_width = 124.0 - 10.0;
+    let scale = tile_width / 1000.0;
+    let column_center = tile_width * 0.5;
+    let at_image = |x: f32, y: f32| {
+        point(
+            viewport.origin.x + px(x * scale),
+            viewport.origin.y + px(y * scale),
+        )
+    };
+    let centre = at_image(200.0, 150.0);
+    let preview = |vcx: &gpui_kit::VisualTestContext| {
+        state
+            .read_with(vcx, |state, _cx| {
+                state.move_resize().active().map(|active| {
+                    (
+                        active.current_quad().bounds(),
+                        active.align_guide(),
+                        active.axis_lock_guide(),
+                    )
+                })
+            })
+            .expect("drag in flight")
+    };
+    let close = |a: f32, b: f32| (a - b).abs() <= 0.05;
+
+    // Plain move: the raw right edge lands 3 view px short
+    // of the canvas centre (image 273.684 + 200), so the
+    // preview snaps X to 300 and records the 57 px guide.
+    vcx.simulate_mouse_down(centre, MouseButton::Left, Modifiers::default());
+    vcx.simulate_mouse_move(
+        at_image(373.684, 150.0),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    let (bounds, guide, axis) = preview(vcx);
+    assert_eq!(guide, Some(px(column_center)), "guide at the column centre");
+    assert_eq!(axis, None, "no axis lock without Shift");
+    for (actual, want) in bounds.iter().zip([300.0, 100.0, 500.0, 200.0]) {
+        assert!(close(*actual, want), "snapped preview {actual} vs {want}");
+    }
+    vcx.simulate_mouse_up(
+        at_image(373.684, 150.0),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    vcx.run_until_parked();
+    {
+        let events = seen_events.borrow();
+        assert_eq!(events.len(), 1, "one snapped commit: {events:?}");
+        match events[0] {
+            MoveResizeEvent::EntryMoved { quad, .. } => {
+                for (actual, want) in quad.bounds().iter().zip([300.0, 100.0, 500.0, 200.0]) {
+                    assert!(close(*actual, want), "committed snap {actual} vs {want}");
+                }
+            }
+            other => panic!("expected EntryMoved, got {other:?}"),
+        }
+    }
+    assert!(
+        state.read_with(vcx, |state, _cx| state.move_resize().active().is_none()),
+        "release clears the drag and its guides"
+    );
+
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+
+    // Shift horizontal: +54 window x, +10 window y keeps
+    // the row and reports the horizontal guide at the
+    // entry centre row.
+    vcx.simulate_mouse_down(centre, MouseButton::Left, shift);
+    vcx.simulate_mouse_move(
+        at_image(673.684, 160.0),
+        Some(MouseButton::Left),
+        shift,
+    );
+    let (bounds, guide, axis) = preview(vcx);
+    assert_eq!(guide, None, "an unsnapped horizontal move has no align guide");
+    assert_eq!(
+        axis,
+        Some(AxisLockGuide::Horizontal(px(150.0 * scale))),
+        "the locked row is guided"
+    );
+    for (actual, want) in bounds.iter().zip([573.684, 100.0, 773.684, 200.0]) {
+        assert!(close(*actual, want), "row moved {actual} vs {want}");
+    }
+    vcx.simulate_mouse_up(at_image(673.684, 160.0), MouseButton::Left, shift);
+    vcx.run_until_parked();
+
+    // Shift vertical: the column freezes, the vertical
+    // guide reports it, and the snap is disabled.
+    vcx.simulate_mouse_down(centre, MouseButton::Left, shift);
+    vcx.simulate_mouse_move(
+        at_image(205.0, 250.0),
+        Some(MouseButton::Left),
+        shift,
+    );
+    let (bounds, guide, axis) = preview(vcx);
+    assert_eq!(guide, None, "a frozen X never snaps");
+    assert_eq!(
+        axis,
+        Some(AxisLockGuide::Vertical(px(200.0 * scale))),
+        "the locked column is guided"
+    );
+    for (actual, want) in bounds.iter().zip([100.0, 200.0, 300.0, 300.0]) {
+        assert!(close(*actual, want), "column locked {actual} vs {want}");
+    }
+    vcx.simulate_mouse_up(at_image(205.0, 250.0), MouseButton::Left, shift);
+    vcx.run_until_parked();
+
+    // Alt: the same centre-adjacent drag keeps the raw
+    // 3 px offset and records no guide.
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+    vcx.simulate_mouse_down(centre, MouseButton::Left, alt);
+    vcx.simulate_mouse_move(
+        at_image(373.684, 150.0),
+        Some(MouseButton::Left),
+        alt,
+    );
+    let (bounds, guide, axis) = preview(vcx);
+    assert_eq!(guide, None, "Alt disables the snap");
+    assert_eq!(axis, None);
+    for (actual, want) in bounds.iter().zip([273.684, 100.0, 473.684, 200.0]) {
+        assert!(close(*actual, want), "unsnapped Alt drag {actual} vs {want}");
+    }
+    vcx.simulate_mouse_up(at_image(373.684, 150.0), MouseButton::Left, alt);
+    vcx.run_until_parked();
+}
+
+/// Acceptance (VW-07 visual gate): a started move paints
+/// the legacy pink smart-guide line at the snapped canvas
+/// centre (Iced ALIGN_GUIDE, 255/45/120), and the line sits
+/// on the page column's centre. The page raster is a flat
+/// grey so the fixed guide tone is unambiguous. Pixel
+/// capture needs a real headless renderer (Linux WGPU), as
+/// in the gates above.
+#[cfg(target_os = "linux")]
+#[test]
+fn canvas_snap_guide_paints_the_legacy_pink() {
+    use easyscanlate_gpui::features::project::viewer::interaction::move_resize::MoveResizeSeed;
+    use gpui_kit::{Bounds, Modifiers, RenderImage, point, px, size};
+
+    let has_renderer = matches!(
+        gpui_kit::platform::current_headless_renderer(),
+        Ok(Some(_renderer))
+    );
+    if !has_renderer {
+        eprintln!("canvas snap guide screenshot skipped: no headless renderer on this runner");
+        return;
+    }
+
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
+    let mut cx = gpui_kit::HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(()),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|app| gpui_kit::init(app));
+
+    let raster: Arc<RenderImage> = Arc::new(RenderImage::new(vec![image::Frame::new(
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([70, 70, 70, 255])),
+    )]));
+    let mut page = blank_page(0, 1000.0, 1000.0);
+    page.image = Some(Arc::clone(&raster));
+    page.thumb = Some(Arc::clone(&raster));
+    page.entries = vec![entry_data(7, Quad::from_xyxy(100.0, 100.0, 300.0, 200.0))];
+    let pages = Rc::new(vec![page]);
+    let state = cx.update(|app| app.new(|_| ViewerState::new()));
+    let host_pages = pages.clone();
+    let host_state = state.clone();
+    let window = cx
+        .open_window(size(px(260.0), px(300.0)), move |_window, app| {
+            app.new(|_| ViewerChromeHost {
+                pages: host_pages,
+                state: host_state,
+                mode: ManualToolMode::None,
+                spans: Rc::new(Vec::new()),
+                selected: None,
+            })
+        })
+        .expect("headless viewer window opens");
+    let any_window: gpui_kit::AnyWindowHandle = window.into();
+    cx.update_window(any_window, |_, window, app| {
+        window.render_frame(app);
+    })
+    .expect("frame renders");
+
+    // Content column 250 (260 minus the legacy gutter), page
+    // 1000 square: the tile is 250x250 and the entry is
+    // 25..75 x 25..50. Drag so the raw right edge lands 3
+    // view px short of the 125 px centre; the snap pulls it
+    // to 125 and the guide must paint there.
+    let viewport = cx
+        .update(|app| state.read(app).viewport_bounds())
+        .expect("prepaint publishes viewport bounds");
+    let press = point(viewport.origin.x + px(50.0), viewport.origin.y + px(37.5));
+    let target = point(viewport.origin.x + px(97.0), viewport.origin.y + px(37.5));
+    let seed = MoveResizeSeed {
+        page_index: 0,
+        id: EntryId(7),
+        quad: Quad::from_xyxy(100.0, 100.0, 300.0, 200.0),
+        tile_bounds: Bounds {
+            origin: viewport.origin,
+            size: size(px(250.0), px(250.0)),
+        },
+        source_width: 1000.0,
+    };
+    cx.update(|app| {
+        state.update(app, |state, _cx| {
+            assert!(state.move_resize_mut().begin_move(seed, press));
+            assert!(
+                state.move_resize_mut().update(target, Modifiers::default()),
+                "the drag starts and snaps"
+            );
+            let active = state.move_resize().active().expect("drag in flight");
+            assert_eq!(active.align_guide(), Some(px(125.0)), "snapped to the centre");
+        });
+    });
+    cx.update_window(any_window, |_, window, app| {
+        window.render_frame(app);
+    })
+    .expect("snapped frame renders");
+    let shot = cx
+        .capture_screenshot(any_window)
+        .expect("screenshot captures with a renderer");
+
+    // Headless renders at scale 2.0 (the gates above assert
+    // 520x600), and the readback's R/B order varies by
+    // renderer: accept the guide colour either way round.
+    let near_guide = |p: [u8; 3]| {
+        let pink = |c: [u8; 3]| {
+            (i32::from(c[0]) - 255).abs() <= 40
+                && (i32::from(c[1]) - 45).abs() <= 40
+                && (i32::from(c[2]) - 120).abs() <= 40
+        };
+        pink(p) || pink([p[2], p[1], p[0]])
+    };
+    let centre_x = ((f32::from(viewport.origin.x) + 125.0) * 2.0) as i32;
+    let mut guide_pixels = 0_u64;
+    let mut centre_pixels = 0_u64;
+    for (x, _y, pixel) in shot.enumerate_pixels() {
+        if near_guide([pixel[0], pixel[1], pixel[2]]) {
+            guide_pixels += 1;
+            if (x as i32 - centre_x).abs() <= 4 {
+                centre_pixels += 1;
+            }
+        }
+    }
+    assert!(
+        guide_pixels > 300,
+        "the legacy pink guide paints over the grey raster ({guide_pixels} px)"
+    );
+    assert!(
+        centre_pixels > 300,
+        "the guide sits on the snapped centre column at {centre_x} ({centre_pixels} px)"
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn canvas_snap_guide_paints_the_legacy_pink() {
+    // Headless pixel capture needs the Linux WGPU renderer (see
+    // above); the guide geometry and state are asserted
+    // cross-platform in move_snaps_to_canvas_and_records_smart_guides.
 }
 
 /// Acceptance (compare x manual): a stored Compare with a

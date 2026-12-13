@@ -79,6 +79,7 @@
 //!   the frame after the one that measured it - the
 //!   one-frame measurement lag plan 7.4 accepts (#258).
 
+pub mod align;
 pub mod compare;
 pub mod context_menu;
 pub mod element;
