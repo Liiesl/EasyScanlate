@@ -1650,19 +1650,19 @@ fn gradient_cell_paints(
             let min_x = corners
                 .iter()
                 .map(|p| p[0])
-                .fold(f32::INFINITY, |m, v| m.min(*v));
+                .fold(f32::INFINITY, |m, v| m.min(v));
             let max_x = corners
                 .iter()
                 .map(|p| p[0])
-                .fold(f32::NEG_INFINITY, |m, v| m.max(*v));
+                .fold(f32::NEG_INFINITY, |m, v| m.max(v));
             let min_y = corners
                 .iter()
                 .map(|p| p[1])
-                .fold(f32::INFINITY, |m, v| m.min(*v));
+                .fold(f32::INFINITY, |m, v| m.min(v));
             let max_y = corners
                 .iter()
                 .map(|p| p[1])
-                .fold(f32::NEG_INFINITY, |m, v| m.max(*v));
+                .fold(f32::NEG_INFINITY, |m, v| m.max(v));
             GradientCellPaint {
                 mask: Bounds {
                     origin: point(px(min_x), px(min_y)),
