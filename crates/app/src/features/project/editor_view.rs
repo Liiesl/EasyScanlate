@@ -4288,7 +4288,7 @@ mod tests {
             "no pages: the legacy empty state shows no mode pill"
         );
 
-        model.update(&mut vcx, |model, cx| {
+        model.update(vcx, |model, cx| {
             model.add_image("page.png", 900.0, 1200.0, cx)
         });
         vcx.run_until_parked();

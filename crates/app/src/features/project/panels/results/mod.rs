@@ -1986,11 +1986,11 @@ mod tests {
         TRANSLATE_MODEL_COMBOBOX_SELECTOR, TRANSLATE_SETTINGS_BUTTON_SELECTOR, TranslatePayload,
     };
     use super::{
-        FAILURES_ROW_SELECTOR, NEW_PROFILE_SELECTOR, RESULTS_PANEL_SELECTOR,
-        RESULTS_TRANSLATION_SELECTOR, RETRY_FAILED_BUTTON_SELECTOR, ResultsPanel,
-        ResultsPanelEvent, ResultsPanelMode, TargetProfileSelection, entry_base_column_selector,
-        entry_content_selector, entry_row_selector, entry_target_column_selector,
-        profile_created_status,
+        FAILURES_ROW_SELECTOR, NEW_PROFILE_SELECTOR, RESULTS_EMPTY_SELECTOR,
+        RESULTS_PANEL_SELECTOR, RESULTS_TRANSLATION_SELECTOR, RETRY_FAILED_BUTTON_SELECTOR,
+        ResultsPanel, ResultsPanelEvent, ResultsPanelMode, TargetProfileSelection,
+        entry_base_column_selector, entry_content_selector, entry_row_selector,
+        entry_target_column_selector, profile_created_status,
     };
     use super::edit::panel_edit_selector;
     use crate::bootstrap::init_app;
