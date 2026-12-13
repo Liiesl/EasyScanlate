@@ -70,12 +70,21 @@ use crate::settings_state::SettingsState;
 use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
 /// Requested width of the connect dialog. The Dialog layer
-/// caps it to the viewport minus margins (dialog guide); the
-/// legacy modal was 360px wide.
-pub(crate) const CONNECT_DIALOG_WIDTH: Pixels = px(420.);
+/// caps it to the viewport minus margins (dialog guide). Iced
+/// drew the same modal at 360px (ui/src/connect.rs:19), so the
+/// width is restored exactly (ST-10, #365).
+pub(crate) const CONNECT_DIALOG_WIDTH: Pixels = px(360.);
 
 /// Requested height of the connect dialog (capped to the
-/// viewport by the Dialog layer).
+/// viewport by the Dialog layer). Iced's card was 250px tall
+/// (ui/src/connect.rs:20), but the kit dialog spends 84px on
+/// chrome (16px paddings, the title row and two 16px gaps) and
+/// the custom form is built from 32px kit inputs, so 250px
+/// would hide the third field and the Connect row behind the
+/// body scrollbar. 340px keeps the three custom fields and
+/// the Cancel/Connect row on screen; the residual height is
+/// the accepted deviation recorded in P8 audit section 4
+/// (ST-10, #365).
 pub(crate) const CONNECT_DIALOG_HEIGHT: Pixels = px(340.);
 
 /// Debug selector / element id of the dialog's Connect

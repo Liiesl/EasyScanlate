@@ -2611,6 +2611,24 @@ mod tests {
             );
         });
 
+        // ST-10 (#365): the nested card keeps Iced's 540x500
+        // overlay (ui/src/manage_models.rs:24-25) instead of
+        // growing to 560x540; the virtual list absorbs the
+        // shorter body by scrolling inside.
+        let surface = vcx
+            .debug_bounds("dialog-1")
+            .expect("the nested Manage Models surface is painted");
+        assert!(
+            (surface.size.width - gpui_kit::px(540.)).abs() <= gpui_kit::px(1.),
+            "Manage Models keeps the legacy 540px width: {:?}",
+            surface.size
+        );
+        assert!(
+            (surface.size.height - gpui_kit::px(500.)).abs() <= gpui_kit::px(1.),
+            "Manage Models keeps the legacy 500px height: {:?}",
+            surface.size
+        );
+
         // Programmatic nested close: Settings remains open,
         // focus returns to the Manage Models button, and no
         // Settings Closed event fires.

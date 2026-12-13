@@ -1698,6 +1698,24 @@ mod tests {
             );
         });
 
+        // ST-10 (#365): the nested card keeps Iced's 360px
+        // width; the 340px height is the kit minimum for the
+        // three-field custom form and is recorded as the
+        // accepted deviation in P8 audit section 4.
+        let surface = vcx
+            .debug_bounds("dialog-1")
+            .expect("the nested Connect surface is painted");
+        assert!(
+            (surface.size.width - gpui_kit::px(360.)).abs() <= gpui_kit::px(1.),
+            "Connect keeps the legacy 360px width: {:?}",
+            surface.size
+        );
+        assert!(
+            (surface.size.height - gpui_kit::px(340.)).abs() <= gpui_kit::px(1.),
+            "Connect keeps the accepted 340px height: {:?}",
+            surface.size
+        );
+
         // Cancel path: the invoker row button still exists,
         // so close restores focus straight to it.
         click_selector(&mut vcx, CONNECT_CANCEL_SELECTOR);
