@@ -56,6 +56,8 @@ pub(crate) const CARD_SUBTITLE_SIZE: Rems = design_rems(11.);
 pub(crate) const PROVIDER_CARD_RADIUS: Rems = design_rems(6.);
 /// Manage Models provider card padding (`scale::s(8.0)`).
 pub(crate) const PROVIDER_CARD_PADDING: Rems = design_rems(8.);
+/// Manage Models gap between provider cards (`scale::s(10.0)`).
+pub(crate) const PROVIDER_CARD_GAP: Rems = design_rems(10.);
 
 /// The shared card surface (fill, border, radius, padding and
 /// inner gap) without a header, for callers that draw their own.
