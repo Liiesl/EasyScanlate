@@ -1769,3 +1769,517 @@ fn manual_banner_blocks_start_while_busy(cx: &mut gpui_kit::TestAppContext) {
         "a bulk run blocks Start but not Reset"
     );
 }
+
+/// Debug selector for the instrumented save-menu item the VW-05
+/// host supplies: asserts the popover opens at the chip's right
+/// without depending on the production menu labels.
+const QUICK_ACTIONS_TEST_ITEM_SELECTOR: &str = "viewer-quick-actions-test-item";
+
+/// The test save menu: one fixed-size instrumented item, so the
+/// drop-down anchor can be measured (the production menu builder
+/// is exercised by the app, not by this visual host).
+fn quick_actions_test_menu(
+    menu: gpui_kit::component::menu::PopupMenu,
+    _window: &mut gpui_kit::Window,
+    _cx: &mut gpui_kit::Context<gpui_kit::component::menu::PopupMenu>,
+) -> gpui_kit::component::menu::PopupMenu {
+    use gpui_kit::{InteractiveElement as _, Styled as _, div};
+    menu.item(gpui_kit::component::menu::PopupMenuItem::element(
+        |_, _| {
+            div()
+                .debug_selector(|| QUICK_ACTIONS_TEST_ITEM_SELECTOR.to_string())
+                .w(px(80.0))
+                .h(px(20.0))
+        },
+    ))
+}
+
+/// Quick-actions host for the VW-05 gate: the production
+/// ViewerElement over white pages plus the production QuickActions
+/// column, positioned by the production current-pane helpers (the
+/// editor's composition: inset from the current pane's bottom-left,
+/// hidden in manual modes and over Compare's original pane).
+struct QuickActionsHost {
+    pages: Rc<Vec<PageView>>,
+    state: gpui_kit::Entity<ViewerState>,
+    compare: CompareConfig,
+    mode: ManualToolMode,
+    width: f32,
+    height: f32,
+    recorded: Rc<RefCell<Vec<&'static str>>>,
+}
+
+impl gpui_kit::Render for QuickActionsHost {
+    fn render(
+        &mut self,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use easyscanlate_gpui::features::project::viewer::compare::PaneKind;
+        use easyscanlate_gpui::features::project::viewer::quick_actions::{
+            self, QUICK_ACTIONS_INSET, QuickActions,
+        };
+        use gpui_kit::{ParentElement as _, Styled as _, div};
+
+        let recorded = self.recorded.clone();
+        let top_recorded = recorded.clone();
+        let bottom_recorded = recorded.clone();
+        let mut root = div()
+            .relative()
+            .w(px(self.width))
+            .h(px(self.height))
+            .bg(gpui_kit::component::Theme::global(cx).background)
+            .child(
+                ViewerElement::new(
+                    self.pages.clone(),
+                    self.state.clone(),
+                    self.mode,
+                    Rc::new(Vec::new()),
+                )
+                .with_compare_config(self.compare),
+            );
+        if quick_actions::visible_for(self.compare, PaneKind::Current) {
+            let rem = window.rem_size();
+            let pane_left = self
+                .state
+                .read(cx)
+                .viewport_bounds()
+                .map(|viewport| {
+                    quick_actions::current_pane_left(viewport, self.compare.effective_mode())
+                })
+                .unwrap_or_else(|| px(0.0));
+            let inset = QUICK_ACTIONS_INSET.to_pixels(rem);
+            let left = px(f32::from(pane_left) + f32::from(inset));
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(left)
+                    .bottom(inset)
+                    .child(QuickActions::new(
+                        Rc::new(move |_event, _window, _cx| {
+                            top_recorded.borrow_mut().push("top");
+                        }),
+                        Rc::new(move |_event, _window, _cx| {
+                            bottom_recorded.borrow_mut().push("bottom");
+                        }),
+                        Rc::new(quick_actions_test_menu),
+                    )),
+            );
+        }
+        root
+    }
+}
+
+/// Acceptance (VW-05 visual geometry): the quick actions are the
+/// legacy column -- a 36px circle, the 84x32 Save chip and a 36px
+/// circle, 8px apart and 12px inset from the current pane's
+/// bottom-left -- and the clicks report Up/Down while Save opens
+/// its menu at the chip's right, not below it.
+#[gpui_kit::test]
+fn quick_actions_match_the_legacy_column(cx: &mut gpui_kit::TestAppContext) {
+    use easyscanlate_gpui::features::project::viewer::quick_actions::{
+        QUICK_ACTIONS_BOTTOM_SELECTOR, QUICK_ACTIONS_CIRCLE, QUICK_ACTIONS_GAP,
+        QUICK_ACTIONS_INSET, QUICK_ACTIONS_SAVE_HEIGHT, QUICK_ACTIONS_SAVE_SELECTOR,
+        QUICK_ACTIONS_SAVE_WIDTH, QUICK_ACTIONS_SELECTOR, QUICK_ACTIONS_TOP_SELECTOR,
+    };
+    use gpui_kit::{Modifiers, MouseButton};
+
+    cx.update(init_app);
+    let state = cx.new(|_| ViewerState::new());
+    let recorded: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+    let host_recorded = recorded.clone();
+    let (_host, vcx) = cx.add_window_view(move |_, _cx| QuickActionsHost {
+        pages: Rc::new(vec![blank_page(0, 100.0, 400.0)]),
+        state,
+        compare: CompareConfig::default(),
+        mode: ManualToolMode::None,
+        width: 300.0,
+        height: 300.0,
+        recorded: host_recorded,
+    });
+    for _ in 0..2 {
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+    }
+
+    // The window rem is the theme base font; design rems resolve
+    // to the legacy Iced pixels at the 12pt base and scale with the
+    // application zoom, so the ratios are pinned rather than the
+    // absolute pixels.
+    let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
+    let inset = QUICK_ACTIONS_INSET.0 * rem;
+    let circle = QUICK_ACTIONS_CIRCLE.0 * rem;
+    let gap = QUICK_ACTIONS_GAP.0 * rem;
+    let save_w = QUICK_ACTIONS_SAVE_WIDTH.0 * rem;
+    let save_h = QUICK_ACTIONS_SAVE_HEIGHT.0 * rem;
+    let at_base = |value: f32| value * 12.0 / rem;
+    assert!(approx(at_base(inset), 12.0), "legacy 12px inset at the 12pt base: {inset}");
+    assert!(approx(at_base(circle), 36.0), "legacy 36px circles: {circle}");
+    assert!(approx(at_base(save_w), 84.0), "legacy 84px Save chip: {save_w}");
+    assert!(approx(at_base(save_h), 32.0), "legacy 32px Save chip: {save_h}");
+    assert!(approx(at_base(gap), 8.0), "legacy 8px gap: {gap}");
+
+    let column = vcx
+        .debug_bounds(QUICK_ACTIONS_SELECTOR)
+        .expect("quick actions draw");
+    let top = vcx
+        .debug_bounds(QUICK_ACTIONS_TOP_SELECTOR)
+        .expect("GoTop draws");
+    let save = vcx
+        .debug_bounds(QUICK_ACTIONS_SAVE_SELECTOR)
+        .expect("Save draws");
+    let bottom = vcx
+        .debug_bounds(QUICK_ACTIONS_BOTTOM_SELECTOR)
+        .expect("GoBottom draws");
+
+    let total = circle * 2.0 + save_h + gap * 2.0;
+    assert!(
+        approx(f32::from(column.size.width), save_w),
+        "the column is as wide as the Save chip: {:?}",
+        column.size
+    );
+    assert!(
+        approx(f32::from(column.size.height), total),
+        "the column stacks circle, Save, circle with two gaps: {:?}",
+        column.size
+    );
+    for (name, rect, want_w, want_h) in [
+        ("GoTop", top, circle, circle),
+        ("Save", save, save_w, save_h),
+        ("GoBottom", bottom, circle, circle),
+    ] {
+        assert!(
+            approx(f32::from(rect.size.width), want_w)
+                && approx(f32::from(rect.size.height), want_h),
+            "{name} is the legacy {want_w}x{want_h}: {:?}",
+            rect.size
+        );
+        assert!(
+            approx(f32::from(rect.origin.x), f32::from(column.origin.x)),
+            "{name} is left-aligned with the column"
+        );
+    }
+    assert!(
+        approx(
+            f32::from(save.origin.y),
+            f32::from(column.origin.y) + circle + gap
+        ),
+        "Save follows the GoTop circle and one gap"
+    );
+    assert!(
+        approx(
+            f32::from(bottom.origin.y),
+            f32::from(save.origin.y) + save_h + gap
+        ),
+        "GoBottom follows Save and one gap"
+    );
+    assert!(
+        approx(
+            f32::from(bottom.origin.y + bottom.size.height),
+            f32::from(column.origin.y + column.size.height)
+        ),
+        "GoBottom closes the column"
+    );
+    assert!(
+        approx(
+            300.0 - f32::from(bottom.origin.y + bottom.size.height),
+            inset
+        ),
+        "the column sits the legacy 12px above the pane bottom"
+    );
+
+    let click = |vcx: &mut gpui_kit::VisualTestContext, target: gpui_kit::Point<gpui_kit::Pixels>| {
+        vcx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+        vcx.run_until_parked();
+    };
+    click(vcx, top.center());
+    click(vcx, bottom.center());
+    assert_eq!(
+        recorded.borrow().as_slice(),
+        ["top", "bottom"],
+        "Up and Down report their jump intents"
+    );
+
+    // Save opens the menu: the instrumented item's origin lies to
+    // the chip's right and vertically overlaps the chip (the before
+    // frame placed it below).
+    click(vcx, save.center());
+    for _ in 0..2 {
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+    }
+    let item = vcx
+        .debug_bounds(QUICK_ACTIONS_TEST_ITEM_SELECTOR)
+        .expect("the save menu draws");
+    assert!(
+        f32::from(item.origin.x) >= f32::from(save.origin.x + save.size.width),
+        "the menu opens at the chip's right: item {:?}, chip {:?}",
+        item,
+        save
+    );
+    assert!(
+        f32::from(item.origin.y) < f32::from(save.origin.y + save.size.height)
+            && f32::from(item.origin.y + item.size.height) > f32::from(save.origin.y),
+        "the menu overlaps the chip vertically instead of opening below: {:?}",
+        item
+    );
+}
+
+/// Acceptance (VW-05 visibility): no quick actions in a manual mode,
+/// none over Compare's original pane, and the column follows the
+/// current pane's left edge in Compare (the legacy right-pane inset).
+#[gpui_kit::test]
+fn quick_actions_hide_in_manual_and_compare_original(cx: &mut gpui_kit::TestAppContext) {
+    use easyscanlate_gpui::features::project::viewer::compare::PaneKind;
+    use easyscanlate_gpui::features::project::viewer::quick_actions::{
+        QUICK_ACTIONS_INSET, QUICK_ACTIONS_SELECTOR, current_pane_left, visible_for,
+    };
+
+    cx.update(init_app);
+
+    // Pure predicate: the legacy show_overlay flags per pane.
+    let view = CompareConfig::default();
+    let compare = CompareConfig {
+        mode: EditorViewMode::Compare,
+        ..CompareConfig::default()
+    };
+    let manual = CompareConfig {
+        manual_active: true,
+        ..compare
+    };
+    assert!(visible_for(view, PaneKind::Current));
+    assert!(
+        !visible_for(view, PaneKind::Original),
+        "the original pane never carries quick actions"
+    );
+    assert!(visible_for(compare, PaneKind::Current));
+    assert!(!visible_for(compare, PaneKind::Original));
+    assert!(
+        !visible_for(manual, PaneKind::Current),
+        "a manual mode hides the quick actions"
+    );
+    let viewport = bounds(0.0, 0.0, 300.0, 300.0);
+    assert_eq!(
+        current_pane_left(viewport, EditorViewMode::View),
+        px(0.0),
+        "View's current pane starts at the viewer origin"
+    );
+    assert_eq!(
+        current_pane_left(viewport, EditorViewMode::Compare),
+        px(151.0),
+        "Compare's current pane follows the 149px original plus the 2px gap"
+    );
+
+    fn mount<'a>(
+        cx: &'a mut gpui_kit::TestAppContext,
+        config: CompareConfig,
+        mode: ManualToolMode,
+    ) -> &'a mut gpui_kit::VisualTestContext {
+        let state = cx.new(|_| ViewerState::new());
+        let (_host, vcx) = cx.add_window_view(move |_, _cx| QuickActionsHost {
+            pages: Rc::new(vec![blank_page(0, 100.0, 400.0)]),
+            state,
+            compare: config,
+            mode,
+            width: 300.0,
+            height: 300.0,
+            recorded: Rc::new(RefCell::new(Vec::new())),
+        });
+        for _ in 0..2 {
+            vcx.update(|window, cx| window.render_frame(cx));
+            vcx.run_until_parked();
+        }
+        vcx
+    }
+
+    // Compare, not manual: the column rides the current pane.
+    let vcx = mount(cx, compare, ManualToolMode::None);
+    let column = vcx
+        .debug_bounds(QUICK_ACTIONS_SELECTOR)
+        .expect("Compare's current pane carries the column");
+    let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
+    let want_left = 151.0 + QUICK_ACTIONS_INSET.0 * rem;
+    assert!(
+        approx(f32::from(column.origin.x), want_left),
+        "the column sits over the current pane, not the card's left edge: {:?}",
+        column.origin
+    );
+
+    // Manual: hidden everywhere.
+    let manual_vcx = mount(cx, manual, ManualToolMode::Inpaint);
+    assert!(
+        manual_vcx.debug_bounds(QUICK_ACTIONS_SELECTOR).is_none(),
+        "a manual mode draws no quick actions"
+    );
+}
+
+/// Acceptance (VW-05 visual gate): the quick actions paint the legacy
+/// dark chrome only over the current pane. In Compare the original
+/// pane's bottom-left stays the page raster, while the current pane
+/// carries the two 36px circles and the 84x32 Save chip with its light
+/// label ink; a manual mode paints none of them. Pixel capture needs a
+/// real headless renderer (Linux WGPU), as in the gates above.
+#[cfg(target_os = "linux")]
+#[test]
+fn quick_actions_paint_current_pane_only() {
+    use easyscanlate_gpui::features::project::viewer::quick_actions::{
+        QUICK_ACTIONS_CIRCLE, QUICK_ACTIONS_GAP, QUICK_ACTIONS_INSET, QUICK_ACTIONS_SAVE_HEIGHT,
+        QUICK_ACTIONS_SAVE_WIDTH,
+    };
+    use gpui_kit::RenderImage;
+
+    let has_renderer = matches!(
+        gpui_kit::platform::current_headless_renderer(),
+        Ok(Some(_renderer))
+    );
+    if !has_renderer {
+        eprintln!("quick-action screenshots skipped: no headless renderer on this runner");
+        return;
+    }
+
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
+    let mut cx = gpui_kit::HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(()),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(init_app);
+
+    let white_raster = Arc::new(RenderImage::new(vec![image::Frame::new(
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 255, 255, 255])),
+    )]));
+    let mut page = blank_page(0, 100.0, 400.0);
+    page.image = Some(Arc::clone(&white_raster));
+    page.thumb = Some(Arc::clone(&white_raster));
+    page.full = Some(Arc::clone(&white_raster));
+    let pages = Rc::new(vec![page]);
+
+    let mut capture = |cx: &mut gpui_kit::HeadlessAppContext,
+                       config: CompareConfig,
+                       mode: ManualToolMode|
+     -> (image::RgbaImage, gpui_kit::Pixels) {
+        let state = cx.update(|app| app.new(|_| ViewerState::new()));
+        let host_pages = pages.clone();
+        let window = cx
+            .open_window(size(px(260.0), px(300.0)), move |_window, app| {
+                app.new(|_| QuickActionsHost {
+                    pages: host_pages,
+                    state,
+                    compare: config,
+                    mode,
+                    width: 260.0,
+                    height: 300.0,
+                    recorded: Rc::new(RefCell::new(Vec::new())),
+                })
+            })
+            .expect("headless viewer window opens");
+        let any_window: gpui_kit::AnyWindowHandle = window.into();
+        // Two frames: the first measures the viewer, the second
+        // places the column from that measurement.
+        for _ in 0..2 {
+            cx.update_window(any_window, |_, window, app| {
+                window.render_frame(app);
+            })
+            .expect("frame renders");
+        }
+        let rem = cx
+            .update_window(any_window, |_, window, _| window.rem_size())
+            .expect("window rem reads");
+        let shot = cx
+            .capture_screenshot(any_window)
+            .expect("screenshot captures with a renderer");
+        (shot, rem)
+    };
+
+    let compare_config = CompareConfig {
+        mode: EditorViewMode::Compare,
+        ..CompareConfig::default()
+    };
+    let manual_config = CompareConfig {
+        manual_active: true,
+        ..compare_config
+    };
+    let (compare, rem) = capture(&mut cx, compare_config, ManualToolMode::None);
+    let (manual, _) = capture(&mut cx, manual_config, ManualToolMode::Inpaint);
+    assert_eq!(compare.width(), 520, "window renders at 2x logical");
+    assert_eq!(compare.height(), 600);
+
+    let rem = f32::from(rem);
+    let inset = QUICK_ACTIONS_INSET.0 * rem;
+    let circle = QUICK_ACTIONS_CIRCLE.0 * rem;
+    let gap = QUICK_ACTIONS_GAP.0 * rem;
+    let save_h = QUICK_ACTIONS_SAVE_HEIGHT.0 * rem;
+    let save_w = QUICK_ACTIONS_SAVE_WIDTH.0 * rem;
+    let total = circle * 2.0 + save_h + gap * 2.0;
+    // Compare split at 260: pane 129, gap 2, current pane 131..260.
+    let column_x = 131.0 + inset;
+    let top_y = 300.0 - inset - total + circle / 2.0;
+    let save_top = 300.0 - inset - total + circle + gap;
+    let save_y = save_top + save_h / 2.0;
+    let bottom_y = 300.0 - inset - circle / 2.0;
+
+    let sample = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] {
+        let p = img.get_pixel((x * 2.0) as u32, (y * 2.0) as u32);
+        // Un-swap BGRA readback into paint order (diagnostics only).
+        [p[2], p[1], p[0]]
+    };
+    let page_white = |c: [u8; 3]| c.iter().all(|channel| *channel > 230);
+    // The 70% dark chrome over the white page composites to a
+    // stable mid grey (R/B-swap invariant: all channels close).
+    let dark_chip = |c: [u8; 3]| {
+        c.iter().all(|channel| *channel > 60 && *channel < 160)
+    };
+
+    // Original pane: the page raster, no quick actions.
+    let original = sample(&compare, 20.0, top_y);
+    assert!(
+        page_white(original),
+        "Compare's original pane keeps the page raster at the quick-action inset: {original:?}"
+    );
+
+    // Current pane: the two circles and the Save chip sit on the dark
+    // legacy chrome, inset 12px from its left edge.
+    for (name, y) in [("GoTop", top_y), ("Save", save_y), ("GoBottom", bottom_y)] {
+        let chip = sample(&compare, column_x + 6.0, y);
+        assert!(
+            dark_chip(chip),
+            "{name} paints the dark viewer chrome over the current pane: {chip:?}"
+        );
+    }
+
+    // The Save chip carries light label ink (the icon may be absent
+    // from the headless asset set; the "Save" label always shapes).
+    let (mut ink, mut inside) = (0u32, 0u32);
+    for y in (save_top * 2.0) as u32..((save_top + save_h) * 2.0) as u32 {
+        for x in (column_x * 2.0) as u32..((column_x + save_w) * 2.0) as u32 {
+            let p = compare.get_pixel(x, y);
+            inside += 1;
+            if p[0] > 180 && p[1] > 180 && p[2] > 180 {
+                ink += 1;
+            }
+        }
+    }
+    assert!(inside > 0, "the Save chip samples a non-empty rect");
+    assert!(
+        ink > 20,
+        "the Save chip paints light label ink over the dark chrome: {ink} px"
+    );
+
+    // Manual Compare: the mode forces View and hides every quick action.
+    for (name, y) in [("GoTop", top_y), ("Save", save_y)] {
+        let empty = sample(&manual, column_x + 6.0, y);
+        assert!(
+            page_white(empty),
+            "a manual mode paints no {name} quick action: {empty:?}"
+        );
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn quick_actions_paint_current_pane_only() {
+    // Headless pixel capture needs the Linux WGPU renderer (see
+    // above); the geometry, visibility and menu anchor are asserted
+    // cross-platform in the interaction gates above.
+}

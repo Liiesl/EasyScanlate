@@ -97,6 +97,7 @@ pub mod marquee;
 pub mod mode_pill;
 pub mod paint_pages;
 pub mod patch;
+pub mod quick_actions;
 pub mod scroll;
 pub mod selection;
 pub mod state;

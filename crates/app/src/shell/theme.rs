@@ -123,6 +123,11 @@ const HANDLE_FILL_RGBA: [u8; 4] = [255, 255, 255, 255];
 /// Legacy manual OCR marquee (Iced `OCR_STROKE`, its `OCR_FILL` the same
 /// bytes at 16%). Inpaint instead follows the aurora brand accent.
 const OCR_MARQUEE_RGBA: [u8; 4] = [120, 220, 120, 255];
+/// Legacy viewer quick-action foreground (Iced `TOOLBAR_FG`): the icon and
+/// label ink on the dark Save chip. Its background and hover fill are the
+/// byte-identical `PANEL_BG`/`PANEL_HOVER` above (`TOOLBAR_BG`/`TOOLBAR_HOVER_BG`),
+/// so the chip reads on the page in both theme modes (VW-05).
+const VIEWER_CHIP_TEXT_RGBA: [u8; 4] = [215, 220, 235, 255];
 
 /// Card/sidebar surface over the aurora backdrop.
 pub(crate) fn panel_bg() -> Hsla {
@@ -243,6 +248,12 @@ pub(crate) fn handle_fill() -> Hsla {
 /// the legacy blue/green mode coding.
 pub(crate) fn ocr_marquee() -> Hsla {
     hsla(OCR_MARQUEE_RGBA)
+}
+
+/// Viewer quick-action icon/label ink (legacy `TOOLBAR_FG`). The chip
+/// surface reuses `panel_bg`/`panel_hover`, which carry those legacy bytes.
+pub(crate) fn viewer_chip_text() -> Hsla {
+    hsla(VIEWER_CHIP_TEXT_RGBA)
 }
 
 /// Transparent row hover fill.
