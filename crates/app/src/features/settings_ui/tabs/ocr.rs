@@ -101,8 +101,7 @@ use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, Rems, SharedString, Styled as _, Subscription, Window,
-    div, px,
+    ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 
 use easyscanlate_settings::{OcrLanguage, Settings};
@@ -110,12 +109,13 @@ use easyscanlate_settings::{OcrLanguage, Settings};
 use crate::features::project::runs::availability::{FeatureSet, Subsystem, availability};
 use crate::settings_state::SettingsState;
 
-use super::super::card::{card, plain_separator};
+use super::super::card::{CARD_GAP, card, plain_separator};
+use super::super::form::{field_row as form_field_row, helper_text};
 use super::super::navigation::SettingsTab;
 use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
 };
-use crate::shell::theme::{TEXT_LABEL, design_rems};
+use crate::shell::theme::TEXT_LABEL;
 
 /// Tab heading (legacy card header).
 pub(crate) const TAB_TITLE: &str = "OCR";
@@ -137,14 +137,6 @@ pub(crate) const UNAVAILABLE_HELPER_SELECTOR: &str = "ocr-unavailable-helper";
 /// a readable column). A named constant like the
 /// settings dialog sizes in view.rs.
 const CONTROL_WIDTH: Pixels = px(176.);
-/// Legacy fixed 160px label column (`field_row`,
-/// ui/src/settings.rs:408-416); design rems so the
-/// column scales with `ui_font_size`.
-const LABEL_WIDTH: Rems = design_rems(160.);
-/// Legacy 8px gap between the label column and the
-/// control (`row.spacing(scale::s(8.0))`).
-const ROW_GAP: Rems = design_rems(8.);
-
 /// Recognition languages in legacy pick-list order.
 const LANGUAGES: [OcrLanguage; 3] = [
     OcrLanguage::Korean,
@@ -767,12 +759,11 @@ impl OcrTab {
     }
 }
 
-/// One legacy form row (`field_row`, ui/src/settings.rs:408-416):
-/// a fixed 160px label column, the control immediately after it
-/// with the legacy 8px gap, and the 11px helper line underneath.
-/// The pre-ST-16 row pushed the control to the far right with
-/// `flex_1`; the aligned label/control spine is what the Iced
-/// card drew (ST-16; the cross-tab type pass is ST-08).
+/// One OCR form row: the shared form spine (visual parity ST-08,
+/// `form::field_row`) with the legacy 176px control column and its
+/// 11px helper line underneath. ST-16 restored the spine inside
+/// OCR; the shared module now owns the 160px column, 12px label,
+/// 8px gap and 11px helper for every tab.
 fn field_row(
     id: &'static str,
     label: &'static str,
@@ -780,36 +771,16 @@ fn field_row(
     helper: &'static str,
     cx: &App,
 ) -> impl IntoElement {
-    let muted = cx.theme().muted_foreground;
-    let row_selector = format!("{id}-row");
-    let label_selector = format!("{id}-label");
-    let control_selector = format!("{id}-control");
     div()
         .flex()
         .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(ROW_GAP)
-                .debug_selector(move || row_selector.clone())
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .w(LABEL_WIDTH)
-                        .debug_selector(move || label_selector.clone())
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .w(CONTROL_WIDTH)
-                        .debug_selector(move || control_selector.clone())
-                        .child(control),
-                ),
-        )
-        .child(div().text_size(TEXT_LABEL).text_color(muted).child(helper))
+        .gap(CARD_GAP)
+        .child(form_field_row(
+            id,
+            label,
+            div().w(CONTROL_WIDTH).child(control),
+        ))
+        .child(helper_text(format!("{id}-helper"), helper, cx))
 }
 
 impl Render for OcrTab {
