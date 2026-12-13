@@ -32,6 +32,19 @@ pub(crate) struct FontOption {
     pub(crate) name: String,
 }
 
+impl FontOption {
+    /// One dropdown row: the family name previewed in its own face.
+    /// The closed field keeps the UI font because the trigger reads
+    /// `title()`; only open rows run through this renderer.
+    fn row(&self) -> Div {
+        let name = self.name.clone();
+        div()
+            .font_family(SharedString::from(name.clone()))
+            .debug_selector(move || format!("styling-font-row-{name}"))
+            .child(self.title())
+    }
+}
+
 impl SearchableListItem for FontOption {
     type Value = String;
 
@@ -41,6 +54,24 @@ impl SearchableListItem for FontOption {
 
     fn value(&self) -> &String {
         &self.name
+    }
+
+    /// SP-09: the kit Combobox exposes the searchable-list row hook,
+    /// so every family previews in its own face (legacy Iced
+    /// `advanced_dropdown` per-item font). Defined for both the
+    /// plain and the match-highlighted renderer so search keeps the
+    /// preview.
+    fn render(&self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        self.row()
+    }
+
+    fn render_highlighted(
+        &self,
+        _query: &str,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> impl IntoElement {
+        self.row()
     }
 }
 
@@ -93,12 +124,14 @@ pub(crate) fn build_font_items(
     ])
 }
 
+/// Test/debug selector for the open-picker interaction test.
+pub(crate) const STYLING_FONT_PICKER_SELECTOR: &str = "styling-font-picker";
+
 /// The font picker field: a caption over the combobox.
 /// Value-like (RenderOnce): the retained combobox state
-/// lives on the panel; this only renders it. Rows preview
-/// in the UI font (the closed field and the list both use
-/// the theme face); per-family preview shaping is the
-/// viewer's concern, not the picker's.
+/// lives on the panel; this only renders it. The closed field
+/// stays in the UI font; open rows preview each family in its
+/// own face through `FontOption::render` (SP-09).
 #[derive(IntoElement)]
 pub(crate) struct FontField {
     combobox: Entity<FontComboboxState>,
@@ -124,11 +157,16 @@ impl RenderOnce for FontField {
                     .child("Font"),
             )
             .child(
-                Combobox::new(&self.combobox)
-                    .placeholder("Select font")
-                    .search_placeholder("Search fonts...")
+                div()
                     .w_full()
-                    .disabled(!self.enabled),
+                    .debug_selector(|| STYLING_FONT_PICKER_SELECTOR.to_string())
+                    .child(
+                        Combobox::new(&self.combobox)
+                            .placeholder("Select font")
+                            .search_placeholder("Search fonts...")
+                            .w_full()
+                            .disabled(!self.enabled),
+                    ),
             )
     }
 }

@@ -18,6 +18,8 @@
 //! the list through `Font { fallbacks }` for entry text.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use easyscanlate_model::{DEFAULT_FONT_FAMILY, EntryStyle, NANUM_PEN_FAMILY};
 use gpui_kit::{App, Font, FontFallbacks, TextSystem};
@@ -132,6 +134,75 @@ pub fn entry_font_family(style: &EntryStyle) -> &str {
         .unwrap_or(DEFAULT_FONT_FAMILY)
 }
 
+/// Per-family Bold/Italic face availability (legacy
+/// `main_area/overlay/style.rs::FontSupport`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FontSupport {
+    pub has_bold: bool,
+    pub has_italic: bool,
+    pub has_bold_italic: bool,
+}
+
+impl FontSupport {
+    pub fn full() -> Self {
+        Self {
+            has_bold: true,
+            has_italic: true,
+            has_bold_italic: true,
+        }
+    }
+
+    /// True when Bold and Italic exist separately but no combined
+    /// BoldItalic face exists: the two toggles must act as an exclusive
+    /// switcher (enabling one clears the other).
+    pub fn is_exclusive(self) -> bool {
+        self.has_bold && self.has_italic && !self.has_bold_italic
+    }
+}
+
+/// Bold/Italic availability for a family.
+///
+/// The bundled faces are scanned once with cosmic-text's font database (the
+/// same bytes registered with GPUI's text system). System families have no
+/// face inventory exposed by GPUI, so they report full support optimistically
+/// (the legacy behavior for not-yet-loaded families). `None` (the generic UI
+/// default) also reports full support.
+pub fn font_support(family: Option<&str>) -> FontSupport {
+    let Some(family) = family.map(str::trim).filter(|family| !family.is_empty()) else {
+        return FontSupport::full();
+    };
+    bundled_font_support(family).unwrap_or_else(FontSupport::full)
+}
+
+fn bundled_font_support(family: &str) -> Option<FontSupport> {
+    use cosmic_text::fontdb::{Database, Style};
+
+    static SUPPORT: OnceLock<HashMap<String, FontSupport>> = OnceLock::new();
+    let support = SUPPORT.get_or_init(|| {
+        let mut database = Database::new();
+        for bytes in BUNDLED_FONT_FACES {
+            database.load_font_data(bytes.to_vec());
+        }
+        let mut support: HashMap<String, FontSupport> = HashMap::new();
+        for face in database.faces() {
+            let bold = face.weight.0 >= 600;
+            let italic = matches!(face.style, Style::Italic | Style::Oblique);
+            for (name, _) in &face.families {
+                let entry = support.entry(name.to_lowercase()).or_insert(FontSupport {
+                    has_bold: false,
+                    has_italic: false,
+                    has_bold_italic: false,
+                });
+                entry.has_bold |= bold;
+                entry.has_italic |= italic;
+                entry.has_bold_italic |= bold && italic;
+            }
+        }
+        support
+    });
+    support.get(&family.to_lowercase()).copied()
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -226,5 +297,29 @@ mod tests {
         assert_eq!(entry_font_family(&style), ANIME_ACE_FAMILY);
         style.font_family = Some("Komika Boo".to_string());
         assert_eq!(entry_font_family(&style), "Komika Boo");
+    }
+
+    /// SP-09/ST-18: the bundled face inventory gates Bold/Italic and the
+    /// exclusive switcher; families without an inventory stay optimistic.
+    #[test]
+    fn bundled_faces_gate_bold_and_italic_support() {
+        let anime = bundled_font_support("Anime Ace").expect("bundled Anime Ace");
+        assert!(anime.has_bold && anime.has_italic);
+        assert!(
+            anime.is_exclusive(),
+            "Anime Ace has no combined BoldItalic face"
+        );
+        let augie = bundled_font_support("augie").expect("bundled augie");
+        assert!(!augie.has_bold && !augie.has_italic);
+        let boo = bundled_font_support("Komika Boo").expect("bundled Komika Boo");
+        assert!(!boo.has_bold && !boo.has_italic);
+        let fuzzy = bundled_font_support("Fuzzy Bubbles").expect("bundled Fuzzy Bubbles");
+        assert!(fuzzy.has_bold && !fuzzy.has_italic);
+        let hand = bundled_font_support("Komika Hand").expect("bundled Komika Hand");
+        assert!(hand.has_bold && hand.has_italic && hand.has_bold_italic);
+        assert!(!hand.is_exclusive());
+        assert_eq!(font_support(Some("Arial")), FontSupport::full());
+        assert_eq!(font_support(None), FontSupport::full());
+        assert_eq!(font_support(Some("  ")), FontSupport::full());
     }
 }

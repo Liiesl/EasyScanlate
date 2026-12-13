@@ -1046,14 +1046,51 @@ impl StylingPanel {
         self.mutate_working(|s| s.font_family = Some(name), cx);
     }
 
+    /// Bold toggle (legacy `handle_bold`): enabling needs a Bold
+    /// face; families with Bold + Italic but no combined BoldItalic
+    /// face act as an exclusive switcher (enabling Bold clears
+    /// Italic). Clearing is always allowed, and the stored flag is
+    /// kept on unsupported families (the disabled segment stays
+    /// selected, matching Iced's auto-detected value).
     pub(crate) fn toggle_bold(&mut self, cx: &mut Context<Self>) {
         let next = !self.working.bold;
-        self.mutate_working(|s| s.bold = next, cx);
+        let support = crate::fonts::font_support(Some(crate::fonts::entry_font_family(
+            &self.working,
+        )));
+        if next && !support.has_bold {
+            return;
+        }
+        let clear_italic = next && support.is_exclusive();
+        self.mutate_working(
+            |s| {
+                s.bold = next;
+                if clear_italic {
+                    s.italic = false;
+                }
+            },
+            cx,
+        );
     }
 
+    /// Italic toggle (see `toggle_bold`).
     pub(crate) fn toggle_italic(&mut self, cx: &mut Context<Self>) {
         let next = !self.working.italic;
-        self.mutate_working(|s| s.italic = next, cx);
+        let support = crate::fonts::font_support(Some(crate::fonts::entry_font_family(
+            &self.working,
+        )));
+        if next && !support.has_italic {
+            return;
+        }
+        let clear_bold = next && support.is_exclusive();
+        self.mutate_working(
+            |s| {
+                s.italic = next;
+                if clear_bold {
+                    s.bold = false;
+                }
+            },
+            cx,
+        );
     }
 
     pub(crate) fn set_text_align(&mut self, align: TextAlign, cx: &mut Context<Self>) {
@@ -1592,12 +1629,17 @@ impl Render for StylingPanel {
 mod tests {
     use easyscanlate_model::{EntrySource, EntryStyle, ImageId, ModelEvent, NewEntry, Project, Quad};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Entity, Subscription, TestAppContext, VisualTestContext};
+    use gpui_kit::{
+        AppContext as _, Entity, Modifiers, Subscription, TestAppContext, TextRun, VisualTestContext,
+        font, hsla, px,
+    };
 
     use easyscanlate_settings::InpaintBackend;
 
+    use super::font::STYLING_FONT_PICKER_SELECTOR;
     use super::sections::{
-        STYLING_ALIGN_GROUP_SELECTOR, STYLING_CASE_GROUP_SELECTOR, STYLING_FORMAT_GROUP_SELECTOR,
+        STYLING_ALIGN_GROUP_SELECTOR, STYLING_BOLD_SLOT_SELECTOR, STYLING_CASE_GROUP_SELECTOR,
+        STYLING_FORMAT_GROUP_SELECTOR, STYLING_ITALIC_SLOT_SELECTOR, face_tooltip,
     };
     use super::{HexField, NumberField, StylingPanel, fmt_num, normalize_angle};
     use crate::bootstrap::init_app;
@@ -2161,5 +2203,136 @@ mod tests {
         assert_eq!(normalize_angle(450.0), 90.0);
         assert_eq!(normalize_angle(-90.0), 270.0);
         assert_eq!(normalize_angle(360.0), 0.0);
+    }
+
+    /// SP-09: the disabled segment explains the missing face with the
+    /// legacy wording, including the stored auto-detected value.
+    #[test]
+    fn face_tooltips_match_the_legacy_wording() {
+        assert_eq!(
+            face_tooltip("Bold", "augie", false),
+            "Bold not available in augie"
+        );
+        assert_eq!(
+            face_tooltip("Italic", "augie", true),
+            "Italic not available in augie — showing detected value"
+        );
+    }
+
+    /// SP-09 interaction: bundled faces gate the Bold/Italic segments.
+    /// Anime Ace has both faces but no BoldItalic, so it acts as an
+    /// exclusive switcher; augie ships only a regular face, so its
+    /// stored flags stay selected while the disabled segments ignore
+    /// clicks (legacy `handle_bold`/`handle_italic`).
+    #[gpui_kit::test]
+    fn bold_italic_segments_gate_on_the_family_faces(cx: &mut TestAppContext) {
+        let (model, _image, ids) = model_with_two_entries(cx);
+        let (panel, mut vcx) = panel_on(cx, model);
+        draw(&mut vcx);
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[0]), cx));
+        draw(&mut vcx);
+
+        let click = |vcx: &mut VisualTestContext, selector: &'static str| {
+            let bounds = vcx.debug_bounds(selector).expect("segment is drawn");
+            vcx.simulate_click(bounds.center(), Modifiers::default());
+        };
+
+        // Default family: Anime Ace has Bold and Italic but no
+        // BoldItalic face, so enabling one clears the other.
+        click(&mut vcx, STYLING_ITALIC_SLOT_SELECTOR);
+        draw(&mut vcx);
+        let style = panel.update(cx, |panel, _cx| panel.working_style().clone());
+        assert!(style.italic && !style.bold, "italic enables alone");
+        click(&mut vcx, STYLING_BOLD_SLOT_SELECTOR);
+        draw(&mut vcx);
+        let style = panel.update(cx, |panel, _cx| panel.working_style().clone());
+        assert!(
+            style.bold && !style.italic,
+            "the exclusive switcher clears italic when bold turns on"
+        );
+
+        // augie has one regular face: the stored Bold stays
+        // selected after the family switch, and both segments are
+        // disabled (a click cannot enable the missing face).
+        panel.update(cx, |panel, cx| panel.set_font_family("augie".to_string(), cx));
+        draw(&mut vcx);
+        assert!(
+            panel.update(cx, |panel, _cx| panel.working_style().bold),
+            "the auto-detected flag survives a switch to a family without Bold"
+        );
+        panel.update(cx, |panel, cx| panel.toggle_bold(cx));
+        assert!(!panel.update(cx, |panel, _cx| panel.working_style().bold));
+        click(&mut vcx, STYLING_BOLD_SLOT_SELECTOR);
+        draw(&mut vcx);
+        assert!(
+            !panel.update(cx, |panel, _cx| panel.working_style().bold),
+            "the disabled Bold segment refuses to enable the missing face"
+        );
+        click(&mut vcx, STYLING_ITALIC_SLOT_SELECTOR);
+        draw(&mut vcx);
+        assert!(
+            !panel.update(cx, |panel, _cx| panel.working_style().italic),
+            "the disabled Italic segment refuses to enable the missing face"
+        );
+    }
+
+    /// SP-09 visual: each open picker row shapes its family name in
+    /// that family's own face (the closed field keeps the UI font).
+    /// The kit's searchable row hook makes this measurable: a preview
+    /// row is as wide as the family-shaped title, which the bundled
+    /// comic faces do not share with the UI font.
+    #[gpui_kit::test]
+    fn font_picker_rows_preview_each_family_in_its_own_face(cx: &mut TestAppContext) {
+        let (model, _image, ids) = model_with_two_entries(cx);
+        let (panel, mut vcx) = panel_on(cx, model);
+        draw(&mut vcx);
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[0]), cx));
+        draw(&mut vcx);
+
+        let trigger = vcx
+            .debug_bounds(STYLING_FONT_PICKER_SELECTOR)
+            .expect("the font picker is drawn");
+        vcx.simulate_click(trigger.center(), Modifiers::default());
+        draw(&mut vcx);
+        draw(&mut vcx);
+        assert!(
+            panel.read_with(&*vcx, |panel, cx| {
+                panel.controls.font_combobox.read(cx).is_open()
+            }),
+            "clicking the picker opens the grouped font list"
+        );
+
+        let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
+        // The kit's searchable rows use text_sm for the medium size.
+        let row_size = rem * 0.875;
+        for (family, selector) in [
+            ("Anime Ace", "styling-font-row-Anime Ace"),
+            ("augie", "styling-font-row-augie"),
+        ] {
+            let row = vcx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{family} preview row is drawn"));
+            let expected = vcx.update(|window, _cx| {
+                let run = TextRun {
+                    len: family.len(),
+                    font: font(family),
+                    color: hsla(0.0, 0.0, 0.0, 1.0),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                f32::from(
+                    window
+                        .text_system()
+                        .shape_line(family.into(), px(row_size), &[run], None)
+                        .width(),
+                )
+            });
+            let actual = f32::from(row.size.width);
+            assert!(
+                (actual - expected).abs() <= 1.5,
+                "{family} row width {actual}px matches its own face ({expected}px)"
+            );
+        }
     }
 }
