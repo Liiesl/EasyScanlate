@@ -6,6 +6,7 @@ description = "GPUI Settings feature for EasyScanlate"
 publish = false
 
 [features]
+default = ["ocr", "file-assoc"]
 test-support = []
 ocr = ["easyscanlate-project/ocr"]
 file-assoc = ["easyscanlate-app-kit/file-assoc", "easyscanlate-project/file-assoc"]
