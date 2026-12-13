@@ -287,6 +287,7 @@ These are **not** counted as lazy divergence. They are recorded so future parity
 | Kit Popover instead of a draggable picker window | Plan §8.7 chose Popover | No floating-window drag/position persistence; compounds SP-04/SP-12 but is not itself a bug. |
 | Settings store/GPUI entity, settings snapshot plumbing | ADR-0001 D7 | No visual effect by itself. |
 | Update service/window persistence/focus semantics | P7 | Covered by P7 #248 manual pass; no new visual gap. |
+| UI font-size Shift step (ST-14) | Kit `NumberInput` steps by a fixed value; its step strategy receives no keyboard modifiers | Shift+step still moves one point instead of five. The control is otherwise the legacy typed/stepped NumberInput (8..=30, step 1, typed values clamp). |
 
 ---
 
