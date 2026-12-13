@@ -177,7 +177,7 @@ pub const NOT_CONNECTED: &str = "Not connected";
 /// The last-four style mask for status lines (legacy mask_key parity, char-safe): long keys show
 /// their first six and last four characters around an ellipsis, shorter keys show a fixed bullet
 /// mask. Never returns the full key.
-pub(crate) fn mask_key(key: &str) -> String {
+pub fn mask_key(key: &str) -> String {
     let chars: Vec<char> = key.chars().collect();
     if chars.len() > 8 {
         let head: String = chars[..6].iter().collect();
@@ -191,7 +191,7 @@ pub(crate) fn mask_key(key: &str) -> String {
 /// Legacy status wording for one provider row: "Not connected", "Connected \u{00B7} {masked key}"
 /// for cloud/custom, or "Connected \u{00B7} Local [\u{00B7} {base URL}]" for local providers
 /// (falling back to the catalog endpoint).
-pub(crate) fn connection_status(id: &str, connection: Option<&Connection>) -> String {
+pub fn connection_status(id: &str, connection: Option<&Connection>) -> String {
     let Some(connection) = connection else {
         return NOT_CONNECTED.to_string();
     };
