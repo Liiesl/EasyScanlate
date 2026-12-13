@@ -23,14 +23,20 @@
 //!   the owner moves focus into it. Nothing is written to
 //!   the model while the session is open: the draft lives
 //!   only in the TextareaState (single-writer rule).
-//! - commit (Enter / PressEnter, or blur): the owner takes
-//!   the session out, restores focus, and calls commit,
-//!   which writes the draft through ProjectModel exactly
-//!   once (see commit). A draft equal to the seed is a
-//!   silent no-op: no model event, no dirty change.
-//! - cancel (Escape): the owner takes the session out,
-//!   restores focus, and drops it. The model is untouched;
-//!   the seeded text stands.
+//! - commit (Ctrl+Enter / secondary PressEnter, Escape, or
+//!   blur): the owner takes the session out, restores focus,
+//!   and calls commit, which writes the draft through
+//!   ProjectModel exactly once (see commit). A draft equal
+//!   to the seed is a silent no-op: no model event, no dirty
+//!   change.
+//! - newline (Enter or Shift+Enter): the textarea inserts a
+//!   line break and the session stays open, matching the
+//!   Iced editor binding (ui/src/main_area/edit.rs:88-93 and
+//!   ui/src/panel/results.rs:78-97: Enter edits, Escape or
+//!   Ctrl+Enter commit).
+//! - cancel: only external invalidation drops a session
+//!   uncommitted. The model is untouched; the seeded text
+//!   stands.
 //! - external invalidation: if the bound entry leaves the
 //!   owner's snapshot (deleted, project replaced), the
 //!   owner drops the session without committing. GPUI's
@@ -75,9 +81,9 @@ use crate::features::project::model::ProjectModel;
 /// from the model, the entry it edits, and the focus target
 /// to restore on close. At most one exists per surface at
 /// any time; the owner holds it in an Option and takes it
-/// out to close (commit or cancel), so a late Blur or
-/// PressEnter event after close finds no session and is a
-/// no-op (the owner guards on the Option).
+/// out to close (commit or invalidation), so a late Blur
+/// or secondary PressEnter event after close finds no
+/// session and is a no-op (the owner guards on the Option).
 pub(crate) struct PanelEditSession {
     /// Entry being edited, by stable id (never an index).
     entry: EntryId,
@@ -92,9 +98,10 @@ pub(crate) struct PanelEditSession {
     /// handle). Retained for the session's whole life.
     restore_handle: FocusHandle,
     /// The owner's subscriptions for this state's commit
-    /// signals (InputEvent PressEnter/Blur plus the direct
-    /// on_blur guard), retained so dropping the session
-    /// unsubscribes. Set by the owner right after open().
+    /// signals (a secondary InputEvent PressEnter, or Blur,
+    /// plus the direct on_blur guard), retained so dropping
+    /// the session unsubscribes. Set by the owner right after
+    /// open().
     subscriptions: Vec<Subscription>,
 }
 
@@ -102,10 +109,11 @@ impl PanelEditSession {
     /// Create a session for entry seeded with seed_text:
     /// builds the TextareaState outside render, selects all
     /// of the seed (legacy open behaviour), and retains
-    /// restore_handle for close. Enter submits
-    /// (submit_on_enter) instead of inserting a newline;
-    /// multi-line content arrives by paste and auto-grows
-    /// to the configured row cap.
+    /// restore_handle for close. Enter inserts a newline
+    /// (submit_on_enter is off, matching Iced); the owner's
+    /// secondary PressEnter (Ctrl+Enter) / Escape / blur
+    /// close paths commit. The editor auto-grows to the
+    /// configured row cap.
     pub(crate) fn open(
         entry: EntryId,
         seed_text: &str,
@@ -117,7 +125,7 @@ impl PanelEditSession {
             TextareaState::new(window, cx)
                 .default_value(seed_text)
                 .auto_grow(1, 6)
-                .submit_on_enter(true)
+                .submit_on_enter(false)
         });
         state.update(cx, |state, cx| state.select_all(window, cx));
         Self {

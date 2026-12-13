@@ -100,8 +100,9 @@
 //! lands in edit.rs (#131): one retained PanelEditSession
 //! owned by this panel, opened on a single press of the
 //! Edit-mode text box (the legacy current-box press,
-//! RES-07 #384), Enter commits / Escape cancels / blur
-//! commits, focus restores to this panel's handle. The
+//! RES-07 #384), Enter inserts a newline, Escape or
+//! Ctrl+Enter commit, blur commits, and focus restores to
+//! this panel's handle. The
 //! row shows mode-specific content: the selected profile's
 //! name and display text in Edit mode, and the legacy dual
 //! base/target columns in Translate mode (RES-01, #380).
@@ -1569,17 +1570,18 @@ impl ResultsPanel {
     /// a Tab stop; rows themselves are not focus targets.
     fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         // While an edit session is open the textarea owns
-        // the keyboard (caret keys, Enter commit, Escape
-        // cancel - see edit.rs); panel navigation stands
-        // down so arrows never move selection mid-edit. The
-        // exception is focus resting on this panel root
-        // itself (clicked panel chrome): Enter/Escape at
-        // panel level still commit/cancel the open draft
-        // instead of landing on a dead keyboard.
+        // the keyboard (caret keys, Enter newline, Ctrl+Enter
+        // or Escape commit - see edit.rs); panel navigation
+        // stands down so arrows never move selection
+        // mid-edit. The exception is focus resting on this
+        // panel root itself (clicked panel chrome):
+        // Enter/Escape at panel level still commit the open
+        // draft instead of landing on a dead keyboard.
         if self.edit_session.is_some() {
             match event.keystroke.key.as_str() {
-                "escape" => self.cancel_edit_session_deferred(cx),
-                "enter" | "return" => self.commit_edit_session_deferred(cx),
+                "escape" | "enter" | "return" => {
+                    self.commit_edit_session_deferred(cx);
+                }
                 _ => {}
             }
             return;
