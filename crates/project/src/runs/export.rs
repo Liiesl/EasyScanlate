@@ -1146,7 +1146,7 @@ impl ExportRun {
     /// changing the Running status, so a test can render and cancel the shell card
     /// deterministically instead of racing the producer's page results. Dropping the task closes
     /// the bridge receiver, which stops the producer at its next send.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn hold_for_test(&mut self) {
         self.task = None;
         self.cancel = None;

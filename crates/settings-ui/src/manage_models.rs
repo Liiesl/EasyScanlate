@@ -241,7 +241,7 @@ impl ManageModelsDialog {
     }
 
     /// Whether this dialog is currently open on the Root layer.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn is_open(&self) -> bool {
         self.dialog_id.is_some()
     }
