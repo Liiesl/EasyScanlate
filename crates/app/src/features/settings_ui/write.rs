@@ -106,20 +106,21 @@ mod tests {
         let probe = cx.new(move |cx| {
             let changed = Rc::new(Cell::new(0u64));
             let counter = changed.clone();
-            let subscription =
-                cx.subscribe(&settings_in_probe, move |_, _, event: &SettingsStateEvent, _cx| {
+            let subscription = cx.subscribe(
+                &settings_in_probe,
+                move |_, _, event: &SettingsStateEvent, _cx| {
                     if matches!(event, SettingsStateEvent::Changed { .. }) {
                         counter.set(counter.get() + 1);
                     }
-                });
+                },
+            );
             Probe {
                 changed,
                 _subscription: subscription,
             }
         });
-        let changed_count = |cx: &mut TestAppContext| {
-            probe.read_with(cx, |probe, _cx| probe.changed.get())
-        };
+        let changed_count =
+            |cx: &mut TestAppContext| probe.read_with(cx, |probe, _cx| probe.changed.get());
 
         // A changed value commits exactly once: revision 1, one
         // Changed emission, persisted store updated.

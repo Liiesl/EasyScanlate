@@ -142,7 +142,12 @@ fn rasterize_aurora_rgba(
                 .round()
                 .clamp(0.0, 255.0) as u8
         };
-        let pixel = [blend(source[0], br), blend(source[1], bg), blend(source[2], bb), 255];
+        let pixel = [
+            blend(source[0], br),
+            blend(source[1], bg),
+            blend(source[2], bb),
+            255,
+        ];
         let mut out = vec![0u8; total * 4];
         for px in out.chunks_exact_mut(4) {
             px.copy_from_slice(&pixel);
@@ -490,10 +495,7 @@ mod tests {
         assert_eq!(blob_positions(0), Vec::new());
         assert_eq!(blob_positions(1), vec![(0.5, 0.5)]);
         assert_eq!(blob_positions(2), vec![(0.0, 0.0), (1.0, 1.0)]);
-        assert_eq!(
-            blob_positions(3),
-            vec![(0.0, 0.0), (1.0, 0.0), (0.5, 1.0)]
-        );
+        assert_eq!(blob_positions(3), vec![(0.0, 0.0), (1.0, 0.0), (0.5, 1.0)]);
         assert_eq!(
             blob_positions(4),
             vec![(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
@@ -542,7 +544,12 @@ mod tests {
         assert!(out.chunks_exact(4).all(|px| px[3] == 255));
         // Corner sits on blob 1's center (start alpha ~180/255);
         // center accumulates two weak tails; both are above base.
-        assert!(at(0, 0) > at(16, 16) + 50, "corner {} center {}", at(0, 0), at(16, 16));
+        assert!(
+            at(0, 0) > at(16, 16) + 50,
+            "corner {} center {}",
+            at(0, 0),
+            at(16, 16)
+        );
         assert!(at(16, 16) > 0);
     }
 
@@ -617,9 +624,11 @@ mod tests {
                 "tiny size for {w}x{h}"
             );
             let generations = cache.generation_count();
-            viz.draw(point(px(0.), px(0.)), size(px(w as f32), px(h as f32)), |_, _| {
-                AuroraBackdrop::new(Some(std::sync::Arc::clone(&image)), hsla(BASE))
-            });
+            viz.draw(
+                point(px(0.), px(0.)),
+                size(px(w as f32), px(h as f32)),
+                |_, _| AuroraBackdrop::new(Some(std::sync::Arc::clone(&image)), hsla(BASE)),
+            );
             // Paint consumed the cached Arc only: no regeneration,
             // hence no raster allocation on this frame.
             assert_eq!(cache.generation_count(), generations);

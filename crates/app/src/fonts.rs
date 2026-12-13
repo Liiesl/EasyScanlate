@@ -264,7 +264,10 @@ mod tests {
         let primary = text_system.resolve_font(&entry_font);
         let line = shape(&text_system, "안녕하세요", entry_font);
 
-        assert!(line.width() > px(0.0), "Hangul must shape to non-zero width");
+        assert!(
+            line.width() > px(0.0),
+            "Hangul must shape to non-zero width"
+        );
         assert!(
             line.runs.iter().any(|run| run.font_id != primary),
             "Hangul must shape through the fallback face, not the Latin primary"

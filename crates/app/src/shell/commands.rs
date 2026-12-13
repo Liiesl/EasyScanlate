@@ -185,11 +185,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
             (9, "ctrl-9"),
         ] {
             if let Some(selection) = tab_select_for_number(number) {
-                cx.bind_keys([KeyBinding::new(
-                    key,
-                    SelectTab { selection },
-                    Some(context),
-                )]);
+                cx.bind_keys([KeyBinding::new(key, SelectTab { selection }, Some(context))]);
             }
         }
     }
@@ -251,7 +247,10 @@ impl AppShell {
             cx.propagate();
             return;
         }
-        if let Some(id) = self.active_document_ix().and_then(|ix| self.document_tab_id(ix)) {
+        if let Some(id) = self
+            .active_document_ix()
+            .and_then(|ix| self.document_tab_id(ix))
+        {
             self.close_document_tab(id, cx);
             self.open_close_dialog_now(window, cx);
         }
@@ -330,7 +329,6 @@ impl AppShell {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use gpui_kit::TestAppContext;
@@ -344,7 +342,10 @@ mod tests {
     use crate::shell::state::ActiveView;
 
     fn startup() -> PreflightOutcome {
-        PreflightOutcome { initial_mmtl_path: None, ipc_listener: None }
+        PreflightOutcome {
+            initial_mmtl_path: None,
+            ipc_listener: None,
+        }
     }
 
     /// Ctrl+1 is Home, ctrl+2..9 are projects 1..8, anything else
@@ -360,7 +361,11 @@ mod tests {
 
     #[test]
     fn tab_policy_counts_selectable_projects() {
-        let policy = ShellTabPolicy { can_close_tab: false, can_close_all_tabs: false, project_tab_count: 2 };
+        let policy = ShellTabPolicy {
+            can_close_tab: false,
+            can_close_all_tabs: false,
+            project_tab_count: 2,
+        };
         assert!(policy.can_open_project_tab(0));
         assert!(policy.can_open_project_tab(1));
         assert!(!policy.can_open_project_tab(2));
@@ -397,22 +402,49 @@ mod tests {
         create_document_tabs(cx, &shell_focus, 2);
         assert_eq!(shell.read_with(cx, |s, _cx| s.document_tab_count()), 2);
         // The newest tab is active after creation.
-        assert_eq!(shell.read_with(cx, |s, _cx| s.active_document_ix()), Some(1));
+        assert_eq!(
+            shell.read_with(cx, |s, _cx| s.active_document_ix()),
+            Some(1)
+        );
 
         cx.update(|window, cx| {
-            shell_focus.dispatch_action(&SelectTab { selection: TabSelect::Project(0) }, window, cx);
+            shell_focus.dispatch_action(
+                &SelectTab {
+                    selection: TabSelect::Project(0),
+                },
+                window,
+                cx,
+            );
         });
         cx.run_until_parked();
-        assert_eq!(shell.read_with(cx, |s, _cx| s.active_view()), ActiveView::Editor);
-        assert_eq!(shell.read_with(cx, |s, _cx| s.active_document_ix()), Some(0));
+        assert_eq!(
+            shell.read_with(cx, |s, _cx| s.active_view()),
+            ActiveView::Editor
+        );
+        assert_eq!(
+            shell.read_with(cx, |s, _cx| s.active_document_ix()),
+            Some(0)
+        );
 
         cx.update(|window, cx| {
-            shell_focus.dispatch_action(&SelectTab { selection: TabSelect::Home }, window, cx);
+            shell_focus.dispatch_action(
+                &SelectTab {
+                    selection: TabSelect::Home,
+                },
+                window,
+                cx,
+            );
         });
         cx.run_until_parked();
-        assert_eq!(shell.read_with(cx, |s, _cx| s.active_view()), ActiveView::Home);
+        assert_eq!(
+            shell.read_with(cx, |s, _cx| s.active_view()),
+            ActiveView::Home
+        );
         // The retained document selection survives the Home detour.
-        assert_eq!(shell.read_with(cx, |s, _cx| s.active_document_ix()), Some(0));
+        assert_eq!(
+            shell.read_with(cx, |s, _cx| s.active_document_ix()),
+            Some(0)
+        );
     }
 
     /// NextTab cycles Home -> project 1 -> project 2 -> Home over
@@ -435,7 +467,10 @@ mod tests {
             cx.update(|window, cx| shell_focus.dispatch_action(&NextTab, window, cx));
             cx.run_until_parked();
             assert_eq!(shell.read_with(cx, |s, _cx| s.active_view()), expected.0);
-            assert_eq!(shell.read_with(cx, |s, _cx| s.active_document_ix()), expected.1);
+            assert_eq!(
+                shell.read_with(cx, |s, _cx| s.active_document_ix()),
+                expected.1
+            );
         }
     }
 
@@ -457,7 +492,13 @@ mod tests {
         cx.update(|window, cx| window.render_frame(cx));
 
         assert_eq!(shell.read_with(cx, |s, _cx| s.document_tab_count()), 1);
-        assert_eq!(shell.read_with(cx, |s, _cx| s.active_document_ix()), Some(0));
-        assert_eq!(shell.read_with(cx, |s, _cx| s.active_view()), ActiveView::Editor);
+        assert_eq!(
+            shell.read_with(cx, |s, _cx| s.active_document_ix()),
+            Some(0)
+        );
+        assert_eq!(
+            shell.read_with(cx, |s, _cx| s.active_view()),
+            ActiveView::Editor
+        );
     }
 }

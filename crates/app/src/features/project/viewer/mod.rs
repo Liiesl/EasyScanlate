@@ -83,8 +83,8 @@ pub mod align;
 pub mod compare;
 pub mod context_menu;
 pub mod element;
-pub mod handles;
 pub mod focus;
+pub mod handles;
 pub mod hit_test;
 pub mod inline_editor;
 pub mod input;
@@ -112,4 +112,3 @@ pub use manual_banner::ManualBanner;
 pub use mode_pill::ModePill;
 pub use patch::SelectedPatch;
 pub use state::ViewerState;
-

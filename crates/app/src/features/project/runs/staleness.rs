@@ -44,7 +44,9 @@ mod tests {
         ExportSnapshot, build_export_plan, export_pages_streaming,
     };
     use super::super::inpaint::{InpaintRun, InpaintRunKind, InpaintRunStatus, ManualSelectionJob};
-    use super::super::ocr::{OcrLineData, OcrPageInput, OcrRun, OcrRunItem, OcrRunPlan, OcrRunStatus, OcrUnit};
+    use super::super::ocr::{
+        OcrLineData, OcrPageInput, OcrRun, OcrRunItem, OcrRunPlan, OcrRunStatus, OcrUnit,
+    };
     use super::super::segment::{SegmentPageInput, SegmentRun, SegmentRunStatus};
     use super::super::style::{StyleClassifier, StyleRun, StyleRunStatus};
     use super::super::translate::{
@@ -205,8 +207,9 @@ mod tests {
     #[gpui_kit::test]
     fn translate_stale_batch_rejected_after_cancel_and_restart(cx: &mut TestAppContext) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
-        let image_id =
-            model.update(cx, |model, cx| model.add_image("page1.png", 100.0, 200.0, cx));
+        let image_id = model.update(cx, |model, cx| {
+            model.add_image("page1.png", 100.0, 200.0, cx)
+        });
         let ids = model
             .update(cx, |model, cx| {
                 model.append_ocr_for_image(image_id, vec![entry("one"), entry("two")], cx)
@@ -261,7 +264,10 @@ mod tests {
         assert!(!stale, "cancelled run's completion is stale after restart");
         assert_eq!(
             run.update(cx, |run, _cx| run.status().clone()),
-            TranslateRunStatus::Running { run_id: 2, total: 2 }
+            TranslateRunStatus::Running {
+                run_id: 2,
+                total: 2
+            }
         );
         assert!(run.update(cx, |run, _cx| run.failures().is_empty()));
         assert_eq!(translation_of(cx, &model, ids[0]), None);
@@ -346,8 +352,9 @@ mod tests {
     #[gpui_kit::test]
     fn ocr_stale_items_rejected_after_cancel_and_restart(cx: &mut TestAppContext) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
-        let image_id =
-            model.update(cx, |model, cx| model.add_image("page1.png", 100.0, 200.0, cx));
+        let image_id = model.update(cx, |model, cx| {
+            model.add_image("page1.png", 100.0, 200.0, cx)
+        });
         let plan = OcrRunPlan::for_pages(&[OcrPageInput {
             image_id,
             path: "page1.png".to_string(),
@@ -388,7 +395,9 @@ mod tests {
 
         // The cancelled run's item arriving after restart is
         // stale: rejected, nothing committed to the model.
-        let stale = run.update(cx, |run, cx| run.on_item(first, ocr_unit("stale copy"), &model, cx));
+        let stale = run.update(cx, |run, cx| {
+            run.on_item(first, ocr_unit("stale copy"), &model, cx)
+        });
         assert!(!stale, "cancelled run's item is stale after restart");
         assert_eq!(visible_texts(cx, &model, image_id), Vec::<String>::new());
         assert!(matches!(
@@ -397,10 +406,14 @@ mod tests {
         ));
 
         // The current run's item commits and finalizes the run.
-        let accepted =
-            run.update(cx, |run, cx| run.on_item(second, ocr_unit("current"), &model, cx));
+        let accepted = run.update(cx, |run, cx| {
+            run.on_item(second, ocr_unit("current"), &model, cx)
+        });
         assert!(accepted, "current run's item is accepted");
-        assert_eq!(visible_texts(cx, &model, image_id), vec!["current".to_string()]);
+        assert_eq!(
+            visible_texts(cx, &model, image_id),
+            vec!["current".to_string()]
+        );
 
         // Cancelling the finished state is a no-op status-wise,
         // but still sets the second producer's flag.
@@ -427,15 +440,18 @@ mod tests {
     #[gpui_kit::test]
     fn segment_stale_grid_rejected_after_cancel_and_restart(cx: &mut TestAppContext) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
-        model.update(cx, |model, cx| model.add_image("page1.png", 600.0, 600.0, cx));
+        model.update(cx, |model, cx| {
+            model.add_image("page1.png", 600.0, 600.0, cx)
+        });
         let run = cx.new(|_| SegmentRun::new());
         let (dispatch, handle) = dispatch_pair();
 
         // A weight-4 job for another owner occupies the pool, so
         // both segment runs stay queued behind it: no segment
         // producer thread (and no engine build) ever spawns.
-        let (blocker_guard, gate_tx, done_rx) =
-            run.update(cx, |_run, cx| submit_gated_blocker(cx, &dispatch, OwnerId(99)));
+        let (blocker_guard, gate_tx, done_rx) = run.update(cx, |_run, cx| {
+            submit_gated_blocker(cx, &dispatch, OwnerId(99))
+        });
 
         let pages = vec![SegmentPageInput {
             path: "page1.png".to_string(),
@@ -499,10 +515,7 @@ mod tests {
             run.apply_grid_result(second, Ok((0, Vec::new())), &model, cx)
         });
         assert!(accepted, "current run's grid is accepted");
-        assert_eq!(
-            run.update(cx, |run, _cx| run.pending()),
-            pending_before - 1
-        );
+        assert_eq!(run.update(cx, |run, _cx| run.pending()), pending_before - 1);
 
         // The single 600x600 page plans exactly one grid, so
         // the accepted apply completed run 2; a cancel after
@@ -525,7 +538,7 @@ mod tests {
         // Drop the blocker: queue weight frees synchronously
         // on guard drop, then the gated blocker producer
         // exits when released (no leaked thread).
-        
+
         drop(blocker_guard);
         assert_eq!(handle.lock().queue.used_weight(), 0, "weight freed");
         let _ = gate_tx.send(());
@@ -536,7 +549,9 @@ mod tests {
     #[gpui_kit::test]
     fn segment_start_is_unavailable_without_the_feature(cx: &mut TestAppContext) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
-        model.update(cx, |model, cx| model.add_image("page1.png", 600.0, 600.0, cx));
+        model.update(cx, |model, cx| {
+            model.add_image("page1.png", 600.0, 600.0, cx)
+        });
         let run = cx.new(|_| SegmentRun::new());
         let (dispatch, _handle) = dispatch_pair();
         let pages = vec![SegmentPageInput {
@@ -593,10 +608,13 @@ mod tests {
     #[gpui_kit::test]
     fn style_stale_outcome_rejected_after_cancel_and_restart(cx: &mut TestAppContext) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
-        let image_id =
-            model.update(cx, |model, cx| model.add_image("page1.png", 100.0, 200.0, cx));
+        let image_id = model.update(cx, |model, cx| {
+            model.add_image("page1.png", 100.0, 200.0, cx)
+        });
         let ids = model
-            .update(cx, |model, cx| model.append_ocr_for_image(image_id, vec![entry("one")], cx))
+            .update(cx, |model, cx| {
+                model.append_ocr_for_image(image_id, vec![entry("one")], cx)
+            })
             .expect("entry appended");
         let entry_id = ids[0];
         let run = cx.new(|_| StyleRun::new());
@@ -683,8 +701,9 @@ mod tests {
     #[gpui_kit::test]
     fn inpaint_stale_outcome_rejected_after_cancel_and_restart(cx: &mut TestAppContext) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
-        let image_id =
-            model.update(cx, |model, cx| model.add_image("page0.png", 200.0, 100.0, cx));
+        let image_id = model.update(cx, |model, cx| {
+            model.add_image("page0.png", 200.0, 100.0, cx)
+        });
         let cache = cx.new(|_| PageCache::new());
         let run = {
             let model = model.clone();
@@ -698,8 +717,9 @@ mod tests {
         // runs, so no inpaint producer thread ever spawns.
         // Fresh dispatch queue ids are sequential: blocker=1,
         // first phase=2, second phase=3.
-        let (blocker_guard, gate_tx, done_rx) =
-            run.update(cx, |_run, cx| submit_gated_blocker(cx, &dispatch, OwnerId(99)));
+        let (blocker_guard, gate_tx, done_rx) = run.update(cx, |_run, cx| {
+            submit_gated_blocker(cx, &dispatch, OwnerId(99))
+        });
 
         let first = run
             .update(cx, |run, cx| {
@@ -806,7 +826,9 @@ mod tests {
         // assertion below is driven synchronously through the
         // record seams and is independent of producer timing.
         let plan1 = model
-            .update(cx, |model, _cx| build_export_plan(model.project(), &cache, &folder1))
+            .update(cx, |model, _cx| {
+                build_export_plan(model.project(), &cache, &folder1)
+            })
             .expect("first plan builds");
         let first = run
             .update(cx, |run, cx| run.start(plan1, cx))
@@ -829,7 +851,9 @@ mod tests {
         );
 
         let plan2 = model
-            .update(cx, |model, _cx| build_export_plan(model.project(), &cache, &folder2))
+            .update(cx, |model, _cx| {
+                build_export_plan(model.project(), &cache, &folder2)
+            })
             .expect("second plan builds");
         let second = run
             .update(cx, |run, cx| run.start(plan2, cx))
@@ -923,7 +947,10 @@ mod tests {
             },
         );
         assert!(seen.is_empty(), "cancelled loop emits nothing: {seen:?}");
-        assert!(!out0.exists() && !out1.exists(), "cancelled loop writes nothing");
+        assert!(
+            !out0.exists() && !out1.exists(),
+            "cancelled loop writes nothing"
+        );
 
         // Uncancelled: every page emits exactly one result, in
         // order, still without touching the filesystem.
@@ -962,8 +989,9 @@ mod tests {
     #[gpui_kit::test]
     fn pipeline_stale_stage_rejected_after_cancel_and_restart(cx: &mut TestAppContext) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
-        let image_id =
-            model.update(cx, |model, cx| model.add_image("page1.png", 120.0, 160.0, cx));
+        let image_id = model.update(cx, |model, cx| {
+            model.add_image("page1.png", 120.0, 160.0, cx)
+        });
         let cache = cx.new(|_| PageCache::new());
         let ocr_run = cx.new(|_| OcrRun::new());
         let segment_run = cx.new(|_| SegmentRun::new());

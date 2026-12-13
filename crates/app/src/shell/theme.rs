@@ -452,8 +452,7 @@ impl AuroraSettings {
     /// Read the theme-relevant fields from the shared settings store.
     pub(crate) fn from_store() -> Self {
         easyscanlate_settings::get(|s| Self {
-            color: parse_hex_color(&s.aurora_color)
-                .unwrap_or(DEFAULT_AURORA_COLOR),
+            color: parse_hex_color(&s.aurora_color).unwrap_or(DEFAULT_AURORA_COLOR),
             blob_count: s.aurora_blob_count.clamp(1, 5),
             is_dark: s.aurora_is_dark,
             schema: AuroraSchema::from_index(s.aurora_schema),
@@ -475,17 +474,10 @@ impl AuroraSettings {
 /// `AuroraConfig::from_hex`. Returns None for malformed input.
 pub(crate) fn parse_hex_color(input: &str) -> Option<[u8; 4]> {
     let s = input.trim().trim_start_matches('#');
-    let byte = |range: std::ops::Range<usize>| {
-        u8::from_str_radix(&s[range], 16).ok()
-    };
+    let byte = |range: std::ops::Range<usize>| u8::from_str_radix(&s[range], 16).ok();
     match s.len() {
         6 => Some([byte(0..2)?, byte(2..4)?, byte(4..6)?, 255]),
-        8 => Some([
-            byte(0..2)?,
-            byte(2..4)?,
-            byte(4..6)?,
-            byte(6..8)?,
-        ]),
+        8 => Some([byte(0..2)?, byte(2..4)?, byte(4..6)?, byte(6..8)?]),
         _ => None,
     }
 }
@@ -583,8 +575,7 @@ pub(crate) fn generate_aurora_palette(
                     if i == 0 {
                         0
                     } else {
-                        let mut shift =
-                            ((i + 1).div_ceil(2) as i32) * step;
+                        let mut shift = ((i + 1).div_ceil(2) as i32) * step;
                         if i % 2 == 0 {
                             shift = -shift;
                         }
@@ -660,10 +651,7 @@ pub(crate) fn aurora_accent_color(main_color: [u8; 4], is_dark: bool) -> [u8; 4]
 
 /// Port of legacy `aurora_accent_hover`: lighten in dark mode, darken
 /// in light mode.
-pub(crate) fn aurora_accent_hover_color(
-    main_color: [u8; 4],
-    is_dark: bool,
-) -> [u8; 4] {
+pub(crate) fn aurora_accent_hover_color(main_color: [u8; 4], is_dark: bool) -> [u8; 4] {
     let accent = aurora_accent_color(main_color, is_dark);
     if is_dark {
         lighten(accent, 0.12)
@@ -675,10 +663,7 @@ pub(crate) fn aurora_accent_hover_color(
 /// Pressed/active variant derived from the hover color (no legacy
 /// source; kit needs a distinct active role): one more small darken
 /// step from hover in both modes.
-pub(crate) fn aurora_accent_active_color(
-    main_color: [u8; 4],
-    is_dark: bool,
-) -> [u8; 4] {
+pub(crate) fn aurora_accent_active_color(main_color: [u8; 4], is_dark: bool) -> [u8; 4] {
     darken(aurora_accent_hover_color(main_color, is_dark), 0.08)
 }
 
@@ -959,9 +944,9 @@ mod tests {
     };
 
     use crate::shell::theme::{
-        FALLBACK_ACCENT_DARK, FALLBACK_ACCENT_LIGHT, INNER_CARD_BG_RGBA, INNER_CARD_BORDER_RGBA,
-        INPUT_BG_RGBA, TAB_INACTIVE_LIGHT_RGBA, TAB_INACTIVE_RGBA, TEXT_LABEL, TEXT_SMALL,
-        AuroraSchema, AuroraSettings, aurora_accent_color, aurora_accent_hover_color,
+        AuroraSchema, AuroraSettings, FALLBACK_ACCENT_DARK, FALLBACK_ACCENT_LIGHT,
+        INNER_CARD_BG_RGBA, INNER_CARD_BORDER_RGBA, INPUT_BG_RGBA, TAB_INACTIVE_LIGHT_RGBA,
+        TAB_INACTIVE_RGBA, TEXT_LABEL, TEXT_SMALL, aurora_accent_color, aurora_accent_hover_color,
         aurora_base_color, aurora_label_color, clamped_font_size, color_to_hsv, design_rems,
         generate_aurora_palette, hsla, hsv_to_color, input_bg, parse_hex_color, row_hover,
         sync_theme, text_selection,
@@ -983,9 +968,7 @@ mod tests {
                 ((c + 0.055) / 1.055).powf(2.4)
             }
         };
-        0.2126 * channel(color[0])
-            + 0.7152 * channel(color[1])
-            + 0.0722 * channel(color[2])
+        0.2126 * channel(color[0]) + 0.7152 * channel(color[1]) + 0.0722 * channel(color[2])
     }
 
     /// WCAG contrast ratio between two opaque colors.
@@ -1120,14 +1103,8 @@ mod tests {
 
     #[test]
     fn hex_parse_round_trips_and_rejects_malformed() {
-        assert_eq!(
-            parse_hex_color("#3b0600"),
-            Some([0x3b, 0x06, 0x00, 255])
-        );
-        assert_eq!(
-            parse_hex_color("3B060080"),
-            Some([0x3b, 0x06, 0x00, 0x80])
-        );
+        assert_eq!(parse_hex_color("#3b0600"), Some([0x3b, 0x06, 0x00, 255]));
+        assert_eq!(parse_hex_color("3B060080"), Some([0x3b, 0x06, 0x00, 0x80]));
         assert_eq!(parse_hex_color("#xyz"), None);
         assert_eq!(parse_hex_color(""), None);
         assert_eq!(parse_hex_color("#12345g"), None);
@@ -1148,23 +1125,18 @@ mod tests {
     fn palette_count_schema_offsets_and_dark_clamp() {
         let main = [0x3b, 0x06, 0x00, 255];
         for count in 1..=5 {
-            let blobs =
-                generate_aurora_palette(main, count, true, AuroraSchema::Analogous);
+            let blobs = generate_aurora_palette(main, count, true, AuroraSchema::Analogous);
             assert_eq!(blobs.len(), count);
         }
         // Schema offsets differ (legacy test).
         let other = [100, 50, 200, 255];
-        let vibrant =
-            generate_aurora_palette(other, 3, false, AuroraSchema::Vibrant);
-        let contrast =
-            generate_aurora_palette(other, 3, false, AuroraSchema::Contrast);
+        let vibrant = generate_aurora_palette(other, 3, false, AuroraSchema::Vibrant);
+        let contrast = generate_aurora_palette(other, 3, false, AuroraSchema::Contrast);
         let (h_vibrant, _, _) = color_to_hsv(vibrant[1]);
         let (h_contrast, _, _) = color_to_hsv(contrast[1]);
         assert_ne!(h_vibrant, h_contrast);
         // Dark-mode blobs keep value at or below the legacy 115 cap.
-        for blob in
-            generate_aurora_palette(other, 5, true, AuroraSchema::Neon)
-        {
+        for blob in generate_aurora_palette(other, 5, true, AuroraSchema::Neon) {
             let (_, _, v) = color_to_hsv(blob);
             assert!(v <= 115, "dark blob value {v} exceeds legacy cap");
         }
@@ -1181,14 +1153,14 @@ mod tests {
         // derivation keeps the hue sector; assert within that bound
         // (circularly) instead of exact equality.
         let diff = (h_before - h_after).abs();
-        assert!(diff <= 1 || diff >= 359, "hue drifted {h_before} -> {h_after}");
+        assert!(
+            diff <= 1 || diff >= 359,
+            "hue drifted {h_before} -> {h_after}"
+        );
 
         let grey = [128, 128, 128, 255];
         assert_eq!(aurora_accent_color(grey, true), FALLBACK_ACCENT_DARK);
-        assert_eq!(
-            aurora_accent_color(grey, false),
-            FALLBACK_ACCENT_LIGHT
-        );
+        assert_eq!(aurora_accent_color(grey, false), FALLBACK_ACCENT_LIGHT);
     }
 
     #[test]
@@ -1203,14 +1175,8 @@ mod tests {
         assert!(luminance(aurora_base_color(main, false)) > 0.7);
 
         // Hover: lighter than accent in dark, darker in light.
-        assert!(
-            luminance(aurora_accent_hover_color(main, true))
-                > luminance(dark_accent)
-        );
-        assert!(
-            luminance(aurora_accent_hover_color(main, false))
-                < luminance(light_accent)
-        );
+        assert!(luminance(aurora_accent_hover_color(main, true)) > luminance(dark_accent));
+        assert!(luminance(aurora_accent_hover_color(main, false)) < luminance(light_accent));
     }
 
     #[gpui_kit::test]
@@ -1234,10 +1200,7 @@ mod tests {
                 // copies into window.rem_size() (coding-guides), and
                 // the semantic typography token derives from it.
                 assert_eq!(theme.font_size, px(size as f32));
-                assert_eq!(
-                    theme.semantic_tokens().typography.md.size,
-                    px(size as f32)
-                );
+                assert_eq!(theme.semantic_tokens().typography.md.size, px(size as f32));
 
                 assert_eq!(theme.mode, settings.theme_mode());
                 assert_eq!(
@@ -1284,10 +1247,7 @@ mod tests {
                     theme.accent, accent,
                     "the hover wash must never stand in for the brand accent"
                 );
-                assert_eq!(
-                    theme.muted_foreground,
-                    hsla(aurora_label_color(is_dark))
-                );
+                assert_eq!(theme.muted_foreground, hsla(aurora_label_color(is_dark)));
                 // Theme::update reconciled colors into tokens.
                 assert_eq!(theme.tokens.primary.color, accent);
                 assert_eq!(theme.tokens.background.color, theme.background);

@@ -82,11 +82,10 @@ impl DockLayoutStore {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("create {}: {e}", parent.display()))?;
         }
-        let json = serde_json::to_vec_pretty(state)
-            .map_err(|e| format!("serialize dock layout: {e}"))?;
+        let json =
+            serde_json::to_vec_pretty(state).map_err(|e| format!("serialize dock layout: {e}"))?;
         let tmp = temp_sibling(&file);
-        std::fs::write(&tmp, &json)
-            .map_err(|e| format!("write {}: {e}", tmp.display()))?;
+        std::fs::write(&tmp, &json).map_err(|e| format!("write {}: {e}", tmp.display()))?;
         if let Err(error) = replace_atomically(&tmp, &file) {
             let _ = std::fs::remove_file(&tmp);
             return Err(error);
@@ -125,12 +124,10 @@ fn temp_sibling(dest: &Path) -> PathBuf {
 /// rename puts the original back.
 fn replace_atomically(tmp: &Path, dest: &Path) -> Result<(), String> {
     if !dest.exists() {
-        return std::fs::rename(tmp, dest)
-            .map_err(|e| format!("write {}: {e}", dest.display()));
+        return std::fs::rename(tmp, dest).map_err(|e| format!("write {}: {e}", dest.display()));
     }
     let backup = temp_sibling(dest);
-    std::fs::rename(dest, &backup)
-        .map_err(|e| format!("write {}: {e}", dest.display()))?;
+    std::fs::rename(dest, &backup).map_err(|e| format!("write {}: {e}", dest.display()))?;
     match std::fs::rename(tmp, dest) {
         Ok(()) => {
             let _ = std::fs::remove_file(&backup);

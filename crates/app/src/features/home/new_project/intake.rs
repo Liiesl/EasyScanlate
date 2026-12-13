@@ -88,10 +88,7 @@ impl NewProjectIntake {
 /// arrive quoted), then trimmed again. Legacy parity:
 /// handle_path_submit used trim_matches for quotes.
 pub(crate) fn clean_path_text(raw: &str) -> String {
-    raw.trim()
-        .trim_matches(['"', '\''])
-        .trim()
-        .to_string()
+    raw.trim().trim_matches(['"', '\'']).trim().to_string()
 }
 
 /// Sort page paths with the workspace natural ordering
@@ -260,10 +257,7 @@ pub(crate) fn destination_file_name(project_name: &str) -> String {
 /// Directory the save-location picker starts in: the first source
 /// image's folder, else the typed path's folder (legacy
 /// handle_location_browse used the first source file's parent).
-pub(crate) fn destination_start_directory(
-    images: &[PathBuf],
-    typed_path: &str,
-) -> Option<PathBuf> {
+pub(crate) fn destination_start_directory(images: &[PathBuf], typed_path: &str) -> Option<PathBuf> {
     if let Some(parent) = images
         .first()
         .and_then(|image| image.parent())
@@ -375,10 +369,7 @@ pub(crate) fn pick_folder(dialog: &mut NewProjectDialog, cx: &mut Context<NewPro
 /// (Load button / Enter in the path field). Empty text is an
 /// immediate field error; resolution runs on the background
 /// executor via spawn_scan.
-pub(crate) fn load_typed_path(
-    dialog: &mut NewProjectDialog,
-    cx: &mut Context<NewProjectDialog>,
-) {
+pub(crate) fn load_typed_path(dialog: &mut NewProjectDialog, cx: &mut Context<NewProjectDialog>) {
     let raw = clean_path_text(&dialog.inputs().path_value(cx));
     if raw.is_empty() {
         dialog.set_field_error(
@@ -404,10 +395,7 @@ pub(crate) fn load_clipboard_path(
     let Some(item) = cx.read_from_clipboard() else {
         dialog.set_field_error(
             NewProjectField::Path,
-            Some(
-                "No path on the clipboard. Copy an image, folder, or path text first."
-                    .into(),
-            ),
+            Some("No path on the clipboard. Copy an image, folder, or path text first.".into()),
             cx,
         );
         return;
@@ -436,10 +424,7 @@ pub(crate) fn load_clipboard_path(
         ClipboardPaths::None => {
             dialog.set_field_error(
                 NewProjectField::Path,
-                Some(
-                    "No path on the clipboard. Copy an image, folder, or path text first."
-                        .into(),
-                ),
+                Some("No path on the clipboard. Copy an image, folder, or path text first.".into()),
                 cx,
             );
         }
@@ -637,7 +622,11 @@ mod tests {
 
     fn setup<'a>(
         cx: &'a mut TestAppContext,
-    ) -> (Entity<NewProjectDialog>, Entity<Recorder>, &'a mut VisualTestContext) {
+    ) -> (
+        Entity<NewProjectDialog>,
+        Entity<Recorder>,
+        &'a mut VisualTestContext,
+    ) {
         cx.update(crate::bootstrap::init_app);
         let (dialog, cx) = cx.add_window_view(|window, cx| {
             NewProjectDialog::new(window, cx, Vec::new(), Vec::new())

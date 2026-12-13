@@ -281,8 +281,8 @@ impl ViewerState {
         height: Pixels,
         cx: &mut Context<Self>,
     ) -> bool {
-        let measured = f32::from(self.content_height) > 0.0
-            && f32::from(self.viewport_height()) > 0.0;
+        let measured =
+            f32::from(self.content_height) > 0.0 && f32::from(self.viewport_height()) > 0.0;
         if measured {
             match scroll::reveal_offset(
                 self.scroll_offset_y,
@@ -505,8 +505,7 @@ impl ViewerState {
         // otherwise the last valid anchor (legacy layout()
         // fallback for degenerate frames).
         let previous_height = self.viewport_height();
-        let old_anchor = if had_measurement
-            && geometry_valid(self.content_height, previous_height)
+        let old_anchor = if had_measurement && geometry_valid(self.content_height, previous_height)
         {
             scroll::normalized_center_anchor(
                 self.scroll_offset_y,
@@ -521,11 +520,8 @@ impl ViewerState {
         let mut offset = current_offset;
         if valid {
             if let Some(anchor) = self.pending_anchor {
-                offset = scroll::offset_from_normalized_anchor(
-                    anchor,
-                    content_height,
-                    viewport_height,
-                );
+                offset =
+                    scroll::offset_from_normalized_anchor(anchor, content_height, viewport_height);
                 self.pending_anchor = None;
             } else if geometry_changed && (had_measurement || self.last_anchor.is_some()) {
                 offset = scroll::offset_from_normalized_anchor(
@@ -593,10 +589,7 @@ impl ViewerState {
     /// prepaint; does not notify, like
     /// publish_visible_range). Returns whether it
     /// changed.
-    pub fn publish_selected_entry_bounds(
-        &mut self,
-        bounds: Option<Bounds<Pixels>>,
-    ) -> bool {
+    pub fn publish_selected_entry_bounds(&mut self, bounds: Option<Bounds<Pixels>>) -> bool {
         let changed = self.selected_entry_bounds != bounds;
         self.selected_entry_bounds = bounds;
         changed
@@ -640,10 +633,13 @@ mod tests {
 
         // First measurement at offset 400 of content 1200:
         // centre anchor (400 + 100) / 1200 = 5/12.
-        let offset =
-            state.resolve_offset_for_measurement(px(400.0), frame, px(1200.0), px(16.0));
+        let offset = state.resolve_offset_for_measurement(px(400.0), frame, px(1200.0), px(16.0));
         assert_eq!(offset, px(400.0));
-        assert!(approx(state.anchor(), 5.0 / 12.0), "anchor {}", state.anchor());
+        assert!(
+            approx(state.anchor(), 5.0 / 12.0),
+            "anchor {}",
+            state.anchor()
+        );
 
         // Width halved: every page height halves, content
         // 600 at the same viewport and rem. The same row
@@ -655,7 +651,11 @@ mod tests {
             px(16.0),
         );
         assert!(approx(f32::from(offset), 150.0), "offset {offset:?}");
-        assert!(approx(state.anchor(), 5.0 / 12.0), "anchor {}", state.anchor());
+        assert!(
+            approx(state.anchor(), 5.0 / 12.0),
+            "anchor {}",
+            state.anchor()
+        );
 
         // A content height change (1100 here) restores the
         // anchor at the new geometry: offset 5/12 * 1100
@@ -667,7 +667,11 @@ mod tests {
             px(32.0),
         );
         assert!(approx(f32::from(offset), 358.33), "offset {offset:?}");
-        assert!(approx(state.anchor(), 5.0 / 12.0), "anchor {}", state.anchor());
+        assert!(
+            approx(state.anchor(), 5.0 / 12.0),
+            "anchor {}",
+            state.anchor()
+        );
         assert_eq!(state.last_rem_size(), Some(px(32.0)));
     }
 
@@ -700,17 +704,15 @@ mod tests {
             px(16.0),
         );
         assert_eq!(offset, px(400.0));
-        assert!(state.layout_revision() > revision, "real geometry changes bump");
+        assert!(
+            state.layout_revision() > revision,
+            "real geometry changes bump"
+        );
 
         // Republishing identical geometry is a no-op for
         // the revision.
         let settled = state.layout_revision();
-        state.resolve_offset_for_measurement(
-            state.scroll_offset_y(),
-            frame,
-            px(1200.0),
-            px(16.0),
-        );
+        state.resolve_offset_for_measurement(state.scroll_offset_y(), frame, px(1200.0), px(16.0));
         assert_eq!(state.layout_revision(), settled);
     }
 

@@ -22,12 +22,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use easyscanlate_page_decode::DecodedPage;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, AppContext as _, Context, InteractiveElement as _, IntoElement, ObjectFit,
     ParentElement as _, RenderImage, Styled as _, StyledImage as _, div, img, px,
 };
-use easyscanlate_page_decode::DecodedPage;
 
 use super::dialog::NewProjectDialog;
 use crate::shell::theme::TEXT_LABEL;
@@ -190,8 +190,7 @@ impl ThumbnailStrip {
 /// Pure buffer ownership transfer plus the RGBA -> BGRA swap the
 /// `RenderImage` format requires (the aurora raster precedent).
 pub(crate) fn render_image(page: DecodedPage) -> Option<Arc<RenderImage>> {
-    let buffer =
-        crate::bgra::image_from_rgba(page.width(), page.height(), page.into_rgba())?;
+    let buffer = crate::bgra::image_from_rgba(page.width(), page.height(), page.into_rgba())?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
@@ -203,12 +202,8 @@ pub(crate) fn decode_thumbnails(paths: &[PathBuf]) -> Vec<Option<DecodedPage>> {
     paths
         .iter()
         .map(|path| {
-            easyscanlate_page_decode::decode_cover(
-                path,
-                THUMB_DECODE_WIDTH,
-                THUMB_DECODE_HEIGHT,
-            )
-            .ok()
+            easyscanlate_page_decode::decode_cover(path, THUMB_DECODE_WIDTH, THUMB_DECODE_HEIGHT)
+                .ok()
         })
         .collect()
 }
@@ -220,11 +215,7 @@ pub(crate) fn decode_thumbnails(paths: &[PathBuf]) -> Vec<Option<DecodedPage>> {
 pub(crate) fn spawn_decode(dialog: &mut NewProjectDialog, cx: &mut Context<NewProjectDialog>) {
     let all_paths: Vec<PathBuf> = dialog.image_paths().to_vec();
     let generation = dialog.intake_mut().thumbnails.begin(&all_paths);
-    let paths: Vec<PathBuf> = all_paths
-        .iter()
-        .take(MAX_THUMBS_SHOWN)
-        .cloned()
-        .collect();
+    let paths: Vec<PathBuf> = all_paths.iter().take(MAX_THUMBS_SHOWN).cloned().collect();
     if paths.is_empty() {
         dialog.intake_mut().thumb_task = None;
         return;
@@ -253,8 +244,7 @@ mod tests {
     use super::*;
 
     fn decoded(width: u32, height: u32) -> DecodedPage {
-        DecodedPage::from_rgba(width, height, vec![128; (width * height * 4) as usize])
-            .unwrap()
+        DecodedPage::from_rgba(width, height, vec![128; (width * height * 4) as usize]).unwrap()
     }
 
     fn fake_paths(count: usize) -> Vec<PathBuf> {
@@ -270,7 +260,12 @@ mod tests {
         assert_eq!(strip.entries().len(), MAX_THUMBS_SHOWN);
         assert_eq!(strip.total(), 12);
         assert_eq!(strip.hidden_count(), 4);
-        assert!(strip.entries().iter().all(|e| e.image.is_none() && !e.failed));
+        assert!(
+            strip
+                .entries()
+                .iter()
+                .all(|e| e.image.is_none() && !e.failed)
+        );
         assert_eq!(strip.generation(), generation);
 
         // A fresh begin supersedes the previous generation.
@@ -292,7 +287,10 @@ mod tests {
         assert!(strip.entries()[0].image.is_some());
         assert!(!strip.entries()[0].failed);
         assert!(strip.entries()[1].image.is_none());
-        assert!(strip.entries()[1].failed, "decode failure keeps a placeholder");
+        assert!(
+            strip.entries()[1].failed,
+            "decode failure keeps a placeholder"
+        );
         let image = strip.entries()[2].image.as_ref().unwrap();
         assert_eq!(image.size(0).width, 96u32.into());
         assert_eq!(image.size(0).height, 128u32.into());
@@ -305,7 +303,10 @@ mod tests {
         let second = strip.begin(&fake_paths(2));
         assert_ne!(first, second);
         let applied = strip.apply_decoded(first, vec![Some(decoded(2, 2)), Some(decoded(2, 2))]);
-        assert!(!applied, "stale decode must not overwrite the current strip");
+        assert!(
+            !applied,
+            "stale decode must not overwrite the current strip"
+        );
         assert!(strip.entries().iter().all(|e| e.image.is_none()));
         assert!(strip.apply_decoded(second, vec![Some(decoded(2, 2)), None]));
         assert!(strip.entries()[0].image.is_some());
@@ -322,10 +323,8 @@ mod tests {
 
     #[test]
     fn decode_thumbnails_aligns_failures() {
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-thumbs-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-thumbs-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let good = dir.join("good.png");
@@ -341,8 +340,14 @@ mod tests {
         let decoded = decode_thumbnails(&[good.clone(), bad]);
         assert_eq!(decoded.len(), 2);
         let page = decoded[0].as_ref().expect("real png decodes");
-        assert_eq!((page.width(), page.height()), (THUMB_DECODE_WIDTH, THUMB_DECODE_HEIGHT));
-        assert!(decoded[1].is_none(), "missing file decodes to a placeholder");
+        assert_eq!(
+            (page.width(), page.height()),
+            (THUMB_DECODE_WIDTH, THUMB_DECODE_HEIGHT)
+        );
+        assert!(
+            decoded[1].is_none(),
+            "missing file decodes to a placeholder"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

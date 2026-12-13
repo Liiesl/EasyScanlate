@@ -53,8 +53,8 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, Bounds, ContentMask, Corners, Hsla, Pixels, RenderImage, SharedString,
-    TextAlign, TextRun, Window, fill, point, px, size,
+    App, Bounds, ContentMask, Corners, Hsla, Pixels, RenderImage, SharedString, TextAlign, TextRun,
+    Window, fill, point, px, size,
 };
 
 use super::super::page_cache::PageInpaintLayer;
@@ -110,10 +110,7 @@ pub(crate) struct PlaceholderStyle {
 /// "Loading...". Failed: that surface tinted with the
 /// danger role (the legacy dark-red FAILED_BG) and
 /// "Failed to load", so the two states cannot read alike.
-pub(crate) fn placeholder_style(
-    tokens: PlaceholderTokens,
-    thumb_failed: bool,
-) -> PlaceholderStyle {
+pub(crate) fn placeholder_style(tokens: PlaceholderTokens, thumb_failed: bool) -> PlaceholderStyle {
     let surface = tokens.background.blend(tokens.muted);
     if thumb_failed {
         PlaceholderStyle {
@@ -321,9 +318,7 @@ pub(crate) fn paint_tile(
         return;
     }
     for placement in inpaint_placements(tile_bounds, source_width, inpaint_layers) {
-        let Some(visible) =
-            placement_mask(placement.bounds, tile_bounds, viewport_bounds)
-        else {
+        let Some(visible) = placement_mask(placement.bounds, tile_bounds, viewport_bounds) else {
             continue;
         };
         let _ = window.paint_image(
@@ -346,7 +341,7 @@ mod tests {
 
     use super::{
         FAILED_TILE_TINT, PLACEHOLDER_FONT_SIZE, PlaceholderTokens, inpaint_placements,
-        intersect_bounds, placement_mask, placeholder_style, resolve_tier_image,
+        intersect_bounds, placeholder_style, placement_mask, resolve_tier_image,
     };
     use crate::features::project::page_cache::PageInpaintLayer;
 
@@ -522,7 +517,12 @@ mod tests {
     fn inpaint_placements_place_a_rotated_layer_at_its_aabb() {
         let tile = rect(10.0, 20.0, 250.0, 500.0);
         let rotated = Quad {
-            points: [[300.0, 500.0], [500.0, 300.0], [300.0, 100.0], [100.0, 300.0]],
+            points: [
+                [300.0, 500.0],
+                [500.0, 300.0],
+                [300.0, 100.0],
+                [100.0, 300.0],
+            ],
         };
         let layers = vec![layer([100.0, 100.0, 400.0, 400.0], Some(rotated), 42)];
         let placements = inpaint_placements(tile, 1000.0, &layers);
@@ -582,7 +582,11 @@ mod tests {
         // Inside the viewport but wholly below the tile:
         // clipped away, never bleeding over the next tile.
         assert_eq!(
-            placement_mask(rect(10.0, 610.0, 50.0, 50.0), tile, rect(0.0, 0.0, 200.0, 900.0)),
+            placement_mask(
+                rect(10.0, 610.0, 50.0, 50.0),
+                tile,
+                rect(0.0, 0.0, 200.0, 900.0)
+            ),
             None
         );
         // Inside the tile span but wholly below the

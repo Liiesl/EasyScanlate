@@ -75,11 +75,7 @@ pub fn canvas_xs(content_w: f32) -> [f32; 3] {
 /// snap). None for unusable geometry or no line within the
 /// threshold; ties keep the first (left/centre/right order,
 /// as legacy).
-pub fn best_canvas_snap(
-    dragged: [f32; 3],
-    content_w: f32,
-    threshold: f32,
-) -> Option<(f32, f32)> {
+pub fn best_canvas_snap(dragged: [f32; 3], content_w: f32, threshold: f32) -> Option<(f32, f32)> {
     if !content_w.is_finite() || content_w <= 0.0 {
         return None;
     }
@@ -170,8 +166,8 @@ mod tests {
     use gpui_kit::px;
 
     use super::{
-        ALIGN_SNAP_THRESHOLD, AxisLockGuide, axis_lock_guide, best_canvas_snap,
-        image_box_view_xs, snap_image_min_x,
+        ALIGN_SNAP_THRESHOLD, AxisLockGuide, axis_lock_guide, best_canvas_snap, image_box_view_xs,
+        snap_image_min_x,
     };
 
     fn approx(actual: f32, expected: f32) -> bool {
@@ -236,10 +232,22 @@ mod tests {
     /// box untouched with no guide (the legacy guards).
     #[test]
     fn disabled_and_unusable_inputs_never_snap() {
-        assert_eq!(snap_image_min_x(395.0, 100.0, 1.0, 1000.0, false), (395.0, None));
-        assert_eq!(snap_image_min_x(395.0, 0.0, 1.0, 1000.0, true), (395.0, None));
-        assert_eq!(snap_image_min_x(395.0, 100.0, 0.0, 1000.0, true), (395.0, None));
-        assert_eq!(snap_image_min_x(395.0, 100.0, 1.0, 0.0, true), (395.0, None));
+        assert_eq!(
+            snap_image_min_x(395.0, 100.0, 1.0, 1000.0, false),
+            (395.0, None)
+        );
+        assert_eq!(
+            snap_image_min_x(395.0, 0.0, 1.0, 1000.0, true),
+            (395.0, None)
+        );
+        assert_eq!(
+            snap_image_min_x(395.0, 100.0, 0.0, 1000.0, true),
+            (395.0, None)
+        );
+        assert_eq!(
+            snap_image_min_x(395.0, 100.0, 1.0, 0.0, true),
+            (395.0, None)
+        );
         assert_eq!(snap_image_min_x(f32::NAN, 100.0, 1.0, 1000.0, true).1, None);
         assert_eq!(best_canvas_snap([f32::NAN; 3], 1000.0, 6.0), None);
         assert_eq!(best_canvas_snap([1.0; 3], 1000.0, f32::NAN), None);
@@ -256,7 +264,10 @@ mod tests {
             let content_w = 500.0 * scale;
             let min_x = 400.0 - 3.0 / scale;
             let (snapped, guide) = snap_image_min_x(min_x, 100.0, scale, content_w, true);
-            assert!(approx(snapped, 400.0), "scale {scale} snaps to 400: {snapped}");
+            assert!(
+                approx(snapped, 400.0),
+                "scale {scale} snaps to 400: {snapped}"
+            );
             assert_eq!(guide, Some(content_w), "right canvas line at scale {scale}");
         }
     }
@@ -277,12 +288,7 @@ mod tests {
         assert_eq!(axis_lock_guide(&quad, 0.0, true), None);
         assert_eq!(
             axis_lock_guide(
-                &Quad::from_xyxy(
-                    f32::INFINITY,
-                    f32::INFINITY,
-                    f32::INFINITY,
-                    f32::INFINITY
-                ),
+                &Quad::from_xyxy(f32::INFINITY, f32::INFINITY, f32::INFINITY, f32::INFINITY),
                 1.0,
                 true
             ),

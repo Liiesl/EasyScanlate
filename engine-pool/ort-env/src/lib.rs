@@ -18,7 +18,9 @@ pub fn environment() -> Result<&'static Environment, ort::Error> {
         return Ok(environment);
     }
 
-    let _guard = INIT_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = INIT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(environment) = ENVIRONMENT.get() {
         return Ok(environment);
     }

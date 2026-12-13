@@ -21,8 +21,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use easyscanlate_model::Project;
-use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::TestAppContext;
+use gpui_kit::test::TestWindowExt as _;
 
 use crate::bootstrap::init_app;
 use crate::features::project::engine_wiring::EngineWiring;
@@ -122,10 +122,7 @@ fn shell_open_start_ocr_export_runs_the_real_engine_path(cx: &mut TestAppContext
         "one document tab opened"
     );
     let model = shell.read_with(cx, |shell, _cx| {
-        shell
-            .document_tab_model(0)
-            .expect("tab model")
-            .clone()
+        shell.document_tab_model(0).expect("tab model").clone()
     });
     model.read_with(cx, |model, _cx| {
         assert_eq!(model.project().image_count(), 1, "fixture image loaded");
@@ -215,7 +212,9 @@ fn shell_open_start_ocr_export_runs_the_real_engine_path(cx: &mut TestAppContext
         "the OCR-only chain completed"
     );
     assert!(
-        editor.read_with(cx, |editor, cx| editor.pipeline_progress(cx)).is_none(),
+        editor
+            .read_with(cx, |editor, cx| editor.pipeline_progress(cx))
+            .is_none(),
         "progress clears once the chain ends"
     );
 

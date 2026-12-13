@@ -327,9 +327,7 @@ impl StyleRun {
             return None;
         }
         let done = self.done.clone();
-        let jobs = model.update(cx, |model, _cx| {
-            collect_style_jobs(model.project(), &done)
-        });
+        let jobs = model.update(cx, |model, _cx| collect_style_jobs(model.project(), &done));
         if jobs.is_empty() {
             return None;
         }
@@ -355,8 +353,9 @@ impl StyleRun {
         if self.is_running() {
             return None;
         }
-        let job =
-            model.update(cx, |model, _cx| plan_style_job(model.project(), image_id, entry_id))?;
+        let job = model.update(cx, |model, _cx| {
+            plan_style_job(model.project(), image_id, entry_id)
+        })?;
         // Legacy reopen: a manual re-detect reruns even a
         // previously classified entry.
         self.done.remove(&(image_id, entry_id));
@@ -395,9 +394,10 @@ impl StyleRun {
         // dispatch sink; the model handle rides along so the
         // sink can commit without an editor round-trip.
         let model_for_sink = model.clone();
-        let registration = dispatch.register_owner(owner, cx.weak_entity(), move |run, outcome, cx| {
-            run.on_outcome(outcome, &model_for_sink, cx);
-        });
+        let registration =
+            dispatch.register_owner(owner, cx.weak_entity(), move |run, outcome, cx| {
+                run.on_outcome(outcome, &model_for_sink, cx);
+            });
         self.registration = Some(registration);
 
         let staged_producer = staged.clone();
@@ -513,12 +513,8 @@ impl StyleRun {
         let Some(pending) = self.pending.as_ref() else {
             return false;
         };
-        let staged: Vec<StyleUnitResult> = std::mem::take(
-            &mut *pending
-                .staged
-                .lock()
-                .expect("style staged inbox poisoned"),
-        );
+        let staged: Vec<StyleUnitResult> =
+            std::mem::take(&mut *pending.staged.lock().expect("style staged inbox poisoned"));
         for unit in staged {
             self.commit_unit(unit, model, cx);
         }
@@ -670,8 +666,12 @@ mod tests {
         Vec<(ImageId, EntryId)>,
     ) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
-        let page1 = model.update(cx, |model, cx| model.add_image("page1.png", 100.0, 200.0, cx));
-        let page2 = model.update(cx, |model, cx| model.add_image("page2.png", 100.0, 200.0, cx));
+        let page1 = model.update(cx, |model, cx| {
+            model.add_image("page1.png", 100.0, 200.0, cx)
+        });
+        let page2 = model.update(cx, |model, cx| {
+            model.add_image("page2.png", 100.0, 200.0, cx)
+        });
         let ids1 = model
             .update(cx, |model, cx| {
                 model.append_ocr_for_image(page1, vec![entry("one"), entry("two")], cx)
@@ -682,11 +682,7 @@ mod tests {
                 model.append_ocr_for_image(page2, vec![entry("three")], cx)
             })
             .expect("page2 entries appended");
-        let all = vec![
-            (page1, ids1[0]),
-            (page1, ids1[1]),
-            (page2, ids2[0]),
-        ];
+        let all = vec![(page1, ids1[0]), (page1, ids1[1]), (page2, ids2[0])];
         let run = cx.new(|_| StyleRun::new());
         (model, run, all)
     }
@@ -708,10 +704,7 @@ mod tests {
     ) -> StyleClassifier {
         let denied: Vec<EntryId> = denied.to_vec();
         Arc::new(move |job: &StyleJob| {
-            calls
-                .lock()
-                .expect("calls poisoned")
-                .push(job.entry_id);
+            calls.lock().expect("calls poisoned").push(job.entry_id);
             if denied.contains(&job.entry_id) {
                 return Err("boom".to_string());
             }
@@ -751,9 +744,7 @@ mod tests {
             model.delete_entry(deleted, cx);
         });
         let done: HashSet<(ImageId, EntryId)> = HashSet::from([all[0]]);
-        let jobs = model.update(cx, |model, _cx| {
-            collect_style_jobs(model.project(), &done)
-        });
+        let jobs = model.update(cx, |model, _cx| collect_style_jobs(model.project(), &done));
         // Only page2's entry remains: done and deleted skip.
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].image_id, all[2].0);
@@ -776,14 +767,7 @@ mod tests {
 
         let run_id = run
             .update(cx, |run, cx| {
-                run.start_all(
-                    OwnerId(1),
-                    &dispatch,
-                    snapshot(),
-                    classifier,
-                    &model,
-                    cx,
-                )
+                run.start_all(OwnerId(1), &dispatch, snapshot(), classifier, &model, cx)
             })
             .expect("run started");
         assert_eq!(run_id, 1);
@@ -837,14 +821,7 @@ mod tests {
 
         let run_id = run
             .update(cx, |run, cx| {
-                run.start_all(
-                    OwnerId(1),
-                    &dispatch,
-                    snapshot(),
-                    classifier,
-                    &model,
-                    cx,
-                )
+                run.start_all(OwnerId(1), &dispatch, snapshot(), classifier, &model, cx)
             })
             .expect("run started");
         wait_for_calls(&calls, 3);
@@ -873,8 +850,7 @@ mod tests {
         assert_eq!(run.update(cx, |run, _cx| run.failed()), 1);
         assert_eq!(run.update(cx, |run, _cx| run.done_count()), 2);
         assert!(!run.update(cx, |run, _cx| run.is_done(all[1].0, all[1].1)));
-        let status =
-            model.update(cx, |model, _cx| model.status().to_string());
+        let status = model.update(cx, |model, _cx| model.status().to_string());
         assert!(status.contains("2 applied, 1 failed"), "status: {status}");
     }
 
@@ -885,10 +861,7 @@ mod tests {
         // inside the first unit until the test releases it.
         let entered = Arc::new(AtomicBool::new(false));
         let released = Arc::new(AtomicBool::new(false));
-        let gate = Arc::new((
-            Mutex::new(false),
-            std::sync::Condvar::new(),
-        ));
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         let classifier: StyleClassifier = {
             let entered = entered.clone();
             let gate = gate.clone();
@@ -956,7 +929,10 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert!(released.load(Ordering::SeqCst), "producer finished its unit");
+        assert!(
+            released.load(Ordering::SeqCst),
+            "producer finished its unit"
+        );
 
         let accepted = run.update(cx, |run, cx| run.apply_staged(run_id, &model, cx));
         assert!(!accepted, "stale run applies nothing");
@@ -968,7 +944,6 @@ mod tests {
         assert_eq!(run.update(cx, |run, _cx| run.applied()), 0);
         assert_eq!(run.update(cx, |run, _cx| run.done_count()), 0);
     }
-
 
     #[gpui_kit::test]
     fn stale_run_is_rejected_after_restart(cx: &mut TestAppContext) {

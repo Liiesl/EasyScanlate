@@ -45,8 +45,7 @@ pub(crate) const MODEL_FILE: &str = "lama-manga_int8.onnx";
 #[cfg(feature = "onnx")]
 pub(crate) fn build_session() -> Result<Session, String> {
     let path = easyscanlate_settings::resolve_model_path(MODEL_FILE);
-    let env = easyscanlate_ort_env::environment()
-        .map_err(|e| format!("ORT init failed: {e}"))?;
+    let env = easyscanlate_ort_env::environment().map_err(|e| format!("ORT init failed: {e}"))?;
     // Helper to build a CPU session for a given model path.
     let build_cpu = |path: &Path, _label: &str| -> Result<Session, String> {
         Session::builder(env)

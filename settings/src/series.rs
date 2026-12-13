@@ -77,7 +77,11 @@ pub const MAX_TRACKED: usize = 100;
 /// the index when a project is assigned or touched under it.
 pub fn create_series_name(name: &str) -> Option<String> {
     let t = name.trim();
-    if t.is_empty() { None } else { Some(t.to_string()) }
+    if t.is_empty() {
+        None
+    } else {
+        Some(t.to_string())
+    }
 }
 
 /// Normalizes a series selection: `None` and blank/whitespace-only
@@ -92,7 +96,9 @@ pub fn normalize_series(series: Option<String>) -> Option<String> {
 /// and Project-settings handlers cannot drift apart in wording.
 pub fn assignment_label(series: Option<&str>) -> String {
     match series {
-        Some(name) => format!("Series set to \u{201c}{name}\u{201d} \u{2014} save the project to keep it."),
+        Some(name) => {
+            format!("Series set to \u{201c}{name}\u{201d} \u{2014} save the project to keep it.")
+        }
         None => "Series removed \u{2014} save the project to keep the change.".to_string(),
     }
 }
@@ -499,7 +505,11 @@ mod tests {
         };
         let before = store.items.clone();
         let assigned = assign_to(&mut store, "  ", Some(" X ".to_string()), 9);
-        assert_eq!(assigned.as_deref(), Some("X"), "normalized name is still returned");
+        assert_eq!(
+            assigned.as_deref(),
+            Some("X"),
+            "normalized name is still returned"
+        );
         assert_eq!(store.items, before, "blank path mutates nothing");
         assert_eq!(resolve_in(&store, "  "), None);
     }
@@ -532,10 +542,18 @@ mod tests {
         assert_eq!(rename_in(&mut store, "  Solo ", "  Renamed "), 2);
         assert_eq!(store.items[0].series.as_deref(), Some("Renamed"));
         assert_eq!(store.items[0].last_opened, 4, "rename preserves recency");
-        assert_eq!(store.items[1].series.as_deref(), Some("solo"), "case differs");
+        assert_eq!(
+            store.items[1].series.as_deref(),
+            Some("solo"),
+            "case differs"
+        );
         assert_eq!(store.items[2].series.as_deref(), Some("Renamed"));
 
-        assert_eq!(rename_in(&mut store, "   ", "X"), 0, "blank old renames nothing");
+        assert_eq!(
+            rename_in(&mut store, "   ", "X"),
+            0,
+            "blank old renames nothing"
+        );
         assert_eq!(rename_in(&mut store, "solo", ""), 1, "blank new dissolves");
         assert_eq!(store.items[1].series, None);
     }
@@ -553,7 +571,11 @@ mod tests {
         assert_eq!(prune_missing_from(&mut store, |p| p == "keep.mmtl"), 2);
         assert_eq!(store.items.len(), 1);
         assert_eq!(store.items[0].path, "keep.mmtl");
-        assert_eq!(prune_missing_from(&mut store, |_| true), 0, "clean store is a no-op");
+        assert_eq!(
+            prune_missing_from(&mut store, |_| true),
+            0,
+            "clean store is a no-op"
+        );
     }
 
     #[test]

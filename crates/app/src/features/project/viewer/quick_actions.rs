@@ -32,18 +32,16 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::h_flex;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::{
     Anchor, App, Bounds, ClickEvent, Context, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, Rems, Styled as _, Window, div, px,
+    ParentElement as _, Pixels, Rems, RenderOnce, Styled as _, Window, div, px,
 };
 
 use super::super::commands::EditorViewMode;
 use super::compare::{COMPARE_PANE_GAP, CompareConfig, PaneKind};
-use crate::shell::theme::{
-    design_rems, panel_bg, panel_hover, panel_pressed, viewer_chip_text,
-};
+use crate::shell::theme::{design_rems, panel_bg, panel_hover, panel_pressed, viewer_chip_text};
 
 /// Debug selector for the quick-action column.
 pub const QUICK_ACTIONS_SELECTOR: &str = "viewer-quick-actions";

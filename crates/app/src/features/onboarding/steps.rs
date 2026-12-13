@@ -213,9 +213,7 @@ fn muted_icon(icon: IconName, design_px: f32, cx: &mut App) -> Icon {
 /// measure the drawn SVG instead of guessing from its container.
 fn debug_icon(selector: impl Into<String>, icon: Icon) -> gpui_kit::Div {
     let selector = selector.into();
-    div()
-        .debug_selector(move || selector.clone())
-        .child(icon)
+    div().debug_selector(move || selector.clone()).child(icon)
 }
 
 /// One welcome benefit row: the legacy 14px accent icon plus a
@@ -230,7 +228,10 @@ fn welcome_benefit(
         .flex()
         .items_center()
         .gap_2()
-        .child(debug_icon(selector.to_string(), accent_icon(icon, 14.0, cx)))
+        .child(debug_icon(
+            selector.to_string(),
+            accent_icon(icon, 14.0, cx),
+        ))
         .child(div().text_size(TEXT_LABEL).child(text))
 }
 
@@ -252,10 +253,7 @@ pub(crate) struct ProviderPartition {
 /// Partition 'connected_ids' into the three step sections.
 pub(crate) fn partition_providers(connected_ids: &[String]) -> ProviderPartition {
     let is_connected = |id: &str| connected_ids.iter().any(|connected| connected == id);
-    let recommended_ids: Vec<String> = RECOMMENDED
-        .iter()
-        .map(|info| info.id.to_string())
-        .collect();
+    let recommended_ids: Vec<String> = RECOMMENDED.iter().map(|info| info.id.to_string()).collect();
 
     let mut connected = Vec::new();
     let mut available = Vec::new();
@@ -294,10 +292,7 @@ struct ProviderRow {
 
 impl OnboardingView {
     /// Dispatch to the current step body.
-    pub(super) fn render_step_content(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn render_step_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
         match self.step {
             OnboardingStep::Welcome => self.render_welcome_step(cx).into_any_element(),
             OnboardingStep::Models => self.render_models_step(cx).into_any_element(),
@@ -459,12 +454,9 @@ impl OnboardingView {
                             ),
                     ),
             )
-            .child(
-                div()
-                    .text_size(TEXT_SMALL)
-                    .text_color(muted)
-                    .child("Changes apply instantly \u{2014} you can fine-tune everything later in Settings."),
-            );
+            .child(div().text_size(TEXT_SMALL).text_color(muted).child(
+                "Changes apply instantly \u{2014} you can fine-tune everything later in Settings.",
+            ));
         let appearance = inner_card()
             .debug_selector(|| APPEARANCE_CARD_SELECTOR.to_string())
             .p(design_rems(10.0))
@@ -511,16 +503,14 @@ impl OnboardingView {
                             ),
                     )
                     .child(
-                        div()
-                            .debug_selector(move || selector.to_string())
-                            .child(
-                                Switch::new(selector)
-                                    .checked(*value)
-                                    .accessibility_label(preference.label())
-                                    .on_change(cx.listener(move |this, checked, _window, cx| {
-                                        this.set_auto_preference(preference, *checked, cx);
-                                    })),
-                            ),
+                        div().debug_selector(move || selector.to_string()).child(
+                            Switch::new(selector)
+                                .checked(*value)
+                                .accessibility_label(preference.label())
+                                .on_change(cx.listener(move |this, checked, _window, cx| {
+                                    this.set_auto_preference(preference, *checked, cx);
+                                })),
+                        ),
                     ),
             );
         }
@@ -552,47 +542,37 @@ impl OnboardingView {
         let all_done = self.downloads.is_all_done();
         let has_failure = self.downloads.has_failure();
         let any_downloading = self.downloads.is_any_downloading();
-        let startable = self
-            .downloads
-            .rows()
-            .iter()
-            .any(|row| !matches!(row.status, DownloadStatus::Done | DownloadStatus::Downloading { .. }));
-
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(div().text_base().child("Download models"))
-            .child(
-                div()
-                    .text_size(TEXT_SMALL)
-                    .text_color(muted)
-                    .child("All models are required. Interrupted downloads pick up where they left off."),
+        let startable = self.downloads.rows().iter().any(|row| {
+            !matches!(
+                row.status,
+                DownloadStatus::Done | DownloadStatus::Downloading { .. }
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_size(TEXT_SMALL)
-                            .text_color(muted)
-                            .child(SharedString::from(format!(
+        });
+
+        let mut body =
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(div().text_base().child("Download models"))
+                .child(div().text_size(TEXT_SMALL).text_color(muted).child(
+                    "All models are required. Interrupted downloads pick up where they left off.",
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(div().text_size(TEXT_SMALL).text_color(muted).child(
+                            SharedString::from(format!(
                                 "Overall {}%",
                                 (overall * 100.0).round() as u32
-                            ))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                Progress::new("onboarding-overall-progress")
-                                    .value(overall * 100.0),
-                            ),
-                    ),
-            );
+                            )),
+                        ))
+                        .child(div().flex_1().min_w_0().child(
+                            Progress::new("onboarding-overall-progress").value(overall * 100.0),
+                        )),
+                );
 
         for row in self.downloads.rows().to_vec() {
             let status_label = row.status.label();
@@ -606,15 +586,11 @@ impl OnboardingView {
                 if let Some(handle) = self.focus_handles.get(&selector) {
                     cancel = cancel.track_focus(handle);
                 }
-                actions = actions.child(
-                    div()
-                        .debug_selector(move || selector.clone())
-                        .child(
-                            cancel.on_click(cx.listener(move |this, _event, _window, cx| {
-                                this.cancel_download(&model_id, cx);
-                            })),
-                        ),
-                );
+                actions = actions.child(div().debug_selector(move || selector.clone()).child(
+                    cancel.on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.cancel_download(&model_id, cx);
+                    })),
+                ));
             } else if matches!(
                 row.status,
                 DownloadStatus::Failed(_) | DownloadStatus::Cancelled
@@ -626,15 +602,11 @@ impl OnboardingView {
                 if let Some(handle) = self.focus_handles.get(&selector) {
                     retry = retry.track_focus(handle);
                 }
-                actions = actions.child(
-                    div()
-                        .debug_selector(move || selector.clone())
-                        .child(
-                            retry.on_click(cx.listener(move |this, _event, _window, cx| {
-                                this.start_download(&model_id, cx);
-                            })),
-                        ),
-                );
+                actions = actions.child(div().debug_selector(move || selector.clone()).child(
+                    retry.on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.start_download(&model_id, cx);
+                    })),
+                ));
             }
             let row_debug_id = row.id.clone();
             let card_id = row.id.clone();
@@ -657,39 +629,44 @@ impl OnboardingView {
                     .debug_selector(move || model_card_selector(&card_id))
                     .p(design_rems(8.0))
                     .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .debug_selector(move || format!("onboarding-model-row:{row_debug_id}"))
-                    .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(div().w(px(110.)).text_size(TEXT_LABEL).child(row.id.clone()))
+                            .flex_col()
+                            .gap_1()
+                            .debug_selector(move || format!("onboarding-model-row:{row_debug_id}"))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(TEXT_SMALL)
-                                    .text_color(muted)
-                                    .child(row.description.clone()),
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .w(px(110.))
+                                            .text_size(TEXT_LABEL)
+                                            .child(row.id.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(TEXT_SMALL)
+                                            .text_color(muted)
+                                            .child(row.description.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(TEXT_SMALL)
+                                            .text_color(if is_failed { danger } else { muted })
+                                            .child(status_label),
+                                    )
+                                    .child(actions),
                             )
                             .child(
                                 div()
-                                    .text_size(TEXT_SMALL)
-                                    .text_color(if is_failed { danger } else { muted })
-                                    .child(status_label),
-                            )
-                            .child(actions),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(move || progress_selector.clone())
-                            .child(progress),
+                                    .debug_selector(move || progress_selector.clone())
+                                    .child(progress),
+                            ),
                     ),
-                ),
             );
         }
 
@@ -730,11 +707,9 @@ impl OnboardingView {
                 .child(
                     div()
                         .debug_selector(|| DOWNLOAD_ALL_SELECTOR.to_string())
-                        .child(
-                            button.on_click(cx.listener(|this, _event, _window, cx| {
-                                this.download_all(cx);
-                            })),
-                        ),
+                        .child(button.on_click(cx.listener(|this, _event, _window, cx| {
+                            this.download_all(cx);
+                        }))),
                 )
                 .child(if any_downloading {
                     // Legacy downloading footer: 14px accent
@@ -817,11 +792,7 @@ impl OnboardingView {
     /// action that follows the row state - Disconnect when
     /// connected, Connect when not, and Close (collapse) in place
     /// of both while the inline form is expanded.
-    fn render_provider_row(
-        &self,
-        row: &ProviderRow,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_provider_row(&self, row: &ProviderRow, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let expanded = self.connect_provider.as_deref() == Some(row.id.as_str());
         let selector = if expanded {
@@ -847,51 +818,51 @@ impl OnboardingView {
             button = button.track_focus(handle);
         }
         let dot_selector = provider_dot_selector(&row.id);
-        let info = div()
-            .flex()
-            .items_center()
-            .gap(design_rems(8.0))
-            .child(
-                div()
-                    .w(design_rems(6.0))
-                    .h(design_rems(6.0))
-                    .rounded_full()
-                    .bg(if row.connected {
-                        cx.theme().primary
-                    } else {
-                        muted
-                    })
-                    .debug_selector(move || dot_selector.clone()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_size(TEXT_LABEL).child(row.name.clone()))
-                    .child(div().text_size(TEXT_SMALL).text_color(muted).child(row.status.clone())),
-            )
-            .child(
-                div()
-                    .debug_selector(move || debug_selector.clone())
-                    .child(
-                        button.on_click(cx.listener(move |this, _event, window, cx| {
-                            if expanded {
-                                this.cancel_connect(window, cx);
-                            } else if connected {
-                                this.disconnect_provider(&provider_id, cx);
-                            } else {
-                                this.select_provider(&provider_id, window, cx);
-                            }
-                        })),
-                    ),
-            );
+        let info =
+            div()
+                .flex()
+                .items_center()
+                .gap(design_rems(8.0))
+                .child(
+                    div()
+                        .w(design_rems(6.0))
+                        .h(design_rems(6.0))
+                        .rounded_full()
+                        .bg(if row.connected {
+                            cx.theme().primary
+                        } else {
+                            muted
+                        })
+                        .debug_selector(move || dot_selector.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_size(TEXT_LABEL).child(row.name.clone()))
+                        .child(
+                            div()
+                                .text_size(TEXT_SMALL)
+                                .text_color(muted)
+                                .child(row.status.clone()),
+                        ),
+                )
+                .child(div().debug_selector(move || debug_selector.clone()).child(
+                    button.on_click(cx.listener(move |this, _event, window, cx| {
+                        if expanded {
+                            this.cancel_connect(window, cx);
+                        } else if connected {
+                            this.disconnect_provider(&provider_id, cx);
+                        } else {
+                            this.select_provider(&provider_id, window, cx);
+                        }
+                    })),
+                ));
         let mut column = div().flex().flex_col().gap_2().child(info);
-        if expanded
-            && let Some(form) = self.render_connect_form(cx)
-        {
+        if expanded && let Some(form) = self.render_connect_form(cx) {
             column = column.child(form);
         }
         column
@@ -905,12 +876,7 @@ impl OnboardingView {
         let (partition, connections) = {
             let session = self.session.read(cx);
             let partition = partition_providers(session.connected_ids());
-            let connections = self
-                .settings
-                .read(cx)
-                .settings()
-                .connections
-                .clone();
+            let connections = self.settings.read(cx).settings().connections.clone();
             (partition, connections)
         };
         let build_row = |id: &str| ProviderRow {
@@ -919,16 +885,10 @@ impl OnboardingView {
             status: connection_status(id, connections.get(id)),
             connected: connections.contains_key(id),
         };
-        let connected_rows: Vec<ProviderRow> = partition
-            .connected
-            .iter()
-            .map(|id| build_row(id))
-            .collect();
-        let available_rows: Vec<ProviderRow> = partition
-            .available
-            .iter()
-            .map(|id| build_row(id))
-            .collect();
+        let connected_rows: Vec<ProviderRow> =
+            partition.connected.iter().map(|id| build_row(id)).collect();
+        let available_rows: Vec<ProviderRow> =
+            partition.available.iter().map(|id| build_row(id)).collect();
 
         // Translation sections (ON-04, #350): the legacy step wraps
         // Connected / Recommended / Available and the Tip in
@@ -1021,118 +981,92 @@ impl OnboardingView {
                     // The expanded row swaps Docs/Connect for
                     // Close, like the legacy row
                     // (ui/src/onboarding.rs:437-451).
-                    actions = actions.child(
-                        div()
-                            .debug_selector(move || close_selector.clone())
-                            .child(close.on_click(cx.listener(
-                                |this, _event, window, cx| {
-                                    this.cancel_connect(window, cx);
-                                },
-                            ))),
-                    );
+                    actions =
+                        actions.child(div().debug_selector(move || close_selector.clone()).child(
+                            close.on_click(cx.listener(|this, _event, window, cx| {
+                                this.cancel_connect(window, cx);
+                            })),
+                        ));
                 } else {
                     actions = actions
+                        .child(div().debug_selector(move || docs_selector.clone()).child(
+                            Button::new(docs_button_id).ghost().label("Docs").on_click(
+                                cx.listener(move |_this, _event, _window, _cx| {
+                                    let _ = open::that(docs_url);
+                                }),
+                            ),
+                        ))
+                        .child(div().debug_selector(move || selector.clone()).child(
+                            connect.on_click(cx.listener(move |this, _event, window, cx| {
+                                this.select_provider(&provider_id, window, cx);
+                            })),
+                        ));
+                }
+                let mut row_column = div().flex().flex_col().gap_2().child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_3()
                         .child(
                             div()
-                                .debug_selector(move || docs_selector.clone())
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
                                 .child(
-                                    Button::new(docs_button_id)
-                                        .ghost()
-                                        .label("Docs")
-                                        .on_click(cx.listener(
-                                            move |_this, _event, _window, _cx| {
-                                                let _ = open::that(docs_url);
-                                            },
-                                        )),
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(design_rems(6.0))
+                                        .child(
+                                            div()
+                                                .text_size(TEXT_LABEL)
+                                                .child(provider.name.clone()),
+                                        )
+                                        // Legacy accent "Recommended"
+                                        // chip (ui/src/onboarding.rs:437-451).
+                                        .child(
+                                            div()
+                                                .debug_selector(move || badge_selector.clone())
+                                                .px(design_rems(6.0))
+                                                .py(design_rems(2.0))
+                                                .rounded(design_rems(4.0))
+                                                .bg(cx.theme().primary.opacity(0.15))
+                                                .text_size(design_rems(9.0))
+                                                .text_color(cx.theme().primary)
+                                                .child("Recommended"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(TEXT_SMALL)
+                                        .text_color(muted)
+                                        .child(info.description),
+                                )
+                                // Legacy status line carries a
+                                // muted 12px Info icon (ON-05,
+                                // #352; ui/src/onboarding.rs:474).
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(debug_icon(
+                                            recommended_info_selector(id),
+                                            muted_icon(IconName::Info, 12.0, cx),
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_size(TEXT_SMALL)
+                                                .text_color(muted)
+                                                .child("Not connected yet"),
+                                        ),
                                 ),
                         )
-                        .child(
-                            div()
-                                .debug_selector(move || selector.clone())
-                                .child(
-                                    connect.on_click(cx.listener(
-                                        move |this, _event, window, cx| {
-                                            this.select_provider(
-                                                &provider_id, window, cx,
-                                            );
-                                        },
-                                    )),
-                                ),
-                        );
-                }
-                let mut row_column = div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(design_rems(6.0))
-                                            .child(
-                                                div()
-                                                    .text_size(TEXT_LABEL)
-                                                    .child(provider.name.clone()),
-                                            )
-                                            // Legacy accent "Recommended"
-                                            // chip (ui/src/onboarding.rs:437-451).
-                                            .child(
-                                                div()
-                                                    .debug_selector(move || {
-                                                        badge_selector.clone()
-                                                    })
-                                                    .px(design_rems(6.0))
-                                                    .py(design_rems(2.0))
-                                                    .rounded(design_rems(4.0))
-                                                    .bg(cx.theme().primary.opacity(0.15))
-                                                    .text_size(design_rems(9.0))
-                                                    .text_color(cx.theme().primary)
-                                                    .child("Recommended"),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(TEXT_SMALL)
-                                            .text_color(muted)
-                                            .child(info.description),
-                                    )
-                                    // Legacy status line carries a
-                                    // muted 12px Info icon (ON-05,
-                                    // #352; ui/src/onboarding.rs:474).
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(debug_icon(
-                                                recommended_info_selector(id),
-                                                muted_icon(IconName::Info, 12.0, cx),
-                                            ))
-                                            .child(
-                                                div()
-                                                    .text_size(TEXT_SMALL)
-                                                    .text_color(muted)
-                                                    .child("Not connected yet"),
-                                            ),
-                                    ),
-                            )
-                            .child(actions),
-                    );
-                if expanded
-                    && let Some(form) = self.render_connect_form(cx)
-                {
+                        .child(actions),
+                );
+                if expanded && let Some(form) = self.render_connect_form(cx) {
                     row_column = row_column.child(form);
                 }
                 recommended_card = recommended_card.child(row_column);
@@ -1267,7 +1201,12 @@ fn section_heading(
             .child(div().text_size(TEXT_SMALL).text_color(muted).child(count)),
     );
     if let Some(description) = description {
-        heading = heading.child(div().text_size(TEXT_SMALL).text_color(muted).child(description));
+        heading = heading.child(
+            div()
+                .text_size(TEXT_SMALL)
+                .text_color(muted)
+                .child(description),
+        );
     }
     heading.child(section_rule().debug_selector(move || section_rule_selector(title)))
 }
@@ -1285,9 +1224,15 @@ mod tests {
         };
         let partition = partition_providers(&connected);
 
-        assert_eq!(partition.connected, connected, "connected keeps catalog+custom order");
+        assert_eq!(
+            partition.connected, connected,
+            "connected keeps catalog+custom order"
+        );
         assert!(
-            !partition.recommended.iter().any(|id| connected.contains(id)),
+            !partition
+                .recommended
+                .iter()
+                .any(|id| connected.contains(id)),
             "recommended must dedupe connected providers"
         );
         assert!(
@@ -1302,9 +1247,8 @@ mod tests {
             "available must exclude recommended providers"
         );
         // Every catalog provider lands in exactly one section.
-        let total: usize = partition.connected.len()
-            + partition.recommended.len()
-            + partition.available.len();
+        let total: usize =
+            partition.connected.len() + partition.recommended.len() + partition.available.len();
         // Connections counted once: catalog providers plus both
         // custom slots are the full universe.
         let universe = SUPPORTED_PROVIDERS.len() + CUSTOM_PROVIDER_IDS.len();
@@ -1316,7 +1260,11 @@ mod tests {
         let partition = partition_providers(&[]);
         assert!(partition.connected.is_empty());
         assert_eq!(partition.recommended.len(), RECOMMENDED.len());
-        assert!(partition.available.contains(&CUSTOM_PROVIDER_IDS[1].to_string()));
+        assert!(
+            partition
+                .available
+                .contains(&CUSTOM_PROVIDER_IDS[1].to_string())
+        );
         assert!(
             partition
                 .available
@@ -1327,7 +1275,10 @@ mod tests {
 
     #[test]
     fn selectors_are_stable_and_id_scoped() {
-        assert_eq!(provider_connect_selector("deepseek"), "onboarding-connect:deepseek");
+        assert_eq!(
+            provider_connect_selector("deepseek"),
+            "onboarding-connect:deepseek"
+        );
         assert_eq!(
             provider_reconnect_selector("ollama"),
             "onboarding-reconnect:ollama"
@@ -1349,11 +1300,17 @@ mod tests {
             "onboarding-recommended-badge:kilo"
         );
         assert_eq!(download_retry_selector("a"), "onboarding-download-retry:a");
-        assert_eq!(download_cancel_selector("a"), "onboarding-download-cancel:a");
+        assert_eq!(
+            download_cancel_selector("a"),
+            "onboarding-download-cancel:a"
+        );
         assert_eq!(
             download_progress_selector("a"),
             "onboarding-model-progress:a"
         );
-        assert_ne!(provider_connect_selector("a"), provider_connect_selector("b"));
+        assert_ne!(
+            provider_connect_selector("a"),
+            provider_connect_selector("b")
+        );
     }
 }

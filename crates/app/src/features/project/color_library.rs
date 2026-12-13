@@ -48,8 +48,14 @@ impl PickedColor {
             PickedColor::Solid(rgba) => StoredPicked::Solid { rgba },
             PickedColor::Gradient { a, b } => StoredPicked::Gradient {
                 stops: vec![
-                    StoredStop { offset: 0.0, rgba: a },
-                    StoredStop { offset: 1.0, rgba: b },
+                    StoredStop {
+                        offset: 0.0,
+                        rgba: a,
+                    },
+                    StoredStop {
+                        offset: 1.0,
+                        rgba: b,
+                    },
                 ],
             },
         }
@@ -268,11 +274,23 @@ mod tests {
         // One-stop and three-stop gradients are skipped by
         // the picker adapter (settings keeps them as-is).
         for stops in [
-            vec![StoredStop { offset: 0.0, rgba: RED }],
+            vec![StoredStop {
+                offset: 0.0,
+                rgba: RED,
+            }],
             vec![
-                StoredStop { offset: 0.0, rgba: RED },
-                StoredStop { offset: 0.5, rgba: GREEN },
-                StoredStop { offset: 1.0, rgba: BLUE },
+                StoredStop {
+                    offset: 0.0,
+                    rgba: RED,
+                },
+                StoredStop {
+                    offset: 0.5,
+                    rgba: GREEN,
+                },
+                StoredStop {
+                    offset: 1.0,
+                    rgba: BLUE,
+                },
             ],
             Vec::new(),
         ] {
@@ -354,7 +372,9 @@ mod tests {
             vec![StoredSwatchSet {
                 name: "Default".to_string(),
                 colors: (0..MAX_SWATCHES_PER_SET)
-                    .map(|i| StoredPicked::Solid { rgba: [i as u8, 0, 0, 255] })
+                    .map(|i| StoredPicked::Solid {
+                        rgba: [i as u8, 0, 0, 255],
+                    })
                     .collect(),
             }],
             Vec::new(),
@@ -364,7 +384,9 @@ mod tests {
         assert_eq!(lib.stored().sets[0].colors.len(), MAX_SWATCHES_PER_SET);
         assert_eq!(
             lib.stored().sets[0].colors[0],
-            StoredPicked::Solid { rgba: [200, 0, 0, 255] }
+            StoredPicked::Solid {
+                rgba: [200, 0, 0, 255]
+            }
         );
         // The oldest swatch dropped off the end.
         assert!(!lib.stored().sets[0].colors.contains(&StoredPicked::Solid {
@@ -402,11 +424,7 @@ mod tests {
             name: name.to_string(),
             colors: Vec::new(),
         };
-        let mut lib = library_with(
-            vec![set("One"), set("Two"), set("Three")],
-            Vec::new(),
-            0,
-        );
+        let mut lib = library_with(vec![set("One"), set("Two"), set("Three")], Vec::new(), 0);
         // Removing the last set while "One" is active still
         // selects iced's clamped index (len - 2), not the
         // pane's previous active tab.

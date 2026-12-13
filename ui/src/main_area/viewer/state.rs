@@ -58,8 +58,10 @@ pub struct TileViewState {
     /// pure page carries RGBA bytes; `Handle::from_rgba` would mint a new
     /// id — and re-upload — on every conversion). Entries are pruned
     /// in `layout()` once their page is dropped.
-    pub page_handles:
-        std::collections::HashMap<usize, (std::sync::Weak<DecodedPage>, iced::widget::image::Handle)>,
+    pub page_handles: std::collections::HashMap<
+        usize,
+        (std::sync::Weak<DecodedPage>, iced::widget::image::Handle),
+    >,
 }
 
 /// Axis-lock guide line shown while `Shift`-dragging, same style as the

@@ -35,10 +35,10 @@ use std::sync::{Arc, OnceLock};
 
 use gpui_kit::base::{Tab, Tabs};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::IconName;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::IconName;
 use gpui_kit::*;
 
 use super::state::ActiveView;
@@ -125,8 +125,16 @@ fn chip(
         .rounded_tl(TAB_CHIP_RADIUS)
         .rounded_tr(TAB_CHIP_RADIUS)
         .text_size(TAB_CHIP_TEXT_SIZE)
-        .text_color(if active { active_text_color } else { text_color })
-        .bg(if active { panel_bg() } else { transparent_white() })
+        .text_color(if active {
+            active_text_color
+        } else {
+            text_color
+        })
+        .bg(if active {
+            panel_bg()
+        } else {
+            transparent_white()
+        })
         .hover(move |style| style.bg(chip_hover_fill(active, is_dark)))
         .active(move |style| style.bg(chip_pressed_fill(active, is_dark)))
         // Keyboard focus (the list roves it with the arrow keys) gets
@@ -488,9 +496,10 @@ impl ShellTabBar {
             let on_close_all = self.on_close_all.clone();
             tab.context_menu(move |mut menu, _window, _cx| {
                 if let Some(handler) = on_close_tab.clone() {
-                    menu = menu.item(PopupMenuItem::new("Close").on_click(
-                        move |_event, window, cx| handler(&id, window, cx),
-                    ));
+                    menu = menu.item(
+                        PopupMenuItem::new("Close")
+                            .on_click(move |_event, window, cx| handler(&id, window, cx)),
+                    );
                 }
                 if let Some(handler) = on_close_others.clone() {
                     menu = menu.item(
@@ -503,9 +512,7 @@ impl ShellTabBar {
                     menu = menu.item(
                         PopupMenuItem::new("Close All")
                             .disabled(tab_count == 0)
-                            .on_click(move |event, window, cx| {
-                                handler(event, window, cx)
-                            }),
+                            .on_click(move |event, window, cx| handler(event, window, cx)),
                     );
                 }
                 menu
@@ -560,8 +567,7 @@ impl ShellTabBar {
             .dropdown_caret(true)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _window, _cx| {
                 menu = menu.scrollable(true);
-                let mut home_item =
-                    PopupMenuItem::new(HOME_TAB_LABEL).checked(selection.is_home());
+                let mut home_item = PopupMenuItem::new(HOME_TAB_LABEL).checked(selection.is_home());
                 if let Some(handler) = home_handler.clone() {
                     let scroll_handle = scroll_handle.clone();
                     home_item = home_item.on_click(move |event, window, cx| {

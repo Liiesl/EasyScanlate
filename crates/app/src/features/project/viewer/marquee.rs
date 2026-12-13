@@ -16,7 +16,7 @@
 //!   ManualSpan carries, so a zoom re-derives the display
 //!   rect instead of reusing stale window pixels.
 
-use gpui_kit::{Bounds, Point, Pixels, point, px, size};
+use gpui_kit::{Bounds, Pixels, Point, point, px, size};
 
 /// Smallest accepted marquee edge in image pixels
 /// (legacy MIN_INPAINT_EDGE / MIN_OCR_EDGE, both 4.0;
@@ -86,7 +86,10 @@ pub fn adjust_points(
             let h = dx.abs().max(dy.abs());
             return (make(sx - h, sy - h), make(sx + h, sy + h));
         }
-        return (make(sx - dx.abs(), sy - dy.abs()), make(sx + dx.abs(), sy + dy.abs()));
+        return (
+            make(sx - dx.abs(), sy - dy.abs()),
+            make(sx + dx.abs(), sy + dy.abs()),
+        );
     }
     if square {
         let side = dx.abs().max(dy.abs());
@@ -217,7 +220,10 @@ pub fn window_rect_for_span(
     if !finite(scale) || scale <= 0.0 || tile_width <= 0.0 {
         return None;
     }
-    if ![rect.x, rect.y, rect.width, rect.height].iter().all(|v| finite(*v)) {
+    if ![rect.x, rect.y, rect.width, rect.height]
+        .iter()
+        .all(|v| finite(*v))
+    {
         return None;
     }
     Some(Bounds {
@@ -244,11 +250,11 @@ pub fn normalize_spans(spans: &mut Vec<ManualSpan>) {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Bounds, Point, Pixels, point, px, size};
+    use gpui_kit::{Bounds, Pixels, Point, point, px, size};
 
     use super::{
-        ManualSpan, MarqueeTile, PageRect, adjust_points, content_bounds, normalized_bounds,
-        normalize_spans, spans_for_content_bounds, window_rect_for_span,
+        ManualSpan, MarqueeTile, PageRect, adjust_points, content_bounds, normalize_spans,
+        normalized_bounds, spans_for_content_bounds, window_rect_for_span,
     };
 
     fn tile(page_index: usize, top: f32, height: f32, source_width: f32) -> MarqueeTile {
@@ -367,7 +373,10 @@ mod tests {
         let at = |x: f32, y: f32| point(px(x), px(y));
         let start = at(10.0, 10.0);
         let current = at(50.0, 20.0);
-        assert_eq!(adjust_points(start, current, false, false), (start, current));
+        assert_eq!(
+            adjust_points(start, current, false, false),
+            (start, current)
+        );
         assert_eq!(
             adjust_points(start, current, true, false),
             (start, at(50.0, 50.0)),

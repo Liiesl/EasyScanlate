@@ -30,9 +30,7 @@
 //! Geometry and drag maths are unchanged.
 
 use easyscanlate_model::{EntryId, EntryStyle};
-use gpui_kit::{
-    Bounds, Hsla, PathBuilder, Pixels, Point, Window, fill, point, px, size,
-};
+use gpui_kit::{Bounds, Hsla, PathBuilder, Pixels, Point, Window, fill, point, px, size};
 
 use super::hit_test::{HANDLE_SIZE, handle_rect};
 use super::text::gradient_start_end_angle;
@@ -227,7 +225,10 @@ pub(crate) fn rotate_handle(
     let center = midpoint(midpoint(quad[0], quad[2]), midpoint(quad[1], quad[3]));
     let outward = |a: Point<Pixels>, b: Point<Pixels>| -> Point<Pixels> {
         let mid = midpoint(a, b);
-        let edge = [f32::from(b.x) - f32::from(a.x), f32::from(b.y) - f32::from(a.y)];
+        let edge = [
+            f32::from(b.x) - f32::from(a.x),
+            f32::from(b.y) - f32::from(a.y),
+        ];
         let mut normal = [-edge[1], edge[0]];
         let toward = [
             f32::from(mid.x) - f32::from(center.x),
@@ -249,8 +250,8 @@ pub(crate) fn rotate_handle(
     let half = HANDLE_SIZE / 2.0;
     let viewport_top = f32::from(viewport.origin.y);
     let viewport_bottom = viewport_top + f32::from(viewport.size.height);
-    let flip =
-        f32::from(stem_up.y) - half < viewport_top && f32::from(entry_bounds.origin.y) > viewport_top;
+    let flip = f32::from(stem_up.y) - half < viewport_top
+        && f32::from(entry_bounds.origin.y) > viewport_top;
     let (stem_from, mut anchor) = if flip {
         (midpoint(quad[2], quad[3]), stem_down)
     } else {
@@ -390,10 +391,7 @@ pub(crate) fn gradient_handle_hit(
 /// between two calls are pure cursor deltas, independent
 /// of which stop square was grabbed (legacy
 /// gradient_pointer_angle).
-pub(crate) fn gradient_pointer_angle(
-    box_bounds: Bounds<Pixels>,
-    position: Point<Pixels>,
-) -> f32 {
+pub(crate) fn gradient_pointer_angle(box_bounds: Bounds<Pixels>, position: Point<Pixels>) -> f32 {
     let center = gradient_box_center(box_bounds);
     (f32::from(position.y) - f32::from(center.y))
         .atan2(f32::from(position.x) - f32::from(center.x))
@@ -530,13 +528,11 @@ pub(crate) fn resolve_gradient_handles(
     drag: Option<GradientDragPaint>,
 ) -> ResolvedGradientHandles {
     let center = gradient_box_center(box_bounds);
-    let exact_cursor = drag
-        .filter(|d| d.started)
-        .and_then(|d| {
-            let dx = f32::from(d.cursor.x) - f32::from(center.x);
-            let dy = f32::from(d.cursor.y) - f32::from(center.y);
-            (dx.hypot(dy) >= 1.0).then_some(d)
-        });
+    let exact_cursor = drag.filter(|d| d.started).and_then(|d| {
+        let dx = f32::from(d.cursor.x) - f32::from(center.x);
+        let dy = f32::from(d.cursor.y) - f32::from(center.y);
+        (dx.hypot(dy) >= 1.0).then_some(d)
+    });
     let (start, end, hover) = match exact_cursor {
         Some(d) => {
             let mirror = point(
@@ -567,11 +563,7 @@ pub(crate) fn resolve_gradient_handles(
     }
 }
 
-fn circle_builder(
-    mut builder: PathBuilder,
-    center: Point<Pixels>,
-    radius: f32,
-) -> PathBuilder {
+fn circle_builder(mut builder: PathBuilder, center: Point<Pixels>, radius: f32) -> PathBuilder {
     for i in 0..=CIRCLE_SEGMENTS {
         let angle = i as f32 / CIRCLE_SEGMENTS as f32 * std::f32::consts::TAU;
         let pt = point(
@@ -684,12 +676,12 @@ pub(crate) fn paint_gradient_handles(
 #[cfg(test)]
 mod tests {
     use easyscanlate_model::{EntryId, EntryStyle};
-    use gpui_kit::{Bounds, Point, Pixels, point, px, size};
+    use gpui_kit::{Bounds, Pixels, Point, point, px, size};
 
     use super::{
         GradientDragPaint, GradientField, GradientHandleSource, gradient_angle_from_point,
-        gradient_box_center, gradient_edge_distance, gradient_free_points,
-        gradient_handle_hit, gradient_pointer_angle, gradient_release_factor, hit_rotate_handle,
+        gradient_box_center, gradient_edge_distance, gradient_free_points, gradient_handle_hit,
+        gradient_pointer_angle, gradient_release_factor, hit_rotate_handle,
         resolve_gradient_handles, rotate_handle, wrap_angle_delta,
     };
 
@@ -738,7 +730,11 @@ mod tests {
             rect(0.0, 0.0, 400.0, 400.0),
         );
         assert_eq!(handle.stem_from, pt(200.0, 100.0));
-        assert_eq!(handle.anchor, pt(200.0, 84.0), "16px stem above the top edge");
+        assert_eq!(
+            handle.anchor,
+            pt(200.0, 84.0),
+            "16px stem above the top edge"
+        );
         assert!(hit_rotate_handle(handle, pt(200.0, 84.0)));
         assert!(
             !hit_rotate_handle(handle, pt(200.0, 100.0)),
@@ -761,7 +757,11 @@ mod tests {
             rect(100.0, 10.0, 200.0, 50.0),
             rect(0.0, 0.0, 400.0, 70.0),
         );
-        assert_eq!(handle.stem_from, pt(200.0, 60.0), "flipped to the bottom edge");
+        assert_eq!(
+            handle.stem_from,
+            pt(200.0, 60.0),
+            "flipped to the bottom edge"
+        );
         assert_eq!(
             handle.anchor,
             pt(200.0, 66.0),
@@ -864,8 +864,14 @@ mod tests {
     #[test]
     fn gradient_pointer_angle_oracles() {
         let box_bounds = rect(0.0, 0.0, 100.0, 50.0);
-        assert!(approx(gradient_pointer_angle(box_bounds, pt(150.0, 25.0)), 0.0));
-        assert!(approx(gradient_pointer_angle(box_bounds, pt(50.0, 125.0)), 90.0));
+        assert!(approx(
+            gradient_pointer_angle(box_bounds, pt(150.0, 25.0)),
+            0.0
+        ));
+        assert!(approx(
+            gradient_pointer_angle(box_bounds, pt(50.0, 125.0)),
+            90.0
+        ));
         assert!(approx(wrap_angle_delta(-340.0), 20.0));
         assert!(approx(wrap_angle_delta(190.0), -170.0));
         assert!(approx(
@@ -931,7 +937,11 @@ mod tests {
             started: false,
         };
         let resolved = resolve_gradient_handles(spec, box_bounds, 1.0, Some(pending));
-        assert_eq!(resolved.start, pt(50.0, 0.0), "pending rests at the free points");
+        assert_eq!(
+            resolved.start,
+            pt(50.0, 0.0),
+            "pending rests at the free points"
+        );
         assert_eq!(resolved.end, pt(50.0, 50.0));
         assert_eq!(resolved.hover, Some(1));
     }
@@ -960,7 +970,10 @@ mod tests {
         assert_eq!(stroke.field, GradientField::Stroke);
         assert!(approx(stroke.angle, 10.0));
         assert_eq!(stroke.color_a, [1, 2, 3, 255]);
-        assert_eq!(stroke.spec_for(0, EntryId(7)).map(|s| s.page_index), Some(0));
+        assert_eq!(
+            stroke.spec_for(0, EntryId(7)).map(|s| s.page_index),
+            Some(0)
+        );
         assert_eq!(
             stroke.spec_for(0, EntryId(8)),
             None,
@@ -971,7 +984,11 @@ mod tests {
         style.gradient_angle = 45.0;
         let fill = GradientHandleSource::from_style(EntryId(7), GradientField::Fill, &style)
             .expect("fill source");
-        assert_eq!(fill.field, GradientField::Fill, "fill source is its own field");
+        assert_eq!(
+            fill.field,
+            GradientField::Fill,
+            "fill source is its own field"
+        );
         assert!(approx(fill.angle, 45.0));
         let spec = fill.spec_for(2, EntryId(7)).expect("fill spec");
         assert_eq!(spec.page_index, 2);

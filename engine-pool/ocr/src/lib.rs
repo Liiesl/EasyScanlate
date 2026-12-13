@@ -8,12 +8,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use image::RgbImage;
-use rapidocr_core::config::{
-    DetConfig, InferenceOptions, LimitType, RapidOcrConfig, RecConfig,
-};
+use rapidocr_core::config::{DetConfig, InferenceOptions, LimitType, RapidOcrConfig, RecConfig};
 use rapidocr_core::pipeline::{DetRecPipeline, PipelineError};
 pub use rapidocr_core::types::OcrLine;
-use rapidocr_core::{is_cancelled_error, OcrRuntime, RapidOcr};
+use rapidocr_core::{OcrRuntime, RapidOcr, is_cancelled_error};
 
 pub use rapidocr_core::OcrCancellationToken;
 
@@ -49,8 +47,8 @@ impl Engine {
     /// via [`config_with`] and pass it here so the engine reflects the user's
     /// settings.
     pub fn build_with_config(cfg: RapidOcrConfig) -> Result<Self, String> {
-        let env = easyscanlate_ort_env::environment()
-            .map_err(|e| format!("Engine init failed: {e}"))?;
+        let env =
+            easyscanlate_ort_env::environment().map_err(|e| format!("Engine init failed: {e}"))?;
         let runtime = OcrRuntime::from_environment(env.clone());
         RapidOcr::new_with_runtime(cfg, &runtime)
             .map(|ocr| Self(Arc::new(Mutex::new(ocr))))

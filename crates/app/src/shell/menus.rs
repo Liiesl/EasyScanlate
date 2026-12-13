@@ -28,12 +28,14 @@
 
 use gpui_kit::*;
 
-use super::commands::{CloseAllTabs, CloseTab, NewTab, NextTab, PrevTab, SelectTab, ShellTabPolicy, TabSelect};
+use super::commands::{
+    CloseAllTabs, CloseTab, NewTab, NextTab, PrevTab, SelectTab, ShellTabPolicy, TabSelect,
+};
 use crate::features::project::commands::{
-    DeleteEntry, EnterManualInpaint, EnterManualOcr, ExportProject, ManualCancel, ManualStart,
-    OpenProject, ProjectCommand, ProjectCommandPolicy, RetranslateEntry, ReorderEntries,
-    RevertTransform, SaveProject, SetViewMode, StartOcr, StopOcr, ToggleInpaintLayer,
-    ToggleOverlayText, Translate, EditorViewMode,
+    DeleteEntry, EditorViewMode, EnterManualInpaint, EnterManualOcr, ExportProject, ManualCancel,
+    ManualStart, OpenProject, ProjectCommand, ProjectCommandPolicy, ReorderEntries,
+    RetranslateEntry, RevertTransform, SaveProject, SetViewMode, StartOcr, StopOcr,
+    ToggleInpaintLayer, ToggleOverlayText, Translate,
 };
 use crate::features::project::toolbar::ManualToolMode;
 
@@ -49,7 +51,13 @@ pub(crate) fn install_menus(cx: &App, project: &ProjectCommandPolicy, tabs: &She
 /// checked state without a window, and the shell reinstalls
 /// identical structure whenever the policies move.
 pub(crate) fn menu_bar(project: &ProjectCommandPolicy, tabs: &ShellTabPolicy) -> Vec<Menu> {
-    vec![file_menu(project, tabs), edit_menu(project), run_menu(project), view_menu(project), window_menu(tabs)]
+    vec![
+        file_menu(project, tabs),
+        edit_menu(project),
+        run_menu(project),
+        view_menu(project),
+        window_menu(tabs),
+    ]
 }
 
 fn item_enabled(project: &ProjectCommandPolicy, command: ProjectCommand) -> bool {
@@ -108,13 +116,17 @@ fn view_menu(project: &ProjectCommandPolicy) -> Menu {
         MenuItem::separator(),
         MenuItem::action(
             "View Mode",
-            SetViewMode { mode: EditorViewMode::View },
+            SetViewMode {
+                mode: EditorViewMode::View,
+            },
         )
         .checked(project.view_mode() == EditorViewMode::View)
         .disabled(!item_enabled(project, ProjectCommand::SetViewMode)),
         MenuItem::action(
             "Compare Mode",
-            SetViewMode { mode: EditorViewMode::Compare },
+            SetViewMode {
+                mode: EditorViewMode::Compare,
+            },
         )
         .checked(project.view_mode() == EditorViewMode::Compare)
         .disabled(!item_enabled(project, ProjectCommand::SetViewMode)),
@@ -137,7 +149,12 @@ fn window_menu(tabs: &ShellTabPolicy) -> Menu {
         MenuItem::action("Next Tab", NextTab),
         MenuItem::action("Previous Tab", PrevTab),
         MenuItem::separator(),
-        MenuItem::action("Home", SelectTab { selection: TabSelect::Home }),
+        MenuItem::action(
+            "Home",
+            SelectTab {
+                selection: TabSelect::Home,
+            },
+        ),
     ];
     // ctrl+2..9 slots: eight document positions, disabled past
     // the current project count (open document tabs, P4-03).
@@ -145,7 +162,9 @@ fn window_menu(tabs: &ShellTabPolicy) -> Menu {
         items.push(
             MenuItem::action(
                 format!("Project {}", ix + 1),
-                SelectTab { selection: TabSelect::Project(ix) },
+                SelectTab {
+                    selection: TabSelect::Project(ix),
+                },
             )
             .disabled(!tabs.can_open_project_tab(ix)),
         );
@@ -167,7 +186,10 @@ mod tests {
     use crate::shell::commands::ShellTabPolicy;
 
     fn item<'a>(menus: &'a [Menu], menu_name: &str, label: &str) -> &'a MenuItem {
-        let menu = menus.iter().find(|m| m.name.as_ref() == menu_name).expect("menu exists");
+        let menu = menus
+            .iter()
+            .find(|m| m.name.as_ref() == menu_name)
+            .expect("menu exists");
         menu.items
             .iter()
             .find(|item| match item {
@@ -226,7 +248,11 @@ mod tests {
             features: FeatureSet::ALL_ON,
             ..ProjectCommandSnapshot::default()
         });
-        let tabs = ShellTabPolicy { can_close_tab: true, can_close_all_tabs: true, project_tab_count: 2 };
+        let tabs = ShellTabPolicy {
+            can_close_tab: true,
+            can_close_all_tabs: true,
+            project_tab_count: 2,
+        };
         let menus = menu_bar(&project, &tabs);
 
         assert!(!disabled(&menus, "File", "Save Project"));
@@ -277,4 +303,3 @@ mod tests {
         cx.update(|cx| install_menus(cx, &project, &tabs));
     }
 }
-

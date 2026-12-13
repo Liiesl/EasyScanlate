@@ -181,9 +181,7 @@ pub(crate) fn render_tab_stub(tab: SettingsTab) -> Option<AnyElement> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        REGISTERED_TABS, descriptors_for, render_stub_by_id, render_tab_stub,
-    };
+    use super::{REGISTERED_TABS, descriptors_for, render_stub_by_id, render_tab_stub};
     use crate::features::settings_ui::navigation::SettingsTab;
 
     #[test]
@@ -208,7 +206,11 @@ mod tests {
         let mut sorted = ids.clone();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(sorted.len(), REGISTERED_TABS.len(), "tab ids must be distinct");
+        assert_eq!(
+            sorted.len(),
+            REGISTERED_TABS.len(),
+            "tab ids must be distinct"
+        );
     }
 
     #[test]
@@ -217,7 +219,10 @@ mod tests {
             if tab.id == "ocr" {
                 // #112: OCR is a retained entity owned by
                 // SettingsView, not a stub.
-                assert!(render_stub_by_id(tab.id).is_none(), "OCR renders via its entity");
+                assert!(
+                    render_stub_by_id(tab.id).is_none(),
+                    "OCR renders via its entity"
+                );
                 continue;
             }
             if tab.id == "general" {
@@ -337,7 +342,10 @@ mod tests {
                     "translation slice is filled by #115"
                 );
             } else {
-                assert!(descriptors_for(tab).is_empty(), "{tab:?} stub slice is empty");
+                assert!(
+                    descriptors_for(tab).is_empty(),
+                    "{tab:?} stub slice is empty"
+                );
             }
             assert!(render_tab_stub(tab).is_some(), "{tab:?} must render a stub");
         }
@@ -387,13 +395,26 @@ mod tests {
             if tab.id == "ocr" {
                 assert_eq!(tab.descriptors.len(), 7, "OCR slice is filled by #112");
             } else if tab.id == "inpaint" {
-                assert!(!tab.descriptors.is_empty(), "inpaint slice is filled by #113");
+                assert!(
+                    !tab.descriptors.is_empty(),
+                    "inpaint slice is filled by #113"
+                );
             } else if tab.id == "advanced" {
-                assert!(!tab.descriptors.is_empty(), "advanced slice is filled by #116");
+                assert!(
+                    !tab.descriptors.is_empty(),
+                    "advanced slice is filled by #116"
+                );
             } else if tab.id == "styling" {
-                assert!(!tab.descriptors.is_empty(), "styling slice is filled by #114");
+                assert!(
+                    !tab.descriptors.is_empty(),
+                    "styling slice is filled by #114"
+                );
             } else if tab.id == "translation" {
-                assert_eq!(tab.descriptors.len(), 2, "translation slice is filled by #115");
+                assert_eq!(
+                    tab.descriptors.len(),
+                    2,
+                    "translation slice is filled by #115"
+                );
             } else if tab.id == "project" {
                 assert_eq!(
                     tab.descriptors.len(),

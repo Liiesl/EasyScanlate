@@ -57,14 +57,12 @@ use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputContentType, InputEvent, InputState};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement as _, Pixels, Render, RenderOnce,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement as _, Pixels, Render, RenderOnce, SharedString,
+    Styled as _, Subscription, Window, div, px,
 };
 
 use easyscanlate_settings::Connection;
-use easyscanlate_translation_session::{
-    TranslationSession, is_custom, is_local, provider_name,
-};
+use easyscanlate_translation_session::{TranslationSession, is_custom, is_local, provider_name};
 
 use crate::settings_state::SettingsState;
 use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
@@ -247,11 +245,9 @@ impl ConnectDialog {
                 .masked(true)
                 .placeholder("sk-\u{2026}")
         });
-        let base_url_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("http://localhost:11434/v1")
-        });
-        let model_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("llama-3.1-8b"));
+        let base_url_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("http://localhost:11434/v1"));
+        let model_input = cx.new(|cx| InputState::new(window, cx).placeholder("llama-3.1-8b"));
 
         let mut subscriptions = Vec::with_capacity(3);
         for input in [&api_key_input, &base_url_input, &model_input] {
@@ -416,11 +412,7 @@ impl ConnectDialog {
     /// dialog remains open with both stores untouched.
     /// Returns whether the submit succeeded. Also the
     /// Enter-key and Connect-button handler.
-    pub(crate) fn submit(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.provider_id.is_empty() {
             self.error = Some(SharedString::from("Choose a provider first."));
             cx.notify();
@@ -522,10 +514,7 @@ impl ConnectDialog {
         let initial_focus = Cell::new(true);
         let id = window.open_dialog(cx, move |dlg, window, cx| {
             if initial_focus.replace(false) {
-                first_field
-                    .read(cx)
-                    .focus_handle(cx)
-                    .focus(window, cx);
+                first_field.read(cx).focus_handle(cx).focus(window, cx);
             }
             let for_cancel = dialog_for_cancel.clone();
             dlg.title(title.clone())
@@ -649,7 +638,12 @@ impl RenderOnce for ConnectDialogContent {
         let mut body = div().flex().flex_col().gap_3();
         if fields.show_api_key {
             body = body
-                .child(div().text_size(TEXT_LABEL).text_color(muted).child("API key"))
+                .child(
+                    div()
+                        .text_size(TEXT_LABEL)
+                        .text_color(muted)
+                        .child("API key"),
+                )
                 .child(
                     Input::new(&self.api_key_input)
                         .content_type(InputContentType::Password)
@@ -661,7 +655,12 @@ impl RenderOnce for ConnectDialogContent {
             // provider-specific placeholder (legacy text_input
             // parity); no extra helper line under the field.
             body = body
-                .child(div().text_size(TEXT_LABEL).text_color(muted).child("Base URL"))
+                .child(
+                    div()
+                        .text_size(TEXT_LABEL)
+                        .text_color(muted)
+                        .child("Base URL"),
+                )
                 .child(Input::new(&self.base_url_input));
             if is_local(&self.provider_id) {
                 body = body.child(
@@ -732,8 +731,7 @@ mod tests {
         let for_session = settings.clone();
         let for_settings = settings.clone();
         let (dialog, vcx) = cx.add_window_view(|window, cx| {
-            let session =
-                cx.new(|_| TranslationSession::from_settings(&for_session));
+            let session = cx.new(|_| TranslationSession::from_settings(&for_session));
             let settings = cx.new(|_| SettingsState::new(for_settings.clone()));
             ConnectDialog::new(window, cx, session, settings)
         });
@@ -750,11 +748,7 @@ mod tests {
         });
     }
 
-    fn set_field(
-        vcx: &mut VisualTestContext,
-        input: &Entity<InputState>,
-        value: &str,
-    ) {
+    fn set_field(vcx: &mut VisualTestContext, input: &Entity<InputState>, value: &str) {
         let value = value.to_string();
         vcx.update(|window, cx| {
             input.update(cx, |state, cx| state.set_value(value, window, cx));
@@ -765,17 +759,11 @@ mod tests {
         vcx.update(|window, cx| dialog.update(cx, |dialog, cx| dialog.submit(window, cx)))
     }
 
-    fn input_value(
-        vcx: &VisualTestContext,
-        input: &Entity<InputState>,
-    ) -> String {
+    fn input_value(vcx: &VisualTestContext, input: &Entity<InputState>) -> String {
         input.read_with(vcx, |state, _cx| state.value().to_string())
     }
 
-    fn input_placeholder(
-        vcx: &VisualTestContext,
-        input: &Entity<InputState>,
-    ) -> String {
+    fn input_placeholder(vcx: &VisualTestContext, input: &Entity<InputState>) -> String {
         input.read_with(vcx, |state, _cx| {
             state.presentation().placeholder().to_string()
         })
@@ -867,7 +855,9 @@ mod tests {
         assert!(submit(vcx, &dialog));
         assert!(session.read_with(vcx, |s, _cx| s.has_connection("deepseek")));
         assert_eq!(
-            session.read_with(vcx, |s, _cx| s.selected_id().to_string()).as_str(),
+            session
+                .read_with(vcx, |s, _cx| s.selected_id().to_string())
+                .as_str(),
             "deepseek"
         );
         let (stored, last_provider, revision) = settings.read_with(vcx, |s, _cx| {
@@ -905,13 +895,17 @@ mod tests {
 
         assert!(!submit(vcx, &dialog));
         assert_eq!(
-            dialog.read_with(vcx, |d, _cx| d.error().map(|e| e.to_string())).as_deref(),
+            dialog
+                .read_with(vcx, |d, _cx| d.error().map(|e| e.to_string()))
+                .as_deref(),
             Some("Enter a base URL.")
         );
         set_field(vcx, &base_url, " http://localhost:11434/v1 ");
         assert!(!submit(vcx, &dialog));
         assert_eq!(
-            dialog.read_with(vcx, |d, _cx| d.error().map(|e| e.to_string())).as_deref(),
+            dialog
+                .read_with(vcx, |d, _cx| d.error().map(|e| e.to_string()))
+                .as_deref(),
             Some("Enter a model id.")
         );
         set_field(vcx, &model, " llama-3.1-8b ");
@@ -923,7 +917,10 @@ mod tests {
         });
         let stored = stored.expect("custom connection persisted");
         assert_eq!(stored.api_key, "sk-c");
-        assert_eq!(stored.base_url.as_deref(), Some("http://localhost:11434/v1"));
+        assert_eq!(
+            stored.base_url.as_deref(),
+            Some("http://localhost:11434/v1")
+        );
         assert_eq!(stored.model.as_deref(), Some("llama-3.1-8b"));
     }
 
@@ -936,7 +933,9 @@ mod tests {
         prepare(vcx, &dialog, "ollama");
         assert!(!submit(vcx, &dialog));
         assert_eq!(
-            dialog.read_with(vcx, |d, _cx| d.error().map(|e| e.to_string())).as_deref(),
+            dialog
+                .read_with(vcx, |d, _cx| d.error().map(|e| e.to_string()))
+                .as_deref(),
             Some("Enter a base URL.")
         );
         let base_url = dialog.read_with(vcx, |d, _cx| d.base_url_input().clone());
@@ -961,7 +960,9 @@ mod tests {
         prepare(vcx, &dialog, "deepseek");
         assert_eq!(input_value(vcx, &api_key), "sk-old-1234");
         assert_eq!(
-            dialog.read_with(vcx, |d, _cx| d.provider_id().to_string()).as_str(),
+            dialog
+                .read_with(vcx, |d, _cx| d.provider_id().to_string())
+                .as_str(),
             "deepseek"
         );
         prepare(vcx, &dialog, "openai");

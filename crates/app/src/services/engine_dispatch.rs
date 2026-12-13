@@ -73,8 +73,7 @@ use crate::shell::services::EngineHandle;
 
 /// Type-erased owner sink: delivers one outcome to its run
 /// entity, returning false when the entity is already gone.
-type OwnerSink =
-    Arc<Mutex<Box<dyn FnMut(EngineOutcome, &mut AsyncApp) -> bool + Send + 'static>>>;
+type OwnerSink = Arc<Mutex<Box<dyn FnMut(EngineOutcome, &mut AsyncApp) -> bool + Send + 'static>>>;
 
 /// Caller producer for the bridge-thread path: runs wholly on a
 /// dedicated std thread, sending outcomes over the bridge. It
@@ -206,12 +205,8 @@ impl EngineDispatch {
         owner: OwnerId,
         kind: JobKind,
         snapshot: SettingsSnapshot,
-        producer: impl FnOnce(
-            QueuedJob,
-            SettingsSnapshot,
-            BridgeSender<EngineOutcome>,
-            Arc<AtomicBool>,
-        ) + Send
+        producer: impl FnOnce(QueuedJob, SettingsSnapshot, BridgeSender<EngineOutcome>, Arc<AtomicBool>)
+        + Send
         + 'static,
     ) -> (QueuedJob, JobGuard) {
         let boxed: ThreadProducer = Box::new(producer);
@@ -254,7 +249,13 @@ impl EngineDispatch {
     /// fits the remaining weight or no work slot exists (a
     /// cancelled queued job is completed and skipped here).
     pub(crate) fn dispatch_pending(&self, cx: &mut App) {
-        while let Some(Launch { job_id, owner, kind, mut rx }) = self.launch_next() {
+        while let Some(Launch {
+            job_id,
+            owner,
+            kind,
+            mut rx,
+        }) = self.launch_next()
+        {
             let this = self.clone();
             let task = cx.spawn(async move |cx| {
                 while let Some(outcome) = rx.recv().await {
@@ -264,7 +265,15 @@ impl EngineDispatch {
                 // channel close is this job's terminal outcome,
                 // so a run still waiting on units fails instead
                 // of hanging at pending > 0.
-                this.deliver(cx, owner, EngineOutcome::StreamClosed { job_id, owner, kind });
+                this.deliver(
+                    cx,
+                    owner,
+                    EngineOutcome::StreamClosed {
+                        job_id,
+                        owner,
+                        kind,
+                    },
+                );
                 this.finish_job(cx, job_id);
             });
             self.store_task(job_id, task);
@@ -276,7 +285,13 @@ impl EngineDispatch {
     /// foreground task, whose context is AsyncApp, not App).
     /// Same loop as dispatch_pending over the async context.
     fn dispatch_pending_async(&self, cx: &mut AsyncApp) {
-        while let Some(Launch { job_id, owner, kind, mut rx }) = self.launch_next() {
+        while let Some(Launch {
+            job_id,
+            owner,
+            kind,
+            mut rx,
+        }) = self.launch_next()
+        {
             let this = self.clone();
             let task = cx.spawn(async move |cx| {
                 while let Some(outcome) = rx.recv().await {
@@ -286,7 +301,15 @@ impl EngineDispatch {
                 // channel close is this job's terminal outcome,
                 // so a run still waiting on units fails instead
                 // of hanging at pending > 0.
-                this.deliver(cx, owner, EngineOutcome::StreamClosed { job_id, owner, kind });
+                this.deliver(
+                    cx,
+                    owner,
+                    EngineOutcome::StreamClosed {
+                        job_id,
+                        owner,
+                        kind,
+                    },
+                );
                 this.finish_job(cx, job_id);
             });
             self.store_task(job_id, task);
@@ -324,11 +347,14 @@ impl EngineDispatch {
             };
             let job_id = job.id;
             let kind = job.kind;
-            let rx = spawn_thread_with_cancel(
-                move |tx, flag| producer(job, snapshot, tx, flag),
-                cancel,
-            );
-            return Some(Launch { job_id, owner, kind, rx });
+            let rx =
+                spawn_thread_with_cancel(move |tx, flag| producer(job, snapshot, tx, flag), cancel);
+            return Some(Launch {
+                job_id,
+                owner,
+                kind,
+                rx,
+            });
         }
     }
 
@@ -511,8 +537,13 @@ mod tests {
         cx: &mut TestAppContext,
         dispatch: &EngineDispatch,
         owner: OwnerId,
-    ) -> (gpui_kit::Entity<Probe>, crate::services::engine_dispatch::OwnerRegistration) {
-        let probe = cx.new(|_| Probe { delivered: Vec::new() });
+    ) -> (
+        gpui_kit::Entity<Probe>,
+        crate::services::engine_dispatch::OwnerRegistration,
+    ) {
+        let probe = cx.new(|_| Probe {
+            delivered: Vec::new(),
+        });
         let weak = probe.downgrade();
         let registration = dispatch.register_owner(owner, weak, |probe, outcome, _cx| {
             probe.delivered.push(outcome.job_id());
@@ -636,8 +667,7 @@ mod tests {
             let pool = handle.lock();
             assert_eq!(pool.queue.used_weight(), 5);
             assert_eq!(pool.queue.pending_len(), 2);
-            let pending_ids: Vec<u64> =
-                pool.queue.pending_jobs().iter().map(|j| j.id).collect();
+            let pending_ids: Vec<u64> = pool.queue.pending_jobs().iter().map(|j| j.id).collect();
             assert_eq!(pending_ids, vec![lama.id, styling.id]);
         }
 
@@ -772,7 +802,10 @@ mod tests {
         assert!(!guard_flag.load(Ordering::SeqCst));
 
         drop(guard);
-        assert!(guard_flag.load(Ordering::SeqCst), "guard drop sets the producer flag");
+        assert!(
+            guard_flag.load(Ordering::SeqCst),
+            "guard drop sets the producer flag"
+        );
         assert_eq!(
             handle.lock().queue.used_weight(),
             0,
@@ -788,12 +821,8 @@ mod tests {
         let owner = OwnerId(4);
         let (probe, _registration) = register_probe(cx, &dispatch, owner);
 
-        let (first, _guard1, first_done) = submit_finished_thread_job(
-            cx,
-            &dispatch,
-            owner,
-            JobKind::Ocr(OcrMode::Auto),
-        );
+        let (first, _guard1, first_done) =
+            submit_finished_thread_job(cx, &dispatch, owner, JobKind::Ocr(OcrMode::Auto));
         assert_eq!(handle.lock().queue.used_weight(), 4);
         wait_for(&first_done);
         cx.run_until_parked();
@@ -809,12 +838,8 @@ mod tests {
         }
 
         // The freed slot accepts the next submit immediately.
-        let (second, _guard2, second_done) = submit_finished_thread_job(
-            cx,
-            &dispatch,
-            owner,
-            JobKind::Ocr(OcrMode::Manual),
-        );
+        let (second, _guard2, second_done) =
+            submit_finished_thread_job(cx, &dispatch, owner, JobKind::Ocr(OcrMode::Manual));
         assert_eq!(handle.lock().queue.used_weight(), 4);
         wait_for(&second_done);
         cx.run_until_parked();
@@ -837,15 +862,12 @@ mod tests {
         let dispatch = EngineDispatch::new(handle.clone());
         let owner = OwnerId(5);
         let probe = cx.new(|_| CloseProbe { closed: Vec::new() });
-        let _registration = dispatch.register_owner(
-            owner,
-            probe.downgrade(),
-            |probe, outcome, _cx| {
+        let _registration =
+            dispatch.register_owner(owner, probe.downgrade(), |probe, outcome, _cx| {
                 if let EngineOutcome::StreamClosed { job_id, .. } = outcome {
                     probe.closed.push(job_id);
                 }
-            },
-        );
+            });
 
         // The producer exits before sending any unit: the channel
         // close is the only terminal signal the owner receives.

@@ -212,18 +212,14 @@ impl ManageModelsDialog {
         session: Entity<TranslationSession>,
         settings: Entity<SettingsState>,
     ) -> Self {
-        let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(SEARCH_PLACEHOLDER));
-        let search_subscription = cx.subscribe_in(
-            &search_input,
-            window,
-            |this, _state, event, _window, cx| {
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder(SEARCH_PLACEHOLDER));
+        let search_subscription =
+            cx.subscribe_in(&search_input, window, |this, _state, event, _window, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.refresh_rows(cx);
                     cx.notify();
                 }
-            },
-        );
+            });
         let session_subscription = cx.observe(&session, |this, _session, cx| {
             this.refresh_rows(cx);
             cx.notify();
@@ -301,9 +297,7 @@ impl ManageModelsDialog {
         for (provider_id, provider_name, models) in groups {
             let filtered: Vec<&(String, String)> = models
                 .iter()
-                .filter(|(id, name)| {
-                    text_matches(&query, id) || text_matches(&query, name)
-                })
+                .filter(|(id, name)| text_matches(&query, id) || text_matches(&query, name))
                 .collect();
             if filtered.is_empty() {
                 continue;
@@ -332,8 +326,10 @@ impl ManageModelsDialog {
             sizes.push(size(px(320.), header_height));
             let total = filtered.len();
             for (index, (model_id, model_name)) in filtered.into_iter().enumerate() {
-                let visible =
-                    !self.session.read(cx).is_model_hidden(&provider_id, model_id);
+                let visible = !self
+                    .session
+                    .read(cx)
+                    .is_model_hidden(&provider_id, model_id);
                 items.push(ManageModelsItem::Model {
                     provider_id: provider_id.clone(),
                     model_id: model_id.clone(),
@@ -561,10 +557,7 @@ impl ManageModelsDialog {
         let initial_focus = Cell::new(true);
         let id = window.open_dialog(cx, move |dlg, window, cx| {
             if initial_focus.replace(false) {
-                search_input
-                    .read(cx)
-                    .focus_handle(cx)
-                    .focus(window, cx);
+                search_input.read(cx).focus_handle(cx).focus(window, cx);
             }
             let for_cancel = dialog_for_cancel.clone();
             dlg.title("Manage Models")
@@ -662,31 +655,26 @@ impl ManageModelsDialog {
                                             .text_size(TEXT_LABEL)
                                             .child(provider_name.clone()),
                                     )
-                                    .child(
-                                        div()
-                                            .text_size(TEXT_SMALL)
-                                            .text_color(muted)
-                                            .child(SharedString::from(format!(
-                                                "{visible_count}/{total_count}"
-                                            ))),
-                                    )
-                                    .child(
-                                        Switch::new(format!(
-                                            "manage-models-master:{provider_id}"
-                                        ))
-                                        .checked(master_on)
-                                        .accessibility_label(format!(
-                                            "Toggle all models for {provider_id}"
-                                        ))
-                                        .on_change(cx.listener(
-                                            move |this, checked, _window, cx| {
-                                                this.set_provider_visible(
-                                                    &provider_for_change,
-                                                    *checked,
-                                                    cx,
-                                                );
-                                            },
+                                    .child(div().text_size(TEXT_SMALL).text_color(muted).child(
+                                        SharedString::from(format!(
+                                            "{visible_count}/{total_count}"
                                         )),
+                                    ))
+                                    .child(
+                                        Switch::new(format!("manage-models-master:{provider_id}"))
+                                            .checked(master_on)
+                                            .accessibility_label(format!(
+                                                "Toggle all models for {provider_id}"
+                                            ))
+                                            .on_change(cx.listener(
+                                                move |this, checked, _window, cx| {
+                                                    this.set_provider_visible(
+                                                        &provider_for_change,
+                                                        *checked,
+                                                        cx,
+                                                    );
+                                                },
+                                            )),
                                     ),
                             ),
                     )
@@ -814,9 +802,7 @@ impl Render for ManageModelsDialog {
                 MANAGE_MODELS_LIST_SELECTOR,
                 self.item_sizes.clone(),
                 |this, range, _window, cx| {
-                    range
-                        .map(|ix| this.render_item(ix, cx))
-                        .collect::<Vec<_>>()
+                    range.map(|ix| this.render_item(ix, cx)).collect::<Vec<_>>()
                 },
             )
             .track_scroll(&self.scroll_handle)
@@ -983,8 +969,7 @@ mod tests {
         cx.update(crate::bootstrap::init_app);
         let session_settings = settings.clone();
         let (dialog, vcx) = cx.add_window_view(move |window, cx| {
-            let session =
-                cx.new(|_| TranslationSession::from_settings(&session_settings));
+            let session = cx.new(|_| TranslationSession::from_settings(&session_settings));
             let settings = cx.new(|_| SettingsState::new(settings));
             ManageModelsDialog::new(window, cx, session, settings)
         });
@@ -994,11 +979,7 @@ mod tests {
         (dialog, session, settings, vcx)
     }
 
-    fn type_search(
-        cx: &mut VisualTestContext,
-        dialog: &Entity<ManageModelsDialog>,
-        value: &str,
-    ) {
+    fn type_search(cx: &mut VisualTestContext, dialog: &Entity<ManageModelsDialog>, value: &str) {
         let input = dialog.read_with(cx, |dialog, _cx| dialog.search_input().clone());
         cx.update(|window, cx| {
             input.update(cx, |state, cx| {
@@ -1132,9 +1113,8 @@ mod tests {
         let changed = dialog.update(cx, |dialog, cx| dialog.set_free_only(true, cx));
         assert!(changed);
         assert!(session.read_with(cx, |s, _cx| s.is_free_only()));
-        let (free_only, revision) = settings.read_with(cx, |s, _cx| {
-            (s.settings().free_models_only, s.revision())
-        });
+        let (free_only, revision) =
+            settings.read_with(cx, |s, _cx| (s.settings().free_models_only, s.revision()));
         assert!(free_only);
         assert_eq!(revision, 2);
         let changed = dialog.update(cx, |dialog, cx| dialog.set_free_only(true, cx));
@@ -1152,7 +1132,9 @@ mod tests {
             (s.settings().hidden_models.clone(), s.revision())
         });
         assert!(
-            !hidden.get("deepseek").is_some_and(|set| set.contains("deepseek-chat")),
+            !hidden
+                .get("deepseek")
+                .is_some_and(|set| set.contains("deepseek-chat")),
             "settings hidden set mirrors the master show"
         );
         assert_eq!(revision, 3);
@@ -1169,8 +1151,7 @@ mod tests {
 
         dialog.update(cx, |dialog, cx| dialog.reset_all_to_defaults(cx));
 
-        let settings_hidden =
-            settings.read_with(cx, |s, _cx| s.settings().hidden_models.clone());
+        let settings_hidden = settings.read_with(cx, |s, _cx| s.settings().hidden_models.clone());
         cx.update(|_window, app| {
             let session = session.read(app);
             let expected: BTreeMap<String, BTreeSet<String>> = session
@@ -1198,8 +1179,7 @@ mod tests {
     /// cards -- instead of one flat column of 40/36px rows.
     #[gpui_kit::test]
     fn provider_cards_keep_the_legacy_grouping(cx: &mut TestAppContext) {
-        let (_dialog, _session, _settings, vcx) =
-            mount_dialog_with(cx, two_provider_settings());
+        let (_dialog, _session, _settings, vcx) = mount_dialog_with(cx, two_provider_settings());
         // Resolve the card's design rems at Iced's 12px base font.
         vcx.update(|window, _cx| window.set_rem_size(px(12.0)));
         // The first frame measures the list width; the second lays
@@ -1257,15 +1237,13 @@ mod tests {
             "the first separator follows the header"
         );
         assert!(
-            (f32::from(first_model.top()) - f32::from(first_separator.bottom())).abs()
-                <= 0.5,
+            (f32::from(first_model.top()) - f32::from(first_separator.bottom())).abs() <= 0.5,
             "the first model row follows its separator"
         );
 
         // The cards are separate surfaces: the legacy 10px gap plus
         // each card's 8px bottom/top padding sit between them.
-        let between_cards =
-            f32::from(deepseek_header.top()) - f32::from(openai_last.bottom());
+        let between_cards = f32::from(deepseek_header.top()) - f32::from(openai_last.bottom());
         assert!(
             (between_cards - 26.0).abs() <= 1.5,
             "provider cards keep the 8px padding and 10px gap: {between_cards}"

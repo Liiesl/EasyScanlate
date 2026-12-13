@@ -228,15 +228,14 @@ mod tests {
 
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, IntoElement, Modifiers, MouseButton, ParentElement as _,
-        Render, Styled as _, TestAppContext, VisualTestContext, Window, div, px,
+        AppContext as _, Context, IntoElement, Modifiers, MouseButton, ParentElement as _, Render,
+        Styled as _, TestAppContext, VisualTestContext, Window, div, px,
     };
 
     use super::{
         MANUAL_BANNER_CANCEL_SELECTOR, MANUAL_BANNER_RESET_SELECTOR, MANUAL_BANNER_SELECTOR,
-        MANUAL_BANNER_START_SELECTOR, MANUAL_BANNER_WIDTH, ManualBanner,
-        manual_banner_description, manual_banner_title, manual_selection_label,
-        manual_start_label,
+        MANUAL_BANNER_START_SELECTOR, MANUAL_BANNER_WIDTH, ManualBanner, manual_banner_description,
+        manual_banner_title, manual_selection_label, manual_start_label,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::toolbar::ManualToolMode;
@@ -283,23 +282,20 @@ mod tests {
             let recorded = self.recorded.clone();
             let start_recorded = recorded.clone();
             let reset_recorded = recorded.clone();
-            div()
-                .w(px(640.0))
-                .h(px(180.0))
-                .child(ManualBanner::new(
-                    self.mode,
-                    self.selection_count,
-                    self.busy,
-                    Rc::new(move |_event, _window, _cx| {
-                        start_recorded.borrow_mut().push("start");
-                    }),
-                    Rc::new(move |_event, _window, _cx| {
-                        reset_recorded.borrow_mut().push("reset");
-                    }),
-                    Rc::new(move |_event, _window, _cx| {
-                        recorded.borrow_mut().push("cancel");
-                    }),
-                ))
+            div().w(px(640.0)).h(px(180.0)).child(ManualBanner::new(
+                self.mode,
+                self.selection_count,
+                self.busy,
+                Rc::new(move |_event, _window, _cx| {
+                    start_recorded.borrow_mut().push("start");
+                }),
+                Rc::new(move |_event, _window, _cx| {
+                    reset_recorded.borrow_mut().push("reset");
+                }),
+                Rc::new(move |_event, _window, _cx| {
+                    recorded.borrow_mut().push("cancel");
+                }),
+            ))
         }
     }
 

@@ -44,14 +44,12 @@ use easyscanlate_model::{ProfileId, Profiles};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::searchable_list::{
-    SearchableListDelegate, SearchableListItem,
-};
+use gpui_kit::component::searchable_list::{SearchableListDelegate, SearchableListItem};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::IndexPath;
 use gpui_kit::*;
 
 use crate::features::project::model::ProjectModel;
@@ -80,8 +78,7 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[FieldDescriptor {
 /// Debug selector of the series dropdown wrapper.
 pub(crate) const PROJECT_TAB_SERIES_SELECTOR: &str = "settings-project-series";
 /// Debug selector of the dropdown's "+ New series" footer action.
-pub(crate) const PROJECT_TAB_SERIES_CREATE_SELECTOR: &str =
-    "settings-project-series-create";
+pub(crate) const PROJECT_TAB_SERIES_CREATE_SELECTOR: &str = "settings-project-series-create";
 /// Debug selector of the inline new-series row.
 pub(crate) const PROJECT_TAB_SERIES_CREATE_ROW_SELECTOR: &str =
     "settings-project-series-create-row";
@@ -96,11 +93,9 @@ const NO_SERIES_LABEL: &str = "No series";
 /// Group label above the known series (legacy `MenuItem::Label`).
 const SERIES_GROUP_LABEL: &str = "Series";
 /// Debug selector of the drawn group header.
-pub(crate) const PROJECT_TAB_SERIES_GROUP_SELECTOR: &str =
-    "settings-project-series-group";
+pub(crate) const PROJECT_TAB_SERIES_GROUP_SELECTOR: &str = "settings-project-series-group";
 /// Debug selector prefix of one dropdown option row.
-pub(crate) const PROJECT_TAB_SERIES_OPTION_PREFIX: &str =
-    "settings-project-series-option:";
+pub(crate) const PROJECT_TAB_SERIES_OPTION_PREFIX: &str = "settings-project-series-option:";
 /// Blank label of the standalone section's invisible header twin: a
 /// no-break space keeps the same line box as "Series" without
 /// repeating the label to assistive technology.
@@ -144,8 +139,7 @@ impl SearchableListItem for SeriesOption {
     }
 
     fn render(&self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let selector =
-            format!("{}{}", PROJECT_TAB_SERIES_OPTION_PREFIX, self.title());
+        let selector = format!("{}{}", PROJECT_TAB_SERIES_OPTION_PREFIX, self.title());
         div()
             .debug_selector(move || selector.clone())
             .child(self.title())
@@ -212,14 +206,9 @@ fn series_options(available: &[String], current: Option<&str>) -> Vec<SeriesOpti
 /// Split the dropdown options into Iced's two sections: the
 /// standalone "No series" row and the known names under the "Series"
 /// label (`ui/src/settings.rs:1320-1346`).
-fn series_parts(
-    available: &[String],
-    current: Option<&str>,
-) -> (SeriesOption, Vec<SeriesOption>) {
+fn series_parts(available: &[String], current: Option<&str>) -> (SeriesOption, Vec<SeriesOption>) {
     let mut options = series_options(available, current).into_iter();
-    let standalone = options
-        .next()
-        .unwrap_or_else(SeriesOption::standalone);
+    let standalone = options.next().unwrap_or_else(SeriesOption::standalone);
     (standalone, options.collect())
 }
 
@@ -276,11 +265,7 @@ impl SearchableListDelegate for SeriesGroups {
     type Item = SeriesOption;
 
     fn sections_count(&self, _: &App) -> usize {
-        if self.has_named() {
-            2
-        } else {
-            1
-        }
+        if self.has_named() { 2 } else { 1 }
     }
 
     fn items_count(&self, section: usize) -> usize {
@@ -313,12 +298,7 @@ impl SearchableListDelegate for SeriesGroups {
             .map(|row| IndexPath::default().section(1).row(row))
     }
 
-    fn perform_search(
-        &mut self,
-        query: &str,
-        _window: &mut Window,
-        _cx: &mut App,
-    ) -> Task<()> {
+    fn perform_search(&mut self, query: &str, _window: &mut Window, _cx: &mut App) -> Task<()> {
         let query = query.trim();
         self.standalone_visible = query.is_empty() || self.standalone.matches(query);
         self.named_visible = self
@@ -354,9 +334,7 @@ impl SearchableListDelegate for SeriesGroups {
         } else {
             Some(
                 series_group_header(SERIES_GROUP_LABEL, cx)
-                    .debug_selector(|| {
-                        PROJECT_TAB_SERIES_GROUP_SELECTOR.to_string()
-                    })
+                    .debug_selector(|| PROJECT_TAB_SERIES_GROUP_SELECTOR.to_string())
                     .into_any_element(),
             )
         }
@@ -434,12 +412,10 @@ impl ProjectTab {
             )
             .searchable(true)
         });
-        let profile_select: Entity<SelectState<Vec<ProfileOption>>> = cx.new(|cx| {
-            SelectState::new(Vec::<ProfileOption>::new(), None, window, cx)
-        });
-        let create_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("New series name...")
-        });
+        let profile_select: Entity<SelectState<Vec<ProfileOption>>> =
+            cx.new(|cx| SelectState::new(Vec::<ProfileOption>::new(), None, window, cx));
+        let create_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("New series name..."));
         let input_subscription = cx.subscribe_in(
             &create_input,
             window,
@@ -636,11 +612,7 @@ impl ProjectTab {
         }
         let draft = self.create_input.read(cx).value().to_string();
         let Some(name) = easyscanlate_settings::series::create_series_name(&draft) else {
-            self.set_create_error(
-                SharedString::from("Enter a new series name."),
-                window,
-                cx,
-            );
+            self.set_create_error(SharedString::from("Enter a new series name."), window, cx);
             return;
         };
         if self.is_known_series(&name, cx) {
@@ -726,14 +698,13 @@ impl ProjectTab {
     /// selection by value.
     fn rebuild_series_items(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.upgrade_model();
-        let current = model.as_ref().and_then(|model| {
-            model.read(cx).project().series().map(str::to_owned)
-        });
+        let current = model
+            .as_ref()
+            .and_then(|model| model.read(cx).project().series().map(str::to_owned));
         let has_model = model.is_some();
         let options = series_options(&self.available_series, current.as_deref());
         if options != self.synced_series {
-            let items =
-                SeriesGroups::new(&self.available_series, current.as_deref());
+            let items = SeriesGroups::new(&self.available_series, current.as_deref());
             self.synced_series = options;
             self.series_combobox.update(cx, |state, cx| {
                 state.set_items(items, window, cx);
@@ -895,8 +866,8 @@ impl Render for ProjectTab {
                         ),
                 );
             if let Some(error) = self.create_error.clone() {
-                create_row = create_row
-                    .child(div().text_size(TEXT_LABEL).text_color(danger).child(error));
+                create_row =
+                    create_row.child(div().text_size(TEXT_LABEL).text_color(danger).child(error));
             }
             series_card = series_card.child(create_row);
         }
@@ -910,19 +881,22 @@ impl Render for ProjectTab {
                 "The profile that receives new translations",
                 cx,
             )
-                .child(
-                    div()
-                        .debug_selector(|| PROJECT_TAB_PROFILE_SELECTOR.to_string())
-                        .child(
-                            Select::new(&self.profile_select)
-                                .placeholder("Select a profile...")
-                                .accessibility_label("Target profile")
-                                .w(px(280.)),
-                        ),
-                )
-                .child(div().text_size(TEXT_LABEL).text_color(muted).child(
-                    "Saved with your project when you save.",
-                )),
+            .child(
+                div()
+                    .debug_selector(|| PROJECT_TAB_PROFILE_SELECTOR.to_string())
+                    .child(
+                        Select::new(&self.profile_select)
+                            .placeholder("Select a profile...")
+                            .accessibility_label("Target profile")
+                            .w(px(280.)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(TEXT_LABEL)
+                    .text_color(muted)
+                    .child("Saved with your project when you save."),
+            ),
         );
 
         let (label, color) = if dirty {
@@ -955,8 +929,7 @@ mod tests {
     use easyscanlate_model::Project;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext,
-        px,
+        AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, px,
     };
 
     use crate::features::project::io::{
@@ -967,8 +940,8 @@ mod tests {
     use super::{
         ControlKind, DESCRIPTORS, FieldValidation, PROJECT_TAB_EMPTY_SELECTOR,
         PROJECT_TAB_SERIES_CREATE_ROW_SELECTOR, PROJECT_TAB_SERIES_CREATE_SELECTOR,
-        PROJECT_TAB_SERIES_GROUP_SELECTOR, PROJECT_TAB_SERIES_SELECTOR, ProjectTab,
-        SeriesAssigner, profile_options, series_options, series_parts,
+        PROJECT_TAB_SERIES_GROUP_SELECTOR, PROJECT_TAB_SERIES_SELECTOR, ProjectTab, SeriesAssigner,
+        profile_options, series_options, series_parts,
     };
     use crate::features::settings_ui::navigation::SettingsTab;
 
@@ -1044,9 +1017,8 @@ mod tests {
         cx.update(crate::bootstrap::init_app);
         let mut project = Project::new();
         project.set_series(series.map(str::to_owned));
-        let model = cx.new(move |_| {
-            ProjectModel::with_mmtl_path(project, PathBuf::from("chapter.mmtl"))
-        });
+        let model =
+            cx.new(move |_| ProjectModel::with_mmtl_path(project, PathBuf::from("chapter.mmtl")));
         let (tab, vcx) = cx.add_window_view(|window, cx| {
             let mut tab = ProjectTab::new(window, cx);
             tab.series_assigner = no_write_assigner();
@@ -1071,12 +1043,11 @@ mod tests {
         assert_eq!(options[1].name.as_deref(), Some("Solo Leveling"));
         assert_eq!(options[2].name.as_deref(), Some("Bar"));
 
-        let with_current = series_options(
-            &["Bar".to_string()],
-            Some("Solo Leveling"),
-        );
+        let with_current = series_options(&["Bar".to_string()], Some("Solo Leveling"));
         assert_eq!(
-            with_current.last().and_then(|option| option.name.as_deref()),
+            with_current
+                .last()
+                .and_then(|option| option.name.as_deref()),
             Some("Solo Leveling"),
             "an untracked current series stays selectable"
         );
@@ -1090,10 +1061,8 @@ mod tests {
     /// the "Series" section (the header the interaction test pins).
     #[test]
     fn series_parts_keep_standalone_and_named_sections_separate() {
-        let (standalone, named) = series_parts(
-            &["Solo Leveling".to_string(), "Bar".to_string()],
-            None,
-        );
+        let (standalone, named) =
+            series_parts(&["Solo Leveling".to_string(), "Bar".to_string()], None);
         assert_eq!(standalone.name, None);
         let names: Vec<&str> = named
             .iter()
@@ -1133,13 +1102,10 @@ mod tests {
     /// the tab handlers marks the model dirty, and both values
     /// survive save -> load through the real `.mmtl` disk layer.
     #[gpui_kit::test]
-    fn series_and_profile_changes_dirty_and_persist_across_save_reload(
-        cx: &mut TestAppContext,
-    ) {
+    fn series_and_profile_changes_dirty_and_persist_across_save_reload(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
-        let model = cx.new(|_| {
-            ProjectModel::with_mmtl_path(Project::new(), PathBuf::from("chapter.mmtl"))
-        });
+        let model =
+            cx.new(|_| ProjectModel::with_mmtl_path(Project::new(), PathBuf::from("chapter.mmtl")));
         // A second profile to target; the setup ends clean, like
         // a loaded file.
         let target = model.update(cx, |model, cx| {
@@ -1160,14 +1126,8 @@ mod tests {
         );
         let initial = tab.read_with(vcx, |tab, cx| {
             (
-                tab.series_combobox()
-                    .read(cx)
-                    .selected_value()
-                    .flatten(),
-                tab.profile_select()
-                    .read(cx)
-                    .selected_value()
-                    .copied(),
+                tab.series_combobox().read(cx).selected_value().flatten(),
+                tab.profile_select().read(cx).selected_value().copied(),
             )
         });
         assert_eq!(initial.0, None, "starts standalone");
@@ -1180,9 +1140,7 @@ mod tests {
             })
         });
         // Change target profile through the tab handler.
-        vcx.update(|window, cx| {
-            tab.update(cx, |tab, cx| tab.select_profile(target, window, cx))
-        });
+        vcx.update(|window, cx| tab.update(cx, |tab, cx| tab.select_profile(target, window, cx)));
         vcx.run_until_parked();
 
         model.read_with(vcx, |model, _cx| {
@@ -1197,14 +1155,8 @@ mod tests {
         });
         let shown = tab.read_with(vcx, |tab, cx| {
             (
-                tab.series_combobox()
-                    .read(cx)
-                    .selected_value()
-                    .flatten(),
-                tab.profile_select()
-                    .read(cx)
-                    .selected_value()
-                    .copied(),
+                tab.series_combobox().read(cx).selected_value().flatten(),
+                tab.profile_select().read(cx).selected_value().copied(),
             )
         });
         assert_eq!(shown.0.as_deref(), Some("Solo Leveling"));
@@ -1215,8 +1167,7 @@ mod tests {
         let dir = temp_dir("roundtrip");
         let dest = dir.join("chapter.mmtl");
         let project = model.read_with(vcx, |model, _cx| model.project().clone());
-        save_project_to_disk(&project, &InpaintSavePayload::default(), &dest)
-            .expect("save");
+        save_project_to_disk(&project, &InpaintSavePayload::default(), &dest).expect("save");
         let loaded = load_project_from_disk(&dest).expect("load");
         assert_eq!(loaded.project.series(), Some("Solo Leveling"));
         assert_eq!(loaded.project.profiles.selected_id(), target);
@@ -1252,13 +1203,15 @@ mod tests {
 
         // The create action is not a standalone control.
         assert!(
-            cx.debug_bounds(PROJECT_TAB_SERIES_CREATE_SELECTOR).is_none(),
+            cx.debug_bounds(PROJECT_TAB_SERIES_CREATE_SELECTOR)
+                .is_none(),
             "the footer action is not drawn outside the dropdown"
         );
         click(cx, PROJECT_TAB_SERIES_SELECTOR);
         render(cx);
         assert!(
-            cx.debug_bounds(PROJECT_TAB_SERIES_CREATE_SELECTOR).is_some(),
+            cx.debug_bounds(PROJECT_TAB_SERIES_CREATE_SELECTOR)
+                .is_some(),
             "the dropdown footer carries + New series"
         );
         let header = cx
@@ -1280,11 +1233,13 @@ mod tests {
             "the footer starts the inline creator"
         );
         assert!(
-            cx.debug_bounds(PROJECT_TAB_SERIES_CREATE_ROW_SELECTOR).is_some(),
+            cx.debug_bounds(PROJECT_TAB_SERIES_CREATE_ROW_SELECTOR)
+                .is_some(),
             "the inline name row is painted"
         );
         assert!(
-            cx.debug_bounds(PROJECT_TAB_SERIES_CREATE_SELECTOR).is_none(),
+            cx.debug_bounds(PROJECT_TAB_SERIES_CREATE_SELECTOR)
+                .is_none(),
             "the menu closes when the creator opens"
         );
     }
@@ -1300,8 +1255,7 @@ mod tests {
         let sink = writes.clone();
         tab.update(cx, move |tab, _cx| {
             tab.series_assigner = Rc::new(move |path: &str, series: Option<String>| {
-                sink.borrow_mut()
-                    .push((path.to_owned(), series.clone()));
+                sink.borrow_mut().push((path.to_owned(), series.clone()));
                 easyscanlate_settings::series::normalize_series(series)
             });
         });
@@ -1320,9 +1274,7 @@ mod tests {
             "the commit retags the saved project's index row"
         );
 
-        cx.update(|window, cx| {
-            tab.update(cx, |tab, cx| tab.select_series(None, window, cx))
-        });
+        cx.update(|window, cx| tab.update(cx, |tab, cx| tab.select_series(None, window, cx)));
         assert_eq!(
             writes.borrow().last().cloned(),
             Some(("chapter.mmtl".to_string(), None)),
@@ -1366,7 +1318,8 @@ mod tests {
             "no model draws the empty state"
         );
         assert!(
-            vcx.debug_bounds(super::PROJECT_TAB_SERIES_SELECTOR).is_none(),
+            vcx.debug_bounds(super::PROJECT_TAB_SERIES_SELECTOR)
+                .is_none(),
             "no model draws no series control"
         );
 
@@ -1374,15 +1327,19 @@ mod tests {
             // Keep the test's strong handle: the tab stores a weak
             // model reference so app-lifetime owners do not pin a
             // closed document tab's model.
-            tab.update(cx, |tab, cx| tab.set_project(Some(model.clone()), window, cx));
+            tab.update(cx, |tab, cx| {
+                tab.set_project(Some(model.clone()), window, cx)
+            });
         });
         vcx.update(|window, cx| window.render_frame(cx));
         assert!(
-            vcx.debug_bounds(super::PROJECT_TAB_SERIES_SELECTOR).is_some(),
+            vcx.debug_bounds(super::PROJECT_TAB_SERIES_SELECTOR)
+                .is_some(),
             "a model draws the series control"
         );
         assert!(
-            vcx.debug_bounds(super::PROJECT_TAB_PROFILE_SELECTOR).is_some(),
+            vcx.debug_bounds(super::PROJECT_TAB_PROFILE_SELECTOR)
+                .is_some(),
             "a model draws the target-profile control"
         );
         assert!(

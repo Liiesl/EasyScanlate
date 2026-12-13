@@ -112,9 +112,7 @@ use crate::settings_state::SettingsState;
 use super::super::card::{CARD_GAP, card, plain_separator};
 use super::super::form::{field_row as form_field_row, helper_text};
 use super::super::navigation::SettingsTab;
-use super::super::registry::{
-    ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
-};
+use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation, any_field_matches};
 use crate::shell::theme::TEXT_LABEL;
 
 /// Tab heading (legacy card header).
@@ -288,10 +286,7 @@ impl NumberField {
     /// if any.
     fn max(self) -> Option<f64> {
         match self {
-            Self::Workers
-            | Self::MinTextHeight
-            | Self::MaxTextHeight
-            | Self::MaxSideLength => None,
+            Self::Workers | Self::MinTextHeight | Self::MaxTextHeight | Self::MaxSideLength => None,
             Self::TextScore => Some(1.0),
             Self::MergeThreshold => Some(2.0),
         }
@@ -311,17 +306,14 @@ fn resolve_commit(field: NumberField, raw: &str) -> Option<String> {
             .parse::<usize>()
             .ok()
             .map(|workers| workers.max(1).to_string()),
-        NumberField::TextScore => parse_finite(text)
-            .map(|score| score.clamp(0.0, 1.0).to_string()),
+        NumberField::TextScore => parse_finite(text).map(|score| score.clamp(0.0, 1.0).to_string()),
         NumberField::MinTextHeight | NumberField::MaxTextHeight => {
             parse_finite(text).map(|height| height.max(0.0).to_string())
         }
         NumberField::MergeThreshold => {
             parse_finite(text).map(|threshold| threshold.clamp(0.0, 2.0).to_string())
         }
-        NumberField::MaxSideLength => {
-            text.parse::<u32>().ok().map(|side| side.to_string())
-        }
+        NumberField::MaxSideLength => text.parse::<u32>().ok().map(|side| side.to_string()),
     }
 }
 
@@ -342,7 +334,15 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "ocr_language",
         label: "Language",
         tab: SettingsTab::Ocr,
-        keywords: &["ocr", "language", "korean", "chinese", "japanese", "recognition", "engine"],
+        keywords: &[
+            "ocr",
+            "language",
+            "korean",
+            "chinese",
+            "japanese",
+            "recognition",
+            "engine",
+        ],
         control_kind: ControlKind::Select,
         validation: FieldValidation::None,
     },
@@ -352,13 +352,23 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         tab: SettingsTab::Ocr,
         keywords: &["ocr", "workers", "parallel", "detection", "engine"],
         control_kind: ControlKind::NumberInput,
-        validation: FieldValidation::Range { min: 1.0, max: f64::INFINITY },
+        validation: FieldValidation::Range {
+            min: 1.0,
+            max: f64::INFINITY,
+        },
     },
     FieldDescriptor {
         id: "ocr_text_score",
         label: "Min confidence",
         tab: SettingsTab::Ocr,
-        keywords: &["ocr", "tuning", "confidence", "recognition", "score", "threshold"],
+        keywords: &[
+            "ocr",
+            "tuning",
+            "confidence",
+            "recognition",
+            "score",
+            "threshold",
+        ],
         control_kind: ControlKind::NumberInput,
         validation: FieldValidation::Range { min: 0.0, max: 1.0 },
     },
@@ -368,7 +378,10 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         tab: SettingsTab::Ocr,
         keywords: &["ocr", "height", "bbox", "minimum", "min", "text"],
         control_kind: ControlKind::NumberInput,
-        validation: FieldValidation::Range { min: 0.0, max: f64::INFINITY },
+        validation: FieldValidation::Range {
+            min: 0.0,
+            max: f64::INFINITY,
+        },
     },
     FieldDescriptor {
         id: "ocr_max_text_height",
@@ -376,7 +389,10 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         tab: SettingsTab::Ocr,
         keywords: &["ocr", "height", "bbox", "maximum", "max", "text"],
         control_kind: ControlKind::NumberInput,
-        validation: FieldValidation::Range { min: 0.0, max: f64::INFINITY },
+        validation: FieldValidation::Range {
+            min: 0.0,
+            max: f64::INFINITY,
+        },
     },
     FieldDescriptor {
         id: "ocr_merge_threshold",
@@ -392,7 +408,10 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         tab: SettingsTab::Ocr,
         keywords: &["ocr", "side", "len", "max", "resize", "length", "image"],
         control_kind: ControlKind::NumberInput,
-        validation: FieldValidation::Range { min: 0.0, max: f64::INFINITY },
+        validation: FieldValidation::Range {
+            min: 0.0,
+            max: f64::INFINITY,
+        },
     },
 ];
 
@@ -467,12 +486,7 @@ impl OcrTab {
             )
         });
         let workers = number_input(window, cx, NumberField::Workers, &snapshot.ocr_workers);
-        let text_score = number_input(
-            window,
-            cx,
-            NumberField::TextScore,
-            &snapshot.ocr_text_score,
-        );
+        let text_score = number_input(window, cx, NumberField::TextScore, &snapshot.ocr_text_score);
         let min_text_height = number_input(
             window,
             cx,
@@ -599,7 +613,9 @@ impl OcrTab {
     /// read fresh from the settings entity at commit
     /// time (never a construction-time copy).
     fn persisted_number(&self, cx: &App, field: NumberField) -> String {
-        field.persisted(self.settings.read(cx).settings()).to_string()
+        field
+            .persisted(self.settings.read(cx).settings())
+            .to_string()
     }
 
     /// Write one numeric field through the settings
@@ -611,8 +627,9 @@ impl OcrTab {
         field: NumberField,
         value: String,
     ) -> Result<(), String> {
-        self.settings
-            .update(cx, |state, cx| state.update(|s| field.set_persisted(s, value), cx))
+        self.settings.update(cx, |state, cx| {
+            state.update(|s| field.set_persisted(s, value), cx)
+        })
     }
 
     /// Set a number input's text without committing.
@@ -684,8 +701,9 @@ impl OcrTab {
         cx: &mut Context<Self>,
     ) {
         let current = self.settings.read(cx).settings().ocr_language;
-        self.language
-            .update(cx, |state, cx| state.set_selected_value(&language, window, cx));
+        self.language.update(cx, |state, cx| {
+            state.set_selected_value(&language, window, cx)
+        });
         if language == current {
             return;
         }
@@ -695,8 +713,9 @@ impl OcrTab {
         if written.is_err() {
             // Persist failed: entity unchanged, so put
             // the select back on the persisted value.
-            self.language
-                .update(cx, |state, cx| state.set_selected_value(&current, window, cx));
+            self.language.update(cx, |state, cx| {
+                state.set_selected_value(&current, window, cx)
+            });
         }
     }
 
@@ -716,11 +735,7 @@ impl OcrTab {
 
     /// One numeric row: label + helper (legacy copy)
     /// with the NumberInput on the right.
-    fn render_number_row(
-        &self,
-        field: NumberField,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_number_row(&self, field: NumberField, cx: &mut Context<Self>) -> impl IntoElement {
         let (label, helper) = match field {
             NumberField::Workers => (
                 "Detection workers",
@@ -795,7 +810,12 @@ impl Render for OcrTab {
                     .flex_col()
                     .gap_1()
                     .child(div().text_xl().child(TAB_TITLE))
-                    .child(div().text_size(TEXT_LABEL).text_color(muted).child(TAB_SUBTITLE)),
+                    .child(
+                        div()
+                            .text_size(TEXT_LABEL)
+                            .text_color(muted)
+                            .child(TAB_SUBTITLE),
+                    ),
             );
         }
         // ST-16: the legacy `#[cfg(not(feature = "ocr"))]` card.
@@ -896,7 +916,9 @@ mod tests {
             ]
         );
         assert!(
-            DESCRIPTORS.iter().all(|field| field.tab == SettingsTab::Ocr),
+            DESCRIPTORS
+                .iter()
+                .all(|field| field.tab == SettingsTab::Ocr),
             "every OCR descriptor homes on the OCR tab"
         );
         assert_eq!(DESCRIPTORS[0].control_kind, ControlKind::Select);
@@ -952,7 +974,10 @@ mod tests {
         assert_eq!(found("max height"), ["ocr_max_text_height"]);
         assert_eq!(found("merge gap"), ["ocr_merge_threshold"]);
         assert_eq!(found("max side resize"), ["ocr_max_side_len"]);
-        assert!(found("font").is_empty(), "no OCR field matches other tabs' terms");
+        assert!(
+            found("font").is_empty(),
+            "no OCR field matches other tabs' terms"
+        );
     }
 
     #[test]
@@ -969,10 +994,19 @@ mod tests {
         assert_eq!(commit(NumberField::Workers, "abc"), None);
 
         // Text score: f32, documented 0.0..=1.0 clamp.
-        assert_eq!(commit(NumberField::TextScore, "0.7"), Some("0.7".to_string()));
-        assert_eq!(commit(NumberField::TextScore, "0.70"), Some("0.7".to_string()));
+        assert_eq!(
+            commit(NumberField::TextScore, "0.7"),
+            Some("0.7".to_string())
+        );
+        assert_eq!(
+            commit(NumberField::TextScore, "0.70"),
+            Some("0.7".to_string())
+        );
         assert_eq!(commit(NumberField::TextScore, "1.5"), Some("1".to_string()));
-        assert_eq!(commit(NumberField::TextScore, "-0.2"), Some("0".to_string()));
+        assert_eq!(
+            commit(NumberField::TextScore, "-0.2"),
+            Some("0".to_string())
+        );
         assert_eq!(commit(NumberField::TextScore, ""), None);
         assert_eq!(commit(NumberField::TextScore, "inf"), None);
 
@@ -984,14 +1018,29 @@ mod tests {
         }
 
         // Merge: f32 ratio, parser clamp 0.0..=2.0.
-        assert_eq!(commit(NumberField::MergeThreshold, "0.8"), Some("0.8".to_string()));
-        assert_eq!(commit(NumberField::MergeThreshold, "2.7"), Some("2".to_string()));
-        assert_eq!(commit(NumberField::MergeThreshold, "-1"), Some("0".to_string()));
+        assert_eq!(
+            commit(NumberField::MergeThreshold, "0.8"),
+            Some("0.8".to_string())
+        );
+        assert_eq!(
+            commit(NumberField::MergeThreshold, "2.7"),
+            Some("2".to_string())
+        );
+        assert_eq!(
+            commit(NumberField::MergeThreshold, "-1"),
+            Some("0".to_string())
+        );
         assert_eq!(commit(NumberField::MergeThreshold, "NaN"), None);
 
         // Max side: u32, unsigned only.
-        assert_eq!(commit(NumberField::MaxSideLength, "3000"), Some("3000".to_string()));
-        assert_eq!(commit(NumberField::MaxSideLength, "0"), Some("0".to_string()));
+        assert_eq!(
+            commit(NumberField::MaxSideLength, "3000"),
+            Some("3000".to_string())
+        );
+        assert_eq!(
+            commit(NumberField::MaxSideLength, "0"),
+            Some("0".to_string())
+        );
         assert_eq!(commit(NumberField::MaxSideLength, "-5"), None);
         assert_eq!(commit(NumberField::MaxSideLength, "12.5"), None);
     }
@@ -1034,9 +1083,7 @@ mod tests {
         // series-picker tests, so render can read theme.
         cx.update(crate::bootstrap::init_app);
         let settings = cx.update(|cx| cx.new(|_| SettingsState::new(settings)));
-        let (tab, vcx) = cx.add_window_view(|window, cx| {
-            OcrTab::new(window, cx, settings.clone())
-        });
+        let (tab, vcx) = cx.add_window_view(|window, cx| OcrTab::new(window, cx, settings.clone()));
         (tab, settings, vcx)
     }
 
@@ -1059,9 +1106,7 @@ mod tests {
     }
 
     fn commit(cx: &mut VisualTestContext, tab: &Entity<OcrTab>, field: NumberField) {
-        cx.update(|window, cx| {
-            tab.update(cx, |tab, cx| tab.commit_field(field, window, cx))
-        });
+        cx.update(|window, cx| tab.update(cx, |tab, cx| tab.commit_field(field, window, cx)));
     }
 
     fn persisted(cx: &mut VisualTestContext, settings: &Entity<SettingsState>) -> Settings {
@@ -1087,10 +1132,7 @@ mod tests {
         assert_eq!(input_text(vcx, &tab, NumberField::MergeThreshold), "0.8");
         assert_eq!(input_text(vcx, &tab, NumberField::MaxSideLength), "3000");
         let selected = tab.read_with(vcx, |tab, cx| {
-            tab.language_state()
-                .read(cx)
-                .selected_value()
-                .copied()
+            tab.language_state().read(cx).selected_value().copied()
         });
         assert_eq!(selected, Some(OcrLanguage::Japanese));
     }
@@ -1119,9 +1161,16 @@ mod tests {
                 tab.input_for(NumberField::MaxSideLength).entity_id(),
             )
         });
-        assert_eq!(ids_before, ids_after, "field entities must not be recreated");
+        assert_eq!(
+            ids_before, ids_after,
+            "field entities must not be recreated"
+        );
         assert_eq!(input_text(vcx, &tab, NumberField::Workers), "7");
-        assert_eq!(persisted(vcx, &settings).ocr_workers, "4", "draft must not persist");
+        assert_eq!(
+            persisted(vcx, &settings).ocr_workers,
+            "4",
+            "draft must not persist"
+        );
         assert_eq!(revision(vcx, &settings), 0);
     }
 
@@ -1141,7 +1190,11 @@ mod tests {
         commit(vcx, &tab, NumberField::Workers);
         assert_eq!(persisted(vcx, &settings).ocr_workers, "1");
         assert_eq!(input_text(vcx, &tab, NumberField::Workers), "1");
-        assert_eq!(revision(vcx, &settings), 1, "one coherent write, one notify");
+        assert_eq!(
+            revision(vcx, &settings),
+            1,
+            "one coherent write, one notify"
+        );
 
         // Re-commit of the same value writes nothing.
         commit(vcx, &tab, NumberField::Workers);
@@ -1206,10 +1259,8 @@ mod tests {
         let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
         let expected_label = rem * 160.0 / 12.0;
         for id in ["ocr_language", "ocr_workers", "ocr_max_side_len"] {
-            let row_selector: &'static str =
-                Box::leak(format!("{id}-row").into_boxed_str());
-            let label_selector: &'static str =
-                Box::leak(format!("{id}-label").into_boxed_str());
+            let row_selector: &'static str = Box::leak(format!("{id}-row").into_boxed_str());
+            let label_selector: &'static str = Box::leak(format!("{id}-label").into_boxed_str());
             let control_selector: &'static str =
                 Box::leak(format!("{id}-control").into_boxed_str());
             let row = vcx

@@ -136,31 +136,26 @@ impl super::ResultsPanel {
         let mut session =
             PanelEditSession::open(entry, seed.as_str(), self.focus_handle.clone(), window, cx);
         let state = session.state().clone();
-        let subscription = cx.subscribe_in(
-            &state,
-            window,
-            |this, _state, event, window, cx| {
-                match event {
-                    // Iced binds Ctrl+Enter, not Enter, to
-                    // submit (ui/src/panel/results.rs:90-96);
-                    // plain Enter inserts a newline.
-                    InputEvent::PressEnter {
-                        secondary: true,
-                        ..
-                    }
-                    | InputEvent::Blur => {
-                        this.commit_edit_session(window, cx);
-                    }
-                    // The editing row is as tall as its draft
-                    // (issue #377): a change re-renders so the
-                    // size table re-measures the row and it grows
-                    // with the typed lines instead of scrolling
-                    // inside a fixed slot.
-                    InputEvent::Change => cx.notify(),
-                    _ => {}
+        let subscription = cx.subscribe_in(&state, window, |this, _state, event, window, cx| {
+            match event {
+                // Iced binds Ctrl+Enter, not Enter, to
+                // submit (ui/src/panel/results.rs:90-96);
+                // plain Enter inserts a newline.
+                InputEvent::PressEnter {
+                    secondary: true, ..
                 }
-            },
-        );
+                | InputEvent::Blur => {
+                    this.commit_edit_session(window, cx);
+                }
+                // The editing row is as tall as its draft
+                // (issue #377): a change re-renders so the
+                // size table re-measures the row and it grows
+                // with the typed lines instead of scrolling
+                // inside a fixed slot.
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }
+        });
         session.set_subscription(subscription);
         // Direct blur guard alongside InputEvent::Blur:
         // GPUI on_blur on the textarea handle is the same
@@ -185,11 +180,7 @@ impl super::ResultsPanel {
     /// panel handle, write the draft through the ProjectModel
     /// once, close the session. No-op when no session is open
     /// (late signals after a close land here harmlessly).
-    pub(crate) fn commit_edit_session(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn commit_edit_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_edit_session(Some(window), cx, true);
     }
 
@@ -199,11 +190,7 @@ impl super::ResultsPanel {
     /// commits); production drops an invalidated session in
     /// rebuild, where focus restore is not wanted.
     #[cfg(test)]
-    pub(crate) fn cancel_edit_session(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn cancel_edit_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_edit_session(Some(window), cx, false);
     }
 
@@ -291,11 +278,8 @@ pub(super) fn edit_row_height(window: &mut Window, draft: &str, list_width: Pixe
     let pad_x = rems(EDIT_ROW_PAD_X_REM).to_pixels(rem);
     let pad_y = rems(EDIT_ROW_PAD_Y_REM).to_pixels(rem);
     let row_gap = rems(EDIT_ROW_GAP_REM).to_pixels(rem);
-    let text_width = (list_width
-        - pad_x * 2.0
-        - px(EDITOR_PAD_X * 2.0)
-        - px(EDITOR_BORDER * 2.0))
-        .max(px(1.0));
+    let text_width =
+        (list_width - pad_x * 2.0 - px(EDITOR_PAD_X * 2.0) - px(EDITOR_BORDER * 2.0)).max(px(1.0));
     let lines = wrapped_line_count(window, draft, editor_size, text_width);
     pad_y * 2.0
         + label_line_height
@@ -379,11 +363,11 @@ mod tests {
         VisualTestContext, point, px,
     };
 
-    use super::panel_edit_selector;
     use super::super::{
         ResultsPanel, ResultsPanelMode, entry_base_column_selector, entry_row_selector,
         entry_text_box_selector,
     };
+    use super::panel_edit_selector;
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
 
@@ -398,7 +382,9 @@ mod tests {
         specs: &[(&str, f32)],
     ) -> (Entity<ProjectModel>, Vec<EntryId>) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
-        let image_id = model.update(cx, |model, cx| model.add_image("page.png", 900.0, 1200.0, cx));
+        let image_id = model.update(cx, |model, cx| {
+            model.add_image("page.png", 900.0, 1200.0, cx)
+        });
         let entries: Vec<NewEntry> = specs
             .iter()
             .map(|(text, y)| NewEntry {
@@ -409,7 +395,9 @@ mod tests {
             })
             .collect();
         let ids = model
-            .update(cx, |model, cx| model.append_ocr_for_image(image_id, entries, cx))
+            .update(cx, |model, cx| {
+                model.append_ocr_for_image(image_id, entries, cx)
+            })
             .expect("non-empty entry batch");
         (model, ids)
     }
@@ -419,8 +407,7 @@ mod tests {
         model: Entity<ProjectModel>,
     ) -> (Entity<ResultsPanel>, VisualTestContext) {
         cx.update(init_app);
-        let (panel, vcx) =
-            cx.add_window_view(|window, cx| ResultsPanel::new(window, model, cx));
+        let (panel, vcx) = cx.add_window_view(|window, cx| ResultsPanel::new(window, model, cx));
         (panel, vcx.clone())
     }
 
@@ -431,7 +418,11 @@ mod tests {
 
     fn display_text(cx: &mut TestAppContext, model: &Entity<ProjectModel>, id: EntryId) -> String {
         model.update(cx, |model, _cx| {
-            model.project().display_text_for(id).unwrap_or("").to_string()
+            model
+                .project()
+                .display_text_for(id)
+                .unwrap_or("")
+                .to_string()
         })
     }
 
@@ -444,14 +435,13 @@ mod tests {
 
     fn set_draft(vcx: &mut VisualTestContext, state: &Entity<TextareaState>, text: &str) {
         vcx.update(|window, cx| {
-            state.update(cx, |state, cx| state.set_value(text.to_string(), window, cx));
+            state.update(cx, |state, cx| {
+                state.set_value(text.to_string(), window, cx)
+            });
         });
     }
 
-    fn edit_state(
-        cx: &mut TestAppContext,
-        panel: &Entity<ResultsPanel>,
-    ) -> Entity<TextareaState> {
+    fn edit_state(cx: &mut TestAppContext, panel: &Entity<ResultsPanel>) -> Entity<TextareaState> {
         panel
             .update(cx, |panel, _cx| panel.edit_state())
             .expect("edit session open")
@@ -467,10 +457,7 @@ mod tests {
         vcx.update(|window, cx| state.read(cx).focus_handle(cx).is_focused(window))
     }
 
-    fn editing(
-        cx: &mut TestAppContext,
-        panel: &Entity<ResultsPanel>,
-    ) -> Option<EntryId> {
+    fn editing(cx: &mut TestAppContext, panel: &Entity<ResultsPanel>) -> Option<EntryId> {
         panel.update(cx, |panel, _cx| panel.editing_entry())
     }
 
@@ -487,9 +474,7 @@ mod tests {
     /// profile, OCR text untouched), closes the session, and
     /// focus returns to the panel (the row owner).
     #[gpui_kit::test]
-    fn open_seeds_selection_focus_then_ctrl_enter_commits_with_fork(
-        cx: &mut TestAppContext,
-    ) {
+    fn open_seeds_selection_focus_then_ctrl_enter_commits_with_fork(cx: &mut TestAppContext) {
         let (model, ids) = model_with_entries(cx, &[("alpha", 0.0), ("beta", 20.0)]);
         let (panel, mut vcx) = panel_on(cx, model.clone());
         draw(&mut vcx);
@@ -502,11 +487,16 @@ mod tests {
         });
         assert_eq!(value, "alpha", "seeded from the model display text");
         assert_eq!(range, 0..5, "seed text is selected all on open");
-        assert!(editor_focused(&mut vcx, &state), "focus moved into the editor");
+        assert!(
+            editor_focused(&mut vcx, &state),
+            "focus moved into the editor"
+        );
         assert!(!panel_focused(&mut vcx, &panel));
-        let selector: &'static str =
-            Box::leak(panel_edit_selector(ids[0]).into_boxed_str());
-        assert!(vcx.debug_bounds(selector).is_some(), "editor row drawn in place");
+        let selector: &'static str = Box::leak(panel_edit_selector(ids[0]).into_boxed_str());
+        assert!(
+            vcx.debug_bounds(selector).is_some(),
+            "editor row drawn in place"
+        );
 
         // Enter edits: the Iced binding inserts a newline
         // and keeps the session open.
@@ -531,7 +521,10 @@ mod tests {
 
         assert_eq!(display_text(cx, &model, ids[0]), "alpha edited");
         assert_eq!(editing(cx, &panel), None, "session closed on commit");
-        assert!(panel_focused(&mut vcx, &panel), "focus returns to the panel");
+        assert!(
+            panel_focused(&mut vcx, &panel),
+            "focus returns to the panel"
+        );
         let (profiles, ocr) = model.update(cx, |model, _cx| {
             let project = model.project();
             (
@@ -562,7 +555,10 @@ mod tests {
 
         assert_eq!(display_text(cx, &model, ids[0]), "discard me");
         assert_eq!(editing(cx, &panel), None, "session closed on commit");
-        assert!(panel_focused(&mut vcx, &panel), "focus returns to the panel");
+        assert!(
+            panel_focused(&mut vcx, &panel),
+            "focus returns to the panel"
+        );
     }
 
     /// Click-away commits (the settings-input blur
@@ -577,7 +573,10 @@ mod tests {
 
         open_edit(&panel, &mut vcx, ids[0]);
         let state = edit_state(cx, &panel);
-        assert!(editor_focused(&mut vcx, &state), "editor focused before pick");
+        assert!(
+            editor_focused(&mut vcx, &state),
+            "editor focused before pick"
+        );
         set_draft(&mut vcx, &state, "picked write");
 
         panel.update(cx, |panel, cx| {
@@ -603,15 +602,18 @@ mod tests {
         let state = edit_state(cx, &panel);
         set_draft(&mut vcx, &state, "still editing");
 
-        let selector: &'static str =
-            Box::leak(panel_edit_selector(ids[0]).into_boxed_str());
+        let selector: &'static str = Box::leak(panel_edit_selector(ids[0]).into_boxed_str());
         let bounds = vcx.debug_bounds(selector).expect("editor row drawn");
         vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
         draw(&mut vcx);
 
-        assert_eq!(editing(cx, &panel), Some(ids[0]), "session survives editor clicks");
+        assert_eq!(
+            editing(cx, &panel),
+            Some(ids[0]),
+            "session survives editor clicks"
+        );
         let value = state.update(cx, |state, _cx| state.value().to_string());
         assert_eq!(value, "still editing", "draft survives editor clicks");
     }
@@ -732,9 +734,7 @@ mod tests {
     /// draft first and seeds the new session from its own
     /// text; Translate mode refuses to open a session.
     #[gpui_kit::test]
-    fn opening_another_entry_commits_previous_and_translate_refuses(
-        cx: &mut TestAppContext,
-    ) {
+    fn opening_another_entry_commits_previous_and_translate_refuses(cx: &mut TestAppContext) {
         let (model, ids) = model_with_entries(cx, &[("alpha", 0.0), ("beta", 20.0)]);
         let (panel, mut vcx) = panel_on(cx, model.clone());
         draw(&mut vcx);
@@ -753,10 +753,16 @@ mod tests {
         vcx.update(|window, cx| {
             panel.update(cx, |this, cx| this.cancel_edit_session(window, cx));
         });
-        panel.update(cx, |panel, cx| panel.set_mode(ResultsPanelMode::Translate, cx));
+        panel.update(cx, |panel, cx| {
+            panel.set_mode(ResultsPanelMode::Translate, cx)
+        });
         assert_eq!(editing(cx, &panel), None);
         open_edit(&panel, &mut vcx, ids[0]);
-        assert_eq!(editing(cx, &panel), None, "Translate mode cannot open a session");
+        assert_eq!(
+            editing(cx, &panel),
+            None,
+            "Translate mode cannot open a session"
+        );
     }
 
     /// Deleting the edited entry drops the session without

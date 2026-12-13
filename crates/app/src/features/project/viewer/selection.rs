@@ -49,7 +49,11 @@ mod tests {
     use super::selected_hit;
     use crate::features::project::viewer::hit_test::resolve_entry_region;
 
-    fn region(page_index: usize, id: EntryId, x: f32) -> crate::features::project::viewer::hit_test::EntryHitRegion {
+    fn region(
+        page_index: usize,
+        id: EntryId,
+        x: f32,
+    ) -> crate::features::project::viewer::hit_test::EntryHitRegion {
         let tile = Bounds {
             origin: point(px(0.0), px(0.0)),
             size: size(px(200.0), px(200.0)),

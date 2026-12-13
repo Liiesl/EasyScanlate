@@ -32,7 +32,7 @@
 //! (P8 visual VW-08).
 
 use easyscanlate_model::{EntryId, Quad};
-use gpui_kit::{Bounds, EventEmitter, Modifiers, Point, Pixels, px};
+use gpui_kit::{Bounds, EventEmitter, Modifiers, Pixels, Point, px};
 
 use super::super::align::{self, AxisLockGuide};
 use super::super::hit_test::ResizeHandle;
@@ -198,12 +198,16 @@ pub enum MoveResizeOutcome {
 impl MoveResizeOutcome {
     pub fn event(self) -> MoveResizeEvent {
         match self {
-            Self::Click { page_index, id, .. } => {
-                MoveResizeEvent::EntryClicked { page_index, id }
-            }
-            Self::Moved { page_index, id, quad } => {
-                MoveResizeEvent::EntryMoved { page_index, id, quad }
-            }
+            Self::Click { page_index, id, .. } => MoveResizeEvent::EntryClicked { page_index, id },
+            Self::Moved {
+                page_index,
+                id,
+                quad,
+            } => MoveResizeEvent::EntryMoved {
+                page_index,
+                id,
+                quad,
+            },
             Self::Resized {
                 page_index,
                 id,
@@ -222,10 +226,7 @@ impl MoveResizeOutcome {
 /// Uniform tile scale (window px per image px) for one
 /// tile rect, or None for an unusable source width or
 /// tile (the resolve_entry_region guard, hit_test.rs).
-pub fn tile_scale(
-    tile_bounds: Bounds<Pixels>,
-    source_width: f32,
-) -> Option<f32> {
+pub fn tile_scale(tile_bounds: Bounds<Pixels>, source_width: f32) -> Option<f32> {
     let tile_width = f32::from(tile_bounds.size.width);
     if !source_width.is_finite() || source_width <= 0.0 || tile_width <= 0.0 {
         return None;
@@ -616,11 +617,7 @@ impl MoveResizeInput {
     /// start transition, a new preview quad, or a new
     /// guide), so sub-threshold travel stays silent and
     /// nothing here ever touches the model.
-    pub fn update(
-        &mut self,
-        position: Point<Pixels>,
-        modifiers: Modifiers,
-    ) -> bool {
+    pub fn update(&mut self, position: Point<Pixels>, modifiers: Modifiers) -> bool {
         let Some(active) = self.active.as_mut() else {
             return false;
         };
@@ -644,11 +641,9 @@ impl MoveResizeInput {
         let previous_axis = active.axis_lock;
         let new_quad = match active.kind {
             MoveResizeKind::Move => {
-                let Some(press_image) = window_to_image(
-                    active.press,
-                    active.tile_bounds,
-                    active.source_width,
-                ) else {
+                let Some(press_image) =
+                    window_to_image(active.press, active.tile_bounds, active.source_width)
+                else {
                     return became_started;
                 };
                 let mut quad = moved_quad(
@@ -697,14 +692,13 @@ impl MoveResizeInput {
                 // set.
                 active.align_guide_x = None;
                 active.axis_lock = None;
-                let scale = tile_scale(active.tile_bounds, active.source_width)
-                    .unwrap_or(0.0);
+                let scale = tile_scale(active.tile_bounds, active.source_width).unwrap_or(0.0);
                 resized_quad(active.original, handle, current_image, scale, modifiers)
                     .unwrap_or(active.original)
             }
         };
-        let guides_changed = active.align_guide_x != previous_guide
-            || active.axis_lock != previous_axis;
+        let guides_changed =
+            active.align_guide_x != previous_guide || active.axis_lock != previous_axis;
         if new_quad != active.current {
             active.current = new_quad;
             true
@@ -760,8 +754,7 @@ mod tests {
 
     use super::{
         ActiveMoveResize, AxisLockGuide, MIN_BOX_EDGE, MoveResizeInput, MoveResizeKind,
-        MoveResizeOutcome, MoveResizeSeed, moved_quad, resized_quad, tile_scale,
-        window_to_image,
+        MoveResizeOutcome, MoveResizeSeed, moved_quad, resized_quad, tile_scale, window_to_image,
     };
     use crate::features::project::viewer::hit_test::ResizeHandle;
 
@@ -811,8 +804,8 @@ mod tests {
             );
             // The conversion round-trips through the
             // tile rect at this zoom.
-            let round_trip = window_to_image(current_window, tile, 1000.0)
-                .expect("usable tile converts");
+            let round_trip =
+                window_to_image(current_window, tile, 1000.0).expect("usable tile converts");
             assert!(approx(round_trip[0], current_image[0]));
             assert!(approx(round_trip[1], current_image[1]));
             let moved = moved_quad(
@@ -832,7 +825,10 @@ mod tests {
             "translated by the image delta (20, 40)"
         );
         assert_eq!(tile_scale(bounds(0.0, 0.0, 0.0, 10.0), 1000.0), None);
-        assert_eq!(window_to_image(point(px(0.0), px(0.0)), bounds(0.0, 0.0, 10.0, 10.0), 0.0), None);
+        assert_eq!(
+            window_to_image(point(px(0.0), px(0.0)), bounds(0.0, 0.0, 10.0, 10.0), 0.0),
+            None
+        );
     }
 
     /// Shift locks a move to the dominant window axis
@@ -872,17 +868,41 @@ mod tests {
     #[test]
     fn resized_quad_moves_only_dragged_edges() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
-        let se = resized_quad(quad, ResizeHandle::SE, [350.0, 260.0], 0.5, Modifiers::default())
-            .expect("usable resize");
+        let se = resized_quad(
+            quad,
+            ResizeHandle::SE,
+            [350.0, 260.0],
+            0.5,
+            Modifiers::default(),
+        )
+        .expect("usable resize");
         assert_eq!(se.bounds(), [100.0, 100.0, 350.0, 260.0]);
-        let e = resized_quad(quad, ResizeHandle::E, [350.0, 999.0], 0.5, Modifiers::default())
-            .expect("usable resize");
+        let e = resized_quad(
+            quad,
+            ResizeHandle::E,
+            [350.0, 999.0],
+            0.5,
+            Modifiers::default(),
+        )
+        .expect("usable resize");
         assert_eq!(e.bounds(), [100.0, 100.0, 350.0, 200.0]);
-        let nw = resized_quad(quad, ResizeHandle::NW, [60.0, 70.0], 2.0, Modifiers::default())
-            .expect("usable resize");
+        let nw = resized_quad(
+            quad,
+            ResizeHandle::NW,
+            [60.0, 70.0],
+            2.0,
+            Modifiers::default(),
+        )
+        .expect("usable resize");
         assert_eq!(nw.bounds(), [60.0, 70.0, 300.0, 200.0]);
         assert_eq!(
-            resized_quad(quad, ResizeHandle::SE, [350.0, 260.0], 0.0, Modifiers::default()),
+            resized_quad(
+                quad,
+                ResizeHandle::SE,
+                [350.0, 260.0],
+                0.0,
+                Modifiers::default()
+            ),
             None,
             "zero scale never resizes"
         );
@@ -909,7 +929,10 @@ mod tests {
             .expect("usable resize");
             let [min_x, min_y, max_x, max_y] = shrunk.bounds();
             assert!(approx(max_x - min_x, floor), "width floor at scale {scale}");
-            assert!(approx(max_y - min_y, floor), "height floor at scale {scale}");
+            assert!(
+                approx(max_y - min_y, floor),
+                "height floor at scale {scale}"
+            );
             assert!(approx(min_x, 100.0) && approx(min_y, 100.0), "NW anchored");
         }
     }
@@ -926,14 +949,20 @@ mod tests {
         let corner = ordered[2];
         let dir = [corner[0], corner[1]];
         let len = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt();
-        let cursor = [corner[0] + dir[0] / len * 40.0, corner[1] + dir[1] / len * 40.0];
+        let cursor = [
+            corner[0] + dir[0] / len * 40.0,
+            corner[1] + dir[1] / len * 40.0,
+        ];
         let grown = resized_quad(quad, ResizeHandle::SE, cursor, 1.0, Modifiers::default())
             .expect("usable resize");
         let top_before = (ordered[1][0] - ordered[0][0]).hypot(ordered[1][1] - ordered[0][1]);
         let grown_ordered = grown.ordered();
-        let top_after =
-            (grown_ordered[1][0] - grown_ordered[0][0]).hypot(grown_ordered[1][1] - grown_ordered[0][1]);
-        assert!(top_after > top_before, "local width grows: {top_before} -> {top_after}");
+        let top_after = (grown_ordered[1][0] - grown_ordered[0][0])
+            .hypot(grown_ordered[1][1] - grown_ordered[0][1]);
+        assert!(
+            top_after > top_before,
+            "local width grows: {top_before} -> {top_after}"
+        );
         let angle_before = (ordered[1][1] - ordered[0][1]).atan2(ordered[1][0] - ordered[0][0]);
         let angle_after = (grown_ordered[1][1] - grown_ordered[0][1])
             .atan2(grown_ordered[1][0] - grown_ordered[0][0]);
@@ -964,7 +993,10 @@ mod tests {
 
         // Click: press and release under threshold.
         assert!(drag.begin_move(seed(quad, tile, 1000.0), point(px(85.0), px(95.0)), 1));
-        assert!(!drag.update(point(px(86.0), px(95.0)), Modifiers::default()), "1px stays pending");
+        assert!(
+            !drag.update(point(px(86.0), px(95.0)), Modifiers::default()),
+            "1px stays pending"
+        );
         assert_eq!(
             drag.finish(),
             Some(MoveResizeOutcome::Click {
@@ -979,10 +1011,17 @@ mod tests {
         // once at release with the final quad.
         assert!(drag.begin_move(seed(quad, tile, 1000.0), point(px(85.0), px(95.0)), 1));
         assert!(
-            !drag.begin_resize(seed(quad, tile, 1000.0), ResizeHandle::SE, point(px(85.0), px(95.0))),
+            !drag.begin_resize(
+                seed(quad, tile, 1000.0),
+                ResizeHandle::SE,
+                point(px(85.0), px(95.0))
+            ),
             "second press ignored mid-gesture"
         );
-        assert!(drag.update(point(px(95.0), px(95.0)), Modifiers::default()), "10px window crosses");
+        assert!(
+            drag.update(point(px(95.0), px(95.0)), Modifiers::default()),
+            "10px window crosses"
+        );
         let preview = drag.active().expect("drag in flight").current_quad();
         assert_eq!(preview.bounds(), [120.0, 100.0, 320.0, 200.0]);
         assert!(drag.update(point(px(105.0), px(115.0)), Modifiers::default()));
@@ -1179,11 +1218,7 @@ mod tests {
             ..Modifiers::default()
         };
         let mut drag = MoveResizeInput::new();
-        assert!(drag.begin_move(
-            seed(quad, tile, 1000.0),
-            point(px(110.0), px(95.0)),
-            1
-        ));
+        assert!(drag.begin_move(seed(quad, tile, 1000.0), point(px(110.0), px(95.0)), 1));
         assert!(drag.update(point(px(207.0), px(115.0)), alt));
         let active = drag.active().expect("drag in flight");
         assert_eq!(

@@ -25,7 +25,6 @@
 //! run once in the bin harness, as on main.
 //! CI-only verification: never run cargo locally.
 
-
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -39,7 +38,7 @@ use easyscanlate_gpui::features::project::viewer::element::{PageView, ViewerElem
 use easyscanlate_gpui::features::project::viewer::state::ViewerState;
 use easyscanlate_gpui::features::project::viewer::text::EntryTextData;
 use easyscanlate_gpui::features::project::viewer::text_cache::{
-    CachedText, TextCache, TextCacheKey, MAX_CACHED_TEXTS,
+    CachedText, MAX_CACHED_TEXTS, TextCache, TextCacheKey,
 };
 
 fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
@@ -93,15 +92,12 @@ impl gpui_kit::Render for PerfHost {
         _: &mut gpui_kit::Context<Self>,
     ) -> impl gpui_kit::IntoElement {
         use gpui_kit::{ParentElement as _, Styled as _, div};
-        div()
-            .w(px(124.0))
-            .h(px(224.0))
-            .child(ViewerElement::new(
-                self.pages.clone(),
-                self.state.clone(),
-                ManualToolMode::None,
-                Rc::new(Vec::new()),
-            ))
+        div().w(px(124.0)).h(px(224.0)).child(ViewerElement::new(
+            self.pages.clone(),
+            self.state.clone(),
+            ManualToolMode::None,
+            Rc::new(Vec::new()),
+        ))
     }
 }
 
@@ -172,7 +168,10 @@ fn visible_tile_budget_sweep_100_pages(cx: &mut gpui_kit::TestAppContext) {
             assert!(visible.contains(&99), "last page painted at the bottom");
         }
     }
-    assert_eq!(max_len, 3, "the sweep really straddles a third tile somewhere");
+    assert_eq!(
+        max_len, 3,
+        "the sweep really straddles a third tile somewhere"
+    );
 }
 
 /// Budget (shaping): only entries on visible pages shape.
@@ -218,14 +217,20 @@ fn shaping_budget_visible_only_then_stable(cx: &mut gpui_kit::TestAppContext) {
 
     vcx.update(|window, cx| window.render_frame(cx));
     let (cached, misses, _hits) = counters(vcx);
-    assert_eq!(misses, 8, "frame 1 shapes only the 8 entries on visible pages");
+    assert_eq!(
+        misses, 8,
+        "frame 1 shapes only the 8 entries on visible pages"
+    );
     assert_eq!(cached, 8, "cache holds exactly the shaped visible entries");
 
     // Frame 2, nothing changed: zero new shaping passes.
     vcx.update(|window, cx| window.render_frame(cx));
     let (_cached, misses2, hits2) = counters(vcx);
     assert_eq!(misses2, misses, "unchanged frame shapes nothing");
-    assert!(hits2 >= 8, "frame 2 served every visible entry from cache: {hits2}");
+    assert!(
+        hits2 >= 8,
+        "frame 2 served every visible entry from cache: {hits2}"
+    );
 
     // Scroll to the bottom: page 1 hits, page 2 shapes (4 new
     // misses), total never exceeds the entry count.
@@ -236,8 +241,14 @@ fn shaping_budget_visible_only_then_stable(cx: &mut gpui_kit::TestAppContext) {
     });
     vcx.update(|window, cx| window.render_frame(cx));
     let (cached3, misses3, _hits3) = counters(vcx);
-    assert_eq!(misses3, 12, "only the newly visible page shapes at the bottom");
-    assert_eq!(cached3, 12, "every entry shaped at most once across both views");
+    assert_eq!(
+        misses3, 12,
+        "only the newly visible page shapes at the bottom"
+    );
+    assert_eq!(
+        cached3, 12,
+        "every entry shaped at most once across both views"
+    );
 }
 
 /// Budget (shaping): hidden and empty entries cost zero
@@ -275,7 +286,10 @@ fn hidden_and_empty_entries_cost_no_shaping(cx: &mut gpui_kit::TestAppContext) {
     });
     assert_eq!(cached, 2, "only the two visible entries are cached");
     assert_eq!(misses, 2, "hidden/empty entries never reach a shaping pass");
-    assert!(hits >= 2, "second frame hits for both visible entries: {hits}");
+    assert!(
+        hits >= 2,
+        "second frame hits for both visible entries: {hits}"
+    );
 }
 
 /// Budget (memory + counters at the cap): the shaped-text
@@ -315,13 +329,19 @@ fn text_cache_counter_budget_at_cap() {
     assert_eq!(cache.len(), MAX_CACHED_TEXTS);
 
     for id in 952..3000_u64 {
-        assert!(cache.get(&key(id, 16.0)).is_some(), "newest window retained: {id}");
+        assert!(
+            cache.get(&key(id, 16.0)).is_some(),
+            "newest window retained: {id}"
+        );
     }
     assert_eq!(cache.hits(), 2048, "every retained key hits exactly once");
     assert_eq!(cache.misses(), 0);
 
     for id in 0..952_u64 {
-        assert!(cache.get(&key(id, 16.0)).is_none(), "evicted key misses: {id}");
+        assert!(
+            cache.get(&key(id, 16.0)).is_none(),
+            "evicted key misses: {id}"
+        );
     }
     assert_eq!(cache.misses(), 952, "every evicted key misses exactly once");
 
@@ -346,7 +366,11 @@ fn identical_measurements_do_not_relayout() {
         let offset = state.scroll_offset_y();
         state.resolve_offset_for_measurement(offset, frame, px(1200.0), px(16.0));
     }
-    assert_eq!(state.layout_revision(), 1, "100 identical frames lay out once");
+    assert_eq!(
+        state.layout_revision(),
+        1,
+        "100 identical frames lay out once"
+    );
     assert_eq!(state.last_rem_size(), Some(px(16.0)));
 
     let offset = state.scroll_offset_y();
@@ -359,7 +383,11 @@ fn identical_measurements_do_not_relayout() {
     state.resolve_offset_for_measurement(offset, frame, px(1300.0), px(18.0));
     assert_eq!(state.layout_revision(), 3, "rem change lays out once");
     state.resolve_offset_for_measurement(offset, frame, px(1300.0), px(18.0));
-    assert_eq!(state.layout_revision(), 3, "repeat at the new rem does not relayout");
+    assert_eq!(
+        state.layout_revision(),
+        3,
+        "repeat at the new rem does not relayout"
+    );
 }
 
 /// Budget (allocation): a 100-page frame snapshot shares the
@@ -390,7 +418,10 @@ fn page_snapshot_clones_share_image_handles() {
     );
 
     let snapshot = pages.clone();
-    assert!(Rc::ptr_eq(&snapshot, &pages), "snapshot is the same allocation");
+    assert!(
+        Rc::ptr_eq(&snapshot, &pages),
+        "snapshot is the same allocation"
+    );
     assert_eq!(
         Arc::strong_count(&image),
         201,

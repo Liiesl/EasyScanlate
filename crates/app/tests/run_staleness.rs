@@ -21,14 +21,12 @@ use std::process::{Command, Output};
 
 fn manifest() -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-    std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
 fn workspace_manifest() -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
-    std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
 /// The generated `default = [...]` feature list body.
@@ -88,7 +86,9 @@ fn test_ui_feature_is_empty_and_pool_defaults_are_off() {
     );
     let workspace = workspace_manifest();
     assert!(
-        workspace.contains("easyscanlate-engine-pool = { path = \"engine-pool\", default-features = false }"),
+        workspace.contains(
+            "easyscanlate-engine-pool = { path = \"engine-pool\", default-features = false }"
+        ),
         "workspace pins the pool handle to default-features = false"
     );
 }
@@ -109,7 +109,10 @@ fn translation_and_directml_have_no_gpui_switch() {
         "GPUI app must not grow a directml feature silently"
     );
     let legacy = default_features(&workspace_manifest());
-    assert!(legacy.contains("\"translation\""), "legacy root has translation");
+    assert!(
+        legacy.contains("\"translation\""),
+        "legacy root has translation"
+    );
     assert!(legacy.contains("\"directml\""), "legacy root has directml");
 }
 
@@ -123,7 +126,10 @@ fn binary_fast_paths_ignore_feature_configuration() {
     assert!(text.contains("Usage:"), "help shows usage:\n{text}");
 
     let version = run_binary(&["--version"]);
-    assert!(version.status.success(), "--version exits zero: {version:?}");
+    assert!(
+        version.status.success(),
+        "--version exits zero: {version:?}"
+    );
     let text = String::from_utf8_lossy(&version.stdout);
     assert!(
         text.trim().starts_with("easyscanlate "),

@@ -78,15 +78,13 @@ pub(crate) type LayerMouseDownHandler =
 /// selected row that forwards the button click to the panel's
 /// model-backed delete. The row decides nothing about what a
 /// press means.
-pub(crate) type LayerDeleteHandler =
-    Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+pub(crate) type LayerDeleteHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// Repaint report contract: the panel supplies one handler per
 /// selected row that forwards the button click to the panel's
 /// run-backed repaint request. The row decides nothing about
 /// what a press means.
-pub(crate) type LayerRepaintHandler =
-    Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+pub(crate) type LayerRepaintHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// Minimum row height in rem units (see row_height). A row
 /// with one-line title and subtitle keeps the Iced card
@@ -250,17 +248,18 @@ fn text_line_height(font_size: Pixels, window: &Window) -> Pixels {
 /// space). Explicit newlines always start a new line; empty
 /// text is one (empty) line. Shaping failures fall back to the
 /// explicit newline count, which never overflows a row.
-fn wrapped_line_count(
-    window: &mut Window,
-    text: &str,
-    font_size: Pixels,
-    width: Pixels,
-) -> usize {
+fn wrapped_line_count(window: &mut Window, text: &str, font_size: Pixels, width: Pixels) -> usize {
     let style = window.text_style();
     let run = style.to_run(text.len());
     window
         .text_system()
-        .shape_text(SharedString::from(text), font_size, &[run], Some(width), None)
+        .shape_text(
+            SharedString::from(text),
+            font_size,
+            &[run],
+            Some(width),
+            None,
+        )
         .map(|lines| {
             lines
                 .iter()
@@ -318,14 +317,12 @@ pub(crate) fn row_height(
     let subtitle_line_height = text_line_height(subtitle_size, window);
     let width = text_width(list_width, rem, selected);
     let title_lines = wrapped_line_count(window, data.title.as_str(), title_size, width);
-    let subtitle_lines =
-        wrapped_line_count(window, data.subtitle.as_str(), subtitle_size, width);
+    let subtitle_lines = wrapped_line_count(window, data.subtitle.as_str(), subtitle_size, width);
     let text_height = title_line_height * title_lines as f32
         + design_px(TITLE_GAP, rem)
         + subtitle_line_height * subtitle_lines as f32;
     let content_height = text_height.max(design_px(THUMB_EDGE_PX, rem));
-    (design_px(ROW_PAD_Y, rem) * 2.0 + content_height)
-        .max(px(f32::from(rem) * ROW_HEIGHT_REM))
+    (design_px(ROW_PAD_Y, rem) * 2.0 + content_height).max(px(f32::from(rem) * ROW_HEIGHT_REM))
 }
 
 /// One patch's snapshot row, retained by the panel across
@@ -360,12 +357,7 @@ impl LayerRowData {
     /// 1-based ordinal within its image, the image file name,
     /// and its pixel bounds [x, y, w, h].
     #[cfg(test)]
-    pub(crate) fn new(
-        id: InpaintId,
-        ordinal: usize,
-        image_name: String,
-        bounds: [f32; 4],
-    ) -> Self {
+    pub(crate) fn new(id: InpaintId, ordinal: usize, image_name: String, bounds: [f32; 4]) -> Self {
         Self::with_image(id, ordinal, ImageId(0), image_name, bounds)
     }
 
@@ -671,9 +663,8 @@ mod tests {
     use super::{
         LayerRowData, THUMB_BORDER, THUMB_EDGE_PX, THUMB_IMAGE_BG, THUMB_PLACEHOLDER_BG,
         THUMB_PLACEHOLDER_HIDDEN_BG, THUMB_RADIUS_PX, layer_delete_chip_selector,
-        layer_delete_selector, layer_ellipsis_selector, layer_repaint_selector,
-        layer_row_selector, layer_subtitle_color, layer_title_color, row_height,
-        thumbnail_opacity, wrapped_line_count,
+        layer_delete_selector, layer_ellipsis_selector, layer_repaint_selector, layer_row_selector,
+        layer_subtitle_color, layer_title_color, row_height, thumbnail_opacity, wrapped_line_count,
     };
     use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::{
@@ -697,7 +688,12 @@ mod tests {
 
     #[test]
     fn title_and_subtitle_keep_the_legacy_formats() {
-        let row = LayerRowData::new(InpaintId(7), 2, "page-01.png".to_string(), [10.0, 20.0, 30.0, 40.0]);
+        let row = LayerRowData::new(
+            InpaintId(7),
+            2,
+            "page-01.png".to_string(),
+            [10.0, 20.0, 30.0, 40.0],
+        );
         assert_eq!(row.title.as_str(), "Inpaint  2");
         assert_eq!(
             row.subtitle.as_str(),
@@ -729,11 +725,7 @@ mod tests {
         assert_eq!(THUMB_EDGE_PX, 28.0);
         assert_eq!(THUMB_RADIUS_PX, 3.0);
         assert_eq!(THUMB_IMAGE_BG, [20, 20, 25, 230], "rgba(20,20,25,0.9)");
-        assert_eq!(
-            THUMB_BORDER,
-            [255, 255, 255, 46],
-            "rgba(255,255,255,0.18)"
-        );
+        assert_eq!(THUMB_BORDER, [255, 255, 255, 46], "rgba(255,255,255,0.18)");
         assert_eq!(
             THUMB_PLACEHOLDER_BG,
             [90, 110, 140, 217],
@@ -759,12 +751,8 @@ mod tests {
         let mut vcx = host(cx);
         vcx.update(|window, _cx| {
             window.set_rem_size(px(12.0));
-            let short = LayerRowData::new(
-                InpaintId(1),
-                1,
-                "p.png".to_string(),
-                [0.0, 0.0, 1.0, 1.0],
-            );
+            let short =
+                LayerRowData::new(InpaintId(1), 1, "p.png".to_string(), [0.0, 0.0, 1.0, 1.0]);
             let long = LayerRowData::new(
                 InpaintId(2),
                 1,
@@ -881,10 +869,7 @@ mod tests {
             "layer-delete-chip-7"
         );
         assert_eq!(layer_repaint_selector(InpaintId(7)), "layer-repaint-7");
-        assert_eq!(
-            layer_ellipsis_selector(InpaintId(7)),
-            "layer-ellipsis-7"
-        );
+        assert_eq!(layer_ellipsis_selector(InpaintId(7)), "layer-ellipsis-7");
         assert_eq!(
             layer_row_selector(InpaintId(7)),
             layer_row_selector(InpaintId(7))

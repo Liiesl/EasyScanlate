@@ -42,8 +42,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::stepper::{Stepper, StepperItem};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement as _, Render, ScrollHandle,
-    StatefulInteractiveElement, SharedString, Styled as _, Subscription, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled as _, Subscription, Window, div, px,
 };
 
 use easyscanlate_translation_session::{SUPPORTED_PROVIDERS, TranslationSession, is_local};
@@ -148,8 +148,7 @@ impl OnboardingView {
         });
         let base_url_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("http://localhost:11434/v1"));
-        let model_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("llama-3.1-8b"));
+        let model_input = cx.new(|cx| InputState::new(window, cx).placeholder("llama-3.1-8b"));
 
         let mut subscriptions: Vec<Subscription> = Vec::new();
         for input in [&api_key_input, &base_url_input, &model_input] {
@@ -178,7 +177,12 @@ impl OnboardingView {
         }));
 
         let mut focus_handles: BTreeMap<String, FocusHandle> = BTreeMap::new();
-        for key in [NEXT_SELECTOR, BACK_SELECTOR, SKIP_SELECTOR, steps::DOWNLOAD_ALL_SELECTOR] {
+        for key in [
+            NEXT_SELECTOR,
+            BACK_SELECTOR,
+            SKIP_SELECTOR,
+            steps::DOWNLOAD_ALL_SELECTOR,
+        ] {
             focus_handles.insert(key.to_string(), cx.focus_handle().tab_stop(true));
         }
         let mut provider_ids: Vec<String> = SUPPORTED_PROVIDERS
@@ -195,7 +199,9 @@ impl OnboardingView {
                 steps::download_retry_selector(id),
                 steps::download_cancel_selector(id),
             ] {
-                focus_handles.entry(key).or_insert_with(|| cx.focus_handle().tab_stop(true));
+                focus_handles
+                    .entry(key)
+                    .or_insert_with(|| cx.focus_handle().tab_stop(true));
             }
         }
 
@@ -431,28 +437,27 @@ impl OnboardingView {
             let model_id = id.to_string();
             let task = cx.spawn(async move |this, cx| {
                 loop {
-                    cx.background_executor().timer(downloads::POLL_INTERVAL).await;
+                    cx.background_executor()
+                        .timer(downloads::POLL_INTERVAL)
+                        .await;
                     let mut latest = None;
                     while let Ok(sample) = progress_rx.try_recv() {
                         latest = Some(sample);
                     }
                     let outcome = match outcome_rx.try_recv() {
                         Ok(outcome) => Some(outcome),
-                        Err(TryRecvError::Disconnected) => Some(downloads::DownloadOutcome::Failed(
-                            "download channel closed".to_string(),
-                        )),
+                        Err(TryRecvError::Disconnected) => {
+                            Some(downloads::DownloadOutcome::Failed(
+                                "download channel closed".to_string(),
+                            ))
+                        }
                         Err(TryRecvError::Empty) => None,
                     };
                     let is_terminal = outcome.is_some();
                     let updated = this.update(cx, |view, cx| {
                         if let Some((percent, downloaded, total)) = latest {
-                            view.downloads.apply_progress(
-                                &model_id,
-                                generation,
-                                percent,
-                                downloaded,
-                                total,
-                            );
+                            view.downloads
+                                .apply_progress(&model_id, generation, percent, downloaded, total);
                         }
                         if let Some(outcome) = outcome {
                             view.downloads.apply_outcome(&model_id, generation, outcome);
@@ -614,11 +619,7 @@ impl OnboardingView {
     /// kicks, and the retained key field clears. Validation
     /// failures stay inline and write nothing (ConnectDialog
     /// precedent, minus the dialog close).
-    pub(crate) fn submit_connect(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(crate) fn submit_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(provider_id) = self.connect_provider.clone() else {
             self.connect_error = Some(SharedString::from("Choose a provider first."));
             cx.notify();
@@ -649,7 +650,8 @@ impl OnboardingView {
         // deterministic test scheduler cannot drive the real
         // fetch's reactive wakeups).
         #[cfg(not(test))]
-        self.session.update(cx, |session, cx| session.refresh_models(cx));
+        self.session
+            .update(cx, |session, cx| session.refresh_models(cx));
         self.api_key_input
             .update(cx, |state, cx| state.set_value(String::new(), window, cx));
         self.connect_provider = None;
@@ -665,15 +667,11 @@ impl OnboardingView {
             if let Some(handle) = self.focus_handles.get(BACK_SELECTOR) {
                 back = back.track_focus(handle);
             }
-            nav = nav.child(
-                div()
-                    .debug_selector(|| BACK_SELECTOR.to_string())
-                    .child(
-                        back.on_click(cx.listener(|this, _event, window, cx| {
-                            this.go_back(window, cx);
-                        })),
-                    ),
-            );
+            nav = nav.child(div().debug_selector(|| BACK_SELECTOR.to_string()).child(
+                back.on_click(cx.listener(|this, _event, window, cx| {
+                    this.go_back(window, cx);
+                })),
+            ));
         }
         nav = nav.child(div().flex_1());
         if self.step == OnboardingStep::Models && !self.downloads.is_all_done() {
@@ -689,33 +687,25 @@ impl OnboardingView {
             if let Some(handle) = self.focus_handles.get(SKIP_SELECTOR) {
                 skip = skip.track_focus(handle);
             }
-            nav = nav.child(
-                div()
-                    .debug_selector(|| SKIP_SELECTOR.to_string())
-                    .child(
-                        skip.on_click(cx.listener(|this, _event, window, cx| {
-                            this.skip_translation(window, cx);
-                        })),
-                    ),
-            );
+            nav = nav.child(div().debug_selector(|| SKIP_SELECTOR.to_string()).child(
+                skip.on_click(cx.listener(|this, _event, window, cx| {
+                    this.skip_translation(window, cx);
+                })),
+            ));
         }
         let mut next = Button::new(NEXT_SELECTOR)
             .primary()
             .label(self.step.next_label())
-            .disabled(
-                self.step == OnboardingStep::Models && !self.downloads.is_all_done(),
-            );
+            .disabled(self.step == OnboardingStep::Models && !self.downloads.is_all_done());
         if let Some(handle) = self.focus_handles.get(NEXT_SELECTOR) {
             next = next.track_focus(handle);
         }
         nav.child(
             div()
                 .debug_selector(|| NEXT_SELECTOR.to_string())
-                .child(
-                    next.on_click(cx.listener(|this, _event, window, cx| {
-                        this.go_next(window, cx);
-                    })),
-                ),
+                .child(next.on_click(cx.listener(|this, _event, window, cx| {
+                    this.go_next(window, cx);
+                }))),
         )
     }
 }
@@ -755,16 +745,11 @@ impl Render for OnboardingView {
                     .gap_2()
                     .child(div().text_size(TEXT_SMALL).text_color(muted).child("Setup"))
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .text_size(TEXT_SMALL)
-                            .text_color(muted)
-                            .child(format!(
-                                "{}/{}",
-                                self.step.index() + 1,
-                                OnboardingStep::ALL.len()
-                            )),
-                    ),
+                    .child(div().text_size(TEXT_SMALL).text_color(muted).child(format!(
+                        "{}/{}",
+                        self.step.index() + 1,
+                        OnboardingStep::ALL.len()
+                    ))),
             )
             .child(
                 Stepper::new("onboarding-stepper")
@@ -785,7 +770,12 @@ impl Render for OnboardingView {
                     .child(step_content),
             );
         if let Some(error) = &self.error {
-            card = card.child(div().text_size(TEXT_SMALL).text_color(danger).child(error.clone()));
+            card = card.child(
+                div()
+                    .text_size(TEXT_SMALL)
+                    .text_color(danger)
+                    .child(error.clone()),
+            );
         }
         card = card.child(self.render_nav(cx));
 
@@ -984,14 +974,12 @@ mod tests {
             "the model row card fills the step body"
         );
         assert!(
-            (f32::from(model_row.origin.x) - f32::from(model_card.origin.x) - model_inset)
-                .abs()
+            (f32::from(model_row.origin.x) - f32::from(model_card.origin.x) - model_inset).abs()
                 < 0.5,
             "the model row card keeps its 8px padding + 1px border"
         );
         assert!(
-            (f32::from(model_row.origin.y) - f32::from(model_card.origin.y) - model_inset)
-                .abs()
+            (f32::from(model_row.origin.y) - f32::from(model_card.origin.y) - model_inset).abs()
                 < 0.5,
             "the model row card keeps its 8px padding + 1px border"
         );
@@ -1019,13 +1007,11 @@ mod tests {
                 "{card_selector} fills the step body"
             );
             assert!(
-                (f32::from(content.origin.x) - f32::from(card.origin.x) - card_inset).abs()
-                    < 0.5,
+                (f32::from(content.origin.x) - f32::from(card.origin.x) - card_inset).abs() < 0.5,
                 "{card_selector} keeps its 10px padding + 1px border"
             );
             assert!(
-                (f32::from(content.origin.y) - f32::from(card.origin.y) - card_inset).abs()
-                    < 0.5,
+                (f32::from(content.origin.y) - f32::from(card.origin.y) - card_inset).abs() < 0.5,
                 "{card_selector} keeps its 10px padding + 1px border"
             );
         }
@@ -1059,8 +1045,7 @@ mod tests {
                 "{title} keeps its crisp 1px heading rule"
             );
             assert!(
-                (f32::from(rule.size.width)
-                    - (f32::from(card.size.width) - 2.0 * card_inset))
+                (f32::from(rule.size.width) - (f32::from(card.size.width) - 2.0 * card_inset))
                     .abs()
                     < 0.5,
                 "{title} heading rule spans the card inside its 10px padding"
@@ -1089,8 +1074,7 @@ mod tests {
             .expect("the Available heading rule is drawn after scrolling");
         assert_eq!(f32::from(rule.size.height), 1.0);
         assert!(
-            (f32::from(rule.size.width)
-                - (f32::from(available.size.width) - 2.0 * card_inset))
+            (f32::from(rule.size.width) - (f32::from(available.size.width) - 2.0 * card_inset))
                 .abs()
                 < 0.5,
             "the Available heading rule spans the card inside its 10px padding"
@@ -1171,8 +1155,7 @@ mod tests {
         let body = vcx
             .debug_bounds(STEP_BODY_SELECTOR)
             .expect("the step body is drawn");
-        let sparkles_center =
-            f32::from(sparkles.origin.x) + f32::from(sparkles.size.width) / 2.0;
+        let sparkles_center = f32::from(sparkles.origin.x) + f32::from(sparkles.size.width) / 2.0;
         let body_center = f32::from(body.origin.x) + f32::from(body.size.width) / 2.0;
         assert!(
             (sparkles_center - body_center).abs() < 0.5,
@@ -1313,11 +1296,16 @@ mod tests {
 
         click_selector(vcx, NEXT_SELECTOR);
         let step = view.read_with(vcx, |view, _cx| view.step());
-        assert_eq!(step, OnboardingStep::Models, "Get started lands on models first");
+        assert_eq!(
+            step,
+            OnboardingStep::Models,
+            "Get started lands on models first"
+        );
 
         // Seed a synthetic missing model (never the real disk).
         view.update(vcx, |view, cx| {
-            view.downloads.replace_rows(vec![test_row("a", DownloadStatus::NotStarted)]);
+            view.downloads
+                .replace_rows(vec![test_row("a", DownloadStatus::NotStarted)]);
             cx.notify();
         });
         vcx.update(|window, cx| window.render_frame(cx));
@@ -1327,10 +1315,12 @@ mod tests {
         let step = view.read_with(vcx, |view, _cx| view.step());
         assert_eq!(step, OnboardingStep::Models, "models gate must block");
         vcx.update(|window, cx| view.update(cx, |view, cx| view.go_next(window, cx)));
-        let (step, error) = view.read_with(vcx, |view, _cx| {
-            (view.step(), view.error.clone())
-        });
-        assert_eq!(step, OnboardingStep::Models, "go_next must refuse to advance");
+        let (step, error) = view.read_with(vcx, |view, _cx| (view.step(), view.error.clone()));
+        assert_eq!(
+            step,
+            OnboardingStep::Models,
+            "go_next must refuse to advance"
+        );
         assert_eq!(error.as_deref(), Some("Download all models to continue"));
 
         view.update(vcx, |view, cx| {
@@ -1383,7 +1373,8 @@ mod tests {
         let original = easyscanlate_settings::get(|s| s.clone());
         let (view, _session, settings, vcx) = mount_view(cx);
         view.update(vcx, |view, _cx| {
-            view.downloads.replace_rows(vec![test_row("a", DownloadStatus::NotStarted)]);
+            view.downloads
+                .replace_rows(vec![test_row("a", DownloadStatus::NotStarted)]);
             view.step = OnboardingStep::Done;
         });
         let finished = vcx.update(|window, cx| view.update(cx, |view, cx| view.finish(window, cx)));
@@ -1490,10 +1481,13 @@ mod tests {
         let original = easyscanlate_settings::get(|s| s.clone());
         let (view, _session, _settings, vcx) = mount_view(cx);
         view.update(vcx, |view, _cx| {
-            view.downloads.replace_rows(vec![test_row("a", DownloadStatus::NotStarted)]);
+            view.downloads
+                .replace_rows(vec![test_row("a", DownloadStatus::NotStarted)]);
         });
         view.update(vcx, |view, cx| view.start_download("a", cx));
-        let status = view.read_with(vcx, |view, _cx| view.downloads().row("a").unwrap().status.clone());
+        let status = view.read_with(vcx, |view, _cx| {
+            view.downloads().row("a").unwrap().status.clone()
+        });
         assert!(status.is_downloading());
 
         let generation = view.read_with(vcx, |view, _cx| view.downloads().generation("a"));
@@ -1503,11 +1497,15 @@ mod tests {
         assert!(applied);
 
         view.update(vcx, |view, cx| view.cancel_download("a", cx));
-        let status = view.read_with(vcx, |view, _cx| view.downloads().row("a").unwrap().status.clone());
+        let status = view.read_with(vcx, |view, _cx| {
+            view.downloads().row("a").unwrap().status.clone()
+        });
         assert_eq!(status, DownloadStatus::Cancelled);
 
         view.update(vcx, |view, cx| view.start_download("a", cx));
-        let status = view.read_with(vcx, |view, _cx| view.downloads().row("a").unwrap().status.clone());
+        let status = view.read_with(vcx, |view, _cx| {
+            view.downloads().row("a").unwrap().status.clone()
+        });
         assert!(status.is_downloading(), "retry restarts the download");
 
         restore_store(original);
@@ -1635,9 +1633,9 @@ mod tests {
         // Disconnect clears both stores and swaps in Connect.
         click_selector(vcx, disconnect);
         assert!(!session.read_with(vcx, |s, _cx| s.has_connection("deepseek")));
-        assert!(
-            !settings.read_with(vcx, |s, _cx| s.settings().connections.contains_key("deepseek"))
-        );
+        assert!(!settings.read_with(vcx, |s, _cx| {
+            s.settings().connections.contains_key("deepseek")
+        }));
         vcx.update(|window, cx| window.render_frame(cx));
         assert!(vcx.debug_bounds(disconnect).is_none());
 

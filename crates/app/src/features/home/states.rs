@@ -20,8 +20,8 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::*;
 
 use crate::shell::theme::{panel_muted, panel_text};
@@ -159,7 +159,10 @@ mod tests {
         let failed = HomeListState::Failed("disk gone".into());
         assert!(!failed.is_loading());
         assert!(!failed.is_ready());
-        assert_eq!(failed.error_message().map(|m| m.as_ref()), Some("disk gone"));
+        assert_eq!(
+            failed.error_message().map(|m| m.as_ref()),
+            Some("disk gone")
+        );
         assert_eq!(HomeListState::Ready.error_message(), None);
         assert_eq!(HomeListState::Loading.error_message(), None);
         assert_eq!(HomeListState::default(), HomeListState::Ready);

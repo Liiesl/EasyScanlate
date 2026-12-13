@@ -218,7 +218,6 @@ impl SettingsNavigation {
     pub(crate) fn scroll_handle_for(&self, tab: SettingsTab) -> ScrollHandle {
         self.scroll_handles[tab.index()].clone()
     }
-
 }
 
 #[cfg(test)]
@@ -291,7 +290,10 @@ mod tests {
         }
         assert_eq!(SettingsTab::from_index(SettingsTab::ALL.len()), None);
         // Element ids are stable and distinct per tab.
-        let mut ids: Vec<&str> = SettingsTab::ALL.iter().map(|tab| tab.element_id()).collect();
+        let mut ids: Vec<&str> = SettingsTab::ALL
+            .iter()
+            .map(|tab| tab.element_id())
+            .collect();
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), SettingsTab::ALL.len());
@@ -301,7 +303,10 @@ mod tests {
     fn select_reports_only_real_changes_and_preserves_active_tab() {
         let mut navigation = SettingsNavigation::new();
         assert_eq!(navigation.active(), SettingsTab::General);
-        assert!(!navigation.select(SettingsTab::General), "same tab: no change");
+        assert!(
+            !navigation.select(SettingsTab::General),
+            "same tab: no change"
+        );
         assert!(navigation.select(SettingsTab::Ocr));
         assert_eq!(navigation.active(), SettingsTab::Ocr);
         // Switching away and back lands on the same tab again;

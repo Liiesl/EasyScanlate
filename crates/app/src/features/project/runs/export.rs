@@ -47,8 +47,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use cosmic_text::{
-    Attrs, Buffer, Color as CosmicColor, Family, FontSystem, Metrics, Shaping, Style,
-    SwashCache, Weight, Wrap,
+    Attrs, Buffer, Color as CosmicColor, Family, FontSystem, Metrics, Shaping, Style, SwashCache,
+    Weight, Wrap,
 };
 use easyscanlate_model::{
     EntryId, EntryStyle, ImageId, ImageMeta, Project, Quad, TextAlign, apply_caps,
@@ -56,8 +56,8 @@ use easyscanlate_model::{
 use gpui_kit::{Context, EventEmitter, RenderImage, Task};
 use image::RgbaImage;
 use tiny_skia::{
-    FillRule, GradientStop, LinearGradient, Paint, Pixmap, Point as SkPoint,
-    PremultipliedColorU8, Shader, SpreadMode, Transform as SkTransform,
+    FillRule, GradientStop, LinearGradient, Paint, Pixmap, Point as SkPoint, PremultipliedColorU8,
+    Shader, SpreadMode, Transform as SkTransform,
 };
 
 use super::super::page_cache::{PageCache, decode_full};
@@ -263,7 +263,11 @@ pub(crate) fn resolve_out_path(
     let raw_stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
     let id_prefix = format!("{}_", image_id.0);
     let stem = if let Some(stripped) = raw_stem.strip_prefix(id_prefix.as_str()) {
-        if stripped.is_empty() { raw_stem } else { stripped }
+        if stripped.is_empty() {
+            raw_stem
+        } else {
+            stripped
+        }
     } else {
         raw_stem
     };
@@ -336,7 +340,10 @@ fn base_pixels_for(meta: &ImageMeta, cache: &PageCache) -> (RgbaImage, Option<St
         // decode_page's Err away, so the message stays generic.)
         None => (
             RgbaImage::new(1, 1),
-            Some(format!("{}: open failed: could not decode image", meta.path)),
+            Some(format!(
+                "{}: open failed: could not decode image",
+                meta.path
+            )),
         ),
     }
 }
@@ -367,8 +374,7 @@ pub(crate) fn build_export_plan(
                     .inpaint_layers()
                     .iter()
                     .filter_map(|layer| {
-                        render_image_to_rgba(layer.image())
-                            .map(|rgba| (layer.bounds(), rgba))
+                        render_image_to_rgba(layer.image()).map(|rgba| (layer.bounds(), rgba))
                     })
                     .collect()
             })
@@ -673,7 +679,9 @@ fn lerp_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
     let t = t.clamp(0.0, 1.0);
     let mut out = [0u8; 4];
     for i in 0..4 {
-        out[i] = (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round().clamp(0.0, 255.0) as u8;
+        out[i] = (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8;
     }
     out
 }
@@ -771,7 +779,13 @@ fn draw_entry_background(pix: &mut Pixmap, quad: &Quad, style: &EntryStyle) {
             ..Default::default()
         }
     };
-    pix.fill_path(&path, &paint, FillRule::Winding, SkTransform::identity(), None);
+    pix.fill_path(
+        &path,
+        &paint,
+        FillRule::Winding,
+        SkTransform::identity(),
+        None,
+    );
 }
 
 /// Blend one texel block (a destination square of about the
@@ -1213,11 +1227,7 @@ impl ExportRun {
     /// to export." failure under a fresh run id and also
     /// returns Some — no producer is spawned either way the
     /// caller can tell busy from dispatched by is_running.
-    pub(crate) fn start(
-        &mut self,
-        plan: ExportPlan,
-        cx: &mut Context<Self>,
-    ) -> Option<u64> {
+    pub(crate) fn start(&mut self, plan: ExportPlan, cx: &mut Context<Self>) -> Option<u64> {
         if self.is_running() {
             return None;
         }
@@ -1296,16 +1306,15 @@ impl ExportRun {
         item: ExportPageResult,
         cx: &mut Context<Self>,
     ) -> bool {
-        let (total, done, failed) =
-            match self.status {
-                ExportRunStatus::Running {
-                    run_id: current,
-                    total,
-                    done,
-                    failed,
-                } if current == item.run_id => (total, done, failed),
-                _ => return false,
-            };
+        let (total, done, failed) = match self.status {
+            ExportRunStatus::Running {
+                run_id: current,
+                total,
+                done,
+                failed,
+            } if current == item.run_id => (total, done, failed),
+            _ => return false,
+        };
         let done = done + 1;
         let (failed, event) = match &item.result {
             Ok(path) => (
@@ -1366,8 +1375,9 @@ impl ExportRun {
             _ => return false,
         };
         let remaining = total.saturating_sub(done);
-        self.errors
-            .push(format!("export stream ended with {remaining} page(s) unfinished"));
+        self.errors.push(format!(
+            "export stream ended with {remaining} page(s) unfinished"
+        ));
         self.status = ExportRunStatus::Running {
             run_id,
             total,
@@ -1431,7 +1441,7 @@ mod tests {
 
     use super::*;
     use crate::features::project::model::ProjectModel;
-    use easyscanlate_model::{NewEntry, EntrySource};
+    use easyscanlate_model::{EntrySource, NewEntry};
 
     static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -1482,7 +1492,12 @@ mod tests {
         }
     }
 
-    fn page_job(idx: usize, image_id: ImageId, out_path: PathBuf, base: RgbaImage) -> ExportPageJob {
+    fn page_job(
+        idx: usize,
+        image_id: ImageId,
+        out_path: PathBuf,
+        base: RgbaImage,
+    ) -> ExportPageJob {
         ExportPageJob {
             idx,
             image_id,
@@ -1541,8 +1556,7 @@ mod tests {
         style.font_family = None;
 
         let latin = shape_buffer(&mut rasterizer.font_system, "Hello", &style, 24.0, 300.0);
-        let (latin_families, latin_defined) =
-            shaped_families(&rasterizer.font_system, &latin);
+        let (latin_families, latin_defined) = shaped_families(&rasterizer.font_system, &latin);
         assert!(latin_defined, "Latin text shaped to real glyphs");
         assert_eq!(
             latin_families.first().map(String::as_str),
@@ -1550,9 +1564,14 @@ mod tests {
             "legacy styles without a family use the viewer default"
         );
 
-        let korean = shape_buffer(&mut rasterizer.font_system, "안녕하세요", &style, 24.0, 300.0);
-        let (korean_families, korean_defined) =
-            shaped_families(&rasterizer.font_system, &korean);
+        let korean = shape_buffer(
+            &mut rasterizer.font_system,
+            "안녕하세요",
+            &style,
+            24.0,
+            300.0,
+        );
+        let (korean_families, korean_defined) = shaped_families(&rasterizer.font_system, &korean);
         assert!(korean_defined, "Hangul shaped to real glyphs (no tofu)");
         assert!(
             korean_families
@@ -1587,9 +1606,21 @@ mod tests {
             &snapshot,
             ImageId(7),
         );
-        assert_eq!(out.get_pixel(2, 2).0, [200, 30, 30, 255], "base outside patch/box");
-        assert_eq!(out.get_pixel(10, 10).0, [0, 200, 0, 255], "inpaint patch composited");
-        assert_eq!(out.get_pixel(28, 28).0, [0, 0, 255, 255], "entry background painted");
+        assert_eq!(
+            out.get_pixel(2, 2).0,
+            [200, 30, 30, 255],
+            "base outside patch/box"
+        );
+        assert_eq!(
+            out.get_pixel(10, 10).0,
+            [0, 200, 0, 255],
+            "inpaint patch composited"
+        );
+        assert_eq!(
+            out.get_pixel(28, 28).0,
+            [0, 0, 255, 255],
+            "entry background painted"
+        );
     }
 
     #[test]
@@ -1661,7 +1692,8 @@ mod tests {
     #[test]
     fn resolve_out_path_strips_id_prefix_and_dedups() {
         let folder = temp_dir("outpath");
-        let (p1, ext1) = resolve_out_path(&folder, "images/42_page1.PNG", ImageId(42), &HashSet::new());
+        let (p1, ext1) =
+            resolve_out_path(&folder, "images/42_page1.PNG", ImageId(42), &HashSet::new());
         assert_eq!(ext1, "png");
         assert_eq!(p1, folder.join("page1_export.png"));
         let mut reserved = HashSet::new();
@@ -1704,7 +1736,12 @@ mod tests {
         let mut rasterizer = ExportRasterizer::new();
         let mut emitted: Vec<usize> = Vec::new();
         export_pages_streaming(pages, &snapshot, 5, &cancel, &mut rasterizer, |item| {
-            assert!(item.result.is_ok(), "page {} failed: {:?}", item.idx, item.result);
+            assert!(
+                item.result.is_ok(),
+                "page {} failed: {:?}",
+                item.idx,
+                item.result
+            );
             emitted.push(item.idx);
             if item.idx == 0 {
                 cancel.store(true, Ordering::SeqCst);
@@ -1714,7 +1751,10 @@ mod tests {
         assert_eq!(emitted, vec![0], "cancel stops the stream after page one");
         let first = image::open(dir.join("p0_export.png")).expect("first page written");
         assert_eq!((first.width(), first.height()), (8, 8));
-        assert!(!dir.join("p1_export.png").exists(), "cancelled pages leave no final file");
+        assert!(
+            !dir.join("p1_export.png").exists(),
+            "cancelled pages leave no final file"
+        );
         assert!(!dir.join("p2_export.png").exists());
         assert!(
             dir_entries(&dir).iter().all(|n| !n.contains(".part-")),
@@ -1727,14 +1767,23 @@ mod tests {
     fn cancelled_export_page_leaves_no_file_at_all() {
         let dir = temp_dir("precancel");
         let snapshot = empty_snapshot();
-        let job = page_job(0, ImageId(1), dir.join("x_export.png"), solid(8, 8, [1, 2, 3, 255]));
+        let job = page_job(
+            0,
+            ImageId(1),
+            dir.join("x_export.png"),
+            solid(8, 8, [1, 2, 3, 255]),
+        );
         let cancel = AtomicBool::new(true);
         let mut rasterizer = ExportRasterizer::new();
         let err = export_page(&job, &snapshot, 1, &cancel, &mut rasterizer)
             .expect_err("pre-cancelled page must fail");
         assert_eq!(err, "export cancelled");
         assert!(!job.out_path.exists());
-        assert!(dir_entries(&dir).is_empty(), "no temp file either: {:?}", dir_entries(&dir));
+        assert!(
+            dir_entries(&dir).is_empty(),
+            "no temp file either: {:?}",
+            dir_entries(&dir)
+        );
     }
 
     #[test]
@@ -1742,13 +1791,22 @@ mod tests {
         let dir = temp_dir("encodefail");
         let snapshot = empty_snapshot();
         let missing_parent = dir.join("nope").join("x_export.png");
-        let job = page_job(0, ImageId(1), missing_parent.clone(), solid(8, 8, [1, 2, 3, 255]));
+        let job = page_job(
+            0,
+            ImageId(1),
+            missing_parent.clone(),
+            solid(8, 8, [1, 2, 3, 255]),
+        );
         let cancel = AtomicBool::new(false);
         let mut rasterizer = ExportRasterizer::new();
         let result = export_page(&job, &snapshot, 1, &cancel, &mut rasterizer);
         assert!(result.is_err(), "encode into a missing folder must fail");
         assert!(!missing_parent.exists(), "no partial final file");
-        assert!(dir_entries(&dir).is_empty(), "no temp leftovers: {:?}", dir_entries(&dir));
+        assert!(
+            dir_entries(&dir).is_empty(),
+            "no temp leftovers: {:?}",
+            dir_entries(&dir)
+        );
     }
 
     #[test]
@@ -1757,21 +1815,36 @@ mod tests {
         assert_eq!(export_status_line(&ExportRunStatus::Idle, folder), "");
         assert_eq!(
             export_status_line(
-                &ExportRunStatus::Running { run_id: 1, total: 4, done: 1, failed: 0 },
+                &ExportRunStatus::Running {
+                    run_id: 1,
+                    total: 4,
+                    done: 1,
+                    failed: 0
+                },
                 folder
             ),
             "Exporting 1 of 4 image(s)..."
         );
         assert_eq!(
             export_status_line(
-                &ExportRunStatus::Running { run_id: 1, total: 4, done: 2, failed: 1 },
+                &ExportRunStatus::Running {
+                    run_id: 1,
+                    total: 4,
+                    done: 2,
+                    failed: 1
+                },
                 folder
             ),
             "Exporting 2 of 4 image(s)... (1 failed)"
         );
         assert_eq!(
             export_status_line(
-                &ExportRunStatus::Completed { run_id: 1, saved: 3, total: 4, failed: 1 },
+                &ExportRunStatus::Completed {
+                    run_id: 1,
+                    saved: 3,
+                    total: 4,
+                    failed: 1
+                },
                 folder
             ),
             "Saved 3 image(s) to /tmp/out"
@@ -1782,7 +1855,10 @@ mod tests {
         );
         assert_eq!(
             export_status_line(
-                &ExportRunStatus::Failed { run_id: 1, message: "Nothing to export.".into() },
+                &ExportRunStatus::Failed {
+                    run_id: 1,
+                    message: "Nothing to export.".into()
+                },
                 folder
             ),
             "Nothing to export."
@@ -1813,8 +1889,18 @@ mod tests {
         ExportPlan {
             folder: dir.to_path_buf(),
             pages: vec![
-                page_job(0, ImageId(1), dir.join("a_export.png"), solid(4, 4, [255, 0, 0, 255])),
-                page_job(1, ImageId(2), dir.join("b_export.png"), solid(4, 4, [0, 255, 0, 255])),
+                page_job(
+                    0,
+                    ImageId(1),
+                    dir.join("a_export.png"),
+                    solid(4, 4, [255, 0, 0, 255]),
+                ),
+                page_job(
+                    1,
+                    ImageId(2),
+                    dir.join("b_export.png"),
+                    solid(4, 4, [0, 255, 0, 255]),
+                ),
             ],
             snapshot: empty_snapshot(),
         }
@@ -1825,7 +1911,11 @@ mod tests {
             run_id,
             idx,
             image_id: ImageId(idx as u64 + 1),
-            result: Ok(dir.join(if idx == 0 { "a_export.png" } else { "b_export.png" })),
+            result: Ok(dir.join(if idx == 0 {
+                "a_export.png"
+            } else {
+                "b_export.png"
+            })),
         }
     }
 
@@ -1895,11 +1985,18 @@ mod tests {
         let run_id = 1;
         assert!(run.update(cx, |run, _cx| run.is_running()));
 
-        let accepted = run.update(cx, |run, cx| run.record_page_result(page_ok(run_id, 0, &dir), cx));
+        let accepted = run.update(cx, |run, cx| {
+            run.record_page_result(page_ok(run_id, 0, &dir), cx)
+        });
         assert!(accepted);
         assert_eq!(
             run.update(cx, |run, _cx| run.status().clone()),
-            ExportRunStatus::Running { run_id, total: 2, done: 1, failed: 0 }
+            ExportRunStatus::Running {
+                run_id,
+                total: 2,
+                done: 1,
+                failed: 0
+            }
         );
 
         let failed_item = ExportPageResult {
@@ -1912,17 +2009,38 @@ mod tests {
         assert!(accepted);
         assert_eq!(
             run.update(cx, |run, _cx| run.status().clone()),
-            ExportRunStatus::Completed { run_id, saved: 1, total: 2, failed: 1 }
+            ExportRunStatus::Completed {
+                run_id,
+                saved: 1,
+                total: 2,
+                failed: 1
+            }
         );
-        assert_eq!(run.update(cx, |run, _cx| run.errors().to_vec()), vec!["b_export.png: boom"]);
+        assert_eq!(
+            run.update(cx, |run, _cx| run.errors().to_vec()),
+            vec!["b_export.png: boom"]
+        );
         assert_eq!(
             run.update(cx, |run, _cx| export_status_line(run.status(), &dir)),
             format!("Saved 1 image(s) to {}", dir.display())
         );
         let events = recorder_events(cx, &rec);
-        assert!(matches!(events[0], ExportRunEvent::PageFinished { done: 1, .. }));
-        assert!(matches!(events[1], ExportRunEvent::PageFailed { done: 2, .. }));
-        assert!(matches!(events[2], ExportRunEvent::Finished { saved: 1, failed: 1, .. }));
+        assert!(matches!(
+            events[0],
+            ExportRunEvent::PageFinished { done: 1, .. }
+        ));
+        assert!(matches!(
+            events[1],
+            ExportRunEvent::PageFailed { done: 2, .. }
+        ));
+        assert!(matches!(
+            events[2],
+            ExportRunEvent::Finished {
+                saved: 1,
+                failed: 1,
+                ..
+            }
+        ));
         run.update(cx, |run, cx| run.cancel(cx));
     }
 
@@ -1975,15 +2093,26 @@ mod tests {
         let second = 2;
         assert_ne!(first, second);
 
-        let stale = run.update(cx, |run, cx| run.record_page_result(page_ok(first, 0, &dir), cx));
+        let stale = run.update(cx, |run, cx| {
+            run.record_page_result(page_ok(first, 0, &dir), cx)
+        });
         assert!(!stale, "the cancelled run's page result is stale");
         assert_eq!(
             run.update(cx, |run, _cx| run.status().clone()),
-            ExportRunStatus::Running { run_id: second, total: 2, done: 0, failed: 0 }
+            ExportRunStatus::Running {
+                run_id: second,
+                total: 2,
+                done: 0,
+                failed: 0
+            }
         );
 
-        assert!(run.update(cx, |run, cx| run.record_page_result(page_ok(second, 0, &dir), cx)));
-        assert!(run.update(cx, |run, cx| run.record_page_result(page_ok(second, 1, &dir), cx)));
+        assert!(run.update(cx, |run, cx| {
+            run.record_page_result(page_ok(second, 0, &dir), cx)
+        }));
+        assert!(run.update(cx, |run, cx| {
+            run.record_page_result(page_ok(second, 1, &dir), cx)
+        }));
         assert!(matches!(
             run.update(cx, |run, _cx| run.status().clone()),
             ExportRunStatus::Completed { saved: 2, .. }
@@ -1999,7 +2128,12 @@ mod tests {
         assert_eq!(second, None, "a running export owns the entity");
         assert_eq!(
             run.update(cx, |run, _cx| run.status().clone()),
-            ExportRunStatus::Running { run_id: 1, total: 2, done: 0, failed: 0 }
+            ExportRunStatus::Running {
+                run_id: 1,
+                total: 2,
+                done: 0,
+                failed: 0
+            }
         );
         run.update(cx, |run, cx| run.cancel(cx));
     }
@@ -2009,11 +2143,18 @@ mod tests {
         let dir = temp_dir("streamend");
         let run = cx.new(|_| running_run(1, 2, &dir));
         let run_id = 1;
-        assert!(run.update(cx, |run, cx| run.record_page_result(page_ok(run_id, 0, &dir), cx)));
+        assert!(run.update(cx, |run, cx| {
+            run.record_page_result(page_ok(run_id, 0, &dir), cx)
+        }));
         assert!(run.update(cx, |run, cx| run.finish_stream(run_id, cx)));
         assert_eq!(
             run.update(cx, |run, _cx| run.status().clone()),
-            ExportRunStatus::Completed { run_id, saved: 1, total: 2, failed: 1 }
+            ExportRunStatus::Completed {
+                run_id,
+                saved: 1,
+                total: 2,
+                failed: 1
+            }
         );
         assert!(
             !run.update(cx, |run, cx| run.finish_stream(run_id, cx)),
@@ -2026,11 +2167,15 @@ mod tests {
     fn plan_builds_from_project_and_cache_with_decoded_base(cx: &mut TestAppContext) {
         let dir = temp_dir("planbuild");
         let src = dir.join("page1.png");
-        solid(8, 8, [40, 50, 60, 255]).save(&src).expect("fixture written");
+        solid(8, 8, [40, 50, 60, 255])
+            .save(&src)
+            .expect("fixture written");
         let folder = dir.join("out");
 
         let model = cx.new(|_| ProjectModel::new(Project::new()));
-        let image_id = model.update(cx, |model, cx| model.add_image(src.display().to_string(), 8.0, 8.0, cx));
+        let image_id = model.update(cx, |model, cx| {
+            model.add_image(src.display().to_string(), 8.0, 8.0, cx)
+        });
         let ids = model
             .update(cx, |model, cx| {
                 model.append_ocr_for_image(

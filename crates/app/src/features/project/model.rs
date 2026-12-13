@@ -261,11 +261,7 @@ impl ProjectModel {
     /// dirty + notify save-state-style change (legacy
     /// apply_series_change set dirty the same way); returns
     /// whether the series actually changed.
-    pub(crate) fn set_series(
-        &mut self,
-        series: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(crate) fn set_series(&mut self, series: Option<String>, cx: &mut Context<Self>) -> bool {
         let series = easyscanlate_settings::series::normalize_series(series);
         if series.as_deref() == self.project.series() {
             return false;
@@ -359,7 +355,9 @@ impl ProjectModel {
         entries: Vec<NewEntry>,
         cx: &mut Context<Self>,
     ) -> Option<Vec<EntryId>> {
-        let event = self.project.append_ocr_for_image_with_event(image_id, entries)?;
+        let event = self
+            .project
+            .append_ocr_for_image_with_event(image_id, entries)?;
         let ModelEvent::EntriesAdded { ids, .. } = &event else {
             return None;
         };
@@ -392,9 +390,9 @@ impl ProjectModel {
         text: Option<String>,
         cx: &mut Context<Self>,
     ) -> ProfileId {
-        let (profile_id, events) = self
-            .project
-            .store_translation_with_event(profile_name, entry_id, text);
+        let (profile_id, events) =
+            self.project
+                .store_translation_with_event(profile_name, entry_id, text);
         self.emit_many(cx, events);
         profile_id
     }
@@ -474,9 +472,7 @@ impl ProjectModel {
     /// Reorder one image's entries by position. Emits
     /// `EntriesReordered` once.
     pub(crate) fn reorder_entries_for_image(&mut self, image_id: ImageId, cx: &mut Context<Self>) {
-        let event = self
-            .project
-            .reorder_entries_for_image_with_event(image_id);
+        let event = self.project.reorder_entries_for_image_with_event(image_id);
         self.emit_one(cx, event);
     }
 
@@ -870,7 +866,9 @@ mod tests {
             font_size: 30.0,
             ..EntryStyle::default()
         };
-        model.update(cx, |model, cx| model.set_entry_style(entry_id, style.clone(), cx));
+        model.update(cx, |model, cx| {
+            model.set_entry_style(entry_id, style.clone(), cx)
+        });
         cx.run_until_parked();
 
         assert_eq!(
@@ -908,7 +906,9 @@ mod tests {
 
         let reverted = model.update(cx, |model, cx| model.revert_transform(entry_id, cx));
         cx.run_until_parked();
-        model.update(cx, |model, cx| model.reorder_entries_for_image(image_id, cx));
+        model.update(cx, |model, cx| {
+            model.reorder_entries_for_image(image_id, cx)
+        });
         cx.run_until_parked();
 
         assert!(reverted);
@@ -936,8 +936,7 @@ mod tests {
         let (model, recorder, _image_id, entry_id) = setup_with_entry(cx);
         clear_recorder(cx, &recorder);
 
-        let deleted_unknown =
-            model.update(cx, |model, cx| model.delete_entry(EntryId(999), cx));
+        let deleted_unknown = model.update(cx, |model, cx| model.delete_entry(EntryId(999), cx));
         cx.run_until_parked();
         assert!(!deleted_unknown);
         assert!(events(cx, &recorder).is_empty());
@@ -971,8 +970,7 @@ mod tests {
     #[gpui_kit::test]
     fn profile_lifecycle_emits_each_variant_in_order(cx: &mut TestAppContext) {
         let (model, recorder) = setup(cx);
-        let original_id =
-            model.update(cx, |model, _cx| model.project().profiles.selected_id());
+        let original_id = model.update(cx, |model, _cx| model.project().profiles.selected_id());
 
         let jp_id = model.update(cx, |model, cx| model.create_profile("JP", cx));
         cx.run_until_parked();
@@ -1108,10 +1106,9 @@ mod tests {
             model.add_inpaint_patch(image_id, [1.0, 2.0, 3.0, 4.0], cx)
         });
         cx.run_until_parked();
-        let with_quad =
-            model.update(cx, |model, cx| {
-                model.add_inpaint_patch_with_quad(image_id, sample_quad(), cx)
-            });
+        let with_quad = model.update(cx, |model, cx| {
+            model.add_inpaint_patch_with_quad(image_id, sample_quad(), cx)
+        });
         cx.run_until_parked();
         let with_bounds = model.update(cx, |model, cx| {
             model.add_inpaint_patch_with_bounds_and_quad(image_id, [5.0, 5.0, 2.0, 2.0], None, cx)
@@ -1122,7 +1119,9 @@ mod tests {
         let removed_again =
             model.update(cx, |model, cx| model.remove_inpaint_patch(bounds_only, cx));
         cx.run_until_parked();
-        model.update(cx, |model, cx| model.set_note(entry_id, "check".to_string(), cx));
+        model.update(cx, |model, cx| {
+            model.set_note(entry_id, "check".to_string(), cx)
+        });
         cx.run_until_parked();
 
         assert!(removed && !removed_again);
@@ -1188,7 +1187,9 @@ mod tests {
         assert_eq!(observed(cx, &recorder), 2);
 
         // The next domain mutation dirties again and emits.
-        model.update(cx, |model, cx| model.set_note(entry_id, "after save".to_string(), cx));
+        model.update(cx, |model, cx| {
+            model.set_note(entry_id, "after save".to_string(), cx)
+        });
         cx.run_until_parked();
         assert!(is_dirty(cx, &model));
         assert_eq!(

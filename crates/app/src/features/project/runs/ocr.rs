@@ -75,9 +75,9 @@ use easyscanlate_model::{EntryId, EntrySource, ImageId, NewEntry, Quad};
 use gpui_kit::{Context, Entity, EventEmitter, Task};
 
 use super::super::model::ProjectModel;
-use crate::services::bridge::{BridgeReceiver, BridgeSender, channel};
 #[cfg(test)]
 use crate::services::bridge::spawn_thread_with_cancel;
+use crate::services::bridge::{BridgeReceiver, BridgeSender, channel};
 use crate::services::engine_dispatch::{EngineDispatch, JobGuard, OwnerRegistration};
 use crate::settings_state::SettingsSnapshot;
 
@@ -565,10 +565,7 @@ impl OcrRun {
     ) -> Option<u64> {
         let run_id = self.begin(plan, cx)?;
         let cancel = Arc::new(AtomicBool::new(false));
-        let rx = spawn_thread_with_cancel(
-            move |tx, flag| producer(tx, flag),
-            cancel.clone(),
-        );
+        let rx = spawn_thread_with_cancel(move |tx, flag| producer(tx, flag), cancel.clone());
         self.cancel_flag = Some(cancel);
         self.spawn_consumer(run_id, rx, model, cx);
         Some(run_id)
@@ -588,12 +585,8 @@ impl OcrRun {
         dispatch: &EngineDispatch,
         owner: OwnerId,
         snapshot: SettingsSnapshot,
-        producer: impl FnOnce(
-            QueuedJob,
-            SettingsSnapshot,
-            BridgeSender<OcrRunItem>,
-            Arc<AtomicBool>,
-        ) + Send
+        producer: impl FnOnce(QueuedJob, SettingsSnapshot, BridgeSender<OcrRunItem>, Arc<AtomicBool>)
+        + Send
         + 'static,
         model: Entity<ProjectModel>,
         cx: &mut Context<Self>,
@@ -605,7 +598,8 @@ impl OcrRun {
         // EngineOutcome carries no per-unit data. The
         // registration is held so dropping this run cancels
         // its queued/running job in the dispatch service.
-        let registration = dispatch.register_owner(owner, cx.weak_entity(), |_run, _outcome, _cx| {});
+        let registration =
+            dispatch.register_owner(owner, cx.weak_entity(), |_run, _outcome, _cx| {});
         let (_job, guard) = dispatch.submit_threaded(
             cx,
             owner,
@@ -712,7 +706,10 @@ impl OcrRun {
                     self.failed_runs += 1;
                     let message = format!("out-of-range run {index} (total {total})");
                     #[cfg(test)]
-                    self.failures.push(OcrUnitFailure { index, message: message.clone() });
+                    self.failures.push(OcrUnitFailure {
+                        index,
+                        message: message.clone(),
+                    });
                     cx.emit(OcrRunEvent::UnitFailed {
                         run_id,
                         index,
@@ -745,7 +742,10 @@ impl OcrRun {
                 if index >= total {
                     self.failed_runs += 1;
                     #[cfg(test)]
-                    self.failures.push(OcrUnitFailure { index, message: message.clone() });
+                    self.failures.push(OcrUnitFailure {
+                        index,
+                        message: message.clone(),
+                    });
                     cx.emit(OcrRunEvent::UnitFailed {
                         run_id,
                         index,
@@ -797,9 +797,7 @@ impl OcrRun {
                 if index >= self.next_commit && !self.staged.contains_key(&index) {
                     self.staged.insert(
                         index,
-                        StagedUnit::Failed(
-                            "OCR stream ended before this run arrived".to_string(),
-                        ),
+                        StagedUnit::Failed("OCR stream ended before this run arrived".to_string()),
                     );
                 }
             }
@@ -926,7 +924,11 @@ impl OcrRun {
     ) -> Result<usize, String> {
         let (plans, dims, image_ids) = {
             let plan = self.plan.as_ref().expect("running run has a plan");
-            (plan.plans.clone(), plan.dims.clone(), plan.image_ids.clone())
+            (
+                plan.plans.clone(),
+                plan.dims.clone(),
+                plan.image_ids.clone(),
+            )
         };
         let Some(run) = plans.get(index).copied() else {
             return Err(format!("no canvas plan for run {index}"));
@@ -949,10 +951,8 @@ impl OcrRun {
                             .all_for(image_id)
                             .map(|entry| (entry.id, entry.text.clone(), entry.quad))
                             .collect();
-                        let prev_width = project
-                            .image(image_id)
-                            .map(|m| m.width as u32)
-                            .unwrap_or(0);
+                        let prev_width =
+                            project.image(image_id).map(|m| m.width as u32).unwrap_or(0);
                         (prev, prev_width)
                     };
                     dedup_with_previous(lines, &prev, prev_width, offset, width, margin_top)
@@ -1218,11 +1218,7 @@ mod tests {
     use crate::shell::services::EngineHandle;
 
     fn line(text: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> OcrLineData {
-        OcrLineData::new(
-            text,
-            0.9,
-            [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
-        )
+        OcrLineData::new(text, 0.9, [[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
     }
 
     fn unit(index: usize, width: u32, margin_top: u32, lines: Vec<OcrLineData>) -> OcrRunItem {
@@ -1265,11 +1261,7 @@ mod tests {
         (model, run, image_ids, pages)
     }
 
-    fn begin(
-        cx: &mut TestAppContext,
-        run: &Entity<OcrRun>,
-        plan: OcrRunPlan,
-    ) -> u64 {
+    fn begin(cx: &mut TestAppContext, run: &Entity<OcrRun>, plan: OcrRunPlan) -> u64 {
         run.update(cx, |run, cx| run.begin(plan, cx))
             .expect("run began")
     }
@@ -1303,9 +1295,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn ordering_holds_current_until_next_arrives_then_commits_in_order(
-        cx: &mut TestAppContext,
-    ) {
+    fn ordering_holds_current_until_next_arrives_then_commits_in_order(cx: &mut TestAppContext) {
         let (model, run, images, pages) = setup(cx, &[(100, 200), (100, 200)]);
         let plan = OcrRunPlan::for_pages(&pages);
         assert_eq!(plan.total_runs(), 2);
@@ -1336,7 +1326,10 @@ mod tests {
             &model,
         ));
         assert_eq!(texts(cx, &model, images[0]), vec!["first page".to_string()]);
-        assert_eq!(texts(cx, &model, images[1]), vec!["second page".to_string()]);
+        assert_eq!(
+            texts(cx, &model, images[1]),
+            vec!["second page".to_string()]
+        );
         assert_eq!(
             status(cx, &run),
             OcrRunStatus::Completed {
@@ -1382,7 +1375,10 @@ mod tests {
         let failures = run.update(cx, |run, _cx| run.failures().to_vec());
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].index, 1);
-        assert!(matches!(status(cx, &run), OcrRunStatus::Completed { failed_runs: 1, .. }));
+        assert!(matches!(
+            status(cx, &run),
+            OcrRunStatus::Completed { failed_runs: 1, .. }
+        ));
     }
 
     #[gpui_kit::test]
@@ -1412,7 +1408,10 @@ mod tests {
             unit(1, 100, 0, vec![line("tail", 10.0, 10.0, 60.0, 30.0)]),
             &model,
         ));
-        assert_eq!(texts(cx, &model, images[0]), vec!["replacement".to_string()]);
+        assert_eq!(
+            texts(cx, &model, images[0]),
+            vec!["replacement".to_string()]
+        );
         assert_eq!(texts(cx, &model, images[1]), vec!["tail".to_string()]);
     }
 
@@ -1551,9 +1550,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn cancel_ignores_late_results_and_restart_rejects_stale_run(
-        cx: &mut TestAppContext,
-    ) {
+    fn cancel_ignores_late_results_and_restart_rejects_stale_run(cx: &mut TestAppContext) {
         let (model, run, images, pages) = setup(cx, &[(100, 200), (100, 200)]);
         let first_plan = OcrRunPlan::for_pages(&pages);
         let first = begin(cx, &run, first_plan.clone());
@@ -1747,8 +1744,18 @@ mod tests {
                 snapshot,
                 move |_job, _snap, tx, _cancel| {
                     for item in [
-                        unit(0, 100, 0, vec![line("dispatched zero", 10.0, 10.0, 60.0, 30.0)]),
-                        unit(1, 100, 0, vec![line("dispatched one", 10.0, 10.0, 60.0, 30.0)]),
+                        unit(
+                            0,
+                            100,
+                            0,
+                            vec![line("dispatched zero", 10.0, 10.0, 60.0, 30.0)],
+                        ),
+                        unit(
+                            1,
+                            100,
+                            0,
+                            vec![line("dispatched one", 10.0, 10.0, 60.0, 30.0)],
+                        ),
                     ] {
                         let _ = tx.send(item);
                     }
@@ -1782,8 +1789,14 @@ mod tests {
         // with no parked-then-woken task.
         std::thread::sleep(Duration::from_millis(200));
         cx.run_until_parked();
-        assert_eq!(texts(cx, &model, images[0]), vec!["dispatched zero".to_string()]);
-        assert_eq!(texts(cx, &model, images[1]), vec!["dispatched one".to_string()]);
+        assert_eq!(
+            texts(cx, &model, images[0]),
+            vec!["dispatched zero".to_string()]
+        );
+        assert_eq!(
+            texts(cx, &model, images[1]),
+            vec!["dispatched one".to_string()]
+        );
         assert_eq!(
             status(cx, &run),
             OcrRunStatus::Completed {

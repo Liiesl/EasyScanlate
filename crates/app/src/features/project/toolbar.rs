@@ -57,8 +57,7 @@ pub(crate) const TOOL_RAIL_MANUAL_GROUP_SELECTOR: &str =
 pub(crate) const TOOL_RAIL_MANUAL_INPAINT_SELECTOR: &str =
     "project-editor-tool-rail-manual-inpaint";
 /// Debug selector for the manual-OCR button.
-pub(crate) const TOOL_RAIL_MANUAL_OCR_SELECTOR: &str =
-    "project-editor-tool-rail-manual-ocr";
+pub(crate) const TOOL_RAIL_MANUAL_OCR_SELECTOR: &str = "project-editor-tool-rail-manual-ocr";
 /// Debug selector wrapping the Settings button.
 pub(crate) const TOOL_RAIL_SETTINGS_SELECTOR: &str = "project-editor-tool-rail-settings";
 
@@ -96,9 +95,7 @@ pub enum ManualToolMode {
 /// empty hint reads as no hint.
 pub(crate) fn tooltip_text(label: &str, shortcut: Option<&SharedString>) -> SharedString {
     match shortcut {
-        Some(shortcut) if !shortcut.as_str().is_empty() => {
-            format!("{label} ({shortcut})").into()
-        }
+        Some(shortcut) if !shortcut.as_str().is_empty() => format!("{label} ({shortcut})").into(),
         _ => SharedString::from(label),
     }
 }
@@ -153,8 +150,7 @@ impl ToolRailSnapshot {
     /// leaving it (the active entry) is always available, even
     /// busy or emptied, so the user can always cancel out.
     pub(crate) fn manual_inpaint_enabled(&self) -> bool {
-        self.manual_mode == ManualToolMode::Inpaint
-            || (self.has_images && !self.bulk_busy)
+        self.manual_mode == ManualToolMode::Inpaint || (self.has_images && !self.bulk_busy)
     }
 
     /// Manual OCR entry/cancel gate; same shape as inpaint.
@@ -283,7 +279,11 @@ impl ToolRail {
         let shown = self.snapshot.show_inpaint_layer;
         let mut button = rail_button(
             "project-editor-inpaint-layer-toggle",
-            if shown { IconName::Image } else { IconName::ImageOff },
+            if shown {
+                IconName::Image
+            } else {
+                IconName::ImageOff
+            },
         )
         .toggled(shown)
         .disabled(!self.snapshot.can_toggle_layers())
@@ -327,9 +327,8 @@ impl ToolRail {
         .disabled(!self.snapshot.manual_inpaint_enabled())
         .tooltip(self.snapshot.manual_inpaint_tooltip());
         if let Some(handler) = self.on_manual_mode_change.clone() {
-            inpaint = inpaint.on_click(move |_event, window, cx| {
-                handler(&inpaint_next, window, cx)
-            });
+            inpaint =
+                inpaint.on_click(move |_event, window, cx| handler(&inpaint_next, window, cx));
         }
 
         let mut ocr = rail_button(
@@ -344,9 +343,7 @@ impl ToolRail {
         .disabled(!self.snapshot.manual_ocr_enabled())
         .tooltip(self.snapshot.manual_ocr_tooltip());
         if let Some(handler) = self.on_manual_mode_change.clone() {
-            ocr = ocr.on_click(move |_event, window, cx| {
-                handler(&ocr_next, window, cx)
-            });
+            ocr = ocr.on_click(move |_event, window, cx| handler(&ocr_next, window, cx));
         }
 
         div()
@@ -462,17 +459,26 @@ mod tests {
     fn tooltips_use_legacy_labels_and_append_hints() {
         let idle = snapshot(ManualToolMode::None);
         assert_eq!(idle.overlay_text_tooltip().as_str(), "Toggle text overlay");
-        assert_eq!(idle.inpaint_layer_tooltip().as_str(), "Toggle inpaint layer");
+        assert_eq!(
+            idle.inpaint_layer_tooltip().as_str(),
+            "Toggle inpaint layer"
+        );
         assert_eq!(
             idle.manual_inpaint_tooltip().as_str(),
             "Inpaint (multi-select)"
         );
-        assert_eq!(idle.manual_ocr_tooltip().as_str(), "Manual OCR (multi-select)");
+        assert_eq!(
+            idle.manual_ocr_tooltip().as_str(),
+            "Manual OCR (multi-select)"
+        );
         assert_eq!(idle.settings_tooltip().as_str(), "Settings");
 
         let ocr = snapshot(ManualToolMode::Ocr);
         assert_eq!(ocr.manual_ocr_tooltip().as_str(), "Exit manual OCR");
-        assert_eq!(ocr.manual_inpaint_tooltip().as_str(), "Inpaint (multi-select)");
+        assert_eq!(
+            ocr.manual_inpaint_tooltip().as_str(),
+            "Inpaint (multi-select)"
+        );
 
         let mut hinted = snapshot(ManualToolMode::None);
         hinted.manual_ocr_shortcut = Some("Ctrl+Shift+O".into());
@@ -480,7 +486,10 @@ mod tests {
             hinted.manual_ocr_tooltip().as_str(),
             "Manual OCR (multi-select) (Ctrl+Shift+O)"
         );
-        assert_eq!(tooltip_text("Label", Some(&"H".into())).as_str(), "Label (H)");
+        assert_eq!(
+            tooltip_text("Label", Some(&"H".into())).as_str(),
+            "Label (H)"
+        );
         assert_eq!(tooltip_text("Label", Some(&"".into())).as_str(), "Label");
         assert_eq!(tooltip_text("Label", None).as_str(), "Label");
     }
@@ -500,13 +509,19 @@ mod tests {
             let manual_recorded = recorded.clone();
             ToolRail::new(self.snapshot.clone())
                 .on_toggle_overlay_text(move |shown: &bool, _window, _cx| {
-                    overlay_recorded.borrow_mut().push(format!("overlay:{shown}"));
+                    overlay_recorded
+                        .borrow_mut()
+                        .push(format!("overlay:{shown}"));
                 })
                 .on_toggle_inpaint_layer(move |shown: &bool, _window, _cx| {
-                    inpaint_recorded.borrow_mut().push(format!("inpaint-layer:{shown}"));
+                    inpaint_recorded
+                        .borrow_mut()
+                        .push(format!("inpaint-layer:{shown}"));
                 })
                 .on_manual_mode_change(move |mode: &ManualToolMode, _window, _cx| {
-                    manual_recorded.borrow_mut().push(format!("manual:{mode:?}"));
+                    manual_recorded
+                        .borrow_mut()
+                        .push(format!("manual:{mode:?}"));
                 })
                 .on_open_settings(move |_event, _window, _cx| {
                     recorded.borrow_mut().push("settings".to_string());

@@ -119,19 +119,16 @@ use easyscanlate_model::{
 use crate::fonts::{FontSupport, font_support};
 use crate::settings_state::{SettingsState, SettingsStateEvent};
 
-use super::super::navigation::SettingsTab;
-use super::super::registry::{
-    ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
-};
 use super::super::card::{card, plain_separator};
+use super::super::navigation::SettingsTab;
+use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation, any_field_matches};
 use super::super::write::{SettingsWriteOutcome, write_settings};
 use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
 /// Section heading.
 pub(crate) const TAB_TITLE: &str = "Styling";
 /// Section subtitle.
-pub(crate) const TAB_SUBTITLE: &str =
-    "Defaults for new text entries and your style presets";
+pub(crate) const TAB_SUBTITLE: &str = "Defaults for new text entries and your style presets";
 
 /// Width of the select/number/color controls (OCR tab
 /// precedent: a named constant, not a raw layout value
@@ -370,7 +367,6 @@ impl ColorField {
             Self::Shadow => None,
         }
     }
-
 }
 
 /// One end of a two-stop gradient.
@@ -406,7 +402,6 @@ impl PickerTarget {
             Self::Gradient(field, stop) => field.set_gradient_stop(style, stop, value),
         }
     }
-
 }
 
 /// Convert domain RGBA bytes to a GPUI color at the UI boundary.
@@ -625,9 +620,7 @@ impl SearchableListItem for FontOption {
         if self.header {
             query.trim().is_empty()
         } else {
-            self.family
-                .to_lowercase()
-                .contains(&query.to_lowercase())
+            self.family.to_lowercase().contains(&query.to_lowercase())
         }
     }
 
@@ -662,7 +655,16 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "style_text_align",
         label: "Alignment",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "align", "alignment", "circular", "center", "left", "right"],
+        keywords: &[
+            "styling",
+            "style",
+            "align",
+            "alignment",
+            "circular",
+            "center",
+            "left",
+            "right",
+        ],
         control_kind: ControlKind::RadioGroup,
         validation: FieldValidation::None,
     },
@@ -670,7 +672,15 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "style_caps",
         label: "Case",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "caps", "case", "uppercase", "allcaps", "titlecase"],
+        keywords: &[
+            "styling",
+            "style",
+            "caps",
+            "case",
+            "uppercase",
+            "allcaps",
+            "titlecase",
+        ],
         control_kind: ControlKind::RadioGroup,
         validation: FieldValidation::None,
     },
@@ -704,7 +714,10 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         tab: SettingsTab::Appearance,
         keywords: &["styling", "style", "font", "size", "fixed", "pixels"],
         control_kind: ControlKind::NumberInput,
-        validation: FieldValidation::Range { min: 1.0, max: 500.0 },
+        validation: FieldValidation::Range {
+            min: 1.0,
+            max: 500.0,
+        },
     },
     FieldDescriptor {
         id: "style_line_height",
@@ -720,13 +733,18 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         tab: SettingsTab::Appearance,
         keywords: &["styling", "style", "letter", "spacing", "tracking", "glyph"],
         control_kind: ControlKind::NumberInput,
-        validation: FieldValidation::Range { min: 0.0, max: 20.0 },
+        validation: FieldValidation::Range {
+            min: 0.0,
+            max: 20.0,
+        },
     },
     FieldDescriptor {
         id: "style_text_gradient",
         label: "Fill gradient",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "fill", "text", "gradient", "two", "color"],
+        keywords: &[
+            "styling", "style", "fill", "text", "gradient", "two", "color",
+        ],
         control_kind: ControlKind::Switch,
         validation: FieldValidation::None,
     },
@@ -742,7 +760,9 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "style_text_gradient_a",
         label: "Fill gradient start",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "fill", "text", "gradient", "start", "color"],
+        keywords: &[
+            "styling", "style", "fill", "text", "gradient", "start", "color",
+        ],
         control_kind: ControlKind::ColorField,
         validation: FieldValidation::NonEmpty,
     },
@@ -750,7 +770,9 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "style_text_gradient_b",
         label: "Fill gradient end",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "fill", "text", "gradient", "end", "color"],
+        keywords: &[
+            "styling", "style", "fill", "text", "gradient", "end", "color",
+        ],
         control_kind: ControlKind::ColorField,
         validation: FieldValidation::NonEmpty,
     },
@@ -758,15 +780,28 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "style_text_gradient_angle",
         label: "Fill gradient angle",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "fill", "text", "gradient", "angle", "direction"],
+        keywords: &[
+            "styling",
+            "style",
+            "fill",
+            "text",
+            "gradient",
+            "angle",
+            "direction",
+        ],
         control_kind: ControlKind::NumberInput,
-        validation: FieldValidation::Range { min: 0.0, max: 360.0 },
+        validation: FieldValidation::Range {
+            min: 0.0,
+            max: 360.0,
+        },
     },
     FieldDescriptor {
         id: "style_stroke_gradient",
         label: "Stroke gradient",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "stroke", "outline", "gradient", "two", "color"],
+        keywords: &[
+            "styling", "style", "stroke", "outline", "gradient", "two", "color",
+        ],
         control_kind: ControlKind::Switch,
         validation: FieldValidation::None,
     },
@@ -782,7 +817,9 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "style_stroke_gradient_a",
         label: "Stroke gradient start",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "stroke", "outline", "gradient", "start", "color"],
+        keywords: &[
+            "styling", "style", "stroke", "outline", "gradient", "start", "color",
+        ],
         control_kind: ControlKind::ColorField,
         validation: FieldValidation::NonEmpty,
     },
@@ -790,7 +827,9 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "style_stroke_gradient_b",
         label: "Stroke gradient end",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "stroke", "outline", "gradient", "end", "color"],
+        keywords: &[
+            "styling", "style", "stroke", "outline", "gradient", "end", "color",
+        ],
         control_kind: ControlKind::ColorField,
         validation: FieldValidation::NonEmpty,
     },
@@ -798,23 +837,53 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "style_stroke_gradient_angle",
         label: "Stroke gradient angle",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "stroke", "outline", "gradient", "angle", "direction"],
+        keywords: &[
+            "styling",
+            "style",
+            "stroke",
+            "outline",
+            "gradient",
+            "angle",
+            "direction",
+        ],
         control_kind: ControlKind::NumberInput,
-        validation: FieldValidation::Range { min: 0.0, max: 360.0 },
+        validation: FieldValidation::Range {
+            min: 0.0,
+            max: 360.0,
+        },
     },
     FieldDescriptor {
         id: "style_stroke_width",
         label: "Stroke width",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "stroke", "outline", "width", "thickness"],
+        keywords: &[
+            "styling",
+            "style",
+            "stroke",
+            "outline",
+            "width",
+            "thickness",
+        ],
         control_kind: ControlKind::NumberInput,
-        validation: FieldValidation::Range { min: 0.0, max: 50.0 },
+        validation: FieldValidation::Range {
+            min: 0.0,
+            max: 50.0,
+        },
     },
     FieldDescriptor {
         id: "style_bg_gradient",
         label: "Background gradient",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "background", "bg", "bubble", "gradient", "two", "color"],
+        keywords: &[
+            "styling",
+            "style",
+            "background",
+            "bg",
+            "bubble",
+            "gradient",
+            "two",
+            "color",
+        ],
         control_kind: ControlKind::Switch,
         validation: FieldValidation::None,
     },
@@ -822,7 +891,15 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "style_bg_color",
         label: "Background color",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "background", "bg", "color", "hex", "bubble"],
+        keywords: &[
+            "styling",
+            "style",
+            "background",
+            "bg",
+            "color",
+            "hex",
+            "bubble",
+        ],
         control_kind: ControlKind::ColorField,
         validation: FieldValidation::NonEmpty,
     },
@@ -830,7 +907,16 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "style_bg_gradient_a",
         label: "Background gradient start",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "background", "bg", "bubble", "gradient", "start", "color"],
+        keywords: &[
+            "styling",
+            "style",
+            "background",
+            "bg",
+            "bubble",
+            "gradient",
+            "start",
+            "color",
+        ],
         control_kind: ControlKind::ColorField,
         validation: FieldValidation::NonEmpty,
     },
@@ -838,7 +924,16 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "style_bg_gradient_b",
         label: "Background gradient end",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "background", "bg", "bubble", "gradient", "end", "color"],
+        keywords: &[
+            "styling",
+            "style",
+            "background",
+            "bg",
+            "bubble",
+            "gradient",
+            "end",
+            "color",
+        ],
         control_kind: ControlKind::ColorField,
         validation: FieldValidation::NonEmpty,
     },
@@ -846,17 +941,39 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "style_bg_gradient_angle",
         label: "Background gradient angle",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "background", "bg", "bubble", "gradient", "angle", "direction"],
+        keywords: &[
+            "styling",
+            "style",
+            "background",
+            "bg",
+            "bubble",
+            "gradient",
+            "angle",
+            "direction",
+        ],
         control_kind: ControlKind::NumberInput,
-        validation: FieldValidation::Range { min: 0.0, max: 360.0 },
+        validation: FieldValidation::Range {
+            min: 0.0,
+            max: 360.0,
+        },
     },
     FieldDescriptor {
         id: "style_bg_radius",
         label: "Corner radius",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "background", "corner", "radius", "rounded"],
+        keywords: &[
+            "styling",
+            "style",
+            "background",
+            "corner",
+            "radius",
+            "rounded",
+        ],
         control_kind: ControlKind::NumberInput,
-        validation: FieldValidation::Range { min: 0.0, max: 100.0 },
+        validation: FieldValidation::Range {
+            min: 0.0,
+            max: 100.0,
+        },
     },
     FieldDescriptor {
         id: "style_shadow_enabled",
@@ -878,9 +995,19 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "style_shadow_angle",
         label: "Shadow direction",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "shadow", "direction", "angle", "degrees"],
+        keywords: &[
+            "styling",
+            "style",
+            "shadow",
+            "direction",
+            "angle",
+            "degrees",
+        ],
         control_kind: ControlKind::NumberInput,
-        validation: FieldValidation::Range { min: 0.0, max: 360.0 },
+        validation: FieldValidation::Range {
+            min: 0.0,
+            max: 360.0,
+        },
     },
     FieldDescriptor {
         id: "style_shadow_distance",
@@ -888,7 +1015,10 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         tab: SettingsTab::Appearance,
         keywords: &["styling", "style", "shadow", "distance", "offset"],
         control_kind: ControlKind::NumberInput,
-        validation: FieldValidation::Range { min: 0.0, max: 50.0 },
+        validation: FieldValidation::Range {
+            min: 0.0,
+            max: 50.0,
+        },
     },
     FieldDescriptor {
         id: "style_shadow_blur",
@@ -896,7 +1026,10 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         tab: SettingsTab::Appearance,
         keywords: &["styling", "style", "shadow", "feather", "blur", "softness"],
         control_kind: ControlKind::NumberInput,
-        validation: FieldValidation::Range { min: 0.0, max: 20.0 },
+        validation: FieldValidation::Range {
+            min: 0.0,
+            max: 20.0,
+        },
     },
     FieldDescriptor {
         id: "style_preset",
@@ -918,7 +1051,9 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "style_preset_remove",
         label: "Remove preset",
         tab: SettingsTab::Appearance,
-        keywords: &["styling", "style", "preset", "remove", "delete", "clear", "empty"],
+        keywords: &[
+            "styling", "style", "preset", "remove", "delete", "clear", "empty",
+        ],
         control_kind: ControlKind::Action,
         validation: FieldValidation::None,
     },
@@ -1027,11 +1162,7 @@ impl StylingTab {
     ) -> Self {
         let snapshot = settings.read(cx).settings().clone();
         let slots: Vec<Option<EntryStyle>> = snapshot.style_presets.as_slice().to_vec();
-        let working = slots
-            .first()
-            .cloned()
-            .flatten()
-            .unwrap_or_default();
+        let working = slots.first().cloned().flatten().unwrap_or_default();
         let selected_preset = 0usize;
 
         let installed_fonts = installed_font_families(cx);
@@ -1082,15 +1213,18 @@ impl StylingTab {
         );
         let shadow_angle_input =
             number_input(window, cx, NumberField::ShadowAngle, working.shadow_angle);
-        let shadow_distance_input =
-            number_input(window, cx, NumberField::ShadowDistance, working.shadow_distance);
+        let shadow_distance_input = number_input(
+            window,
+            cx,
+            NumberField::ShadowDistance,
+            working.shadow_distance,
+        );
         let shadow_blur_input =
             number_input(window, cx, NumberField::ShadowBlur, working.shadow_blur);
         let text_color_input = color_input(window, cx, ColorField::Text, working.text_color);
         let stroke_color_input = color_input(window, cx, ColorField::Stroke, working.stroke_color);
         let bg_color_input = color_input(window, cx, ColorField::Bg, working.bg_color);
-        let shadow_color_input =
-            color_input(window, cx, ColorField::Shadow, working.shadow_color);
+        let shadow_color_input = color_input(window, cx, ColorField::Shadow, working.shadow_color);
 
         let mut pickers = Vec::with_capacity(10);
         for field in ColorField::ALL {
@@ -1486,7 +1620,10 @@ impl StylingTab {
     pub(crate) fn add_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let target = {
             let slots = self.settings.read(cx).settings().style_presets.as_slice();
-            slots.iter().position(|slot| slot.is_none()).unwrap_or(slots.len())
+            slots
+                .iter()
+                .position(|slot| slot.is_none())
+                .unwrap_or(slots.len())
         };
         let style = self.working.clone();
         let result = write_settings(&self.settings, cx, |s| s.style_presets.add(style));
@@ -1920,9 +2057,7 @@ impl StylingTab {
                 "Background gradient angle",
                 "Gradient direction in degrees (0-360; 90 is left to right).",
             ),
-            NumberField::ShadowAngle => {
-                ("Shadow direction", "Direction in degrees (0-360).")
-            }
+            NumberField::ShadowAngle => ("Shadow direction", "Direction in degrees (0-360)."),
             NumberField::ShadowDistance => {
                 ("Shadow distance", "Offset distance in image pixels (0-50).")
             }
@@ -1965,13 +2100,18 @@ impl StylingTab {
     /// longer displays its unused solid colour.
     fn color_row(&self, field: ColorField, cx: &mut Context<Self>) -> impl IntoElement {
         let (label, helper) = match field {
-            ColorField::Text => ("Fill color", "Solid text fill as hex (e.g. #000000) or None."),
-            ColorField::Stroke => {
-                ("Stroke color", "Outline color as hex (e.g. #000000) or None.")
-            }
-            ColorField::Bg => {
-                ("Background color", "Bubble background as hex (e.g. #FFFFFF) or None.")
-            }
+            ColorField::Text => (
+                "Fill color",
+                "Solid text fill as hex (e.g. #000000) or None.",
+            ),
+            ColorField::Stroke => (
+                "Stroke color",
+                "Outline color as hex (e.g. #000000) or None.",
+            ),
+            ColorField::Bg => (
+                "Background color",
+                "Bubble background as hex (e.g. #FFFFFF) or None.",
+            ),
             ColorField::Shadow => (
                 "Shadow color",
                 "Shadow color as hex with alpha (e.g. #000000BF) or None.",
@@ -2260,9 +2400,7 @@ impl StylingTab {
         }
         let selected_label = preset_label(
             selected,
-            slots
-                .get(selected)
-                .is_some_and(|slot| slot.is_some()),
+            slots.get(selected).is_some_and(|slot| slot.is_some()),
         );
         card(
             "styling-presets-card",
@@ -2271,59 +2409,48 @@ impl StylingTab {
             "Saved styles you can apply from the editor",
             cx,
         )
+        .child(div().flex().flex_row().gap(px(4.0)).children(columns))
+        .child(plain_separator())
         .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(4.0))
-                    .children(columns),
-            )
-            .child(plain_separator())
-            .child(
-                div()
-                    .text_size(TEXT_SMALL)
-                    .text_color(muted)
-                    .child(format!("Editing {selected_label}")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .debug_selector(|| "styling-preset-add".to_string())
-                            .child(
-                                Button::new("styling-preset-add")
-                                    .label("Add preset")
-                                    .on_click(cx.listener(|this, _event, window, cx| {
-                                        this.add_preset(window, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .debug_selector(|| "styling-preset-remove".to_string())
-                            .child(
-                                Button::new("styling-preset-remove")
-                                    .label("Remove preset")
-                                    .on_click(cx.listener(|this, _event, window, cx| {
-                                        this.remove_preset(window, cx);
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(TEXT_SMALL)
-                    .text_color(muted)
-                    .child(
-                        "Click a swatch to edit that slot; editing an empty slot fills it. \
+            div()
+                .text_size(TEXT_SMALL)
+                .text_color(muted)
+                .child(format!("Editing {selected_label}")),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .debug_selector(|| "styling-preset-add".to_string())
+                        .child(
+                            Button::new("styling-preset-add")
+                                .label("Add preset")
+                                .on_click(cx.listener(|this, _event, window, cx| {
+                                    this.add_preset(window, cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .debug_selector(|| "styling-preset-remove".to_string())
+                        .child(
+                            Button::new("styling-preset-remove")
+                                .label("Remove preset")
+                                .on_click(cx.listener(|this, _event, window, cx| {
+                                    this.remove_preset(window, cx);
+                                })),
+                        ),
+                ),
+        )
+        .child(div().text_size(TEXT_SMALL).text_color(muted).child(
+            "Click a swatch to edit that slot; editing an empty slot fills it. \
                          Preset 1 starts as the app default style. Presets are unnamed \
                          slots, so the slot number is the name.",
-                    ),
-            )
+        ))
     }
 
     fn render_typography_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2378,13 +2505,7 @@ impl StylingTab {
             .flex()
             .flex_row()
             .gap_1()
-            .child(self.caps_button(
-                cx,
-                "styling-caps-all",
-                "AA",
-                "All caps",
-                CapsMode::AllCaps,
-            ))
+            .child(self.caps_button(cx, "styling-caps-all", "AA", "All caps", CapsMode::AllCaps))
             .child(self.caps_button(
                 cx,
                 "styling-caps-title",
@@ -2485,15 +2606,15 @@ impl StylingTab {
         .child(self.color_row(ColorField::Bg, cx))
         .child(plain_separator())
         .child(self.number_row(NumberField::BgRadius, cx))
-            .child(
-                div()
-                    .text_size(TEXT_SMALL)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(
-                        "Gradients are edited here; a preset with a gradient keeps its \
+        .child(
+            div()
+                .text_size(TEXT_SMALL)
+                .text_color(cx.theme().muted_foreground)
+                .child(
+                    "Gradients are edited here; a preset with a gradient keeps its \
                          solid colour untouched while the gradient is on.",
-                    ),
-            )
+                ),
+        )
     }
 
     fn render_shadow_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2506,22 +2627,22 @@ impl StylingTab {
             cx,
         )
         .child(self.switch_row(
-                cx,
-                "styling-shadow-enabled",
-                "Enabled",
-                "Draw a drop shadow behind the text.",
-                enabled,
-                true,
-                Self::set_shadow_enabled,
-            ))
-            .child(plain_separator())
-            .child(self.color_row(ColorField::Shadow, cx))
-            .child(plain_separator())
-            .child(self.number_row(NumberField::ShadowAngle, cx))
-            .child(plain_separator())
-            .child(self.number_row(NumberField::ShadowDistance, cx))
-            .child(plain_separator())
-            .child(self.number_row(NumberField::ShadowBlur, cx))
+            cx,
+            "styling-shadow-enabled",
+            "Enabled",
+            "Draw a drop shadow behind the text.",
+            enabled,
+            true,
+            Self::set_shadow_enabled,
+        ))
+        .child(plain_separator())
+        .child(self.color_row(ColorField::Shadow, cx))
+        .child(plain_separator())
+        .child(self.number_row(NumberField::ShadowAngle, cx))
+        .child(plain_separator())
+        .child(self.number_row(NumberField::ShadowDistance, cx))
+        .child(plain_separator())
+        .child(self.number_row(NumberField::ShadowBlur, cx))
     }
 }
 
@@ -2537,7 +2658,12 @@ impl Render for StylingTab {
                     .flex_col()
                     .gap_1()
                     .child(div().text_xl().child(TAB_TITLE))
-                    .child(div().text_size(TEXT_LABEL).text_color(muted).child(TAB_SUBTITLE)),
+                    .child(
+                        div()
+                            .text_size(TEXT_LABEL)
+                            .text_color(muted)
+                            .child(TAB_SUBTITLE),
+                    ),
             );
         }
         if self.search_matches(&["style_preset", "style_preset_add", "style_preset_remove"]) {
@@ -2591,14 +2717,9 @@ impl Render for StylingTab {
             body = body.child(self.render_shadow_card(cx));
         }
         if let Some(error) = &self.write_error {
-            body = body.child(
-                div()
-                    .text_size(TEXT_LABEL)
-                    .text_color(muted)
-                    .child(SharedString::from(format!(
-                        "Could not save settings: {error}"
-                    ))),
-            );
+            body = body.child(div().text_size(TEXT_LABEL).text_color(muted).child(
+                SharedString::from(format!("Could not save settings: {error}")),
+            ));
         }
         body
     }
@@ -2663,7 +2784,9 @@ mod tests {
             ]
         );
         assert!(
-            DESCRIPTORS.iter().all(|field| field.tab == SettingsTab::Appearance),
+            DESCRIPTORS
+                .iter()
+                .all(|field| field.tab == SettingsTab::Appearance),
             "every styling descriptor homes on Appearance"
         );
         let descriptor = |id: &str| {
@@ -2672,21 +2795,48 @@ mod tests {
                 .find(|field| field.id == id)
                 .unwrap_or_else(|| panic!("missing descriptor {id}"))
         };
-        assert_eq!(descriptor("style_font_family").control_kind, ControlKind::Select);
-        assert_eq!(descriptor("style_text_align").control_kind, ControlKind::RadioGroup);
-        assert_eq!(descriptor("style_caps").control_kind, ControlKind::RadioGroup);
-        assert_eq!(descriptor("style_auto_size").control_kind, ControlKind::Switch);
-        assert_eq!(descriptor("style_text_gradient").control_kind, ControlKind::Switch);
-        assert_eq!(descriptor("style_text_color").control_kind, ControlKind::ColorField);
+        assert_eq!(
+            descriptor("style_font_family").control_kind,
+            ControlKind::Select
+        );
+        assert_eq!(
+            descriptor("style_text_align").control_kind,
+            ControlKind::RadioGroup
+        );
+        assert_eq!(
+            descriptor("style_caps").control_kind,
+            ControlKind::RadioGroup
+        );
+        assert_eq!(
+            descriptor("style_auto_size").control_kind,
+            ControlKind::Switch
+        );
+        assert_eq!(
+            descriptor("style_text_gradient").control_kind,
+            ControlKind::Switch
+        );
+        assert_eq!(
+            descriptor("style_text_color").control_kind,
+            ControlKind::ColorField
+        );
         assert_eq!(
             descriptor("style_text_gradient_angle").control_kind,
             ControlKind::NumberInput
         );
-        assert_eq!(descriptor("style_preset").control_kind, ControlKind::RadioGroup);
-        assert_eq!(descriptor("style_preset_add").control_kind, ControlKind::Action);
+        assert_eq!(
+            descriptor("style_preset").control_kind,
+            ControlKind::RadioGroup
+        );
+        assert_eq!(
+            descriptor("style_preset_add").control_kind,
+            ControlKind::Action
+        );
         assert_eq!(
             descriptor("style_font_size").validation,
-            FieldValidation::Range { min: 1.0, max: 500.0 }
+            FieldValidation::Range {
+                min: 1.0,
+                max: 500.0
+            }
         );
         assert_eq!(
             descriptor("style_line_height").validation,
@@ -2694,7 +2844,10 @@ mod tests {
         );
         assert_eq!(
             descriptor("style_bg_gradient_angle").validation,
-            FieldValidation::Range { min: 0.0, max: 360.0 }
+            FieldValidation::Range {
+                min: 0.0,
+                max: 360.0
+            }
         );
         assert_eq!(
             descriptor("style_text_color").validation,
@@ -2740,7 +2893,10 @@ mod tests {
             found("preset"),
             ["style_preset", "style_preset_add", "style_preset_remove"]
         );
-        assert!(found("ocr").is_empty(), "no styling field matches other tabs terms");
+        assert!(
+            found("ocr").is_empty(),
+            "no styling field matches other tabs terms"
+        );
     }
 
     #[test]
@@ -2858,12 +3014,15 @@ mod tests {
     fn setup<'a>(
         cx: &'a mut TestAppContext,
         settings: Settings,
-    ) -> (Entity<StylingTab>, Entity<SettingsState>, &'a mut VisualTestContext) {
+    ) -> (
+        Entity<StylingTab>,
+        Entity<SettingsState>,
+        &'a mut VisualTestContext,
+    ) {
         cx.update(crate::bootstrap::init_app);
         let settings = cx.update(|cx| cx.new(|_| SettingsState::new(settings)));
-        let (tab, vcx) = cx.add_window_view(|window, cx| {
-            StylingTab::new(window, cx, settings.clone())
-        });
+        let (tab, vcx) =
+            cx.add_window_view(|window, cx| StylingTab::new(window, cx, settings.clone()));
         (tab, settings, vcx)
     }
 
@@ -2908,9 +3067,7 @@ mod tests {
     }
 
     fn commit_number(cx: &mut VisualTestContext, tab: &Entity<StylingTab>, field: NumberField) {
-        cx.update(|window, cx| {
-            tab.update(cx, |tab, cx| tab.commit_number(field, window, cx))
-        });
+        cx.update(|window, cx| tab.update(cx, |tab, cx| tab.commit_number(field, window, cx)));
     }
 
     fn color_text(
@@ -2936,9 +3093,7 @@ mod tests {
     }
 
     fn commit_color(cx: &mut VisualTestContext, tab: &Entity<StylingTab>, field: ColorField) {
-        cx.update(|window, cx| {
-            tab.update(cx, |tab, cx| tab.commit_color(field, window, cx))
-        });
+        cx.update(|window, cx| tab.update(cx, |tab, cx| tab.commit_color(field, window, cx)));
     }
 
     #[gpui_kit::test]
@@ -2974,11 +3129,18 @@ mod tests {
         set_number_text(vcx, &tab, NumberField::FontSize, "0");
         commit_number(vcx, &tab, NumberField::FontSize);
         assert_eq!(
-            persisted(vcx, &settings).style_presets.get(0).map(|s| s.font_size),
+            persisted(vcx, &settings)
+                .style_presets
+                .get(0)
+                .map(|s| s.font_size),
             Some(1.0)
         );
         assert_eq!(number_text(vcx, &tab, NumberField::FontSize), "1");
-        assert_eq!(revision(vcx, &settings), 1, "one coherent write, one notify");
+        assert_eq!(
+            revision(vcx, &settings),
+            1,
+            "one coherent write, one notify"
+        );
         commit_number(vcx, &tab, NumberField::FontSize);
         assert_eq!(revision(vcx, &settings), 1);
         set_number_text(vcx, &tab, NumberField::FontSize, "");
@@ -3004,7 +3166,10 @@ mod tests {
         set_color_text(vcx, &tab, ColorField::Text, "#11223380");
         commit_color(vcx, &tab, ColorField::Text);
         assert_eq!(
-            persisted(vcx, &settings).style_presets.get(0).map(|s| s.text_color),
+            persisted(vcx, &settings)
+                .style_presets
+                .get(0)
+                .map(|s| s.text_color),
             Some([0x11, 0x22, 0x33, 0x80])
         );
         assert_eq!(color_text(vcx, &tab, ColorField::Text), "#11223380");
@@ -3012,7 +3177,10 @@ mod tests {
         set_color_text(vcx, &tab, ColorField::Text, "None");
         commit_color(vcx, &tab, ColorField::Text);
         assert_eq!(
-            persisted(vcx, &settings).style_presets.get(0).map(|s| s.text_color),
+            persisted(vcx, &settings)
+                .style_presets
+                .get(0)
+                .map(|s| s.text_color),
             Some([0, 0, 0, 0])
         );
         assert_eq!(revision(vcx, &settings), 2);
@@ -3032,7 +3200,10 @@ mod tests {
             });
         });
         assert_eq!(
-            persisted(vcx, &settings).style_presets.get(0).map(|s| s.bold),
+            persisted(vcx, &settings)
+                .style_presets
+                .get(0)
+                .map(|s| s.bold),
             Some(true)
         );
         assert_eq!(revision(vcx, &settings), 1);
@@ -3043,7 +3214,9 @@ mod tests {
         });
         assert_eq!(revision(vcx, &settings), 1);
         vcx.update(|window, cx| {
-            tab.update(cx, |tab, cx| tab.select_font("Komika Boo".to_string(), window, cx));
+            tab.update(cx, |tab, cx| {
+                tab.select_font("Komika Boo".to_string(), window, cx)
+            });
         });
         assert_eq!(
             persisted(vcx, &settings)
@@ -3054,10 +3227,15 @@ mod tests {
         );
         assert_eq!(revision(vcx, &settings), 2);
         vcx.update(|window, cx| {
-            tab.update(cx, |tab, cx| tab.select_text_align(TextAlign::Center, window, cx));
+            tab.update(cx, |tab, cx| {
+                tab.select_text_align(TextAlign::Center, window, cx)
+            });
         });
         assert_eq!(
-            persisted(vcx, &settings).style_presets.get(0).map(|s| s.text_align),
+            persisted(vcx, &settings)
+                .style_presets
+                .get(0)
+                .map(|s| s.text_align),
             Some(TextAlign::Center)
         );
         assert_eq!(revision(vcx, &settings), 3);
@@ -3065,7 +3243,10 @@ mod tests {
             tab.update(cx, |tab, cx| tab.select_caps(CapsMode::AllCaps, window, cx));
         });
         assert_eq!(
-            persisted(vcx, &settings).style_presets.get(0).map(|s| s.caps),
+            persisted(vcx, &settings)
+                .style_presets
+                .get(0)
+                .map(|s| s.caps),
             Some(CapsMode::AllCaps)
         );
         assert_eq!(revision(vcx, &settings), 4);
@@ -3084,7 +3265,11 @@ mod tests {
             [0, 0, 0, 255]
         );
         assert_eq!(color_text(vcx, &tab, ColorField::Bg), "#000000");
-        assert_eq!(revision(vcx, &settings), 0, "selection is tab-local, no write");
+        assert_eq!(
+            revision(vcx, &settings),
+            0,
+            "selection is tab-local, no write"
+        );
         set_number_text(vcx, &tab, NumberField::FontSize, "20");
         commit_number(vcx, &tab, NumberField::FontSize);
         let stored = persisted(vcx, &settings);
@@ -3118,7 +3303,10 @@ mod tests {
                 tab.set_italic(true, cx);
             });
         });
-        let filled = persisted(vcx, &settings).style_presets.get(5).expect("slot filled");
+        let filled = persisted(vcx, &settings)
+            .style_presets
+            .get(5)
+            .expect("slot filled");
         assert!(filled.italic);
         assert_eq!(filled.font_size, 14.0);
         assert_eq!(revision(vcx, &settings), 1);
@@ -3302,9 +3490,7 @@ mod tests {
             vcx.debug_bounds("styling-text-swatch").is_some(),
             "the solid field pairs its hex entry with a picker swatch"
         );
-        assert!(
-            vcx.debug_bounds("styling-text-gradient-preview").is_none()
-        );
+        assert!(vcx.debug_bounds("styling-text-gradient-preview").is_none());
         vcx.update(|_window, cx| {
             tab.update(cx, |tab, cx| {
                 tab.set_gradient(ColorField::Text, true, cx);
@@ -3341,7 +3527,10 @@ mod tests {
         let (tab, settings, vcx) = setup(cx, seed);
         set_number_text(vcx, &tab, NumberField::FontSize, "18");
         commit_number(vcx, &tab, NumberField::FontSize);
-        let stored = persisted(vcx, &settings).style_presets.get(0).expect("slot 0");
+        let stored = persisted(vcx, &settings)
+            .style_presets
+            .get(0)
+            .expect("slot 0");
         assert_eq!(stored.font_size, 18.0);
         assert_eq!(stored.text_gradient, styled.text_gradient);
         assert_eq!(stored.gradient_a, styled.gradient_a);

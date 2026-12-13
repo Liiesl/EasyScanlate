@@ -57,12 +57,10 @@ pub(crate) const STATUS_DISABLED: &str = "Updates are not available in this buil
 
 /// Message stored when a download fails (the handle reports a
 /// plain bool, so the phase wording lives here).
-const DOWNLOAD_FAILED_MESSAGE: &str =
-    "Download failed. Check your connection and try again.";
+const DOWNLOAD_FAILED_MESSAGE: &str = "Download failed. Check your connection and try again.";
 
 /// Message stored when apply fails.
-const APPLY_FAILED_MESSAGE: &str =
-    "Could not apply the update. Please try again.";
+const APPLY_FAILED_MESSAGE: &str = "Could not apply the update. Please try again.";
 
 /// The update a successful check found, in display form: the
 /// target version and the release notes, truncated for display
@@ -301,11 +299,7 @@ impl UpdateMachine {
     /// download/apply is in flight, a check is already running,
     /// or an update is already downloaded and ready (legacy:
     /// a late check never interrupts the ready state).
-    pub(crate) fn begin_check(
-        &mut self,
-        source: CheckSource,
-        enabled: bool,
-    ) -> Option<u64> {
+    pub(crate) fn begin_check(&mut self, source: CheckSource, enabled: bool) -> Option<u64> {
         if !enabled {
             self.phase = UpdatePhase::Disabled;
             self.popup_requested = false;
@@ -401,9 +395,7 @@ impl UpdateMachine {
     /// update is worth surfacing even if the user pressed Later
     /// mid-download); failure keeps the descriptor for retry.
     pub(crate) fn finish_download(&mut self, generation: u64, ok: bool) -> bool {
-        if generation != self.generation
-            || !matches!(self.phase, UpdatePhase::Downloading { .. })
-        {
+        if generation != self.generation || !matches!(self.phase, UpdatePhase::Downloading { .. }) {
             return false;
         }
         if ok {
@@ -497,9 +489,7 @@ impl UpdateMachine {
     pub(crate) fn request_popup(&mut self) -> bool {
         let qualifies = matches!(
             self.phase,
-            UpdatePhase::Available
-                | UpdatePhase::Downloading { .. }
-                | UpdatePhase::ReadyToRestart
+            UpdatePhase::Available | UpdatePhase::Downloading { .. } | UpdatePhase::ReadyToRestart
         ) || matches!(
             &self.phase,
             UpdatePhase::Failed {
@@ -596,8 +586,7 @@ impl UpdateFlow {
         delay: Option<Duration>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(generation) = self.machine.begin_check(source, self.updater.is_enabled())
-        else {
+        let Some(generation) = self.machine.begin_check(source, self.updater.is_enabled()) else {
             if !self.updater.is_enabled() {
                 cx.notify();
             }
@@ -615,7 +604,9 @@ impl UpdateFlow {
             let result = cx
                 .background_spawn(async move { updater.check_for_updates_detailed() })
                 .await;
-            let _ = this.update(cx, |flow, cx| flow.finish_check_outcome(generation, result, cx));
+            let _ = this.update(cx, |flow, cx| {
+                flow.finish_check_outcome(generation, result, cx)
+            });
         }));
         cx.notify();
         true
@@ -953,10 +944,7 @@ mod tests {
     fn failed_check_is_visible_and_recovers() {
         let mut machine = UpdateMachine::default();
         let generation = machine.begin_check(CheckSource::Manual, true).unwrap();
-        assert!(machine.finish_check(
-            generation,
-            CheckOutcome::Failed("offline".to_string()),
-        ));
+        assert!(machine.finish_check(generation, CheckOutcome::Failed("offline".to_string()),));
         let (phase, message) = machine.phase().failure().expect("check failure shown");
         assert_eq!(phase, FailurePhase::Check);
         assert_eq!(message, "offline");
@@ -965,7 +953,9 @@ mod tests {
             "Couldn't check for updates: offline"
         );
         // Retry begins a fresh check.
-        let generation = machine.begin_check(CheckSource::Manual, true).expect("retry begins");
+        let generation = machine
+            .begin_check(CheckSource::Manual, true)
+            .expect("retry begins");
         assert!(!machine.finish_check(generation + 1, CheckOutcome::UpToDate));
         assert!(machine.finish_check(generation, CheckOutcome::UpToDate));
     }
@@ -974,20 +964,11 @@ mod tests {
     fn download_progress_clamps_and_outcome_completes() {
         let mut machine = available_machine(CheckSource::Auto);
         let generation = machine.begin_download().expect("download begins");
-        assert_eq!(
-            *machine.phase(),
-            UpdatePhase::Downloading { progress: 0 }
-        );
+        assert_eq!(*machine.phase(), UpdatePhase::Downloading { progress: 0 });
         assert!(machine.apply_progress(generation, -1));
-        assert_eq!(
-            *machine.phase(),
-            UpdatePhase::Downloading { progress: 0 }
-        );
+        assert_eq!(*machine.phase(), UpdatePhase::Downloading { progress: 0 });
         assert!(machine.apply_progress(generation, 55));
-        assert_eq!(
-            *machine.phase(),
-            UpdatePhase::Downloading { progress: 55 }
-        );
+        assert_eq!(*machine.phase(), UpdatePhase::Downloading { progress: 55 });
         // 100 by itself does not complete; the outcome does.
         assert!(machine.apply_progress(generation, 100));
         assert!(matches!(machine.phase(), UpdatePhase::Downloading { .. }));
@@ -1035,7 +1016,10 @@ mod tests {
         assert!(machine.finish_download(generation, true));
         let generation = machine.begin_apply().expect("apply begins");
         assert_eq!(*machine.phase(), UpdatePhase::Restarting);
-        assert!(!machine.finish_apply(generation + 1, false), "stale rejected");
+        assert!(
+            !machine.finish_apply(generation + 1, false),
+            "stale rejected"
+        );
         assert!(machine.finish_apply(generation, false));
         let (phase, _) = machine.phase().failure().expect("apply failure shown");
         assert_eq!(phase, FailurePhase::Apply);
@@ -1055,7 +1039,10 @@ mod tests {
         assert!(machine.popup_requested());
         machine.dismiss_popup();
         assert!(!machine.popup_requested());
-        assert_eq!(machine.descriptor().map(|d| d.version.as_str()), Some("1.2.0"));
+        assert_eq!(
+            machine.descriptor().map(|d| d.version.as_str()),
+            Some("1.2.0")
+        );
         assert!(machine.request_popup(), "the card can re-open it");
     }
 
@@ -1114,7 +1101,10 @@ mod tests {
     fn flow_entity_starts_idle_and_stub_check_is_a_noop(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let flow = cx.new(|_| UpdateFlow::new(UpdaterHandle::new()));
-        assert_eq!(flow.read_with(cx, |f, _cx| f.phase().clone()), UpdatePhase::Idle);
+        assert_eq!(
+            flow.read_with(cx, |f, _cx| f.phase().clone()),
+            UpdatePhase::Idle
+        );
         let version = flow.read_with(cx, |f, _cx| f.current_version().clone());
         assert!(!version.is_empty());
 
@@ -1150,7 +1140,9 @@ mod tests {
         // Test download: enters Downloading without a producer.
         let started = flow.update(cx, |flow, cx| flow.start_download(cx));
         assert!(started);
-        if let UpdatePhase::Downloading { progress } = flow.read_with(cx, |f, _cx| f.phase().clone()) {
+        if let UpdatePhase::Downloading { progress } =
+            flow.read_with(cx, |f, _cx| f.phase().clone())
+        {
             assert_eq!(progress, 0);
         } else {
             panic!("download must be in flight");

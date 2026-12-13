@@ -123,8 +123,8 @@ impl Engine {
                 alt.display()
             ));
         };
-        let env = easyscanlate_ort_env::environment()
-            .map_err(|e| format!("ORT init failed: {e}"))?;
+        let env =
+            easyscanlate_ort_env::environment().map_err(|e| format!("ORT init failed: {e}"))?;
         // Helper: CPU session (fallback). Keep ARNs calm: like OCR we disable memory pattern (dynamic 1024) and CPU arena —
         // otherwise each 1024 canvas triggers mmap arena grow/shrink sawtooth (+500 residual).
         let build_cpu = || -> Result<Session, String> {

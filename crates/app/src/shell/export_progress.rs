@@ -26,13 +26,13 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::TITLE_BAR_HEIGHT;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::TITLE_BAR_HEIGHT;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, RenderOnce, SharedString, Styled as _, Window, div,
+    AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    RenderOnce, SharedString, Styled as _, Window, div,
 };
 
 use super::theme::{
@@ -102,7 +102,12 @@ pub(crate) struct ExportOverlay {
 }
 
 impl ExportOverlay {
-    pub(crate) fn new(done: usize, total: usize, failed: usize, folder: Option<SharedString>) -> Self {
+    pub(crate) fn new(
+        done: usize,
+        total: usize,
+        failed: usize,
+        folder: Option<SharedString>,
+    ) -> Self {
         Self {
             done,
             total,
@@ -138,16 +143,12 @@ impl RenderOnce for ExportOverlay {
             .child(status)
             .into_any_element();
 
-        let headline = div()
-            .w_full()
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .text_size(scaled(rem, 22.0))
-                    .text_color(panel_text())
-                    .child(HEADLINE),
-            );
+        let headline = div().w_full().flex().justify_center().child(
+            div()
+                .text_size(scaled(rem, 22.0))
+                .text_color(panel_text())
+                .child(HEADLINE),
+        );
 
         let bar_row = div()
             .w_full()
@@ -191,11 +192,7 @@ impl RenderOnce for ExportOverlay {
         if let Some(handler) = self.on_cancel {
             cancel = cancel.on_click(move |event, window, cx| handler(event, window, cx));
         }
-        let cancel_row = div()
-            .w_full()
-            .flex()
-            .justify_center()
-            .child(cancel);
+        let cancel_row = div().w_full().flex().justify_center().child(cancel);
 
         let card = div()
             .debug_selector(|| EXPORT_CARD_SELECTOR.to_string())

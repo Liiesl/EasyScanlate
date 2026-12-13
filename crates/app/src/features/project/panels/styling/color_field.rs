@@ -105,13 +105,13 @@
 use easyscanlate_model::{EntryStyle, format_hex_rgba};
 use gpui_kit::Focusable as _;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
-use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::*;
@@ -121,8 +121,8 @@ use super::StylingPanel;
 use super::presets::{checkerboard_layer, rgba_to_hsla};
 use super::sections::ColorKind;
 use crate::features::project::color_library::{ColorLibrary, PickedColor};
-use crate::shell::theme::design_rems;
 use crate::shell::theme::TEXT_SMALL;
+use crate::shell::theme::design_rems;
 
 /// Iced parity (SP-12): the 300px single-column dialog
 /// body (`color_picker/overlay.rs` `CONTENT_WIDTH`).
@@ -320,14 +320,10 @@ fn set_gradient_stop_offset(offsets: &mut [f32; 2], stop: GradientStop, offset: 
     let offset = offset.clamp(0.0, 1.0);
     match stop {
         GradientStop::Start => {
-            offsets[0] = offset
-                .min(offsets[1] - GRADIENT_MIN_STOP_GAP)
-                .max(0.0);
+            offsets[0] = offset.min(offsets[1] - GRADIENT_MIN_STOP_GAP).max(0.0);
         }
         GradientStop::End => {
-            offsets[1] = offset
-                .max(offsets[0] + GRADIENT_MIN_STOP_GAP)
-                .min(1.0);
+            offsets[1] = offset.max(offsets[0] + GRADIENT_MIN_STOP_GAP).min(1.0);
         }
     }
 }
@@ -335,12 +331,7 @@ fn set_gradient_stop_offset(offsets: &mut [f32; 2], stop: GradientStop, offset: 
 /// The two-stop gradient fill for a bar/preview: the stop
 /// colors at their view-local offsets, along `angle` in the
 /// domain's convention (0 = bottom->top, 90 = left->right).
-fn gradient_background(
-    a: [u8; 4],
-    b: [u8; 4],
-    angle: f32,
-    offsets: [f32; 2],
-) -> Background {
+fn gradient_background(a: [u8; 4], b: [u8; 4], angle: f32, offsets: [f32; 2]) -> Background {
     let angle = if angle.is_finite() {
         super::normalize_angle(angle)
     } else {
@@ -790,11 +781,10 @@ fn swatch(
     let selector = format!("{key}-{index}");
     let checker_selector = format!("{key}-checker-{index}");
     let halves = match picked {
-        PickedColor::Solid(rgba) => div()
-            .size_full()
-            .bg(rgba_to_hsla(rgba))
-            .into_any_element(),
-        PickedColor::Gradient { a, b } => div().flex().flex_row()
+        PickedColor::Solid(rgba) => div().size_full().bg(rgba_to_hsla(rgba)).into_any_element(),
+        PickedColor::Gradient { a, b } => div()
+            .flex()
+            .flex_row()
             .size_full()
             .child(div().flex_1().h_full().bg(rgba_to_hsla(a)))
             .child(div().flex_1().h_full().bg(rgba_to_hsla(b)))
@@ -1010,7 +1000,12 @@ fn channel_edit(channel: usize, parsed: f32, rgba: [u8; 4], hue: f32) -> Option<
         0 => [byte(parsed), rgba[1], rgba[2], rgba[3]],
         1 => [rgba[0], byte(parsed), rgba[2], rgba[3]],
         2 => [rgba[0], rgba[1], byte(parsed), rgba[3]],
-        3 => [rgba[0], rgba[1], rgba[2], alpha_pct_to_byte(percent(parsed))],
+        3 => [
+            rgba[0],
+            rgba[1],
+            rgba[2],
+            alpha_pct_to_byte(percent(parsed)),
+        ],
         4 => hsv_to_rgba(parsed.rem_euclid(360.0), saturation, value, rgba[3]),
         5 => hsv_to_rgba(hue, percent(parsed) / 100.0, value, rgba[3]),
         _ => hsv_to_rgba(hue, saturation, percent(parsed) / 100.0, rgba[3]),
@@ -1292,25 +1287,53 @@ impl ColorPickerView {
         angle_state: Option<Entity<InputState>>,
     ) -> Self {
         let hue = cx.new(|_| {
-            SliderState::new().min(0.0).max(360.0).step(1.0).default_value(0.0)
+            SliderState::new()
+                .min(0.0)
+                .max(360.0)
+                .step(1.0)
+                .default_value(0.0)
         });
         let saturation = cx.new(|_| {
-            SliderState::new().min(0.0).max(100.0).step(1.0).default_value(0.0)
+            SliderState::new()
+                .min(0.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(0.0)
         });
         let brightness = cx.new(|_| {
-            SliderState::new().min(0.0).max(100.0).step(1.0).default_value(0.0)
+            SliderState::new()
+                .min(0.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(0.0)
         });
         let alpha = cx.new(|_| {
-            SliderState::new().min(0.0).max(100.0).step(1.0).default_value(100.0)
+            SliderState::new()
+                .min(0.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(100.0)
         });
         let red = cx.new(|_| {
-            SliderState::new().min(0.0).max(255.0).step(1.0).default_value(0.0)
+            SliderState::new()
+                .min(0.0)
+                .max(255.0)
+                .step(1.0)
+                .default_value(0.0)
         });
         let green = cx.new(|_| {
-            SliderState::new().min(0.0).max(255.0).step(1.0).default_value(0.0)
+            SliderState::new()
+                .min(0.0)
+                .max(255.0)
+                .step(1.0)
+                .default_value(0.0)
         });
         let blue = cx.new(|_| {
-            SliderState::new().min(0.0).max(255.0).step(1.0).default_value(0.0)
+            SliderState::new()
+                .min(0.0)
+                .max(255.0)
+                .step(1.0)
+                .default_value(0.0)
         });
         // Retained channel fields (SP-05): each row keeps its
         // own number state so switching tabs preserves text.
@@ -1320,16 +1343,9 @@ impl ColorPickerView {
                 4 => (0.0, 360.0),
                 _ => (0.0, 100.0),
             };
-            cx.new(|cx| {
-                InputState::new(window, cx)
-                    .step(1.0)
-                    .min(min)
-                    .max(max)
-            })
+            cx.new(|cx| InputState::new(window, cx).step(1.0).min(min).max(max))
         });
-        let new_set_name = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Set name\u{2026}")
-        });
+        let new_set_name = cx.new(|cx| InputState::new(window, cx).placeholder("Set name\u{2026}"));
         let mut subscriptions = Vec::new();
         for (slider, channel) in [
             (&hue, ChannelSlider::Hue),
@@ -1340,12 +1356,13 @@ impl ColorPickerView {
             (&green, ChannelSlider::Green),
             (&blue, ChannelSlider::Blue),
         ] {
-            subscriptions.push(cx.subscribe(slider, move |this, _state, event: &SliderEvent, cx| {
-                match event {
+            subscriptions.push(cx.subscribe(
+                slider,
+                move |this, _state, event: &SliderEvent, cx| match event {
                     SliderEvent::Change(_) => this.on_slider_change(channel, cx),
                     SliderEvent::Release(_) => this.on_slider_release(cx),
-                }
-            }));
+                },
+            ));
         }
         for (channel, input) in channel_inputs.iter().enumerate() {
             subscriptions.push(cx.subscribe_in(
@@ -1577,11 +1594,7 @@ impl ColorPickerView {
             match picked {
                 PickedColor::Solid(rgba) => {
                     set_gradient_mode(panel, kind, false, cx);
-                    panel.apply_hex_input(
-                        solid_hex_field(kind),
-                        &format_hex_rgba(rgba),
-                        cx,
-                    );
+                    panel.apply_hex_input(solid_hex_field(kind), &format_hex_rgba(rgba), cx);
                 }
                 PickedColor::Gradient { a, b } => {
                     set_gradient_mode(panel, kind, true, cx);
@@ -1640,11 +1653,7 @@ impl ColorPickerView {
             match value {
                 ColorValue::Solid(rgba) => {
                     set_gradient_mode(panel, kind, false, cx);
-                    panel.apply_hex_input(
-                        solid_hex_field(kind),
-                        &format_hex_rgba(rgba),
-                        cx,
-                    );
+                    panel.apply_hex_input(solid_hex_field(kind), &format_hex_rgba(rgba), cx);
                 }
                 ColorValue::Gradient { a, b, angle } => {
                     set_gradient_mode(panel, kind, true, cx);
@@ -1731,21 +1740,33 @@ impl ColorPickerView {
             return;
         };
         let rgba = match which {
-            ChannelSlider::Red => {
-                [self.slider_byte(&self.red, cx), current[1], current[2], current[3]]
+            ChannelSlider::Red => [
+                self.slider_byte(&self.red, cx),
+                current[1],
+                current[2],
+                current[3],
+            ],
+            ChannelSlider::Green => [
+                current[0],
+                self.slider_byte(&self.green, cx),
+                current[2],
+                current[3],
+            ],
+            ChannelSlider::Blue => [
+                current[0],
+                current[1],
+                self.slider_byte(&self.blue, cx),
+                current[3],
+            ],
+            ChannelSlider::Alpha => [
+                current[0],
+                current[1],
+                current[2],
+                self.alpha_slider_byte(cx),
+            ],
+            ChannelSlider::Hue | ChannelSlider::Saturation | ChannelSlider::Value => {
+                self.slider_rgba(cx)
             }
-            ChannelSlider::Green => {
-                [current[0], self.slider_byte(&self.green, cx), current[2], current[3]]
-            }
-            ChannelSlider::Blue => {
-                [current[0], current[1], self.slider_byte(&self.blue, cx), current[3]]
-            }
-            ChannelSlider::Alpha => {
-                [current[0], current[1], current[2], self.alpha_slider_byte(cx)]
-            }
-            ChannelSlider::Hue
-            | ChannelSlider::Saturation
-            | ChannelSlider::Value => self.slider_rgba(cx),
         };
         self.apply_edited(rgba, cx);
     }
@@ -1967,9 +1988,7 @@ impl ColorPickerView {
             let selected = self.active_stop == stop;
             let offset = self.stop_offsets[stop.index()].clamp(0.0, 1.0);
             div()
-                .debug_selector(move || {
-                    format!("color-picker-gradient-pin-{}-{ix}", stop.key())
-                })
+                .debug_selector(move || format!("color-picker-gradient-pin-{}-{ix}", stop.key()))
                 .absolute()
                 .top_0()
                 .left(relative(offset))
@@ -1981,12 +2000,7 @@ impl ColorPickerView {
                 .border_color(if selected { selected_border } else { border })
                 .bg(if selected { selected_bg } else { muted_bg })
                 .p(px(3.0))
-                .child(
-                    div()
-                        .size_full()
-                        .rounded(px(2.0))
-                        .bg(rgba_to_hsla(color)),
-                )
+                .child(div().size_full().rounded(px(2.0)).bg(rgba_to_hsla(color)))
         };
         let bar_this = cx.entity();
         div()
@@ -2152,12 +2166,7 @@ impl ColorPickerView {
                 .accessibility_label(channel_accessible_label(channel))
                 .disabled(!enabled);
             if let Some(suffix) = channel_suffix(channel) {
-                field = field.suffix(
-                    div()
-                        .text_size(TEXT_SMALL)
-                        .text_color(muted)
-                        .child(suffix),
-                );
+                field = field.suffix(div().text_size(TEXT_SMALL).text_color(muted).child(suffix));
             }
             body = body.child(channel_row(
                 channel,
@@ -2171,15 +2180,12 @@ impl ColorPickerView {
         }
         body
     }
-
 }
 
 impl Render for ColorPickerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(panel) = self.panel.upgrade() else {
-            return div()
-                .child("Color picker unavailable.")
-                .into_any_element();
+            return div().child("Color picker unavailable.").into_any_element();
         };
         // While picking, poll once per frame (the poll
         // notifies, which re-renders and re-registers).
@@ -2270,42 +2276,39 @@ impl Render for ColorPickerView {
         // both editor pages).
         let pick_this = this.clone();
         let picking = self.picking;
-        top_tabs = top_tabs
-            .child(div().flex_1().min_w_0())
-            .child(
-                div()
-                    .debug_selector(move || format!("color-picker-eyedropper-{ix}"))
-                    .child(
-                        Button::new(("color-picker-eyedropper", ix))
-                            .small()
-                            .icon(IconName::Pipette)
-                            .selected(picking)
-                            .tooltip(if picking {
-                                "Cancel pick"
-                            } else {
-                                "Pick a color from the screen"
-                            })
-                            .accessibility_label(if picking {
-                                "Cancel picking a color"
-                            } else {
-                                "Pick a color from the screen"
-                            })
-                            .disabled(!enabled || !eyedropper_available())
-                            .on_click(move |_event, _window, cx| {
-                                pick_this.update(cx, |this, cx| this.toggle_picking(cx));
-                            }),
-                    ),
-            );
+        top_tabs = top_tabs.child(div().flex_1().min_w_0()).child(
+            div()
+                .debug_selector(move || format!("color-picker-eyedropper-{ix}"))
+                .child(
+                    Button::new(("color-picker-eyedropper", ix))
+                        .small()
+                        .icon(IconName::Pipette)
+                        .selected(picking)
+                        .tooltip(if picking {
+                            "Cancel pick"
+                        } else {
+                            "Pick a color from the screen"
+                        })
+                        .accessibility_label(if picking {
+                            "Cancel picking a color"
+                        } else {
+                            "Pick a color from the screen"
+                        })
+                        .disabled(!enabled || !eyedropper_available())
+                        .on_click(move |_event, _window, cx| {
+                            pick_this.update(cx, |this, cx| this.toggle_picking(cx));
+                        }),
+                ),
+        );
         let top_tabs = top_tabs.into_any_element();
 
         // SP-12: cap the 300px body at iced's 700px dialog height,
         // and against the current window, with an inner scroll so a
         // full library or a short window never clips the picker
         // against the window/dock.
-        let content_max_height =
-            (f32::from(window.viewport_size().height) - PICKER_WINDOW_RESERVE)
-                .clamp(240.0, PICKER_BODY_MAX_HEIGHT)
-                - PICKER_TAB_ROW_HEIGHT;
+        let content_max_height = (f32::from(window.viewport_size().height) - PICKER_WINDOW_RESERVE)
+            .clamp(240.0, PICKER_BODY_MAX_HEIGHT)
+            - PICKER_TAB_ROW_HEIGHT;
         let body_scroll = self.body_scroll.clone();
         let mut body = div()
             .id(("color-picker-body", ix))
@@ -2357,7 +2360,9 @@ impl Render for ColorPickerView {
                 None => (theme.muted, SharedString::from("…")),
             };
             body = body.child(
-                div().flex().flex_row()
+                div()
+                    .flex()
+                    .flex_row()
                     .items_center()
                     .gap_2()
                     .child(
@@ -2387,8 +2392,12 @@ impl Render for ColorPickerView {
         if let Some(lens) = &self.pick_lens {
             let origin = lens_origin(lens.cursor, window.viewport_size());
             body = body.child(
-                deferred(anchored().position(origin).child(pick_lens_element(ix, lens, cx)))
-                    .with_priority(LENS_PRIORITY),
+                deferred(
+                    anchored()
+                        .position(origin)
+                        .child(pick_lens_element(ix, lens, cx)),
+                )
+                .with_priority(LENS_PRIORITY),
             );
         }
 
@@ -2400,17 +2409,10 @@ impl Render for ColorPickerView {
             // then the active set's swatch grid and the add-current
             // button.
             let stored = self.library.read(cx).stored().clone();
-            let active = stored
-                .active_tab
-                .min(stored.sets.len().saturating_sub(1));
+            let active = stored.active_tab.min(stored.sets.len().saturating_sub(1));
             let closable = stored.sets.len() > 1;
             body = body.child(picker_title("Library", cx));
-            let mut set_row = div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_1();
+            let mut set_row = div().flex().flex_row().flex_wrap().items_center().gap_1();
             for (set_ix, set) in stored.sets.iter().enumerate() {
                 let library = self.library.clone();
                 let switch_this = this.clone();
@@ -2432,31 +2434,24 @@ impl Render for ColorPickerView {
                     let close_library = self.library.clone();
                     let close_this = this.clone();
                     set_row = set_row.child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .child(tab)
-                            .child(
-                                Button::new(("color-picker-set-close", set_ix))
-                                    .xsmall()
-                                    .ghost()
-                                    .label("x")
-                                    .tooltip("Remove set")
-                                    .debug_selector(move || {
-                                        format!("color-picker-set-close-{set_ix}")
-                                    })
-                                    .disabled(!enabled)
-                                    .on_click(move |_event, _window, cx| {
-                                        close_library.update(cx, |library, cx| {
-                                            if library.remove_set(set_ix) {
-                                                library.persist();
-                                                cx.notify();
-                                            }
-                                        });
-                                        close_this.update(cx, |_this, cx| cx.notify());
-                                    }),
-                            ),
+                        div().flex().flex_row().items_center().child(tab).child(
+                            Button::new(("color-picker-set-close", set_ix))
+                                .xsmall()
+                                .ghost()
+                                .label("x")
+                                .tooltip("Remove set")
+                                .debug_selector(move || format!("color-picker-set-close-{set_ix}"))
+                                .disabled(!enabled)
+                                .on_click(move |_event, _window, cx| {
+                                    close_library.update(cx, |library, cx| {
+                                        if library.remove_set(set_ix) {
+                                            library.persist();
+                                            cx.notify();
+                                        }
+                                    });
+                                    close_this.update(cx, |_this, cx| cx.notify());
+                                }),
+                        ),
                     );
                 } else {
                     set_row = set_row.child(tab);
@@ -2510,9 +2505,7 @@ impl Render for ColorPickerView {
                                 .small()
                                 .outline()
                                 .label("Cancel")
-                                .debug_selector(move || {
-                                    format!("color-picker-set-add-cancel-{ix}")
-                                })
+                                .debug_selector(move || format!("color-picker-set-add-cancel-{ix}"))
                                 .on_click(move |_event, _window, cx| {
                                     cancel_this.update(cx, |this, cx| this.cancel_new_set(cx));
                                 }),
@@ -2765,9 +2758,7 @@ impl Render for ColorPickerView {
                 let tab_this = this.clone();
                 tab_row = tab_row.child(
                     div()
-                        .debug_selector(move || {
-                            format!("color-picker-tab-{}-{ix}", tab.key())
-                        })
+                        .debug_selector(move || format!("color-picker-tab-{}-{ix}", tab.key()))
                         .child(
                             Button::new(("color-picker-tab", tab.ix()))
                                 .small()
@@ -2879,7 +2870,9 @@ impl Render for ColorPickerView {
             );
             if let Some(angle_state) = &self.angle_state {
                 body = body.child(
-                    div().flex().flex_row()
+                    div()
+                        .flex()
+                        .flex_row()
                         .items_center()
                         .gap_2()
                         .child(
@@ -2953,17 +2946,24 @@ fn step_color_alpha(
     if panel.read(cx).bound_entry().is_none() {
         return;
     }
-    let current = state.read(cx).value().trim().parse::<f32>().unwrap_or_else(|_| {
-        f32::from(super::alpha_pct(super::color_alpha(
-            kind,
-            panel.read(cx).working_style(),
-        )))
-    });
+    let current = state
+        .read(cx)
+        .value()
+        .trim()
+        .parse::<f32>()
+        .unwrap_or_else(|_| {
+            f32::from(super::alpha_pct(super::color_alpha(
+                kind,
+                panel.read(cx).working_style(),
+            )))
+        });
     let next = (current + delta).clamp(0.0, 100.0);
     if (next - current).abs() < 0.5 {
         return;
     }
-    state.update(cx, |state, cx| state.set_value(super::fmt_num(next), window, cx));
+    state.update(cx, |state, cx| {
+        state.set_value(super::fmt_num(next), window, cx)
+    });
     panel.update(cx, |panel, cx| panel.set_color_alpha(kind, next, cx));
 }
 
@@ -2989,7 +2989,9 @@ fn step_color_angle(
     if (next - current).abs() < f32::EPSILON {
         return;
     }
-    state.update(cx, |state, cx| state.set_value(super::fmt_num(next), window, cx));
+    state.update(cx, |state, cx| {
+        state.set_value(super::fmt_num(next), window, cx)
+    });
     panel.update(cx, |panel, cx| match kind {
         ColorKind::Fill => panel.set_gradient_angle(next, cx),
         ColorKind::Stroke => panel.set_stroke_gradient_angle(next, cx),
@@ -3053,7 +3055,12 @@ impl RenderOnce for StyleColorField {
         match self.value {
             ColorValue::Solid(rgba) => {
                 sync_input_text(&states.hex, super::inline_hex_text(rgba), window, cx);
-                sync_input_text(&states.alpha, super::alpha_pct(rgba[3]).to_string(), window, cx);
+                sync_input_text(
+                    &states.alpha,
+                    super::alpha_pct(rgba[3]).to_string(),
+                    window,
+                    cx,
+                );
             }
             ColorValue::Gradient { angle, .. } => {
                 if let Some(angle_state) = &states.angle {
@@ -3143,14 +3150,7 @@ impl RenderOnce for StyleColorField {
                     .w(px(52.0))
                     .on_scroll(move |event, window, cx| {
                         if let Some(delta) = wheel_step(event, window, 1.0, 10.0) {
-                            step_color_alpha(
-                                &scroll_panel,
-                                &scroll_alpha,
-                                kind,
-                                delta,
-                                window,
-                                cx,
-                            );
+                            step_color_alpha(&scroll_panel, &scroll_alpha, kind, delta, window, cx);
                         }
                         cx.stop_propagation();
                     })
@@ -3179,14 +3179,7 @@ impl RenderOnce for StyleColorField {
                     .w(px(62.0))
                     .on_scroll(move |event, window, cx| {
                         if let Some(delta) = wheel_step(event, window, 1.0, 15.0) {
-                            step_color_angle(
-                                &scroll_panel,
-                                &scroll_angle,
-                                kind,
-                                delta,
-                                window,
-                                cx,
-                            );
+                            step_color_angle(&scroll_panel, &scroll_angle, kind, delta, window, cx);
                         }
                         cx.stop_propagation();
                     })
@@ -3291,16 +3284,11 @@ impl RenderOnce for StyleColorField {
                                                         .label("OK")
                                                         .disabled(!enabled)
                                                         .on_click(cx.listener(
-                                                            move |_state,
-                                                                  _event,
-                                                                  _window,
-                                                                  cx| {
-                                                                ok_picker.update(
-                                                                    cx,
-                                                                    |picker, cx| {
+                                                            move |_state, _event, _window, cx| {
+                                                                ok_picker
+                                                                    .update(cx, |picker, cx| {
                                                                         picker.commit(cx)
-                                                                    },
-                                                                );
+                                                                    });
                                                                 cx.emit(DismissEvent);
                                                             },
                                                         )),
@@ -3326,12 +3314,7 @@ impl RenderOnce for StyleColorField {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(
-                    div()
-                        .text_size(TEXT_SMALL)
-                        .text_color(muted)
-                        .child(label),
-                )
+                .child(div().text_size(TEXT_SMALL).text_color(muted).child(label))
                 .child(pill)
                 .into_any_element()
         } else {
@@ -3352,8 +3335,8 @@ mod tests {
 
     use super::{
         ChannelSlider, ColorValue, GradientStop, LENS_BACKDROP_HEIGHT, LENS_BACKDROP_WIDTH,
-        LENS_CELLS, LENS_GRID_SPAN, PickLens, colorref_to_rgba, eyedropper_available,
-        hsv_to_rgba, lens_origin, lerp_rgba, rgba_to_hsv, set_gradient_stop_offset,
+        LENS_CELLS, LENS_GRID_SPAN, PickLens, colorref_to_rgba, eyedropper_available, hsv_to_rgba,
+        lens_origin, lerp_rgba, rgba_to_hsv, set_gradient_stop_offset,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::color_library::{ColorLibrary, PickedColor};
@@ -3538,12 +3521,7 @@ mod tests {
         assert!(!working.text_gradient);
         // The apply recorded a recent in the shared library.
         let recents = picker.update(cx, |picker, cx| {
-            picker
-                .library
-                .read(cx)
-                .stored()
-                .recents
-                .clone()
+            picker.library.read(cx).stored().recents.clone()
         });
         assert_eq!(
             recents.first(),
@@ -3566,14 +3544,20 @@ mod tests {
         // Slider edit: hue 240 / sat 100 / brightness 100
         // retargets the active (start) stop to blue.
         let (hue, saturation, brightness) = picker.update(cx, |picker, _cx| {
-            (picker.hue.clone(), picker.saturation.clone(), picker.brightness.clone())
+            (
+                picker.hue.clone(),
+                picker.saturation.clone(),
+                picker.brightness.clone(),
+            )
         });
         vcx.update(|window, cx| {
             for (state, value) in [(&hue, 240.0), (&saturation, 100.0), (&brightness, 100.0)] {
                 state.update(cx, |slider, cx| slider.set_value(value, window, cx));
             }
         });
-        picker.update(cx, |picker, cx| picker.on_slider_change(ChannelSlider::Hue, cx));
+        picker.update(cx, |picker, cx| {
+            picker.on_slider_change(ChannelSlider::Hue, cx)
+        });
         let working = panel.update(cx, |panel, _cx| panel.working_style().clone());
         assert_eq!(working.gradient_a, [0, 0, 255, 255]);
         assert_eq!(working.gradient_b, [0, 0, 255, 255]);
@@ -3764,7 +3748,11 @@ mod tests {
         let (names, active) = picker.update(cx, |picker, cx| {
             let stored = picker.library.read(cx).stored();
             (
-                stored.sets.iter().map(|set| set.name.clone()).collect::<Vec<_>>(),
+                stored
+                    .sets
+                    .iter()
+                    .map(|set| set.name.clone())
+                    .collect::<Vec<_>>(),
                 stored.active_tab,
             )
         });
@@ -3786,7 +3774,11 @@ mod tests {
         let (names, active) = picker.update(cx, |picker, cx| {
             let stored = picker.library.read(cx).stored();
             (
-                stored.sets.iter().map(|set| set.name.clone()).collect::<Vec<_>>(),
+                stored
+                    .sets
+                    .iter()
+                    .map(|set| set.name.clone())
+                    .collect::<Vec<_>>(),
                 stored.active_tab,
             )
         });
@@ -4211,9 +4203,7 @@ mod tests {
                 "picker draws {selector}"
             );
         }
-        let alpha_text = picker.update(cx, |picker, cx| {
-            picker.channel_inputs[3].read(cx).value()
-        });
+        let alpha_text = picker.update(cx, |picker, cx| picker.channel_inputs[3].read(cx).value());
         assert_eq!(alpha_text, "100", "alpha reads as a percent");
 
         // Typing a channel value edits the working color.
@@ -4352,17 +4342,13 @@ mod tests {
         let pin = vcx
             .debug_bounds("color-picker-gradient-pin-start-0")
             .expect("start pin is drawn");
-        let target = point(
-            bar.origin.x + bar.size.width * 0.25,
-            pin.center().y,
-        );
+        let target = point(bar.origin.x + bar.size.width * 0.25, pin.center().y);
         vcx.simulate_mouse_down(pin.center(), MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
         draw(&mut vcx);
-        let (offsets, active) = picker.update(cx, |picker, _cx| {
-            (picker.stop_offsets, picker.active_stop)
-        });
+        let (offsets, active) =
+            picker.update(cx, |picker, _cx| (picker.stop_offsets, picker.active_stop));
         assert!(
             (offsets[0] - 0.25).abs() < 0.04,
             "the start pin moved to its pointer, got {offsets:?}"
@@ -4471,8 +4457,16 @@ mod tests {
         let alpha_bounds = vcx
             .debug_bounds("style-color-alpha-0")
             .expect("solid field draws its inline alpha editor");
-        vcx.simulate_mouse_down(alpha_bounds.center(), MouseButton::Left, Modifiers::default());
-        vcx.simulate_mouse_up(alpha_bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_down(
+            alpha_bounds.center(),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        vcx.simulate_mouse_up(
+            alpha_bounds.center(),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
         vcx.simulate_keystrokes("down down");
         draw(&mut vcx);
         let working = panel.update(cx, |panel, _cx| panel.working_style().clone());
@@ -4497,8 +4491,16 @@ mod tests {
         let angle_bounds = vcx
             .debug_bounds("style-color-angle-0")
             .expect("gradient field draws its inline angle editor");
-        vcx.simulate_mouse_down(angle_bounds.center(), MouseButton::Left, Modifiers::default());
-        vcx.simulate_mouse_up(angle_bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_down(
+            angle_bounds.center(),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        vcx.simulate_mouse_up(
+            angle_bounds.center(),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
         vcx.simulate_keystrokes("down");
         draw(&mut vcx);
         let working = panel.update(cx, |panel, _cx| panel.working_style().clone());

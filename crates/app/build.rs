@@ -23,11 +23,7 @@ fn main() {
         // suffix (a "-smoke.1" pack version must not leak letters into
         // the PE version resource), keep leading digits per component,
         // and pad/truncate to 4 parts.
-        let numeric = version
-            .split(['-', '+'])
-            .next()
-            .unwrap_or("0")
-            .to_string();
+        let numeric = version.split(['-', '+']).next().unwrap_or("0").to_string();
         let mut parts: Vec<String> = numeric
             .split('.')
             .map(|part| {

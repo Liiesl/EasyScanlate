@@ -224,10 +224,7 @@ pub(crate) fn matrix(set: FeatureSet) -> [(Subsystem, Availability); 9] {
 /// uses this to name one build limitation in an otherwise empty
 /// status line; the command policy keeps consulting
 /// availability() directly at its gates.
-pub(crate) fn first_unavailable(
-    set: FeatureSet,
-    subsystems: &[Subsystem],
-) -> Option<&'static str> {
+pub(crate) fn first_unavailable(set: FeatureSet, subsystems: &[Subsystem]) -> Option<&'static str> {
     matrix(set)
         .into_iter()
         .filter(|(subsystem, _)| subsystems.contains(subsystem))
@@ -259,7 +256,11 @@ mod tests {
         let set = FeatureSet::default();
         for subsystem in Subsystem::ALL {
             let state = availability(set, subsystem);
-            assert!(!state.is_available(), "{} must be unavailable", subsystem.name());
+            assert!(
+                !state.is_available(),
+                "{} must be unavailable",
+                subsystem.name()
+            );
             let message = state.message().expect("unavailable carries a message");
             assert!(
                 message.contains("not available in this build"),
@@ -447,7 +448,10 @@ mod tests {
         }
         // And under the lean set every row carries its message.
         for (subsystem, state) in matrix(FeatureSet::default()) {
-            assert_eq!(state, Availability::Unavailable(subsystem.unavailable_message()));
+            assert_eq!(
+                state,
+                Availability::Unavailable(subsystem.unavailable_message())
+            );
         }
     }
 }

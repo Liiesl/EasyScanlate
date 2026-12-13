@@ -27,13 +27,11 @@
 
 use easyscanlate_model::{ProfileId, Profiles};
 use easyscanlate_translation_session::ModelGroup;
+use gpui_kit::SharedString;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::combobox::ComboboxState;
-use gpui_kit::component::searchable_list::{
-    SearchableGroup, SearchableListItem, SearchableVec,
-};
+use gpui_kit::component::searchable_list::{SearchableGroup, SearchableListItem, SearchableVec};
 use gpui_kit::component::select::SelectState;
-use gpui_kit::SharedString;
 
 use super::modes::TargetProfileSelection;
 
@@ -181,8 +179,7 @@ pub(crate) type TargetSelectState = SelectState<SearchableVec<TargetOption>>;
 pub(crate) type LangSelectState = SelectState<SearchableVec<SharedString>>;
 /// Retained grouped `Combobox` state over the merged
 /// provider/model groups.
-pub(crate) type ModelComboboxState =
-    ComboboxState<SearchableVec<SearchableGroup<ModelOption>>>;
+pub(crate) type ModelComboboxState = ComboboxState<SearchableVec<SearchableGroup<ModelOption>>>;
 
 /// Every profile as a dropdown option, in project order.
 pub(crate) fn profile_options(profiles: &Profiles) -> Vec<ProfileOption> {
@@ -194,7 +191,6 @@ pub(crate) fn profile_options(profiles: &Profiles) -> Vec<ProfileOption> {
         })
         .collect()
 }
-
 
 /// Target options (legacy `translate_profile_pickers`): every
 /// profile except the base, plus the virtual
@@ -239,9 +235,7 @@ pub(crate) fn target_options(
 /// groups skipped (a provider with no visible models offers
 /// nothing to pick). Group order and option order follow the
 /// session catalog exactly.
-pub(crate) fn model_option_groups(
-    groups: &[ModelGroup],
-) -> Vec<SearchableGroup<ModelOption>> {
+pub(crate) fn model_option_groups(groups: &[ModelGroup]) -> Vec<SearchableGroup<ModelOption>> {
     groups
         .iter()
         .filter(|(_, _, models)| !models.is_empty())
@@ -263,10 +257,7 @@ pub(crate) fn model_option_groups(
 /// The grouped index path of `value` in `groups` (section =
 /// group position, row = model position), for seeding or
 /// re-syncing the combobox selection by stable value.
-pub(crate) fn model_selected_index(
-    groups: &[ModelGroup],
-    value: &ModelValue,
-) -> Option<IndexPath> {
+pub(crate) fn model_selected_index(groups: &[ModelGroup], value: &ModelValue) -> Option<IndexPath> {
     // Empty groups are skipped by `model_option_groups`, so
     // section positions count only groups that produced a
     // section; mirror that filter here.
@@ -344,14 +335,12 @@ mod tests {
         let options = target_options(&profiles, Some(profiles.selected_id()), "Korean(auto)");
         let virtual_count = options
             .iter()
-            .filter(|o| {
-                matches!(
-                    o.selection,
-                    TargetProfileSelection::AutoPlaceholder(_)
-                )
-            })
+            .filter(|o| matches!(o.selection, TargetProfileSelection::AutoPlaceholder(_)))
             .count();
-        assert_eq!(virtual_count, 0, "a real placeholder profile replaces the virtual one");
+        assert_eq!(
+            virtual_count, 0,
+            "a real placeholder profile replaces the virtual one"
+        );
         assert!(
             options
                 .iter()
@@ -382,7 +371,10 @@ mod tests {
                 "DeepSeek".to_string(),
                 vec![
                     ("deepseek-chat".to_string(), "DeepSeek Chat".to_string()),
-                    ("deepseek-reasoner".to_string(), "DeepSeek Reasoner".to_string()),
+                    (
+                        "deepseek-reasoner".to_string(),
+                        "DeepSeek Reasoner".to_string(),
+                    ),
                 ],
             ),
             ("empty".to_string(), "Empty".to_string(), vec![]),
@@ -406,12 +398,7 @@ mod tests {
             "selection commits the (provider, model) wire ids"
         );
         assert_eq!(first.title().as_str(), "DeepSeek:DeepSeek Chat");
-        let _ = ModelOption::new(
-            "p".to_string(),
-            "P".into(),
-            "m".to_string(),
-            "M".into(),
-        );
+        let _ = ModelOption::new("p".to_string(), "P".into(), "m".to_string(), "M".into());
     }
 
     #[test]

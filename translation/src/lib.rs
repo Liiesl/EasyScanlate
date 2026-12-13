@@ -1762,11 +1762,10 @@ async fn complete(
                     } else {
                         &rig::providers::anthropic::wire::OPENCODE
                     };
-                    let client = rig::providers::anthropic::wire::AnthropicConfig::with_key(
-                        dialect, key,
-                    )
-                    .with_base_url(format!("{api}/anthropic"))
-                    .client();
+                    let client =
+                        rig::providers::anthropic::wire::AnthropicConfig::with_key(dialect, key)
+                            .with_base_url(format!("{api}/anthropic"))
+                            .client();
                     let m = client.completion(model);
                     let response = m
                         .call(

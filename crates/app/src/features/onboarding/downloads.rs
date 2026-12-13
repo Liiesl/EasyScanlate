@@ -190,9 +190,7 @@ pub(crate) fn overall_progress(rows: &[ModelDownloadRow]) -> f32 {
         for row in rows {
             let (weight, fraction) = match row.status {
                 DownloadStatus::Done => (avg_known, 1.0),
-                DownloadStatus::Downloading {
-                    percent, total, ..
-                } => {
+                DownloadStatus::Downloading { percent, total, .. } => {
                     let weight = if total > 0 { total as f64 } else { avg_known };
                     (weight, (percent as f64 / 100.0).clamp(0.0, 1.0))
                 }
@@ -297,7 +295,10 @@ impl ModelDownloads {
     /// thread and the consumer task, then calls `store_task`.
     pub(crate) fn begin_download(&mut self, id: &str) -> Option<(u64, Arc<AtomicBool>)> {
         let row = self.row_mut(id)?;
-        if matches!(row.status, DownloadStatus::Done | DownloadStatus::Downloading { .. }) {
+        if matches!(
+            row.status,
+            DownloadStatus::Done | DownloadStatus::Downloading { .. }
+        ) {
             return None;
         }
         row.status = DownloadStatus::Downloading {
@@ -352,7 +353,12 @@ impl ModelDownloads {
     /// generation's in-flight attempt. A cancel already bumped
     /// the generation and set Cancelled, so late outcomes from
     /// the cancelled producer are rejected here.
-    pub(crate) fn apply_outcome(&mut self, id: &str, generation: u64, outcome: DownloadOutcome) -> bool {
+    pub(crate) fn apply_outcome(
+        &mut self,
+        id: &str,
+        generation: u64,
+        outcome: DownloadOutcome,
+    ) -> bool {
         if self.generation(id) != generation {
             return false;
         }
@@ -401,7 +407,10 @@ impl ModelDownloads {
 pub(crate) fn spawn_producer(
     id: &str,
     cancel: Arc<AtomicBool>,
-) -> (mpsc::Receiver<DownloadProgressTuple>, mpsc::Receiver<DownloadOutcome>) {
+) -> (
+    mpsc::Receiver<DownloadProgressTuple>,
+    mpsc::Receiver<DownloadOutcome>,
+) {
     let (progress_tx, progress_rx) = mpsc::channel();
     let (outcome_tx, outcome_rx) = mpsc::channel();
     let id = id.to_string();
@@ -464,7 +473,10 @@ async fn wait_for_cancel(cancel: Arc<AtomicBool>) {
 pub(crate) fn spawn_producer(
     _id: &str,
     _cancel: Arc<AtomicBool>,
-) -> (mpsc::Receiver<DownloadProgressTuple>, mpsc::Receiver<DownloadOutcome>) {
+) -> (
+    mpsc::Receiver<DownloadProgressTuple>,
+    mpsc::Receiver<DownloadOutcome>,
+) {
     let (progress_tx, progress_rx) = mpsc::channel();
     let (outcome_tx, outcome_rx) = mpsc::channel();
     drop(progress_tx);
@@ -499,7 +511,10 @@ mod tests {
             let rows = mandatory_rows();
             assert!(!rows.iter().any(|row| row.id == OPTIONAL_MODEL_ID));
             assert!(rows.len() > 1, "registry carries several mandatory models");
-            assert!(rows.iter().all(|row| easyscanlate_models::get_model(&row.id).is_some()));
+            assert!(
+                rows.iter()
+                    .all(|row| easyscanlate_models::get_model(&row.id).is_some())
+            );
         }
         #[cfg(not(feature = "models"))]
         {
@@ -511,9 +526,15 @@ mod tests {
     fn status_labels_and_fractions_match_legacy_wording() {
         assert_eq!(DownloadStatus::NotStarted.label(), "Not started");
         assert_eq!(DownloadStatus::Done.label(), "Ready");
-        assert_eq!(DownloadStatus::Failed("boom".into()).label(), "Failed: boom");
+        assert_eq!(
+            DownloadStatus::Failed("boom".into()).label(),
+            "Failed: boom"
+        );
         assert_eq!(DownloadStatus::Cancelled.label(), "Cancelled");
-        assert_eq!(downloading(50.0, 5_000_000, 10_000_000).label(), "50% (5.0/10.0 MB)");
+        assert_eq!(
+            downloading(50.0, 5_000_000, 10_000_000).label(),
+            "50% (5.0/10.0 MB)"
+        );
         assert_eq!(downloading(50.0, 5_000_000, 0).label(), "50% (5.0 MB)");
         assert_eq!(downloading(50.0, 0, 0).label(), "50%");
         assert_eq!(DownloadStatus::Done.fraction(), 1.0);
@@ -529,7 +550,10 @@ mod tests {
             row("b", DownloadStatus::NotStarted),
         ];
         assert_eq!(overall_progress(&rows), 0.5);
-        let rows = vec![row("a", DownloadStatus::Done), row("b", DownloadStatus::Done)];
+        let rows = vec![
+            row("a", DownloadStatus::Done),
+            row("b", DownloadStatus::Done),
+        ];
         assert_eq!(overall_progress(&rows), 1.0);
     }
 
@@ -555,7 +579,10 @@ mod tests {
             downloads.row("a").unwrap().status,
             DownloadStatus::Downloading { percent: 0.0, .. }
         ));
-        assert!(downloads.begin_download("a").is_none(), "already downloading");
+        assert!(
+            downloads.begin_download("a").is_none(),
+            "already downloading"
+        );
 
         // Stale-generation samples/outcomes are rejected.
         assert!(!downloads.apply_progress("a", generation + 1, 10.0, 1, 10));
@@ -564,7 +591,10 @@ mod tests {
         assert!(!downloads.apply_outcome("a", generation + 1, DownloadOutcome::Done));
         assert!(downloads.apply_outcome("a", generation, DownloadOutcome::Done));
         assert!(downloads.is_all_done());
-        assert!(downloads.begin_download("a").is_none(), "done rows never restart");
+        assert!(
+            downloads.begin_download("a").is_none(),
+            "done rows never restart"
+        );
     }
 
     #[test]
@@ -588,7 +618,10 @@ mod tests {
         // Cancel: flag set, row Cancelled, late outcome rejected.
         assert!(downloads.cancel("a"));
         assert!(flag2.load(Ordering::SeqCst), "producer flag must be set");
-        assert_eq!(downloads.row("a").unwrap().status, DownloadStatus::Cancelled);
+        assert_eq!(
+            downloads.row("a").unwrap().status,
+            DownloadStatus::Cancelled
+        );
         assert!(!downloads.apply_outcome("a", gen2, DownloadOutcome::Done));
         assert!(!downloads.cancel("a"), "second cancel is a no-op");
     }

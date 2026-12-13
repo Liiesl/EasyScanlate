@@ -247,11 +247,7 @@ pub fn active_inpaint_layers<'a>(
 /// synchronization contract, and the reason a pane
 /// width change (View-to-Compare, resize, zoom) keeps
 /// the same row centred in both panes at once.
-pub fn pane_scroll_offset(
-    anchor: f32,
-    content_height: Pixels,
-    viewport_height: Pixels,
-) -> Pixels {
+pub fn pane_scroll_offset(anchor: f32, content_height: Pixels, viewport_height: Pixels) -> Pixels {
     scroll::offset_from_normalized_anchor(anchor, content_height, viewport_height)
 }
 
@@ -345,10 +341,12 @@ mod tests {
     #[test]
     fn split_matches_legacy_pane_layout() {
         let view = split_viewport(viewport(10.0, 20.0, 400.0, 300.0), EditorViewMode::View);
-        assert_eq!(view, vec![(PaneKind::Current, viewport(10.0, 20.0, 400.0, 300.0))]);
+        assert_eq!(
+            view,
+            vec![(PaneKind::Current, viewport(10.0, 20.0, 400.0, 300.0))]
+        );
 
-        let compare =
-            split_viewport(viewport(10.0, 20.0, 400.0, 300.0), EditorViewMode::Compare);
+        let compare = split_viewport(viewport(10.0, 20.0, 400.0, 300.0), EditorViewMode::Compare);
         assert_eq!(compare.len(), 2);
         assert_eq!(compare[0].0, PaneKind::Original);
         assert_eq!(compare[0].1, viewport(10.0, 20.0, 199.0, 300.0));
@@ -408,7 +406,10 @@ mod tests {
         let panes = toggled.panes(viewport(0.0, 0.0, 402.0, 300.0));
         assert!(!panes[1].layers.show_translated_overlay);
         assert!(!panes[1].layers.show_inpaint);
-        assert!(panes[1].layers.show_scrollbar, "scrollbar is not a layer toggle");
+        assert!(
+            panes[1].layers.show_scrollbar,
+            "scrollbar is not a layer toggle"
+        );
 
         // Manual forces View: one current pane over the
         // full viewport, stored mode untouched.

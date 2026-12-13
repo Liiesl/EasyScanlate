@@ -72,18 +72,18 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::*;
 
 use crate::features::project::color_library::ColorLibrary;
-use crate::shell::theme::design_rems;
 use crate::features::project::model::ProjectModel;
 use crate::settings_state::SettingsState;
+use crate::shell::theme::design_rems;
 
 pub(crate) mod color_field;
 pub(crate) mod font;
 pub(crate) mod presets;
 pub(crate) mod sections;
 
+use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS};
 use color_field::{ColorFieldStates, ColorPickerView};
 use font::FontComboboxState;
-use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS};
 pub(crate) use sections::ColorKind;
 use sections::{
     ColorSection, FormatAlignRow, InpaintBackgroundControl, ShadowSection, TrailingNumber,
@@ -488,14 +488,7 @@ impl StylingPanel {
                 100.0,
                 1.0,
             ),
-            text_angle_inline: number_state(
-                window,
-                cx,
-                default.gradient_angle,
-                0.0,
-                360.0,
-                1.0,
-            ),
+            text_angle_inline: number_state(window, cx, default.gradient_angle, 0.0, 360.0, 1.0),
             stroke_angle_inline: number_state(
                 window,
                 cx,
@@ -504,14 +497,7 @@ impl StylingPanel {
                 360.0,
                 1.0,
             ),
-            bg_angle_inline: number_state(
-                window,
-                cx,
-                default.bg_gradient_angle,
-                0.0,
-                360.0,
-                1.0,
-            ),
+            bg_angle_inline: number_state(window, cx, default.bg_gradient_angle, 0.0, 360.0, 1.0),
             font_combobox,
         };
 
@@ -592,16 +578,18 @@ impl StylingPanel {
             ($field:expr, $state:expr) => {{
                 let field = $field;
                 let state = $state.clone();
-                subscriptions.push(cx.subscribe_in(&state, window, move |this, state, event, _window, cx| {
-                    match event {
+                subscriptions.push(cx.subscribe_in(
+                    &state,
+                    window,
+                    move |this, state, event, _window, cx| match event {
                         InputEvent::Change => {
                             let text = state.read(cx).value();
                             this.on_number_input(field, &text, cx);
                         }
                         InputEvent::Focus | InputEvent::Blur => cx.notify(),
                         InputEvent::PressEnter { .. } => {}
-                    }
-                }));
+                    },
+                ));
             }};
         }
         number_subscription!(NumberField::FontSize, controls.font_size);
@@ -613,45 +601,55 @@ impl StylingPanel {
         number_subscription!(NumberField::ShadowAngle, controls.shadow_angle);
         number_subscription!(NumberField::ShadowBlur, controls.shadow_blur);
         number_subscription!(NumberField::GradientAngle, controls.gradient_angle);
-        number_subscription!(NumberField::StrokeGradientAngle, controls.stroke_gradient_angle);
+        number_subscription!(
+            NumberField::StrokeGradientAngle,
+            controls.stroke_gradient_angle
+        );
         number_subscription!(NumberField::BgGradientAngle, controls.bg_gradient_angle);
         number_subscription!(NumberField::AlphaText, controls.text_alpha);
         number_subscription!(NumberField::AlphaStroke, controls.stroke_alpha);
         number_subscription!(NumberField::AlphaBackground, controls.bg_alpha);
         number_subscription!(NumberField::AlphaShadow, controls.shadow_alpha);
         number_subscription!(NumberField::GradientAngle, controls.text_angle_inline);
-        number_subscription!(NumberField::StrokeGradientAngle, controls.stroke_angle_inline);
+        number_subscription!(
+            NumberField::StrokeGradientAngle,
+            controls.stroke_angle_inline
+        );
         number_subscription!(NumberField::BgGradientAngle, controls.bg_angle_inline);
         macro_rules! hex_subscription {
             ($field:expr, $state:expr) => {{
                 let field = $field;
                 let state = $state.clone();
-                subscriptions.push(cx.subscribe_in(&state, window, move |this, state, event, _window, cx| {
-                    match event {
+                subscriptions.push(cx.subscribe_in(
+                    &state,
+                    window,
+                    move |this, state, event, _window, cx| match event {
                         InputEvent::Change => {
                             let text = state.read(cx).value();
                             this.apply_hex_input(field, &text, cx);
                         }
                         InputEvent::Focus | InputEvent::Blur => cx.notify(),
                         InputEvent::PressEnter { .. } => {}
-                    }
-                }));
+                    },
+                ));
             }};
         }
         macro_rules! inline_hex_subscription {
             ($field:expr, $state:expr) => {{
                 let field = $field;
                 let state = $state.clone();
-                subscriptions.push(cx.subscribe_in(&state, window, move |this, state, event, _window, cx| {
-                    match event {
+                subscriptions.push(cx.subscribe_in(
+                    &state,
+                    window,
+                    move |this, state, event, _window, cx| match event {
                         InputEvent::Change => {
                             let text = state.read(cx).value();
                             this.apply_inline_hex_input(field, &text, cx);
                         }
                         InputEvent::Focus | InputEvent::Blur => cx.notify(),
                         InputEvent::PressEnter { .. } => {}
-                    }
-                }));
+                    },
+                ));
             }};
         }
         hex_subscription!(HexField::TextColor, controls.text_color);
@@ -722,12 +720,7 @@ impl StylingPanel {
     /// gradient handle source; closing it clears the source
     /// only while it is still the tracked field, so closing
     /// an older popover cannot hide the newer one's handles.
-    pub(crate) fn set_picker_open(
-        &mut self,
-        kind: ColorKind,
-        open: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn set_picker_open(&mut self, kind: ColorKind, open: bool, cx: &mut Context<Self>) {
         let next = if open {
             Some(kind)
         } else if self.open_picker == Some(kind) {
@@ -860,11 +853,9 @@ impl StylingPanel {
         }
         match &self.settings {
             Some(settings) => {
-                let _ = crate::features::settings_ui::write::write_settings(
-                    settings,
-                    cx,
-                    |s| s.inpaint_backend = backend,
-                );
+                let _ = crate::features::settings_ui::write::write_settings(settings, cx, |s| {
+                    s.inpaint_backend = backend
+                });
             }
             None => {
                 let _ = easyscanlate_settings::modify(|s| s.inpaint_backend = backend);
@@ -1016,11 +1007,7 @@ impl StylingPanel {
     /// when the copy actually changes. Equality guards
     /// also absorb the Change events the programmatic
     /// control sync emits.
-    fn mutate_working(
-        &mut self,
-        apply: impl FnOnce(&mut EntryStyle),
-        cx: &mut Context<Self>,
-    ) {
+    fn mutate_working(&mut self, apply: impl FnOnce(&mut EntryStyle), cx: &mut Context<Self>) {
         if self.bound_entry.is_none() {
             return;
         }
@@ -1157,12 +1144,7 @@ impl StylingPanel {
     /// byte. Programmatic control syncs use `set_value`,
     /// which emits no change event, so this only runs for
     /// a real edit.
-    pub(crate) fn set_color_alpha(
-        &mut self,
-        kind: ColorKind,
-        pct: f32,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn set_color_alpha(&mut self, kind: ColorKind, pct: f32, cx: &mut Context<Self>) {
         let pct = pct.round().clamp(0.0, 100.0) as u8;
         let alpha = (f32::from(pct) * 2.55).round().clamp(0.0, 255.0) as u8;
         self.mutate_working(
@@ -1188,9 +1170,8 @@ impl StylingPanel {
     /// selected, matching Iced's auto-detected value).
     pub(crate) fn toggle_bold(&mut self, cx: &mut Context<Self>) {
         let next = !self.working.bold;
-        let support = crate::fonts::font_support(Some(crate::fonts::entry_font_family(
-            &self.working,
-        )));
+        let support =
+            crate::fonts::font_support(Some(crate::fonts::entry_font_family(&self.working)));
         if next && !support.has_bold {
             return;
         }
@@ -1209,9 +1190,8 @@ impl StylingPanel {
     /// Italic toggle (see `toggle_bold`).
     pub(crate) fn toggle_italic(&mut self, cx: &mut Context<Self>) {
         let next = !self.working.italic;
-        let support = crate::fonts::font_support(Some(crate::fonts::entry_font_family(
-            &self.working,
-        )));
+        let support =
+            crate::fonts::font_support(Some(crate::fonts::entry_font_family(&self.working)));
         if next && !support.has_italic {
             return;
         }
@@ -1401,15 +1381,60 @@ impl StylingPanel {
     /// absorbed by the setters' equality guards.
     fn sync_controls(&self, window: &mut Window, cx: &mut App) {
         let style = &self.working;
-        set_input_text(&self.controls.font_size, fmt_num(style.font_size), window, cx);
-        set_input_text(&self.controls.line_height, fmt_num(style.line_height), window, cx);
-        set_input_text(&self.controls.letter_spacing, fmt_num(style.letter_spacing), window, cx);
-        set_input_text(&self.controls.stroke_width, fmt_num(style.stroke_width), window, cx);
-        set_input_text(&self.controls.bg_radius, fmt_num(style.bg_radius), window, cx);
-        set_input_text(&self.controls.shadow_distance, fmt_num(style.shadow_distance), window, cx);
-        set_input_text(&self.controls.shadow_angle, fmt_num(style.shadow_angle), window, cx);
-        set_input_text(&self.controls.shadow_blur, fmt_num(style.shadow_blur), window, cx);
-        set_input_text(&self.controls.gradient_angle, fmt_num(style.gradient_angle), window, cx);
+        set_input_text(
+            &self.controls.font_size,
+            fmt_num(style.font_size),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.line_height,
+            fmt_num(style.line_height),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.letter_spacing,
+            fmt_num(style.letter_spacing),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.stroke_width,
+            fmt_num(style.stroke_width),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.bg_radius,
+            fmt_num(style.bg_radius),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.shadow_distance,
+            fmt_num(style.shadow_distance),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.shadow_angle,
+            fmt_num(style.shadow_angle),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.shadow_blur,
+            fmt_num(style.shadow_blur),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.gradient_angle,
+            fmt_num(style.gradient_angle),
+            window,
+            cx,
+        );
         set_input_text(
             &self.controls.stroke_gradient_angle,
             fmt_num(style.stroke_gradient_angle),
@@ -1422,10 +1447,30 @@ impl StylingPanel {
             window,
             cx,
         );
-        set_input_text(&self.controls.text_color, format_hex_rgba(style.text_color), window, cx);
-        set_input_text(&self.controls.gradient_a, format_hex_rgba(style.gradient_a), window, cx);
-        set_input_text(&self.controls.gradient_b, format_hex_rgba(style.gradient_b), window, cx);
-        set_input_text(&self.controls.stroke_color, format_hex_rgba(style.stroke_color), window, cx);
+        set_input_text(
+            &self.controls.text_color,
+            format_hex_rgba(style.text_color),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.gradient_a,
+            format_hex_rgba(style.gradient_a),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.gradient_b,
+            format_hex_rgba(style.gradient_b),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.stroke_color,
+            format_hex_rgba(style.stroke_color),
+            window,
+            cx,
+        );
         set_input_text(
             &self.controls.stroke_gradient_a,
             format_hex_rgba(style.stroke_gradient_a),
@@ -1438,10 +1483,30 @@ impl StylingPanel {
             window,
             cx,
         );
-        set_input_text(&self.controls.bg_color, format_hex_rgba(style.bg_color), window, cx);
-        set_input_text(&self.controls.bg_gradient_a, format_hex_rgba(style.bg_gradient_a), window, cx);
-        set_input_text(&self.controls.bg_gradient_b, format_hex_rgba(style.bg_gradient_b), window, cx);
-        set_input_text(&self.controls.shadow_color, format_hex_rgba(style.shadow_color), window, cx);
+        set_input_text(
+            &self.controls.bg_color,
+            format_hex_rgba(style.bg_color),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.bg_gradient_a,
+            format_hex_rgba(style.bg_gradient_a),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.bg_gradient_b,
+            format_hex_rgba(style.bg_gradient_b),
+            window,
+            cx,
+        );
+        set_input_text(
+            &self.controls.shadow_color,
+            format_hex_rgba(style.shadow_color),
+            window,
+            cx,
+        );
         set_input_text(
             &self.controls.text_hex_inline,
             inline_hex_text(style.text_color),
@@ -1454,7 +1519,12 @@ impl StylingPanel {
             window,
             cx,
         );
-        set_input_text(&self.controls.bg_hex_inline, inline_hex_text(style.bg_color), window, cx);
+        set_input_text(
+            &self.controls.bg_hex_inline,
+            inline_hex_text(style.bg_color),
+            window,
+            cx,
+        );
         set_input_text(
             &self.controls.shadow_hex_inline,
             inline_hex_text(style.shadow_color),
@@ -1735,7 +1805,10 @@ impl Render for StylingPanel {
                             ),
                     ),
             )
-            .child(font::FontField::new(controls.font_combobox.clone(), enabled))
+            .child(font::FontField::new(
+                controls.font_combobox.clone(),
+                enabled,
+            ))
             .child(FormatAlignRow::new(style.clone(), enabled, panel.clone()))
             .child(TypographySection::new(
                 style.clone(),
@@ -1760,18 +1833,12 @@ impl Render for StylingPanel {
                     state: controls.stroke_width.clone(),
                 }),
             ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(ShadowSection::new(
-                        style.clone(),
-                        controls.clone(),
-                        enabled,
-                        panel.clone(),
-                    )),
-            )
+            .child(div().flex().flex_col().gap_2().child(ShadowSection::new(
+                style.clone(),
+                controls.clone(),
+                enabled,
+                panel.clone(),
+            )))
             .child(ColorSection::new(
                 ColorKind::Background,
                 style.clone(),
@@ -1845,7 +1912,9 @@ impl Render for StylingPanel {
 
 #[cfg(test)]
 mod tests {
-    use easyscanlate_model::{EntrySource, EntryStyle, ImageId, ModelEvent, NewEntry, Project, Quad};
+    use easyscanlate_model::{
+        EntrySource, EntryStyle, ImageId, ModelEvent, NewEntry, Project, Quad,
+    };
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Entity, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent,
@@ -1921,7 +1990,9 @@ mod tests {
             },
         ];
         let ids = model
-            .update(cx, |model, cx| model.append_ocr_for_image(image_id, entries, cx))
+            .update(cx, |model, cx| {
+                model.append_ocr_for_image(image_id, entries, cx)
+            })
             .expect("non-empty entry batch");
         (model, image_id, ids)
     }
@@ -1940,10 +2011,7 @@ mod tests {
         vcx.run_until_parked();
     }
 
-    fn recorder_on(
-        cx: &mut TestAppContext,
-        model: &Entity<ProjectModel>,
-    ) -> Entity<StyleRecorder> {
+    fn recorder_on(cx: &mut TestAppContext, model: &Entity<ProjectModel>) -> Entity<StyleRecorder> {
         let model = model.clone();
         cx.new(move |cx| StyleRecorder::new(&model, cx))
     }
@@ -2010,11 +2078,7 @@ mod tests {
         let case = vcx
             .debug_bounds(STYLING_CASE_GROUP_SELECTOR)
             .expect("case segment group is drawn");
-        for (name, bounds) in [
-            ("format", &format),
-            ("alignment", &align),
-            ("case", &case),
-        ] {
+        for (name, bounds) in [("format", &format), ("alignment", &align), ("case", &case)] {
             assert!(
                 f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0,
                 "{name} group well has a drawn surface: {bounds:?}"
@@ -2079,9 +2143,7 @@ mod tests {
         vcx.simulate_click(reset.center(), Modifiers::default());
         draw(&mut vcx);
 
-        let expected = panel.update(cx, |panel, _cx| {
-            panel.presets.get(0).unwrap_or_default()
-        });
+        let expected = panel.update(cx, |panel, _cx| panel.presets.get(0).unwrap_or_default());
         assert_eq!(
             panel.update(cx, |panel, _cx| panel.working_style().clone()),
             expected,
@@ -2134,9 +2196,7 @@ mod tests {
     /// and commit to the previous entry exactly once when
     /// the selection changes; the new entry's style loads.
     #[gpui_kit::test]
-    fn selection_change_commits_working_copy_once_and_loads_next(
-        cx: &mut TestAppContext,
-    ) {
+    fn selection_change_commits_working_copy_once_and_loads_next(cx: &mut TestAppContext) {
         let (model, _image, ids) = model_with_two_entries(cx);
         // Distinct committed styles per entry.
         let first = EntryStyle {
@@ -2147,8 +2207,12 @@ mod tests {
             font_size: 33.0,
             ..EntryStyle::default()
         };
-        model.update(cx, |model, cx| model.set_entry_style(ids[0], first.clone(), cx));
-        model.update(cx, |model, cx| model.set_entry_style(ids[1], second.clone(), cx));
+        model.update(cx, |model, cx| {
+            model.set_entry_style(ids[0], first.clone(), cx)
+        });
+        model.update(cx, |model, cx| {
+            model.set_entry_style(ids[1], second.clone(), cx)
+        });
         cx.run_until_parked();
         let recorder = recorder_on(cx, &model);
         let (panel, mut vcx) = panel_on(cx, model.clone());
@@ -2163,7 +2227,10 @@ mod tests {
             panel.update(cx, |panel, _cx| panel.working_style().clone()),
             first
         );
-        assert_eq!(panel.update(cx, |panel, _cx| panel.bound_entry()), Some(ids[0]));
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.bound_entry()),
+            Some(ids[0])
+        );
 
         // Edit the working copy: the model still holds the old style.
         panel.update(cx, |panel, cx| panel.set_font_size(48.0, cx));
@@ -2205,7 +2272,9 @@ mod tests {
         draw(&mut vcx);
 
         panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[0]), cx));
-        panel.update(cx, |panel, cx| panel.on_number_input(NumberField::LineHeight, "2.0", cx));
+        panel.update(cx, |panel, cx| {
+            panel.on_number_input(NumberField::LineHeight, "2.0", cx)
+        });
         panel.update(cx, |panel, cx| panel.on_selection_changed(None, cx));
         cx.run_until_parked();
 
@@ -2291,7 +2360,10 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(style_updates(cx, &recorder), vec![ids[0]]);
         let style = entry_style(cx, &model, ids[0]);
-        assert!(style.text_gradient, "the drag keeps the picker's gradient mode");
+        assert!(
+            style.text_gradient,
+            "the drag keeps the picker's gradient mode"
+        );
         assert!((style.gradient_angle - 90.0).abs() < f32::EPSILON);
         assert!(!panel.update(cx, |panel, _cx| panel.has_uncommitted_edits()));
 
@@ -2312,11 +2384,21 @@ mod tests {
         draw(&mut vcx);
         panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[0]), cx));
 
-        panel.update(cx, |panel, cx| panel.on_number_input(NumberField::FontSize, "9999", cx));
-        panel.update(cx, |panel, cx| panel.on_number_input(NumberField::LineHeight, "0.1", cx));
-        panel.update(cx, |panel, cx| panel.on_number_input(NumberField::ShadowAngle, "450", cx));
-        panel.update(cx, |panel, cx| panel.on_number_input(NumberField::FontSize, "-", cx));
-        panel.update(cx, |panel, cx| panel.on_number_input(NumberField::FontSize, "", cx));
+        panel.update(cx, |panel, cx| {
+            panel.on_number_input(NumberField::FontSize, "9999", cx)
+        });
+        panel.update(cx, |panel, cx| {
+            panel.on_number_input(NumberField::LineHeight, "0.1", cx)
+        });
+        panel.update(cx, |panel, cx| {
+            panel.on_number_input(NumberField::ShadowAngle, "450", cx)
+        });
+        panel.update(cx, |panel, cx| {
+            panel.on_number_input(NumberField::FontSize, "-", cx)
+        });
+        panel.update(cx, |panel, cx| {
+            panel.on_number_input(NumberField::FontSize, "", cx)
+        });
         let working = panel.update(cx, |panel, _cx| panel.working_style().clone());
         assert_eq!(working.font_size, 500.0);
         assert_eq!(working.line_height, 0.5);
@@ -2361,7 +2443,9 @@ mod tests {
         // The settings store seeds five built-in presets.
         let seeded = panel.update(cx, |panel, _cx| panel.presets.len());
         assert!(seeded >= 5, "expected built-in presets, got {seeded}");
-        let preset1 = panel.update(cx, |panel, _cx| panel.presets.get(1)).expect("built-in preset 1");
+        let preset1 = panel
+            .update(cx, |panel, _cx| panel.presets.get(1))
+            .expect("built-in preset 1");
         panel.update(cx, |panel, cx| panel.apply_preset(1, cx));
         cx.run_until_parked();
         assert_eq!(style_updates(cx, &recorder), vec![ids[0]]);
@@ -2391,11 +2475,17 @@ mod tests {
         panel.update(cx, |panel, cx| panel.set_font_size(61.0, cx));
         panel.update(cx, |panel, cx| panel.replace_preset(first_empty, cx));
         assert_eq!(
-            panel.update(cx, |panel, _cx| panel.presets.get(first_empty).map(|s| s.font_size)),
+            panel.update(cx, |panel, _cx| panel
+                .presets
+                .get(first_empty)
+                .map(|s| s.font_size)),
             Some(61.0)
         );
         panel.update(cx, |panel, cx| panel.remove_preset(first_empty, cx));
-        assert_eq!(panel.update(cx, |panel, _cx| panel.presets.get(first_empty)), None);
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.presets.get(first_empty)),
+            None
+        );
     }
 
     /// Acceptance (SP-10): a preset slot opens iced's right-click
@@ -2745,7 +2835,9 @@ mod tests {
         // augie has one regular face: the stored Bold stays
         // selected after the family switch, and both segments are
         // disabled (a click cannot enable the missing face).
-        panel.update(cx, |panel, cx| panel.set_font_family("augie".to_string(), cx));
+        panel.update(cx, |panel, cx| {
+            panel.set_font_family("augie".to_string(), cx)
+        });
         draw(&mut vcx);
         assert!(
             panel.update(cx, |panel, _cx| panel.working_style().bold),
@@ -2783,10 +2875,7 @@ mod tests {
         // Shrink the picker to two families so both preview rows fit
         // in the popup viewport; the real featured list virtualizes the
         // rows below the selected family in a small test window.
-        let items = build_font_items(
-            &["Anime Ace".to_string(), "augie".to_string()],
-            None,
-        );
+        let items = build_font_items(&["Anime Ace".to_string(), "augie".to_string()], None);
         vcx.update(|window, cx| {
             panel.update(cx, |panel, cx| {
                 panel.controls.font_combobox.update(cx, |state, cx| {

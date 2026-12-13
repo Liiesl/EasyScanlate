@@ -197,13 +197,8 @@ pub(crate) enum PipelineEvent {
 /// run from a blocking thread. Runs wholly on the dispatch
 /// producer thread, never on the foreground executor.
 pub(crate) type PipelineOcrProducer = Arc<
-    dyn Fn(
-            QueuedJob,
-            SettingsSnapshot,
-            OcrRunPlan,
-            BridgeSender<OcrRunItem>,
-            Arc<AtomicBool>,
-        ) + Send
+    dyn Fn(QueuedJob, SettingsSnapshot, OcrRunPlan, BridgeSender<OcrRunItem>, Arc<AtomicBool>)
+        + Send
         + Sync
         + 'static,
 >;
@@ -324,21 +319,15 @@ impl PipelineRun {
             cx.subscribe(&ocr_run, |this, _run, event: &OcrRunEvent, cx| {
                 this.on_ocr_event(event.clone(), cx);
             }),
-            cx.subscribe(
-                &segment_run,
-                |this, _run, event: &SegmentRunEvent, cx| {
-                    this.on_segment_event(event.clone(), cx);
-                },
-            ),
+            cx.subscribe(&segment_run, |this, _run, event: &SegmentRunEvent, cx| {
+                this.on_segment_event(event.clone(), cx);
+            }),
             cx.subscribe(&style_run, |this, _run, event: &StyleRunEvent, cx| {
                 this.on_style_event(event.clone(), cx);
             }),
-            cx.subscribe(
-                &inpaint_run,
-                |this, _run, event: &InpaintRunEvent, cx| {
-                    this.on_inpaint_event(event.clone(), cx);
-                },
-            ),
+            cx.subscribe(&inpaint_run, |this, _run, event: &InpaintRunEvent, cx| {
+                this.on_inpaint_event(event.clone(), cx);
+            }),
             cx.subscribe(&export_run, |this, _run, event: &ExportRunEvent, cx| {
                 this.on_export_event(event.clone(), cx);
             }),
@@ -798,9 +787,9 @@ impl PipelineRun {
         };
         let model = self.model.clone();
         let owner = self.owner;
-        let run_id = self
-            .segment_run
-            .update(cx, |run, cx| run.start(pages, &dispatch, owner, snapshot, model, cx));
+        let run_id = self.segment_run.update(cx, |run, cx| {
+            run.start(pages, &dispatch, owner, snapshot, model, cx)
+        });
         // None is the legacy skip set (busy, no pages, plan
         // empty, feature off): the chain advances.
         match run_id {
@@ -865,9 +854,9 @@ impl PipelineRun {
             self.skip_stage(PipelineStage::Inpaint, cx);
             return;
         }
-        let run_id = self
-            .inpaint_run
-            .update(cx, |run, cx| run.start_auto_from_model(&dispatch, &snapshot, cx));
+        let run_id = self.inpaint_run.update(cx, |run, cx| {
+            run.start_auto_from_model(&dispatch, &snapshot, cx)
+        });
         match run_id {
             Some(run_id) => {
                 self.stage_ids.inpaint = Some(run_id);
@@ -931,12 +920,7 @@ impl PipelineRun {
             }
             OcrRunEvent::Cancelled { run_id } => {
                 if self.stage_ids.ocr == Some(run_id) {
-                    self.fail_pipeline(
-                        PipelineStage::Ocr,
-                        "OCR cancelled.".to_string(),
-                        false,
-                        cx,
-                    );
+                    self.fail_pipeline(PipelineStage::Ocr, "OCR cancelled.".to_string(), false, cx);
                 }
             }
             _ => {}
@@ -1120,10 +1104,10 @@ fn real_style_classifier(engines: EngineHandle) -> StyleClassifier {
 /// a watcher thread, because `step` blocks in `recv`.
 #[cfg(feature = "ocr")]
 fn real_ocr_producer(engines: EngineHandle) -> PipelineOcrProducer {
+    use super::runs::ocr::{OcrLineData, OcrUnit};
     use easyscanlate_engine_pool::ocr::{
         ParallelEngine, RunEvent, RunSession, config_from_strings_for_lang, pipeline_fingerprint,
     };
-    use super::runs::ocr::{OcrLineData, OcrUnit};
     Arc::new(move |_job, snapshot, plan, tx, cancel| {
         let settings = snapshot.settings();
         let workers = settings.ocr_workers.parse::<usize>().unwrap_or(2).max(1);
@@ -1149,9 +1133,13 @@ fn real_ocr_producer(engines: EngineHandle) -> PipelineOcrProducer {
                 engines.lock().clear_pipeline();
                 match ParallelEngine::build_with_config(cfg, workers) {
                     Ok(engine) => {
-                        engines
-                            .lock()
-                            .set_pipeline(engine.clone(), fp_workers, fp_score, fp_side, fp_backend);
+                        engines.lock().set_pipeline(
+                            engine.clone(),
+                            fp_workers,
+                            fp_score,
+                            fp_side,
+                            fp_backend,
+                        );
                         engine
                     }
                     Err(e) => {
@@ -1624,18 +1612,16 @@ mod tests {
     }
 
     fn started_stages(cx: &mut TestAppContext, setup: &Setup) -> Vec<PipelineStage> {
-        setup
-            .recorder
-            .update(cx, |recorder, _cx| {
-                recorder
-                    .events
-                    .iter()
-                    .filter_map(|event| match event {
-                        PipelineEvent::StageStarted { stage, .. } => Some(*stage),
-                        _ => None,
-                    })
-                    .collect()
-            })
+        setup.recorder.update(cx, |recorder, _cx| {
+            recorder
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    PipelineEvent::StageStarted { stage, .. } => Some(*stage),
+                    _ => None,
+                })
+                .collect()
+        })
     }
 
     fn approx(got: Option<f32>, expected: f32) {
@@ -1736,13 +1722,7 @@ mod tests {
         // Second start while running refuses (legacy busy).
         let producers_again = PipelineProducers::new(None, None);
         let refused = setup.pipeline.update(cx, |pipeline, cx| {
-            pipeline.start_pipeline(
-                &setup.dispatch,
-                &snapshot,
-                producers_again,
-                None,
-                cx,
-            )
+            pipeline.start_pipeline(&setup.dispatch, &snapshot, producers_again, None, cx)
         });
         assert_eq!(refused, None);
 
@@ -1842,7 +1822,10 @@ mod tests {
         // entity finalizes and the pipeline completes. The
         // real export producer rasterizes concurrently into
         // the same plan with its consumer never polled.
-        let export_id = match setup.export_run.read_with(cx, |run, _cx| run.status().clone()) {
+        let export_id = match setup
+            .export_run
+            .read_with(cx, |run, _cx| run.status().clone())
+        {
             ExportRunStatus::Running { run_id, .. } => run_id,
             other => panic!("export running, got {other:?}"),
         };
@@ -1884,11 +1867,15 @@ mod tests {
         });
         assert_eq!(texts, vec!["fake line".to_string()]);
         assert!(matches!(
-            setup.style_run.read_with(cx, |run, _cx| run.status().clone()),
+            setup
+                .style_run
+                .read_with(cx, |run, _cx| run.status().clone()),
             StyleRunStatus::Completed { applied: 1, .. }
         ));
         assert!(matches!(
-            setup.export_run.read_with(cx, |run, _cx| run.status().clone()),
+            setup
+                .export_run
+                .read_with(cx, |run, _cx| run.status().clone()),
             ExportRunStatus::Completed { saved: 1, .. }
         ));
         // Release the parked OCR producer so its thread exits.
@@ -1899,7 +1886,8 @@ mod tests {
     fn inpaint_stage_completes_the_chain(cx: &mut TestAppContext) {
         let setup = setup(cx, "inpaint");
         let ocr_release = Arc::new(AtomicBool::new(false));
-        let producers = PipelineProducers::new(Some(parked_ocr_producer(ocr_release.clone())), None);
+        let producers =
+            PipelineProducers::new(Some(parked_ocr_producer(ocr_release.clone())), None);
         // Only auto-inpaint on (Telea model in the snapshot).
         let snapshot = settings_snapshot(false, false, true);
         let started = setup.pipeline.update(cx, |pipeline, cx| {
@@ -1939,7 +1927,9 @@ mod tests {
             "disabled segment/style stages stay silent"
         );
         assert!(matches!(
-            setup.inpaint_run.read_with(cx, |run, _cx| run.status().clone()),
+            setup
+                .inpaint_run
+                .read_with(cx, |run, _cx| run.status().clone()),
             InpaintRunStatus::Completed { applied: 1, .. }
         ));
         let patches = setup.model.update(cx, |model, _cx| {
@@ -1962,7 +1952,11 @@ mod tests {
         });
         let producers = PipelineProducers::new(Some(ocr_producer), None);
         let snapshot = settings_snapshot(true, true, true);
-        let export_folder = setup.page_path.parent().expect("temp dir").join("cancel-out");
+        let export_folder = setup
+            .page_path
+            .parent()
+            .expect("temp dir")
+            .join("cancel-out");
         let started = setup.pipeline.update(cx, |pipeline, cx| {
             pipeline.start_pipeline(
                 &setup.dispatch,
@@ -1991,9 +1985,7 @@ mod tests {
         );
         assert_eq!(
             setup.ocr_run.read_with(cx, |run, _cx| run.status().clone()),
-            OcrRunStatus::Cancelled {
-                run_id: ocr_run_id
-            }
+            OcrRunStatus::Cancelled { run_id: ocr_run_id }
         );
         assert_eq!(pipeline_progress(cx, &setup), None);
         assert_eq!(setup.handle.lock().queue.used_weight(), 0);
@@ -2009,19 +2001,27 @@ mod tests {
         cx.run_until_parked();
         // Nothing downstream ever started.
         assert!(matches!(
-            setup.segment_run.read_with(cx, |run, _cx| run.status().clone()),
+            setup
+                .segment_run
+                .read_with(cx, |run, _cx| run.status().clone()),
             SegmentRunStatus::Idle
         ));
         assert!(matches!(
-            setup.style_run.read_with(cx, |run, _cx| run.status().clone()),
+            setup
+                .style_run
+                .read_with(cx, |run, _cx| run.status().clone()),
             StyleRunStatus::Idle
         ));
         assert!(matches!(
-            setup.inpaint_run.read_with(cx, |run, _cx| run.status().clone()),
+            setup
+                .inpaint_run
+                .read_with(cx, |run, _cx| run.status().clone()),
             InpaintRunStatus::Idle
         ));
         assert!(matches!(
-            setup.export_run.read_with(cx, |run, _cx| run.status().clone()),
+            setup
+                .export_run
+                .read_with(cx, |run, _cx| run.status().clone()),
             ExportRunStatus::Idle
         ));
         assert_eq!(started_stages(cx, &setup), vec![PipelineStage::Ocr]);
@@ -2139,9 +2139,8 @@ mod tests {
         model.update(cx, |model, cx| {
             populate_fake_project(model, cx);
         });
-        let (editor, mut vcx) = cx.add_window_view(|window, cx| {
-            ProjectEditor::new(window, model.clone(), cx)
-        });
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
         let dispatch = EngineDispatch::new(EngineHandle::new());
         let snapshot = settings_snapshot(false, false, false);
         let ocr_release = Arc::new(AtomicBool::new(false));
@@ -2175,7 +2174,10 @@ mod tests {
     /// engine-build handlers' wording).
     #[test]
     fn stage_failure_titles_match_the_legacy_handlers() {
-        assert_eq!(stage_failure_title(PipelineStage::Ocr), "OCR couldn't start");
+        assert_eq!(
+            stage_failure_title(PipelineStage::Ocr),
+            "OCR couldn't start"
+        );
         assert_eq!(
             stage_failure_title(PipelineStage::Segment),
             "Segmentation couldn't start"
@@ -2240,8 +2242,6 @@ mod tests {
             "OK dismisses the engine-start dialog"
         );
 
-        let _ = std::fs::remove_dir_all(
-            setup.page_path.parent().expect("page dir"),
-        );
+        let _ = std::fs::remove_dir_all(setup.page_path.parent().expect("page dir"));
     }
 }

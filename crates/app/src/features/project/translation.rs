@@ -78,10 +78,7 @@ fn source_text(project: &Project, base: Option<ProfileId>, entry: &OcrEntry) -> 
 /// a placeholder naming the base profile is refused: writing
 /// translations into the base profile would overwrite the
 /// source text they were translated from.
-fn target_profile_name(
-    project: &Project,
-    payload: &TranslatePayload,
-) -> Result<String, String> {
+fn target_profile_name(project: &Project, payload: &TranslatePayload) -> Result<String, String> {
     let placeholder = format!("{}(auto)", payload.lang.as_str());
     let name = match &payload.target {
         TargetProfileSelection::Existing(id) => {
@@ -223,8 +220,13 @@ pub(crate) fn plan_retry(
 
 /// Resolve the (ImageId, EntryId) pair for a visible entry
 /// (the results panel reports the EntryId alone).
-pub(crate) fn resolve_entry_image(project: &Project, entry_id: EntryId) -> Option<(ImageId, EntryId)> {
-    project.entry(entry_id).map(|entry| (entry.image_id, entry_id))
+pub(crate) fn resolve_entry_image(
+    project: &Project,
+    entry_id: EntryId,
+) -> Option<(ImageId, EntryId)> {
+    project
+        .entry(entry_id)
+        .map(|entry| (entry.image_id, entry_id))
 }
 
 /// Provider snapshot for a payload dispatch. The payload
@@ -239,8 +241,7 @@ pub(crate) fn provider_snapshot_for_payload(
     if payload.provider_id.is_empty() || payload.model_id.is_empty() {
         return Err("Translation service is not connected.".to_string());
     }
-    if session.selected_id() != payload.provider_id
-        || session.selected_model() != payload.model_id
+    if session.selected_id() != payload.provider_id || session.selected_model() != payload.model_id
     {
         return Err("Translation selection changed; try again.".to_string());
     }
@@ -393,7 +394,8 @@ pub(crate) fn apply_retranslate_result(
         match project.entry(plan.job.entry_id) {
             None => return failure("stale: entry no longer exists".to_string()),
             Some(entry) => {
-                if let Some(reason) = stale_or_missing_reason(project, plan.target.base, &plan.job) {
+                if let Some(reason) = stale_or_missing_reason(project, plan.target.base, &plan.job)
+                {
                     return failure(reason);
                 }
                 entry.text.clone()
@@ -878,7 +880,10 @@ mod tests {
         (model, image_id, ids)
     }
 
-    fn custom_payload(session: &Entity<SessionEntity>, cx: &mut TestAppContext) -> TranslatePayload {
+    fn custom_payload(
+        session: &Entity<SessionEntity>,
+        cx: &mut TestAppContext,
+    ) -> TranslatePayload {
         let (provider_id, model_id) = cx.update(|cx| {
             let session = session.read(cx);
             (
@@ -990,16 +995,13 @@ mod tests {
     /// provider, which fails fast offline; the failure is
     /// recorded per entry and the model keeps its text.
     #[gpui_kit::test]
-    fn editor_panel_translate_dispatch_fails_offline_and_records_entries(
-        cx: &mut TestAppContext,
-    ) {
+    fn editor_panel_translate_dispatch_fails_offline_and_records_entries(cx: &mut TestAppContext) {
         let (model, _image_id, entry_id) = model_with_entries(cx);
         let session = custom_session(cx);
         cx.update(crate::bootstrap::init_app);
-        let (editor, _vcx) =
-            cx.add_window_view(|window, cx| {
-                ProjectEditor::new_with_session(window, model.clone(), session.clone(), cx)
-            });
+        let (editor, _vcx) = cx.add_window_view(|window, cx| {
+            ProjectEditor::new_with_session(window, model.clone(), session.clone(), cx)
+        });
 
         let panel = editor.update(cx, |editor, _cx| editor.results_panel().clone());
         panel.update(cx, |panel, cx| panel.request_translate(cx));
@@ -1030,10 +1032,9 @@ mod tests {
         let (model, _image_id, entry_id) = model_with_entries(cx);
         let session = custom_session(cx);
         cx.update(crate::bootstrap::init_app);
-        let (editor, _vcx) =
-            cx.add_window_view(|window, cx| {
-                ProjectEditor::new_with_session(window, model.clone(), session.clone(), cx)
-            });
+        let (editor, _vcx) = cx.add_window_view(|window, cx| {
+            ProjectEditor::new_with_session(window, model.clone(), session.clone(), cx)
+        });
 
         let panel = editor.update(cx, |editor, _cx| editor.results_panel().clone());
         panel.update(cx, |panel, cx| panel.request_retranslate(entry_id, cx));

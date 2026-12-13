@@ -165,7 +165,12 @@ pub(crate) fn split_quad_global(
     let gy0 = owner_g0 + vy0;
     let gy1 = owner_g0 + vy1;
     let mut out = Vec::new();
-    for (i, ((w, h), g0)) in page_ws.iter().zip(page_hs.iter()).zip(offsets.iter()).enumerate() {
+    for (i, ((w, h), g0)) in page_ws
+        .iter()
+        .zip(page_hs.iter())
+        .zip(offsets.iter())
+        .enumerate()
+    {
         if i >= n {
             break;
         }
@@ -291,7 +296,10 @@ pub(crate) struct ManualSelectionJob {
 /// out-of-range page, an empty source path, or a degenerate
 /// rect drop here exactly as at legacy intake; entry quads
 /// are the view quads intersecting the rect.
-pub(crate) fn build_manual_jobs(project: &Project, spans: &[ManualSpan]) -> Vec<ManualSelectionJob> {
+pub(crate) fn build_manual_jobs(
+    project: &Project,
+    spans: &[ManualSpan],
+) -> Vec<ManualSelectionJob> {
     let mut jobs = Vec::new();
     for span in spans {
         let rect = [span.rect.x, span.rect.y, span.rect.width, span.rect.height];
@@ -420,11 +428,17 @@ impl BackendQueues {
 
     /// Jobs still waiting across all five slots.
     pub(crate) fn pending_count(&self) -> usize {
-        [&self.telea, &self.lama, &self.aot, &self.shiftmap, &self.harmonic]
-            .iter()
-            .filter_map(|slot| slot.as_ref())
-            .map(|jobs| jobs.len())
-            .sum()
+        [
+            &self.telea,
+            &self.lama,
+            &self.aot,
+            &self.shiftmap,
+            &self.harmonic,
+        ]
+        .iter()
+        .filter_map(|slot| slot.as_ref())
+        .map(|jobs| jobs.len())
+        .sum()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -636,7 +650,8 @@ fn produce(
                     .get(&auto_job.index)
                     .cloned()
                     .unwrap_or((None, None));
-                match run_auto_inpaint_job(&engine, auto_job, pad, prev.as_deref(), next.as_deref()) {
+                match run_auto_inpaint_job(&engine, auto_job, pad, prev.as_deref(), next.as_deref())
+                {
                     Ok(patches) => {
                         let mapped: Vec<CommittedPatch> = patches
                             .into_iter()
@@ -831,9 +846,11 @@ impl InpaintRun {
         self.dispatch = Some(dispatch.clone());
         if self.registration.is_none() {
             let weak = cx.weak_entity();
-            self.registration = Some(dispatch.register_owner(self.owner, weak, |run, outcome, cx| {
-                run.on_outcome(outcome, cx)
-            }));
+            self.registration = Some(dispatch.register_owner(
+                self.owner,
+                weak,
+                |run, outcome, cx| run.on_outcome(outcome, cx),
+            ));
         }
     }
 
@@ -890,7 +907,11 @@ impl InpaintRun {
             total,
         };
         cx.notify();
-        cx.emit(InpaintRunEvent::Started { run_id, kind, total });
+        cx.emit(InpaintRunEvent::Started {
+            run_id,
+            kind,
+            total,
+        });
         run_id
     }
 
@@ -928,13 +949,7 @@ impl InpaintRun {
             }
             self.queues.store(backend, jobs);
         }
-        let run_id = self.begin(
-            InpaintRunKind::Auto,
-            first_backend,
-            total,
-            snapshot,
-            cx,
-        );
+        let run_id = self.begin(InpaintRunKind::Auto, first_backend, total, snapshot, cx);
         self.launch_next_phase(cx);
         Some(run_id)
     }
@@ -1100,7 +1115,10 @@ impl InpaintRun {
             return;
         };
         let Some(snapshot) = self.active_snapshot.clone() else {
-            self.fail_run("Inpaint dispatch lost its settings snapshot.".to_string(), cx);
+            self.fail_run(
+                "Inpaint dispatch lost its settings snapshot.".to_string(),
+                cx,
+            );
             return;
         };
         match kind {
@@ -1111,13 +1129,12 @@ impl InpaintRun {
                 };
                 let work = {
                     let project = self.model.read(cx).project();
-                    let image_ids: Vec<ImageId> =
-                        project.images().iter().map(|m| m.id).collect();
+                    let image_ids: Vec<ImageId> = project.images().iter().map(|m| m.id).collect();
                     let mut neighbors = HashMap::new();
                     for job in &jobs {
-                        neighbors.entry(job.index).or_insert_with(|| {
-                            neighbor_paths(project, job.index)
-                        });
+                        neighbors
+                            .entry(job.index)
+                            .or_insert_with(|| neighbor_paths(project, job.index));
                     }
                     PhaseWork::Auto {
                         jobs,
@@ -1144,8 +1161,7 @@ impl InpaintRun {
                 };
                 let work = {
                     let project = self.model.read(cx).project();
-                    let image_ids: Vec<ImageId> =
-                        project.images().iter().map(|m| m.id).collect();
+                    let image_ids: Vec<ImageId> = project.images().iter().map(|m| m.id).collect();
                     let mut neighbors = HashMap::new();
                     neighbors.insert(
                         plan.job.index,
@@ -1290,12 +1306,7 @@ impl InpaintRun {
             cache.append_inpaint_layer(image_id, layer, cx);
         });
         self.model.update(cx, |model, cx| {
-            model.add_inpaint_patch_with_bounds_and_quad(
-                image_id,
-                patch.bounds,
-                patch.quad,
-                cx,
-            );
+            model.add_inpaint_patch_with_bounds_and_quad(image_id, patch.bounds, patch.quad, cx);
         });
         self.applied += 1;
         if let Some((old_image, old_id, old_bounds)) = self.repaint_replaces
@@ -1323,7 +1334,10 @@ impl InpaintRun {
         self.repaint_replaces = None;
         let (run_id, kind, backend) = match self.status {
             InpaintRunStatus::Running {
-                run_id, kind, backend, ..
+                run_id,
+                kind,
+                backend,
+                ..
             } => (run_id, kind, backend),
             _ => (self.run_id, InpaintRunKind::Auto, InpaintBackend::Harmonic),
         };
@@ -1371,7 +1385,12 @@ impl InpaintRun {
     /// The model patch at per-page ordinal (legacy layers
     /// panel addressing): nth patch in model order for the
     /// page. None when the ordinal is out of range.
-    fn patch_at(&self, image_id: ImageId, ordinal: usize, cx: &App) -> Option<(InpaintId, [f32; 4])> {
+    fn patch_at(
+        &self,
+        image_id: ImageId,
+        ordinal: usize,
+        cx: &App,
+    ) -> Option<(InpaintId, [f32; 4])> {
         let project = self.model.read(cx).project();
         project
             .inpaint_patches()
@@ -1498,12 +1517,24 @@ mod tests {
 
     #[test]
     fn auto_backend_selection_covers_every_model() {
-        assert_eq!(auto_backend_for(AutoInpaintModel::Telea), InpaintBackend::Telea);
-        assert_eq!(auto_backend_for(AutoInpaintModel::Harmonic), InpaintBackend::Harmonic);
-        assert_eq!(auto_backend_for(AutoInpaintModel::Lama), InpaintBackend::Lama);
+        assert_eq!(
+            auto_backend_for(AutoInpaintModel::Telea),
+            InpaintBackend::Telea
+        );
+        assert_eq!(
+            auto_backend_for(AutoInpaintModel::Harmonic),
+            InpaintBackend::Harmonic
+        );
+        assert_eq!(
+            auto_backend_for(AutoInpaintModel::Lama),
+            InpaintBackend::Lama
+        );
         assert_eq!(auto_backend_for(AutoInpaintModel::Aot), InpaintBackend::Aot);
         // Mixed routes the whole run to Harmonic (legacy parity).
-        assert_eq!(auto_backend_for(AutoInpaintModel::Mixed), InpaintBackend::Harmonic);
+        assert_eq!(
+            auto_backend_for(AutoInpaintModel::Mixed),
+            InpaintBackend::Harmonic
+        );
         assert_eq!(ALL_BACKENDS.len(), 5);
     }
 
@@ -1560,11 +1591,7 @@ mod tests {
             }],
             // append returns the count; ids read back below.
         );
-        let entry_id = project
-            .all_for(page0)
-            .next()
-            .expect("entry appended")
-            .id;
+        let entry_id = project.all_for(page0).next().expect("entry appended").id;
         (project, page0, page1, entry_id)
     }
 
@@ -1624,8 +1651,8 @@ mod tests {
     #[test]
     fn build_background_plan_anchors_and_rejects_stale_targets() {
         let (project, page0, page1, entry_id) = sample_project();
-        let plan = build_background_plan(&project, page0, entry_id, InpaintBackend::Telea)
-            .expect("plan");
+        let plan =
+            build_background_plan(&project, page0, entry_id, InpaintBackend::Telea).expect("plan");
         // Quad y 80..130: 20px page 0 vs 30px page 1, so the
         // single job anchors to page 1 in local pixels.
         assert_eq!(plan.job.index, 1);
@@ -1735,18 +1762,12 @@ mod tests {
             ],
         );
         run.update(cx, |run, cx| run.on_outcome(outcome(55), cx));
-        let patches = model.update(cx, |model, _cx| {
-            model.project().inpaint_patches().to_vec()
-        });
+        let patches = model.update(cx, |model, _cx| model.project().inpaint_patches().to_vec());
         assert_eq!(patches.len(), 1);
         assert_eq!(patches[0].image_id, image_id);
         assert_eq!(patches[0].bounds, [10.0, 10.0, 4.0, 4.0]);
         let layers = cache.update(cx, |cache, _cx| {
-            cache
-                .get(image_id)
-                .expect("page")
-                .inpaint_layers()
-                .len()
+            cache.get(image_id).expect("page").inpaint_layers().len()
         });
         assert_eq!(layers, 1);
         assert_eq!(
@@ -1826,7 +1847,14 @@ mod tests {
     #[gpui_kit::test]
     fn cancel_rejects_late_delivery(cx: &mut TestAppContext) {
         let (model, _cache, run, _image_id) = armed_run(cx);
-        push_items(&run, cx, vec![PatchItem::Patches(vec![tiny_patch(ImageId(0), [0.0, 0.0, 2.0, 2.0])])]);
+        push_items(
+            &run,
+            cx,
+            vec![PatchItem::Patches(vec![tiny_patch(
+                ImageId(0),
+                [0.0, 0.0, 2.0, 2.0],
+            )])],
+        );
         run.update(cx, |run, cx| run.cancel(cx));
         assert_eq!(
             run.update(cx, |run, _cx| run.status().clone()),
@@ -1843,7 +1871,14 @@ mod tests {
     #[gpui_kit::test]
     fn stale_job_outcome_is_ignored(cx: &mut TestAppContext) {
         let (model, _cache, run, _image_id) = armed_run(cx);
-        push_items(&run, cx, vec![PatchItem::Patches(vec![tiny_patch(ImageId(0), [0.0, 0.0, 2.0, 2.0])])]);
+        push_items(
+            &run,
+            cx,
+            vec![PatchItem::Patches(vec![tiny_patch(
+                ImageId(0),
+                [0.0, 0.0, 2.0, 2.0],
+            )])],
+        );
         run.update(cx, |run, cx| run.on_outcome(outcome(999), cx));
         assert_eq!(
             model.update(cx, |model, _cx| model.project().inpaint_patches().len()),
@@ -1882,9 +1917,7 @@ mod tests {
         );
         run.update(cx, |run, cx| run.on_outcome(outcome(55), cx));
 
-        let patches = model.update(cx, |model, _cx| {
-            model.project().inpaint_patches().to_vec()
-        });
+        let patches = model.update(cx, |model, _cx| model.project().inpaint_patches().to_vec());
         assert_eq!(patches.len(), 1, "the superseded patch is gone");
         assert_ne!(patches[0].id, old_id, "the fresh patch has its own id");
         assert_eq!(patches[0].bounds, fresh_bounds);
@@ -1924,9 +1957,7 @@ mod tests {
         );
         run.update(cx, |run, cx| run.on_outcome(outcome(55), cx));
 
-        let patches = model.update(cx, |model, _cx| {
-            model.project().inpaint_patches().to_vec()
-        });
+        let patches = model.update(cx, |model, _cx| model.project().inpaint_patches().to_vec());
         assert_eq!(patches.len(), 1);
         assert_eq!(patches[0].id, old_id, "the original keeps its identity");
         assert_eq!(patches[0].bounds, old_bounds);
@@ -1947,26 +1978,24 @@ mod tests {
         let dispatch = dispatch();
         let snapshot = snapshot();
         assert_eq!(
-            run.update(cx, |run, cx| run.repaint_patch(image_id, 0, &dispatch, &snapshot, cx)),
+            run.update(cx, |run, cx| run
+                .repaint_patch(image_id, 0, &dispatch, &snapshot, cx)),
             None,
             "busy run rejects the repaint"
         );
         run.update(cx, |run, _cx| run.status = InpaintRunStatus::Idle);
         assert_eq!(
-            run.update(cx, |run, cx| run.repaint_patch(image_id, 0, &dispatch, &snapshot, cx)),
+            run.update(cx, |run, cx| run
+                .repaint_patch(image_id, 0, &dispatch, &snapshot, cx)),
             None,
             "no patch at the ordinal"
         );
         model.update(cx, |model, cx| {
-            model.add_inpaint_patch_with_bounds_and_quad(
-                image_id,
-                [1.0, 1.0, 2.0, 2.0],
-                None,
-                cx,
-            );
+            model.add_inpaint_patch_with_bounds_and_quad(image_id, [1.0, 1.0, 2.0, 2.0], None, cx);
         });
         assert_eq!(
-            run.update(cx, |run, cx| run.repaint_patch(image_id, 9, &dispatch, &snapshot, cx)),
+            run.update(cx, |run, cx| run
+                .repaint_patch(image_id, 9, &dispatch, &snapshot, cx)),
             None,
             "out-of-range ordinal"
         );

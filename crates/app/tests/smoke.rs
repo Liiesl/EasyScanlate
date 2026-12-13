@@ -65,8 +65,14 @@ fn help_exits_zero_and_documents_flags() {
     assert!(output.status.success(), "--help exits zero: {output:?}");
     let text = stdout(&output);
     assert!(text.contains("Usage:"), "help shows usage:\n{text}");
-    assert!(text.contains("--headless"), "help documents --headless:\n{text}");
-    assert!(text.contains("--version"), "help documents --version:\n{text}");
+    assert!(
+        text.contains("--headless"),
+        "help documents --headless:\n{text}"
+    );
+    assert!(
+        text.contains("--version"),
+        "help documents --version:\n{text}"
+    );
 }
 
 /// CLI fast path: `--version` exits 0 with the package version
@@ -100,7 +106,10 @@ fn headless_missing_input_reports_json_failure() {
     );
     let text = stdout(&output);
     assert!(text.contains("\"ok\":false"), "JSON failure flag: {text}");
-    assert!(text.contains("\"exists\":false"), "JSON exists flag: {text}");
+    assert!(
+        text.contains("\"exists\":false"),
+        "JSON exists flag: {text}"
+    );
     assert!(
         text.contains("\"input\":\"definitely-missing-test-uismoke.mmtl\""),
         "JSON echoes the input: {text}"
@@ -380,10 +389,16 @@ fn headless_fixture_bare_path_and_equals_forms() {
         text.contains(&format!("\"input\":\"{}\"", json_escape(&path_str))),
         "bare path echoed: {text}"
     );
-    assert!(text.contains("\"image_count\":1"), "fixture has 1 image: {text}");
+    assert!(
+        text.contains("\"image_count\":1"),
+        "fixture has 1 image: {text}"
+    );
     let input_arg = format!("--input={path_str}");
     let output = run_binary(&["--headless", input_arg.as_str(), "--format=xml"]);
-    assert!(output.status.success(), "equals forms exit zero: {output:?}");
+    assert!(
+        output.status.success(),
+        "equals forms exit zero: {output:?}"
+    );
     let text = stdout(&output);
     assert!(text.contains("\"ok\":true"), "equals form ok: {text}");
     assert!(
@@ -431,17 +446,17 @@ fn headless_no_input_and_missing_value() {
     let output = run_binary(&["--headless"]);
     assert!(!output.status.success(), "no-input headless exits nonzero");
     let text = stdout(&output);
-    assert!(text.contains("\"input\":\"\""), "empty input echoed: {text}");
+    assert!(
+        text.contains("\"input\":\"\""),
+        "empty input echoed: {text}"
+    );
     assert!(text.contains("\"exists\":false"), "exists false: {text}");
     assert!(
         text.contains("\"image_count\":null"),
         "image_count null: {text}"
     );
     let output = run_binary(&["--headless", "--input"]);
-    assert!(
-        !output.status.success(),
-        "valueless --input exits nonzero"
-    );
+    assert!(!output.status.success(), "valueless --input exits nonzero");
     let text = stdout(&output);
     assert!(
         text.contains("\"input\":\"\""),

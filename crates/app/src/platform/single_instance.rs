@@ -112,11 +112,8 @@ pub(crate) fn parse_forwarded(raw: &[String]) -> IpcForward {
 /// disconnected-receiver aware. The poll closure is the seam
 /// the shell binds to `IpcListener::poll` and tests bind to
 /// canned batches.
-fn run_listener_loop<F>(
-    mut poll: F,
-    stop: Arc<AtomicBool>,
-    tx: mpsc::Sender<IpcForward>,
-) where
+fn run_listener_loop<F>(mut poll: F, stop: Arc<AtomicBool>, tx: mpsc::Sender<IpcForward>)
+where
     F: FnMut() -> Vec<String>,
 {
     while !stop.load(Ordering::SeqCst) {
@@ -255,10 +252,8 @@ mod tests {
 
     #[test]
     fn directory_named_like_a_project_is_not_forwarded() {
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-ipc-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-ipc-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("fake.mmtl")).unwrap();
         let raw = vec![dir.join("fake.mmtl").to_string_lossy().into_owned()];

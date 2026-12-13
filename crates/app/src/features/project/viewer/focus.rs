@@ -196,7 +196,11 @@ mod tests {
         );
         assert_eq!(
             context_target(
-                Some(HitRegion::ToolbarButton { page_index: 0, id, button: 0 }),
+                Some(HitRegion::ToolbarButton {
+                    page_index: 0,
+                    id,
+                    button: 0
+                }),
                 selected
             ),
             Some(id)

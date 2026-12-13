@@ -81,7 +81,11 @@ impl DefaultLayoutSizes {
     /// first installed layout is still the default arrangement.
     pub(crate) fn at(width: f32, height: f32) -> Self {
         let width = if width > 0.0 { width } else { REFERENCE_WIDTH };
-        let height = if height > 0.0 { height } else { REFERENCE_HEIGHT };
+        let height = if height > 0.0 {
+            height
+        } else {
+            REFERENCE_HEIGHT
+        };
         let left_width = width * EDITOR_LEFT_RATIO;
         let right_width = width - left_width;
         let viewer_width = right_width * MAIN_AREA_RATIO;
@@ -157,8 +161,8 @@ pub(crate) fn default_layout(
 #[cfg(test)]
 mod tests {
     use super::{
-        DefaultLayoutSizes, EDITOR_LEFT_RATIO, MAIN_AREA_RATIO, REFERENCE_HEIGHT,
-        REFERENCE_WIDTH, RESULTS_TOP_RATIO,
+        DefaultLayoutSizes, EDITOR_LEFT_RATIO, MAIN_AREA_RATIO, REFERENCE_HEIGHT, REFERENCE_WIDTH,
+        RESULTS_TOP_RATIO,
     };
 
     fn close(actual: f32, expected: f32, label: &str) {
@@ -176,7 +180,11 @@ mod tests {
     #[test]
     fn default_sizes_match_legacy_ratios_at_reference() {
         let sizes = DefaultLayoutSizes::at_reference();
-        close(sizes.left_width, REFERENCE_WIDTH * EDITOR_LEFT_RATIO, "left");
+        close(
+            sizes.left_width,
+            REFERENCE_WIDTH * EDITOR_LEFT_RATIO,
+            "left",
+        );
         close(sizes.left_width, 307.2, "left px");
         close(
             sizes.results_height,

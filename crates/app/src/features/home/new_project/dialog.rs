@@ -59,9 +59,9 @@ use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, div, px,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    px,
 };
 
 use super::intake::NewProjectIntake;
@@ -220,9 +220,7 @@ impl NewProjectDialog {
                         InputEvent::Change => this.on_input_changed(field, cx),
                         // Enter in the path field validates the
                         // typed/pasted path (#107 intake).
-                        InputEvent::PressEnter { .. }
-                            if field == NewProjectField::Path =>
-                        {
+                        InputEvent::PressEnter { .. } if field == NewProjectField::Path => {
                             super::intake::load_typed_path(this, cx);
                         }
                         _ => {}
@@ -614,10 +612,18 @@ impl NewProjectDialog {
     fn focus_first_error(&self, window: &mut Window, cx: &mut App) {
         match self.errors.first_error_field() {
             Some(NewProjectField::Name) => {
-                self.inputs.name().read(cx).focus_handle(cx).focus(window, cx);
+                self.inputs
+                    .name()
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
             }
             Some(NewProjectField::Path) | Some(NewProjectField::Images) => {
-                self.inputs.path().read(cx).focus_handle(cx).focus(window, cx);
+                self.inputs
+                    .path()
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
             }
             Some(NewProjectField::Destination) => {
                 self.destination_focus.focus(window, cx);
@@ -762,9 +768,7 @@ impl NewProjectDialog {
                     )
                     .child(
                         Button::new("new-project-change-destination")
-                            .debug_selector(|| {
-                                NEW_PROJECT_CHANGE_DESTINATION_SELECTOR.to_string()
-                            })
+                            .debug_selector(|| NEW_PROJECT_CHANGE_DESTINATION_SELECTOR.to_string())
                             .ghost()
                             .label("Change")
                             .track_focus(&focus)
@@ -1072,16 +1076,14 @@ impl Render for NewProjectDialog {
             .gap_3()
             .h_full()
             .id("new-project-drop-zone")
-            .on_drag_move(cx.listener(
-                |this, event: &DragMoveEvent<ExternalPaths>, _window, cx| {
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _window, cx| {
                     super::drop_zone::on_drag_move(this, event, cx);
-                },
-            ))
-            .on_drop(cx.listener(
-                |this, paths: &ExternalPaths, _window, cx| {
-                    super::drop_zone::on_drop(this, paths, cx);
-                },
-            ))
+                }),
+            )
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
+                super::drop_zone::on_drop(this, paths, cx);
+            }))
             .on_file_drop_exit(cx.listener(|this, _event, _window, cx| {
                 super::drop_zone::on_file_drop_exit(this, cx);
             }));
@@ -1158,10 +1160,9 @@ mod tests {
 
     impl Recorder {
         fn new(dialog: &Entity<NewProjectDialog>, cx: &mut Context<Self>) -> Self {
-            let subscribed =
-                cx.subscribe(dialog, |this, _dialog, event, _cx| {
-                    this.events.push(event.clone());
-                });
+            let subscribed = cx.subscribe(dialog, |this, _dialog, event, _cx| {
+                this.events.push(event.clone());
+            });
             Self {
                 events: Vec::new(),
                 _subscription: subscribed,
@@ -1171,7 +1172,11 @@ mod tests {
 
     fn setup<'a>(
         cx: &'a mut TestAppContext,
-    ) -> (Entity<NewProjectDialog>, Entity<Recorder>, &'a mut VisualTestContext) {
+    ) -> (
+        Entity<NewProjectDialog>,
+        Entity<Recorder>,
+        &'a mut VisualTestContext,
+    ) {
         // Production init sequence first (kit init + settings +
         // theme sync), as in bootstrap's own test, so render can
         // read theme tokens.
@@ -1207,9 +1212,7 @@ mod tests {
                 NewProjectField::Path => inputs.path().clone(),
                 // Series text now lives on the picker's inline
                 // create input (#108).
-                NewProjectField::Series => {
-                    dialog.series_picker().read(cx).create_input().clone()
-                }
+                NewProjectField::Series => dialog.series_picker().read(cx).create_input().clone(),
                 // NP-05: the language is picked from the pill row;
                 // tests click a pill with click_language.
                 NewProjectField::Language => {
@@ -1246,16 +1249,10 @@ mod tests {
         );
     }
 
-    fn set_destination(
-        cx: &mut VisualTestContext,
-        dialog: &Entity<NewProjectDialog>,
-        path: &str,
-    ) {
+    fn set_destination(cx: &mut VisualTestContext, dialog: &Entity<NewProjectDialog>, path: &str) {
         let path = PathBuf::from(path);
         cx.update(|window, cx| {
-            dialog.update(cx, |dialog, cx| {
-                dialog.set_destination(path, window, cx)
-            });
+            dialog.update(cx, |dialog, cx| dialog.set_destination(path, window, cx));
         });
     }
 
@@ -1307,7 +1304,10 @@ mod tests {
             let inputs = dialog.inputs();
             (inputs.name().entity_id(), inputs.path().entity_id())
         });
-        assert_eq!(ids_before, ids_after, "input entities must not be recreated");
+        assert_eq!(
+            ids_before, ids_after,
+            "input entities must not be recreated"
+        );
         let values = dialog.read_with(cx, |dialog, cx| {
             let inputs = dialog.inputs();
             (
@@ -1315,10 +1315,7 @@ mod tests {
                 inputs.path_value(cx).to_string(),
             )
         });
-        assert_eq!(
-            values,
-            ("Chapter 1".to_string(), "pages/vol1".to_string())
-        );
+        assert_eq!(values, ("Chapter 1".to_string(), "pages/vol1".to_string()));
         assert_eq!(
             dialog.read_with(cx, |dialog, _cx| dialog.original_language()),
             "Korean",
@@ -1332,7 +1329,10 @@ mod tests {
         let (dialog, recorder, cx) = setup(cx);
         assert!(!submit(cx, &dialog), "empty form must not submit");
         cx.run_until_parked();
-        assert!(events(cx, &recorder).is_empty(), "no create request may fire");
+        assert!(
+            events(cx, &recorder).is_empty(),
+            "no create request may fire"
+        );
         let errors = errors(cx, &dialog);
         assert_eq!(errors.name.as_deref(), Some("Enter a project name."));
         assert_eq!(
@@ -1369,7 +1369,10 @@ mod tests {
         set_input(cx, &dialog, NewProjectField::Path, "pages/");
         assert!(!submit(cx, &dialog), "no save location, no create");
         cx.run_until_parked();
-        assert!(events(cx, &recorder).is_empty(), "no create request may fire");
+        assert!(
+            events(cx, &recorder).is_empty(),
+            "no create request may fire"
+        );
         let errors = errors(cx, &dialog);
         assert_eq!(
             errors.destination.as_deref(),
@@ -1390,17 +1393,12 @@ mod tests {
         set_input(cx, &dialog, NewProjectField::Path, "pages/");
         set_destination(cx, &dialog, "C:/books/Chapter 1");
 
-        let name = dialog.read_with(cx, |dialog, cx| {
-            dialog.inputs().name_value(cx).to_string()
-        });
+        let name = dialog.read_with(cx, |dialog, cx| dialog.inputs().name_value(cx).to_string());
         assert_eq!(name, "Chapter 1", "empty name must fill from the pick");
         let destination = dialog.read_with(cx, |dialog, _cx| {
             dialog.destination().map(|path| path.to_path_buf())
         });
-        assert_eq!(
-            destination,
-            Some(PathBuf::from("C:/books/Chapter 1.mmtl"))
-        );
+        assert_eq!(destination, Some(PathBuf::from("C:/books/Chapter 1.mmtl")));
 
         assert!(submit(cx, &dialog), "a chosen destination unblocks create");
         cx.run_until_parked();
@@ -1422,9 +1420,7 @@ mod tests {
         let (dialog, _recorder, cx) = setup(cx);
         set_input(cx, &dialog, NewProjectField::Name, "Custom name");
         set_destination(cx, &dialog, "C:/books/Chapter 1.mmtl");
-        let name = dialog.read_with(cx, |dialog, cx| {
-            dialog.inputs().name_value(cx).to_string()
-        });
+        let name = dialog.read_with(cx, |dialog, cx| dialog.inputs().name_value(cx).to_string());
         assert_eq!(name, "Custom name");
     }
 
@@ -1448,7 +1444,8 @@ mod tests {
             .debug_bounds(NEW_PROJECT_DESTINATION_SELECTOR)
             .expect("the Save to card must be drawn");
         assert!(
-            cx.debug_bounds(NEW_PROJECT_CHANGE_DESTINATION_SELECTOR).is_some(),
+            cx.debug_bounds(NEW_PROJECT_CHANGE_DESTINATION_SELECTOR)
+                .is_some(),
             "the Change control must be drawn"
         );
 
@@ -1489,8 +1486,7 @@ mod tests {
         let first_gap = japanese.left() - korean.right();
         let second_gap = chinese.left() - japanese.right();
         assert!(
-            (first_gap - px(8.)).abs() <= px(0.5)
-                && (second_gap - px(8.)).abs() <= px(0.5),
+            (first_gap - px(8.)).abs() <= px(0.5) && (second_gap - px(8.)).abs() <= px(0.5),
             "pills keep the 8px gap: {first_gap:?} then {second_gap:?}"
         );
         assert_eq!(
@@ -1548,17 +1544,19 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             events(cx, &recorder),
-            vec![NewProjectDialogEvent::CreateRequested(NewProjectCreateRequest {
-                name: "Chapter 1".to_string(),
-                path: "pages/vol1".to_string(),
-                // Normalized through the settings series service:
-                // trimmed, case preserved.
-                series: Some("Solo".to_string()),
-                destination: PathBuf::from("C:/books/Chapter 1.mmtl"),
-                // The clicked language pill's exact legacy spelling.
-                language: SharedString::from("Japanese"),
-                images: vec![PathBuf::from("pages/vol1/001.png")],
-            })]
+            vec![NewProjectDialogEvent::CreateRequested(
+                NewProjectCreateRequest {
+                    name: "Chapter 1".to_string(),
+                    path: "pages/vol1".to_string(),
+                    // Normalized through the settings series service:
+                    // trimmed, case preserved.
+                    series: Some("Solo".to_string()),
+                    destination: PathBuf::from("C:/books/Chapter 1.mmtl"),
+                    // The clicked language pill's exact legacy spelling.
+                    language: SharedString::from("Japanese"),
+                    images: vec![PathBuf::from("pages/vol1/001.png")],
+                }
+            )]
         );
         assert!(errors(cx, &dialog).is_valid());
     }
@@ -1572,8 +1570,7 @@ mod tests {
         assert!(submit(cx, &dialog));
         cx.run_until_parked();
         let binding = events(cx, &recorder);
-        let [NewProjectDialogEvent::CreateRequested(request)] = binding.as_slice()
-        else {
+        let [NewProjectDialogEvent::CreateRequested(request)] = binding.as_slice() else {
             panic!("expected exactly one create request");
         };
         assert_eq!(request.series, None);
@@ -1590,31 +1587,27 @@ mod tests {
         // Drive the picker into its duplicate-name error state:
         // "Solo" is already a known series (#108).
         let picker = dialog.read_with(cx, |dialog, _cx| dialog.series_picker().clone());
-        cx.update(|window, cx| {
-            picker.update(cx, |picker, cx| picker.start_create(window, cx))
-        });
+        cx.update(|window, cx| picker.update(cx, |picker, cx| picker.start_create(window, cx)));
         set_input(cx, &dialog, NewProjectField::Series, "Solo");
-        cx.update(|window, cx| {
-            picker.update(cx, |picker, cx| picker.confirm_create(window, cx))
-        });
+        cx.update(|window, cx| picker.update(cx, |picker, cx| picker.confirm_create(window, cx)));
 
         assert!(!submit(cx, &dialog), "picker error must block submit");
         cx.run_until_parked();
-        assert!(events(cx, &recorder).is_empty(), "no create request may fire");
+        assert!(
+            events(cx, &recorder).is_empty(),
+            "no create request may fire"
+        );
         let errors = errors(cx, &dialog);
         let message = errors.series.as_deref().expect("series field error");
         assert!(message.contains("already exists"), "got: {message}");
 
         // Cancelling the inline create clears the picker error;
         // the form then submits as standalone.
-        cx.update(|window, cx| {
-            picker.update(cx, |picker, cx| picker.cancel_create(window, cx))
-        });
+        cx.update(|window, cx| picker.update(cx, |picker, cx| picker.cancel_create(window, cx)));
         assert!(submit(cx, &dialog));
         cx.run_until_parked();
         let binding = events(cx, &recorder);
-        let [NewProjectDialogEvent::CreateRequested(request)] = binding.as_slice()
-        else {
+        let [NewProjectDialogEvent::CreateRequested(request)] = binding.as_slice() else {
             panic!("expected exactly one create request");
         };
         assert_eq!(request.series, None);
@@ -1643,7 +1636,10 @@ mod tests {
         cx.update(|window, _cx| {
             assert!(invoking.is_focused(window), "cancel must restore focus");
         });
-        assert_eq!(events(cx, &recorder), vec![NewProjectDialogEvent::Cancelled]);
+        assert_eq!(
+            events(cx, &recorder),
+            vec![NewProjectDialogEvent::Cancelled]
+        );
     }
 
     /// Minimal host for the real Root dialog test: a tracked
@@ -1674,18 +1670,16 @@ mod tests {
     impl Render for HostView {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let invoking = self.invoking.clone();
-            div()
-                .flex()
-                .child(
-                    Button::new("open-new-project")
-                        .label("New project")
-                        .track_focus(&invoking)
-                        .on_click(cx.listener(|this, _event, window, cx| {
-                            let dialog = this.dialog.clone();
-                            let invoking = this.invoking.clone();
-                            NewProjectDialog::open(&dialog, Some(invoking), window, cx);
-                        })),
-                )
+            div().flex().child(
+                Button::new("open-new-project")
+                    .label("New project")
+                    .track_focus(&invoking)
+                    .on_click(cx.listener(|this, _event, window, cx| {
+                        let dialog = this.dialog.clone();
+                        let invoking = this.invoking.clone();
+                        NewProjectDialog::open(&dialog, Some(invoking), window, cx);
+                    })),
+            )
         }
     }
 
@@ -1704,9 +1698,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn root_dialog_initial_focus_and_cancel_restores_invoking_control(
-        cx: &mut TestAppContext,
-    ) {
+    fn root_dialog_initial_focus_and_cancel_restores_invoking_control(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let opening = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
@@ -1716,9 +1708,8 @@ mod tests {
         cx.run_until_parked();
         let (handle, host) = ready(opening).expect("host window opens");
         let mut vcx = VisualTestContext::from_window(handle, cx);
-        let (dialog, invoking) = host.read_with(cx, |host, _cx| {
-            (host.dialog.clone(), host.invoking.clone())
-        });
+        let (dialog, invoking) =
+            host.read_with(cx, |host, _cx| (host.dialog.clone(), host.invoking.clone()));
         let name_input = dialog.read_with(cx, |dialog, _cx| dialog.inputs().name().clone());
         // NP-03: with candidate pages the filled form is visible, so
         // the name input remains the initial focus target.
@@ -1751,9 +1742,7 @@ mod tests {
             });
         });
         vcx.update(|window, cx| window.render_frame(cx));
-        let kept = dialog.read_with(cx, |dialog, cx| {
-            dialog.inputs().name_value(cx).to_string()
-        });
+        let kept = dialog.read_with(cx, |dialog, cx| dialog.inputs().name_value(cx).to_string());
         assert_eq!(kept, "Chapter 1");
 
         vcx.update(|window, cx| {
@@ -2058,18 +2047,15 @@ mod tests {
         // horizontally (new_project.rs:280-284); the 1.5px border sits
         // outside that padding.
         assert!(
-            prompt.top() >= zone.top() + px(36.)
-                && prompt.top() <= zone.top() + px(39.),
+            prompt.top() >= zone.top() + px(36.) && prompt.top() <= zone.top() + px(39.),
             "the prompt keeps the 36px top padding: {prompt:?} vs {zone:?}"
         );
         assert!(
-            prompt.left() >= zone.left() + px(16.)
-                && prompt.left() <= zone.left() + px(19.),
+            prompt.left() >= zone.left() + px(16.) && prompt.left() <= zone.left() + px(19.),
             "the prompt keeps the 16px side padding: {prompt:?} vs {zone:?}"
         );
         assert!(
-            path.bottom() <= zone.bottom() - px(36.)
-                && path.bottom() >= zone.bottom() - px(39.),
+            path.bottom() <= zone.bottom() - px(36.) && path.bottom() >= zone.bottom() - px(39.),
             "the path row keeps the 36px bottom padding: {path:?} vs {zone:?}"
         );
 

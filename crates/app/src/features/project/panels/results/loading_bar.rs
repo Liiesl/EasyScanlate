@@ -105,26 +105,16 @@ impl RenderOnce for TranslateLoadingBar {
             div()
                 .flex()
                 .size_full()
-                .child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .bg(linear_gradient(
-                            90.0,
-                            linear_color_stop(edge, 0.0),
-                            linear_color_stop(core, 1.0),
-                        )),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .bg(linear_gradient(
-                            90.0,
-                            linear_color_stop(core, 0.0),
-                            linear_color_stop(edge, 1.0),
-                        )),
-                )
+                .child(div().flex_1().h_full().bg(linear_gradient(
+                    90.0,
+                    linear_color_stop(edge, 0.0),
+                    linear_color_stop(core, 1.0),
+                )))
+                .child(div().flex_1().h_full().bg(linear_gradient(
+                    90.0,
+                    linear_color_stop(core, 0.0),
+                    linear_color_stop(edge, 1.0),
+                )))
         };
         // Repeating animations render their start state under
         // reduce motion; a thin left sliver is not a useful

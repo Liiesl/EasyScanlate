@@ -59,11 +59,7 @@ impl LoadedAssets {
     /// the next save would write an orphan inpaint entry that
     /// reload pairs back with a patch. Returns whether a file
     /// was removed.
-    pub(crate) fn forget_inpaint_file(
-        &mut self,
-        image_id: ImageId,
-        bounds: [f32; 4],
-    ) -> bool {
+    pub(crate) fn forget_inpaint_file(&mut self, image_id: ImageId, bounds: [f32; 4]) -> bool {
         let before = self.inpaint_files.len();
         self.inpaint_files
             .retain(|(id, b, _path)| !(*id == image_id && *b == bounds));
@@ -136,10 +132,8 @@ pub(crate) fn load_project_from_disk(path: &Path) -> Result<LoadedProject, Strin
 /// `save_mmtl`'s own rule so the path recorded on the model
 /// always names the file actually written.
 pub(crate) fn normalize_mmtl_path(path: &Path) -> PathBuf {
-    let has_mmtl_ext = path
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        == Some("mmtl".to_string());
+    let has_mmtl_ext =
+        path.extension().map(|e| e.to_string_lossy().to_lowercase()) == Some("mmtl".to_string());
     if has_mmtl_ext {
         path.to_path_buf()
     } else {
@@ -222,7 +216,10 @@ pub(crate) fn resolve_inpaint_payload(
     let retained = decode_inpaint_files(&payload.retained_files)?;
     let mut retained_by_image: HashMap<ImageId, Vec<InpaintImageData>> = HashMap::new();
     for data in retained {
-        retained_by_image.entry(data.image_id).or_default().push(data);
+        retained_by_image
+            .entry(data.image_id)
+            .or_default()
+            .push(data);
     }
     let mut layers_by_image: HashMap<ImageId, Vec<InpaintImageData>> = HashMap::new();
     for data in &payload.cache_layers {
@@ -263,10 +260,7 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// keeps `save_mmtl` from appending a second extension.
 fn temp_sibling(dest: &Path, spare: &str) -> PathBuf {
     let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let name = format!(
-        ".easyscanlate-{spare}-{}-{n}.mmtl",
-        std::process::id()
-    );
+    let name = format!(".easyscanlate-{spare}-{}-{n}.mmtl", std::process::id());
     match dest.parent() {
         Some(parent) => parent.join(name),
         None => PathBuf::from(name),
@@ -280,12 +274,10 @@ fn temp_sibling(dest: &Path, spare: &str) -> PathBuf {
 /// back. The backup is removed on success.
 fn replace_atomically(tmp: &Path, dest: &Path) -> Result<(), String> {
     if !dest.exists() {
-        return std::fs::rename(tmp, dest)
-            .map_err(|e| format!("write {}: {e}", dest.display()));
+        return std::fs::rename(tmp, dest).map_err(|e| format!("write {}: {e}", dest.display()));
     }
     let backup = temp_sibling(dest, "backup");
-    std::fs::rename(dest, &backup)
-        .map_err(|e| format!("write {}: {e}", dest.display()))?;
+    std::fs::rename(dest, &backup).map_err(|e| format!("write {}: {e}", dest.display()))?;
     match std::fs::rename(tmp, dest) {
         Ok(()) => {
             let _ = std::fs::remove_file(&backup);
@@ -337,8 +329,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use easyscanlate_model::{
-        EntryId, EntrySource, EntryStyle, ModelEvent, NewEntry, ProfileId, Project, Quad,
-        TextAlign,
+        EntryId, EntrySource, EntryStyle, ModelEvent, NewEntry, ProfileId, Project, Quad, TextAlign,
     };
 
     use super::{
@@ -392,8 +383,7 @@ mod tests {
         let entry_id = ids[0];
         let (profile_id, _created) = project.create_profile_with_event("EN");
         let _selected = project.select_profile_with_event(profile_id);
-        let _translated =
-            project.set_translation_with_event(entry_id, Some("Hello".to_string()));
+        let _translated = project.set_translation_with_event(entry_id, Some("Hello".to_string()));
         let mut style = EntryStyle::default();
         style.font_size = 21.5;
         style.line_height = 1.35;
@@ -415,8 +405,8 @@ mod tests {
         let (project, entry_id, profile_id) = styled_project(&png);
         let dest = dir.join("chapter.mmtl");
 
-        let saved = save_project_to_disk(&project, &InpaintSavePayload::default(), &dest)
-            .expect("save");
+        let saved =
+            save_project_to_disk(&project, &InpaintSavePayload::default(), &dest).expect("save");
         assert_eq!(saved, dest);
         assert!(dest.exists(), "file written");
 
@@ -507,10 +497,7 @@ mod tests {
         let resolved = resolve_inpaint_payload(&project, &payload).expect("resolve");
         assert_eq!(resolved.len(), 4, "one payload entry per surviving patch");
         assert_eq!(
-            resolved
-                .iter()
-                .map(|data| data.bounds)
-                .collect::<Vec<_>>(),
+            resolved.iter().map(|data| data.bounds).collect::<Vec<_>>(),
             vec![
                 bounds_loaded,
                 bounds_cached_a,
@@ -578,8 +565,7 @@ mod tests {
         write_tiny_png(&png);
         let (project, entry_id, _profile_id) = styled_project(&png);
         let dest = dir.join("chapter.mmtl");
-        save_project_to_disk(&project, &InpaintSavePayload::default(), &dest)
-            .expect("good save");
+        save_project_to_disk(&project, &InpaintSavePayload::default(), &dest).expect("good save");
         let good_bytes = std::fs::read(&dest).expect("read good archive");
 
         // Same shape, but the page image is gone: the mmtl

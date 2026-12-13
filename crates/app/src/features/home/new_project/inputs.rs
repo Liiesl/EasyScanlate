@@ -50,9 +50,8 @@ pub(crate) const DEFAULT_LANGUAGE: &str = "Korean";
 /// Mirrors IMAGE_FILTERS in the legacy UI (ui/src/layout.rs);
 /// the GPUI binary cannot depend on the Iced UI crate, so the
 /// list is restated here with that parity note.
-pub(crate) const SUPPORTED_IMAGE_EXTENSIONS: [&str; 8] = [
-    "png", "jpg", "jpeg", "gif", "bmp", "webp", "tiff", "avif",
-];
+pub(crate) const SUPPORTED_IMAGE_EXTENSIONS: [&str; 8] =
+    ["png", "jpg", "jpeg", "gif", "bmp", "webp", "tiff", "avif"];
 
 /// The retained text inputs of the New Project dialog, created
 /// once in NewProjectInputs::new. (The original language is the
@@ -261,9 +260,7 @@ pub(crate) fn validate_new_project(
     }
 
     if destination.is_none() {
-        errors.destination = Some(SharedString::from(
-            "Choose where to save the project.",
-        ));
+        errors.destination = Some(SharedString::from("Choose where to save the project."));
     }
 
     let language = language.trim();
@@ -307,7 +304,10 @@ mod tests {
             path,
             Some(Path::new("out/project.mmtl")),
             language,
-            &images.iter().map(|path| PathBuf::from(*path)).collect::<Vec<_>>(),
+            &images
+                .iter()
+                .map(|path| PathBuf::from(*path))
+                .collect::<Vec<_>>(),
             &existing
                 .iter()
                 .map(|name| SharedString::from(*name))
@@ -361,8 +361,7 @@ mod tests {
 
     #[test]
     fn missing_destination_is_a_destination_field_error() {
-        let mut errors =
-            validate_new_project("Chapter 1", "pages/", None, "Korean", &[], &[]);
+        let mut errors = validate_new_project("Chapter 1", "pages/", None, "Korean", &[], &[]);
         assert_eq!(
             errors.destination.as_deref(),
             Some("Choose where to save the project."),
@@ -384,7 +383,9 @@ mod tests {
         assert_eq!(errors.first_error_field(), Some(NewProjectField::Images));
         // Extension check is case-insensitive and covers the
         // legacy filter list.
-        for good in ["a.JPG", "b.Png", "c.webp", "d.jpeg", "e.gif", "f.bmp", "g.tiff", "h.avif"] {
+        for good in [
+            "a.JPG", "b.Png", "c.webp", "d.jpeg", "e.gif", "f.bmp", "g.tiff", "h.avif",
+        ] {
             assert!(is_supported_image_path(Path::new(good)), "{good}");
         }
         for bad in ["a.txt", "a.pdf", "noext"] {
@@ -431,7 +432,10 @@ mod tests {
     fn clear_and_set_report_changes() {
         let mut errors = validate("", "", "Korean", &[], &[]);
         assert!(errors.clear(NewProjectField::Name));
-        assert!(!errors.clear(NewProjectField::Name), "second clear is a no-op");
+        assert!(
+            !errors.clear(NewProjectField::Name),
+            "second clear is a no-op"
+        );
         assert!(errors.set(
             NewProjectField::Series,
             Some(SharedString::from("Series problem."))

@@ -60,10 +60,7 @@ pub fn display_rect(
         return None;
     }
     let [x, y, w, h] = bounds;
-    if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite())
-        || w <= 0.0
-        || h <= 0.0
-    {
+    if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 {
         return None;
     }
     let page_index = pages.iter().position(|page| page.image_id == image_id)?;
@@ -182,8 +179,14 @@ mod tests {
         .expect("scrolled patch still resolves");
         assert!(close(scrolled.origin.x, expected.origin.x), "{scrolled:?}");
         assert!(close(scrolled.origin.y, px(50.8)), "{scrolled:?}");
-        assert!(close(scrolled.size.width, expected.size.width), "{scrolled:?}");
-        assert!(close(scrolled.size.height, expected.size.height), "{scrolled:?}");
+        assert!(
+            close(scrolled.size.width, expected.size.width),
+            "{scrolled:?}"
+        );
+        assert!(
+            close(scrolled.size.height, expected.size.height),
+            "{scrolled:?}"
+        );
     }
 
     /// Compare mode resolves against the current (right) pane,
@@ -275,7 +278,13 @@ mod tests {
             clip_to_viewport(bounds(90.0, 70.0, 30.0, 30.0), viewport),
             Some(bounds(90.0, 70.0, 10.0, 10.0))
         );
-        assert_eq!(clip_to_viewport(bounds(-50.0, 0.0, 40.0, 20.0), viewport), None);
-        assert_eq!(clip_to_viewport(bounds(0.0, 90.0, 20.0, 20.0), viewport), None);
+        assert_eq!(
+            clip_to_viewport(bounds(-50.0, 0.0, 40.0, 20.0), viewport),
+            None
+        );
+        assert_eq!(
+            clip_to_viewport(bounds(0.0, 90.0, 20.0, 20.0), viewport),
+            None
+        );
     }
 }

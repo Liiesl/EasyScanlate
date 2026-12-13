@@ -78,9 +78,7 @@ mod tests {
     use gpui_kit::px;
 
     use super::SettingsObserver;
-    use crate::shell::theme::{
-        AuroraSettings, aurora_accent_color, aurora_base_color, hsla,
-    };
+    use crate::shell::theme::{AuroraSettings, aurora_accent_color, aurora_base_color, hsla};
 
     // Snapshots are built from the theme defaults (no raw color
     // literals outside the token-definition module); the second
@@ -98,9 +96,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn observer_applies_changes_immediately_and_skips_noops(
-        cx: &mut TestAppContext,
-    ) {
+    fn observer_applies_changes_immediately_and_skips_noops(cx: &mut TestAppContext) {
         cx.update(|cx| gpui_kit::init(cx));
         let mut observer = SettingsObserver::new();
 
@@ -111,14 +107,8 @@ mod tests {
             let theme = Theme::global(cx);
             assert_eq!(theme.font_size, px(14.0));
             assert!(theme.mode.is_dark());
-            assert_eq!(
-                theme.primary,
-                hsla(aurora_accent_color(first.color, true))
-            );
-            assert_eq!(
-                theme.background,
-                hsla(aurora_base_color(first.color, true))
-            );
+            assert_eq!(theme.primary, hsla(aurora_accent_color(first.color, true)));
+            assert_eq!(theme.background, hsla(aurora_base_color(first.color, true)));
         });
 
         // An identical snapshot is a no-op: no redundant refresh.

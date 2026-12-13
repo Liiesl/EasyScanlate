@@ -351,12 +351,18 @@ mod tests {
 
         // Single construction: clones are handles to the same
         // one settings entity, translation session, and pool.
-        assert_eq!(services.settings().entity_id(), clone.settings().entity_id());
+        assert_eq!(
+            services.settings().entity_id(),
+            clone.settings().entity_id()
+        );
         assert_eq!(
             services.translation_session().entity_id(),
             clone.translation_session().entity_id()
         );
-        assert!(Arc::ptr_eq(services.engines().pool(), clone.engines().pool()));
+        assert!(Arc::ptr_eq(
+            services.engines().pool(),
+            clone.engines().pool()
+        ));
         // The dispatch service (issue #148) holds its own clone
         // of the same EngineHandle in each bundle, so the pool
         // Arc has four strong refs here (2 bundles x handle +
@@ -378,11 +384,10 @@ mod tests {
         clone
             .settings()
             .update(cx, |state, cx| state.replace(replacement, cx));
-        assert_eq!(
-            services.settings().read_with(cx, |s, _cx| s.revision()),
-            1
-        );
-        let snapshot = services.settings().read_with(cx, |state, _cx| state.snapshot());
+        assert_eq!(services.settings().read_with(cx, |s, _cx| s.revision()), 1);
+        let snapshot = services
+            .settings()
+            .read_with(cx, |state, _cx| state.snapshot());
         assert_eq!(snapshot.revision(), 1);
         assert_eq!(snapshot.settings().ui_font_size, 20);
 

@@ -29,8 +29,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use easyscanlate_model::{ImageId, Project};
 use easyscanlate_mmtl::InpaintImageData;
+use easyscanlate_model::{ImageId, Project};
 
 /// Manifest entry mapping one autosaved PNG back to its patch.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -116,11 +116,7 @@ pub(crate) fn should_autosave(
     has_path: bool,
     busy: bool,
 ) -> bool {
-    enabled
-        && dirty
-        && has_path
-        && !busy
-        && now_unix - last_unix >= interval_secs as i64
+    enabled && dirty && has_path && !busy && now_unix - last_unix >= interval_secs as i64
 }
 
 /// Write the lightweight delta for 'mmtl_path' under 'root'
@@ -259,9 +255,7 @@ pub(crate) fn find_autosave_in_root(
     {
         // Fast path hits when the path (hence hash) is
         // unchanged, or for legacy backups without ids.
-        if project_id.is_none_or(|pid| {
-            meta.project_id.as_deref().is_none_or(|m| m == pid)
-        }) {
+        if project_id.is_none_or(|pid| meta.project_id.as_deref().is_none_or(|m| m == pid)) {
             return Some((dir, meta));
         }
     }
@@ -399,8 +393,7 @@ pub(crate) fn load_autosave_project(
     fallback_series: Option<String>,
 ) -> Result<(Project, Vec<InpaintImageData>), String> {
     let xml = std::fs::read_to_string(dir.join("project.xml")).map_err(|e| e.to_string())?;
-    let mut project: Project =
-        easyscanlate_mmtl::from_xml_str(&xml).map_err(|e| e.to_string())?;
+    let mut project: Project = easyscanlate_mmtl::from_xml_str(&xml).map_err(|e| e.to_string())?;
     // Remap autosaved image paths onto the just-loaded temp
     // absolute paths. Images are immutable: ids must match
     // 1:1 or the backup is stale.
@@ -492,8 +485,8 @@ mod tests {
     use gpui_kit::{AppContext as _, TestAppContext};
 
     use super::{
-        AutosaveMeta, clear_autosave_in_root, find_autosave_in_root, format_saved_at,
-        is_fresher, load_autosave_project, should_autosave, write_autosave_in_root,
+        AutosaveMeta, clear_autosave_in_root, find_autosave_in_root, format_saved_at, is_fresher,
+        load_autosave_project, should_autosave, write_autosave_in_root,
     };
     use crate::features::project::io::{InpaintSavePayload, resolve_inpaint_payload};
     use crate::features::project::page_cache::{PageCache, PageInpaintLayer};
@@ -546,8 +539,8 @@ mod tests {
         let project = sample_project();
         let pid = project.project_id().map(str::to_owned);
 
-        let dir = write_autosave_in_root(&root, &project, &[], &mmtl, "0.1.0")
-            .expect("write autosave");
+        let dir =
+            write_autosave_in_root(&root, &project, &[], &mmtl, "0.1.0").expect("write autosave");
         assert!(dir.join("project.xml").exists());
         assert!(dir.join("meta.toml").exists());
 
@@ -600,7 +593,8 @@ mod tests {
         assert_eq!(layers[0].rgba, vec![255u8; 16], "recovered pixels match");
         assert_eq!(recovered.image_count(), 1);
         assert_eq!(
-            recovered.images()[0].path, "C:/tmp/extracted/page.png",
+            recovered.images()[0].path,
+            "C:/tmp/extracted/page.png",
             "autosaved path remapped onto the live extraction"
         );
         assert_eq!(recovered.project_id(), pid.as_deref());
@@ -643,8 +637,8 @@ mod tests {
         let data = resolve_inpaint_payload(&project, &payload).expect("resolve payload");
         assert_eq!(data.len(), 1);
 
-        let dir = write_autosave_in_root(&root, &project, &data, &mmtl, "0.1.0")
-            .expect("write autosave");
+        let dir =
+            write_autosave_in_root(&root, &project, &data, &mmtl, "0.1.0").expect("write autosave");
         let current = vec![(image_id, project.images()[0].path.clone())];
         let (recovered, layers) = load_autosave_project(
             &dir,

@@ -393,7 +393,9 @@ mod assoc {
                 .create_subkey(format!(r"Software\Classes\{}\DefaultIcon", PROG_ID))
                 .map_err(|e| e.to_string())?;
             let icon_val = format!(r#""{}",0"#, exe);
-            icon_key.set_value("", &icon_val).map_err(|e| e.to_string())?;
+            icon_key
+                .set_value("", &icon_val)
+                .map_err(|e| e.to_string())?;
 
             // shell\open\command
             let (cmd_key, _) = hkcu
@@ -503,10 +505,16 @@ mod assoc {
     #[cfg(any(not(windows), not(feature = "file-assoc")))]
     mod stub {
         pub fn register() -> Result<(), String> {
-            Err("file association is only available on Windows with --features file-assoc".to_string())
+            Err(
+                "file association is only available on Windows with --features file-assoc"
+                    .to_string(),
+            )
         }
         pub fn unregister() -> Result<(), String> {
-            Err("file association is only available on Windows with --features file-assoc".to_string())
+            Err(
+                "file association is only available on Windows with --features file-assoc"
+                    .to_string(),
+            )
         }
         pub fn is_registered() -> bool {
             false
@@ -691,7 +699,9 @@ mod single_instance {
                 std::process::exit(0);
             }
             Err(e) => {
-                eprintln!("[single-instance] bind failed ({e}), running without single-instance guard");
+                eprintln!(
+                    "[single-instance] bind failed ({e}), running without single-instance guard"
+                );
                 None
             }
         }
@@ -773,7 +783,10 @@ mod single_instance {
 
         #[link(name = "user32")]
         unsafe extern "system" {
-            fn FindWindowW(lpClassName: *const u16, lpWindowName: *const u16) -> *mut std::ffi::c_void;
+            fn FindWindowW(
+                lpClassName: *const u16,
+                lpWindowName: *const u16,
+            ) -> *mut std::ffi::c_void;
             fn SetForegroundWindow(hWnd: *mut std::ffi::c_void) -> i32;
             fn ShowWindow(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
         }
@@ -837,10 +850,7 @@ mod single_instance {
                 "second.mmtl".to_string(),
             ];
             // First match wins, extension case-insensitive (#161 matrix).
-            assert_eq!(
-                parse_initial_mmtl(&args),
-                Some("first.MMTL".to_string())
-            );
+            assert_eq!(parse_initial_mmtl(&args), Some("first.MMTL".to_string()));
             assert_eq!(
                 parse_all_mmtl(&args),
                 vec!["first.MMTL".to_string(), "second.mmtl".to_string()]
@@ -1127,10 +1137,7 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        assert_eq!(
-            flag_value(&args, "--input").as_deref(),
-            Some("--output")
-        );
+        assert_eq!(flag_value(&args, "--input").as_deref(), Some("--output"));
     }
 
     #[test]

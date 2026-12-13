@@ -533,11 +533,8 @@ mod tests {
 
     #[test]
     fn loaded_image_carries_decode_tiers_and_layers() {
-        let mut loaded = LoadedImage::new(
-            ImageId(7),
-            PageDecode::default(),
-            vec!["layer".to_string()],
-        );
+        let mut loaded =
+            LoadedImage::new(ImageId(7), PageDecode::default(), vec!["layer".to_string()]);
         assert_eq!(loaded.image_id.0, 7);
         assert!(loaded.decode.image().is_none());
         assert_eq!(loaded.inpaint.len(), 1);

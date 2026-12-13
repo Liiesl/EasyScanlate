@@ -23,7 +23,6 @@
 //!
 //! CI-only verification (issue rule): never run cargo locally.
 
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -37,7 +36,9 @@ use easyscanlate_gpui::features::project::commands::EditorViewMode;
 use easyscanlate_gpui::features::project::toolbar::ManualToolMode;
 use easyscanlate_gpui::features::project::viewer::ManualBanner;
 use easyscanlate_gpui::features::project::viewer::compare::CompareConfig;
-use easyscanlate_gpui::features::project::viewer::element::{PageView, ViewerElement, layout_tiles};
+use easyscanlate_gpui::features::project::viewer::element::{
+    PageView, ViewerElement, layout_tiles,
+};
 use easyscanlate_gpui::features::project::viewer::inline_editor::editing_rect;
 use easyscanlate_gpui::features::project::viewer::interaction::manual::ManualEvent;
 use easyscanlate_gpui::features::project::viewer::interaction::move_resize::MoveResizeEvent;
@@ -230,7 +231,11 @@ fn pages_stack_flush_with_scrollbar_gutter(cx: &mut gpui_kit::TestAppContext) {
     vcx.run_until_parked();
 
     let events = seen.borrow();
-    assert_eq!(events.len(), 1, "flush press starts one marquee: {events:?}");
+    assert_eq!(
+        events.len(),
+        1,
+        "flush press starts one marquee: {events:?}"
+    );
     let ManualEvent::SelectionCompleted { spans, .. } = &events[0] else {
         panic!("expected SelectionCompleted, got {:?}", events[0]);
     };
@@ -262,13 +267,19 @@ fn zoom_matrix_anchor_revision_and_clamp() {
     let frame = bounds(0.0, 0.0, 124.0, 224.0);
     let viewport_height = px(224.0);
     let content = layout_tiles(&pages, px(124.0)).1;
-    assert!(approx(f32::from(content), 1140.0), "ten flush pages: {content:?}");
+    assert!(
+        approx(f32::from(content), 1140.0),
+        "ten flush pages: {content:?}"
+    );
 
     let mut state = ViewerState::new();
     let offset14 = state.resolve_offset_for_measurement(px(400.0), frame, content, px(14.0));
     assert_eq!(state.layout_revision(), 1, "first measurement lays out");
     assert_eq!(state.last_rem_size(), Some(px(14.0)));
-    assert!(approx(f32::from(offset14), 400.0), "offset starts at 400: {offset14:?}");
+    assert!(
+        approx(f32::from(offset14), 400.0),
+        "offset starts at 400: {offset14:?}"
+    );
 
     // 14 -> 18: same content height, offset kept, revision
     // bumped once so rem-keyed text layout re-derives.
@@ -282,23 +293,35 @@ fn zoom_matrix_anchor_revision_and_clamp() {
 
     // Repeat at 18: no revision bump, offset kept.
     let again18 = state.resolve_offset_for_measurement(offset18, frame, content, px(18.0));
-    assert!(approx(f32::from(again18), f32::from(offset18)), "same rem keeps offset");
+    assert!(
+        approx(f32::from(again18), f32::from(offset18)),
+        "same rem keeps offset"
+    );
     assert_eq!(state.layout_revision(), 2, "same rem does not relayout");
 
     let offset24 = state.resolve_offset_for_measurement(offset18, frame, content, px(24.0));
-    assert!(approx(f32::from(offset24), 400.0), "rem 24 keeps the offset");
+    assert!(
+        approx(f32::from(offset24), 400.0),
+        "rem 24 keeps the offset"
+    );
     assert_eq!(state.layout_revision(), 3);
     let offset_back14 = state.resolve_offset_for_measurement(offset24, frame, content, px(14.0));
-    assert!(approx(f32::from(offset_back14), 400.0), "zoom back keeps the offset");
-    assert_eq!(state.layout_revision(), 4, "zooming back to 14 is a new change");
+    assert!(
+        approx(f32::from(offset_back14), 400.0),
+        "zoom back keeps the offset"
+    );
+    assert_eq!(
+        state.layout_revision(),
+        4,
+        "zooming back to 14 is a new change"
+    );
     assert_eq!(state.last_rem_size(), Some(px(14.0)));
 
     // A content height change restores the centre anchor
     // (a Compare split halves every page).
     let anchor = scroll::normalized_center_anchor(offset_back14, content, viewport_height);
     let halved = px(f32::from(content) * 0.5);
-    let restored =
-        state.resolve_offset_for_measurement(offset_back14, frame, halved, px(14.0));
+    let restored = state.resolve_offset_for_measurement(offset_back14, frame, halved, px(14.0));
     let want = scroll::offset_from_normalized_anchor(anchor, halved, viewport_height);
     assert!(
         approx(f32::from(restored), f32::from(want)),
@@ -369,14 +392,7 @@ fn zoom_matrix_editor_rect_follows_scroll() {
     // No measurement yet: no rect (the overlay waits a frame
     // instead of drawing stale).
     assert!(
-        editing_rect(
-            &pages,
-            None,
-            px(0.0),
-            CompareConfig::default(),
-            EntryId(1),
-        )
-        .is_none(),
+        editing_rect(&pages, None, px(0.0), CompareConfig::default(), EntryId(1),).is_none(),
         "unmeasured viewport yields no editor rect"
     );
 }
@@ -420,7 +436,10 @@ fn shaping_cache_invalidates_at_14_18_24(cx: &mut gpui_kit::TestAppContext) {
         }
         (sizes, cache.misses(), cache.hits())
     });
-    assert_eq!(misses, 4, "one miss per rem change (14, 18, 24, back to 18)");
+    assert_eq!(
+        misses, 4,
+        "one miss per rem change (14, 18, 24, back to 18)"
+    );
     assert_eq!(hits, 2, "repeats at the same rem hit");
     assert!(
         font_sizes.iter().all(|size| *size == font_sizes[0]),
@@ -449,20 +468,17 @@ impl gpui_kit::Render for ViewerHost {
         _: &mut gpui_kit::Context<Self>,
     ) -> impl gpui_kit::IntoElement {
         use gpui_kit::{ParentElement as _, Styled as _, div};
-        div()
-            .w(px(124.0))
-            .h(px(224.0))
-            .child(
-                ViewerElement::new(
-                    self.pages.clone(),
-                    self.state.clone(),
-                    self.manual_mode,
-                    Rc::new(Vec::new()),
-                )
-                .with_compare_config(self.compare)
-                .with_selected_entry(self.selected)
-                .with_overlay_text_hidden(self.overlay_text_hidden),
+        div().w(px(124.0)).h(px(224.0)).child(
+            ViewerElement::new(
+                self.pages.clone(),
+                self.state.clone(),
+                self.manual_mode,
+                Rc::new(Vec::new()),
             )
+            .with_compare_config(self.compare)
+            .with_selected_entry(self.selected)
+            .with_overlay_text_hidden(self.overlay_text_hidden),
+        )
     }
 }
 
@@ -516,7 +532,10 @@ fn reveal_then_click_selects_entry_on_second_page(cx: &mut gpui_kit::TestAppCont
     let visible = state
         .read_with(vcx, |state, _cx| state.visible_range())
         .expect("range published after reveal");
-    assert!(visible.contains(&2), "page 2 in the visible range: {visible:?}");
+    assert!(
+        visible.contains(&2),
+        "page 2 in the visible range: {visible:?}"
+    );
     let offset = state.read_with(vcx, |state, _cx| state.scroll_offset_y());
     let viewport = state
         .read_with(vcx, |state, _cx| state.viewport_bounds())
@@ -653,10 +672,7 @@ fn move_drag_preview_stable_across_mid_drag_scroll(cx: &mut gpui_kit::TestAppCon
 
     cx.update(init_app);
     let mut page = blank_page(0, 1000.0, 1000.0);
-    page.entries = vec![entry_data(
-        7,
-        Quad::from_xyxy(100.0, 100.0, 300.0, 200.0),
-    )];
+    page.entries = vec![entry_data(7, Quad::from_xyxy(100.0, 100.0, 300.0, 200.0))];
     let pages = Rc::new(vec![page]);
     let state = cx.new(|_| ViewerState::new());
 
@@ -731,7 +747,10 @@ fn move_drag_preview_stable_across_mid_drag_scroll(cx: &mut gpui_kit::TestAppCon
     vcx.update(|window, cx| window.render_frame(cx));
     let after_scroll = preview_bounds(vcx);
     for (actual, want) in after_scroll.iter().zip(before_scroll.iter()) {
-        assert!((actual - want).abs() <= 0.05, "scroll alone must not move preview: {actual} vs {want}");
+        assert!(
+            (actual - want).abs() <= 0.05,
+            "scroll alone must not move preview: {actual} vs {want}"
+        );
     }
 
     // Continue the drag press-relative and release: one
@@ -770,10 +789,7 @@ fn move_snaps_to_canvas_and_records_smart_guides(cx: &mut gpui_kit::TestAppConte
 
     cx.update(init_app);
     let mut page = blank_page(0, 1000.0, 1000.0);
-    page.entries = vec![entry_data(
-        7,
-        Quad::from_xyxy(100.0, 100.0, 300.0, 200.0),
-    )];
+    page.entries = vec![entry_data(7, Quad::from_xyxy(100.0, 100.0, 300.0, 200.0))];
     let pages = Rc::new(vec![page]);
     let state = cx.new(|_| ViewerState::new());
 
@@ -872,13 +888,12 @@ fn move_snaps_to_canvas_and_records_smart_guides(cx: &mut gpui_kit::TestAppConte
     // the row and reports the horizontal guide at the
     // entry centre row.
     vcx.simulate_mouse_down(centre, MouseButton::Left, shift);
-    vcx.simulate_mouse_move(
-        at_image(673.684, 160.0),
-        Some(MouseButton::Left),
-        shift,
-    );
+    vcx.simulate_mouse_move(at_image(673.684, 160.0), Some(MouseButton::Left), shift);
     let (bounds, guide, axis) = preview(vcx);
-    assert_eq!(guide, None, "an unsnapped horizontal move has no align guide");
+    assert_eq!(
+        guide, None,
+        "an unsnapped horizontal move has no align guide"
+    );
     assert_eq!(
         axis,
         Some(AxisLockGuide::Horizontal(px(150.0 * scale))),
@@ -893,11 +908,7 @@ fn move_snaps_to_canvas_and_records_smart_guides(cx: &mut gpui_kit::TestAppConte
     // Shift vertical: the column freezes, the vertical
     // guide reports it, and the snap is disabled.
     vcx.simulate_mouse_down(centre, MouseButton::Left, shift);
-    vcx.simulate_mouse_move(
-        at_image(205.0, 250.0),
-        Some(MouseButton::Left),
-        shift,
-    );
+    vcx.simulate_mouse_move(at_image(205.0, 250.0), Some(MouseButton::Left), shift);
     let (bounds, guide, axis) = preview(vcx);
     assert_eq!(guide, None, "a frozen X never snaps");
     assert_eq!(
@@ -918,16 +929,15 @@ fn move_snaps_to_canvas_and_records_smart_guides(cx: &mut gpui_kit::TestAppConte
         ..Modifiers::default()
     };
     vcx.simulate_mouse_down(centre, MouseButton::Left, alt);
-    vcx.simulate_mouse_move(
-        at_image(373.684, 150.0),
-        Some(MouseButton::Left),
-        alt,
-    );
+    vcx.simulate_mouse_move(at_image(373.684, 150.0), Some(MouseButton::Left), alt);
     let (bounds, guide, axis) = preview(vcx);
     assert_eq!(guide, None, "Alt disables the snap");
     assert_eq!(axis, None);
     for (actual, want) in bounds.iter().zip([273.684, 100.0, 473.684, 200.0]) {
-        assert!(close(*actual, want), "unsnapped Alt drag {actual} vs {want}");
+        assert!(
+            close(*actual, want),
+            "unsnapped Alt drag {actual} vs {want}"
+        );
     }
     vcx.simulate_mouse_up(at_image(373.684, 150.0), MouseButton::Left, alt);
     vcx.run_until_parked();
@@ -1019,7 +1029,11 @@ fn canvas_snap_guide_paints_the_legacy_pink() {
                 "the drag starts and snaps"
             );
             let active = state.move_resize().active().expect("drag in flight");
-            assert_eq!(active.align_guide(), Some(px(125.0)), "snapped to the centre");
+            assert_eq!(
+                active.align_guide(),
+                Some(px(125.0)),
+                "snapped to the centre"
+            );
         });
     });
     cx.update_window(any_window, |_, window, app| {
@@ -1082,11 +1096,7 @@ fn manual_marquee_with_stored_compare_uses_view_pane(cx: &mut gpui_kit::TestAppC
     use gpui_kit::{Modifiers, MouseButton, point};
 
     cx.update(init_app);
-    let pages: Rc<Vec<PageView>> = Rc::new(
-        (0..3)
-            .map(|id| blank_page(id, 100.0, 100.0))
-            .collect(),
-    );
+    let pages: Rc<Vec<PageView>> = Rc::new((0..3).map(|id| blank_page(id, 100.0, 100.0)).collect());
     let state = cx.new(|_| ViewerState::new());
 
     let seen_events = Rc::new(RefCell::new(Vec::new()));
@@ -1127,14 +1137,8 @@ fn manual_marquee_with_stored_compare_uses_view_pane(cx: &mut gpui_kit::TestAppC
     // gutter), NOT the compare half pane: the whole point of
     // the forced-View layout.
     let scale = (124.0 - 10.0) / 100.0;
-    let press = point(
-        viewport.origin.x + px(10.0),
-        viewport.origin.y + px(10.0),
-    );
-    let release = point(
-        viewport.origin.x + px(40.0),
-        viewport.origin.y + px(35.0),
-    );
+    let press = point(viewport.origin.x + px(10.0), viewport.origin.y + px(10.0));
+    let release = point(viewport.origin.x + px(40.0), viewport.origin.y + px(35.0));
     vcx.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());
     vcx.simulate_mouse_move(release, Some(MouseButton::Left), Modifiers::default());
     vcx.simulate_mouse_up(release, MouseButton::Left, Modifiers::default());
@@ -1258,7 +1262,11 @@ fn manual_mode_gates_entry_hit_testing_and_chrome(cx: &mut gpui_kit::TestAppCont
     );
     {
         let events = manual_events.borrow();
-        assert_eq!(events.len(), 1, "the entry press became one marquee: {events:?}");
+        assert_eq!(
+            events.len(),
+            1,
+            "the entry press became one marquee: {events:?}"
+        );
         let ManualEvent::SelectionCompleted { mode, spans } = &events[0] else {
             panic!("expected SelectionCompleted, got {:?}", events[0]);
         };
@@ -1464,9 +1472,7 @@ fn light_dark_screenshots_are_deterministic_and_theme_sensitive() {
     // dominance at the tile centres below.
     let page_color_pixels = |img: &image::RgbaImage, rgb: [u8; 3]| -> u64 {
         img.pixels()
-            .filter(|p| {
-                (0..3).all(|c| (i32::from(p[2 - c]) - i32::from(rgb[c])).abs() <= 16)
-            })
+            .filter(|p| (0..3).all(|c| (i32::from(p[2 - c]) - i32::from(rgb[c])).abs() <= 16))
             .count() as u64
     };
     // Device-pixel samples (scale factor 2): page 0 centre
@@ -1551,19 +1557,15 @@ impl gpui_kit::Render for ViewerChromeHost {
         use gpui_kit::component::Theme;
         use gpui_kit::{ParentElement as _, Styled as _, div};
         let background = Theme::global(cx).background;
-        div()
-            .w(px(260.0))
-            .h(px(300.0))
-            .bg(background)
-            .child(
-                ViewerElement::new(
-                    self.pages.clone(),
-                    self.state.clone(),
-                    self.mode,
-                    self.spans.clone(),
-                )
-                .with_selected_entry(self.selected),
+        div().w(px(260.0)).h(px(300.0)).bg(background).child(
+            ViewerElement::new(
+                self.pages.clone(),
+                self.state.clone(),
+                self.mode,
+                self.spans.clone(),
             )
+            .with_selected_entry(self.selected),
+        )
     }
 }
 
@@ -1607,9 +1609,7 @@ fn viewer_chrome_uses_the_brand_accent_not_the_hover_wash() {
     // channels; white handles are swap-invariant. The old
     // handle centres painted `theme.background` (now dark)
     // instead of the legacy white fill.
-    let color = |r: f32, g: f32, b: f32| -> gpui_kit::Hsla {
-        Rgba { r, g, b, a: 1.0 }.into()
-    };
+    let color = |r: f32, g: f32, b: f32| -> gpui_kit::Hsla { Rgba { r, g, b, a: 1.0 }.into() };
     let primary = color(0.0, 1.0, 0.0);
     let accent = color(1.0, 0.0, 1.0);
     let background = color(0.08, 0.08, 0.08);
@@ -1707,9 +1707,8 @@ fn viewer_chrome_uses_the_brand_accent_not_the_hover_wash() {
     // Pure green (0, 255, 0) is R/B-swap-invariant; the
     // legacy OCR marquee keeps its 120 side channels, so the
     // two greens never alias.
-    let brand_green = |c: [u8; 3]| {
-        i32::from(c[1]) > 200 && i32::from(c[0]) < 80 && i32::from(c[2]) < 80
-    };
+    let brand_green =
+        |c: [u8; 3]| i32::from(c[1]) > 200 && i32::from(c[0]) < 80 && i32::from(c[2]) < 80;
     let ocr_green = |c: [u8; 3]| {
         i32::from(c[1]) > 180
             && i32::from(c[0]) > 80
@@ -1736,7 +1735,10 @@ fn viewer_chrome_uses_the_brand_accent_not_the_hover_wash() {
         "resize handle centre is the legacy white fill: {handle:?}"
     );
     let stem = sample(&selection, 250, 34);
-    assert!(brand_green(stem), "rotate stem is the brand accent: {stem:?}");
+    assert!(
+        brand_green(stem),
+        "rotate stem is the brand accent: {stem:?}"
+    );
     let knob = sample(&selection, 250, 18);
     assert!(
         white(knob),
@@ -1882,7 +1884,10 @@ fn rounded_gradient_background_is_not_a_flat_midpoint() {
         red_left != red_right,
         "opposite ends keep opposite R/B dominance: {left:?} vs {right:?}"
     );
-    let grey = |c: [u8; 3]| c.iter().all(|channel| (i32::from(*channel) - 70).abs() <= 8);
+    let grey = |c: [u8; 3]| {
+        c.iter()
+            .all(|channel| (i32::from(*channel) - 70).abs() <= 8)
+    };
     assert!(
         grey(corner),
         "corner outside the background radius keeps the page raster: {corner:?}"
@@ -1984,7 +1989,10 @@ fn empty_text_overlay_still_paints_its_background() {
         [p[0], p[1], p[2]]
     };
     let green = |c: [u8; 3]| c[1] > 180 && c[0] < 100 && c[2] < 100;
-    let grey = |c: [u8; 3]| c.iter().all(|channel| (i32::from(*channel) - 70).abs() <= 8);
+    let grey = |c: [u8; 3]| {
+        c.iter()
+            .all(|channel| (i32::from(*channel) - 70).abs() <= 8)
+    };
     let empty_center = sample(250, 135);
     let whitespace_center = sample(250, 360);
     assert!(
@@ -2023,9 +2031,7 @@ fn empty_text_overlay_still_paints_its_background() {
 /// also prove the empty entry got a placement at all (no
 /// placement, no background).
 #[gpui_kit::test]
-fn empty_and_gradient_overlays_paint_native_background_quads(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn empty_and_gradient_overlays_paint_native_background_quads(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::{Hsla, Rgba, ScaledPixels};
 
     cx.update(init_app);
@@ -2085,8 +2091,7 @@ fn empty_and_gradient_overlays_paint_native_background_quads(
     let solid = quads
         .iter()
         .find(|quad| {
-            quad.background.as_solid() == Some(green)
-                && quad.corner_radii.top_left.as_f32() > 0.0
+            quad.background.as_solid() == Some(green) && quad.corner_radii.top_left.as_f32() > 0.0
         })
         .expect("the empty entry paints a rounded solid background quad");
     assert_eq!(
@@ -2114,7 +2119,11 @@ fn empty_and_gradient_overlays_paint_native_background_quads(
         20.0,
         "4 image px radius at 2.5 tile x 2 window scale"
     );
-    assert_eq!(gradient.bounds, expected(275.0), "the whitespace entry's box");
+    assert_eq!(
+        gradient.bounds,
+        expected(275.0),
+        "the whitespace entry's box"
+    );
 }
 
 /// Acceptance (VW-18 visual gate): an upright background
@@ -2208,10 +2217,7 @@ fn background_gradient_is_smooth_not_banded() {
         previous = current;
     }
     let swing = (side(60) - side(439)).abs();
-    assert!(
-        swing > 300,
-        "the ramp spans the stops ({swing} R/B levels)"
-    );
+    assert!(swing > 300, "the ramp spans the stops ({swing} R/B levels)");
     assert!(
         max_step <= 8,
         "the gradient is a continuous ramp, not 24 hard bands (max adjacent step {max_step})"
@@ -2611,8 +2617,7 @@ fn outline_stroke_halo_rings_glyph_ink() {
     let is_stroke = |p: [u8; 4]| p[0] > 180 && p[2] > 180 && p[1] < 120;
     let mut fill_pixels = 0_u64;
     let mut stroke_pixels = 0_u64;
-    let (mut min_x, mut min_y, mut max_x, mut max_y) =
-        (u32::MAX, u32::MAX, 0_u32, 0_u32);
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (u32::MAX, u32::MAX, 0_u32, 0_u32);
     for y in 50..450 {
         for x in 50..450 {
             let p = shot.get_pixel(x, y);
@@ -2745,9 +2750,7 @@ fn viewer_placeholder_labels_and_failed_tint_are_visible() {
     // black; the failure tint mixes green into that white
     // and the failed label is pure green. Black/white/green
     // read the same in paint or readback order.
-    let color = |r: f32, g: f32, b: f32| -> gpui_kit::Hsla {
-        Rgba { r, g, b, a: 1.0 }.into()
-    };
+    let color = |r: f32, g: f32, b: f32| -> gpui_kit::Hsla { Rgba { r, g, b, a: 1.0 }.into() };
     cx.update(|app| {
         Theme::update(app, |theme| {
             theme.background = color(0.0, 0.0, 0.0);
@@ -2763,29 +2766,28 @@ fn viewer_placeholder_labels_and_failed_tint_are_visible() {
     failed_page.thumb_failed = true;
     let failed_pages = Rc::new(vec![failed_page]);
 
-    let mut capture = |cx: &mut gpui_kit::HeadlessAppContext,
-                       pages: Rc<Vec<PageView>>|
-     -> image::RgbaImage {
-        let state = cx.update(|app| app.new(|_| ViewerState::new()));
-        let window = cx
-            .open_window(size(px(260.0), px(300.0)), move |_window, app| {
-                app.new(|_| ViewerChromeHost {
-                    pages,
-                    state,
-                    mode: ManualToolMode::None,
-                    spans: Rc::new(Vec::new()),
-                    selected: None,
+    let mut capture =
+        |cx: &mut gpui_kit::HeadlessAppContext, pages: Rc<Vec<PageView>>| -> image::RgbaImage {
+            let state = cx.update(|app| app.new(|_| ViewerState::new()));
+            let window = cx
+                .open_window(size(px(260.0), px(300.0)), move |_window, app| {
+                    app.new(|_| ViewerChromeHost {
+                        pages,
+                        state,
+                        mode: ManualToolMode::None,
+                        spans: Rc::new(Vec::new()),
+                        selected: None,
+                    })
                 })
+                .expect("headless viewer window opens");
+            let any_window: gpui_kit::AnyWindowHandle = window.into();
+            cx.update_window(any_window, |_, window, app| {
+                window.render_frame(app);
             })
-            .expect("headless viewer window opens");
-        let any_window: gpui_kit::AnyWindowHandle = window.into();
-        cx.update_window(any_window, |_, window, app| {
-            window.render_frame(app);
-        })
-        .expect("frame renders");
-        cx.capture_screenshot(any_window)
-            .expect("screenshot captures with a renderer")
-    };
+            .expect("frame renders");
+            cx.capture_screenshot(any_window)
+                .expect("screenshot captures with a renderer")
+        };
 
     let loading = capture(&mut cx, loading_pages);
     let failed = capture(&mut cx, failed_pages);
@@ -2805,9 +2807,7 @@ fn viewer_placeholder_labels_and_failed_tint_are_visible() {
     let white = |c: [u8; 3]| c.iter().all(|channel| *channel > 240);
     // White (255) + green (0,255,0) at 18%: (209,255,209);
     // green stays the max channel in either readback order.
-    let tinted = |c: [u8; 3]| {
-        c[1] > 240 && c[0] > 170 && c[0] < 240 && c[2] > 170 && c[2] < 240
-    };
+    let tinted = |c: [u8; 3]| c[1] > 240 && c[0] > 170 && c[0] < 240 && c[2] > 170 && c[2] < 240;
     assert!(
         white(loading_bg),
         "loading tile is the opaque muted surface: {loading_bg:?}"
@@ -2843,10 +2843,7 @@ fn viewer_placeholder_labels_and_failed_tint_are_visible() {
     let failed_ink = ink_box(&failed, &green).expect("Failed to load label paints");
     for (name, ink) in [("loading", loading_ink), ("failed", failed_ink)] {
         let (min_x, min_y, max_x, max_y, count) = ink;
-        assert!(
-            count > 150,
-            "{name} label has visible glyphs: {count} px"
-        );
+        assert!(count > 150, "{name} label has visible glyphs: {count} px");
         assert!(
             max_x - min_x > 60,
             "{name} label spans several glyphs: {min_x}..{max_x}"
@@ -2894,23 +2891,20 @@ impl gpui_kit::Render for ManualBannerHost {
         let recorded = self.recorded.clone();
         let start_recorded = recorded.clone();
         let reset_recorded = recorded.clone();
-        div()
-            .w(px(640.0))
-            .h(px(180.0))
-            .child(ManualBanner::new(
-                self.mode,
-                self.count,
-                self.busy,
-                Rc::new(move |_event, _window, _cx| {
-                    start_recorded.borrow_mut().push("start");
-                }),
-                Rc::new(move |_event, _window, _cx| {
-                    reset_recorded.borrow_mut().push("reset");
-                }),
-                Rc::new(move |_event, _window, _cx| {
-                    recorded.borrow_mut().push("cancel");
-                }),
-            ))
+        div().w(px(640.0)).h(px(180.0)).child(ManualBanner::new(
+            self.mode,
+            self.count,
+            self.busy,
+            Rc::new(move |_event, _window, _cx| {
+                start_recorded.borrow_mut().push("start");
+            }),
+            Rc::new(move |_event, _window, _cx| {
+                reset_recorded.borrow_mut().push("reset");
+            }),
+            Rc::new(move |_event, _window, _cx| {
+                recorded.borrow_mut().push("cancel");
+            }),
+        ))
     }
 }
 
@@ -2931,7 +2925,10 @@ fn manual_banner_draws_legacy_card_and_dispatches(cx: &mut gpui_kit::TestAppCont
         mode: ManualToolMode,
         count: usize,
         busy: bool,
-    ) -> (Rc<RefCell<Vec<&'static str>>>, &'a mut gpui_kit::VisualTestContext) {
+    ) -> (
+        Rc<RefCell<Vec<&'static str>>>,
+        &'a mut gpui_kit::VisualTestContext,
+    ) {
         let recorded: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
         let host_recorded = recorded.clone();
         let (_host, vcx) = cx.add_window_view(move |_, _cx| ManualBannerHost {
@@ -2982,7 +2979,10 @@ fn manual_banner_gates_actions(cx: &mut gpui_kit::TestAppContext) {
         cx: &'a mut gpui_kit::TestAppContext,
         count: usize,
         busy: bool,
-    ) -> (Rc<RefCell<Vec<&'static str>>>, &'a mut gpui_kit::VisualTestContext) {
+    ) -> (
+        Rc<RefCell<Vec<&'static str>>>,
+        &'a mut gpui_kit::VisualTestContext,
+    ) {
         let recorded: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
         let host_recorded = recorded.clone();
         let (_host, vcx) = cx.add_window_view(move |_, _cx| ManualBannerHost {
@@ -3063,14 +3063,12 @@ fn quick_actions_test_menu(
     _cx: &mut gpui_kit::Context<gpui_kit::component::menu::PopupMenu>,
 ) -> gpui_kit::component::menu::PopupMenu {
     use gpui_kit::{InteractiveElement as _, Styled as _, div};
-    menu.item(gpui_kit::component::menu::PopupMenuItem::element(
-        |_, _| {
-            div()
-                .debug_selector(|| QUICK_ACTIONS_TEST_ITEM_SELECTOR.to_string())
-                .w(px(80.0))
-                .h(px(20.0))
-        },
-    ))
+    menu.item(gpui_kit::component::menu::PopupMenuItem::element(|_, _| {
+        div()
+            .debug_selector(|| QUICK_ACTIONS_TEST_ITEM_SELECTOR.to_string())
+            .w(px(80.0))
+            .h(px(20.0))
+    }))
 }
 
 /// Quick-actions host for the VW-05 gate: the production
@@ -3195,10 +3193,22 @@ fn quick_actions_match_the_legacy_column(cx: &mut gpui_kit::TestAppContext) {
     let save_w = QUICK_ACTIONS_SAVE_WIDTH.0 * rem;
     let save_h = QUICK_ACTIONS_SAVE_HEIGHT.0 * rem;
     let at_base = |value: f32| value * 12.0 / rem;
-    assert!(approx(at_base(inset), 12.0), "legacy 12px inset at the 12pt base: {inset}");
-    assert!(approx(at_base(circle), 36.0), "legacy 36px circles: {circle}");
-    assert!(approx(at_base(save_w), 84.0), "legacy 84px Save chip: {save_w}");
-    assert!(approx(at_base(save_h), 32.0), "legacy 32px Save chip: {save_h}");
+    assert!(
+        approx(at_base(inset), 12.0),
+        "legacy 12px inset at the 12pt base: {inset}"
+    );
+    assert!(
+        approx(at_base(circle), 36.0),
+        "legacy 36px circles: {circle}"
+    );
+    assert!(
+        approx(at_base(save_w), 84.0),
+        "legacy 84px Save chip: {save_w}"
+    );
+    assert!(
+        approx(at_base(save_h), 32.0),
+        "legacy 32px Save chip: {save_h}"
+    );
     assert!(approx(at_base(gap), 8.0), "legacy 8px gap: {gap}");
 
     let column = vcx
@@ -3270,7 +3280,8 @@ fn quick_actions_match_the_legacy_column(cx: &mut gpui_kit::TestAppContext) {
         "the column sits the legacy 12px above the pane bottom"
     );
 
-    let click = |vcx: &mut gpui_kit::VisualTestContext, target: gpui_kit::Point<gpui_kit::Pixels>| {
+    let click = |vcx: &mut gpui_kit::VisualTestContext,
+                 target: gpui_kit::Point<gpui_kit::Pixels>| {
         vcx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
         vcx.run_until_parked();
@@ -3516,9 +3527,7 @@ fn quick_actions_paint_current_pane_only() {
     let page_white = |c: [u8; 3]| c.iter().all(|channel| *channel > 230);
     // The 70% dark chrome over the white page composites to a
     // stable mid grey (R/B-swap invariant: all channels close).
-    let dark_chip = |c: [u8; 3]| {
-        c.iter().all(|channel| *channel > 60 && *channel < 160)
-    };
+    let dark_chip = |c: [u8; 3]| c.iter().all(|channel| *channel > 60 && *channel < 160);
 
     // Original pane: the page raster, no quick actions.
     let original = sample(&compare, 20.0, top_y);
@@ -3644,30 +3653,29 @@ fn selection_outline_is_rounded_two_px_and_hides_with_editing() {
         page
     };
 
-    let mut capture = |cx: &mut gpui_kit::HeadlessAppContext,
-                       hide_text: bool|
-     -> image::RgbaImage {
-        let pages = Rc::new(vec![page(hide_text)]);
-        let state = cx.update(|app| app.new(|_| ViewerState::new()));
-        let window = cx
-            .open_window(size(px(260.0), px(300.0)), move |_window, app| {
-                app.new(|_| ViewerChromeHost {
-                    pages,
-                    state,
-                    mode: ManualToolMode::None,
-                    spans: Rc::new(Vec::new()),
-                    selected: Some(EntryId(1)),
+    let mut capture =
+        |cx: &mut gpui_kit::HeadlessAppContext, hide_text: bool| -> image::RgbaImage {
+            let pages = Rc::new(vec![page(hide_text)]);
+            let state = cx.update(|app| app.new(|_| ViewerState::new()));
+            let window = cx
+                .open_window(size(px(260.0), px(300.0)), move |_window, app| {
+                    app.new(|_| ViewerChromeHost {
+                        pages,
+                        state,
+                        mode: ManualToolMode::None,
+                        spans: Rc::new(Vec::new()),
+                        selected: Some(EntryId(1)),
+                    })
                 })
+                .expect("headless viewer window opens");
+            let any_window: gpui_kit::AnyWindowHandle = window.into();
+            cx.update_window(any_window, |_, window, app| {
+                window.render_frame(app);
             })
-            .expect("headless viewer window opens");
-        let any_window: gpui_kit::AnyWindowHandle = window.into();
-        cx.update_window(any_window, |_, window, app| {
-            window.render_frame(app);
-        })
-        .expect("frame renders");
-        cx.capture_screenshot(any_window)
-            .expect("screenshot captures with a renderer")
-    };
+            .expect("frame renders");
+            cx.capture_screenshot(any_window)
+                .expect("screenshot captures with a renderer")
+        };
 
     let selected = capture(&mut cx, false);
     let editing = capture(&mut cx, true);
@@ -3680,9 +3688,8 @@ fn selection_outline_is_rounded_two_px_and_hides_with_editing() {
         // Un-swap BGRA readback into paint order (diagnostics only).
         [p[2], p[1], p[0]]
     };
-    let brand_green = |c: [u8; 3]| {
-        i32::from(c[1]) > 200 && i32::from(c[0]) < 80 && i32::from(c[2]) < 80
-    };
+    let brand_green =
+        |c: [u8; 3]| i32::from(c[1]) > 200 && i32::from(c[0]) < 80 && i32::from(c[2]) < 80;
     let white = |c: [u8; 3]| c.iter().all(|channel| *channel > 230);
 
     // Straight bottom edge: a 2px centered stroke spans logical
@@ -3706,13 +3713,8 @@ fn selection_outline_is_rounded_two_px_and_hides_with_editing() {
     // diagonal around device (64..72) - outside the 8px handle
     // square - while the pre-fix sharp quad kept that interior at
     // the background fill, never the accent.
-    let arc_green = (64..=72).any(|offset| {
-        brand_green(sample(&selected, offset, offset))
-    });
-    assert!(
-        arc_green,
-        "the outline follows the rounded background path"
-    );
+    let arc_green = (64..=72).any(|offset| brand_green(sample(&selected, offset, offset)));
+    assert!(arc_green, "the outline follows the rounded background path");
 
     // Handles: the NW square is brand-accent framed with the legacy
     // white centre (VW-03), while the entry is idle. Device 43 is
@@ -3723,7 +3725,10 @@ fn selection_outline_is_rounded_two_px_and_hides_with_editing() {
         "idle selection paints the accent handle frame: {handle_frame:?}"
     );
     let handle = sample(&selected, 50, 50);
-    assert!(white(handle), "idle selection paints the white handle: {handle:?}");
+    assert!(
+        white(handle),
+        "idle selection paints the white handle: {handle:?}"
+    );
 
     // Inline editing: the canvas hides the outline and every
     // decoration (legacy hide_text early return).

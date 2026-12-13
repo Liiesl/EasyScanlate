@@ -143,11 +143,7 @@ pub(crate) fn entry_menu(
 /// project_editor Actions through the viewer focus;
 /// disabled on an empty project, mirroring the
 /// command policy.
-pub(crate) fn save_menu(
-    menu: PopupMenu,
-    has_images: bool,
-    viewer_focus: FocusHandle,
-) -> PopupMenu {
+pub(crate) fn save_menu(menu: PopupMenu, has_images: bool, viewer_focus: FocusHandle) -> PopupMenu {
     menu.accessibility_label("Save")
         .action_context(viewer_focus)
         .menu_with_disabled("Save Project", Box::new(SaveProject), !has_images)

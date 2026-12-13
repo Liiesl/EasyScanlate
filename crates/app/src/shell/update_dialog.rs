@@ -33,8 +33,8 @@
 //! waits in the flow and opens once the surface clears.
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogFooter, DialogId};
 use gpui_kit::component::progress::Progress;
@@ -217,7 +217,10 @@ pub(crate) fn show_update_dialog(
             .flex_col()
             .gap_3()
             .debug_selector(|| UPDATE_BODY_SELECTOR.to_string())
-            .child(version_line(&snap.current_version, snap.descriptor.as_ref()));
+            .child(version_line(
+                &snap.current_version,
+                snap.descriptor.as_ref(),
+            ));
         if let Some(notes) = snap.descriptor.as_ref().and_then(|d| d.notes.as_ref()) {
             let body = short_notes(notes);
             if !body.is_empty() {
@@ -249,11 +252,9 @@ pub(crate) fn show_update_dialog(
                             .flex()
                             .gap_2()
                             .items_center()
-                            .child(
-                                div().flex_1().child(
-                                    Progress::new("shell-update-progress").value(*progress as f32),
-                                ),
-                            )
+                            .child(div().flex_1().child(
+                                Progress::new("shell-update-progress").value(*progress as f32),
+                            ))
                             .child(
                                 div()
                                     .w(px(42.))
@@ -319,11 +320,9 @@ pub(crate) fn show_update_dialog(
                 UpdatePhase::Available => {
                     let on_download =
                         move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
-                            let _ = flow_primary
-                                .downgrade()
-                                .update(cx, |flow, cx| {
-                                    flow.start_download(cx);
-                                });
+                            let _ = flow_primary.downgrade().update(cx, |flow, cx| {
+                                flow.start_download(cx);
+                            });
                         };
                     footer = footer.child(
                         Button::new("shell-update-download")
@@ -335,11 +334,9 @@ pub(crate) fn show_update_dialog(
                 UpdatePhase::Downloading { .. } => {
                     let on_cancel =
                         move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
-                            let _ = flow_cancel_download
-                                .downgrade()
-                                .update(cx, |flow, cx| {
-                                    flow.cancel_download(cx);
-                                });
+                            let _ = flow_cancel_download.downgrade().update(cx, |flow, cx| {
+                                flow.cancel_download(cx);
+                            });
                         };
                     footer = footer.child(
                         Button::new("shell-update-cancel")
@@ -352,11 +349,9 @@ pub(crate) fn show_update_dialog(
                 UpdatePhase::ReadyToRestart => {
                     let on_apply =
                         move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
-                            let _ = flow_primary
-                                .downgrade()
-                                .update(cx, |flow, cx| {
-                                    flow.start_apply(cx);
-                                });
+                            let _ = flow_primary.downgrade().update(cx, |flow, cx| {
+                                flow.start_apply(cx);
+                            });
                         };
                     footer = footer.child(
                         Button::new("shell-update-apply")
@@ -592,7 +587,10 @@ mod tests {
             version_line("", Some(&descriptor)),
             "v1.2.0 is ready to download."
         );
-        assert_eq!(version_line("1.1.0", None), "A new version is ready to download.");
+        assert_eq!(
+            version_line("1.1.0", None),
+            "A new version is ready to download."
+        );
     }
 
     #[test]
@@ -632,7 +630,7 @@ mod tests {
         let mut vcx = VisualTestContext::from_window(handle, cx);
         let flow = harness.read_with(cx, |harness, _cx| harness.flow.clone());
 
-        vcx.update(|window, cx|window.render_frame(cx));
+        vcx.update(|window, cx| window.render_frame(cx));
         vcx.update(|window, cx| {
             show_update_dialog(window, cx, flow.clone());
         });

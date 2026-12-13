@@ -10,8 +10,8 @@ use neverliie_iced_widgets::title_bar::{FrameAction, NativeFrame};
 use easyscanlate_model::{EntryId, EntryStyle, ModelEvent, NewEntry, ProfileId};
 #[cfg(feature = "ocr")]
 use easyscanlate_ocr::{self as ocr_engine};
-use easyscanlate_settings::StylePresets;
 use easyscanlate_page_decode::{DecodedPage, Tier};
+use easyscanlate_settings::StylePresets;
 use easyscanlate_ui::translation as ui_translation;
 use easyscanlate_ui::{
     ConnectModal,

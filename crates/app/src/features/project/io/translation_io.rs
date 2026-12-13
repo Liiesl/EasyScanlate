@@ -145,10 +145,7 @@ pub(crate) fn export_default_filename(title: &str, profile_name: &str) -> String
 /// Serialize one profile's lines to the exchange XML
 /// (blocking-free pure step; callers run file IO
 /// off-thread).
-pub(crate) fn serialize_export(
-    profile: &str,
-    lines: &[TranslationLine],
-) -> Result<String, String> {
+pub(crate) fn serialize_export(profile: &str, lines: &[TranslationLine]) -> Result<String, String> {
     to_xml_string(profile, lines)
 }
 
@@ -166,10 +163,7 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// a failed export never truncates an existing file.
 fn write_file_atomically(dest: &Path, bytes: &[u8]) -> Result<(), String> {
     let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(
-        ".easyscanlate-export-{}-{n}.xml",
-        std::process::id()
-    );
+    let tmp_name = format!(".easyscanlate-export-{}-{n}.xml", std::process::id());
     let tmp = match dest.parent() {
         Some(parent) => parent.join(tmp_name),
         None => PathBuf::from(tmp_name),
@@ -192,8 +186,7 @@ fn write_file_atomically(dest: &Path, bytes: &[u8]) -> Result<(), String> {
                     }
                 }
             } else {
-                std::fs::rename(&tmp, dest)
-                    .map_err(|e| format!("write {}: {e}", dest.display()))
+                std::fs::rename(&tmp, dest).map_err(|e| format!("write {}: {e}", dest.display()))
             }
         });
     if result.is_err() {
@@ -431,8 +424,8 @@ fn export_snapshot(
     if total == 0 {
         return Err("Run OCR first.".to_string());
     }
-    let (profile_name, lines) = collect_lines(project, pid)
-        .ok_or_else(|| "Export failed: profile is gone.".to_string())?;
+    let (profile_name, lines) =
+        collect_lines(project, pid).ok_or_else(|| "Export failed: profile is gone.".to_string())?;
     if lines.is_empty() {
         return Err("Run OCR first.".to_string());
     }
@@ -604,7 +597,9 @@ pub(crate) fn pick_and_export_translation(
         (resolved, title)
     };
     let Some((_pid, profile_name, total, _translated)) = pid_name_total else {
-        let _ = model.update(cx, |model, cx| model.set_status("Open a project first.", cx));
+        let _ = model.update(cx, |model, cx| {
+            model.set_status("Open a project first.", cx)
+        });
         return;
     };
     if total == 0 {
@@ -639,11 +634,7 @@ pub(crate) fn pick_and_export_translation(
         let dest_for_write = dest.clone();
         let result = cx
             .background_spawn(async move {
-                write_export_to_disk(
-                    &dest_for_write,
-                    &snapshot.profile_name,
-                    &snapshot.lines,
-                )
+                write_export_to_disk(&dest_for_write, &snapshot.profile_name, &snapshot.lines)
             })
             .await;
         let _ = weak.update(cx, |model, cx| {
@@ -696,10 +687,9 @@ mod tests {
     use gpui_kit::{AppContext as _, TestAppContext};
 
     use super::{
-        ExportSnapshot, apply_import, collect_lines, export_default_filename,
-        export_snapshot, export_translation_to, import_status, import_translation_from,
-        plan_import, read_import_from_disk, resolve_export_profile, sanitize_filename,
-        write_export_to_disk,
+        ExportSnapshot, apply_import, collect_lines, export_default_filename, export_snapshot,
+        export_translation_to, import_status, import_translation_from, plan_import,
+        read_import_from_disk, resolve_export_profile, sanitize_filename, write_export_to_disk,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
@@ -779,8 +769,18 @@ mod tests {
         assert_eq!(
             line_fields(&lines),
             vec![
-                (ids[0].0, "page-1.png".to_string(), "first ocr".to_string(), "first translated".to_string()),
-                (ids[2].0, "page-2.png".to_string(), "third ocr".to_string(), "third ocr".to_string()),
+                (
+                    ids[0].0,
+                    "page-1.png".to_string(),
+                    "first ocr".to_string(),
+                    "first translated".to_string()
+                ),
+                (
+                    ids[2].0,
+                    "page-2.png".to_string(),
+                    "third ocr".to_string(),
+                    "third ocr".to_string()
+                ),
             ],
             "deleted entry hidden, OCR fallback where no delta"
         );
@@ -815,7 +815,11 @@ mod tests {
         assert_eq!(sanitize_filename(&long).len(), 80);
         let unicode = "é".repeat(100);
         let sanitized = sanitize_filename(&unicode);
-        assert!(sanitized.len() <= 80, "byte cap respected: {}", sanitized.len());
+        assert!(
+            sanitized.len() <= 80,
+            "byte cap respected: {}",
+            sanitized.len()
+        );
         assert_eq!(
             export_default_filename("My Chapter!", "EN (auto)"),
             "My_Chapter__EN__auto_.xml"
@@ -829,10 +833,8 @@ mod tests {
     fn export_file_round_trips_through_disk() {
         let dir = temp_dir("roundtrip");
         let (mut project, ids, en_id, _original) = sample_project();
-        let _special = project.set_translation_with_event(
-            ids[2],
-            Some("Tom & \"Jerry\" <tag> 'quoted'".to_string()),
-        );
+        let _special = project
+            .set_translation_with_event(ids[2], Some("Tom & \"Jerry\" <tag> 'quoted'".to_string()));
         let (name, lines) = collect_lines(&project, en_id).expect("collect");
         let dest = dir.join("EN.xml");
 
@@ -863,8 +865,9 @@ mod tests {
             vec![(7, String::new(), String::new(), "hello".to_string())]
         );
 
-        let err = super::parse_import("<translation-export><line entry_id=\"1\"/></translation-export>")
-            .expect_err("missing profile must fail");
+        let err =
+            super::parse_import("<translation-export><line entry_id=\"1\"/></translation-export>")
+                .expect_err("missing profile must fail");
         assert!(err.contains("profile"), "validation reported: {err}");
     }
 
@@ -883,7 +886,8 @@ mod tests {
         let plan = plan_import(&project, "FileProfile", &lines, Some(en_id), "  ").expect("plan");
         assert_eq!(plan.target_name, "EN");
 
-        let plan = plan_import(&project, "FileProfile", &lines, ProfileId(999).into(), "").expect("plan");
+        let plan =
+            plan_import(&project, "FileProfile", &lines, ProfileId(999).into(), "").expect("plan");
         assert_eq!(plan.target_name, "FileProfile");
 
         let err = plan_import(&project, "", &lines, None, " ").expect_err("empty name refused");
@@ -924,7 +928,14 @@ mod tests {
         );
     }
 
-    fn model_with_sample(cx: &mut TestAppContext) -> (gpui_kit::Entity<ProjectModel>, Vec<EntryId>, ProfileId, ProfileId) {
+    fn model_with_sample(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui_kit::Entity<ProjectModel>,
+        Vec<EntryId>,
+        ProfileId,
+        ProfileId,
+    ) {
         let (project, ids, en_id, original_id) = sample_project();
         let model = cx.new(|_| ProjectModel::new(project));
         (model, ids, en_id, original_id)
@@ -945,7 +956,10 @@ mod tests {
         cx.run_until_parked();
         model.update(cx, |model, _cx| {
             assert!(
-                model.status().as_str().starts_with("Exported 3 line(s) of “EN” to "),
+                model
+                    .status()
+                    .as_str()
+                    .starts_with("Exported 3 line(s) of “EN” to "),
                 "legacy success status: {}",
                 model.status()
             );
@@ -1046,14 +1060,10 @@ mod tests {
             super::super::save_as_to(target_model.clone(), mmtl_dest.clone(), Vec::new(), cx)
         });
         cx.run_until_parked();
-        let loaded = super::super::mmtl::load_project_from_disk(&mmtl_dest)
-            .expect("reopen saved .mmtl");
-        let reopened_ids: Vec<EntryId> = loaded
-            .project
-            .all_entries()
-            .iter()
-            .map(|e| e.id)
-            .collect();
+        let loaded =
+            super::super::mmtl::load_project_from_disk(&mmtl_dest).expect("reopen saved .mmtl");
+        let reopened_ids: Vec<EntryId> =
+            loaded.project.all_entries().iter().map(|e| e.id).collect();
         assert_eq!(reopened_ids, target_ids);
         assert_eq!(
             loaded.project.display_text_for(target_ids[0]),
@@ -1095,9 +1105,7 @@ mod tests {
         // Fresh entity over the same pure project shape,
         // original profile selected.
         let model = cx.new(|_| ProjectModel::new(project));
-        cx.update(|cx| {
-            import_translation_from(model.clone(), None, String::new(), xml_path, cx)
-        });
+        cx.update(|cx| import_translation_from(model.clone(), None, String::new(), xml_path, cx));
         cx.run_until_parked();
         model.update(cx, |model, _cx| {
             let project = model.project();
@@ -1107,13 +1115,20 @@ mod tests {
                 .find(|p| p.id == original_id)
                 .expect("original exists");
             for id in &ids {
-                assert_eq!(original.translation_of(*id), None, "original never holds deltas");
+                assert_eq!(
+                    original.translation_of(*id),
+                    None,
+                    "original never holds deltas"
+                );
             }
             let selected = project.profiles.selected();
             assert_ne!(selected.id, original_id, "fork is selected");
             assert_eq!(selected.translation_of(ids[0]), Some("forked text 0"));
             assert!(
-                model.status().as_str().contains("forked from “Default” into"),
+                model
+                    .status()
+                    .as_str()
+                    .contains("forked from “Default” into"),
                 "fork note in status: {}",
                 model.status()
             );
@@ -1133,13 +1148,7 @@ mod tests {
         let (model, ids, _en, _original) = model_with_sample(cx);
 
         cx.update(|cx| {
-            import_translation_from(
-                model.clone(),
-                None,
-                String::new(),
-                dir.join("gone.xml"),
-                cx,
-            )
+            import_translation_from(model.clone(), None, String::new(), dir.join("gone.xml"), cx)
         });
         cx.run_until_parked();
         model.update(cx, |model, _cx| {
@@ -1149,14 +1158,15 @@ mod tests {
                 model.status()
             );
             assert!(!model.is_dirty());
-            assert_eq!(model.project().display_text_for(ids[0]), Some("first translated"));
+            assert_eq!(
+                model.project().display_text_for(ids[0]),
+                Some("first translated")
+            );
         });
 
         let bad = dir.join("bad.xml");
         std::fs::write(&bad, "not xml at all").expect("write malformed fixture");
-        cx.update(|cx| {
-            import_translation_from(model.clone(), None, String::new(), bad, cx)
-        });
+        cx.update(|cx| import_translation_from(model.clone(), None, String::new(), bad, cx));
         cx.run_until_parked();
         model.update(cx, |model, _cx| {
             assert!(
@@ -1165,7 +1175,10 @@ mod tests {
                 model.status()
             );
             assert!(!model.is_dirty());
-            assert_eq!(model.project().display_text_for(ids[0]), Some("first translated"));
+            assert_eq!(
+                model.project().display_text_for(ids[0]),
+                Some("first translated")
+            );
         });
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1240,9 +1253,7 @@ mod tests {
         let mut vcx = open_host(cx);
         let (model, _ids, _en, _original) = model_with_sample(&mut vcx);
 
-        vcx.update(|_, cx| {
-            export_translation_to(model.clone(), None, bad.clone(), cx)
-        });
+        vcx.update(|_, cx| export_translation_to(model.clone(), None, bad.clone(), cx));
         render_dialog(&mut vcx);
         assert!(
             vcx.debug_bounds(ERROR_MESSAGE_SELECTOR).is_some(),

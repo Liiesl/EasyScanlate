@@ -18,8 +18,8 @@
 pub(crate) mod create;
 pub(crate) mod dialog;
 pub(crate) mod drop_zone;
-pub(crate) mod intake;
 pub(crate) mod inputs;
+pub(crate) mod intake;
 pub(crate) mod language;
 pub(crate) mod series;
 pub(crate) mod summary;

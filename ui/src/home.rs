@@ -289,16 +289,11 @@ fn home_series_editor<'a>(name: &'a str) -> Element<'a, UiEvent> {
                 .size(scale::s(12.0))
                 .width(FillLength)
                 .style(home_input_style),
-            button(
-                text("Add")
-                    .size(scale::s(12.0))
-                    .width(FillLength)
-                    .center()
-            )
-            .padding(scale::s(6.0))
-            .width(Length::Fixed(scale::s(64.0)))
-            .style(crate::panel::button_style)
-            .on_press(UiEvent::HomeSeriesCreateConfirm),
+            button(text("Add").size(scale::s(12.0)).width(FillLength).center())
+                .padding(scale::s(6.0))
+                .width(Length::Fixed(scale::s(64.0)))
+                .style(crate::panel::button_style)
+                .on_press(UiEvent::HomeSeriesCreateConfirm),
             button(
                 text("Cancel")
                     .size(scale::s(12.0))

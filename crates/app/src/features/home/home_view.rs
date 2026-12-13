@@ -746,10 +746,9 @@ impl HomeView {
                     )))
                 }
             }
-            _ => self.set_focus_target(Some(selection_stop(
-                &self.selection,
-                self.series_collapsed,
-            ))),
+            _ => {
+                self.set_focus_target(Some(selection_stop(&self.selection, self.series_collapsed)))
+            }
         }
     }
 
@@ -766,10 +765,7 @@ impl HomeView {
         if stops.contains(&target) {
             return false;
         }
-        self.set_focus_target(Some(selection_stop(
-            &self.selection,
-            self.series_collapsed,
-        )))
+        self.set_focus_target(Some(selection_stop(&self.selection, self.series_collapsed)))
     }
 
     /// Select the Recent filter. Same-selection is a no-op (no
@@ -798,9 +794,7 @@ impl HomeView {
     /// when the group collapses over it.
     pub(crate) fn toggle_series_collapsed(&mut self, cx: &mut Context<Self>) {
         self.series_collapsed = !self.series_collapsed;
-        if self.series_collapsed
-            && matches!(self.focus_target, Some(HomeFocusTarget::Series(_)))
-        {
+        if self.series_collapsed && matches!(self.focus_target, Some(HomeFocusTarget::Series(_))) {
             self.set_focus_target(Some(HomeFocusTarget::SeriesGroup));
         }
         cx.notify();
@@ -811,8 +805,7 @@ impl HomeView {
     /// no-op apart from the focus move.
     pub(crate) fn select_project(&mut self, path: SharedString, cx: &mut Context<Self>) {
         let changed = self.set_selected_path(Some(path.clone()));
-        let focus_changed =
-            self.set_focus_target(Some(HomeFocusTarget::Project(path)));
+        let focus_changed = self.set_focus_target(Some(HomeFocusTarget::Project(path)));
         if changed || focus_changed {
             cx.notify();
         }
@@ -894,10 +887,7 @@ impl HomeView {
         }
         if self.open_project_path(&path, cx) {
             window.push_notification(
-                Notification::success(format!(
-                    "Opening {}",
-                    project_display_name(path.as_ref())
-                )),
+                Notification::success(format!("Opening {}", project_display_name(path.as_ref()))),
                 cx,
             );
             true
@@ -1035,11 +1025,7 @@ impl HomeView {
     /// A blank name keeps the editor open with an error (the one
     /// deliberate deviation from legacy, which silently ignored it;
     /// the New Project picker surfaces the same feedback).
-    pub(crate) fn confirm_series_create(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn confirm_series_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.series_creating.clone() else {
             return;
         };
@@ -1059,11 +1045,7 @@ impl HomeView {
 
     /// Discard the inline draft and keep the rows' series as they were
     /// (legacy `HomeSeriesCancel`).
-    pub(crate) fn cancel_series_create(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn cancel_series_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.series_creating.clone() else {
             return;
         };
@@ -1089,18 +1071,17 @@ impl HomeView {
         if self.series_input.is_some() {
             return;
         }
-        let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("New series name\u{2026}")
-        });
-        let subscription = cx.subscribe_in(
-            &input,
-            window,
-            |this, _input, event, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.confirm_series_create(window, cx),
-                InputEvent::Change => this.clear_series_error(cx),
-                _ => {}
-            },
-        );
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("New series name\u{2026}"));
+        let subscription =
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, _input, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.confirm_series_create(window, cx),
+                    InputEvent::Change => this.clear_series_error(cx),
+                    _ => {}
+                },
+            );
         self.series_input = Some(input);
         self._series_input_subscription = Some(subscription);
     }
@@ -1128,10 +1109,7 @@ impl HomeView {
     ) -> bool {
         match reveal_in_explorer(path.as_ref()) {
             Ok(()) => {
-                window.push_notification(
-                    Notification::success("Revealed in file manager"),
-                    cx,
-                );
+                window.push_notification(Notification::success("Revealed in file manager"), cx);
                 true
             }
             Err(error) => {
@@ -1160,12 +1138,8 @@ impl HomeView {
         let rows = self.snapshot.visible_rows(&self.selection);
         let stops = focus_stops(&self.snapshot, self.series_collapsed, &rows);
         let fallback = selection_stop(&self.selection, self.series_collapsed);
-        let Some(target) = move_in_stops(
-            &stops,
-            self.focus_target.as_ref(),
-            &fallback,
-            movement,
-        ) else {
+        let Some(target) = move_in_stops(&stops, self.focus_target.as_ref(), &fallback, movement)
+        else {
             return;
         };
         self.apply_focus_target(target, cx);
@@ -1362,11 +1336,7 @@ impl HomeView {
     /// `home_series_editor`): label, the retained name input, Add and
     /// Cancel, and any validation error below. Value-like element;
     /// HomeView owns the input entity and every piece of state.
-    fn render_series_editor(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_series_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(input) = self.series_input.clone() else {
             return div().into_any_element();
         };
@@ -1404,13 +1374,11 @@ impl HomeView {
                                 this.confirm_series_create(window, cx);
                             })),
                     )
-                    .child(
-                        Button::new("home-series-cancel")
-                            .label("Cancel")
-                            .on_click(cx.listener(|this, _event, window, cx| {
-                                this.cancel_series_create(window, cx);
-                            })),
-                    ),
+                    .child(Button::new("home-series-cancel").label("Cancel").on_click(
+                        cx.listener(|this, _event, window, cx| {
+                            this.cancel_series_create(window, cx);
+                        }),
+                    )),
             );
         let mut editor = div()
             .id(SERIES_EDITOR_ID)
@@ -1509,22 +1477,21 @@ impl HomeView {
                                     cx,
                                 )
                             });
-                            let subscription = cx.subscribe_in(
-                                &cell,
-                                window,
-                                |this, _cell, event, window, cx| match event {
-                                    SeriesCellEvent::Changed { path, series } => {
-                                        this.apply_series_change(
-                                            path.clone(),
-                                            series.clone(),
-                                            cx,
-                                        );
+                            let subscription =
+                                cx.subscribe_in(&cell, window, |this, _cell, event, window, cx| {
+                                    match event {
+                                        SeriesCellEvent::Changed { path, series } => {
+                                            this.apply_series_change(
+                                                path.clone(),
+                                                series.clone(),
+                                                cx,
+                                            );
+                                        }
+                                        SeriesCellEvent::CreateRequested { path } => {
+                                            this.start_series_create(path.clone(), window, cx);
+                                        }
                                     }
-                                    SeriesCellEvent::CreateRequested { path } => {
-                                        this.start_series_create(path.clone(), window, cx);
-                                    }
-                                },
-                            );
+                                });
                             self.series_cells.insert(path.clone(), cell.clone());
                             self.series_cell_subscriptions
                                 .insert(path.clone(), subscription);
@@ -1667,11 +1634,10 @@ impl Render for HomeView {
                 .into_iter()
                 .map(|name| {
                     let item_name = name.clone();
-                    let handler: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> = Rc::new(
-                        cx.listener(move |this, _event, _window, cx| {
+                    let handler: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
+                        Rc::new(cx.listener(move |this, _event, _window, cx| {
                             this.select_series(name.clone(), cx);
-                        }),
-                    );
+                        }));
                     (item_name, handler)
                 })
                 .collect();
@@ -1695,9 +1661,8 @@ impl Render for HomeView {
         // the root handle holds focus (sidebar stops sync focus
         // there); the selected filter's own highlight covers
         // the Recent/Series stops.
-        let series_group_focused =
-            matches!(self.focus_target, Some(HomeFocusTarget::SeriesGroup))
-                && self.focus_handle.is_focused(window);
+        let series_group_focused = matches!(self.focus_target, Some(HomeFocusTarget::SeriesGroup))
+            && self.focus_handle.is_focused(window);
         div()
             .id(HOME_VIEW_ID)
             .track_focus(&self.focus_handle)
@@ -1734,17 +1699,17 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use crate::features::home::series_cell::CREATE_SERIES_SELECTOR;
     use super::{
-        FocusMove, HomeEvent, HomeFocusTarget, HomeListState, HomeSelection, HomeSnapshot,
-        HomeView, HOME_LIST_SCROLLBAR_SELECTOR, HOME_LIST_SCROLL_SELECTOR, RECENT_LIMIT,
+        FocusMove, HOME_LIST_SCROLL_SELECTOR, HOME_LIST_SCROLLBAR_SELECTOR, HomeEvent,
+        HomeFocusTarget, HomeListState, HomeSelection, HomeSnapshot, HomeView, RECENT_LIMIT,
         SERIES_EDITOR_SELECTOR, SERIES_LIMIT,
     };
+    use crate::features::home::series_cell::CREATE_SERIES_SELECTOR;
     use easyscanlate_settings::RecentProject;
     use easyscanlate_settings::series::TrackedProject;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, MouseButton, Modifiers, ScrollDelta, ScrollEvent, TestAppContext,
+        AppContext as _, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext,
         VisualTestContext, point, px,
     };
 
@@ -1897,9 +1862,14 @@ mod tests {
             .map(|ix| tracked(&format!("C:/books/s{ix}.mmtl"), Some("S"), ix as i64))
             .collect();
         let snapshot = HomeSnapshot::new(recents, items);
-        assert_eq!(snapshot.visible_rows(&HomeSelection::Recent).len(), RECENT_LIMIT);
         assert_eq!(
-            snapshot.visible_rows(&HomeSelection::Series("S".into())).len(),
+            snapshot.visible_rows(&HomeSelection::Recent).len(),
+            RECENT_LIMIT
+        );
+        assert_eq!(
+            snapshot
+                .visible_rows(&HomeSelection::Series("S".into()))
+                .len(),
             SERIES_LIMIT
         );
     }
@@ -1936,7 +1906,11 @@ mod tests {
     fn empty_snapshot_has_no_rows_for_either_selection() {
         let snapshot = HomeSnapshot::default();
         assert!(snapshot.visible_rows(&HomeSelection::Recent).is_empty());
-        assert!(snapshot.visible_rows(&HomeSelection::Series("Solo".into())).is_empty());
+        assert!(
+            snapshot
+                .visible_rows(&HomeSelection::Series("Solo".into()))
+                .is_empty()
+        );
     }
 
     /// Snapshot refresh and stable path identity (acceptance): an
@@ -1957,7 +1931,10 @@ mod tests {
         // Identical snapshot: no change, no notify decision.
         let changed = view.update(cx, |home, cx| home.apply_snapshot(sample_snapshot(), cx));
         assert!(!changed);
-        assert_eq!(view.read_with(cx, |home, _| home.selected_path().cloned()), Some("C:/books/alpha.mmtl".into()));
+        assert_eq!(
+            view.read_with(cx, |home, _| home.selected_path().cloned()),
+            Some("C:/books/alpha.mmtl".into())
+        );
         assert_eq!(
             view.read_with(cx, |home, _| home.selection().clone()),
             HomeSelection::Series("A Series".into())
@@ -1980,7 +1957,10 @@ mod tests {
         );
         let changed = view.update(cx, |home, cx| home.apply_snapshot(reordered, cx));
         assert!(changed, "the snapshot itself changed");
-        assert_eq!(view.read_with(cx, |home, _| home.selected_path().cloned()), Some("C:/books/alpha.mmtl".into()));
+        assert_eq!(
+            view.read_with(cx, |home, _| home.selected_path().cloned()),
+            Some("C:/books/alpha.mmtl".into())
+        );
         assert_eq!(
             view.read_with(cx, |home, _| home.selection().clone()),
             HomeSelection::Series("A Series".into())
@@ -1994,8 +1974,14 @@ mod tests {
         );
         let changed = view.update(cx, |home, cx| home.apply_snapshot(shrunk, cx));
         assert!(changed);
-        assert_eq!(view.read_with(cx, |home, _| home.selection().clone()), HomeSelection::Recent);
-        assert_eq!(view.read_with(cx, |home, _| home.selected_path().cloned()), None);
+        assert_eq!(
+            view.read_with(cx, |home, _| home.selection().clone()),
+            HomeSelection::Recent
+        );
+        assert_eq!(
+            view.read_with(cx, |home, _| home.selected_path().cloned()),
+            None
+        );
     }
 
     #[gpui_kit::test]
@@ -2004,19 +1990,24 @@ mod tests {
         // precedent); the empty snapshot proves the empty state
         // renders - no recents, no series, no rows.
         cx.update(crate::bootstrap::init_app);
-        let (view, cx) = cx.add_window_view(|_window, cx| HomeView::with_snapshot(HomeSnapshot::default(), cx));
+        let (view, cx) =
+            cx.add_window_view(|_window, cx| HomeView::with_snapshot(HomeSnapshot::default(), cx));
         cx.update(|window, cx| window.render_frame(cx));
         assert_eq!(
             view.read_with(cx, |home, _| home.selection().clone()),
             HomeSelection::Recent
         );
-        assert!(view.read_with(cx, |home, _| home.snapshot().visible_rows(home.selection())).is_empty());
+        assert!(
+            view.read_with(cx, |home, _| home.snapshot().visible_rows(home.selection()))
+                .is_empty()
+        );
     }
 
     #[gpui_kit::test]
     fn populated_home_renders_sidebar_and_rows(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
-        let (_view, cx) = cx.add_window_view(|_window, cx| HomeView::with_snapshot(sample_snapshot(), cx));
+        let (_view, cx) =
+            cx.add_window_view(|_window, cx| HomeView::with_snapshot(sample_snapshot(), cx));
         cx.update(|window, cx| window.render_frame(cx));
     }
 
@@ -2036,7 +2027,11 @@ mod tests {
         let rest: gpui_kit::Background = panel_bg().into();
         let hover: gpui_kit::Background = panel_hover().into();
         assert_ne!(rest, hover, "the legacy rest and hover fills differ");
-        for selector in [NEW_PROJECT_BUTTON_ID, OPEN_PROJECT_BUTTON_ID, SETTINGS_BUTTON_ID] {
+        for selector in [
+            NEW_PROJECT_BUTTON_ID,
+            OPEN_PROJECT_BUTTON_ID,
+            SETTINGS_BUTTON_ID,
+        ] {
             assert_eq!(
                 painted_fill(&mut vcx, selector),
                 rest,
@@ -2063,8 +2058,7 @@ mod tests {
     #[gpui_kit::test]
     fn long_series_name_ellipsizes_to_one_line(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
-        let long_name =
-            "A Series Name Long Enough To Wrap Several Times Inside The Sidebar Card";
+        let long_name = "A Series Name Long Enough To Wrap Several Times Inside The Sidebar Card";
         let snapshot = HomeSnapshot::new(
             Vec::new(),
             vec![tracked("C:/books/long.mmtl", Some(long_name), 100)],
@@ -2084,7 +2078,9 @@ mod tests {
             series.size.height, recent.size.height,
             "a long series name must ellipsize, not grow the row: {series:?} vs {recent:?}"
         );
-        let sidebar = vcx.debug_bounds(SIDEBAR_ID).expect("the sidebar card is drawn");
+        let sidebar = vcx
+            .debug_bounds(SIDEBAR_ID)
+            .expect("the sidebar card is drawn");
         assert!(
             series.size.width < sidebar.size.width,
             "the series row stays inside the sidebar card: {series:?} vs {sidebar:?}"
@@ -2154,10 +2150,8 @@ mod tests {
                 .expect("the header Name cell is drawn");
             // The Name cell is a flexible column, so only its leading
             // edge and its vertical insets equal the header padding.
-            let header_left =
-                f32::from(header_name.origin.x) - f32::from(table_header.origin.x);
-            let header_top =
-                f32::from(header_name.origin.y) - f32::from(table_header.origin.y);
+            let header_left = f32::from(header_name.origin.x) - f32::from(table_header.origin.x);
+            let header_top = f32::from(header_name.origin.y) - f32::from(table_header.origin.y);
             let header_bottom = f32::from(table_header.origin.y)
                 + f32::from(table_header.size.height)
                 - f32::from(header_name.origin.y)
@@ -2195,11 +2189,7 @@ mod tests {
             .expect("a series nav row is drawn");
         // Park the pointer on the row first: the hit test used by the
         // press listener is refreshed by a paint.
-        vcx.simulate_mouse_move(
-            series.center(),
-            None::<MouseButton>,
-            Modifiers::default(),
-        );
+        vcx.simulate_mouse_move(series.center(), None::<MouseButton>, Modifiers::default());
         vcx.update(|window, cx| window.render_frame(cx));
         assert_eq!(
             painted_fill(&mut vcx, SERIES_ITEM_SELECTOR),
@@ -2347,9 +2337,8 @@ mod tests {
     #[gpui_kit::test]
     fn keyboard_traversal_walks_sidebar_then_rows(cx: &mut TestAppContext) {
         let view = cx.new(|cx| HomeView::with_snapshot(sample_snapshot(), cx));
-        let focus = |cx: &TestAppContext| {
-            view.read_with(cx, |home, _| home.focus_target().cloned())
-        };
+        let focus =
+            |cx: &TestAppContext| view.read_with(cx, |home, _| home.focus_target().cloned());
 
         // Recent -> Series group header: focus only, the filter
         // is still Recent.
@@ -2362,10 +2351,7 @@ mod tests {
 
         // -> first series filter: the selection follows focus.
         view.update(cx, |home, cx| home.move_keyboard_focus(FocusMove::Next, cx));
-        assert_eq!(
-            focus(cx),
-            Some(HomeFocusTarget::Series("B Series".into()))
-        );
+        assert_eq!(focus(cx), Some(HomeFocusTarget::Series("B Series".into())));
         assert_eq!(
             view.read_with(cx, |home, _| home.selection().clone()),
             HomeSelection::Series("B Series".into())
@@ -2374,10 +2360,7 @@ mod tests {
         // -> the remaining series filter, then that filter's
         // first (only) row: sidebar stops all precede rows.
         view.update(cx, |home, cx| home.move_keyboard_focus(FocusMove::Next, cx));
-        assert_eq!(
-            focus(cx),
-            Some(HomeFocusTarget::Series("A Series".into()))
-        );
+        assert_eq!(focus(cx), Some(HomeFocusTarget::Series("A Series".into())));
         view.update(cx, |home, cx| home.move_keyboard_focus(FocusMove::Next, cx));
         assert_eq!(
             view.read_with(cx, |home, _| home.selected_path().cloned()),
@@ -2392,7 +2375,9 @@ mod tests {
         );
 
         // Home/End jump to the traversal ends.
-        view.update(cx, |home, cx| home.move_keyboard_focus(FocusMove::First, cx));
+        view.update(cx, |home, cx| {
+            home.move_keyboard_focus(FocusMove::First, cx)
+        });
         assert_eq!(focus(cx), Some(HomeFocusTarget::Recent));
         view.update(cx, |home, cx| home.move_keyboard_focus(FocusMove::Last, cx));
         // Back on Recent, the traversal ends at the last
@@ -2408,10 +2393,8 @@ mod tests {
     /// missing path emits nothing.
     #[gpui_kit::test]
     fn open_emits_only_for_existing_files(cx: &mut TestAppContext) {
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-home-open-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-home-open-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let file = dir.join("solo.mmtl");
         std::fs::write(&file, b"x").expect("temp project file");
@@ -2441,7 +2424,10 @@ mod tests {
         );
 
         let missing = view.update(cx, |home, cx| {
-            home.open_project_path(&gpui_kit::SharedString::from("C:/definitely/missing.mmtl"), cx)
+            home.open_project_path(
+                &gpui_kit::SharedString::from("C:/definitely/missing.mmtl"),
+                cx,
+            )
         });
         assert!(!missing);
         assert_eq!(events.borrow().len(), 1, "a missing file emits nothing");
@@ -2462,10 +2448,8 @@ mod tests {
             cx.add_window_view(|_window, cx| HomeView::with_snapshot(sample_snapshot(), cx));
         cx.update(|window, cx| window.render_frame(cx));
 
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-home-ctrl-o-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-home-ctrl-o-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let picked = dir.join("picked.mmtl");
@@ -2518,7 +2502,10 @@ mod tests {
             home.remove_path_local(&"C:/books/alpha.mmtl".into(), cx)
         });
         assert!(changed);
-        assert_eq!(view.read_with(cx, |home, _| home.selected_path().cloned()), None);
+        assert_eq!(
+            view.read_with(cx, |home, _| home.selected_path().cloned()),
+            None
+        );
         assert_eq!(
             view.read_with(cx, |home, _| home.focus_target().cloned()),
             Some(HomeFocusTarget::Recent)
@@ -2605,9 +2592,8 @@ mod tests {
     #[gpui_kit::test]
     fn loading_state_renders_over_an_empty_snapshot(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
-        let (view, cx) = cx.add_window_view(|_window, cx| {
-            HomeView::with_snapshot(HomeSnapshot::default(), cx)
-        });
+        let (view, cx) =
+            cx.add_window_view(|_window, cx| HomeView::with_snapshot(HomeSnapshot::default(), cx));
         view.update(cx, |home, _cx| {
             home.list_state = HomeListState::Loading;
         });
@@ -2653,8 +2639,9 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
 
-        let rows = view
-            .read_with(cx, |home, _| home.snapshot().visible_rows(&HomeSelection::Recent));
+        let rows = view.read_with(cx, |home, _| {
+            home.snapshot().visible_rows(&HomeSelection::Recent)
+        });
         assert_eq!(
             rows[0].series.as_deref(),
             Some("A Series"),
@@ -2724,8 +2711,9 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
 
-        let rows = view
-            .read_with(cx, |home, _| home.snapshot().visible_rows(&HomeSelection::Recent));
+        let rows = view.read_with(cx, |home, _| {
+            home.snapshot().visible_rows(&HomeSelection::Recent)
+        });
         assert_eq!(
             rows[0].series.as_deref(),
             Some("Fresh"),

@@ -169,8 +169,9 @@ pub(crate) fn pipeline_progress(snapshot: &PipelineProgressSnapshot) -> Option<f
             if snapshot.inpaint_total == 0 {
                 0.0
             } else {
-                let done =
-                    snapshot.inpaint_total.saturating_sub(snapshot.inpaint_pending) as f32;
+                let done = snapshot
+                    .inpaint_total
+                    .saturating_sub(snapshot.inpaint_pending) as f32;
                 (done / snapshot.inpaint_total as f32).clamp(0.0, 1.0)
             }
         } else if ocr_frac < 1.0 {
@@ -214,7 +215,10 @@ mod tests {
 
     #[test]
     fn idle_reads_no_progress() {
-        assert_eq!(pipeline_progress(&PipelineProgressSnapshot::default()), None);
+        assert_eq!(
+            pipeline_progress(&PipelineProgressSnapshot::default()),
+            None
+        );
         // Counters without a live stage do not resurrect it:
         // a finished run's retained totals are not busy.
         let finished = PipelineProgressSnapshot {

@@ -262,7 +262,9 @@ impl ProjectCommandPolicy {
             }
             ProjectCommand::StopOcr => s.ocr_running,
             ProjectCommand::Translate => {
-                s.has_visible_entries && !s.translate_running && s.manual_mode == ManualToolMode::None
+                s.has_visible_entries
+                    && !s.translate_running
+                    && s.manual_mode == ManualToolMode::None
             }
             ProjectCommand::RetranslateEntry => s.has_selection && !s.translate_running,
             ProjectCommand::ToggleOverlayText => s.has_images,
@@ -356,8 +358,16 @@ impl Default for ProjectCommandPolicy {
 /// pre-existing tab-bar bindings.
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new(KEY_SAVE_PROJECT, SaveProject, Some(PROJECT_EDITOR_KEY_CONTEXT)),
-        KeyBinding::new(KEY_OPEN_PROJECT, OpenProject, Some(PROJECT_EDITOR_KEY_CONTEXT)),
+        KeyBinding::new(
+            KEY_SAVE_PROJECT,
+            SaveProject,
+            Some(PROJECT_EDITOR_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            KEY_OPEN_PROJECT,
+            OpenProject,
+            Some(PROJECT_EDITOR_KEY_CONTEXT),
+        ),
         // Viewer keyboard (#146): bound under the
         // Viewer context the tracked panel root
         // carries, so they fire only while the
@@ -371,42 +381,66 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // focused viewer through its context menu.
         KeyBinding::new(
             "up",
-            NudgeSelection { dx: 0.0, dy: -NUDGE_STEP },
+            NudgeSelection {
+                dx: 0.0,
+                dy: -NUDGE_STEP,
+            },
             Some(VIEWER_KEY_CONTEXT),
         ),
         KeyBinding::new(
             "down",
-            NudgeSelection { dx: 0.0, dy: NUDGE_STEP },
+            NudgeSelection {
+                dx: 0.0,
+                dy: NUDGE_STEP,
+            },
             Some(VIEWER_KEY_CONTEXT),
         ),
         KeyBinding::new(
             "left",
-            NudgeSelection { dx: -NUDGE_STEP, dy: 0.0 },
+            NudgeSelection {
+                dx: -NUDGE_STEP,
+                dy: 0.0,
+            },
             Some(VIEWER_KEY_CONTEXT),
         ),
         KeyBinding::new(
             "right",
-            NudgeSelection { dx: NUDGE_STEP, dy: 0.0 },
+            NudgeSelection {
+                dx: NUDGE_STEP,
+                dy: 0.0,
+            },
             Some(VIEWER_KEY_CONTEXT),
         ),
         KeyBinding::new(
             "shift-up",
-            NudgeSelection { dx: 0.0, dy: -NUDGE_LARGE_STEP },
+            NudgeSelection {
+                dx: 0.0,
+                dy: -NUDGE_LARGE_STEP,
+            },
             Some(VIEWER_KEY_CONTEXT),
         ),
         KeyBinding::new(
             "shift-down",
-            NudgeSelection { dx: 0.0, dy: NUDGE_LARGE_STEP },
+            NudgeSelection {
+                dx: 0.0,
+                dy: NUDGE_LARGE_STEP,
+            },
             Some(VIEWER_KEY_CONTEXT),
         ),
         KeyBinding::new(
             "shift-left",
-            NudgeSelection { dx: -NUDGE_LARGE_STEP, dy: 0.0 },
+            NudgeSelection {
+                dx: -NUDGE_LARGE_STEP,
+                dy: 0.0,
+            },
             Some(VIEWER_KEY_CONTEXT),
         ),
         KeyBinding::new(
             "shift-right",
-            NudgeSelection { dx: NUDGE_LARGE_STEP, dy: 0.0 },
+            NudgeSelection {
+                dx: NUDGE_LARGE_STEP,
+                dy: 0.0,
+            },
             Some(VIEWER_KEY_CONTEXT),
         ),
         KeyBinding::new("delete", DeleteEntry, Some(VIEWER_KEY_CONTEXT)),
@@ -720,8 +754,9 @@ impl ProjectEditor {
                 .collect()
         };
         for image_id in image_ids {
-            self.model()
-                .update(cx, |model, cx| model.reorder_entries_for_image(image_id, cx));
+            self.model().update(cx, |model, cx| {
+                model.reorder_entries_for_image(image_id, cx)
+            });
         }
     }
 
@@ -836,13 +871,12 @@ impl ProjectEditor {
 #[cfg(test)]
 mod tests {
     use easyscanlate_model::Project;
-    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
     use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
     use super::{
-        DeleteEntry, EditorViewMode, EnterManualInpaint, ManualCancel,
-        ProjectCommand, ProjectCommandPolicy, ProjectCommandSnapshot,
-        SetViewMode, ToggleOverlayText, bind_keys,
+        DeleteEntry, EditorViewMode, EnterManualInpaint, ManualCancel, ProjectCommand,
+        ProjectCommandPolicy, ProjectCommandSnapshot, SetViewMode, ToggleOverlayText, bind_keys,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::editor_view::ProjectEditor;
@@ -998,14 +1032,37 @@ mod tests {
             ..all_on_snapshot()
         };
         let gates: [(ProjectCommand, Subsystem, ManualToolMode); 5] = [
-            (ProjectCommand::StartOcr, Subsystem::Ocr, ManualToolMode::None),
-            (ProjectCommand::Translate, Subsystem::Translation, ManualToolMode::None),
-            (ProjectCommand::RetranslateEntry, Subsystem::Translation, ManualToolMode::None),
-            (ProjectCommand::ManualStart, Subsystem::Ocr, ManualToolMode::Ocr),
-            (ProjectCommand::ManualStart, Subsystem::Inpaint, ManualToolMode::Inpaint),
+            (
+                ProjectCommand::StartOcr,
+                Subsystem::Ocr,
+                ManualToolMode::None,
+            ),
+            (
+                ProjectCommand::Translate,
+                Subsystem::Translation,
+                ManualToolMode::None,
+            ),
+            (
+                ProjectCommand::RetranslateEntry,
+                Subsystem::Translation,
+                ManualToolMode::None,
+            ),
+            (
+                ProjectCommand::ManualStart,
+                Subsystem::Ocr,
+                ManualToolMode::Ocr,
+            ),
+            (
+                ProjectCommand::ManualStart,
+                Subsystem::Inpaint,
+                ManualToolMode::Inpaint,
+            ),
         ];
         for (command, subsystem, manual_mode) in gates {
-            let snapshot = ProjectCommandSnapshot { manual_mode, ..base };
+            let snapshot = ProjectCommandSnapshot {
+                manual_mode,
+                ..base
+            };
             let policy = ProjectCommandPolicy::from_snapshot(snapshot);
             assert!(
                 policy.is_enabled(command),
@@ -1106,10 +1163,8 @@ mod tests {
     fn ctrl_s_from_focused_editor_saves_to_the_recorded_path(cx: &mut TestAppContext) {
         cx.update(init_app);
         cx.update(bind_keys);
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-p405-save-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-p405-save-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         // The .mmtl writer embeds page bytes, so the image must
@@ -1120,9 +1175,7 @@ mod tests {
             .save(&png)
             .expect("write tiny png");
         let dest = dir.join("chapter.mmtl");
-        let model = cx.new(|_| {
-            ProjectModel::with_mmtl_path(Project::new(), dest.clone())
-        });
+        let model = cx.new(|_| ProjectModel::with_mmtl_path(Project::new(), dest.clone()));
         model.update(cx, |model, cx| {
             model.add_image(png.to_string_lossy().into_owned(), 2.0, 2.0, cx);
         });
@@ -1134,7 +1187,10 @@ mod tests {
         cx.run_until_parked();
 
         assert!(
-            dest.exists() && std::fs::metadata(&dest).map(|m| m.len() > 0).unwrap_or(false),
+            dest.exists()
+                && std::fs::metadata(&dest)
+                    .map(|m| m.len() > 0)
+                    .unwrap_or(false),
             "Ctrl+S wrote the project to its recorded path"
         );
         assert_eq!(
@@ -1157,9 +1213,7 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_file(&dest);
-        let model = cx.new(|_| {
-            ProjectModel::with_mmtl_path(Project::new(), dest.clone())
-        });
+        let model = cx.new(|_| ProjectModel::with_mmtl_path(Project::new(), dest.clone()));
         let (editor, cx) = open_editor(cx, model);
         cx.update(|window, cx| window.render_frame(cx));
 
@@ -1189,12 +1243,20 @@ mod tests {
         dispatch(
             cx,
             &editor,
-            &SetViewMode { mode: EditorViewMode::Compare },
+            &SetViewMode {
+                mode: EditorViewMode::Compare,
+            },
         );
-        assert_eq!(editor.read_with(cx, |e, _cx| e.view_mode()), EditorViewMode::Compare);
+        assert_eq!(
+            editor.read_with(cx, |e, _cx| e.view_mode()),
+            EditorViewMode::Compare
+        );
 
         dispatch(cx, &editor, &EnterManualInpaint);
-        assert_eq!(editor.read_with(cx, |e, _cx| e.manual_mode()), ManualToolMode::Inpaint);
+        assert_eq!(
+            editor.read_with(cx, |e, _cx| e.manual_mode()),
+            ManualToolMode::Inpaint
+        );
         assert_eq!(
             editor.read_with(cx, |e, _cx| e.view_mode()),
             EditorViewMode::View,
@@ -1204,12 +1266,20 @@ mod tests {
         dispatch(
             cx,
             &editor,
-            &SetViewMode { mode: EditorViewMode::Compare },
+            &SetViewMode {
+                mode: EditorViewMode::Compare,
+            },
         );
-        assert_eq!(editor.read_with(cx, |e, _cx| e.view_mode()), EditorViewMode::View);
+        assert_eq!(
+            editor.read_with(cx, |e, _cx| e.view_mode()),
+            EditorViewMode::View
+        );
 
         dispatch(cx, &editor, &ManualCancel);
-        assert_eq!(editor.read_with(cx, |e, _cx| e.manual_mode()), ManualToolMode::None);
+        assert_eq!(
+            editor.read_with(cx, |e, _cx| e.manual_mode()),
+            ManualToolMode::None
+        );
         assert_eq!(
             editor.read_with(cx, |e, _cx| e.view_mode()),
             EditorViewMode::Compare,

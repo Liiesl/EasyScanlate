@@ -160,9 +160,8 @@ mod tests {
     /// nothing.
     #[gpui_kit::test]
     fn apply_marks_dirty_only_on_change(cx: &mut TestAppContext) {
-        let model = cx.new(|_| {
-            ProjectModel::with_mmtl_path(Project::new(), PathBuf::from("chapter.mmtl"))
-        });
+        let model =
+            cx.new(|_| ProjectModel::with_mmtl_path(Project::new(), PathBuf::from("chapter.mmtl")));
         let recorder = {
             let model = model.clone();
             cx.new(move |cx| Recorder::new(&model, cx))

@@ -33,8 +33,8 @@ use easyscanlate_model::{ImageId, ImageMeta};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement as _, Render, StatefulInteractiveElement,
-    Styled as _, StyledImage as _, Subscription, Window, div, img,
+    ParentElement as _, Render, StatefulInteractiveElement, Styled as _, StyledImage as _,
+    Subscription, Window, div, img,
 };
 
 use super::model::ProjectModel;
@@ -152,11 +152,7 @@ impl PageList {
     /// range is a no-op, so observer callbacks can call
     /// this on every page-list change without churning
     /// the cache's settle window.
-    pub(crate) fn report_visible_range(
-        &mut self,
-        range: Range<usize>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn report_visible_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         let len = self.cache.read(cx).entries().len();
         let range = clamped_range(range, len);
         if self.visible_range.as_ref() == Some(&range) {
@@ -242,9 +238,7 @@ impl Render for PageList {
             })
             .collect();
         if snapshot.is_empty() {
-            column = column.child(
-                div().text_color(muted).child("No pages yet."),
-            );
+            column = column.child(div().text_color(muted).child("No pages yet."));
         }
         for (image_id, ratio, image, thumb_failed) in snapshot {
             let content = match image {
@@ -259,15 +253,13 @@ impl Render for PageList {
                     .bg(background)
                     .border_1()
                     .border_color(border)
-                    .child(
-                        div().p_3().text_size(TEXT_LABEL).text_color(muted).child(
-                            if thumb_failed {
-                                "Page failed to load"
-                            } else {
-                                ""
-                            },
-                        ),
-                    )
+                    .child(div().p_3().text_size(TEXT_LABEL).text_color(muted).child(
+                        if thumb_failed {
+                            "Page failed to load"
+                        } else {
+                            ""
+                        },
+                    ))
                     .into_any_element(),
             };
             column = column.child(
@@ -346,8 +338,16 @@ mod tests {
             let cached_ids: Vec<_> = cache.entries().iter().map(|e| e.image_id()).collect();
             assert_eq!(cached_ids, ids, "pages cached in model order");
             for (entry, (_path, width, height)) in cache.entries().iter().zip(&pages) {
-                assert!(entry.thumb().is_some(), "thumb decoded for {}", entry.image_id().0);
-                assert!(entry.full().is_some(), "full tier decoded for {}", entry.image_id().0);
+                assert!(
+                    entry.thumb().is_some(),
+                    "thumb decoded for {}",
+                    entry.image_id().0
+                );
+                assert!(
+                    entry.full().is_some(),
+                    "full tier decoded for {}",
+                    entry.image_id().0
+                );
                 assert_eq!(entry.thumb_bytes(), (*width as u64) * (*height as u64) * 4);
                 assert_eq!(entry.full_bytes(), (*width as u64) * (*height as u64) * 4);
             }

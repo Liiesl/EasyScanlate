@@ -192,7 +192,7 @@ mod tests {
     use easyscanlate_model::EntryId;
     use gpui_kit::px;
 
-    use super::{CachedText, TextCache, TextCacheKey, MAX_CACHED_TEXTS};
+    use super::{CachedText, MAX_CACHED_TEXTS, TextCache, TextCacheKey};
 
     fn key(id: u64, rev: u64, rem: f32) -> TextCacheKey {
         TextCacheKey {

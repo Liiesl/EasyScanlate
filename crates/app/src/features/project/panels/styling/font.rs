@@ -12,14 +12,10 @@
 //! indices to combobox items and keeps a not-yet-listed
 //! current family selectable (the series-picker precedent).
 
-use easyscanlate_model::{
-    ALL_FONTS_LABEL, FEATURED_FONTS_LABEL, partition_featured_fonts,
-};
+use easyscanlate_model::{ALL_FONTS_LABEL, FEATURED_FONTS_LABEL, partition_featured_fonts};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::combobox::{Combobox, ComboboxState};
-use gpui_kit::component::searchable_list::{
-    SearchableGroup, SearchableListItem, SearchableVec,
-};
+use gpui_kit::component::searchable_list::{SearchableGroup, SearchableListItem, SearchableVec};
 use gpui_kit::*;
 
 use crate::shell::theme::design_rems;
@@ -77,8 +73,7 @@ impl SearchableListItem for FontOption {
 
 /// The font combobox state type: grouped searchable list of
 /// families (Featured first, then All fonts).
-pub(crate) type FontComboboxState =
-    ComboboxState<SearchableVec<SearchableGroup<FontOption>>>;
+pub(crate) type FontComboboxState = ComboboxState<SearchableVec<SearchableGroup<FontOption>>>;
 
 /// Split `installed` (sorted, deduped union of system and
 /// bundled families) into `(featured, rest)` family names
@@ -92,11 +87,18 @@ pub(crate) fn partition_font_names(
     current: Option<&str>,
 ) -> (Vec<String>, Vec<String>) {
     let (featured_ix, rest_ix) = partition_featured_fonts(installed);
-    let mut featured: Vec<String> = featured_ix.iter().map(|&ix| installed[ix].clone()).collect();
+    let mut featured: Vec<String> = featured_ix
+        .iter()
+        .map(|&ix| installed[ix].clone())
+        .collect();
     let mut rest: Vec<String> = rest_ix.iter().map(|&ix| installed[ix].clone()).collect();
     if let Some(current) = current
-        && !installed.iter().any(|name| name.eq_ignore_ascii_case(current))
-        && !featured.iter().any(|name| name.eq_ignore_ascii_case(current))
+        && !installed
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(current))
+        && !featured
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(current))
         && !rest.iter().any(|name| name.eq_ignore_ascii_case(current))
     {
         rest.push(current.to_string());

@@ -81,8 +81,8 @@ use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    Hsla, InteractiveElement, IntoElement, ParentElement as _, Render, Rems, SharedString,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Hsla,
+    InteractiveElement, IntoElement, ParentElement as _, Rems, Render, SharedString,
     StatefulInteractiveElement, Styled as _, Subscription, Window, black, div, px,
     transparent_black, white,
 };
@@ -90,8 +90,8 @@ use gpui_kit::{
 use easyscanlate_translation_session::TranslationSession;
 
 use crate::features::project::model::ProjectModel;
-use crate::settings_state::SettingsState;
 use crate::platform::updater::UpdateFlow;
+use crate::settings_state::SettingsState;
 use crate::shell::services::UpdaterHandle;
 use crate::shell::theme::design_rems;
 
@@ -224,7 +224,11 @@ struct TabRowColors {
 
 fn tab_row_colors(is_active: bool, accent: Hsla, muted: Hsla) -> TabRowColors {
     TabRowColors {
-        bar: if is_active { accent } else { transparent_black() },
+        bar: if is_active {
+            accent
+        } else {
+            transparent_black()
+        },
         icon: if is_active { accent } else { muted },
         label: if is_active { white() } else { muted },
         selected_fill: is_active.then(|| white().opacity(TAB_SELECTED_FILL)),
@@ -325,13 +329,10 @@ impl SettingsView {
         updater: UpdaterHandle,
     ) -> Self {
         let search = SettingsSearch::new(window, cx);
-        let inpaint_tab =
-            cx.new(|cx| InpaintTab::new(window, cx, settings.clone()));
-        let ocr_tab =
-            cx.new(|cx| tabs::ocr::OcrTab::new(window, cx, settings.clone()));
-        let advanced_tab = cx.new(|cx| {
-            tabs::advanced::AdvancedTab::new(window, cx, settings.clone(), updater)
-        });
+        let inpaint_tab = cx.new(|cx| InpaintTab::new(window, cx, settings.clone()));
+        let ocr_tab = cx.new(|cx| tabs::ocr::OcrTab::new(window, cx, settings.clone()));
+        let advanced_tab =
+            cx.new(|cx| tabs::advanced::AdvancedTab::new(window, cx, settings.clone(), updater));
         let search_subscription = cx.subscribe_in(
             search.input(),
             window,
@@ -354,9 +355,8 @@ impl SettingsView {
             )
         });
         let manage_models_focus = cx.focus_handle().tab_stop(true);
-        let general_tab = cx.new(|cx| {
-            super::tabs::general::GeneralTab::new(window, cx, settings.clone())
-        });
+        let general_tab =
+            cx.new(|cx| super::tabs::general::GeneralTab::new(window, cx, settings.clone()));
         // Setup Wizard replay (ST-13): the tab has already reset
         // the stored completion flag; close this dialog with
         // focus restoration (the window is available here) and
@@ -371,9 +371,8 @@ impl SettingsView {
                 }
             },
         );
-        let styling_tab = cx.new(|cx| {
-            super::tabs::styling::StylingTab::new(window, cx, settings.clone())
-        });
+        let styling_tab =
+            cx.new(|cx| super::tabs::styling::StylingTab::new(window, cx, settings.clone()));
         let project_tab = cx.new(|cx| ProjectTab::new(window, cx));
         Self {
             manage_models,
@@ -404,11 +403,7 @@ impl SettingsView {
     /// with the sidebar button's tracked handle as the
     /// invoking focus (restored when the nested dialog closes,
     /// while this dialog stays open below it).
-    pub(crate) fn open_manage_models(
-        &self,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> DialogId {
+    pub(crate) fn open_manage_models(&self, window: &mut Window, cx: &mut App) -> DialogId {
         ManageModelsDialog::open(
             &self.manage_models,
             Some(self.manage_models_focus.clone()),
@@ -544,10 +539,7 @@ impl SettingsView {
         let initial_focus = Cell::new(true);
         let id = window.open_dialog(cx, move |dlg, window, cx| {
             if initial_focus.replace(false) {
-                search_input
-                    .read(cx)
-                    .focus_handle(cx)
-                    .focus(window, cx);
+                search_input.read(cx).focus_handle(cx).focus(window, cx);
             }
             let for_cancel = dialog_for_cancel.clone();
             // ST-03: resize with the viewport instead of asking for
@@ -570,9 +562,7 @@ impl SettingsView {
                 .content({
                     let dialog_for_content = dialog_for_content.clone();
                     move |content, _window, _cx| {
-                        content
-                            .overflow_hidden()
-                            .child(dialog_for_content.clone())
+                        content.overflow_hidden().child(dialog_for_content.clone())
                     }
                 })
                 .on_ok(|_event, _window, _cx| false)
@@ -689,9 +679,9 @@ impl SettingsView {
         // custom variant instead (transparent at rest).
         button = match colors.selected_fill {
             Some(fill) => button.bg(fill),
-            None => button.custom(
-                ButtonCustomVariant::new(cx).hover(white().opacity(TAB_HOVER_FILL)),
-            ),
+            None => {
+                button.custom(ButtonCustomVariant::new(cx).hover(white().opacity(TAB_HOVER_FILL)))
+            }
         };
         let selector = tab.element_id();
         div()
@@ -861,14 +851,15 @@ impl SettingsView {
         } else if let Some(stub) = tabs::render_tab_stub(active) {
             body = body.child(stub);
         } else {
-            body = body
-                .child(div().text_xl().child(active.label()))
-                .child(
-                    div().text_size(TEXT_LABEL).text_color(muted).child(SharedString::from(format!(
+            body = body.child(div().text_xl().child(active.label())).child(
+                div()
+                    .text_size(TEXT_LABEL)
+                    .text_color(muted)
+                    .child(SharedString::from(format!(
                         "The {} settings arrive in a later issue.",
                         active.label()
                     ))),
-                );
+            );
         }
         // Visual parity ST-05 (#444): iced wrapped every tab body in
         // a styled scrollable, so a long tab kept a visible
@@ -1039,9 +1030,7 @@ mod tests {
         cx: &mut gpui_kit::App,
     ) -> Entity<easyscanlate_translation_session::TranslationSession> {
         let settings = easyscanlate_settings::Settings::default();
-        cx.new(|_| {
-            easyscanlate_translation_session::TranslationSession::from_settings(&settings)
-        })
+        cx.new(|_| easyscanlate_translation_session::TranslationSession::from_settings(&settings))
     }
 
     /// Mounted-shell test: the shell starts on General, the
@@ -1054,18 +1043,24 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let settings = default_settings(cx);
             let translation_session = default_translation_session(cx);
-            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+            SettingsView::new(
+                window,
+                cx,
+                settings,
+                translation_session,
+                UpdaterHandle::new(),
+            )
         });
         let search_input = view.read_with(cx, |view, _cx| view.search().input().clone());
         let search_id = search_input.entity_id();
-        assert_eq!(view.read_with(cx, |view, _cx| view.active_tab()), SettingsTab::General);
+        assert_eq!(
+            view.read_with(cx, |view, _cx| view.active_tab()),
+            SettingsTab::General
+        );
         assert!(!view.read_with(cx, |view, _cx| view.is_open()));
 
         cx.update(|window, cx| {
-            search_input
-                .read(cx)
-                .focus_handle(cx)
-                .focus(window, cx);
+            search_input.read(cx).focus_handle(cx).focus(window, cx);
             search_input.update(cx, |state, cx| {
                 state.set_value("ocr engine", window, cx);
             });
@@ -1117,10 +1112,8 @@ mod tests {
     fn search_renders_live_filtered_settings_in_place(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let original = easyscanlate_settings::get(|s| s.clone());
-        let initial_autosave =
-            easyscanlate_settings::Settings::default().autosave_enabled;
-        let settings =
-            cx.new(|_| SettingsState::new(easyscanlate_settings::Settings::default()));
+        let initial_autosave = easyscanlate_settings::Settings::default().autosave_enabled;
+        let settings = cx.new(|_| SettingsState::new(easyscanlate_settings::Settings::default()));
         let settings_for_view = settings.clone();
         let (view, vcx) = cx.add_window_view(|window, cx| {
             let translation_session = default_translation_session(cx);
@@ -1207,7 +1200,13 @@ mod tests {
         let (view, vcx) = cx.add_window_view(|window, cx| {
             let settings = default_settings(cx);
             let translation_session = default_translation_session(cx);
-            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+            SettingsView::new(
+                window,
+                cx,
+                settings,
+                translation_session,
+                UpdaterHandle::new(),
+            )
         });
         vcx.update(|window, cx| window.render_frame(cx));
 
@@ -1222,7 +1221,9 @@ mod tests {
         let matches = registry::search_fields("shadow");
         assert!(!matches.is_empty());
         assert!(
-            matches.iter().all(|field| field.id.starts_with("style_shadow")),
+            matches
+                .iter()
+                .all(|field| field.id.starts_with("style_shadow")),
             "only the Styling shadow fields match the query"
         );
         assert!(
@@ -1253,7 +1254,13 @@ mod tests {
         let (view, vcx) = cx.add_window_view(|window, cx| {
             let settings = default_settings(cx);
             let translation_session = default_translation_session(cx);
-            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+            SettingsView::new(
+                window,
+                cx,
+                settings,
+                translation_session,
+                UpdaterHandle::new(),
+            )
         });
         vcx.update(|window, cx| window.render_frame(cx));
         let search_input = view.read_with(vcx, |view, _cx| view.search().input().clone());
@@ -1283,13 +1290,11 @@ mod tests {
         // drawn (legacy provider_matches on id + name).
         set_query("deepseek", vcx);
         assert!(
-            vcx.debug_bounds("translation-provider:deepseek")
-                .is_some(),
+            vcx.debug_bounds("translation-provider:deepseek").is_some(),
             "a provider name must find its row"
         );
         assert!(
-            vcx.debug_bounds("translation-provider:openai")
-                .is_none(),
+            vcx.debug_bounds("translation-provider:openai").is_none(),
             "non-matching provider rows stay filtered out"
         );
         assert!(
@@ -1301,13 +1306,11 @@ mod tests {
         // rows through the live catalogue.
         set_query("docs", vcx);
         assert!(
-            vcx.debug_bounds("translation-recommended:kilo")
-                .is_some(),
+            vcx.debug_bounds("translation-recommended:kilo").is_some(),
             "the recommended Docs link must make its row searchable"
         );
         assert!(
-            vcx.debug_bounds("translation-provider:deepseek")
-                .is_none(),
+            vcx.debug_bounds("translation-provider:deepseek").is_none(),
             "provider rows without a docs match stay out"
         );
 
@@ -1329,7 +1332,13 @@ mod tests {
         let (view, vcx) = cx.add_window_view(|window, cx| {
             let settings = default_settings(cx);
             let translation_session = default_translation_session(cx);
-            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+            SettingsView::new(
+                window,
+                cx,
+                settings,
+                translation_session,
+                UpdaterHandle::new(),
+            )
         });
         vcx.update(|window, cx| window.render_frame(cx));
 
@@ -1339,7 +1348,8 @@ mod tests {
         let section = view.read_with(vcx, |view, cx| view.advanced_tab().read(cx).section());
         assert_eq!(section, SettingsTab::Updates);
         assert!(
-            vcx.debug_bounds(super::super::tabs::advanced::UPDATES_CARD_SELECTOR).is_some(),
+            vcx.debug_bounds(super::super::tabs::advanced::UPDATES_CARD_SELECTOR)
+                .is_some(),
             "updates section must draw on the Updates tab"
         );
 
@@ -1349,7 +1359,8 @@ mod tests {
         let section = view.read_with(vcx, |view, cx| view.advanced_tab().read(cx).section());
         assert_eq!(section, SettingsTab::Advanced);
         assert!(
-            vcx.debug_bounds(super::super::tabs::advanced::ADVANCED_SECTION_SELECTOR).is_some(),
+            vcx.debug_bounds(super::super::tabs::advanced::ADVANCED_SECTION_SELECTOR)
+                .is_some(),
             "paths section must draw on the Advanced tab"
         );
     }
@@ -1367,14 +1378,18 @@ mod tests {
         // bound project; without one it collapses to its empty
         // state and the ordering assertion would be trivial.
         let model = cx.new(|_| {
-            crate::features::project::model::ProjectModel::new(
-                easyscanlate_model::Project::new(),
-            )
+            crate::features::project::model::ProjectModel::new(easyscanlate_model::Project::new())
         });
         let (view, vcx) = cx.add_window_view(|window, cx| {
             let settings = default_settings(cx);
             let translation_session = default_translation_session(cx);
-            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+            SettingsView::new(
+                window,
+                cx,
+                settings,
+                translation_session,
+                UpdaterHandle::new(),
+            )
         });
         // A regular desktop window, so the inline-mounted
         // settings surface has the body viewport a real dialog
@@ -1445,7 +1460,13 @@ mod tests {
         let (view, vcx) = cx.add_window_view(|window, cx| {
             let settings = default_settings(cx);
             let translation_session = default_translation_session(cx);
-            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+            SettingsView::new(
+                window,
+                cx,
+                settings,
+                translation_session,
+                UpdaterHandle::new(),
+            )
         });
         vcx.update(|window, cx| window.render_frame(cx));
 
@@ -1471,22 +1492,24 @@ mod tests {
     /// binds the active model the real series and target-profile
     /// controls replace it.
     #[gpui_kit::test]
-    fn project_tab_renders_empty_state_then_the_model_controls(
-        cx: &mut TestAppContext,
-    ) {
+    fn project_tab_renders_empty_state_then_the_model_controls(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         // Build the model before add_window_view: the returned
         // VisualTestContext keeps its mutable borrow of the test
         // context for its own lifetime.
         let model = cx.new(|_| {
-            crate::features::project::model::ProjectModel::new(
-                easyscanlate_model::Project::new(),
-            )
+            crate::features::project::model::ProjectModel::new(easyscanlate_model::Project::new())
         });
         let (view, vcx) = cx.add_window_view(|window, cx| {
             let settings = default_settings(cx);
             let translation_session = default_translation_session(cx);
-            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+            SettingsView::new(
+                window,
+                cx,
+                settings,
+                translation_session,
+                UpdaterHandle::new(),
+            )
         });
         vcx.update(|window, cx| window.render_frame(cx));
         assert!(view.update(vcx, |view, cx| view.select_tab(SettingsTab::Project, cx)));
@@ -1501,7 +1524,9 @@ mod tests {
             // Keep the test's strong handle: the tab stores a weak
             // model reference so app-lifetime owners do not pin a
             // closed document tab's model.
-            view.update(cx, |view, cx| view.set_project(Some(model.clone()), window, cx));
+            view.update(cx, |view, cx| {
+                view.set_project(Some(model.clone()), window, cx)
+            });
         });
         vcx.update(|window, cx| window.render_frame(cx));
         assert!(
@@ -1544,10 +1569,9 @@ mod tests {
                     UpdaterHandle::new(),
                 )
             });
-            let subscribed =
-                cx.subscribe(&settings_view, |this, _view, event, _cx| {
-                    this.events.push(*event);
-                });
+            let subscribed = cx.subscribe(&settings_view, |this, _view, event, _cx| {
+                this.events.push(*event);
+            });
             Self {
                 settings_view,
                 invoking: cx.focus_handle(),
@@ -1603,9 +1627,7 @@ mod tests {
     /// search text, and programmatic close emits Closed once
     /// and returns focus to the invoking control.
     #[gpui_kit::test]
-    fn root_dialog_opens_focuses_search_switches_tabs_and_restores_focus(
-        cx: &mut TestAppContext,
-    ) {
+    fn root_dialog_opens_focuses_search_switches_tabs_and_restores_focus(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let opening = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
@@ -1618,8 +1640,7 @@ mod tests {
         let (settings_view, invoking) = host.read_with(cx, |host, _cx| {
             (host.settings_view.clone(), host.invoking.clone())
         });
-        let search_input =
-            settings_view.read_with(cx, |view, _cx| view.search().input().clone());
+        let search_input = settings_view.read_with(cx, |view, _cx| view.search().input().clone());
 
         vcx.update(|window, cx| window.render_frame(cx));
         assert!(!settings_view.read_with(cx, |view, _cx| view.is_open()));
@@ -1654,9 +1675,7 @@ mod tests {
             });
         });
         vcx.update(|window, cx| window.render_frame(cx));
-        let query = settings_view.read_with(cx, |view, cx| {
-            view.search().trimmed_query(cx)
-        });
+        let query = settings_view.read_with(cx, |view, cx| view.search().trimmed_query(cx));
         assert_eq!(query, "font size");
         assert_eq!(
             settings_view.read_with(cx, |view, _cx| view.active_tab()),
@@ -1705,9 +1724,7 @@ mod tests {
     /// coverage, title/tab strip included, so the depth cannot
     /// drift silently.
     #[gpui_kit::test]
-    fn root_dialog_takes_legacy_modal_fraction_and_sidebar_scale(
-        cx: &mut TestAppContext,
-    ) {
+    fn root_dialog_takes_legacy_modal_fraction_and_sidebar_scale(cx: &mut TestAppContext) {
         cx.update(|cx| {
             crate::bootstrap::init_app(cx);
             // Read the resting geometry: the default entrance slides
@@ -1774,8 +1791,8 @@ mod tests {
         // dimmed per overlay at 40/45/55/70% and kept a live title
         // bar under a visual-only strip; the kit Root owns the
         // layer and exposes no per-dialog depth.
-        let (scrim_fill, scrim_alpha, scrim_is_dark): (gpui_kit::Background, f32, bool) =
-            vcx.update(|_window, cx| {
+        let (scrim_fill, scrim_alpha, scrim_is_dark): (gpui_kit::Background, f32, bool) = vcx
+            .update(|_window, cx| {
                 let theme = gpui_kit::component::Theme::global(cx);
                 (theme.overlay.into(), theme.overlay.a, theme.is_dark())
             });
@@ -1900,9 +1917,7 @@ mod tests {
     /// and a 13px label -- and the accent marker follows the
     /// active tab.
     #[gpui_kit::test]
-    fn root_dialog_tab_rows_keep_legacy_accent_bar_icon_and_height(
-        cx: &mut TestAppContext,
-    ) {
+    fn root_dialog_tab_rows_keep_legacy_accent_bar_icon_and_height(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let opening = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
@@ -2007,9 +2022,7 @@ mod tests {
     /// the 6x8 / 12px field, a 1px 8% rule under the search block,
     /// and the SearchX no-match card with the query echo.
     #[gpui_kit::test]
-    fn root_dialog_sidebar_keeps_legacy_panel_search_and_empty_state(
-        cx: &mut TestAppContext,
-    ) {
+    fn root_dialog_sidebar_keeps_legacy_panel_search_and_empty_state(cx: &mut TestAppContext) {
         cx.update(|cx| {
             crate::bootstrap::init_app(cx);
             // Pin the design base and the resting geometry (the
@@ -2039,7 +2052,10 @@ mod tests {
         }
 
         let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
-        assert!((rem - 12.0).abs() <= 0.5, "the stored rem base is 12pt: {rem}");
+        assert!(
+            (rem - 12.0).abs() <= 0.5,
+            "the stored rem base is 12pt: {rem}"
+        );
         let padding = rem; // 12 design px
         let gap = rem * 10.0 / 12.0; // 10 design px
 
@@ -2231,14 +2247,18 @@ mod tests {
     /// header icon, the 10px inset, a 13px title and a 11px muted
     /// subtitle -- instead of bare gap columns.
     #[gpui_kit::test]
-    fn every_tab_draws_the_legacy_settings_card_primitive(
-        cx: &mut TestAppContext,
-    ) {
+    fn every_tab_draws_the_legacy_settings_card_primitive(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let (view, vcx) = cx.add_window_view(|window, cx| {
             let settings = default_settings(cx);
             let translation_session = default_translation_session(cx);
-            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+            SettingsView::new(
+                window,
+                cx,
+                settings,
+                translation_session,
+                UpdaterHandle::new(),
+            )
         });
         vcx.update(|window, cx| window.render_frame(cx));
 
@@ -2269,13 +2289,11 @@ mod tests {
                 .unwrap_or_else(|| panic!("{tab:?} card is missing: {card_id}"));
             // debug_bounds takes a 'static selector; these are
             // per-case test ids, so leak the formatted names.
-            let icon_id: &'static str =
-                Box::leak(format!("{card_id}-icon").into_boxed_str());
+            let icon_id: &'static str = Box::leak(format!("{card_id}-icon").into_boxed_str());
             let icon = vcx
                 .debug_bounds(icon_id)
                 .unwrap_or_else(|| panic!("{tab:?} card icon is missing: {icon_id}"));
-            let title_id: &'static str =
-                Box::leak(format!("{card_id}-title").into_boxed_str());
+            let title_id: &'static str = Box::leak(format!("{card_id}-title").into_boxed_str());
             assert!(
                 vcx.debug_bounds(title_id).is_some(),
                 "{tab:?} card title is missing"
@@ -2310,14 +2328,18 @@ mod tests {
         cx.update(crate::bootstrap::init_app);
         // The series and transfer rows only draw with a bound model.
         let model = cx.new(|_| {
-            crate::features::project::model::ProjectModel::new(
-                easyscanlate_model::Project::new(),
-            )
+            crate::features::project::model::ProjectModel::new(easyscanlate_model::Project::new())
         });
         let (view, vcx) = cx.add_window_view(|window, cx| {
             let settings = default_settings(cx);
             let translation_session = default_translation_session(cx);
-            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+            SettingsView::new(
+                window,
+                cx,
+                settings,
+                translation_session,
+                UpdaterHandle::new(),
+            )
         });
         vcx.update(|window, cx| window.render_frame(cx));
         vcx.update(|window, cx| {
@@ -2358,10 +2380,8 @@ mod tests {
 
             // The shared form row tags its surface, label column and
             // control slot as field-row, field-label and field-control.
-            let row_id: &'static str =
-                Box::leak(format!("{field_id}-row").into_boxed_str());
-            let label_id: &'static str =
-                Box::leak(format!("{field_id}-label").into_boxed_str());
+            let row_id: &'static str = Box::leak(format!("{field_id}-row").into_boxed_str());
+            let label_id: &'static str = Box::leak(format!("{field_id}-label").into_boxed_str());
             let control_id: &'static str =
                 Box::leak(format!("{field_id}-control").into_boxed_str());
             let row = vcx
@@ -2400,10 +2420,8 @@ mod tests {
             );
 
             // One vertical spine through the label and control.
-            let label_center =
-                f32::from(label.origin.y) + f32::from(label.size.height) / 2.0;
-            let control_center =
-                f32::from(control.origin.y) + f32::from(control.size.height) / 2.0;
+            let label_center = f32::from(label.origin.y) + f32::from(label.size.height) / 2.0;
+            let control_center = f32::from(control.origin.y) + f32::from(control.size.height) / 2.0;
             assert!(
                 (label_center - control_center).abs() <= 1.0,
                 "{tab:?} label and control do not share a center line: \
@@ -2561,9 +2579,7 @@ mod tests {
     /// normally afterwards, restoring focus to the invoking
     /// Settings button with exactly one Closed event).
     #[gpui_kit::test]
-    fn root_dialog_manage_models_nested_open_close_restores_focus(
-        cx: &mut TestAppContext,
-    ) {
+    fn root_dialog_manage_models_nested_open_close_restores_focus(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let opening = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
@@ -2576,14 +2592,11 @@ mod tests {
         let (settings_view, invoking) = host.read_with(cx, |host, _cx| {
             (host.settings_view.clone(), host.invoking.clone())
         });
-        let manage_dialog =
-            settings_view.read_with(cx, |view, _cx| view.manage_models().clone());
-        let manage_search = manage_dialog.read_with(cx, |dialog, _cx| {
-            dialog.search_input().clone()
-        });
-        let manage_focus = settings_view.read_with(cx, |view, _cx| {
-            view.manage_models_focus.clone()
-        });
+        let manage_dialog = settings_view.read_with(cx, |view, _cx| view.manage_models().clone());
+        let manage_search =
+            manage_dialog.read_with(cx, |dialog, _cx| dialog.search_input().clone());
+        let manage_focus =
+            settings_view.read_with(cx, |view, _cx| view.manage_models_focus.clone());
 
         vcx.update(|window, cx| window.render_frame(cx));
         click_selector(&mut vcx, "host-open-settings");
@@ -2649,10 +2662,7 @@ mod tests {
             );
         });
         let host_events = host.read_with(cx, |host, _cx| host.events.clone());
-        assert!(
-            host_events.is_empty(),
-            "Settings must not emit Closed yet"
-        );
+        assert!(host_events.is_empty(), "Settings must not emit Closed yet");
 
         // Settings still closes normally afterwards, emitting
         // Closed exactly once.

@@ -287,7 +287,10 @@ mod tests {
         };
         let (sets, recents, active) = library_to_widget(&lib);
         assert_eq!(active, 1);
-        assert_eq!(library_from_widget(&sets, &recents, active), lib.sanitized());
+        assert_eq!(
+            library_from_widget(&sets, &recents, active),
+            lib.sanitized()
+        );
     }
 
     #[test]

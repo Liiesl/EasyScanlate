@@ -207,11 +207,7 @@ fn nav_item(
 /// Series group header: chevron then label, muted at rest and main text
 /// on hover (legacy `group_header_style`). Keyboard focus uses the same
 /// hover fill so the group is a visible focus stop.
-fn series_header(
-    collapsed: bool,
-    focused: bool,
-    handler: SidebarClickHandler,
-) -> impl IntoElement {
+fn series_header(collapsed: bool, focused: bool, handler: SidebarClickHandler) -> impl IntoElement {
     let icon = if collapsed {
         IconName::ChevronRight
     } else {
@@ -322,8 +318,7 @@ impl RenderOnce for HomeSidebar {
             if !self.series_collapsed {
                 for (name, item_handler) in &self.series_items {
                     let handler = item_handler.clone();
-                    let selected =
-                        matches!(&self.selection, HomeSelection::Series(selected) if selected == name);
+                    let selected = matches!(&self.selection, HomeSelection::Series(selected) if selected == name);
                     nav = nav.child(nav_item(
                         series_item_id(name),
                         name.clone(),
@@ -430,7 +425,7 @@ impl RenderOnce for HomeSidebar {
 mod tests {
     use super::{
         NEW_PROJECT_BUTTON_ID, NEW_PROJECT_LABEL, OPEN_PROJECT_BUTTON_ID, OPEN_PROJECT_LABEL,
-        RECENT_ITEM_ID, SIDEBAR_ID, SERIES_TOGGLE_ID, SETTINGS_BUTTON_ID, recent_label,
+        RECENT_ITEM_ID, SERIES_TOGGLE_ID, SETTINGS_BUTTON_ID, SIDEBAR_ID, recent_label,
         series_item_id,
     };
 

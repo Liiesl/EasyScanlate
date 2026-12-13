@@ -68,13 +68,13 @@ use crate::shell::theme::{
     parse_hex_color,
 };
 
-use super::aurora_wheel::{AuroraWheel, wheel_size};
+use super::super::card::{card, plain_separator};
 use super::super::navigation::SettingsTab;
 use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches, matches_query,
 };
-use super::super::card::{card, plain_separator};
 use super::super::write::{SettingsWriteOutcome, write_settings};
+use super::aurora_wheel::{AuroraWheel, wheel_size};
 use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
 /// Autosave interval bounds (legacy \`autosave_interval_number\`:
@@ -85,16 +85,14 @@ pub(crate) const AUTOSAVE_MAX_SECS: u64 = 600;
 
 /// Aurora schema labels in persisted-index order (legacy
 /// \`AuroraSchema\` 0=Vibrant, 1=Analogous, 2=Contrast, 3=Neon).
-pub(crate) const AURORA_SCHEMA_LABELS: [&str; 4] =
-    ["Vibrant", "Analogous", "Contrast", "Neon"];
+pub(crate) const AURORA_SCHEMA_LABELS: [&str; 4] = ["Vibrant", "Analogous", "Contrast", "Neon"];
 
 /// Help & Support destinations (legacy ui/src/settings.rs
 /// constants, verbatim).
 const DOCS_URL: &str = "https://docs.easyscanlate.site/workflow/your-first-project/";
 const FEATURE_URL: &str =
     "https://github.com/Liiesl/EasyScanlate/issues/new?template=feature_request.yml";
-const BUG_URL: &str =
-    "https://github.com/Liiesl/EasyScanlate/issues/new?template=bug_report.yml";
+const BUG_URL: &str = "https://github.com/Liiesl/EasyScanlate/issues/new?template=bug_report.yml";
 
 /// Debug selectors of the General/Appearance cards (visual
 /// parity ST-07: every legacy card is one measured surface).
@@ -179,7 +177,15 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "auto_style_detect",
         label: "Auto-detect entry styles",
         tab: SettingsTab::General,
-        keywords: &["automation", "auto", "detect", "style", "classify", "onnx", "styling"],
+        keywords: &[
+            "automation",
+            "auto",
+            "detect",
+            "style",
+            "classify",
+            "onnx",
+            "styling",
+        ],
         control_kind: ControlKind::Checkbox,
         validation: FieldValidation::None,
     },
@@ -187,7 +193,15 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "auto_sfx_filter",
         label: "Auto-filter SFX",
         tab: SettingsTab::General,
-        keywords: &["automation", "auto", "sfx", "filter", "balloon", "segment", "manga"],
+        keywords: &[
+            "automation",
+            "auto",
+            "sfx",
+            "filter",
+            "balloon",
+            "segment",
+            "manga",
+        ],
         control_kind: ControlKind::Checkbox,
         validation: FieldValidation::None,
     },
@@ -222,7 +236,15 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "aurora_is_dark",
         label: "Theme mode",
         tab: SettingsTab::Appearance,
-        keywords: &["appearance", "theme", "mode", "light", "dark", "aurora", "background"],
+        keywords: &[
+            "appearance",
+            "theme",
+            "mode",
+            "light",
+            "dark",
+            "aurora",
+            "background",
+        ],
         control_kind: ControlKind::RadioGroup,
         validation: FieldValidation::None,
     },
@@ -230,7 +252,15 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "ui_font_size",
         label: "UI Font Size",
         tab: SettingsTab::Appearance,
-        keywords: &["appearance", "interface", "font", "size", "scale", "zoom", "ui"],
+        keywords: &[
+            "appearance",
+            "interface",
+            "font",
+            "size",
+            "scale",
+            "zoom",
+            "ui",
+        ],
         control_kind: ControlKind::NumberInput,
         validation: FieldValidation::Range {
             min: MIN_FONT_SIZE as f64,
@@ -241,7 +271,15 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "aurora_color",
         label: "Primary Color",
         tab: SettingsTab::Appearance,
-        keywords: &["appearance", "palette", "color", "primary", "hex", "aurora", "background"],
+        keywords: &[
+            "appearance",
+            "palette",
+            "color",
+            "primary",
+            "hex",
+            "aurora",
+            "background",
+        ],
         control_kind: ControlKind::TextInput,
         validation: FieldValidation::NonEmpty,
     },
@@ -336,8 +374,7 @@ impl GeneralTab {
                 .max(MAX_FONT_SIZE as f64)
         });
 
-        let aurora_color_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("#3b0600"));
+        let aurora_color_input = cx.new(|cx| InputState::new(window, cx).placeholder("#3b0600"));
         aurora_color_input.update(cx, |state, cx| {
             state.set_value(initial.aurora_color.clone(), window, cx)
         });
@@ -479,9 +516,7 @@ impl GeneralTab {
     /// ignored (the view renders this entity only for those
     /// two); a real change notifies exactly once.
     pub(crate) fn show(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
-        if matches!(tab, SettingsTab::General | SettingsTab::Appearance)
-            && tab != self.section
-        {
+        if matches!(tab, SettingsTab::General | SettingsTab::Appearance) && tab != self.section {
             self.section = tab;
             cx.notify();
         }
@@ -636,8 +671,7 @@ impl GeneralTab {
                 self.apply(cx, |s| s.aurora_color = color)
             }
             None => {
-                self.hex_error =
-                    Some(SharedString::from("Enter a hex color like #3b0600."));
+                self.hex_error = Some(SharedString::from("Enter a hex color like #3b0600."));
                 cx.notify();
                 false
             }
@@ -677,9 +711,7 @@ impl GeneralTab {
     pub(crate) fn commit_autosave_if_valid(&mut self, cx: &mut Context<Self>) -> bool {
         let text = self.autosave_input.read(cx).value();
         match parse_autosave_interval_secs(&text) {
-            Some(secs)
-                if self.settings.read(cx).settings().autosave_interval_secs == secs =>
-            {
+            Some(secs) if self.settings.read(cx).settings().autosave_interval_secs == secs => {
                 self.autosave_error = None;
                 true
             }
@@ -702,9 +734,7 @@ impl GeneralTab {
     pub(crate) fn commit_autosave_interval(&mut self, cx: &mut Context<Self>) -> bool {
         let text = self.autosave_input.read(cx).value();
         match parse_autosave_interval_secs(&text) {
-            Some(secs)
-                if self.settings.read(cx).settings().autosave_interval_secs == secs =>
-            {
+            Some(secs) if self.settings.read(cx).settings().autosave_interval_secs == secs => {
                 self.autosave_error = None;
                 true
             }
@@ -917,14 +947,9 @@ impl GeneralTab {
             body = body.child(div().text_size(TEXT_LABEL).child(error.clone()));
         }
         if let Some(error) = &self.write_error {
-            body = body.child(
-                div()
-                    .text_size(TEXT_LABEL)
-                    .text_color(muted)
-                    .child(SharedString::from(format!(
-                        "Could not save settings: {error}"
-                    ))),
-            );
+            body = body.child(div().text_size(TEXT_LABEL).text_color(muted).child(
+                SharedString::from(format!("Could not save settings: {error}")),
+            ));
         }
         body
     }
@@ -943,25 +968,18 @@ impl GeneralTab {
             .items_center()
             .gap_2()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .child(title)
-                    .child(
-                        div()
-                            .text_size(TEXT_LABEL)
-                            .text_color(cx.theme().muted_foreground)
-                            .child(detail),
-                    ),
+                div().flex().flex_col().flex_1().child(title).child(
+                    div()
+                        .text_size(TEXT_LABEL)
+                        .text_color(cx.theme().muted_foreground)
+                        .child(detail),
+                ),
             )
-            .child(
-                Button::new(id)
-                    .label(button_label)
-                    .on_click(cx.listener(move |_this, _event, _window, _cx| {
-                        let _ = open::that(url);
-                    })),
-            )
+            .child(Button::new(id).label(button_label).on_click(cx.listener(
+                move |_this, _event, _window, _cx| {
+                    let _ = open::that(url);
+                },
+            )))
     }
 
     /// Setup Wizard replay card (ST-13; legacy \`ui/src/settings.rs:1019-1035\`):
@@ -975,26 +993,26 @@ impl GeneralTab {
             "Replay the first-run walkthrough",
             cx,
         )
-            .child(
-                div()
-                    .text_size(TEXT_LABEL)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(
-                        "Walk through setup again to reinstall models or change your \
+        .child(
+            div()
+                .text_size(TEXT_LABEL)
+                .text_color(cx.theme().muted_foreground)
+                .child(
+                    "Walk through setup again to reinstall models or change your \
                          preferences. The wizard waits until every required model is \
                          downloaded before you continue.",
-                    ),
-            )
-            .child(
-                div().flex().child(
-                    Button::new(SETUP_WIZARD_BUTTON_SELECTOR)
-                        .label("Start setup again\u{2026}")
-                        .debug_selector(|| SETUP_WIZARD_BUTTON_SELECTOR.to_string())
-                        .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.replay_onboarding(cx);
-                        })),
                 ),
-            )
+        )
+        .child(
+            div().flex().child(
+                Button::new(SETUP_WIZARD_BUTTON_SELECTOR)
+                    .label("Start setup again\u{2026}")
+                    .debug_selector(|| SETUP_WIZARD_BUTTON_SELECTOR.to_string())
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.replay_onboarding(cx);
+                    })),
+            ),
+        )
     }
 
     fn render_help_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1015,29 +1033,25 @@ impl GeneralTab {
         ))
         .child(plain_separator())
         .child(self.help_row(
-                cx,
-                "general-help-feature",
-                "Request a feature",
-                "Got an idea that would make EasyScanlate better?",
-                "Request feature",
-                FEATURE_URL,
-            ))
-            .child(plain_separator())
-            .child(self.help_row(
-                cx,
-                "general-help-bug",
-                "Report an issue",
-                "Ran into something broken? Tell us about it.",
-                "Report issue",
-                BUG_URL,
-            ))
+            cx,
+            "general-help-feature",
+            "Request a feature",
+            "Got an idea that would make EasyScanlate better?",
+            "Request feature",
+            FEATURE_URL,
+        ))
+        .child(plain_separator())
+        .child(self.help_row(
+            cx,
+            "general-help-bug",
+            "Report an issue",
+            "Ran into something broken? Tell us about it.",
+            "Report issue",
+            BUG_URL,
+        ))
     }
 
-    fn render_appearance(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_appearance(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Copy the values out first (see render_general).
         let (is_dark, blob_count_raw, schema_raw, aurora_color) = {
             let s = self.settings.read(cx).settings();
@@ -1045,8 +1059,7 @@ impl GeneralTab {
                 s.aurora_is_dark,
                 s.aurora_blob_count,
                 s.aurora_schema,
-                parse_hex_color(&s.aurora_color)
-                    .unwrap_or(AuroraSettings::default().color),
+                parse_hex_color(&s.aurora_color).unwrap_or(AuroraSettings::default().color),
             )
         };
         let blob_count = blob_count_raw.clamp(1, 5);
@@ -1067,33 +1080,30 @@ impl GeneralTab {
             cx,
         )
         .child(
-                div()
-                    .debug_selector(|| "general-font-size".to_string())
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(TEXT_LABEL)
-                            .text_color(muted)
-                            .w(design_rems(90.0))
-                            .child("Size"),
-                    )
-                    .child(
-                        div()
-                            .w(design_rems(150.0))
-                            .child(
-                                NumberInput::new(&self.font_input)
-                                    .accessibility_label("UI font size"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(TEXT_SMALL)
-                            .text_color(muted)
-                            .child(format!("Between {MIN_FONT_SIZE} and {MAX_FONT_SIZE}")),
+            div()
+                .debug_selector(|| "general-font-size".to_string())
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(TEXT_LABEL)
+                        .text_color(muted)
+                        .w(design_rems(90.0))
+                        .child("Size"),
+                )
+                .child(
+                    div().w(design_rems(150.0)).child(
+                        NumberInput::new(&self.font_input).accessibility_label("UI font size"),
                     ),
-            );
+                )
+                .child(
+                    div()
+                        .text_size(TEXT_SMALL)
+                        .text_color(muted)
+                        .child(format!("Between {MIN_FONT_SIZE} and {MAX_FONT_SIZE}")),
+                ),
+        );
 
         // ST-14: legacy drew an equal-width segmented pill
         // (ui/src/segmented.rs), not a radio pair. The segmented
@@ -1153,24 +1163,20 @@ impl GeneralTab {
             schema_group = schema_group.child(Radio::new(id).label(*label));
         }
 
-        let aurora_card = card(
-            AURORA_CARD_SELECTOR,
-            IconName::Palette,
-            "Aurora Background",
-            "The animated gradient behind the app",
-            cx,
-        )
-        .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child("Theme mode")
-                    .child(
-                        div()
-                            .debug_selector(|| "general-theme-mode".to_string())
-                            .child(theme_mode),
-                    ),
+        let aurora_card =
+            card(
+                AURORA_CARD_SELECTOR,
+                IconName::Palette,
+                "Aurora Background",
+                "The animated gradient behind the app",
+                cx,
+            )
+            .child(
+                div().flex().flex_col().gap_1().child("Theme mode").child(
+                    div()
+                        .debug_selector(|| "general-theme-mode".to_string())
+                        .child(theme_mode),
+                ),
             )
             .child(
                 div()
@@ -1178,7 +1184,12 @@ impl GeneralTab {
                     .flex_col()
                     .items_center()
                     .gap_2()
-                    .child(div().text_size(TEXT_LABEL).text_color(muted).child("Primary Color"))
+                    .child(
+                        div()
+                            .text_size(TEXT_LABEL)
+                            .text_color(muted)
+                            .child("Primary Color"),
+                    )
                     .child(
                         div()
                             .flex_none()
@@ -1201,7 +1212,12 @@ impl GeneralTab {
                             .justify_center()
                             .gap_2()
                             .child(div().w_40().child(Input::new(&self.aurora_color_input)))
-                            .child(div().text_size(TEXT_LABEL).text_color(muted).child("Hex, e.g. #3b0600")),
+                            .child(
+                                div()
+                                    .text_size(TEXT_LABEL)
+                                    .text_color(muted)
+                                    .child("Hex, e.g. #3b0600"),
+                            ),
                     ),
             )
             .child(
@@ -1225,18 +1241,13 @@ impl GeneralTab {
                     .gap_1()
                     .child("Color schema")
                     .child(schema_group)
-                    .child(
-                        div()
-                            .text_size(TEXT_SMALL)
-                            .text_color(muted)
-                            .child(
-                                if blob_count == 1 {
-                                    "A single color - no moving blobs."
-                                } else {
-                                    "Soft colored blobs blend into the background."
-                                },
-                            ),
-                    ),
+                    .child(div().text_size(TEXT_SMALL).text_color(muted).child(
+                        if blob_count == 1 {
+                            "A single color - no moving blobs."
+                        } else {
+                            "Soft colored blobs blend into the background."
+                        },
+                    )),
             );
 
         let mut body = div().flex().flex_col().gap_3();
@@ -1258,14 +1269,9 @@ impl GeneralTab {
             body = body.child(div().text_size(TEXT_LABEL).child(error.clone()));
         }
         if let Some(error) = &self.write_error {
-            body = body.child(
-                div()
-                    .text_size(TEXT_LABEL)
-                    .text_color(muted)
-                    .child(SharedString::from(format!(
-                        "Could not save settings: {error}"
-                    ))),
-            );
+            body = body.child(div().text_size(TEXT_LABEL).text_color(muted).child(
+                SharedString::from(format!("Could not save settings: {error}")),
+            ));
         }
         body
     }
@@ -1287,9 +1293,7 @@ impl Render for GeneralTab {
                 .into_any_element();
         }
         match self.section {
-            SettingsTab::Appearance => {
-                self.render_appearance(window, cx).into_any_element()
-            }
+            SettingsTab::Appearance => self.render_appearance(window, cx).into_any_element(),
             _ => self.render_general(cx).into_any_element(),
         }
     }
@@ -1327,11 +1331,16 @@ mod tests {
     fn setup<'a>(
         cx: &'a mut TestAppContext,
         sample: easyscanlate_settings::Settings,
-    ) -> (Entity<SettingsState>, Entity<GeneralTab>, &'a mut VisualTestContext) {
+    ) -> (
+        Entity<SettingsState>,
+        Entity<GeneralTab>,
+        &'a mut VisualTestContext,
+    ) {
         cx.update(crate::bootstrap::init_app);
         let settings = cx.update(|cx| cx.new(|_| SettingsState::new(sample)));
         let settings_for_tab = settings.clone();
-        let (tab, vcx) = cx.add_window_view(|window, cx| GeneralTab::new(window, cx, settings_for_tab));
+        let (tab, vcx) =
+            cx.add_window_view(|window, cx| GeneralTab::new(window, cx, settings_for_tab));
         (settings, tab, vcx)
     }
 
@@ -1348,7 +1357,10 @@ mod tests {
         });
     }
 
-    fn stored(cx: &mut VisualTestContext, settings: &Entity<SettingsState>) -> easyscanlate_settings::Settings {
+    fn stored(
+        cx: &mut VisualTestContext,
+        settings: &Entity<SettingsState>,
+    ) -> easyscanlate_settings::Settings {
         settings.read_with(cx, |state, _cx| state.settings().clone())
     }
 
@@ -1388,9 +1400,15 @@ mod tests {
         let by_id = |id: &str| DESCRIPTORS.iter().find(|d| d.id == id).unwrap();
         // #303: the three General booleans are independent
         // choices, so they declare the legacy checkbox kind.
-        assert_eq!(by_id("auto_style_detect").control_kind, ControlKind::Checkbox);
+        assert_eq!(
+            by_id("auto_style_detect").control_kind,
+            ControlKind::Checkbox
+        );
         assert_eq!(by_id("auto_sfx_filter").control_kind, ControlKind::Checkbox);
-        assert_eq!(by_id("autosave_enabled").control_kind, ControlKind::Checkbox);
+        assert_eq!(
+            by_id("autosave_enabled").control_kind,
+            ControlKind::Checkbox
+        );
         let font = by_id("ui_font_size");
         assert_eq!(font.control_kind, ControlKind::NumberInput);
         assert_eq!(
@@ -1435,8 +1453,14 @@ mod tests {
         assert_eq!(parse_font_size(""), None);
         assert_eq!(parse_font_size("inf"), None);
 
-        assert_eq!(normalized_aurora_color("#3b0600"), Some("#3b0600".to_string()));
-        assert_eq!(normalized_aurora_color(" 3b0600 "), Some("3b0600".to_string()));
+        assert_eq!(
+            normalized_aurora_color("#3b0600"),
+            Some("#3b0600".to_string())
+        );
+        assert_eq!(
+            normalized_aurora_color(" 3b0600 "),
+            Some("3b0600".to_string())
+        );
         assert_eq!(normalized_aurora_color("#xyz"), None);
         assert_eq!(normalized_aurora_color(""), None);
         assert_eq!(normalized_aurora_color("#12345"), None);
@@ -1456,14 +1480,15 @@ mod tests {
         let original = easyscanlate_settings::get(|s| s.clone());
         let (settings, tab, vcx) = setup(cx, sample_settings());
         let mut expected_revision = 0u64;
-        let mut check = |cx: &mut VisualTestContext,
-                         tab: &Entity<GeneralTab>,
-                         f: &dyn Fn(&mut GeneralTab, &mut Context<GeneralTab>) -> bool| {
-            expected_revision += 1;
-            assert!(tab.update(cx, |t, cx| f(t, cx)));
-            assert_eq!(revision(cx, &settings), expected_revision);
-            stored(cx, &settings)
-        };
+        let mut check =
+            |cx: &mut VisualTestContext,
+             tab: &Entity<GeneralTab>,
+             f: &dyn Fn(&mut GeneralTab, &mut Context<GeneralTab>) -> bool| {
+                expected_revision += 1;
+                assert!(tab.update(cx, |t, cx| f(t, cx)));
+                assert_eq!(revision(cx, &settings), expected_revision);
+                stored(cx, &settings)
+            };
 
         let mut s = check(vcx, &tab, &|t, cx| t.set_auto_style_detect(true, cx));
         assert!(s.auto_style_detect);
@@ -1497,13 +1522,17 @@ mod tests {
 
         let hex_input = tab.read_with(vcx, |t, _cx| t.aurora_color_input().clone());
         vcx.update(|window, cx| {
-            hex_input.update(cx, |state, cx| state.set_value("#aabbcc".to_string(), window, cx));
+            hex_input.update(cx, |state, cx| {
+                state.set_value("#aabbcc".to_string(), window, cx)
+            });
         });
         assert!(tab.update(vcx, |t, cx| t.commit_aurora_color_if_valid(cx)));
         assert_eq!(stored(vcx, &settings).aurora_color, "#aabbcc");
 
         vcx.update(|window, cx| {
-            hex_input.update(cx, |state, cx| state.set_value("not-a-color".to_string(), window, cx));
+            hex_input.update(cx, |state, cx| {
+                state.set_value("not-a-color".to_string(), window, cx)
+            });
         });
         assert!(!tab.update(vcx, |t, cx| t.commit_aurora_color(cx)));
         assert_eq!(stored(vcx, &settings).aurora_color, "#aabbcc");
@@ -1515,7 +1544,9 @@ mod tests {
 
         let autosave_input = tab.read_with(vcx, |t, _cx| t.autosave_input().clone());
         vcx.update(|window, cx| {
-            autosave_input.update(cx, |state, cx| state.set_value("9999".to_string(), window, cx));
+            autosave_input.update(cx, |state, cx| {
+                state.set_value("9999".to_string(), window, cx)
+            });
         });
         assert!(tab.update(vcx, |t, cx| t.commit_autosave_if_valid(cx)));
         assert_eq!(stored(vcx, &settings).autosave_interval_secs, 600);
@@ -1541,7 +1572,8 @@ mod tests {
     fn appearance_edits_sync_theme_through_the_shell_observer(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let settings = cx.update(|cx| cx.new(|_| SettingsState::from_store()));
-        let (tab, vcx) = cx.add_window_view(|window, cx| GeneralTab::new(window, cx, settings.clone()));
+        let (tab, vcx) =
+            cx.add_window_view(|window, cx| GeneralTab::new(window, cx, settings.clone()));
         let original = stored(vcx, &settings);
 
         let mut observer = SettingsObserver::new();
@@ -1559,8 +1591,7 @@ mod tests {
         // this assertion deterministic while sibling tests run
         // in parallel threads against that store.
         let snap_of = |s: &easyscanlate_settings::Settings| AuroraSettings {
-            color: parse_hex_color(&s.aurora_color)
-                .unwrap_or(AuroraSettings::default().color),
+            color: parse_hex_color(&s.aurora_color).unwrap_or(AuroraSettings::default().color),
             blob_count: s.aurora_blob_count.clamp(1, 5),
             is_dark: s.aurora_is_dark,
             schema: AuroraSchema::from_index(s.aurora_schema),
@@ -1600,7 +1631,10 @@ mod tests {
         let original = easyscanlate_settings::get(|s| s.clone());
         let (settings, tab, vcx) = setup(cx, sample_settings());
         vcx.update(|window, cx| window.render_frame(cx));
-        assert_eq!(tab.read_with(vcx, |t, _cx| t.section()), SettingsTab::General);
+        assert_eq!(
+            tab.read_with(vcx, |t, _cx| t.section()),
+            SettingsTab::General
+        );
 
         let bounds = vcx
             .debug_bounds("general-autosave-enabled")
@@ -1622,7 +1656,10 @@ mod tests {
             true
         }));
         let _ = tab.update(vcx, |t, cx| t.show(SettingsTab::Ocr, cx));
-        assert_eq!(tab.read_with(vcx, |t, _cx| t.section()), SettingsTab::Appearance);
+        assert_eq!(
+            tab.read_with(vcx, |t, _cx| t.section()),
+            SettingsTab::Appearance
+        );
         vcx.update(|window, cx| window.render_frame(cx));
 
         restore_store(vcx, &settings, original);
@@ -1633,9 +1670,7 @@ mod tests {
     /// instead of a radio pair, and a typed/stepped UI-font-size
     /// NumberInput over 8..=30 instead of a slider.
     #[gpui_kit::test]
-    fn appearance_uses_segmented_theme_pill_and_font_size_number_input(
-        cx: &mut TestAppContext,
-    ) {
+    fn appearance_uses_segmented_theme_pill_and_font_size_number_input(cx: &mut TestAppContext) {
         let original = easyscanlate_settings::get(|s| s.clone());
         let (settings, tab, vcx) = setup(cx, sample_settings());
         assert!(tab.update(vcx, |t, cx| {
@@ -1764,9 +1799,7 @@ mod tests {
                 false,
             )
         };
-        let hex = |rgba: [u8; 4]| {
-            format!("#{:02x}{:02x}{:02x}", rgba[0], rgba[1], rgba[2])
-        };
+        let hex = |rgba: [u8; 4]| format!("#{:02x}{:02x}{:02x}", rgba[0], rgba[1], rgba[2]);
 
         // Press near the top: the wheel's red hue.
         let top = point_at(size / 2.0, 8.0);
@@ -1787,11 +1820,7 @@ mod tests {
         let right = point_at(size - 8.0, size / 2.0);
         let dragged = hex(expected_at(right));
         assert_ne!(dragged, expected);
-        vcx.simulate_mouse_move(
-            right,
-            Some(MouseButton::Left),
-            Modifiers::default(),
-        );
+        vcx.simulate_mouse_move(right, Some(MouseButton::Left), Modifiers::default());
         vcx.update(|window, cx| window.render_frame(cx));
         assert_eq!(stored(vcx, &settings).aurora_color, dragged);
         assert_eq!(
@@ -1802,11 +1831,7 @@ mod tests {
         vcx.simulate_mouse_up(right, MouseButton::Left, Modifiers::default());
 
         // After release a move no longer picks.
-        vcx.simulate_mouse_move(
-            top,
-            Some(MouseButton::Left),
-            Modifiers::default(),
-        );
+        vcx.simulate_mouse_move(top, Some(MouseButton::Left), Modifiers::default());
         assert_eq!(stored(vcx, &settings).aurora_color, dragged);
 
         restore_store(vcx, &settings, original);
@@ -1817,10 +1842,20 @@ mod tests {
     /// reachable from global search.
     #[test]
     fn setup_wizard_extra_search_covers_legacy_keywords() {
-        for query in ["onboarding", "setup", "wizard", "replay", "general", "Wizard"] {
+        for query in [
+            "onboarding",
+            "setup",
+            "wizard",
+            "replay",
+            "general",
+            "Wizard",
+        ] {
             assert!(extra_search_matches(query), "{query} must find the card");
         }
-        assert!(extra_search_matches("   "), "a blank query matches everything");
+        assert!(
+            extra_search_matches("   "),
+            "a blank query matches everything"
+        );
         assert!(!extra_search_matches("ocr"));
     }
 
@@ -1878,12 +1913,19 @@ mod tests {
         vcx.update(|window, cx| window.render_frame(cx));
 
         let stored = stored(vcx, &settings);
-        assert!(!stored.onboarding_completed, "the card resets the completion flag");
+        assert!(
+            !stored.onboarding_completed,
+            "the card resets the completion flag"
+        );
         assert_eq!(
             stored.onboarding_version, 0,
             "legacy reset_onboarding clears the stored version"
         );
-        assert_eq!(replays.get(), 1, "the owner is asked to replay exactly once");
+        assert_eq!(
+            replays.get(),
+            1,
+            "the owner is asked to replay exactly once"
+        );
 
         restore_store(vcx, &settings, original);
     }

@@ -34,9 +34,7 @@
 //! through the same scroll maths.
 
 use easyscanlate_model::EntryId;
-use gpui_kit::{
-    Bounds, CursorStyle, EventEmitter, Modifiers, Point, Pixels, ScrollDelta, px,
-};
+use gpui_kit::{Bounds, CursorStyle, EventEmitter, Modifiers, Pixels, Point, ScrollDelta, px};
 
 use super::hit_test::{
     EntryHitRegion, OverlayButton, ResizeHandle, hit_entry, hit_handle, hit_overlay_button,
@@ -109,8 +107,13 @@ pub(crate) enum HitRegion {
         id: EntryId,
         handle: ResizeHandle,
     },
-    Entry { page_index: usize, id: EntryId },
-    Tile { page_index: usize },
+    Entry {
+        page_index: usize,
+        id: EntryId,
+    },
+    Tile {
+        page_index: usize,
+    },
     Viewport,
 }
 
@@ -442,8 +445,7 @@ impl PointerInput {
                 }
             }
             HitRegion::Entry { page_index, id }
-                if !press.started
-                    && Self::crossed_threshold(press.press_point, position) =>
+                if !press.started && Self::crossed_threshold(press.press_point, position) =>
             {
                 press.started = true;
                 PointerOutcome {
@@ -466,10 +468,7 @@ impl PointerInput {
     /// releases cannot re-emit). The release position
     /// does not gate the end: drags capture past the
     /// viewport edge, as in legacy.
-    pub(crate) fn on_up(
-        &mut self,
-        modifiers: Modifiers,
-    ) -> PointerOutcome {
+    pub(crate) fn on_up(&mut self, modifiers: Modifiers) -> PointerOutcome {
         self.modifiers = modifiers;
         let Some(press) = self.press.take() else {
             return PointerOutcome::none();
@@ -502,19 +501,16 @@ impl PointerInput {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use easyscanlate_model::EntryId;
     use gpui_kit::{Bounds, CursorStyle, Modifiers, Point, ScrollDelta, point, px, size};
 
     use super::{
-        HitContext, HitRegion, PointerInput, SelectedHit, ScrollDragGeometry, ViewerDragKind,
+        HitContext, HitRegion, PointerInput, ScrollDragGeometry, SelectedHit, ViewerDragKind,
         ViewerEvent, cursor_for_region, resolve_hit, wheel_scroll_delta,
     };
-    use crate::features::project::viewer::hit_test::{
-        EntryHitRegion, OverlayButton, ResizeHandle,
-    };
+    use crate::features::project::viewer::hit_test::{EntryHitRegion, OverlayButton, ResizeHandle};
     use crate::features::project::viewer::scroll::scrollbar_geometry;
 
     fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<gpui_kit::Pixels> {
@@ -608,12 +604,18 @@ mod tests {
             thumb.track.origin.x + thumb.track.size.width / 2.0,
             thumb.track.origin.y + thumb.track.size.height - px(2.0),
         );
-        assert_eq!(resolve_hit(&ctx, track_point), Some(HitRegion::ScrollbarTrack));
+        assert_eq!(
+            resolve_hit(&ctx, track_point),
+            Some(HitRegion::ScrollbarTrack)
+        );
         assert_eq!(
             resolve_hit(&ctx, point(px(50.0), px(50.0))),
             Some(HitRegion::Tile { page_index: 0 })
         );
-        assert_eq!(resolve_hit(&ctx, point(px(5.0), px(5.0))), Some(HitRegion::Viewport));
+        assert_eq!(
+            resolve_hit(&ctx, point(px(5.0), px(5.0))),
+            Some(HitRegion::Viewport)
+        );
         assert_eq!(resolve_hit(&ctx, point(px(450.0), px(50.0))), None);
     }
 
@@ -729,7 +731,13 @@ mod tests {
         assert!(pointer.is_press_active());
 
         // Second press while active: ignored, no event.
-        let again = pointer.on_down(Some(HitRegion::Tile { page_index: 0 }), press_at, shift, 1, None);
+        let again = pointer.on_down(
+            Some(HitRegion::Tile { page_index: 0 }),
+            press_at,
+            shift,
+            1,
+            None,
+        );
         assert_eq!(again.event, None);
         assert_eq!(pointer.press_region(), Some(HitRegion::ScrollbarThumb));
 
@@ -854,7 +862,13 @@ mod tests {
         assert!(!hovered.notify, "hover-only moves do not notify");
         assert_eq!(pointer.hover(), Some(tile));
 
-        pointer.on_down(Some(tile), point(px(20.0), px(20.0)), Modifiers::default(), 1, None);
+        pointer.on_down(
+            Some(tile),
+            point(px(20.0), px(20.0)),
+            Modifiers::default(),
+            1,
+            None,
+        );
         pointer.on_move(
             Some(HitRegion::Viewport),
             point(px(21.0), px(20.0)),

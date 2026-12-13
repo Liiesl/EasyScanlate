@@ -106,9 +106,7 @@ use crate::settings_state::{SettingsState, SettingsStateEvent};
 use super::super::card::{card, plain_separator};
 use super::super::form::{field_row, helper_text};
 use super::super::navigation::SettingsTab;
-use super::super::registry::{
-    ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
-};
+use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation, any_field_matches};
 use crate::shell::theme::{TEXT_LABEL, settings_warning};
 
 /// Tab heading (legacy card title).
@@ -137,8 +135,7 @@ const AUTO_HELPER: &str = "Solid backgrounds keep their color, gradients are fil
 const AUTO_RUNS_HELPER: &str = "Runs once after OCR finishes, as long as the toggles above are on.";
 /// Legacy warning shown when auto-inpaint is on, the
 /// stored model is Mixed, and style detection is off.
-const MIXED_WARNING_INLINE: &str =
-    "Mixed isn't available yet \u{2014} using Harmonic instead.";
+const MIXED_WARNING_INLINE: &str = "Mixed isn't available yet \u{2014} using Harmonic instead.";
 /// Legacy warning shown whenever the stored model is
 /// Mixed while style detection is off.
 const MIXED_WARNING_HINT: &str = "Choose Telea, Harmonic, LaMa or AOT while auto style detection is off \u{2014} Mixed falls back to Harmonic on its own.";
@@ -284,18 +281,8 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         label: "Auto inpaint model",
         tab: SettingsTab::Inpaint,
         keywords: &[
-            "inpaint",
-            "auto",
-            "model",
-            "mixed",
-            "telea",
-            "harmonic",
-            "lama",
-            "aot",
-            "pipeline",
-            "artwork",
-            "gradient",
-            "solid",
+            "inpaint", "auto", "model", "mixed", "telea", "harmonic", "lama", "aot", "pipeline",
+            "artwork", "gradient", "solid",
         ],
         control_kind: ControlKind::Select,
         validation: FieldValidation::None,
@@ -305,17 +292,8 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         label: "Backend",
         tab: SettingsTab::Inpaint,
         keywords: &[
-            "inpaint",
-            "backend",
-            "manual",
-            "brush",
-            "telea",
-            "harmonic",
-            "lama",
-            "aot",
-            "shiftmap",
-            "laplace",
-            "poisson",
+            "inpaint", "backend", "manual", "brush", "telea", "harmonic", "lama", "aot",
+            "shiftmap", "laplace", "poisson",
         ],
         control_kind: ControlKind::Select,
         validation: FieldValidation::None,
@@ -324,7 +302,9 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         id: "inpaint_radius",
         label: "Sample radius",
         tab: SettingsTab::Inpaint,
-        keywords: &["inpaint", "radius", "manual", "brush", "telea", "harmonic", "patch"],
+        keywords: &[
+            "inpaint", "radius", "manual", "brush", "telea", "harmonic", "patch",
+        ],
         control_kind: ControlKind::NumberInput,
         // Legacy-consumed domain of parse_radius: an
         // i32 of at least 1 (unparseable text reads as 5).
@@ -381,14 +361,8 @@ impl InpaintTab {
             .iter()
             .position(|option| option.0 == initial_backend)
             .unwrap_or(0);
-        let backend_select = cx.new(|cx| {
-            SelectState::new(
-                backends,
-                Some(IndexPath::new(backend_index)),
-                window,
-                cx,
-            )
-        });
+        let backend_select = cx
+            .new(|cx| SelectState::new(backends, Some(IndexPath::new(backend_index)), window, cx));
 
         let auto_models = available_auto_models(initial_style);
         let effective = effective_auto_model(initial_model, initial_style);
@@ -438,9 +412,7 @@ impl InpaintTab {
             &radius_input,
             window,
             |this, _state, event, window, cx| match event {
-                InputEvent::Blur | InputEvent::PressEnter { .. } => {
-                    this.commit_radius(window, cx)
-                }
+                InputEvent::Blur | InputEvent::PressEnter { .. } => this.commit_radius(window, cx),
                 _ => {}
             },
         ));
@@ -519,9 +491,7 @@ impl InpaintTab {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut easyscanlate_settings::Settings),
     ) {
-        let result = self
-            .settings
-            .update(cx, |state, cx| state.update(f, cx));
+        let result = self.settings.update(cx, |state, cx| state.update(f, cx));
         if let Err(error) = result {
             eprintln!("[settings] inpaint setting not saved: {error}");
             self.sync_from_settings(window, cx);
@@ -567,9 +537,7 @@ impl InpaintTab {
         if self.settings.read(cx).settings().auto_inpaint_model == model {
             return;
         }
-        self.write_settings(window, cx, |settings| {
-            settings.auto_inpaint_model = model
-        });
+        self.write_settings(window, cx, |settings| settings.auto_inpaint_model = model);
     }
 
     /// Radius commit (blur/Enter): canonicalize through
@@ -647,7 +615,6 @@ impl InpaintTab {
                 .update(cx, |input, cx| input.set_value(radius, window, cx));
         }
     }
-
 }
 
 impl Render for InpaintTab {
@@ -673,44 +640,49 @@ impl Render for InpaintTab {
             cx,
         )
         .child(
-                Switch::new("inpaint-auto-inpaint")
-                    .label(AUTO_INPAINT_LABEL)
-                    .checked(auto_inpaint)
-                    .on_change(cx.listener(|this, checked, window, cx| {
-                        this.set_auto_inpaint(*checked, window, cx);
-                    })),
-            )
-            .child(div().text_size(TEXT_LABEL).text_color(muted).child(AUTO_HELPER))
-            .child({
-                // Legacy draws the first warning inline in the model
-                // row, after the picker, and only while auto-inpaint
-                // is on (ui/src/settings.rs:2161-2185).
-                let mut row = div()
-                    .debug_selector(|| AUTO_MODEL_ROW_SELECTOR.to_string())
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().text_size(TEXT_LABEL).child(AUTO_MODEL_LABEL))
-                    .child(
-                        div()
-                            .debug_selector(|| AUTO_MODEL_SELECT_SELECTOR.to_string())
-                            .child(
-                                Select::new(&self.auto_model_select)
-                                    .accessibility_label(AUTO_MODEL_LABEL)
-                                    .w(px(240.)),
-                            ),
-                    );
-                if auto_inpaint && auto_model == AutoInpaintModel::Mixed && !auto_style {
-                    row = row.child(
-                        div()
-                            .debug_selector(|| MIXED_WARNING_INLINE_SELECTOR.to_string())
-                            .text_size(TEXT_LABEL)
-                            .text_color(warning)
-                            .child(MIXED_WARNING_INLINE),
-                    );
-                }
-                row
-            });
+            Switch::new("inpaint-auto-inpaint")
+                .label(AUTO_INPAINT_LABEL)
+                .checked(auto_inpaint)
+                .on_change(cx.listener(|this, checked, window, cx| {
+                    this.set_auto_inpaint(*checked, window, cx);
+                })),
+        )
+        .child(
+            div()
+                .text_size(TEXT_LABEL)
+                .text_color(muted)
+                .child(AUTO_HELPER),
+        )
+        .child({
+            // Legacy draws the first warning inline in the model
+            // row, after the picker, and only while auto-inpaint
+            // is on (ui/src/settings.rs:2161-2185).
+            let mut row = div()
+                .debug_selector(|| AUTO_MODEL_ROW_SELECTOR.to_string())
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().text_size(TEXT_LABEL).child(AUTO_MODEL_LABEL))
+                .child(
+                    div()
+                        .debug_selector(|| AUTO_MODEL_SELECT_SELECTOR.to_string())
+                        .child(
+                            Select::new(&self.auto_model_select)
+                                .accessibility_label(AUTO_MODEL_LABEL)
+                                .w(px(240.)),
+                        ),
+                );
+            if auto_inpaint && auto_model == AutoInpaintModel::Mixed && !auto_style {
+                row = row.child(
+                    div()
+                        .debug_selector(|| MIXED_WARNING_INLINE_SELECTOR.to_string())
+                        .text_size(TEXT_LABEL)
+                        .text_color(warning)
+                        .child(MIXED_WARNING_INLINE),
+                );
+            }
+            row
+        });
         if auto_model == AutoInpaintModel::Mixed && !auto_style {
             auto_card = auto_card.child(
                 div()
@@ -720,7 +692,12 @@ impl Render for InpaintTab {
                     .child(MIXED_WARNING_HINT),
             );
         }
-        auto_card = auto_card.child(div().text_size(TEXT_LABEL).text_color(muted).child(AUTO_RUNS_HELPER));
+        auto_card = auto_card.child(
+            div()
+                .text_size(TEXT_LABEL)
+                .text_color(muted)
+                .child(AUTO_RUNS_HELPER),
+        );
 
         let mut manual_card = card(
             "inpaint-manual-card",
@@ -744,10 +721,7 @@ impl Render for InpaintTab {
             ));
         }
         manual_card = manual_card
-            .child(
-                plain_separator()
-                    .debug_selector(|| MANUAL_SEPARATOR_SELECTOR.to_string()),
-            )
+            .child(plain_separator().debug_selector(|| MANUAL_SEPARATOR_SELECTOR.to_string()))
             .child(field_row(
                 "inpaint-radius",
                 RADIUS_LABEL,
@@ -980,9 +954,8 @@ mod tests {
     fn initial_controls_mirror_the_settings_snapshot(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let settings = cx.new(|_| SettingsState::new(custom_settings()));
-        let (tab, vcx) = cx.add_window_view(|window, cx| {
-            InpaintTab::new(window, cx, settings.clone())
-        });
+        let (tab, vcx) =
+            cx.add_window_view(|window, cx| InpaintTab::new(window, cx, settings.clone()));
 
         // Lama backend selected; stored Mixed displays as
         // Telea while style detection is off; radius text
@@ -1003,9 +976,8 @@ mod tests {
     fn handlers_persist_and_radius_commits_canonically(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let settings = cx.new(|_| SettingsState::new(custom_settings()));
-        let (tab, vcx) = cx.add_window_view(|window, cx| {
-            InpaintTab::new(window, cx, settings.clone())
-        });
+        let (tab, vcx) =
+            cx.add_window_view(|window, cx| InpaintTab::new(window, cx, settings.clone()));
 
         // Auto-inpaint switch handler flips the stored
         // value exactly once; repeating the same value is
@@ -1026,7 +998,9 @@ mod tests {
 
         // Backend select handler persists the pick.
         vcx.update(|window, cx| {
-            tab.update(cx, |tab, cx| tab.select_backend(InpaintBackend::Telea, window, cx));
+            tab.update(cx, |tab, cx| {
+                tab.select_backend(InpaintBackend::Telea, window, cx)
+            });
         });
         assert_eq!(
             settings.read_with(vcx, |state, _cx| state.settings().inpaint_backend),
@@ -1062,9 +1036,8 @@ mod tests {
     fn external_settings_changes_sync_the_controls(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let settings = cx.new(|_| SettingsState::new(custom_settings()));
-        let (tab, vcx) = cx.add_window_view(|window, cx| {
-            InpaintTab::new(window, cx, settings.clone())
-        });
+        let (tab, vcx) =
+            cx.add_window_view(|window, cx| InpaintTab::new(window, cx, settings.clone()));
 
         let mut next = custom_settings();
         next.inpaint_backend = InpaintBackend::ShiftMap;
@@ -1093,17 +1066,14 @@ mod tests {
     /// change, so Mixed could stay hidden after the gate turned on
     /// (or stay offered after it turned off).
     #[gpui_kit::test]
-    fn auto_style_gate_rebuilds_the_model_list_without_a_selection_change(
-        cx: &mut TestAppContext,
-    ) {
+    fn auto_style_gate_rebuilds_the_model_list_without_a_selection_change(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
         let mut initial = custom_settings();
         initial.auto_inpaint_model = AutoInpaintModel::Lama;
         initial.auto_style_detect = false;
         let settings = cx.new(|_| SettingsState::new(initial));
-        let (tab, vcx) = cx.add_window_view(|window, cx| {
-            InpaintTab::new(window, cx, settings.clone())
-        });
+        let (tab, vcx) =
+            cx.add_window_view(|window, cx| InpaintTab::new(window, cx, settings.clone()));
 
         assert_eq!(
             tab.read_with(vcx, |tab, _cx| tab
@@ -1202,9 +1172,8 @@ mod tests {
         initial.auto_inpaint_model = AutoInpaintModel::Mixed;
         initial.auto_style_detect = false;
         let settings = cx.new(|_| SettingsState::new(initial));
-        let (_tab, vcx) = cx.add_window_view(|window, cx| {
-            InpaintTab::new(window, cx, settings.clone())
-        });
+        let (_tab, vcx) =
+            cx.add_window_view(|window, cx| InpaintTab::new(window, cx, settings.clone()));
         vcx.update(|window, cx| window.render_frame(cx));
 
         for selector in [
@@ -1250,8 +1219,7 @@ mod tests {
             "the first warning is centered with the picker: {inline_mid} vs {picker_mid}"
         );
         assert!(
-            f32::from(hint.origin.y)
-                >= f32::from(row.origin.y) + f32::from(row.size.height) - 1.0,
+            f32::from(hint.origin.y) >= f32::from(row.origin.y) + f32::from(row.size.height) - 1.0,
             "the second warning is its own line below the model row: {:?} vs {:?}",
             hint.origin,
             row.origin

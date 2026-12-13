@@ -28,7 +28,7 @@
 //! resolved and routed end to end.
 
 use easyscanlate_model::{EntryId, Quad};
-use gpui_kit::{Bounds, CursorStyle, Point, Pixels, point, px, size};
+use gpui_kit::{Bounds, CursorStyle, Pixels, Point, point, px, size};
 
 use super::scroll;
 
@@ -68,19 +68,12 @@ pub const OVERLAY_BTN_MARGIN: f32 = 12.0;
 /// origin (legacy local_point): the conversion every
 /// viewport-local legacy test needed, kept explicit so
 /// window and local points are never compared directly.
-pub fn local_point(
-    position: Point<Pixels>,
-    bounds: Bounds<Pixels>,
-) -> Point<Pixels> {
+pub fn local_point(position: Point<Pixels>, bounds: Bounds<Pixels>) -> Point<Pixels> {
     position.relative_to(&bounds.origin)
 }
 
 fn finite(value: f32) -> f32 {
-    if value.is_finite() {
-        value
-    } else {
-        0.0
-    }
+    if value.is_finite() { value } else { 0.0 }
 }
 
 /// Whether a point lies inside a convex quad, by the
@@ -204,10 +197,7 @@ pub fn resolve_entry_region(
 /// corners). Iterating in order with the last hit
 /// winning mirrors the legacy overwrite loop, so later
 /// regions (painted on top) claim overlapping points.
-pub fn hit_entry(
-    regions: &[EntryHitRegion],
-    position: Point<Pixels>,
-) -> Option<(usize, EntryId)> {
+pub fn hit_entry(regions: &[EntryHitRegion], position: Point<Pixels>) -> Option<(usize, EntryId)> {
     let mut hit = None;
     for region in regions {
         if !region.bounds.contains(&position) {
@@ -279,9 +269,7 @@ impl ResizeHandle {
 /// edge midpoints between consecutive corners. The
 /// caller passes Quad::ordered points, as the legacy
 /// selected_quad_view + handle_anchors chain did.
-pub fn handle_anchors(
-    quad: [Point<Pixels>; 4],
-) -> [(ResizeHandle, Point<Pixels>); 8] {
+pub fn handle_anchors(quad: [Point<Pixels>; 4]) -> [(ResizeHandle, Point<Pixels>); 8] {
     let midpoint = |a: Point<Pixels>, b: Point<Pixels>| {
         point(
             px((f32::from(a.x) + f32::from(b.x)) / 2.0),
@@ -365,10 +353,7 @@ pub fn toolbar_rect(
 /// buttons): walks the fixed-width buttons left to
 /// right. None outside the toolbar or past its last
 /// button.
-pub fn hit_toolbar_button(
-    toolbar: Bounds<Pixels>,
-    position: Point<Pixels>,
-) -> Option<usize> {
+pub fn hit_toolbar_button(toolbar: Bounds<Pixels>, position: Point<Pixels>) -> Option<usize> {
     if !toolbar.contains(&position) {
         return None;
     }
@@ -405,10 +390,7 @@ pub fn overlay_button_rects(
     let total = circle * 2.0 + OVERLAY_SAVE_HEIGHT + OVERLAY_BTN_GAP * 2.0;
     let top = (height - OVERLAY_BTN_MARGIN - total).max(0.0);
     let place = |y: f32, width: f32, height: f32| Bounds {
-        origin: point(
-            origin.x + px(OVERLAY_BTN_MARGIN),
-            origin.y + px(y),
-        ),
+        origin: point(origin.x + px(OVERLAY_BTN_MARGIN), origin.y + px(y)),
         size: size(px(width), px(height)),
     };
     [
@@ -463,10 +445,7 @@ pub fn hit_overlay_button(
 /// (legacy ScrollerGrabbed::grab_offset): pointer y
 /// minus thumb top, so a press below the thumb centre
 /// does not jump the thumb to the pointer.
-pub fn scrollbar_grab_offset(
-    pointer_y: Pixels,
-    thumb: Bounds<Pixels>,
-) -> Pixels {
+pub fn scrollbar_grab_offset(pointer_y: Pixels, thumb: Bounds<Pixels>) -> Pixels {
     px(finite(f32::from(pointer_y)) - finite(f32::from(thumb.origin.y)))
 }
 
@@ -486,7 +465,8 @@ pub fn scrollbar_offset_for_pointer(
     viewport_height: Pixels,
 ) -> Pixels {
     let distance = (f32::from(track.size.height) - f32::from(thumb.size.height)).max(1.0);
-    let ratio = ((finite(f32::from(pointer_y)) - finite(f32::from(track.origin.y))
+    let ratio = ((finite(f32::from(pointer_y))
+        - finite(f32::from(track.origin.y))
         - finite(f32::from(grab_offset)))
         / distance)
         .clamp(0.0, 1.0);
@@ -502,8 +482,7 @@ mod tests {
     use super::{
         EntryHitRegion, OverlayButton, ResizeHandle, TileHitSpan, hit_entry, hit_handle,
         hit_overlay_button, hit_tile, hit_toolbar_button, local_point, point_in_quad,
-        resolve_entry_region, scrollbar_grab_offset, scrollbar_offset_for_pointer,
-        toolbar_rect,
+        resolve_entry_region, scrollbar_grab_offset, scrollbar_offset_for_pointer, toolbar_rect,
     };
     use crate::features::project::viewer::scroll::{scrollbar_geometry, scrollbar_thumb};
 
@@ -537,7 +516,10 @@ mod tests {
             point(px(0.0), px(50.0)),
         ];
         assert!(point_in_quad(point(px(50.0), px(50.0)), diamond));
-        assert!(point_in_quad(point(px(50.0), px(0.0)), diamond), "vertex counts");
+        assert!(
+            point_in_quad(point(px(50.0), px(0.0)), diamond),
+            "vertex counts"
+        );
         assert!(
             !point_in_quad(point(px(5.0), px(5.0)), diamond),
             "bounding-box corner outside a rotated quad misses"
@@ -551,8 +533,14 @@ mod tests {
     #[test]
     fn hit_tile_uses_content_span_boundaries() {
         let spans = [
-            TileHitSpan { top: px(12.0), height: px(100.0) },
-            TileHitSpan { top: px(124.0), height: px(50.0) },
+            TileHitSpan {
+                top: px(12.0),
+                height: px(100.0),
+            },
+            TileHitSpan {
+                top: px(124.0),
+                height: px(50.0),
+            },
         ];
         assert_eq!(hit_tile(&spans, px(12.0)), Some(0));
         assert_eq!(hit_tile(&spans, px(111.9)), Some(0));
@@ -637,12 +625,8 @@ mod tests {
             (2.0, ResizeHandle::S, point(px(410.0), px(410.0))),
         ];
         for (scale, expected_handle, at) in cases {
-            let zoomed: [Point<gpui_kit::Pixels>; 4] = ordered.map(|p| {
-                point(
-                    px(10.0 + p[0] * scale),
-                    px(10.0 + p[1] * scale),
-                )
-            });
+            let zoomed: [Point<gpui_kit::Pixels>; 4] =
+                ordered.map(|p| point(px(10.0 + p[0] * scale), px(10.0 + p[1] * scale)));
             assert_eq!(
                 hit_handle(at, zoomed),
                 Some(expected_handle),
@@ -650,10 +634,22 @@ mod tests {
             );
         }
         // Legacy cursor/orientation mapping.
-        assert_eq!(ResizeHandle::NW.cursor(), gpui_kit::CursorStyle::ResizeUpLeftDownRight);
-        assert_eq!(ResizeHandle::NE.cursor(), gpui_kit::CursorStyle::ResizeUpRightDownLeft);
-        assert_eq!(ResizeHandle::N.cursor(), gpui_kit::CursorStyle::ResizeUpDown);
-        assert_eq!(ResizeHandle::W.cursor(), gpui_kit::CursorStyle::ResizeLeftRight);
+        assert_eq!(
+            ResizeHandle::NW.cursor(),
+            gpui_kit::CursorStyle::ResizeUpLeftDownRight
+        );
+        assert_eq!(
+            ResizeHandle::NE.cursor(),
+            gpui_kit::CursorStyle::ResizeUpRightDownLeft
+        );
+        assert_eq!(
+            ResizeHandle::N.cursor(),
+            gpui_kit::CursorStyle::ResizeUpDown
+        );
+        assert_eq!(
+            ResizeHandle::W.cursor(),
+            gpui_kit::CursorStyle::ResizeLeftRight
+        );
         assert_eq!(ResizeHandle::SE.corner(), Some(2));
         assert_eq!(ResizeHandle::W.edge(), Some(3));
         assert_eq!(ResizeHandle::N.corner(), None);
@@ -671,8 +667,14 @@ mod tests {
         assert_eq!(below.origin.y, px(50.0 + 40.0 + 5.0));
         assert_eq!(below.size.height, px(22.0));
         assert_eq!(below.size.width, px(56.0));
-        let first = point(px(f32::from(below.origin.x) + 5.0), px(f32::from(below.origin.y) + 5.0));
-        let second = point(px(f32::from(below.origin.x) + 28.0 + 5.0), px(f32::from(below.origin.y) + 5.0));
+        let first = point(
+            px(f32::from(below.origin.x) + 5.0),
+            px(f32::from(below.origin.y) + 5.0),
+        );
+        let second = point(
+            px(f32::from(below.origin.x) + 28.0 + 5.0),
+            px(f32::from(below.origin.y) + 5.0),
+        );
         assert_eq!(hit_toolbar_button(below, first), Some(0));
         assert_eq!(hit_toolbar_button(below, second), Some(1));
         assert_eq!(hit_toolbar_button(below, point(px(0.0), px(0.0))), None);
@@ -690,10 +692,22 @@ mod tests {
         // Column: top circle centre y local = 300-12-(36*2+32+16)=168;
         // +18 radius centre -> local (30, 186) for GoTop centre.
         let go_top_centre = point(px(100.0 + 30.0), px(60.0 + 186.0));
-        assert_eq!(hit_overlay_button(viewport, go_top_centre), Some(OverlayButton::GoTop));
-        let save_centre = point(px(100.0 + 12.0 + 42.0), px(60.0 + 168.0 + 36.0 + 8.0 + 16.0));
-        assert_eq!(hit_overlay_button(viewport, save_centre), Some(OverlayButton::Save));
-        assert_eq!(hit_overlay_button(viewport, point(px(200.0), px(100.0))), None);
+        assert_eq!(
+            hit_overlay_button(viewport, go_top_centre),
+            Some(OverlayButton::GoTop)
+        );
+        let save_centre = point(
+            px(100.0 + 12.0 + 42.0),
+            px(60.0 + 168.0 + 36.0 + 8.0 + 16.0),
+        );
+        assert_eq!(
+            hit_overlay_button(viewport, save_centre),
+            Some(OverlayButton::Save)
+        );
+        assert_eq!(
+            hit_overlay_button(viewport, point(px(200.0), px(100.0))),
+            None
+        );
     }
 
     /// Scrollbar drag maths inverts the thumb geometry:
@@ -757,6 +771,9 @@ mod tests {
             content,
             viewport.size.height,
         );
-        assert!(approx(f32::from(top_offset), 500.0), "offset {top_offset:?}");
+        assert!(
+            approx(f32::from(top_offset), 500.0),
+            "offset {top_offset:?}"
+        );
     }
 }

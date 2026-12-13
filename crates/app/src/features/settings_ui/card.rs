@@ -183,9 +183,17 @@ mod tests {
                     "Card subtitle",
                     cx,
                 )
-                .child(div().debug_selector(|| "test-card-row-a".to_string()).child("A"))
+                .child(
+                    div()
+                        .debug_selector(|| "test-card-row-a".to_string())
+                        .child("A"),
+                )
                 .child(plain_separator().debug_selector(|| "test-card-separator".to_string()))
-                .child(div().debug_selector(|| "test-card-row-b".to_string()).child("B")),
+                .child(
+                    div()
+                        .debug_selector(|| "test-card-row-b".to_string())
+                        .child("B"),
+                ),
             )
         }
     }
@@ -217,9 +225,7 @@ mod tests {
         let separator = vcx
             .debug_bounds("test-card-separator")
             .expect("card separator draws");
-        let row_a = vcx
-            .debug_bounds("test-card-row-a")
-            .expect("card row draws");
+        let row_a = vcx.debug_bounds("test-card-row-a").expect("card row draws");
 
         // The icon starts after the 1px border plus the legacy
         // 10px design padding (scaled by the window's rem).

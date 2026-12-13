@@ -112,14 +112,10 @@ mod tests {
         cx.update(init_app);
 
         // Theme sync ran before the first frame: base font matches settings.
-        let expected_font_size = crate::shell::theme::clamped_font_size(
-            easyscanlate_settings::get(|s| s.ui_font_size),
-        );
+        let expected_font_size =
+            crate::shell::theme::clamped_font_size(easyscanlate_settings::get(|s| s.ui_font_size));
         cx.update(|cx| {
-            assert_eq!(
-                Theme::global(cx).font_size,
-                px(expected_font_size as f32)
-            );
+            assert_eq!(Theme::global(cx).font_size, px(expected_font_size as f32));
         });
 
         let startup = PreflightOutcome {

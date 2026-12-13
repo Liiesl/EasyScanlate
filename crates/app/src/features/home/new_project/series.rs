@@ -42,6 +42,7 @@
 //! recorded only when the created project is touched in the
 //! index (settings series module docs).
 
+use crate::shell::theme::{TEXT_LABEL, design_rems, panel_border, panel_muted};
 use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::IndexPath;
@@ -55,7 +56,6 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     Subscription, Window, div, px,
 };
-use crate::shell::theme::{TEXT_LABEL, design_rems, panel_border, panel_muted};
 
 /// Label of the standalone dropdown option (legacy `SeriesOption`
 /// display for `None`).
@@ -159,9 +159,8 @@ impl SeriesPicker {
             )
             .searchable(true)
         });
-        let create_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("New series name...")
-        });
+        let create_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("New series name..."));
         let mut subscriptions = Vec::with_capacity(2);
         subscriptions.push(cx.subscribe_in(
             &combobox,
@@ -226,7 +225,8 @@ impl SeriesPicker {
             return;
         }
         self.open = true;
-        self.combobox.update(cx, |state, cx| state.focus(window, cx));
+        self.combobox
+            .update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
@@ -375,7 +375,8 @@ impl SeriesPicker {
                 .focus_handle(cx)
                 .focus(window, cx);
         } else {
-            self.combobox.update(cx, |state, cx| state.focus(window, cx));
+            self.combobox
+                .update(cx, |state, cx| state.focus(window, cx));
         }
     }
 
@@ -543,29 +544,28 @@ impl Render for SeriesPicker {
                     ),
             );
         if self.creating {
-            picker = picker.child(
-                div()
-                    .id(SERIES_CREATE_ROW_SELECTOR)
-                    .debug_selector(|| SERIES_CREATE_ROW_SELECTOR.to_string())
-                    .flex()
-                    .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.create_input)))
-                    .child(
-                        Button::new("new-series-add")
-                            .primary()
-                            .label("Add")
-                            .on_click(cx.listener(|this, _event, window, cx| {
-                                this.confirm_create(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("new-series-cancel")
-                            .label("Cancel")
-                            .on_click(cx.listener(|this, _event, window, cx| {
+            picker =
+                picker.child(
+                    div()
+                        .id(SERIES_CREATE_ROW_SELECTOR)
+                        .debug_selector(|| SERIES_CREATE_ROW_SELECTOR.to_string())
+                        .flex()
+                        .gap_2()
+                        .child(div().flex_1().child(Input::new(&self.create_input)))
+                        .child(
+                            Button::new("new-series-add")
+                                .primary()
+                                .label("Add")
+                                .on_click(cx.listener(|this, _event, window, cx| {
+                                    this.confirm_create(window, cx);
+                                })),
+                        )
+                        .child(Button::new("new-series-cancel").label("Cancel").on_click(
+                            cx.listener(|this, _event, window, cx| {
                                 this.cancel_create(window, cx);
-                            })),
-                    ),
-            );
+                            }),
+                        )),
+                );
         }
         if let Some(error) = self.error.clone() {
             picker = picker.child(
@@ -586,19 +586,13 @@ mod tests {
 
     use super::*;
 
-    fn setup<'a>(
-        cx: &'a mut TestAppContext,
-    ) -> (Entity<SeriesPicker>, &'a mut VisualTestContext) {
+    fn setup<'a>(cx: &'a mut TestAppContext) -> (Entity<SeriesPicker>, &'a mut VisualTestContext) {
         // Production init sequence first (kit init + settings +
         // theme sync), as in the dialog tests, so render can
         // read theme tokens.
         cx.update(crate::bootstrap::init_app);
         cx.add_window_view(|window, cx| {
-            SeriesPicker::new(
-                window,
-                cx,
-                vec!["Solo".to_string(), "Bar".to_string()],
-            )
+            SeriesPicker::new(window, cx, vec!["Solo".to_string(), "Bar".to_string()])
         })
     }
 
@@ -629,32 +623,22 @@ mod tests {
         });
     }
 
-    fn select(
-        cx: &mut VisualTestContext,
-        picker: &Entity<SeriesPicker>,
-        series: Option<String>,
-    ) {
+    fn select(cx: &mut VisualTestContext, picker: &Entity<SeriesPicker>, series: Option<String>) {
         cx.update(|window, cx| {
             picker.update(cx, |picker, cx| picker.select_series(series, window, cx))
         });
     }
 
     fn start_create(cx: &mut VisualTestContext, picker: &Entity<SeriesPicker>) {
-        cx.update(|window, cx| {
-            picker.update(cx, |picker, cx| picker.start_create(window, cx))
-        });
+        cx.update(|window, cx| picker.update(cx, |picker, cx| picker.start_create(window, cx)));
     }
 
     fn confirm_create(cx: &mut VisualTestContext, picker: &Entity<SeriesPicker>) {
-        cx.update(|window, cx| {
-            picker.update(cx, |picker, cx| picker.confirm_create(window, cx))
-        });
+        cx.update(|window, cx| picker.update(cx, |picker, cx| picker.confirm_create(window, cx)));
     }
 
     fn cancel_create(cx: &mut VisualTestContext, picker: &Entity<SeriesPicker>) {
-        cx.update(|window, cx| {
-            picker.update(cx, |picker, cx| picker.cancel_create(window, cx))
-        });
+        cx.update(|window, cx| picker.update(cx, |picker, cx| picker.cancel_create(window, cx)));
     }
 
     /// Click the center of a debug-selector target (the Home tests'
@@ -678,9 +662,7 @@ mod tests {
     /// and "+ New series" lives in that dropdown's footer, not as a
     /// button under the trigger (ui/src/new_project.rs:423-525).
     #[gpui_kit::test]
-    fn section_starts_collapsed_and_creates_from_the_dropdown_footer(
-        cx: &mut TestAppContext,
-    ) {
+    fn section_starts_collapsed_and_creates_from_the_dropdown_footer(cx: &mut TestAppContext) {
         let (picker, cx) = setup(cx);
         // The legacy section is rem-based like the rest of the form.
         cx.update(|window, _cx| window.set_rem_size(px(12.)));
@@ -895,7 +877,10 @@ mod tests {
                 picker.create_input().entity_id(),
             )
         });
-        assert_eq!(ids_before, ids_after, "picker entities must not be recreated");
+        assert_eq!(
+            ids_before, ids_after,
+            "picker entities must not be recreated"
+        );
         assert_eq!(create_text(cx, &picker), "Fresh");
         assert_eq!(selected(cx, &picker), Some("Solo".to_string()));
     }

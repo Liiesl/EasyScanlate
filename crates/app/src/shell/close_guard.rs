@@ -152,10 +152,7 @@ pub(crate) struct ClosePending {
 }
 
 impl ClosePending {
-    pub(crate) fn new(
-        request: CloseRequest,
-        targets: Vec<(DocumentTabId, SharedString)>,
-    ) -> Self {
+    pub(crate) fn new(request: CloseRequest, targets: Vec<(DocumentTabId, SharedString)>) -> Self {
         Self {
             request,
             targets,
@@ -222,7 +219,10 @@ pub(crate) const AUTOSAVE_CONSEQUENCE: &str =
 pub(crate) fn autosave_dialog_copy(prompt: &AutosavePrompt) -> (String, String) {
     (
         format!("Load autosave for \"{}\"?", prompt.title),
-        format!("Unsaved changes from {} were found.", prompt.saved_at_display),
+        format!(
+            "Unsaved changes from {} were found.",
+            prompt.saved_at_display
+        ),
     )
 }
 
@@ -325,41 +325,47 @@ pub(crate) fn show_close_dialog(
             .child(content)
             .footer({
                 let s1 = shell_save.clone();
-                let on_save = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
-                    s1.downgrade().update(cx, |shell, cx| {
-                        shell.confirm_save_all(cx);
-                    });
-                };
+                let on_save =
+                    move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
+                        s1.downgrade().update(cx, |shell, cx| {
+                            shell.confirm_save_all(cx);
+                        });
+                    };
                 let s2 = shell_discard.clone();
-                let on_discard = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
-                    s2.downgrade().update(cx, |shell, cx| {
-                        shell.confirm_close_without_saving(cx);
-                    });
-                };
+                let on_discard =
+                    move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
+                        s2.downgrade().update(cx, |shell, cx| {
+                            shell.confirm_close_without_saving(cx);
+                        });
+                    };
                 let s3 = shell_cancel.clone();
-                let on_cancel_btn = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
-                    s3.downgrade().update(cx, |shell, cx| {
-                        shell.cancel_close(cx);
-                    });
-                    // cancel_close clears the pending request;
-                    // the render-top pass closes the dialog by
-                    // id, so there is nothing to do here.
-                };
+                let on_cancel_btn =
+                    move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
+                        s3.downgrade().update(cx, |shell, cx| {
+                            shell.cancel_close(cx);
+                        });
+                        // cancel_close clears the pending request;
+                        // the render-top pass closes the dialog by
+                        // id, so there is nothing to do here.
+                    };
                 DialogFooter::new()
                     .child(
-                        Button::new("shell-close-cancel").debug_selector(|| CLOSE_CANCEL_SELECTOR.to_string())
+                        Button::new("shell-close-cancel")
+                            .debug_selector(|| CLOSE_CANCEL_SELECTOR.to_string())
                             .outline()
                             .label("Cancel")
                             .on_click(on_cancel_btn),
                     )
                     .child(
-                        Button::new("shell-close-without-saving").debug_selector(|| CLOSE_WITHOUT_SELECTOR.to_string())
+                        Button::new("shell-close-without-saving")
+                            .debug_selector(|| CLOSE_WITHOUT_SELECTOR.to_string())
                             .danger()
                             .label("Close Without Saving")
                             .on_click(on_discard),
                     )
                     .child(
-                        Button::new("shell-close-save-all").debug_selector(|| CLOSE_SAVE_ALL_SELECTOR.to_string())
+                        Button::new("shell-close-save-all")
+                            .debug_selector(|| CLOSE_SAVE_ALL_SELECTOR.to_string())
                             .primary()
                             .label(save_label)
                             .on_click(on_save),
@@ -442,38 +448,44 @@ pub(crate) fn show_autosave_dialog(
             .child(content)
             .footer({
                 let s1 = shell_load.clone();
-                let on_load = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
-                    s1.downgrade().update(cx, |shell, cx| {
-                        shell.load_autosave(cx);
-                    });
-                };
+                let on_load =
+                    move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
+                        s1.downgrade().update(cx, |shell, cx| {
+                            shell.load_autosave(cx);
+                        });
+                    };
                 let s2 = shell_discard.clone();
-                let on_discard = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
-                    s2.downgrade().update(cx, |shell, cx| {
-                        shell.discard_autosave(cx);
-                    });
-                };
+                let on_discard =
+                    move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
+                        s2.downgrade().update(cx, |shell, cx| {
+                            shell.discard_autosave(cx);
+                        });
+                    };
                 let s3 = shell_later.clone();
-                let on_later = move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
-                    let _ = s3.downgrade().update(cx, |shell, cx| {
-                        shell.dismiss_autosave_prompt(cx);
-                    });
-                };
+                let on_later =
+                    move |_ev: &gpui_kit::ClickEvent, _window: &mut Window, cx: &mut App| {
+                        let _ = s3.downgrade().update(cx, |shell, cx| {
+                            shell.dismiss_autosave_prompt(cx);
+                        });
+                    };
                 DialogFooter::new()
                     .child(
-                        Button::new("shell-autosave-later").debug_selector(|| AUTOSAVE_LATER_SELECTOR.to_string())
+                        Button::new("shell-autosave-later")
+                            .debug_selector(|| AUTOSAVE_LATER_SELECTOR.to_string())
                             .outline()
                             .label("Later")
                             .on_click(on_later),
                     )
                     .child(
-                        Button::new("shell-autosave-discard").debug_selector(|| AUTOSAVE_DISCARD_SELECTOR.to_string())
+                        Button::new("shell-autosave-discard")
+                            .debug_selector(|| AUTOSAVE_DISCARD_SELECTOR.to_string())
                             .danger()
                             .label("Discard")
                             .on_click(on_discard),
                     )
                     .child(
-                        Button::new("shell-autosave-load").debug_selector(|| AUTOSAVE_LOAD_SELECTOR.to_string())
+                        Button::new("shell-autosave-load")
+                            .debug_selector(|| AUTOSAVE_LOAD_SELECTOR.to_string())
                             .primary()
                             .label(load_label)
                             .on_click(on_load),
@@ -501,7 +513,7 @@ mod tests {
     use gpui_kit::SharedString;
 
     use super::{
-        AUTOSAVE_CONSEQUENCE, AutosavePrompt, CLOSE_CONSEQUENCE, ClosePhase, ClosePending,
+        AUTOSAVE_CONSEQUENCE, AutosavePrompt, CLOSE_CONSEQUENCE, ClosePending, ClosePhase,
         CloseRequest, autosave_dialog_copy, close_dialog_copy, first_save_error,
     };
     use crate::features::project::autosave::AutosaveFound;
@@ -625,10 +637,7 @@ mod tests {
         assert!(!pending.is_saving());
 
         assert_eq!(first_save_error(&[]), None);
-        let failures = vec![(
-            SharedString::from("chapter"),
-            "disk full".to_string(),
-        )];
+        let failures = vec![(SharedString::from("chapter"), "disk full".to_string())];
         assert_eq!(
             first_save_error(&failures).as_deref(),
             Some("chapter: disk full")

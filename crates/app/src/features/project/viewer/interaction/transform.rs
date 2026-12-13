@@ -35,7 +35,7 @@
 //! commits nothing.
 
 use easyscanlate_model::{EntryId, Quad};
-use gpui_kit::{Bounds, EventEmitter, Modifiers, Point, Pixels, point, px};
+use gpui_kit::{Bounds, EventEmitter, Modifiers, Pixels, Point, point, px};
 
 use super::super::handles::{
     GradientDragPaint, GradientField, gradient_box_center, gradient_pointer_angle,
@@ -79,8 +79,12 @@ impl EventEmitter<TransformEvent> for ViewerState {}
 // gradient field/endpoint also live in GradientState
 pub(crate) enum TransformKind {
     Rotate,
-    Distort { corner: usize },
-    Skew { handle: ResizeHandle },
+    Distort {
+        corner: usize,
+    },
+    Skew {
+        handle: ResizeHandle,
+    },
     Gradient {
         field: GradientField,
         endpoint: usize,
@@ -215,8 +219,7 @@ impl ActiveTransform {
     /// Live gradient preview: entry, field, and current
     /// angle, for the element style substitution.
     pub(crate) fn gradient_preview(&self) -> Option<(EntryId, GradientField, f32)> {
-        self.gradient
-            .map(|g| (self.id, g.field, g.current_angle))
+        self.gradient.map(|g| (self.id, g.field, g.current_angle))
     }
 
     /// Mid-drag paint state for the gradient handles
@@ -239,8 +242,7 @@ impl ActiveTransform {
         if let Some(mut gradient) = self.gradient {
             gradient.cursor = position;
             let delta = wrap_angle_delta(
-                gradient_pointer_angle(gradient.box_bounds, position)
-                    - gradient.press_angle,
+                gradient_pointer_angle(gradient.box_bounds, position) - gradient.press_angle,
             );
             let mut angle = (gradient.start_angle + delta).rem_euclid(360.0);
             if modifiers.shift {
@@ -268,19 +270,12 @@ impl ActiveTransform {
                     position,
                     modifiers.shift,
                 )),
-                TransformKind::Distort { corner } => distort_quad(
-                    self.original,
-                    corner,
-                    current_image,
-                    scale,
-                    modifiers.shift,
-                ),
+                TransformKind::Distort { corner } => {
+                    distort_quad(self.original, corner, current_image, scale, modifiers.shift)
+                }
                 TransformKind::Skew { handle } => {
-                    let press_image = window_to_image(
-                        self.press,
-                        self.tile_bounds,
-                        self.source_width,
-                    );
+                    let press_image =
+                        window_to_image(self.press, self.tile_bounds, self.source_width);
                     press_image.and_then(|press| {
                         skew_quad(
                             self.original,
@@ -397,9 +392,7 @@ impl TransformInput {
         field: GradientField,
     ) -> f32 {
         match self.gradient_rest {
-            Some(rest)
-                if rest.page_index == page_index && rest.id == id && rest.field == field =>
-            {
+            Some(rest) if rest.page_index == page_index && rest.id == id && rest.field == field => {
                 rest.factor
             }
             _ => 1.0,
@@ -538,11 +531,7 @@ impl TransformInput {
     /// whether anything painted changed; sub-threshold
     /// travel stays silent and nothing here ever
     /// touches the model.
-    pub(crate) fn update(
-        &mut self,
-        position: Point<Pixels>,
-        modifiers: Modifiers,
-    ) -> bool {
+    pub(crate) fn update(&mut self, position: Point<Pixels>, modifiers: Modifiers) -> bool {
         let Some(active) = self.active.as_mut() else {
             return false;
         };
@@ -932,12 +921,7 @@ fn distort_floors(press: [[f32; 2]; 4], min_edge: f32) -> (f32, f32) {
 /// One test rejects bow-ties (mixed cross signs),
 /// concave darts, flipped winding, and lines (legacy
 /// distort_valid).
-fn distort_valid(
-    points: [[f32; 2]; 4],
-    reference_sign: f32,
-    min_len: f32,
-    min_area: f32,
-) -> bool {
+fn distort_valid(points: [[f32; 2]; 4], reference_sign: f32, min_len: f32, min_area: f32) -> bool {
     for p in points {
         if !p[0].is_finite() || !p[1].is_finite() {
             return false;
@@ -968,12 +952,11 @@ fn distort_valid(
 #[cfg(test)]
 mod tests {
     use easyscanlate_model::{EntryId, Quad};
-    use gpui_kit::{Bounds, Modifiers, Point, Pixels, point, px, size};
+    use gpui_kit::{Bounds, Modifiers, Pixels, Point, point, px, size};
 
     use super::{
         HandleTransform, TransformInput, TransformOutcome, TransformSeed, constrain_corner_delta,
-        constrain_skew_local, delta_angle, distort_quad, handle_transform, rotated_quad,
-        skew_quad,
+        constrain_skew_local, delta_angle, distort_quad, handle_transform, rotated_quad, skew_quad,
     };
     use crate::features::project::viewer::handles::GradientField;
     use crate::features::project::viewer::hit_test::ResizeHandle;
@@ -1043,10 +1026,13 @@ mod tests {
             Some(HandleTransform::Distort { corner: 0 })
         );
         assert_eq!(
-            handle_transform(ResizeHandle::SE, Modifiers {
-                platform: true,
-                ..Modifiers::default()
-            }),
+            handle_transform(
+                ResizeHandle::SE,
+                Modifiers {
+                    platform: true,
+                    ..Modifiers::default()
+                }
+            ),
             Some(HandleTransform::Distort { corner: 2 })
         );
         assert_eq!(
@@ -1055,7 +1041,10 @@ mod tests {
                 handle: ResizeHandle::N
             })
         );
-        assert_eq!(handle_transform(ResizeHandle::NW, Modifiers::default()), None);
+        assert_eq!(
+            handle_transform(ResizeHandle::NW, Modifiers::default()),
+            None
+        );
         assert_eq!(handle_transform(ResizeHandle::N, shift()), None);
     }
 
@@ -1093,8 +1082,16 @@ mod tests {
             pt(300.0, 150.0),
             false,
         );
-        assert!(approx(rotated.points[0][0], 250.0), "TL x {}", rotated.points[0][0]);
-        assert!(approx(rotated.points[0][1], 50.0), "TL y {}", rotated.points[0][1]);
+        assert!(
+            approx(rotated.points[0][0], 250.0),
+            "TL x {}",
+            rotated.points[0][0]
+        );
+        assert!(
+            approx(rotated.points[0][1], 50.0),
+            "TL y {}",
+            rotated.points[0][1]
+        );
         // Edge lengths survive rotation.
         for i in 0..4 {
             let [x0, y0] = quad.points[i];
@@ -1119,7 +1116,11 @@ mod tests {
         assert_eq!(constrain_corner_delta(0.0, 0.0), (0.0, 0.0));
         assert_eq!(constrain_skew_local(30.0, 40.0), (0.0, 40.0));
         assert_eq!(constrain_skew_local(-30.0, 10.0), (-30.0, 0.0));
-        assert_eq!(constrain_skew_local(10.0, -10.0), (10.0, 0.0), "ties go horizontal");
+        assert_eq!(
+            constrain_skew_local(10.0, -10.0),
+            (10.0, 0.0),
+            "ties go horizontal"
+        );
     }
 
     /// Distort moves only the dragged corner to the
@@ -1134,8 +1135,16 @@ mod tests {
         assert_eq!(out.points[2], quad.points[2]);
         assert_eq!(out.points[3], quad.points[3]);
         assert!(convex(out.points));
-        assert_eq!(distort_quad(quad, 4, [0.0, 0.0], 1.0, false), None, "corner 4 refused");
-        assert_eq!(distort_quad(quad, 0, [0.0, 0.0], 0.0, false), None, "zero scale refused");
+        assert_eq!(
+            distort_quad(quad, 4, [0.0, 0.0], 1.0, false),
+            None,
+            "corner 4 refused"
+        );
+        assert_eq!(
+            distort_quad(quad, 0, [0.0, 0.0], 0.0, false),
+            None,
+            "zero scale refused"
+        );
     }
 
     /// Distort Shift lock (legacy): a mostly-horizontal
@@ -1155,7 +1164,11 @@ mod tests {
     fn distort_quad_clamps_degenerate_targets() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
         let out = distort_quad(quad, 0, [400.0, 150.0], 0.5, false).expect("clamped distort");
-        assert!(convex(out.points), "clamped quad stays convex: {:?}", out.points);
+        assert!(
+            convex(out.points),
+            "clamped quad stays convex: {:?}",
+            out.points
+        );
         assert!(
             out.points[0][0] < out.points[1][0],
             "dragged corner stays left of TR: {:?}",
@@ -1173,8 +1186,15 @@ mod tests {
     #[test]
     fn skew_quad_moves_only_the_dragged_edge() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
-        let out = skew_quad(quad, ResizeHandle::N, [200.0, 100.0], [230.0, 100.0], 1.0, false)
-            .expect("valid skew");
+        let out = skew_quad(
+            quad,
+            ResizeHandle::N,
+            [200.0, 100.0],
+            [230.0, 100.0],
+            1.0,
+            false,
+        )
+        .expect("valid skew");
         assert_eq!(out.points[0], [130.0, 100.0]);
         assert_eq!(out.points[1], [330.0, 100.0]);
         assert_eq!(out.points[2], quad.points[2]);
@@ -1192,8 +1212,15 @@ mod tests {
     #[test]
     fn skew_quad_shift_locks_to_the_local_axis() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
-        let out = skew_quad(quad, ResizeHandle::N, [200.0, 100.0], [230.0, 140.0], 1.0, true)
-            .expect("valid skew");
+        let out = skew_quad(
+            quad,
+            ResizeHandle::N,
+            [200.0, 100.0],
+            [230.0, 140.0],
+            1.0,
+            true,
+        )
+        .expect("valid skew");
         assert_eq!(out.points[0], [100.0, 140.0]);
         assert_eq!(out.points[1], [300.0, 140.0]);
         assert_eq!(out.points[2], quad.points[2]);
@@ -1206,9 +1233,20 @@ mod tests {
     #[test]
     fn skew_quad_clamps_degenerate_targets() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
-        let out = skew_quad(quad, ResizeHandle::N, [200.0, 100.0], [200.0, 600.0], 1.0, false)
-            .expect("clamped skew");
-        assert!(convex(out.points), "clamped skew stays convex: {:?}", out.points);
+        let out = skew_quad(
+            quad,
+            ResizeHandle::N,
+            [200.0, 100.0],
+            [200.0, 600.0],
+            1.0,
+            false,
+        )
+        .expect("clamped skew");
+        assert!(
+            convex(out.points),
+            "clamped skew stays convex: {:?}",
+            out.points
+        );
         assert_eq!(out.points[2], quad.points[2], "opposite edge fixed");
         assert_eq!(out.points[3], quad.points[3], "opposite edge fixed");
     }
@@ -1228,12 +1266,17 @@ mod tests {
             let mut drag = TransformInput::new();
             assert!(drag.begin_distort(seed(quad, tile, 1000.0), 0, press));
             assert!(drag.update(current, Modifiers::default()));
-            let outcome = drag.finish(current, Modifiers::default()).expect("one commit");
+            let outcome = drag
+                .finish(current, Modifiers::default())
+                .expect("one commit");
             match outcome {
                 TransformOutcome::Transformed { quad, .. } => results.push(quad),
                 other => panic!("expected Transformed, got {other:?}"),
             }
-            assert!(drag.finish(current, Modifiers::default()).is_none(), "finish hands out once");
+            assert!(
+                drag.finish(current, Modifiers::default()).is_none(),
+                "finish hands out once"
+            );
         }
         assert_eq!(results[0], results[1], "one image result at both zooms");
         assert_eq!(results[0].points[0], [80.0, 90.0]);
@@ -1250,12 +1293,29 @@ mod tests {
         let tile = bounds(0.0, 0.0, 1000.0, 1000.0);
         let mut drag = TransformInput::new();
         assert!(drag.begin_rotate(seed(quad, tile, 1000.0), pt(200.0, 134.0)));
-        assert!(!drag.update(pt(201.0, 135.0), Modifiers::default()), "1px stays pending");
-        assert!(drag.update(pt(300.0, 150.0), Modifiers::default()), "swing starts");
-        let preview = drag.active().and_then(|a| a.quad_preview()).expect("preview");
+        assert!(
+            !drag.update(pt(201.0, 135.0), Modifiers::default()),
+            "1px stays pending"
+        );
+        assert!(
+            drag.update(pt(300.0, 150.0), Modifiers::default()),
+            "swing starts"
+        );
+        let preview = drag
+            .active()
+            .and_then(|a| a.quad_preview())
+            .expect("preview");
         assert_eq!(preview.0, EntryId(7));
-        assert!(approx(preview.1.points[0][0], 250.0), "preview TL x {}", preview.1.points[0][0]);
-        assert!(approx(preview.1.points[0][1], 50.0), "preview TL y {}", preview.1.points[0][1]);
+        assert!(
+            approx(preview.1.points[0][0], 250.0),
+            "preview TL x {}",
+            preview.1.points[0][0]
+        );
+        assert!(
+            approx(preview.1.points[0][1], 50.0),
+            "preview TL y {}",
+            preview.1.points[0][1]
+        );
         let outcome = drag
             .finish(pt(300.0, 150.0), Modifiers::default())
             .expect("one commit at release");
@@ -1267,7 +1327,10 @@ mod tests {
                 quad: preview.1,
             }
         );
-        assert!(drag.finish(pt(300.0, 150.0), Modifiers::default()).is_none());
+        assert!(
+            drag.finish(pt(300.0, 150.0), Modifiers::default())
+                .is_none()
+        );
 
         // Drag out and back to the press point: started,
         // but the quad equals the press quad, so no commit.
@@ -1276,14 +1339,18 @@ mod tests {
         assert!(drag.update(pt(300.0, 150.0), Modifiers::default()));
         assert!(drag.update(pt(200.0, 134.0), Modifiers::default()));
         assert!(
-            drag.finish(pt(200.0, 134.0), Modifiers::default()).is_none(),
+            drag.finish(pt(200.0, 134.0), Modifiers::default())
+                .is_none(),
             "unchanged rotation commits nothing"
         );
 
         // Sub-threshold press/release: no outcome at all.
         let mut drag = TransformInput::new();
         assert!(drag.begin_rotate(seed(quad, tile, 1000.0), pt(200.0, 134.0)));
-        assert!(drag.finish(pt(200.0, 134.0), Modifiers::default()).is_none());
+        assert!(
+            drag.finish(pt(200.0, 134.0), Modifiers::default())
+                .is_none()
+        );
     }
 
     /// Gradient lifecycle (legacy relative mapping):
@@ -1309,8 +1376,14 @@ mod tests {
             1,
             pt(110.0, 120.0)
         ));
-        assert!(!drag.update(pt(111.0, 120.0), Modifiers::default()), "1px stays pending");
-        assert!(drag.update(pt(310.0, 70.0), Modifiers::default()), "swing starts");
+        assert!(
+            !drag.update(pt(111.0, 120.0), Modifiers::default()),
+            "1px stays pending"
+        );
+        assert!(
+            drag.update(pt(310.0, 70.0), Modifiers::default()),
+            "swing starts"
+        );
         let preview = drag
             .active()
             .and_then(|a| a.gradient_preview())
@@ -1374,7 +1447,10 @@ mod tests {
             1,
             pt(110.0, 120.0)
         ));
-        assert!(drag.finish(pt(110.0, 120.0), Modifiers::default()).is_none());
+        assert!(
+            drag.finish(pt(110.0, 120.0), Modifiers::default())
+                .is_none()
+        );
         assert!(approx(
             drag.gradient_rest_factor(0, EntryId(7), GradientField::Fill),
             1.0
@@ -1393,7 +1469,10 @@ mod tests {
         assert!(drag.begin_distort(seed(quad, tile, 1000.0), 0, pt(100.0, 100.0)));
         assert!(drag.update(pt(80.0, 90.0), Modifiers::default()));
         assert!(drag.update(pt(100.0, 100.0), Modifiers::default()));
-        assert!(drag.finish(pt(100.0, 100.0), Modifiers::default()).is_none());
+        assert!(
+            drag.finish(pt(100.0, 100.0), Modifiers::default())
+                .is_none()
+        );
         // A second begin while active is refused.
         let mut drag = TransformInput::new();
         assert!(drag.begin_rotate(seed(quad, tile, 1000.0), pt(200.0, 134.0)));

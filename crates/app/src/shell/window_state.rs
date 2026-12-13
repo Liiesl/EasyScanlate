@@ -469,7 +469,10 @@ mod tests {
         );
         // Degenerate visible rects are skipped, not clamped into.
         assert_eq!(
-            restore_bounds(&stored(10.0, 10.0, 800.0, 600.0), &[bounds(0.0, 0.0, 0.0, 0.0)]),
+            restore_bounds(
+                &stored(10.0, 10.0, 800.0, 600.0),
+                &[bounds(0.0, 0.0, 0.0, 0.0)]
+            ),
             None
         );
     }
@@ -551,8 +554,8 @@ mod tests {
         );
 
         // Round-trip through capture: maximized in, maximized out.
-        let captured = capture(WindowBounds::Maximized(bounds(100.0, 80.0, 800.0, 600.0)))
-            .expect("captures");
+        let captured =
+            capture(WindowBounds::Maximized(bounds(100.0, 80.0, 800.0, 600.0))).expect("captures");
         assert_eq!(
             restore_bounds(&captured, &visible),
             Some(WindowBounds::Maximized(bounds(100.0, 80.0, 800.0, 600.0)))
@@ -574,10 +577,8 @@ mod tests {
 
     #[test]
     fn save_and_load_round_trip_and_corruption_falls_back() {
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-window-state-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-window-state-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join(FILE_NAME);

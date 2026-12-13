@@ -63,20 +63,15 @@ use gpui_kit::{Context, EventEmitter, Task};
 /// fields), owned by the settings crate and re-exported by the pure
 /// translation service.
 pub use easyscanlate_settings::Connection;
-/// Model-picker groups from the pure service: `(provider id, display name,
-/// model pairs)`, where each pair is `(model id, display name)`. The
-/// strings stay owned `String` DTOs; views convert to `SharedString` where
-/// they retain the text (see the crate-level retained-text note).
-pub use easyscanlate_translation::session::{ModelGroup, ModelPair};
 /// One translation gateway: provider id, display name, API base, wire
 /// kind, and its selectable models.
 pub use easyscanlate_translation::Provider;
-/// The supported gateways offered for connecting, with offline fallback
-/// model lists.
-pub use easyscanlate_translation::SUPPORTED_PROVIDERS;
 /// Recommended-provider metadata (docs URL and description) shown between
 /// the connected and available sections of the settings UI.
 pub use easyscanlate_translation::RECOMMENDED;
+/// The supported gateways offered for connecting, with offline fallback
+/// model lists.
+pub use easyscanlate_translation::SUPPORTED_PROVIDERS;
 /// Looks up a supported gateway by provider id.
 pub use easyscanlate_translation::catalog_provider;
 /// Whether `id` is one of the two free-form custom connection slots.
@@ -86,6 +81,11 @@ pub use easyscanlate_translation::is_local;
 /// Display name for a connection id (catalog name, custom/local label,
 /// or the id itself).
 pub use easyscanlate_translation::provider_name;
+/// Model-picker groups from the pure service: `(provider id, display name,
+/// model pairs)`, where each pair is `(model id, display name)`. The
+/// strings stay owned `String` DTOs; views convert to `SharedString` where
+/// they retain the text (see the crate-level retained-text note).
+pub use easyscanlate_translation::session::{ModelGroup, ModelPair};
 
 /// Why a [`TranslationSession::connect`] call was rejected. The session
 /// state is unchanged when either variant is returned.
@@ -337,11 +337,7 @@ impl TranslationSession {
     /// Removing the stored API key from disk is the caller's/settings
     /// owner's job; the [`TranslationSessionEvent::Disconnected`] event
     /// carries the id.
-    pub fn disconnect(
-        &mut self,
-        id: &str,
-        cx: &mut Context<Self>,
-    ) -> Result<(), DisconnectError> {
+    pub fn disconnect(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), DisconnectError> {
         if !self.session.connections.contains_key(id) {
             return Err(DisconnectError::NotConnected(id.to_string()));
         }
@@ -368,13 +364,11 @@ impl TranslationSession {
     /// Selects provider `id` and pins `model` for it in one step (the
     /// merged model picker's behavior). Returns whether the selection
     /// changed.
-    pub fn select_model(
-        &mut self,
-        id: String,
-        model: String,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let before = (self.session.selected_id.clone(), self.session.selected_model.clone());
+    pub fn select_model(&mut self, id: String, model: String, cx: &mut Context<Self>) -> bool {
+        let before = (
+            self.session.selected_id.clone(),
+            self.session.selected_model.clone(),
+        );
         self.session.select_model(id, model);
         let changed = (
             self.session.selected_id.clone(),
@@ -479,9 +473,8 @@ impl TranslationSession {
         self.refresh_task = Some(cx.spawn(async move |this, cx| {
             let mut providers = easyscanlate_translation::fetch_providers(cloud_ids).await;
             if !local_endpoints.is_empty() {
-                providers.extend(
-                    easyscanlate_translation::fetch_local_providers(local_endpoints).await,
-                );
+                providers
+                    .extend(easyscanlate_translation::fetch_local_providers(local_endpoints).await);
             }
             _ = this.update(cx, |session, cx| {
                 session.apply_refresh_result(generation, Ok(providers), cx);
@@ -878,8 +871,18 @@ mod tests {
             assert!(session.set_free_only(true, cx));
             assert_eq!(session.models(), ["free-1".to_string()].as_slice());
             assert!(session.set_free_only(false, cx));
-            assert!(session.set_model_visible("deepseek".to_string(), "paid-1".to_string(), false, cx));
-            assert!(!session.set_model_visible("deepseek".to_string(), "paid-1".to_string(), false, cx));
+            assert!(session.set_model_visible(
+                "deepseek".to_string(),
+                "paid-1".to_string(),
+                false,
+                cx
+            ));
+            assert!(!session.set_model_visible(
+                "deepseek".to_string(),
+                "paid-1".to_string(),
+                false,
+                cx
+            ));
         });
         read_session(&session, cx, |s| {
             assert!(!s.is_free_only());

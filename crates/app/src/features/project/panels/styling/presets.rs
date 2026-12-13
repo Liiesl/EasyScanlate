@@ -149,9 +149,9 @@ impl PresetsGrid {
         let selector = preset_tile_selector(index);
         let filled = slot.is_some();
         let open = self.menu_index == Some(index);
-        let glyph_color = slot
-            .as_ref()
-            .map_or(theme.muted_foreground, |style| rgba_to_hsla(style.text_color));
+        let glyph_color = slot.as_ref().map_or(theme.muted_foreground, |style| {
+            rgba_to_hsla(style.text_color)
+        });
         let fill = slot.as_ref().map(|style| rgba_to_hsla(style.bg_color));
         let glyph_font = slot.as_ref().map(|style| gpui_font_for(style, "Aa"));
         let can_apply = self.can_apply;
@@ -231,18 +231,18 @@ impl PresetsGrid {
                 _ = menu_panel.update(cx, |this, cx| this.on_preset_menu_opened(index, popup, cx));
                 let replace_panel = menu_panel.clone();
                 let menu = menu.accessibility_label(format!("Preset {} actions", index + 1));
-                let mut menu = menu.item(
-                    PopupMenuItem::new(MENU_REPLACE).on_click(move |_event, _window, cx| {
+                let mut menu = menu.item(PopupMenuItem::new(MENU_REPLACE).on_click(
+                    move |_event, _window, cx| {
                         replace_panel.update(cx, |this, cx| this.replace_preset(index, cx));
-                    }),
-                );
+                    },
+                ));
                 if filled {
                     let remove_panel = menu_panel.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(MENU_REMOVE).on_click(move |_event, _window, cx| {
+                    menu = menu.item(PopupMenuItem::new(MENU_REMOVE).on_click(
+                        move |_event, _window, cx| {
                             remove_panel.update(cx, |this, cx| this.remove_preset(index, cx));
-                        }),
-                    );
+                        },
+                    ));
                 }
                 menu
             })

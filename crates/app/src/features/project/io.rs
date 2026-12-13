@@ -77,8 +77,8 @@ pub(crate) mod translation_io;
 
 #[allow(unused_imports)]
 pub(crate) use mmtl::{
-    InpaintSavePayload, LoadedAssets, LoadedProject, load_project_from_disk,
-    normalize_mmtl_path, resolve_inpaint_payload, save_project_to_disk,
+    InpaintSavePayload, LoadedAssets, LoadedProject, load_project_from_disk, normalize_mmtl_path,
+    resolve_inpaint_payload, save_project_to_disk,
 };
 
 fn path_string(path: &Path) -> String {
@@ -119,11 +119,7 @@ pub(crate) fn drop_missing(path: &Path) {
 /// Swap a loaded project into the model (clean, path recorded,
 /// status `Loaded {title} ({n} image(s))` - legacy wording)
 /// and record it in recents/series. Foreground only.
-fn apply_loaded(
-    model: &mut ProjectModel,
-    loaded: LoadedProject,
-    cx: &mut Context<ProjectModel>,
-) {
+fn apply_loaded(model: &mut ProjectModel, loaded: LoadedProject, cx: &mut Context<ProjectModel>) {
     let title = project_title(Some(&loaded.path));
     let image_count = loaded.project.image_count();
     let series = loaded.project.series().map(str::to_owned);
@@ -271,9 +267,7 @@ fn spawn_load(model: Entity<ProjectModel>, path: PathBuf, cx: &mut App) {
         let result = cx
             .background_spawn(async move { load_project_from_disk(&load_path) })
             .await;
-        let _ = weak.update(cx, |model, cx| {
-            apply_open_result(model, result, &path, cx)
-        });
+        let _ = weak.update(cx, |model, cx| apply_open_result(model, result, &path, cx));
     })
     .detach();
 }
@@ -291,13 +285,11 @@ fn spawn_save(
     cx.spawn(async move |cx| {
         let dest_for_save = dest.clone();
         let result = cx
-            .background_spawn(async move {
-                save_project_to_disk(&project, &payload, &dest_for_save)
-            })
+            .background_spawn(
+                async move { save_project_to_disk(&project, &payload, &dest_for_save) },
+            )
             .await;
-        let _ = weak.update(cx, |model, cx| {
-            apply_save_result(model, result, &dest, cx)
-        });
+        let _ = weak.update(cx, |model, cx| apply_save_result(model, result, &dest, cx));
     })
     .detach();
 }
@@ -383,8 +375,9 @@ pub(crate) fn save_as_to(
     cache_pixels: Vec<InpaintLayerPixels>,
     cx: &mut App,
 ) {
-    let (project, payload, dest) =
-        model.update(cx, |model, cx| begin_save_as(model, &dest, cache_pixels, cx));
+    let (project, payload, dest) = model.update(cx, |model, cx| {
+        begin_save_as(model, &dest, cache_pixels, cx)
+    });
     spawn_save(model, project, payload, dest, cx);
 }
 
@@ -409,20 +402,19 @@ pub(crate) fn pick_and_save_as(
             return;
         };
         let dest = file.path().to_path_buf();
-        let snapshot =
-            weak.update(cx, |model, cx| begin_save_as(model, &dest, cache_pixels, cx));
+        let snapshot = weak.update(cx, |model, cx| {
+            begin_save_as(model, &dest, cache_pixels, cx)
+        });
         let Ok((project, payload, dest)) = snapshot else {
             return;
         };
         let dest_for_save = dest.clone();
         let result = cx
-            .background_spawn(async move {
-                save_project_to_disk(&project, &payload, &dest_for_save)
-            })
+            .background_spawn(
+                async move { save_project_to_disk(&project, &payload, &dest_for_save) },
+            )
             .await;
-        let _ = weak.update(cx, |model, cx| {
-            apply_save_result(model, result, &dest, cx)
-        });
+        let _ = weak.update(cx, |model, cx| apply_save_result(model, result, &dest, cx));
     })
     .detach();
 }
@@ -432,9 +424,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use easyscanlate_model::{
-        EntrySource, ModelEvent, NewEntry, Project, Quad,
-    };
+    use easyscanlate_model::{EntrySource, ModelEvent, NewEntry, Project, Quad};
     use gpui_kit::{AppContext as _, TestAppContext};
 
     use super::{
@@ -455,10 +445,8 @@ mod tests {
     /// process), removed best-effort by the caller at the end.
     fn temp_dir(tag: &str) -> PathBuf {
         let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-io-{tag}-{}-{n}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-io-{tag}-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
     }
@@ -470,7 +458,13 @@ mod tests {
             .expect("write tiny png");
     }
 
-    fn sample_project(png: &Path) -> (Project, easyscanlate_model::EntryId, easyscanlate_model::ProfileId) {
+    fn sample_project(
+        png: &Path,
+    ) -> (
+        Project,
+        easyscanlate_model::EntryId,
+        easyscanlate_model::ProfileId,
+    ) {
         let mut project = Project::new();
         project.set_series(Some("Solo Leveling".to_string()));
         let image_id = project.add_image(png.to_string_lossy().into_owned(), 2.0, 2.0);
@@ -494,8 +488,7 @@ mod tests {
         let entry_id = ids[0];
         let (profile_id, _created) = project.create_profile_with_event("EN");
         let _selected = project.select_profile_with_event(profile_id);
-        let _translated =
-            project.set_translation_with_event(entry_id, Some("Hello".to_string()));
+        let _translated = project.set_translation_with_event(entry_id, Some("Hello".to_string()));
         (project, entry_id, profile_id)
     }
 
@@ -529,12 +522,8 @@ mod tests {
         let (project, entry_id, profile_id) = sample_project(&png);
         let dest = dir.join("chapter.mmtl");
 
-        let saved = save_project_to_disk(
-            &project,
-            &super::InpaintSavePayload::default(),
-            &dest,
-        )
-        .expect("save");
+        let saved = save_project_to_disk(&project, &super::InpaintSavePayload::default(), &dest)
+            .expect("save");
         assert_eq!(saved, dest);
         assert!(dest.exists(), "file written");
 
@@ -731,8 +720,9 @@ mod tests {
             model.project().project_id().expect("id forked").to_string()
         });
         assert_ne!(forked_id, original_id, "save-as elsewhere forks");
-        let on_disk =
-            load_project_from_disk(&second).expect("load second").project;
+        let on_disk = load_project_from_disk(&second)
+            .expect("load second")
+            .project;
         assert_eq!(on_disk.project_id(), Some(forked_id.as_str()));
 
         cx.update(|cx| save_as_to(model.clone(), second.clone(), Vec::new(), cx));
@@ -846,7 +836,10 @@ mod tests {
                 "a failed load also clears the in-flight flag"
             );
             assert!(
-                model.status().as_str().starts_with("Couldn't open the project:"),
+                model
+                    .status()
+                    .as_str()
+                    .starts_with("Couldn't open the project:"),
                 "load failure reported in status: {}",
                 model.status()
             );
@@ -974,10 +967,12 @@ mod tests {
             vcx.debug_bounds(ERROR_OK_SELECTOR).is_none(),
             "OK dismisses the load-failure dialog"
         );
-        assert!(vcx.update(|_, cx| model
-            .read(cx)
-            .status()
-            .starts_with("Couldn't open the project:")));
+        assert!(vcx.update(|_, cx| {
+            model
+                .read(cx)
+                .status()
+                .starts_with("Couldn't open the project:")
+        }));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

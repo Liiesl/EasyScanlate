@@ -85,20 +85,14 @@ fn max_radius(size: f32) -> f32 {
 /// match the painted order.
 pub(crate) fn wheel_hue_at(x: f32, y: f32, size: f32) -> f32 {
     let center = size / 2.0;
-    let from_top =
-        (y - center).atan2(x - center) + std::f32::consts::FRAC_PI_2;
+    let from_top = (y - center).atan2(x - center) + std::f32::consts::FRAC_PI_2;
     (1.0 - from_top / std::f32::consts::TAU).rem_euclid(1.0)
 }
 
 /// The color a press at `(x, y)` picks: hue from the
 /// angle, saturation or value from the radius (legacy
 /// `color_at_position`).
-pub(crate) fn wheel_color_at(
-    x: f32,
-    y: f32,
-    size: f32,
-    is_dark: bool,
-) -> [u8; 4] {
+pub(crate) fn wheel_color_at(x: f32, y: f32, size: f32, is_dark: bool) -> [u8; 4] {
     let size = size.max(1.0);
     let center = size / 2.0;
     let dx = x - center;
@@ -144,20 +138,15 @@ fn hsv_bytes(hue: f32, saturation: f32, value: f32) -> [u8; 4] {
 /// handle sits (legacy `draw_handle` inversion).
 pub(crate) fn handle_offset(color: [u8; 4], is_dark: bool) -> (f32, f32) {
     let (hue, saturation, value) = color_to_hsv(color);
-    let hue = if hue < 0 {
-        0.0
-    } else {
-        hue as f32 / 360.0
-    };
+    let hue = if hue < 0 { 0.0 } else { hue as f32 / 360.0 };
     let saturation = saturation as f32 / 255.0;
     let value = value as f32 / 255.0;
     let radius = if is_dark {
         if value >= DARK_VALUE_MAX - 0.01 {
             saturation * 0.5
         } else {
-            let darkness = ((DARK_VALUE_MAX - value)
-                / (DARK_VALUE_MAX - DARK_VALUE_MIN))
-                .clamp(0.0, 1.0);
+            let darkness =
+                ((DARK_VALUE_MAX - value) / (DARK_VALUE_MAX - DARK_VALUE_MIN)).clamp(0.0, 1.0);
             0.5 + darkness * 0.5
         }
     } else {
@@ -168,15 +157,10 @@ pub(crate) fn handle_offset(color: [u8; 4], is_dark: bool) -> (f32, f32) {
 
 /// Local (unclamped to the wheel box's origin) position
 /// of a color's handle.
-pub(crate) fn wheel_handle_position(
-    size: f32,
-    color: [u8; 4],
-    is_dark: bool,
-) -> (f32, f32) {
+pub(crate) fn wheel_handle_position(size: f32, color: [u8; 4], is_dark: bool) -> (f32, f32) {
     let (hue, radius_pct) = handle_offset(color, is_dark);
     let center = size / 2.0;
-    let angle =
-        (1.0 - hue) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+    let angle = (1.0 - hue) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
     let radius = radius_pct * max_radius(size);
     let x = center + radius * angle.cos();
     let y = center + radius * angle.sin();
@@ -206,9 +190,10 @@ fn wheel_image(is_dark: bool, size: f32) -> Arc<RenderImage> {
         {
             return image.clone();
         }
-        let image = Arc::new(RenderImage::new(vec![image::Frame::new(
-            rasterize_wheel(is_dark, raster_size),
-        )]));
+        let image = Arc::new(RenderImage::new(vec![image::Frame::new(rasterize_wheel(
+            is_dark,
+            raster_size,
+        ))]));
         *cache = Some((is_dark, raster_size, image.clone()));
         image
     })
@@ -223,12 +208,7 @@ fn rasterize_wheel(is_dark: bool, size: u32) -> image::RgbaImage {
     let side_f = side as f32;
     for y in 0..side {
         for x in 0..side {
-            let color = wheel_color_at(
-                x as f32 + 0.5,
-                y as f32 + 0.5,
-                side_f,
-                is_dark,
-            );
+            let color = wheel_color_at(x as f32 + 0.5, y as f32 + 0.5, side_f, is_dark);
             let offset = ((y as usize) * (side as usize) + x as usize) * 4;
             rgba[offset..offset + 4].copy_from_slice(&color);
         }
@@ -271,10 +251,22 @@ impl AuroraWheel {
         // stroke_rectangle at 15% white).
         let inset = WHEEL_MARGIN;
         let mut border = PathBuilder::stroke(px(1.0));
-        border.move_to(point(bounds.origin.x + px(inset), bounds.origin.y + px(inset)));
-        border.line_to(point(bounds.origin.x + px(size - inset), bounds.origin.y + px(inset)));
-        border.line_to(point(bounds.origin.x + px(size - inset), bounds.origin.y + px(size - inset)));
-        border.line_to(point(bounds.origin.x + px(inset), bounds.origin.y + px(size - inset)));
+        border.move_to(point(
+            bounds.origin.x + px(inset),
+            bounds.origin.y + px(inset),
+        ));
+        border.line_to(point(
+            bounds.origin.x + px(size - inset),
+            bounds.origin.y + px(inset),
+        ));
+        border.line_to(point(
+            bounds.origin.x + px(size - inset),
+            bounds.origin.y + px(size - inset),
+        ));
+        border.line_to(point(
+            bounds.origin.x + px(inset),
+            bounds.origin.y + px(size - inset),
+        ));
         border.close();
         if let Ok(path) = border.build() {
             window.paint_path(path, white.opacity(0.15));
@@ -399,59 +391,53 @@ impl Element for AuroraWheel {
 
         window.set_cursor_style(CursorStyle::Crosshair, &prepaint.hitbox);
 
-        window.on_mouse_event(
-            move |event: &MouseDownEvent, phase, window, cx| {
-                if !phase.bubble()
-                    || event.button != MouseButton::Left
-                    || !down_hitbox.is_hovered_at(event.position, window)
-                {
-                    return;
-                }
-                dragging.set(true);
-                let color = wheel_color_at(
-                    f32::from(event.position.x - origin.x),
-                    f32::from(event.position.y - origin.y),
-                    size,
-                    is_dark,
-                );
-                if let Some(tab) = down_owner.upgrade() {
-                    tab.update(cx, |tab, cx| {
-                        tab.pick_aurora_wheel_color(color, window, cx);
-                    });
-                }
-            },
-        );
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if !phase.bubble()
+                || event.button != MouseButton::Left
+                || !down_hitbox.is_hovered_at(event.position, window)
+            {
+                return;
+            }
+            dragging.set(true);
+            let color = wheel_color_at(
+                f32::from(event.position.x - origin.x),
+                f32::from(event.position.y - origin.y),
+                size,
+                is_dark,
+            );
+            if let Some(tab) = down_owner.upgrade() {
+                tab.update(cx, |tab, cx| {
+                    tab.pick_aurora_wheel_color(color, window, cx);
+                });
+            }
+        });
 
-        window.on_mouse_event(
-            move |event: &MouseMoveEvent, phase, window, cx| {
-                if !phase.bubble()
-                    || !move_dragging.get()
-                    || !event.dragging()
-                    || !move_hitbox.is_hovered_at(event.position, window)
-                {
-                    return;
-                }
-                let color = wheel_color_at(
-                    f32::from(event.position.x - origin.x),
-                    f32::from(event.position.y - origin.y),
-                    size,
-                    is_dark,
-                );
-                if let Some(tab) = move_owner.upgrade() {
-                    tab.update(cx, |tab, cx| {
-                        tab.pick_aurora_wheel_color(color, window, cx);
-                    });
-                }
-            },
-        );
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if !phase.bubble()
+                || !move_dragging.get()
+                || !event.dragging()
+                || !move_hitbox.is_hovered_at(event.position, window)
+            {
+                return;
+            }
+            let color = wheel_color_at(
+                f32::from(event.position.x - origin.x),
+                f32::from(event.position.y - origin.y),
+                size,
+                is_dark,
+            );
+            if let Some(tab) = move_owner.upgrade() {
+                tab.update(cx, |tab, cx| {
+                    tab.pick_aurora_wheel_color(color, window, cx);
+                });
+            }
+        });
 
-        window.on_mouse_event(
-            move |event: &MouseUpEvent, phase, _window, _cx| {
-                if phase.bubble() && event.button == MouseButton::Left {
-                    up_dragging.set(false);
-                }
-            },
-        );
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, _cx| {
+            if phase.bubble() && event.button == MouseButton::Left {
+                up_dragging.set(false);
+            }
+        });
     }
 }
 
@@ -471,11 +457,7 @@ fn paint_circle(
     }
 }
 
-fn circle_builder(
-    mut builder: PathBuilder,
-    center: Point<Pixels>,
-    radius: f32,
-) -> PathBuilder {
+fn circle_builder(mut builder: PathBuilder, center: Point<Pixels>, radius: f32) -> PathBuilder {
     const SEGMENTS: usize = 24;
     for i in 0..=SEGMENTS {
         let angle = i as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
@@ -496,8 +478,8 @@ fn circle_builder(
 #[cfg(test)]
 mod tests {
     use super::{
-        WHEEL_MARGIN, handle_offset, max_radius, wheel_color_at,
-        wheel_handle_position, wheel_hue_at, wheel_image,
+        WHEEL_MARGIN, handle_offset, max_radius, wheel_color_at, wheel_handle_position,
+        wheel_hue_at, wheel_image,
     };
     use crate::shell::theme::color_to_hsv;
 
@@ -516,7 +498,10 @@ mod tests {
     fn wheel_fades_light_mode_saturation_from_the_center() {
         let size = 180.0;
         let center = size / 2.0;
-        assert_eq!(wheel_color_at(center, center, size, false), [255, 255, 255, 255]);
+        assert_eq!(
+            wheel_color_at(center, center, size, false),
+            [255, 255, 255, 255]
+        );
         // Edge midpoints sit at ~0.707 radius; corners at 1.0.
         let right = wheel_color_at(size - 1.0, center, size, false);
         let (hue, saturation, value) = color_to_hsv(right);
@@ -533,7 +518,10 @@ mod tests {
     fn wheel_dark_mode_caps_the_center_and_edge_value() {
         let size = 180.0;
         let center = size / 2.0;
-        assert_eq!(wheel_color_at(center, center, size, true), [115, 115, 115, 255]);
+        assert_eq!(
+            wheel_color_at(center, center, size, true),
+            [115, 115, 115, 255]
+        );
         let edge = wheel_color_at(size / 2.0, WHEEL_MARGIN, size, true);
         assert!(*edge.iter().take(3).max().unwrap() <= 115);
         let corner = wheel_color_at(size - 1.0, 1.0, size, true);

@@ -445,9 +445,7 @@ impl PageCache {
     }
 
     fn get_mut(&mut self, image_id: ImageId) -> Option<&mut PageEntry> {
-        self.entries
-            .iter_mut()
-            .find(|e| e.image_id() == image_id)
+        self.entries.iter_mut().find(|e| e.image_id() == image_id)
     }
 
     /// Append one inpaint layer to a page (the Phase 6 run
@@ -641,11 +639,7 @@ impl PageCache {
     /// cache no longer holds (deleted since the snapshot).
     fn positions_of(&self, ids: &[ImageId]) -> Vec<usize> {
         ids.iter()
-            .filter_map(|id| {
-                self.entries
-                    .iter()
-                    .position(|e| e.image_id() == *id)
-            })
+            .filter_map(|id| self.entries.iter().position(|e| e.image_id() == *id))
             .collect()
     }
 
@@ -691,22 +685,18 @@ impl PageCache {
         let len = self.entries.len();
         let priority = self.priority_positions();
         let ordered: Vec<usize> = match (priority.first(), priority.last()) {
-            (Some(first), Some(last)) => DecodeScheduler::decode_order(
-                len,
-                &(*first..*last + 1),
-            )
-            .into_iter()
-            .filter(|pos| priority.contains(pos))
-            .collect(),
+            (Some(first), Some(last)) => DecodeScheduler::decode_order(len, &(*first..*last + 1))
+                .into_iter()
+                .filter(|pos| priority.contains(pos))
+                .collect(),
             _ => Vec::new(),
         };
-        let job =
-            |entries: &[PageEntry], pos: usize, tier: DecodeTier| DecodeJob {
-                image_id: entries[pos].image_id(),
-                tier,
-                path: entries[pos].path().to_path_buf(),
-                revision: entries[pos].revision(),
-            };
+        let job = |entries: &[PageEntry], pos: usize, tier: DecodeTier| DecodeJob {
+            image_id: entries[pos].image_id(),
+            tier,
+            path: entries[pos].path().to_path_buf(),
+            revision: entries[pos].revision(),
+        };
         let mut plan = Vec::new();
         let mut planned_thumbs = BTreeSet::new();
         for &pos in &ordered {
@@ -728,10 +718,7 @@ impl PageCache {
             }
         }
         for (pos, entry) in self.entries.iter().enumerate() {
-            if !planned_thumbs.contains(&pos)
-                && entry.thumb().is_none()
-                && !entry.thumb_failed()
-            {
+            if !planned_thumbs.contains(&pos) && entry.thumb().is_none() && !entry.thumb_failed() {
                 plan.push(job(&self.entries, pos, DecodeTier::Thumb));
             }
         }
@@ -767,9 +754,7 @@ impl PageCache {
         }
         let thumb_ready = match self.get(job.image_id) {
             Some(entry) => {
-                if entry.path() != job.path.as_path()
-                    || entry.revision() != job.revision
-                {
+                if entry.path() != job.path.as_path() || entry.revision() != job.revision {
                     return false;
                 }
                 entry.thumb().is_some() && !entry.thumb_failed()
@@ -942,11 +927,7 @@ impl PageCache {
     /// starts or keeps the decode loop, which plans the new
     /// window's thumbs immediately and its fulls once the
     /// settle lands.
-    pub fn set_visible_range(
-        &mut self,
-        range: Range<usize>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_visible_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         if let Some(seq) = self.note_visible_range(range)
             && self.settle_task_seq != seq
         {
@@ -1070,8 +1051,7 @@ fn decoded_bytes(page: &DecodedPage) -> u64 {
 /// (ownership transfer of the RGBA buffer; the one channel swap into
 /// GPUI's BGRA frame format happens in `bgra::image_from_rgba`).
 fn to_render_image(page: DecodedPage) -> Option<Arc<RenderImage>> {
-    let buffer =
-        crate::bgra::image_from_rgba(page.width(), page.height(), page.into_rgba())?;
+    let buffer = crate::bgra::image_from_rgba(page.width(), page.height(), page.into_rgba())?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
@@ -1282,7 +1262,12 @@ mod tests {
         );
 
         for id in [3, 4, 5, 6, 7, 8] {
-            assert!(apply(&mut cache, id, DecodeTier::Thumb, Some(decoded(4, 6))));
+            assert!(apply(
+                &mut cache,
+                id,
+                DecodeTier::Thumb,
+                Some(decoded(4, 6))
+            ));
         }
         assert_eq!(
             plan_ids(&cache),
@@ -1325,13 +1310,20 @@ mod tests {
         let mut cache = PageCache::new();
         assert!(cache.sync(&images));
         assert!(settle_range(&mut cache, 0..2));
-        assert_eq!(cache.settled_page_ids(), Some([ImageId(1), ImageId(2)].as_slice()));
+        assert_eq!(
+            cache.settled_page_ids(),
+            Some([ImageId(1), ImageId(2)].as_slice())
+        );
 
         // Rapid scroll: two ranges noted back to back; the
         // first settle's generation is stale by the time it
         // elapses.
-        let stale = cache.note_visible_range(2..4).expect("first scroll arms a settle");
-        let current = cache.note_visible_range(4..6).expect("second scroll supersedes it");
+        let stale = cache
+            .note_visible_range(2..4)
+            .expect("first scroll arms a settle");
+        let current = cache
+            .note_visible_range(4..6)
+            .expect("second scroll supersedes it");
         assert!(!cache.accept_elapsed(stale));
         assert_eq!(
             cache.settled_page_ids(),
@@ -1339,7 +1331,10 @@ mod tests {
             "the superseded settle leaves the old window settled"
         );
         assert!(cache.accept_elapsed(current));
-        assert_eq!(cache.settled_page_ids(), Some([ImageId(5), ImageId(6)].as_slice()));
+        assert_eq!(
+            cache.settled_page_ids(),
+            Some([ImageId(5), ImageId(6)].as_slice())
+        );
     }
 
     #[test]
@@ -1443,7 +1438,12 @@ mod tests {
             "the failed page drops out of planning entirely"
         );
         // And a full arriving before any thumb is rejected too.
-        assert!(!apply(&mut cache, 2, DecodeTier::Full, Some(decoded(40, 60))));
+        assert!(!apply(
+            &mut cache,
+            2,
+            DecodeTier::Full,
+            Some(decoded(40, 60))
+        ));
         assert!(cache.get(ImageId(2)).unwrap().full().is_none());
     }
 
@@ -1453,7 +1453,12 @@ mod tests {
         assert!(cache.sync(&[meta(1, "a.png")]));
         assert!(apply(&mut cache, 1, DecodeTier::Thumb, Some(decoded(4, 6))));
         let thumb_ptr = Arc::as_ptr(cache.get(ImageId(1)).unwrap().image().unwrap());
-        assert!(apply(&mut cache, 1, DecodeTier::Full, Some(decoded(40, 60))));
+        assert!(apply(
+            &mut cache,
+            1,
+            DecodeTier::Full,
+            Some(decoded(40, 60))
+        ));
         assert_ne!(
             Arc::as_ptr(cache.get(ImageId(1)).unwrap().image().unwrap()),
             thumb_ptr,
@@ -1469,7 +1474,12 @@ mod tests {
         assert!(cache.sync(&images));
         assert!(settle_range(&mut cache, 0..2));
         assert!(apply(&mut cache, 1, DecodeTier::Thumb, Some(decoded(4, 6))));
-        assert!(apply(&mut cache, 1, DecodeTier::Full, Some(decoded(40, 60))));
+        assert!(apply(
+            &mut cache,
+            1,
+            DecodeTier::Full,
+            Some(decoded(40, 60))
+        ));
         assert!(cache.get(ImageId(1)).unwrap().full().is_some());
 
         // Jump to the far end: keep range is positions
@@ -1477,7 +1487,10 @@ mod tests {
         // (its thumb is retained, as thumbs always are).
         assert!(settle_range(&mut cache, 20..23));
         let entry = cache.get(ImageId(1)).unwrap();
-        assert!(entry.full().is_none(), "far-away full tier evicted by the settle");
+        assert!(
+            entry.full().is_none(),
+            "far-away full tier evicted by the settle"
+        );
         assert!(entry.thumb().is_some(), "thumbs are never evicted");
     }
 
@@ -1495,10 +1508,20 @@ mod tests {
         assert!(cache.sync(&images));
         assert!(settle_range(&mut cache, 0..100));
         for id in 1..=100 {
-            assert!(apply(&mut cache, id, DecodeTier::Thumb, Some(decoded(16, 16))));
+            assert!(apply(
+                &mut cache,
+                id,
+                DecodeTier::Thumb,
+                Some(decoded(16, 16))
+            ));
         }
         for id in 1..=100 {
-            assert!(apply(&mut cache, id, DecodeTier::Full, Some(decoded(200, 200))));
+            assert!(apply(
+                &mut cache,
+                id,
+                DecodeTier::Full,
+                Some(decoded(200, 200))
+            ));
         }
 
         assert!(
@@ -1507,13 +1530,24 @@ mod tests {
             cache.full_bytes()
         );
         assert_eq!(cache.thumb_bytes(), 100 * 16 * 16 * 4);
-        assert_eq!(cache.total_bytes(), cache.thumb_bytes() + cache.full_bytes());
-        assert_eq!(ids(&cache), (1..=100).collect::<Vec<u64>>(), "order untouched");
+        assert_eq!(
+            cache.total_bytes(),
+            cache.thumb_bytes() + cache.full_bytes()
+        );
+        assert_eq!(
+            ids(&cache),
+            (1..=100).collect::<Vec<u64>>(),
+            "order untouched"
+        );
         assert!(
             cache.entries().iter().all(|e| e.thumb().is_some()),
             "eviction never drops a thumb"
         );
-        let kept = cache.entries().iter().filter(|e| e.full().is_some()).count();
+        let kept = cache
+            .entries()
+            .iter()
+            .filter(|e| e.full().is_some())
+            .count();
         assert_eq!(kept, 50, "exactly the bound's worth of fulls survives");
         assert!(
             cache.get(ImageId(51)).unwrap().full().is_some(),
@@ -1526,7 +1560,9 @@ mod tests {
         // Bound-evicted pages are suppressed: the plan must
         // terminate instead of re-decoding them forever.
         assert!(
-            plan_ids(&cache).iter().all(|(_, tier)| *tier != DecodeTier::Full),
+            plan_ids(&cache)
+                .iter()
+                .all(|(_, tier)| *tier != DecodeTier::Full),
             "no evicted full is replanned while the window stands: {:?}",
             plan_ids(&cache)
         );
@@ -1546,13 +1582,28 @@ mod tests {
         assert!(cache.sync(&[meta(1, "a.png"), meta(2, "b.png")]));
         assert!(settle_range(&mut cache, 0..2));
         for id in [1, 2] {
-            assert!(apply(&mut cache, id, DecodeTier::Thumb, Some(decoded(4, 6))));
+            assert!(apply(
+                &mut cache,
+                id,
+                DecodeTier::Thumb,
+                Some(decoded(4, 6))
+            ));
         }
-        assert!(apply(&mut cache, 1, DecodeTier::Full, Some(decoded(10, 10)))); // 400 B
+        assert!(apply(
+            &mut cache,
+            1,
+            DecodeTier::Full,
+            Some(decoded(10, 10))
+        )); // 400 B
         // Page 2's 160_000 B full alone exceeds the bound: it
         // is kept (a page must stay displayable) and page 1's
         // full tier is the one evicted.
-        assert!(apply(&mut cache, 2, DecodeTier::Full, Some(decoded(200, 200))));
+        assert!(apply(
+            &mut cache,
+            2,
+            DecodeTier::Full,
+            Some(decoded(200, 200))
+        ));
         assert!(cache.get(ImageId(2)).unwrap().full().is_some());
         assert!(cache.get(ImageId(1)).unwrap().full().is_none());
         assert_eq!(cache.full_bytes(), 200 * 200 * 4);
@@ -1607,7 +1658,11 @@ mod tests {
                 Some([ImageId(4), ImageId(5)].as_slice())
             );
             for entry in cache.entries() {
-                assert!(entry.thumb().is_some(), "thumb decoded for page {}", entry.image_id().0);
+                assert!(
+                    entry.thumb().is_some(),
+                    "thumb decoded for page {}",
+                    entry.image_id().0
+                );
             }
             // Final window (positions 3..5) plus preload:
             // fulls for positions 1..6, none for position 0 -
@@ -1650,7 +1705,10 @@ mod tests {
         cache_entity.read_with(cx, |cache, _cx| {
             let entry = &cache.entries()[0];
             assert!(entry.thumb().is_some(), "restart decodes the thumb");
-            assert!(entry.full().is_some(), "restart settles and decodes the full tier");
+            assert!(
+                entry.full().is_some(),
+                "restart settles and decodes the full tier"
+            );
         });
     }
 }

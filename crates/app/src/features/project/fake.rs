@@ -179,10 +179,7 @@ mod tests {
             texts.push(entry.text.as_str());
             for [x, y] in entry.quad.points {
                 assert!((0.0..=FAKE_PAGE_WIDTH).contains(&x), "quad x in page: {x}");
-                assert!(
-                    (0.0..=FAKE_PAGE_HEIGHT).contains(&y),
-                    "quad y in page: {y}"
-                );
+                assert!((0.0..=FAKE_PAGE_HEIGHT).contains(&y), "quad y in page: {y}");
             }
             let top = entry
                 .quad
@@ -214,8 +211,7 @@ mod tests {
         let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
         cx.run_until_parked();
 
-        let profile_id =
-            model.update(cx, |model, _cx| model.project().profiles.selected_id());
+        let profile_id = model.update(cx, |model, _cx| model.project().profiles.selected_id());
         let events = recorder.update(cx, |recorder, _cx| recorder.events.clone());
         assert_eq!(
             events,
@@ -255,9 +251,6 @@ mod tests {
         });
 
         // The recorded path is the literal legacy fake path.
-        assert_eq!(
-            PathBuf::from(FAKE_MMTL_PATH),
-            PathBuf::from("test-ui.mmtl")
-        );
+        assert_eq!(PathBuf::from(FAKE_MMTL_PATH), PathBuf::from("test-ui.mmtl"));
     }
 }

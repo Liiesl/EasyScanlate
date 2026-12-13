@@ -3,9 +3,9 @@ pub mod preset_tests;
 pub mod retranslate_tests;
 
 pub use super::*;
+use easyscanlate_page_decode::PageDecode;
 use easyscanlate_settings::INITIAL_PRESET_SLOTS;
 use easyscanlate_ui::LoadedImage;
-use easyscanlate_page_decode::PageDecode;
 use iced::widget::text_editor;
 
 pub(crate) fn app_with_entry() -> (App, EntryId) {

@@ -120,9 +120,7 @@ use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{
-    IndexPath, Sizable as _, VirtualListScrollHandle, v_virtual_list,
-};
+use gpui_kit::component::{IndexPath, Sizable as _, VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::*;
 
 use crate::features::project::edit_session::PanelEditSession;
@@ -137,28 +135,28 @@ mod modes;
 mod row;
 mod translate_bar;
 
-pub(crate) use modes::{ResultsPanelMode, TargetProfileSelection};
-pub(crate) use row::{
-    EntryRow, EntryRowColumn, EntryRowData, entry_base_column_selector, entry_content_selector,
-    entry_row_selector, entry_target_column_selector, entry_text_box_selector,
-};
-pub(crate) use translate_bar::TranslatePayload;
+use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, PANEL_LABEL_SIZE};
+use crate::shell::theme::design_rems;
 use controls::{
     LangSelectState, ModelComboboxState, ModelValue, ProfileOption, ProfileSelectState,
     TargetOption, TargetSelectState,
 };
 use loading_bar::TranslateLoadingBar;
 use modes::{
-    ModeSwitch, default_target, normalized_target_for_translate, placeholder_name,
-    resolve_base, resolve_target,
+    ModeSwitch, default_target, normalized_target_for_translate, placeholder_name, resolve_base,
+    resolve_target,
 };
+pub(crate) use modes::{ResultsPanelMode, TargetProfileSelection};
 use row::{
     EntryDeleteHandler, EntryEditHandler, EntryMouseDownHandler, EntryRetranslateHandler, LIST_GAP,
     row_height,
 };
+pub(crate) use row::{
+    EntryRow, EntryRowColumn, EntryRowData, entry_base_column_selector, entry_content_selector,
+    entry_row_selector, entry_target_column_selector, entry_text_box_selector,
+};
+pub(crate) use translate_bar::TranslatePayload;
 use translate_bar::{TranslateBar, build_payload};
-use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, PANEL_LABEL_SIZE};
-use crate::shell::theme::design_rems;
 
 /// Stable persisted name of the Results panel. Once chosen,
 /// never change it: saved Dock layouts key on it (owned by
@@ -420,7 +418,11 @@ impl ResultsPanel {
             let base = resolve_base(None, &project.profiles);
             let placeholder = placeholder_name(translate_lang.as_str());
             let targets = controls::target_options(&project.profiles, Some(base), &placeholder);
-            let resolved = resolve_target(&default_target(translate_lang.as_str()), &project.profiles, base);
+            let resolved = resolve_target(
+                &default_target(translate_lang.as_str()),
+                &project.profiles,
+                base,
+            );
             (items, selected, base, targets, resolved)
         };
         let profile_ix = profile_items
@@ -444,7 +446,12 @@ impl ResultsPanel {
             )
         });
         let base_select = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(profile_items.clone()), base_ix, window, cx)
+            SelectState::new(
+                SearchableVec::new(profile_items.clone()),
+                base_ix,
+                window,
+                cx,
+            )
         });
         let target_select = cx.new(|cx| {
             SelectState::new(
@@ -685,11 +692,7 @@ impl ResultsPanel {
     /// row too (issue #296): the viewer selected an entry,
     /// so its Results row must be reachable without the user
     /// hunting for it, exactly like legacy scroll_to_row.
-    pub(crate) fn set_selected_entry(
-        &mut self,
-        selected: Option<EntryId>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn set_selected_entry(&mut self, selected: Option<EntryId>, cx: &mut Context<Self>) {
         let selected = selected.filter(|id| self.row_ix(*id).is_some());
         if self.selected != selected {
             self.selected = selected;
@@ -762,7 +765,10 @@ impl ResultsPanel {
                                 .map(|profile| profile.name.clone())
                                 .unwrap_or_else(|| "—".to_string()),
                         ),
-                        profiles.iter().any(|profile| profile.id == *id).then_some(*id),
+                        profiles
+                            .iter()
+                            .any(|profile| profile.id == *id)
+                            .then_some(*id),
                     ),
                     TargetProfileSelection::AutoPlaceholder(name) => {
                         match profiles.find_by_name(name) {
@@ -827,9 +833,10 @@ impl ResultsPanel {
         // whose entry left the snapshot (deleted, project
         // replaced) is dropped uncommitted; focus-lost
         // restore lands on this panel's root handle.
-        let orphaned = self.edit_session.as_ref().is_some_and(|session| {
-            !self.rows.iter().any(|row| row.id == session.entry())
-        });
+        let orphaned = self
+            .edit_session
+            .as_ref()
+            .is_some_and(|session| !self.rows.iter().any(|row| row.id == session.entry()));
         if orphaned {
             self.edit_session = None;
         }
@@ -862,14 +869,10 @@ impl ResultsPanel {
             for row in &self.rows {
                 sizes.push(size(list_width, row_height(window, row, list_width)));
             }
-            self.cached_sizes =
-                Some((self.snapshot_version, rem, list_width, Rc::new(sizes)));
+            self.cached_sizes = Some((self.snapshot_version, rem, list_width, Rc::new(sizes)));
         }
         let cached = {
-            let (_, _, _, sizes) = self
-                .cached_sizes
-                .as_ref()
-                .expect("size table built above");
+            let (_, _, _, sizes) = self.cached_sizes.as_ref().expect("size table built above");
             sizes.clone()
         };
         let Some(session) = &self.edit_session else {
@@ -928,7 +931,8 @@ impl ResultsPanel {
         if self.row_is_fully_visible(ix) {
             return;
         }
-        self.scroll_handle.scroll_to_item(ix, ScrollStrategy::Center);
+        self.scroll_handle
+            .scroll_to_item(ix, ScrollStrategy::Center);
     }
 
     /// Content-space geometry of row `ix` in the same size table
@@ -1260,7 +1264,10 @@ impl ResultsPanel {
     pub(crate) fn translate_payload(&self, cx: &App) -> Option<TranslatePayload> {
         let (provider_id, model_id) = {
             let session = self.session.read(cx);
-            (session.selected_id().to_string(), session.selected_model().to_string())
+            (
+                session.selected_id().to_string(),
+                session.selected_model().to_string(),
+            )
         };
         build_payload(
             &provider_id,
@@ -1447,8 +1454,7 @@ impl ResultsPanel {
             let selected = project.profiles.selected_id();
             let base = resolve_base(self.base, &project.profiles);
             let placeholder = placeholder_name(self.translate_lang.as_str());
-            let targets =
-                controls::target_options(&project.profiles, Some(base), &placeholder);
+            let targets = controls::target_options(&project.profiles, Some(base), &placeholder);
             let resolved = resolve_target(&self.target, &project.profiles, base);
             (options, selected, base, targets, resolved)
         };
@@ -1493,11 +1499,8 @@ impl ResultsPanel {
         let (groups, selection) = {
             let state = self.session.read(cx);
             let groups = state.model_groups().to_vec();
-            let selection = current_model_selection(
-                state.selected_id(),
-                state.selected_model(),
-                &groups,
-            );
+            let selection =
+                current_model_selection(state.selected_id(), state.selected_model(), &groups);
             (groups, selection)
         };
         if groups != self.synced_model_groups || selection != self.synced_model_selection {
@@ -1660,18 +1663,21 @@ impl Render for ResultsPanel {
             .on_key_down(cx.listener(|this, event, _window, cx| {
                 this.on_key_down(event, cx);
             }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _event, _window, cx| {
-                // Click-away commit (#131): presses that
-                // reach the panel root (chrome, padding,
-                // controls that do not stop propagation)
-                // commit any open draft. Row presses stop
-                // propagation in their handler; presses
-                // inside the editor are stopped by the
-                // editor wrapper (see edit.rs).
-                if this.edit_session.is_some() {
-                    this.commit_edit_session_deferred(cx);
-                }
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    // Click-away commit (#131): presses that
+                    // reach the panel root (chrome, padding,
+                    // controls that do not stop propagation)
+                    // commit any open draft. Row presses stop
+                    // propagation in their handler; presses
+                    // inside the editor are stopped by the
+                    // editor wrapper (see edit.rs).
+                    if this.edit_session.is_some() {
+                        this.commit_edit_session_deferred(cx);
+                    }
+                }),
+            )
             .flex()
             .flex_col()
             .flex_1()
@@ -1711,7 +1717,12 @@ impl Render for ResultsPanel {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_size(PANEL_LABEL_SIZE).text_color(muted).child("Profile"))
+                    .child(
+                        div()
+                            .text_size(PANEL_LABEL_SIZE)
+                            .text_color(muted)
+                            .child("Profile"),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -1758,7 +1769,12 @@ impl Render for ResultsPanel {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_size(design_rems(10.0)).text_color(muted).child("Base"))
+                            .child(
+                                div()
+                                    .text_size(design_rems(10.0))
+                                    .text_color(muted)
+                                    .child("Base"),
+                            )
                             .child(
                                 div()
                                     .debug_selector(|| BASE_PICKER_SELECTOR.to_string())
@@ -1778,7 +1794,12 @@ impl Render for ResultsPanel {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_size(design_rems(10.0)).text_color(muted).child("Target"))
+                            .child(
+                                div()
+                                    .text_size(design_rems(10.0))
+                                    .text_color(muted)
+                                    .child("Target"),
+                            )
                             .child(
                                 div()
                                     .debug_selector(|| TARGET_PICKER_SELECTOR.to_string())
@@ -1819,93 +1840,98 @@ impl Render for ResultsPanel {
             let row_sizes = sizes.clone();
             let panel = panel_entity.clone();
             let list_panel = panel.clone();
-            let list = v_virtual_list(panel, RESULTS_LIST_ID, sizes, move |this, range, _window, cx| {
-                range
-                    .map(|ix| {
-                        let data = this.rows[ix].clone();
-                        let selected = this.selected == Some(data.id);
-                        let height = row_sizes[ix].height;
-                        let entity = list_panel.clone();
-                        let edit_panel = list_panel.clone();
-                        let text_edit_panel = list_panel.clone();
-                        let retranslate_panel = list_panel.clone();
-                        let delete_panel = list_panel.clone();
-                        let id = data.id;
-                        // Legacy current-box press (RES-07, #384):
-                        // one left press on the Edit-mode text box
-                        // opens the panel editor. The row handler
-                        // below still owns presses elsewhere on the
-                        // row; the edit handler stops propagation so
-                        // the same press never selects or reaches the
-                        // panel-root click-away commit.
-                        let text_edit: EntryEditHandler =
-                            Rc::new(move |_event: &MouseDownEvent, window, cx| {
-                                text_edit_panel.update(cx, |this, cx| {
-                                    this.start_panel_edit(id, window, cx);
+            let list = v_virtual_list(
+                panel,
+                RESULTS_LIST_ID,
+                sizes,
+                move |this, range, _window, cx| {
+                    range
+                        .map(|ix| {
+                            let data = this.rows[ix].clone();
+                            let selected = this.selected == Some(data.id);
+                            let height = row_sizes[ix].height;
+                            let entity = list_panel.clone();
+                            let edit_panel = list_panel.clone();
+                            let text_edit_panel = list_panel.clone();
+                            let retranslate_panel = list_panel.clone();
+                            let delete_panel = list_panel.clone();
+                            let id = data.id;
+                            // Legacy current-box press (RES-07, #384):
+                            // one left press on the Edit-mode text box
+                            // opens the panel editor. The row handler
+                            // below still owns presses elsewhere on the
+                            // row; the edit handler stops propagation so
+                            // the same press never selects or reaches the
+                            // panel-root click-away commit.
+                            let text_edit: EntryEditHandler =
+                                Rc::new(move |_event: &MouseDownEvent, window, cx| {
+                                    text_edit_panel.update(cx, |this, cx| {
+                                        this.start_panel_edit(id, window, cx);
+                                    });
+                                    cx.stop_propagation();
                                 });
-                                cx.stop_propagation();
-                            });
-                        let retranslate_enabled = can_translate;
-                        let retranslate: EntryRetranslateHandler =
-                            Rc::new(move |_event: &ClickEvent, _window, cx| {
-                                retranslate_panel.update(cx, |this, cx| {
-                                    this.request_retranslate(id, cx);
+                            let retranslate_enabled = can_translate;
+                            let retranslate: EntryRetranslateHandler =
+                                Rc::new(move |_event: &ClickEvent, _window, cx| {
+                                    retranslate_panel.update(cx, |this, cx| {
+                                        this.request_retranslate(id, cx);
+                                    });
                                 });
-                            });
-                        let delete: EntryDeleteHandler =
-                            Rc::new(move |_event: &ClickEvent, _window, cx| {
-                                delete_panel.update(cx, |this, cx| {
-                                    this.delete_entry(id, cx);
+                            let delete: EntryDeleteHandler =
+                                Rc::new(move |_event: &ClickEvent, _window, cx| {
+                                    delete_panel.update(cx, |this, cx| {
+                                        this.delete_entry(id, cx);
+                                    });
                                 });
-                            });
-                        let handler: EntryMouseDownHandler =
-                            Rc::new(move |event: &MouseDownEvent, window, cx| {
-                                entity.update(cx, |this, cx| {
-                                    this.handle_row_mouse_down(id, event, window, cx);
+                            let handler: EntryMouseDownHandler =
+                                Rc::new(move |event: &MouseDownEvent, window, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        this.handle_row_mouse_down(id, event, window, cx);
+                                    });
+                                    // The row handler owns row presses
+                                    // (including any deferred draft commit
+                                    // and double-click open); keep the
+                                    // bubbling press off the panel root
+                                    // mouse-down commit below.
+                                    cx.stop_propagation();
                                 });
-                                // The row handler owns row presses
-                                // (including any deferred draft commit
-                                // and double-click open); keep the
-                                // bubbling press off the panel root
-                                // mouse-down commit below.
-                                cx.stop_propagation();
-                            });
-                        // The editing row swaps its read-only
-                        // presentation for the retained
-                        // TextareaState (#131); other rows are
-                        // unchanged EntryRow values.
-                        let editing_state = match &this.edit_session {
-                            Some(session) if session.entry() == id => {
-                                Some(session.state().clone())
+                            // The editing row swaps its read-only
+                            // presentation for the retained
+                            // TextareaState (#131); other rows are
+                            // unchanged EntryRow values.
+                            let editing_state = match &this.edit_session {
+                                Some(session) if session.entry() == id => {
+                                    Some(session.state().clone())
+                                }
+                                _ => None,
+                            };
+                            match editing_state {
+                                Some(state) => edit::render_edit_row(
+                                    edit_panel,
+                                    state,
+                                    data.edit_profile_name()
+                                        .expect("panel editing only exists in Edit mode")
+                                        .clone(),
+                                    height,
+                                    id,
+                                    cx,
+                                ),
+                                None => EntryRow::new(
+                                    data,
+                                    selected,
+                                    height,
+                                    handler,
+                                    text_edit,
+                                    retranslate,
+                                    delete,
+                                    retranslate_enabled,
+                                )
+                                .into_any_element(),
                             }
-                            _ => None,
-                        };
-                        match editing_state {
-                            Some(state) => edit::render_edit_row(
-                                edit_panel,
-                                state,
-                                data.edit_profile_name()
-                                    .expect("panel editing only exists in Edit mode")
-                                    .clone(),
-                                height,
-                                id,
-                                cx,
-                            ),
-                            None => EntryRow::new(
-                                data,
-                                selected,
-                                height,
-                                handler,
-                                text_edit,
-                                retranslate,
-                                delete,
-                                retranslate_enabled,
-                            )
-                            .into_any_element(),
-                        }
-                    })
-                    .collect()
-            })
+                        })
+                        .collect()
+                },
+            )
             .track_scroll(&self.scroll_handle)
             // Iced spaces the results list by 8px; the VirtualList
             // adds the gap to each item's slot and its scroll math
@@ -2005,6 +2031,7 @@ mod tests {
     };
 
     use super::controls::ModelValue;
+    use super::edit::panel_edit_selector;
     use super::loading_bar::TRANSLATE_LOADING_BAR_SELECTOR;
     use super::modes::{MODE_SWITCH_GROUP_SELECTOR, MODE_SWITCH_SELECTOR, MODE_SWITCH_WIDTH};
     use super::translate_bar::{
@@ -2018,7 +2045,6 @@ mod tests {
         entry_base_column_selector, entry_content_selector, entry_row_selector,
         entry_target_column_selector, profile_created_status,
     };
-    use super::edit::panel_edit_selector;
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
     use crate::features::project::runs::translate::EntryFailure;
@@ -2031,10 +2057,9 @@ mod tests {
 
     impl Recorder {
         fn new(panel: &Entity<ResultsPanel>, cx: &mut gpui_kit::Context<Self>) -> Self {
-            let subscribed =
-                cx.subscribe(panel, |this, _panel, event: &ResultsPanelEvent, _cx| {
-                    this.events.push(event.clone());
-                });
+            let subscribed = cx.subscribe(panel, |this, _panel, event: &ResultsPanelEvent, _cx| {
+                this.events.push(event.clone());
+            });
             Self {
                 events: Vec::new(),
                 _subscriptions: vec![subscribed],
@@ -2062,7 +2087,11 @@ mod tests {
     fn model_with_entries(
         cx: &mut TestAppContext,
         specs: &[(&str, f32)],
-    ) -> (Entity<ProjectModel>, ImageId, Vec<easyscanlate_model::EntryId>) {
+    ) -> (
+        Entity<ProjectModel>,
+        ImageId,
+        Vec<easyscanlate_model::EntryId>,
+    ) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
         let image_id = model.update(cx, |model, cx| {
             model.add_image("page.png", 900.0, 1200.0, cx)
@@ -2081,8 +2110,7 @@ mod tests {
         model: Entity<ProjectModel>,
     ) -> (Entity<ResultsPanel>, VisualTestContext) {
         cx.update(init_app);
-        let (panel, vcx) =
-            cx.add_window_view(|window, cx| ResultsPanel::new(window, model, cx));
+        let (panel, vcx) = cx.add_window_view(|window, cx| ResultsPanel::new(window, model, cx));
         (panel, vcx.clone())
     }
 
@@ -2113,16 +2141,12 @@ mod tests {
         session: Entity<easyscanlate_translation_session::TranslationSession>,
     ) -> (Entity<ResultsPanel>, VisualTestContext) {
         cx.update(init_app);
-        let (panel, vcx) = cx.add_window_view(|window, cx| {
-            ResultsPanel::with_session(window, model, session, cx)
-        });
+        let (panel, vcx) =
+            cx.add_window_view(|window, cx| ResultsPanel::with_session(window, model, session, cx));
         (panel, vcx.clone())
     }
 
-    fn recorder_on(
-        cx: &mut TestAppContext,
-        panel: &Entity<ResultsPanel>,
-    ) -> Entity<Recorder> {
+    fn recorder_on(cx: &mut TestAppContext, panel: &Entity<ResultsPanel>) -> Entity<Recorder> {
         let panel = panel.clone();
         cx.new(move |cx| Recorder::new(&panel, cx))
     }
@@ -2211,7 +2235,10 @@ mod tests {
 
         assert!(vcx.debug_bounds(RESULTS_PANEL_SELECTOR).is_some());
         assert!(row_drawn(&mut vcx, ids[0]));
-        assert_eq!(row_texts(cx, &panel), vec!["alpha", "beta", "gamma\nsecond line"]);
+        assert_eq!(
+            row_texts(cx, &panel),
+            vec!["alpha", "beta", "gamma\nsecond line"]
+        );
         // Variable heights: the explicitly two-line entry is
         // taller than the one-line entries.
         let first = vcx
@@ -2439,8 +2466,10 @@ mod tests {
     fn selection_is_stable_across_reorder_and_delete(cx: &mut TestAppContext) {
         // Append out of vertical order on purpose: reorder by
         // position must change every row's index.
-        let (model, image_id, ids) =
-            model_with_entries(cx, &[("first appended", 60.0), ("second", 10.0), ("third", 30.0)]);
+        let (model, image_id, ids) = model_with_entries(
+            cx,
+            &[("first appended", 60.0), ("second", 10.0), ("third", 30.0)],
+        );
         let (panel, mut vcx) = panel_on(cx, model.clone());
         draw(&mut vcx);
 
@@ -2482,8 +2511,7 @@ mod tests {
     /// activation emits EntryActivated for the same entry.
     #[gpui_kit::test]
     fn click_selects_and_activation_emits(cx: &mut TestAppContext) {
-        let (model, _image, ids) =
-            model_with_entries(cx, &[("alpha", 0.0), ("beta", 20.0)]);
+        let (model, _image, ids) = model_with_entries(cx, &[("alpha", 0.0), ("beta", 20.0)]);
         let (panel, mut vcx) = panel_on(cx, model.clone());
         let recorder = {
             let panel = panel.clone();
@@ -2776,7 +2804,10 @@ mod tests {
             (target.name.to_string(), target.text.to_string())
         });
         assert_eq!(name, "Third", "the target picker renames the column");
-        assert_eq!(text, "third alpha", "the target box follows the picked profile");
+        assert_eq!(
+            text, "third alpha",
+            "the target box follows the picked profile"
+        );
 
         // Edit mode returns to the single profile column.
         panel.update(cx, |panel, cx| panel.set_mode(ResultsPanelMode::Edit, cx));
@@ -2798,9 +2829,7 @@ mod tests {
     /// refused pick (a Select confirm already moved the
     /// rejected value into its own state).
     #[gpui_kit::test]
-    fn pickers_refuse_base_target_conflict_and_report_status(
-        cx: &mut TestAppContext,
-    ) {
+    fn pickers_refuse_base_target_conflict_and_report_status(cx: &mut TestAppContext) {
         let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
         let base = model.update(cx, |model, cx| model.create_profile("Base", cx));
         let target = model.update(cx, |model, cx| model.create_profile("Target", cx));
@@ -2811,14 +2840,18 @@ mod tests {
         // Every mode switch reports the legacy wording, even a
         // re-click of the already-active tab (handle_panel_mode
         // writes the line before its no-op guard).
-        panel.update(cx, |panel, cx| panel.set_mode(ResultsPanelMode::Translate, cx));
+        panel.update(cx, |panel, cx| {
+            panel.set_mode(ResultsPanelMode::Translate, cx)
+        });
         assert_eq!(
             model_status(&model, cx),
             "Translate mode: base → target.",
             "Translate mode reports the legacy status"
         );
         model.update(cx, |model, cx| model.set_status("scratch", cx));
-        panel.update(cx, |panel, cx| panel.set_mode(ResultsPanelMode::Translate, cx));
+        panel.update(cx, |panel, cx| {
+            panel.set_mode(ResultsPanelMode::Translate, cx)
+        });
         assert_eq!(
             model_status(&model, cx),
             "Translate mode: base → target.",
@@ -2848,8 +2881,9 @@ mod tests {
         // silently accepted with the target rewritten.
         panel.update(cx, |panel, cx| panel.apply_base_pick(target, cx));
         assert_eq!(model_status(&model, cx), "Base and target must differ.");
-        let (base_now, target_now) =
-            panel.update(cx, |panel, cx| (panel.base_profile(cx), panel.target_profile(cx)));
+        let (base_now, target_now) = panel.update(cx, |panel, cx| {
+            (panel.base_profile(cx), panel.target_profile(cx))
+        });
         assert_eq!(base_now, Some(base), "the refused base pick keeps the base");
         assert_eq!(
             target_now,
@@ -2886,8 +2920,9 @@ mod tests {
             "Base and target must differ.",
             "unknown ids leave the status untouched"
         );
-        let (base_now, target_now) =
-            panel.update(cx, |panel, cx| (panel.base_profile(cx), panel.target_profile(cx)));
+        let (base_now, target_now) = panel.update(cx, |panel, cx| {
+            (panel.base_profile(cx), panel.target_profile(cx))
+        });
         assert_eq!(base_now, Some(base));
         assert_eq!(target_now, TargetProfileSelection::Existing(target));
 
@@ -2996,8 +3031,7 @@ mod tests {
         assert_eq!(count, 2, "the action adds one profile");
         assert_eq!(selected_name, "Profile 1", "the new profile is selected");
         assert_eq!(
-            status,
-            "Profile: Profile 1 (created)",
+            status, "Profile: Profile 1 (created)",
             "legacy create status wording"
         );
         assert_eq!(status, profile_created_status("Profile 1"));
@@ -3048,7 +3082,10 @@ mod tests {
             panel.apply_model_pick(ModelValue::new(provider.clone(), other.clone()), cx);
         });
         let shown = session.update(cx, |session, _cx| {
-            (session.selected_id().to_string(), session.selected_model().to_string())
+            (
+                session.selected_id().to_string(),
+                session.selected_model().to_string(),
+            )
         });
         assert_eq!(shown, (provider, other));
     }
@@ -3076,7 +3113,8 @@ mod tests {
         vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
 
-        let selected_model = session.update(cx, |session, _cx| session.selected_model().to_string());
+        let selected_model =
+            session.update(cx, |session, _cx| session.selected_model().to_string());
         let events = recorder.update(cx, |recorder, _cx| recorder.events.clone());
         assert_eq!(
             events,
@@ -3097,8 +3135,7 @@ mod tests {
     #[gpui_kit::test]
     fn not_connected_gear_requests_translation_settings(cx: &mut TestAppContext) {
         let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
-        let session =
-            cx.new(|_| easyscanlate_translation_session::TranslationSession::default());
+        let session = cx.new(|_| easyscanlate_translation_session::TranslationSession::default());
         assert!(
             session.read_with(cx, |session, _cx| session.connected_ids().is_empty()),
             "the default session holds no connection"
@@ -3304,10 +3341,13 @@ mod tests {
         let recorder = recorder_on(cx, &panel);
 
         panel.update(cx, |panel, cx| panel.request_retranslate(ids[0], cx));
-        panel.update(cx, |panel, cx| panel.request_retranslate(easyscanlate_model::EntryId(9999), cx));
+        panel.update(cx, |panel, cx| {
+            panel.request_retranslate(easyscanlate_model::EntryId(9999), cx)
+        });
         cx.run_until_parked();
 
-        let selected_model = session.update(cx, |session, _cx| session.selected_model().to_string());
+        let selected_model =
+            session.update(cx, |session, _cx| session.selected_model().to_string());
         let events = recorder.update(cx, |recorder, _cx| recorder.events.clone());
         assert_eq!(
             events,
@@ -3359,7 +3399,9 @@ mod tests {
         vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
         assert!(
-            recorder.update(cx, |recorder, _cx| recorder.events.clone()).is_empty(),
+            recorder
+                .update(cx, |recorder, _cx| recorder.events.clone())
+                .is_empty(),
             "busy retry dispatches nothing"
         );
 

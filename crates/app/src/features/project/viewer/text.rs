@@ -173,11 +173,7 @@ impl Affine2 {
 /// Least-squares affine 2x2 mapping rect corners onto
 /// quad (legacy fit_affine). Returns the linear part
 /// only; callers add the centre translation.
-pub fn fit_affine(
-    quad: [[f32; 2]; 4],
-    width: f32,
-    height: f32,
-) -> Option<(f32, f32, f32, f32)> {
+pub fn fit_affine(quad: [[f32; 2]; 4], width: f32, height: f32) -> Option<(f32, f32, f32, f32)> {
     if width <= 0.0 || height <= 0.0 {
         return None;
     }
@@ -243,19 +239,12 @@ pub struct QuadTransform {
 /// quad_transform, including the 1.0005 stretch the
 /// legacy frame relied on to keep transformed edges
 /// pixel-covered, and the identity/degenerate rejects).
-pub fn quad_transform(
-    quad: [[f32; 2]; 4],
-    width: f32,
-    height: f32,
-) -> Option<QuadTransform> {
+pub fn quad_transform(quad: [[f32; 2]; 4], width: f32, height: f32) -> Option<QuadTransform> {
     let (m00, m01, m10, m11) = fit_affine(quad, width, height)?;
     if m00 * m11 - m01 * m10 <= 0.0 {
         return None;
     }
-    if (m00 - 1.0).abs() < 1e-3
-        && (m11 - 1.0).abs() < 1e-3
-        && m01.abs() < 1e-3
-        && m10.abs() < 1e-3
+    if (m00 - 1.0).abs() < 1e-3 && (m11 - 1.0).abs() < 1e-3 && m01.abs() < 1e-3 && m10.abs() < 1e-3
     {
         return None;
     }
@@ -280,12 +269,7 @@ fn rotation_matrix(angle: f32) -> (f32, f32, f32, f32) {
 /// the layout rect [pos, pos + (w, h)], matching legacy
 /// apply_quad_transform: translate(center), rotate
 /// (angle2), scale, rotate(angle1), translate(-center).
-pub fn layout_affine(
-    transform: &QuadTransform,
-    pos: [f32; 2],
-    width: f32,
-    height: f32,
-) -> Affine2 {
+pub fn layout_affine(transform: &QuadTransform, pos: [f32; 2], width: f32, height: f32) -> Affine2 {
     let center = [pos[0] + width / 2.0, pos[1] + height / 2.0];
     let (a00, a01, a10, a11) = rotation_matrix(transform.angle2);
     let (b00, b01, b10, b11) = rotation_matrix(transform.angle1);
@@ -306,9 +290,7 @@ pub fn layout_affine(
 
 /// The quad's local rect when it is a rotated rectangle:
 /// (tl, w, h, angle). Legacy rotated_rect_geometry.
-pub fn rotated_rect_geometry(
-    quad: [[f32; 2]; 4],
-) -> Option<([f32; 2], f32, f32, f32)> {
+pub fn rotated_rect_geometry(quad: [[f32; 2]; 4]) -> Option<([f32; 2], f32, f32, f32)> {
     let top = [quad[1][0] - quad[0][0], quad[1][1] - quad[0][1]];
     let bottom = [quad[2][0] - quad[3][0], quad[2][1] - quad[3][1]];
     let left = [quad[3][0] - quad[0][0], quad[3][1] - quad[0][1]];
@@ -373,11 +355,7 @@ pub const WARP_THRESHOLD_PX: f32 = 0.5;
 /// Perspective map from box_rect ([x, y, w, h]) onto
 /// quad; identical to legacy geometry/warp
 /// perspective_map.
-pub fn perspective_map(
-    quad: [[f32; 2]; 4],
-    box_rect: [f32; 4],
-    p: [f32; 2],
-) -> [f32; 2] {
+pub fn perspective_map(quad: [[f32; 2]; 4], box_rect: [f32; 4], p: [f32; 2]) -> [f32; 2] {
     let u = ((p[0] - box_rect[0]) / box_rect[2].max(1.0)).clamp(0.0, 1.0);
     let v = ((p[1] - box_rect[1]) / box_rect[3].max(1.0)).clamp(0.0, 1.0);
     let [x0, y0] = quad[0];
@@ -512,16 +490,16 @@ pub fn gradient_flow(angle_deg: f32) -> [f32; 2] {
 
 /// Gradient endpoints in box coords for an angle
 /// (legacy gradient_start_end_angle).
-pub fn gradient_start_end_angle(
-    angle_deg: f32,
-    box_xywh: [f32; 4],
-) -> ([f32; 2], [f32; 2]) {
+pub fn gradient_start_end_angle(angle_deg: f32, box_xywh: [f32; 4]) -> ([f32; 2], [f32; 2]) {
     let [rx, ry] = gradient_flow(angle_deg);
     let distance = f32::max(
         f32::abs(rx * box_xywh[2] / 2.0),
         f32::abs(ry * box_xywh[3] / 2.0),
     );
-    let center = [box_xywh[0] + box_xywh[2] / 2.0, box_xywh[1] + box_xywh[3] / 2.0];
+    let center = [
+        box_xywh[0] + box_xywh[2] / 2.0,
+        box_xywh[1] + box_xywh[3] / 2.0,
+    ];
     (
         [center[0] - rx * distance, center[1] - ry * distance],
         [center[0] + rx * distance, center[1] + ry * distance],
@@ -531,18 +509,17 @@ pub fn gradient_start_end_angle(
 /// Normalized 0..=1 position of p along an angle
 /// gradient over box ([x, y, w, h]). Legacy
 /// gradient_t_angle.
-pub fn gradient_t_angle(
-    angle_deg: f32,
-    box_xywh: [f32; 4],
-    p: [f32; 2],
-) -> f32 {
+pub fn gradient_t_angle(angle_deg: f32, box_xywh: [f32; 4], p: [f32; 2]) -> f32 {
     let [rx, ry] = gradient_flow(angle_deg);
     let distance = f32::max(
         f32::abs(rx * box_xywh[2].max(1.0) / 2.0),
         f32::abs(ry * box_xywh[3].max(1.0) / 2.0),
     )
     .max(f32::EPSILON);
-    let center = [box_xywh[0] + box_xywh[2] / 2.0, box_xywh[1] + box_xywh[3] / 2.0];
+    let center = [
+        box_xywh[0] + box_xywh[2] / 2.0,
+        box_xywh[1] + box_xywh[3] / 2.0,
+    ];
     let t = 0.5 + ((p[0] - center[0]) * rx + (p[1] - center[1]) * ry) / (2.0 * distance);
     t.clamp(0.0, 1.0)
 }
@@ -687,11 +664,7 @@ impl ShadowPaint {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StrokePaint {
     Solid([u8; 4]),
-    Gradient {
-        angle: f32,
-        a: [u8; 4],
-        b: [u8; 4],
-    },
+    Gradient { angle: f32, a: [u8; 4], b: [u8; 4] },
 }
 
 impl StrokePaint {
@@ -721,9 +694,7 @@ impl StrokePaint {
     pub fn color_at(&self, box_xywh: [f32; 4], p: [f32; 2]) -> [u8; 4] {
         match *self {
             Self::Solid(c) => c,
-            Self::Gradient { angle, a, b } => {
-                lerp_rgba(a, b, gradient_t_angle(angle, box_xywh, p))
-            }
+            Self::Gradient { angle, a, b } => lerp_rgba(a, b, gradient_t_angle(angle, box_xywh, p)),
         }
     }
 }
@@ -758,11 +729,7 @@ pub fn chord_at(rx: f32, ry: f32, yc: f32) -> f32 {
         return 0.0;
     }
     let t = 1.0 - ((yc - ry) / ry).powi(2);
-    if t <= 0.0 {
-        0.0
-    } else {
-        2.0 * rx * t.sqrt()
-    }
+    if t <= 0.0 { 0.0 } else { 2.0 * rx * t.sqrt() }
 }
 
 fn line_fits(
@@ -1043,12 +1010,7 @@ pub fn gpui_font_for(style: &EntryStyle, display: &str) -> Font {
 /// height, letter spacing, alignment, the image-px box,
 /// and the tile scale. Paint-only colours are excluded
 /// by design (see text_cache docs).
-pub fn style_fingerprint(
-    display: &str,
-    style: &EntryStyle,
-    box_img: [f32; 2],
-    scale: f32,
-) -> u64 {
+pub fn style_fingerprint(display: &str, style: &EntryStyle, box_img: [f32; 2], scale: f32) -> u64 {
     let mut hasher = DefaultHasher::new();
     display.hash(&mut hasher);
     style.font_family.hash(&mut hasher);
@@ -1087,9 +1049,12 @@ fn shape_one_line(
         underline: None,
         strikethrough: None,
     };
-    window
-        .text_system()
-        .shape_line(SharedString::from(text.to_string()), px(font_size_px), &[run], None)
+    window.text_system().shape_line(
+        SharedString::from(text.to_string()),
+        px(font_size_px),
+        &[run],
+        None,
+    )
 }
 
 fn glyph_count(line: &ShapedLine) -> usize {
@@ -1358,14 +1323,8 @@ pub fn build_placement(
     if !scale.is_finite() || scale <= 0.0 {
         return None;
     }
-    let quad_xy = region
-        .quad
-        .map(|p| [f32::from(p.x), f32::from(p.y)]);
-    if quad_xy
-        .iter()
-        .flatten()
-        .any(|v| !v.is_finite())
-    {
+    let quad_xy = region.quad.map(|p| [f32::from(p.x), f32::from(p.y)]);
+    if quad_xy.iter().flatten().any(|v| !v.is_finite()) {
         return None;
     }
     let plan = plan_layout(quad_xy, scale);
@@ -1425,12 +1384,7 @@ fn rounded_rect_points(box_xywh: [f32; 4], radius: f32) -> Vec<[f32; 2]> {
     }
     let r = radius.clamp(0.0, w.min(h) / 2.0);
     if r <= 0.5 {
-        return vec![
-            [x, y],
-            [x + w, y],
-            [x + w, y + h],
-            [x, y + h],
-        ];
+        return vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
     }
     let cx1 = x + r;
     let cx2 = x + w - r;
@@ -1615,11 +1569,7 @@ fn paint_polygon(window: &mut Window, points: &[[f32; 2]], color: Hsla) {
 /// (dot(p - on_line, normal) <= 0), so the normal points
 /// away from the kept side (toward increasing t for the
 /// band's exit edge, back along the axis for its entry).
-fn clip_half_plane(
-    poly: &[[f32; 2]],
-    on_line: [f32; 2],
-    normal: [f32; 2],
-) -> Vec<[f32; 2]> {
+fn clip_half_plane(poly: &[[f32; 2]], on_line: [f32; 2], normal: [f32; 2]) -> Vec<[f32; 2]> {
     let mut out = Vec::with_capacity(poly.len() + 1);
     if poly.is_empty() {
         return out;
@@ -1738,8 +1688,7 @@ fn gradient_band_count(length: f32) -> usize {
     if !length.is_finite() || length <= 0.0 {
         return GRADIENT_BAND_MIN;
     }
-    ((length / GRADIENT_BAND_TARGET_PX).ceil() as usize)
-        .clamp(GRADIENT_BAND_MIN, GRADIENT_BAND_MAX)
+    ((length / GRADIENT_BAND_TARGET_PX).ceil() as usize).clamp(GRADIENT_BAND_MIN, GRADIENT_BAND_MAX)
 }
 
 /// Squared length of the gradient axis (stop 0 -> stop 1)
@@ -1819,10 +1768,7 @@ fn paint_background(window: &mut Window, placement: &EntryPlacement) {
             style.bg_gradient_a,
             style.bg_gradient_b,
         ) {
-            let mapped: Vec<[f32; 2]> = band
-                .iter()
-                .map(|&p| placement.map_point(p))
-                .collect();
+            let mapped: Vec<[f32; 2]> = band.iter().map(|&p| placement.map_point(p)).collect();
             paint_polygon(window, &mapped, hsla(color));
         }
         return;
@@ -2235,12 +2181,7 @@ mod tests {
         let plan = plan_layout(rotated, 0.5);
         assert!(plan.transform.is_some(), "rotated quad gets a transform");
         assert!(!plan.warp, "a true rotated rect is affine-exact");
-        let affine = layout_affine(
-            &plan.transform.unwrap(),
-            plan.pos,
-            plan.width,
-            plan.height,
-        );
+        let affine = layout_affine(&plan.transform.unwrap(), plan.pos, plan.width, plan.height);
         let corners = [
             plan.pos,
             [plan.pos[0] + plan.width, plan.pos[1]],
@@ -2295,10 +2236,7 @@ mod tests {
         // quad[0]/quad[2] exactly for any homography.
         let corners = [
             ([box_rect[0], box_rect[1]], quad[0]),
-            (
-                [box_rect[0] + box_rect[2], box_rect[1]],
-                quad[1],
-            ),
+            ([box_rect[0] + box_rect[2], box_rect[1]], quad[1]),
             (
                 [box_rect[0] + box_rect[2], box_rect[1] + box_rect[3]],
                 quad[2],
@@ -2313,11 +2251,7 @@ mod tests {
             );
         }
         // Centre of the box maps inside the quad.
-        let c = perspective_map(
-            quad,
-            box_rect,
-            [box_rect[0] + 75.0, box_rect[1] + 40.0],
-        );
+        let c = perspective_map(quad, box_rect, [box_rect[0] + 75.0, box_rect[1] + 40.0]);
         assert!(c[0] > 10.0 && c[0] < 180.0 && c[1] > 10.0 && c[1] < 90.0);
     }
 
@@ -2337,7 +2271,9 @@ mod tests {
         assert!(approx(tl[0] + w / 2.0, 50.0, 0.5));
         assert!(approx(tl[1] + h / 2.0, 50.0, 0.5));
         // A trapezoid is not a rotated rect.
-        assert!(rotated_rect_geometry([[0.0, 0.0], [50.0, 0.0], [100.0, 80.0], [0.0, 80.0]]).is_none());
+        assert!(
+            rotated_rect_geometry([[0.0, 0.0], [50.0, 0.0], [100.0, 80.0], [0.0, 80.0]]).is_none()
+        );
     }
 
     /// Oracle: gradient sampling follows the legacy
@@ -2485,8 +2421,12 @@ mod tests {
             },
         };
 
-        let cells =
-            gradient_text_cells(placement.box_rect, 180.0, [255, 0, 0, 255], [0, 0, 255, 255]);
+        let cells = gradient_text_cells(
+            placement.box_rect,
+            180.0,
+            [255, 0, 0, 255],
+            [0, 0, 255, 255],
+        );
         let paints = gradient_cell_paints(&placement, &cells);
         assert_eq!(paints.len(), 24);
         assert!(approx(paints[0].mask_box[0], 0.0, 1e-3));
@@ -2622,11 +2562,8 @@ mod tests {
         );
 
         let bands = gradient_background_bands(
-            &outline,
-            box_xywh,
-            90.0, // left -> right
-            red,
-            blue,
+            &outline, box_xywh, 90.0, // left -> right
+            red, blue,
         );
         assert!(
             expected >= 24 && bands.len() == expected,
@@ -2732,7 +2669,12 @@ mod tests {
     /// Fake measure: every char is half an em wide, one
     /// glyph per char (the legacy line_fits contract).
     fn fake_measure(size: f32) -> impl Fn(&str) -> (f32, usize) {
-        move |candidate: &str| (candidate.chars().count() as f32 * size * 0.5, candidate.chars().count())
+        move |candidate: &str| {
+            (
+                candidate.chars().count() as f32 * size * 0.5,
+                candidate.chars().count(),
+            )
+        }
     }
 
     /// Wrap oracle: words pack greedily under the width,
@@ -2788,7 +2730,8 @@ mod tests {
         // at font size 40 the line height alone exceeds
         // the 12px box, so no chord assignment exists.
         assert!(
-            layout_circle_lines("수퍼긴단어입니다", [10.0, 12.0], 40.0, 1.2, 0.0, &measure).is_none()
+            layout_circle_lines("수퍼긴단어입니다", [10.0, 12.0], 40.0, 1.2, 0.0, &measure)
+                .is_none()
         );
     }
 
@@ -2814,7 +2757,10 @@ mod tests {
         let mut style = EntryStyle::default();
         style.font_family = None;
         let font = gpui_font_for(&style, "Hello");
-        assert_eq!(font.family.as_ref(), easyscanlate_model::DEFAULT_FONT_FAMILY);
+        assert_eq!(
+            font.family.as_ref(),
+            easyscanlate_model::DEFAULT_FONT_FAMILY
+        );
         let fallbacks = font
             .fallbacks
             .as_ref()
@@ -2848,16 +2794,16 @@ mod tests {
         use std::sync::Arc;
 
         use easyscanlate_model::{ImageId, Quad};
-        use gpui_kit::{
-            AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-            RenderImage, Styled as _, Window, div, px,
-        };
         use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{
+            AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, RenderImage,
+            Styled as _, Window, div, px,
+        };
 
         use super::super::element::{PageView, ViewerElement};
         use super::super::state::ViewerState;
-        use crate::features::project::toolbar::ManualToolMode;
         use crate::bootstrap::init_app;
+        use crate::features::project::toolbar::ManualToolMode;
 
         struct Host {
             pages: Rc<Vec<PageView>>,
@@ -2866,15 +2812,12 @@ mod tests {
 
         impl Render for Host {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div()
-                    .w(px(400.0))
-                    .h(px(400.0))
-                    .child(ViewerElement::new(
-                        self.pages.clone(),
-                        self.state.clone(),
-                        ManualToolMode::None,
-                        Rc::new(Vec::new()),
-                    ))
+                div().w(px(400.0)).h(px(400.0)).child(ViewerElement::new(
+                    self.pages.clone(),
+                    self.state.clone(),
+                    ManualToolMode::None,
+                    Rc::new(Vec::new()),
+                ))
             }
         }
 
@@ -2915,8 +2858,18 @@ mod tests {
             inpaint_layers: Vec::new(),
             entries: vec![
                 entry(1, "こんにちは世界", rotated, EntryStyle::default()),
-                entry(2, "수퍼긴한국어문장입니다", skewed_quad, EntryStyle::default()),
-                entry(3, "Gradient 你好世界", Quad::from_xyxy(20.0, 200.0, 220.0, 280.0), gradient_style),
+                entry(
+                    2,
+                    "수퍼긴한국어문장입니다",
+                    skewed_quad,
+                    EntryStyle::default(),
+                ),
+                entry(
+                    3,
+                    "Gradient 你好世界",
+                    Quad::from_xyxy(20.0, 200.0, 220.0, 280.0),
+                    gradient_style,
+                ),
             ],
         }]);
         let state = cx.new(|_| ViewerState::new());

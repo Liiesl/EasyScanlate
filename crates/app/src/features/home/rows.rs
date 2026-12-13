@@ -145,8 +145,7 @@ pub(crate) type RowClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) 
 /// Mouse-down report contract: HomeView supplies one handler per
 /// row that feeds the press (with its platform click count) to
 /// the shared counting helper in `interactions.rs`.
-pub(crate) type RowMouseDownHandler =
-    Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
+pub(crate) type RowMouseDownHandler = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
 
 /// The intent handlers HomeView hands to one row per frame. The
 /// row only forwards events; every handler captures the row's
@@ -250,7 +249,12 @@ impl RenderOnce for ProjectRow {
                 None => div()
                     .truncate()
                     .text_color(secondary)
-                    .child(self.data.series.clone().unwrap_or_else(|| "\u{2014}".into()))
+                    .child(
+                        self.data
+                            .series
+                            .clone()
+                            .unwrap_or_else(|| "\u{2014}".into()),
+                    )
                     .into_any_element(),
             };
             row = row.child(div().w(SERIES_W).flex_shrink_0().child(cell));
@@ -293,9 +297,8 @@ impl RenderOnce for ProjectRow {
                     RowAction::CopyPath => on_copy.clone(),
                 };
                 menu = menu.item(
-                    PopupMenuItem::new(action.label()).on_click(
-                        move |event, window, cx| handler(event, window, cx),
-                    ),
+                    PopupMenuItem::new(action.label())
+                        .on_click(move |event, window, cx| handler(event, window, cx)),
                 );
             }
             menu
@@ -337,7 +340,13 @@ impl RenderOnce for ProjectListHeader {
                     .debug_selector(|| HOME_HEADER_NAME_SELECTOR.to_string())
                     .child(HEADER_NAME),
             )
-            .child(div().w(SIZE_W).flex_shrink_0().truncate().child(HEADER_SIZE))
+            .child(
+                div()
+                    .w(SIZE_W)
+                    .flex_shrink_0()
+                    .truncate()
+                    .child(HEADER_SIZE),
+            )
             .child(
                 div()
                     .flex_1()
@@ -347,8 +356,13 @@ impl RenderOnce for ProjectListHeader {
                     .child(HEADER_PATH),
             );
         if self.show_series {
-            header =
-                header.child(div().w(SERIES_W).flex_shrink_0().truncate().child(HEADER_SERIES));
+            header = header.child(
+                div()
+                    .w(SERIES_W)
+                    .flex_shrink_0()
+                    .truncate()
+                    .child(HEADER_SERIES),
+            );
         }
         header.child(
             div()
@@ -408,16 +422,31 @@ mod tests {
         // projects at the same index in different snapshots differ.
         let path = "C:/books/solo/ch1.mmtl";
         assert_eq!(project_row_id(path), project_row_id(path));
-        assert_eq!(project_row_id(path).as_ref(), "home-project:C:/books/solo/ch1.mmtl");
-        assert_ne!(project_row_id(path), project_row_id("C:/books/solo/ch2.mmtl"));
+        assert_eq!(
+            project_row_id(path).as_ref(),
+            "home-project:C:/books/solo/ch1.mmtl"
+        );
+        assert_ne!(
+            project_row_id(path),
+            project_row_id("C:/books/solo/ch2.mmtl")
+        );
     }
 
     #[test]
     fn empty_and_header_copy_matches_legacy() {
-        assert_eq!(EMPTY_RECENTS, "No recent projects. Create or open one to begin.");
+        assert_eq!(
+            EMPTY_RECENTS,
+            "No recent projects. Create or open one to begin."
+        );
         assert_eq!(EMPTY_SERIES, "No projects in this series yet.");
         assert_eq!(
-            (HEADER_NAME, HEADER_SIZE, HEADER_PATH, HEADER_SERIES, HEADER_LAST_OPENED),
+            (
+                HEADER_NAME,
+                HEADER_SIZE,
+                HEADER_PATH,
+                HEADER_SERIES,
+                HEADER_LAST_OPENED
+            ),
             ("Name", "Size", "Path", "Series", "Last Opened")
         );
     }
@@ -441,7 +470,9 @@ mod tests {
     #[test]
     fn empty_state_message_follows_selection() {
         assert_eq!(
-            HomeEmptyState::for_selection(&HomeSelection::Recent).message.as_ref(),
+            HomeEmptyState::for_selection(&HomeSelection::Recent)
+                .message
+                .as_ref(),
             EMPTY_RECENTS
         );
         assert_eq!(

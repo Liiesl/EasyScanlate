@@ -341,8 +341,7 @@ impl SegmentRun {
             if pages.is_empty() || !snapshot.settings().auto_sfx_filter {
                 return None;
             }
-            let dims: Vec<(u32, u32)> =
-                pages.iter().map(|p| (p.width, p.height)).collect();
+            let dims: Vec<(u32, u32)> = pages.iter().map(|p| (p.width, p.height)).collect();
             let grids = plan_grids(&dims);
             if grids.is_empty() {
                 return None;
@@ -361,9 +360,10 @@ impl SegmentRun {
 
             let run_id = self.begin(page_count, total, model, cx);
             let inbox = self.inbox.clone().expect("begin installs the inbox");
-            let registration = dispatch.register_owner(owner, cx.weak_entity(), |run, outcome, cx| {
-                run.on_outcome(outcome, cx);
-            });
+            let registration =
+                dispatch.register_owner(owner, cx.weak_entity(), |run, outcome, cx| {
+                    run.on_outcome(outcome, cx);
+                });
             self.registration = Some(registration);
 
             let engines = dispatch.engines().clone();
@@ -486,12 +486,7 @@ impl SegmentRun {
                 let Some(model) = self.model.clone() else {
                     return false;
                 };
-                self.fail_stream(
-                    self.run_id,
-                    "segment stream closed".to_string(),
-                    &model,
-                    cx,
-                )
+                self.fail_stream(self.run_id, "segment stream closed".to_string(), &model, cx)
             }
         }
     }
@@ -676,9 +671,16 @@ mod tests {
     /// One image, the four fixture entries, and a run entity.
     fn setup(
         cx: &mut TestAppContext,
-    ) -> (Entity<ProjectModel>, Entity<SegmentRun>, ImageId, Vec<EntryId>) {
+    ) -> (
+        Entity<ProjectModel>,
+        Entity<SegmentRun>,
+        ImageId,
+        Vec<EntryId>,
+    ) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
-        let image_id = model.update(cx, |model, cx| model.add_image("page1.png", 600.0, 600.0, cx));
+        let image_id = model.update(cx, |model, cx| {
+            model.add_image("page1.png", 600.0, 600.0, cx)
+        });
         let ids = model
             .update(cx, |model, cx| {
                 model.append_ocr_for_image(
@@ -697,7 +699,11 @@ mod tests {
         (model, run, image_id, ids)
     }
 
-    fn visible_ids(cx: &mut TestAppContext, model: &Entity<ProjectModel>, image_id: ImageId) -> Vec<EntryId> {
+    fn visible_ids(
+        cx: &mut TestAppContext,
+        model: &Entity<ProjectModel>,
+        image_id: ImageId,
+    ) -> Vec<EntryId> {
         model.update(cx, |model, _cx| {
             model
                 .project()
@@ -776,12 +782,20 @@ mod tests {
         let run_id = begin_run(cx, &run, &model, 2);
 
         let accepted = run.update(cx, |run, cx| {
-            run.apply_grid_result(run_id, Err("segment detect failed: boom".to_string()), &model, cx)
+            run.apply_grid_result(
+                run_id,
+                Err("segment detect failed: boom".to_string()),
+                &model,
+                cx,
+            )
         });
         assert!(accepted);
         assert!(run.update(cx, |run, _cx| run.is_running()));
         assert_eq!(run.update(cx, |run, _cx| run.failed()), 1);
-        assert_eq!(run.update(cx, |run, _cx| run.last_error().map(str::to_string)), Some("segment detect failed: boom".to_string()));
+        assert_eq!(
+            run.update(cx, |run, _cx| run.last_error().map(str::to_string)),
+            Some("segment detect failed: boom".to_string())
+        );
         assert_eq!(
             model_status(cx, &model),
             "Filtering SFX: 1 of 2 grid(s) done, 0 removed, 1 failed (last: segment detect failed: boom)."
@@ -791,7 +805,10 @@ mod tests {
             run.apply_grid_result(run_id, Ok((1, vec![(0, ids[1])])), &model, cx)
         });
         assert!(accepted);
-        assert_eq!(visible_ids(cx, &model, image_id), vec![ids[0], ids[2], ids[3]]);
+        assert_eq!(
+            visible_ids(cx, &model, image_id),
+            vec![ids[0], ids[2], ids[3]]
+        );
         assert_eq!(
             run.update(cx, |run, _cx| run.status().clone()),
             SegmentRunStatus::Completed {
@@ -836,7 +853,10 @@ mod tests {
             run.apply_grid_result(second, Ok((0, vec![(0, ids[1])])), &model, cx)
         });
         assert!(current);
-        assert_eq!(visible_ids(cx, &model, image_id), vec![ids[0], ids[2], ids[3]]);
+        assert_eq!(
+            visible_ids(cx, &model, image_id),
+            vec![ids[0], ids[2], ids[3]]
+        );
     }
 
     #[gpui_kit::test]
@@ -878,7 +898,10 @@ mod tests {
             model_status(cx, &model),
             "SFX filter stream failed (channel closed): 1 removed, 2 of 3 grid(s) failed."
         );
-        assert_eq!(visible_ids(cx, &model, image_id), vec![ids[0], ids[2], ids[3]]);
+        assert_eq!(
+            visible_ids(cx, &model, image_id),
+            vec![ids[0], ids[2], ids[3]]
+        );
         // A second fatal report after finish is stale.
         let again = run.update(cx, |run, cx| {
             run.fail_stream(run_id, "again".to_string(), &model, cx)
@@ -964,7 +987,10 @@ mod tests {
             model_status(cx, &model),
             "SFX filter stream failed (segment stream closed): 1 removed, 1 of 2 grid(s) failed."
         );
-        assert_eq!(visible_ids(cx, &model, image_id), vec![ids[0], ids[2], ids[3]]);
+        assert_eq!(
+            visible_ids(cx, &model, image_id),
+            vec![ids[0], ids[2], ids[3]]
+        );
     }
 
     #[gpui_kit::test]
@@ -1030,7 +1056,10 @@ mod tests {
             )
         });
         assert!(accepted);
-        assert_eq!(visible_ids(cx, &model, image_id), vec![ids[0], ids[1], ids[2]]);
+        assert_eq!(
+            visible_ids(cx, &model, image_id),
+            vec![ids[0], ids[1], ids[2]]
+        );
         assert_eq!(run.update(cx, |run, _cx| run.removed()), 1);
         let _ = run_id;
     }
@@ -1051,7 +1080,14 @@ mod tests {
         });
         // auto_sfx_filter off in the submit snapshot: skip.
         let started = run.update(cx, |run, cx| {
-            run.start(vec![page.clone()], &dispatch, OwnerId(1), auto_off, model.clone(), cx)
+            run.start(
+                vec![page.clone()],
+                &dispatch,
+                OwnerId(1),
+                auto_off,
+                model.clone(),
+                cx,
+            )
         });
         assert_eq!(started, None);
         assert_eq!(
@@ -1062,14 +1098,28 @@ mod tests {
         // No pages: skip.
         let auto_on = SettingsSnapshot::new(easyscanlate_settings::Settings::default());
         let started = run.update(cx, |run, cx| {
-            run.start(Vec::new(), &dispatch, OwnerId(1), auto_on.clone(), model.clone(), cx)
+            run.start(
+                Vec::new(),
+                &dispatch,
+                OwnerId(1),
+                auto_on.clone(),
+                model.clone(),
+                cx,
+            )
         });
         assert_eq!(started, None);
 
         // Busy: a second start while running starts nothing.
         begin_run(cx, &run, &model, 1);
         let started = run.update(cx, |run, cx| {
-            run.start(vec![page], &dispatch, OwnerId(1), auto_on, model.clone(), cx)
+            run.start(
+                vec![page],
+                &dispatch,
+                OwnerId(1),
+                auto_on,
+                model.clone(),
+                cx,
+            )
         });
         assert_eq!(started, None);
     }

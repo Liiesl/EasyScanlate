@@ -39,11 +39,7 @@ pub const SCROLLBAR_VISIBILITY_SLACK: f32 = 1.0;
 /// the retained offset.
 fn finite(value: Pixels) -> f32 {
     let raw = f32::from(value);
-    if raw.is_finite() {
-        raw
-    } else {
-        0.0
-    }
+    if raw.is_finite() { raw } else { 0.0 }
 }
 
 /// Largest legal scroll offset: zero when the content fits
@@ -54,11 +50,7 @@ pub fn max_offset(content_height: Pixels, viewport_height: Pixels) -> Pixels {
 
 /// Clamp an offset into the legal range for the given
 /// geometry. Non-finite offsets read as zero.
-pub fn clamp_offset(
-    offset: Pixels,
-    content_height: Pixels,
-    viewport_height: Pixels,
-) -> Pixels {
+pub fn clamp_offset(offset: Pixels, content_height: Pixels, viewport_height: Pixels) -> Pixels {
     let max = f32::from(max_offset(content_height, viewport_height));
     px(finite(offset).clamp(0.0, max))
 }
@@ -198,10 +190,7 @@ pub fn scrollbar_thumb(
         };
     }
     let content = finite(content_height);
-    let max = f32::from(max_offset(
-        content_height,
-        viewport_bounds.size.height,
-    ));
+    let max = f32::from(max_offset(content_height, viewport_bounds.size.height));
     let thumb_height = (track_height * track_height / content.max(1.0))
         .max(SCROLLBAR_MIN_THUMB_HEIGHT)
         .min(track_height);
@@ -251,8 +240,8 @@ mod tests {
     use super::{
         SCROLLBAR_MARGIN, SCROLLBAR_MIN_THUMB_HEIGHT, SCROLLBAR_WIDTH, ScrollbarGeometry,
         clamp_offset, max_offset, normalized_center_anchor, offset_from_normalized_anchor,
-        reveal_offset, scrolled_offset_by, scrollbar_geometry, scrollbar_thumb,
-        scrollbar_track, scrollbar_visible,
+        reveal_offset, scrollbar_geometry, scrollbar_thumb, scrollbar_track, scrollbar_visible,
+        scrolled_offset_by,
     };
 
     fn approx(actual: f32, expected: f32) -> bool {
@@ -283,8 +272,7 @@ mod tests {
         // centres the same content fraction.
         let restored = offset_from_normalized_anchor(anchor, px(600.0), px(200.0));
         assert!(approx(f32::from(restored), 150.0), "restored {restored:?}");
-        let restored_anchor =
-            normalized_center_anchor(restored, px(600.0), px(200.0));
+        let restored_anchor = normalized_center_anchor(restored, px(600.0), px(200.0));
         assert!(
             approx(restored_anchor, anchor),
             "anchor preserved: {restored_anchor} vs {anchor}"
@@ -302,27 +290,54 @@ mod tests {
         // and no legal offset beyond zero.
         assert_eq!(normalized_center_anchor(px(0.0), px(100.0), px(200.0)), 0.0);
         assert_eq!(normalized_center_anchor(px(0.0), px(0.0), px(200.0)), 0.0);
-        assert_eq!(offset_from_normalized_anchor(0.5, px(100.0), px(200.0)), px(0.0));
-        assert_eq!(offset_from_normalized_anchor(0.5, px(0.0), px(200.0)), px(0.0));
+        assert_eq!(
+            offset_from_normalized_anchor(0.5, px(100.0), px(200.0)),
+            px(0.0)
+        );
+        assert_eq!(
+            offset_from_normalized_anchor(0.5, px(0.0), px(200.0)),
+            px(0.0)
+        );
         assert_eq!(max_offset(px(100.0), px(200.0)), px(0.0));
 
         // Out-of-range anchors clamp instead of scrolling
         // past either end.
-        assert_eq!(offset_from_normalized_anchor(2.0, px(1200.0), px(200.0)), px(1000.0));
-        assert_eq!(offset_from_normalized_anchor(-1.0, px(1200.0), px(200.0)), px(0.0));
-        assert_eq!(offset_from_normalized_anchor(f32::NAN, px(1200.0), px(200.0)), px(0.0));
+        assert_eq!(
+            offset_from_normalized_anchor(2.0, px(1200.0), px(200.0)),
+            px(1000.0)
+        );
+        assert_eq!(
+            offset_from_normalized_anchor(-1.0, px(1200.0), px(200.0)),
+            px(0.0)
+        );
+        assert_eq!(
+            offset_from_normalized_anchor(f32::NAN, px(1200.0), px(200.0)),
+            px(0.0)
+        );
 
         // Offset clamping mirrors the same range.
         assert_eq!(clamp_offset(px(-50.0), px(1200.0), px(200.0)), px(0.0));
         assert_eq!(clamp_offset(px(99999.0), px(1200.0), px(200.0)), px(1000.0));
-        assert_eq!(clamp_offset(px(f32::INFINITY), px(1200.0), px(200.0)), px(0.0));
+        assert_eq!(
+            clamp_offset(px(f32::INFINITY), px(1200.0), px(200.0)),
+            px(0.0)
+        );
     }
 
     #[test]
     fn scroll_by_clamps_at_both_ends() {
-        assert_eq!(scrolled_offset_by(px(0.0), px(300.0), px(1200.0), px(200.0)), px(300.0));
-        assert_eq!(scrolled_offset_by(px(900.0), px(300.0), px(1200.0), px(200.0)), px(1000.0));
-        assert_eq!(scrolled_offset_by(px(100.0), px(-300.0), px(1200.0), px(200.0)), px(0.0));
+        assert_eq!(
+            scrolled_offset_by(px(0.0), px(300.0), px(1200.0), px(200.0)),
+            px(300.0)
+        );
+        assert_eq!(
+            scrolled_offset_by(px(900.0), px(300.0), px(1200.0), px(200.0)),
+            px(1000.0)
+        );
+        assert_eq!(
+            scrolled_offset_by(px(100.0), px(-300.0), px(1200.0), px(200.0)),
+            px(0.0)
+        );
     }
 
     /// Acceptance: reveal centres the target rect. A rect
@@ -350,7 +365,10 @@ mod tests {
         assert_eq!(partial, Some(px(100.0)));
 
         // No viewport height: nothing to centre in.
-        assert_eq!(reveal_offset(px(0.0), px(1000.0), px(100.0), px(2000.0), px(0.0)), None);
+        assert_eq!(
+            reveal_offset(px(0.0), px(1000.0), px(100.0), px(2000.0), px(0.0)),
+            None
+        );
     }
 
     /// Acceptance: scrollbar geometry reflects content and
@@ -361,7 +379,10 @@ mod tests {
     fn scrollbar_reflects_content_and_viewport() {
         let bounds = viewport(100.0, 60.0, 400.0, 200.0);
         let track = scrollbar_track(bounds);
-        assert_eq!(track.origin.x, px(100.0 + 400.0 - SCROLLBAR_WIDTH - SCROLLBAR_MARGIN));
+        assert_eq!(
+            track.origin.x,
+            px(100.0 + 400.0 - SCROLLBAR_WIDTH - SCROLLBAR_MARGIN)
+        );
         assert_eq!(track.origin.y, px(60.0 + SCROLLBAR_MARGIN));
         assert_eq!(track.size.width, px(SCROLLBAR_WIDTH));
         assert_eq!(track.size.height, px(200.0 - 2.0 * SCROLLBAR_MARGIN));

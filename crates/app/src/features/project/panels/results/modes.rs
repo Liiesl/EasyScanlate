@@ -220,18 +220,16 @@ impl RenderOnce for ModeSwitch {
                                     handler(mode, window, cx);
                                 }
                             })
-                            .child(
-                                Tab::new()
-                                    .flex_1()
-                                    .aria_label("Edit")
-                                    .child(tab_label(0, IconName::Pencil, "Edit")),
-                            )
-                            .child(
-                                Tab::new()
-                                    .flex_1()
-                                    .aria_label("Translate")
-                                    .child(tab_label(1, IconName::Languages, "Translate")),
-                            ),
+                            .child(Tab::new().flex_1().aria_label("Edit").child(tab_label(
+                                0,
+                                IconName::Pencil,
+                                "Edit",
+                            )))
+                            .child(Tab::new().flex_1().aria_label("Translate").child(tab_label(
+                                1,
+                                IconName::Languages,
+                                "Translate",
+                            ))),
                     ),
             )
     }

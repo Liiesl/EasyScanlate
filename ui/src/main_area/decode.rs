@@ -30,13 +30,13 @@ use easyscanlate_model::Project;
 
 use crate::loaded::LoadedImage;
 
+/// The pure scheduler, re-exported under its canonical name. The Iced
+/// task-spawning wrapper is [`IcedScheduler`].
+pub use easyscanlate_page_decode::Scheduler;
 pub use easyscanlate_page_decode::{
     DECODE_PRELOAD, DecodedPage, FULL_KEEP_MARGIN, MAX_DECODE_EDGE, PageDecode, SETTLE_DEBOUNCE,
     THUMB_DECODE_EDGE, Tier, decode_cover, decode_page,
 };
-/// The pure scheduler, re-exported under its canonical name. The Iced
-/// task-spawning wrapper is [`IcedScheduler`].
-pub use easyscanlate_page_decode::Scheduler;
 
 /// Converts a pure decoded page into an Iced image handle.
 ///
@@ -342,12 +342,7 @@ mod source_guard_tests {
             let text = std::fs::read_to_string(file).unwrap_or_default();
             for (index, line) in text.lines().enumerate() {
                 if needles.iter().any(|needle| line.contains(needle)) {
-                    offenders.push(format!(
-                        "{}:{}: {}",
-                        file.display(),
-                        index + 1,
-                        line.trim()
-                    ));
+                    offenders.push(format!("{}:{}: {}", file.display(), index + 1, line.trim()));
                 }
             }
         }

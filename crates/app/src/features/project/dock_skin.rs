@@ -21,17 +21,17 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+#[cfg(test)]
+use gpui_kit::Fill;
 use gpui_kit::base::ResizeHandleContext;
 use gpui_kit::component::dock::{
     BasePanelView, DockArea, DockAreaRenderer, DockContext, DockPlacement, DockSkin, DropIndicator,
     NodeId, PanelState, TabGroupContext, TabGroupRenderer,
 };
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Axis, Div, Entity, InteractiveElement as _,
-    Pixels, SharedString, Stateful, Styled as _, Window, div, transparent_black,
+    AnyElement, AnyView, App, AppContext as _, Axis, Div, Entity, InteractiveElement as _, Pixels,
+    SharedString, Stateful, Styled as _, Window, div, transparent_black,
 };
-#[cfg(test)]
-use gpui_kit::Fill;
 
 /// Debug selector for a dock slot's bare tab-group frame: the slot edge
 /// the panel's 6px card margin is measured from.

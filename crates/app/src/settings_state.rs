@@ -346,7 +346,11 @@ mod tests {
             state.update_if_changed(|s| s.ui_font_size = 22, cx)
         });
         assert_eq!(outcome, Ok(Some(1)));
-        assert_eq!(changed.get(), 1, "the persisted commit notifies exactly once");
+        assert_eq!(
+            changed.get(),
+            1,
+            "the persisted commit notifies exactly once"
+        );
         assert_eq!(
             settings.read_with(cx, |s, _cx| s.settings().ui_font_size),
             22
@@ -420,7 +424,11 @@ mod tests {
         // the job's copy keeps its value and its revision.
         settings.update(cx, |state, cx| state.replace(sample_settings(22), cx));
         assert_eq!(settings.read_with(cx, |s, _cx| s.revision()), 1);
-        assert_eq!(snapshot.revision(), 0, "snapshot revision is a point-in-time stamp");
+        assert_eq!(
+            snapshot.revision(),
+            0,
+            "snapshot revision is a point-in-time stamp"
+        );
         assert_eq!(snapshot.settings().ui_font_size, 14);
 
         // A snapshot taken now stamps the new revision.

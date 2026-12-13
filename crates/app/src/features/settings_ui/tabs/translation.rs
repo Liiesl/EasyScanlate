@@ -76,9 +76,9 @@ use gpui_kit::component::switch::Switch;
 // through the gpui test macro recursively (OCR tab
 // precedent: explicit imports, glob-free tests).
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement as _, Render, RenderOnce, SharedString,
-    Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement,
+    IntoElement, ParentElement as _, Render, RenderOnce, SharedString, Styled as _, Subscription,
+    Window, div, px,
 };
 
 use easyscanlate_settings::{Connection, Settings};
@@ -104,8 +104,7 @@ pub(crate) const TAB_TITLE: &str = "Translation";
 /// Translation Service card wording).
 const INTRO_TITLE: &str = "Translation Service";
 /// Intro copy (legacy Translation Service card wording).
-const TAB_INTRO: &str =
-    "Connect a translation service to machine-translate your text. Disconnecting removes its API key.";
+const TAB_INTRO: &str = "Connect a translation service to machine-translate your text. Disconnecting removes its API key.";
 /// Connected section heading (legacy wording).
 const CONNECTED_TITLE: &str = "Connected";
 /// Recommended section heading (legacy wording).
@@ -300,9 +299,7 @@ fn search_text_visible(filter: Option<&str>, haystack: &str) -> bool {
 /// headings (Connected/Recommended/Available) the same way the
 /// Iced 'matches_any' lists did.
 fn search_terms_visible(filter: Option<&str>, terms: &[&str]) -> bool {
-    filter.is_none_or(|query| {
-        terms.iter().any(|term| matches_query(query, term))
-    })
+    filter.is_none_or(|query| terms.iter().any(|term| matches_query(query, term)))
 }
 
 /// Empty-section copy: the legacy search wording when a filter
@@ -313,9 +310,7 @@ fn search_empty_copy(
     empty: &'static str,
 ) -> SharedString {
     match filter {
-        Some(query) => {
-            SharedString::from(format!("{search_prefix} \u{201c}{query}\u{201d}."))
-        }
+        Some(query) => SharedString::from(format!("{search_prefix} \u{201c}{query}\u{201d}.")),
         None => SharedString::from(empty),
     }
 }
@@ -324,11 +319,7 @@ fn search_empty_copy(
 /// description, and docs URL. Shared with the module matcher so
 /// searching "docs" or a phrase from a description keeps the
 /// row it describes.
-pub(crate) fn recommended_haystack(
-    id: &str,
-    description: &str,
-    docs_url: &str,
-) -> String {
+pub(crate) fn recommended_haystack(id: &str, description: &str, docs_url: &str) -> String {
     let name = catalog_provider(id)
         .map(|provider| provider.name.as_str())
         .unwrap_or(id);
@@ -466,9 +457,8 @@ impl TranslationTab {
                 focus_handles.insert(key, cx.focus_handle().tab_stop(true));
             }
         }
-        let connect_dialog = cx.new(|cx| {
-            ConnectDialog::new(window, cx, session.clone(), settings.clone())
-        });
+        let connect_dialog =
+            cx.new(|cx| ConnectDialog::new(window, cx, session.clone(), settings.clone()));
         let subscriptions = vec![
             cx.observe(&session, |_this, _session, cx| {
                 cx.notify();
@@ -597,11 +587,7 @@ impl TranslationTab {
     /// settings entity (write-through store; failures ignored
     /// like the legacy store writes -- see the dialog's
     /// persist_settings note).
-    fn persist_settings(
-        &self,
-        cx: &mut Context<Self>,
-        mutate: impl FnOnce(&mut Settings),
-    ) {
+    fn persist_settings(&self, cx: &mut Context<Self>, mutate: impl FnOnce(&mut Settings)) {
         self.settings.update(cx, |state, cx| {
             let _ = state.update(mutate, cx);
         });
@@ -719,11 +705,7 @@ impl TranslationTab {
     /// One provider row: status dot, name + masked status,
     /// and the section's action buttons. 'selector' is the
     /// stable key of the primary button for this section.
-    fn render_provider_row(
-        &self,
-        row: &ProviderRow,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_provider_row(&self, row: &ProviderRow, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let mut actions = div().flex().items_center().gap_2();
         if row.connected {
@@ -731,11 +713,12 @@ impl TranslationTab {
             let button_id = selector.clone();
             let focus_key = selector.clone();
             let provider_id = row.id.clone();
-            let mut reconnect = Button::new(button_id)
-                .label("Reconnect\u{2026}")
-                .on_click(cx.listener(move |this, _event, window, cx| {
-                    this.open_connect(&focus_key, &provider_id, window, cx);
-                }));
+            let mut reconnect =
+                Button::new(button_id)
+                    .label("Reconnect\u{2026}")
+                    .on_click(cx.listener(move |this, _event, window, cx| {
+                        this.open_connect(&focus_key, &provider_id, window, cx);
+                    }));
             if let Some(handle) = self.focus_handles.get(&selector) {
                 reconnect = reconnect.track_focus(handle);
             }
@@ -770,11 +753,11 @@ impl TranslationTab {
             } else {
                 "Connect"
             };
-            let mut connect = Button::new(button_id)
-                .label(label)
-                .on_click(cx.listener(move |this, _event, window, cx| {
+            let mut connect = Button::new(button_id).label(label).on_click(cx.listener(
+                move |this, _event, window, cx| {
                     this.open_connect(&focus_key, &provider_id, window, cx);
-                }));
+                },
+            ));
             if let Some(handle) = self.focus_handles.get(&selector) {
                 connect = connect.track_focus(handle);
             }
@@ -888,7 +871,12 @@ impl TranslationTab {
                             .text_color(muted)
                             .child(row.description),
                     )
-                    .child(div().text_size(TEXT_SMALL).text_color(muted).child("Not connected yet")),
+                    .child(
+                        div()
+                            .text_size(TEXT_SMALL)
+                            .text_color(muted)
+                            .child("Not connected yet"),
+                    ),
             )
             .child(
                 div()
@@ -970,7 +958,12 @@ impl Render for TranslationTab {
                     .flex_col()
                     .gap_1()
                     .child(div().text_xl().child(TAB_TITLE))
-                    .child(div().text_size(TEXT_LABEL).text_color(muted).child(TAB_INTRO)),
+                    .child(
+                        div()
+                            .text_size(TEXT_LABEL)
+                            .text_color(muted)
+                            .child(TAB_INTRO),
+                    ),
             );
         } else if show_intro {
             // Legacy intro card: it is searchable by its own
@@ -1012,9 +1005,7 @@ impl Render for TranslationTab {
                     div()
                         .text_size(TEXT_SMALL)
                         .text_color(danger)
-                        .child(SharedString::from(format!(
-                            "Model refresh failed: {error}"
-                        ))),
+                        .child(SharedString::from(format!("Model refresh failed: {error}"))),
                 );
             }
         }
@@ -1041,23 +1032,16 @@ impl Render for TranslationTab {
                 cx,
             );
             if connected_rows.is_empty() {
-                connected_section = connected_section.child(
-                    div()
-                        .text_size(TEXT_LABEL)
-                        .text_color(muted)
-                        .child(search_empty_copy(
-                            filter,
-                            "No connected providers match",
-                            CONNECTED_EMPTY,
-                        )),
-                );
+                connected_section =
+                    connected_section.child(div().text_size(TEXT_LABEL).text_color(muted).child(
+                        search_empty_copy(filter, "No connected providers match", CONNECTED_EMPTY),
+                    ));
             } else {
                 for (ix, row) in connected_rows.iter().enumerate() {
                     if ix > 0 {
                         connected_section = connected_section.child(plain_separator());
                     }
-                    connected_section =
-                        connected_section.child(self.render_provider_row(row, cx));
+                    connected_section = connected_section.child(self.render_provider_row(row, cx));
                 }
             }
             body = body.child(connected_section);
@@ -1080,16 +1064,10 @@ impl Render for TranslationTab {
                 cx,
             );
             if recommended_rows.is_empty() {
-                recommended_section = recommended_section.child(
-                    div()
-                        .text_size(TEXT_LABEL)
-                        .text_color(muted)
-                        .child(search_empty_copy(
-                            filter,
-                            "No recommendations match",
-                            RECOMMENDED_EMPTY,
-                        )),
-                );
+                recommended_section =
+                    recommended_section.child(div().text_size(TEXT_LABEL).text_color(muted).child(
+                        search_empty_copy(filter, "No recommendations match", RECOMMENDED_EMPTY),
+                    ));
             } else {
                 for (ix, row) in recommended_rows.iter().enumerate() {
                     if ix > 0 {
@@ -1119,23 +1097,16 @@ impl Render for TranslationTab {
                 cx,
             );
             if available_rows.is_empty() {
-                available_section = available_section.child(
-                    div()
-                        .text_size(TEXT_LABEL)
-                        .text_color(muted)
-                        .child(search_empty_copy(
-                            filter,
-                            "No available providers match",
-                            AVAILABLE_EMPTY,
-                        )),
-                );
+                available_section =
+                    available_section.child(div().text_size(TEXT_LABEL).text_color(muted).child(
+                        search_empty_copy(filter, "No available providers match", AVAILABLE_EMPTY),
+                    ));
             } else {
                 for (ix, row) in available_rows.iter().enumerate() {
                     if ix > 0 {
                         available_section = available_section.child(plain_separator());
                     }
-                    available_section =
-                        available_section.child(self.render_provider_row(row, cx));
+                    available_section = available_section.child(self.render_provider_row(row, cx));
                 }
             }
             body = body.child(available_section);
@@ -1204,23 +1175,24 @@ impl Render for TranslationTab {
                         )
                         .child(
                             div()
-                                .debug_selector(|| {
-                                    TRANSLATION_MANAGE_MODELS_SELECTOR.to_string()
-                                })
+                                .debug_selector(|| TRANSLATION_MANAGE_MODELS_SELECTOR.to_string())
                                 .child(
                                     Button::new(TRANSLATION_MANAGE_MODELS_SELECTOR)
                                         .label(MANAGE_MODELS_LABEL)
                                         .track_focus(&self.manage_models_focus)
-                                        .on_click(cx.listener(
-                                            |this, _event, window, cx| {
-                                                this.open_manage_models(window, cx);
-                                            },
-                                        )),
+                                        .on_click(cx.listener(|this, _event, window, cx| {
+                                            this.open_manage_models(window, cx);
+                                        })),
                                 ),
                         ),
                 )
                 .child(plain_separator())
-                .child(div().text_size(TEXT_SMALL).text_color(muted).child(OPTIONS_FOOTER)),
+                .child(
+                    div()
+                        .text_size(TEXT_SMALL)
+                        .text_color(muted)
+                        .child(OPTIONS_FOOTER),
+                ),
             );
         }
 
@@ -1409,9 +1381,7 @@ mod tests {
     /// "Recommended" chip, and the Options card keeps the
     /// Manage Models helper row and action.
     #[gpui_kit::test]
-    fn cards_keep_section_icons_recommended_chip_and_manage_models_row(
-        cx: &mut TestAppContext,
-    ) {
+    fn cards_keep_section_icons_recommended_chip_and_manage_models_row(cx: &mut TestAppContext) {
         let (_tab, _session, _settings, vcx) = mount_tab(cx, Settings::default());
         vcx.update(|window, cx| window.render_frame(cx));
 
@@ -1442,7 +1412,8 @@ mod tests {
             "the Manage Models helper copy draws in the Options card"
         );
         assert!(
-            vcx.debug_bounds(TRANSLATION_MANAGE_MODELS_SELECTOR).is_some(),
+            vcx.debug_bounds(TRANSLATION_MANAGE_MODELS_SELECTOR)
+                .is_some(),
             "the Manage Models action draws in the Options card"
         );
     }
@@ -1464,9 +1435,8 @@ mod tests {
         let (tab, vcx) = cx.add_window_view(|window, cx| {
             let session = cx.new(|_| TranslationSession::from_settings(&for_session));
             let settings = cx.new(|_| SettingsState::new(for_settings.clone()));
-            let manage_models = cx.new(|cx| {
-                ManageModelsDialog::new(window, cx, session.clone(), settings.clone())
-            });
+            let manage_models =
+                cx.new(|cx| ManageModelsDialog::new(window, cx, session.clone(), settings.clone()));
             TranslationTab::new(window, cx, settings, session, manage_models)
         });
         let (session, settings) = tab.read_with(vcx, |tab, _cx| {
@@ -1506,12 +1476,9 @@ mod tests {
         let api_key = dialog.read_with(vcx, |d, _cx| d.api_key_input().clone());
         vcx.update(|window, cx| {
             dialog.update(cx, |d, cx| d.prepare(window, cx, "deepseek"));
-            api_key.update(cx, |state, cx| {
-                state.set_value("sk-new-5555", window, cx)
-            });
+            api_key.update(cx, |state, cx| state.set_value("sk-new-5555", window, cx));
         });
-        let submitted =
-            vcx.update(|window, cx| dialog.update(cx, |d, cx| d.submit(window, cx)));
+        let submitted = vcx.update(|window, cx| dialog.update(cx, |d, cx| d.submit(window, cx)));
         assert!(submitted);
         assert!(session.read_with(vcx, |s, _cx| s.has_connection("deepseek")));
         let (stored_key, last_provider) = settings.read_with(vcx, |s, _cx| {
@@ -1590,10 +1557,9 @@ mod tests {
                     crate::shell::services::UpdaterHandle::new(),
                 )
             });
-            let subscribed =
-                cx.subscribe(&settings_view, |this, _view, event, _cx| {
-                    this._events.push(*event);
-                });
+            let subscribed = cx.subscribe(&settings_view, |this, _view, event, _cx| {
+                this._events.push(*event);
+            });
             Self {
                 settings_view,
                 invoking: cx.focus_handle(),
@@ -1772,11 +1738,9 @@ mod tests {
         );
         vcx.update(|window, cx| window.render_frame(cx));
         assert!(!session.read_with(cx, |s, _cx| s.has_connection("kilo")));
-        assert!(
-            !settings_state.read_with(cx, |s, _cx| {
-                s.settings().connections.contains_key("kilo")
-            })
-        );
+        assert!(!settings_state.read_with(cx, |s, _cx| {
+            s.settings().connections.contains_key("kilo")
+        }));
 
         // Re-connect through the Recommended row again.
         click_selector(
@@ -1844,8 +1808,7 @@ mod tests {
         // The Options card is the last card on a long tab; the
         // legacy search term "manage" filters the body to that
         // card so the row under test is in the viewport.
-        let search_input =
-            settings_view.read_with(cx, |view, _cx| view.search().input().clone());
+        let search_input = settings_view.read_with(cx, |view, _cx| view.search().input().clone());
         vcx.update(|window, cx| {
             search_input.update(cx, |state, cx| state.set_value("manage", window, cx));
         });

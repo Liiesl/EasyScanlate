@@ -105,17 +105,14 @@ pub(crate) type EntryMouseDownHandler =
 /// panel editor; the panel owns what the press means
 /// (RES-07, #384). Translate mode's read-only boxes get no
 /// such handler.
-pub(crate) type EntryEditHandler =
-    Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
+pub(crate) type EntryEditHandler = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
 
 /// Per-row retranslate button contract (the panel's payload + run
 /// seam owns what a click means).
-pub(crate) type EntryRetranslateHandler =
-    Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+pub(crate) type EntryRetranslateHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// Per-row delete button contract.
-pub(crate) type EntryDeleteHandler =
-    Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+pub(crate) type EntryDeleteHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// Stable debug selector for a row, derived from its
 /// EntryId exactly like the element id: two snapshots that
@@ -184,11 +181,7 @@ pub(super) fn profile_label_color(theme: &Theme) -> Hsla {
 /// like the text element's measurement (gpui `TextMeasure`):
 /// the style's line height against the font size, pixel-snapped
 /// against the window scale factor.
-pub(super) fn text_line_height(
-    style: &TextStyle,
-    font_size: Pixels,
-    window: &Window,
-) -> Pixels {
+pub(super) fn text_line_height(style: &TextStyle, font_size: Pixels, window: &Window) -> Pixels {
     window.pixel_snap(
         style
             .line_height
@@ -211,7 +204,13 @@ pub(super) fn wrapped_line_count(
     let run = style.to_run(text.len());
     window
         .text_system()
-        .shape_text(SharedString::from(text), font_size, &[run], Some(width), None)
+        .shape_text(
+            SharedString::from(text),
+            font_size,
+            &[run],
+            Some(width),
+            None,
+        )
         .map(|lines| {
             lines
                 .iter()
@@ -294,14 +293,7 @@ pub(crate) fn row_height(window: &mut Window, data: &EntryRowData, list_width: P
         EntryRowContent::Translate { base, target } => {
             let width = translate_column_width(list_width, rem);
             let base = column_height(
-                window,
-                label_size,
-                label_lh,
-                text_size,
-                text_lh,
-                &base.name,
-                &base.text,
-                width,
+                window, label_size, label_lh, text_size, text_lh, &base.name, &base.text, width,
                 rem,
             );
             let target = column_height(
@@ -786,8 +778,14 @@ mod tests {
         // distinct entries never share one - the acceptance
         // "no index-based ElementIds" at the key level.
         assert_eq!(entry_row_selector(EntryId(7)), "entry-row-7");
-        assert_eq!(entry_row_selector(EntryId(7)), entry_row_selector(EntryId(7)));
-        assert_ne!(entry_row_selector(EntryId(7)), entry_row_selector(EntryId(8)));
+        assert_eq!(
+            entry_row_selector(EntryId(7)),
+            entry_row_selector(EntryId(7))
+        );
+        assert_ne!(
+            entry_row_selector(EntryId(7)),
+            entry_row_selector(EntryId(8))
+        );
     }
 
     #[test]

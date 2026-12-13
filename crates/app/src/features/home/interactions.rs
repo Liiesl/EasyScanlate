@@ -212,10 +212,7 @@ pub(crate) fn focus_stops(
 /// the recents filter, the series for a series filter, or the
 /// group header when that series is currently hidden inside the
 /// collapsed group. Keyboard focus starts (and Left returns) here.
-pub(crate) fn selection_stop(
-    selection: &HomeSelection,
-    series_collapsed: bool,
-) -> HomeFocusTarget {
+pub(crate) fn selection_stop(selection: &HomeSelection, series_collapsed: bool) -> HomeFocusTarget {
     match selection {
         HomeSelection::Recent => HomeFocusTarget::Recent,
         HomeSelection::Series(name) => {
@@ -310,11 +307,17 @@ pub(crate) fn project_display_name(path: &str) -> SharedString {
 pub(crate) fn reveal_command(path: &str) -> (PathBuf, Vec<String>) {
     #[cfg(windows)]
     {
-        (PathBuf::from("explorer.exe"), vec![format!("/select,{path}")])
+        (
+            PathBuf::from("explorer.exe"),
+            vec![format!("/select,{path}")],
+        )
     }
     #[cfg(target_os = "macos")]
     {
-        (PathBuf::from("open"), vec!["-R".to_string(), path.to_string()])
+        (
+            PathBuf::from("open"),
+            vec!["-R".to_string(), path.to_string()],
+        )
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -345,10 +348,9 @@ pub(crate) fn reveal_in_explorer(path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ClickCounter, DOUBLE_CLICK_DELAY, Duration, FocusMove, HomeFocusTarget, Instant,
-        PressKind, RowAction,
-        focus_stops, move_in_stops, project_display_name, reveal_command, selection_stop,
-        snapshot_without_path,
+        ClickCounter, DOUBLE_CLICK_DELAY, Duration, FocusMove, HomeFocusTarget, Instant, PressKind,
+        RowAction, focus_stops, move_in_stops, project_display_name, reveal_command,
+        selection_stop, snapshot_without_path,
     };
     use crate::features::home::home_view::{HomeSelection, HomeSnapshot};
     use crate::features::home::rows::ProjectRowData;
@@ -521,7 +523,12 @@ mod tests {
         );
         // Ends clamp; they never wrap to the other side.
         assert_eq!(
-            move_in_stops(&stops, Some(&HomeFocusTarget::Recent), &fallback, FocusMove::Previous),
+            move_in_stops(
+                &stops,
+                Some(&HomeFocusTarget::Recent),
+                &fallback,
+                FocusMove::Previous
+            ),
             Some(HomeFocusTarget::Recent)
         );
         let last = HomeFocusTarget::Project("C:/a.mmtl".into());
@@ -574,7 +581,10 @@ mod tests {
 
     #[test]
     fn display_name_is_the_file_name() {
-        assert_eq!(project_display_name("C:/books/solo.mmtl").as_ref(), "solo.mmtl");
+        assert_eq!(
+            project_display_name("C:/books/solo.mmtl").as_ref(),
+            "solo.mmtl"
+        );
         assert_eq!(project_display_name("solo.mmtl").as_ref(), "solo.mmtl");
     }
 

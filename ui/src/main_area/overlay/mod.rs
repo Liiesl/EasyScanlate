@@ -129,11 +129,14 @@ pub fn draw_entries<'a, I, F>(
         // `affine_error` scales linearly with `scale` (frame px), so compare
         // against a scaled threshold: the warp-vs-affine branch is then
         // decided by the image-space shape, identical for preview and export.
-        let fit_scale = if scale.is_finite() && scale > 1e-6 { scale } else { 1.0 };
+        let fit_scale = if scale.is_finite() && scale > 1e-6 {
+            scale
+        } else {
+            1.0
+        };
         let warp = rotated.is_none()
             && layout_transform.is_some()
-            && affine_error(quad, layout_width, layout_height)
-                > warp::warp_threshold() * fit_scale;
+            && affine_error(quad, layout_width, layout_height) > warp::warp_threshold() * fit_scale;
         if has_radius {
             if warp {
                 let bg = crate::main_area::geometry::perspective_rounded_rect_path(
@@ -251,9 +254,7 @@ pub fn draw_entries<'a, I, F>(
                 }
             };
             let size = (size_img * fit_scale).max(1.0);
-            let total_height_img = lines_img
-                .last()
-                .map_or(0.0, |line| line.y + size_img * lh);
+            let total_height_img = lines_img.last().map_or(0.0, |line| line.y + size_img * lh);
             let total_height = total_height_img * fit_scale;
             let y_offset = (layout_height - total_height).max(0.0) / 2.0;
             let block_rect = Rectangle::new(

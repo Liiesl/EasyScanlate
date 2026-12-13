@@ -127,27 +127,26 @@ use gpui_kit::RenderImage;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::*;
 
+use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, PANEL_LABEL_SIZE, PANEL_SMALL_SIZE};
 use crate::features::project::model::ProjectModel;
 use crate::features::project::page_cache::PageCache;
 use crate::shell::theme::design_rems;
-use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, PANEL_LABEL_SIZE, PANEL_SMALL_SIZE};
 
 mod row;
 
+use row::{LayerDeleteHandler, LayerMouseDownHandler, LayerRepaintHandler, row_height};
 #[allow(unused_imports)]
 pub(crate) use row::{
     LayerRow, LayerRowData, layer_delete_chip_selector, layer_delete_selector,
-    layer_ellipsis_selector, layer_repaint_selector, layer_row_selector,
-    layer_subtitle_selector, layer_thumb_image_selector, layer_thumb_placeholder_selector,
-    layer_title_selector,
+    layer_ellipsis_selector, layer_repaint_selector, layer_row_selector, layer_subtitle_selector,
+    layer_thumb_image_selector, layer_thumb_placeholder_selector, layer_title_selector,
 };
-use row::{LayerDeleteHandler, LayerMouseDownHandler, LayerRepaintHandler, row_height};
 
 /// Stable persisted name of the Layers panel. Once chosen,
 /// never change it: saved Dock layouts key on it (owned by
@@ -278,7 +277,13 @@ pub(crate) fn layer_image_header_selector(image_id: ImageId) -> String {
 /// sizes). The width and selection belong to the key because
 /// row text wraps at the width the action column leaves
 /// (LY-08).
-type LayerSizeCache = (usize, Pixels, Pixels, Option<InpaintId>, Rc<Vec<Size<Pixels>>>);
+type LayerSizeCache = (
+    usize,
+    Pixels,
+    Pixels,
+    Option<InpaintId>,
+    Rc<Vec<Size<Pixels>>>,
+);
 
 /// The Layers panel entity: retained list state over the
 /// shared ProjectModel.
@@ -412,11 +417,7 @@ impl LayersPanel {
     /// autosave restore repaints the rows without a model
     /// event. Re-attaching the same cache is a no-op; a new
     /// cache replaces the old observation.
-    pub(crate) fn attach_page_cache(
-        &mut self,
-        cache: Entity<PageCache>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn attach_page_cache(&mut self, cache: Entity<PageCache>, cx: &mut Context<Self>) {
         let same = self
             .page_cache
             .as_ref()
@@ -493,9 +494,9 @@ impl LayersPanel {
     /// Virtual-list slot of a flat row index (headers precede each
     /// run of rows).
     fn item_ix(&self, row_ix: usize) -> Option<usize> {
-        self.items.iter().position(
-            |item| matches!(item, LayerItem::Row(ix) if *ix == row_ix),
-        )
+        self.items
+            .iter()
+            .position(|item| matches!(item, LayerItem::Row(ix) if *ix == row_ix))
     }
 
     /// Patches in display order: pages in tab (insertion) order,
@@ -642,7 +643,9 @@ impl LayersPanel {
     /// (LY-04).
     fn item_sizes(&mut self, window: &mut Window) -> Rc<Vec<Size<Pixels>>> {
         let rem = window.rem_size();
-        let width = self.measured_width.unwrap_or_else(|| nominal_list_width(rem));
+        let width = self
+            .measured_width
+            .unwrap_or_else(|| nominal_list_width(rem));
         let selected = self.selected;
         if let Some((count, cached_rem, cached_width, cached_selected, sizes)) = &self.cached_sizes
         {
@@ -676,13 +679,7 @@ impl LayersPanel {
                 })
                 .collect(),
         );
-        self.cached_sizes = Some((
-            self.items.len(),
-            rem,
-            width,
-            selected,
-            sizes.clone(),
-        ));
+        self.cached_sizes = Some((self.items.len(), rem, width, selected, sizes.clone()));
         sizes
     }
 
@@ -838,7 +835,8 @@ impl LayersPanel {
         let id = row.id;
         self.select_patch(id, cx);
         if let Some(item_ix) = self.item_ix(ix) {
-            self.scroll_handle.scroll_to_item(item_ix, ScrollStrategy::Top);
+            self.scroll_handle
+                .scroll_to_item(item_ix, ScrollStrategy::Top);
         }
     }
 
@@ -957,9 +955,7 @@ impl Render for LayersPanel {
                     .debug_selector(|| LAYERS_VISIBILITY_SELECTOR.to_string())
                     .child(
                         div()
-                            .debug_selector(|| {
-                                LAYERS_VISIBILITY_BUTTON_SELECTOR.to_string()
-                            })
+                            .debug_selector(|| LAYERS_VISIBILITY_BUTTON_SELECTOR.to_string())
                             .child(
                                 Button::new(SHOW_INPAINT_BUTTON_ID)
                                     .ghost()
@@ -1065,93 +1061,96 @@ impl Render for LayersPanel {
         let sizes = self.item_sizes(window);
         let panel = cx.entity();
         let list_panel = panel.clone();
-        let list = v_virtual_list(panel, LAYERS_LIST_ID, sizes, move |this, range, window, cx| {
-            // Each slot carries Iced's 6px column gap below its
-            // content (LY-04): the painted card keeps its own
-            // height, so the gap shows the inner inset between
-            // the coloured rows instead of joining them.
-            range
-                .map(|ix| {
-                    let item = this.items[ix].clone();
-                    return match item {
-                        LayerItem::Header { image_id, name, count } => {
-                            let header_height = px(f32::from(window.rem_size()) * 1.75);
-                            let selector = layer_image_header_selector(image_id);
-                            div()
-                                .debug_selector(move || selector.clone())
-                                .h(header_height)
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .px(px(4.0))
-                                .child(
-                                    div()
-                                        .text_size(PANEL_LABEL_SIZE)
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(name),
+        let list = v_virtual_list(
+            panel,
+            LAYERS_LIST_ID,
+            sizes,
+            move |this, range, window, cx| {
+                // Each slot carries Iced's 6px column gap below its
+                // content (LY-04): the painted card keeps its own
+                // height, so the gap shows the inner inset between
+                // the coloured rows instead of joining them.
+                range
+                    .map(|ix| {
+                        let item = this.items[ix].clone();
+                        return match item {
+                            LayerItem::Header {
+                                image_id,
+                                name,
+                                count,
+                            } => {
+                                let header_height = px(f32::from(window.rem_size()) * 1.75);
+                                let selector = layer_image_header_selector(image_id);
+                                div()
+                                    .debug_selector(move || selector.clone())
+                                    .h(header_height)
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .px(px(4.0))
+                                    .child(
+                                        div()
+                                            .text_size(PANEL_LABEL_SIZE)
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(name),
+                                    )
+                                    .child(div().flex_1())
+                                    .child(
+                                        div()
+                                            .text_size(PANEL_SMALL_SIZE)
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(SharedString::from(format!(
+                                                "{count} patch{}",
+                                                if count == 1 { "" } else { "es" }
+                                            ))),
+                                    )
+                                    .into_any_element()
+                            }
+                            LayerItem::Row(row_ix) => {
+                                let data = this.rows[row_ix].clone();
+                                let selected = this.selected == Some(data.id);
+                                let visible = this.show_inpaint;
+                                let busy = this.bulk_busy();
+                                let thumbnail = this.thumbnail_for(row_ix, cx);
+                                let list_width = this
+                                    .measured_width
+                                    .unwrap_or_else(|| nominal_list_width(window.rem_size()));
+                                let height = row_height(window, &data, list_width, selected);
+                                let entity = list_panel.clone();
+                                let id = data.id;
+                                let handler: LayerMouseDownHandler =
+                                    Rc::new(move |_event: &MouseDownEvent, _window, cx| {
+                                        entity.update(cx, |this, cx| {
+                                            this.handle_row_mouse_down(id, cx);
+                                        });
+                                    });
+                                let entity = list_panel.clone();
+                                let on_delete: LayerDeleteHandler =
+                                    Rc::new(move |_event: &ClickEvent, _window, cx| {
+                                        entity.update(cx, |this, cx| {
+                                            this.delete_patch(id, cx);
+                                        });
+                                    });
+                                let entity = list_panel.clone();
+                                let on_repaint: LayerRepaintHandler =
+                                    Rc::new(move |_event: &ClickEvent, _window, cx| {
+                                        entity.update(cx, |this, cx| {
+                                            this.request_repaint(id, cx);
+                                        });
+                                    });
+                                LayerRow::new(
+                                    data, selected, visible, thumbnail, height, handler, on_delete,
+                                    on_repaint,
                                 )
-                                .child(div().flex_1())
-                                .child(
-                                    div()
-                                        .text_size(PANEL_SMALL_SIZE)
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(SharedString::from(format!(
-                                            "{count} patch{}",
-                                            if count == 1 { "" } else { "es" }
-                                        ))),
-                                )
+                                .bulk_busy(busy)
                                 .into_any_element()
-                        }
-                        LayerItem::Row(row_ix) => {
-                    let data = this.rows[row_ix].clone();
-                    let selected = this.selected == Some(data.id);
-                    let visible = this.show_inpaint;
-                    let busy = this.bulk_busy();
-                    let thumbnail = this.thumbnail_for(row_ix, cx);
-                    let list_width = this
-                        .measured_width
-                        .unwrap_or_else(|| nominal_list_width(window.rem_size()));
-                    let height = row_height(window, &data, list_width, selected);
-                    let entity = list_panel.clone();
-                    let id = data.id;
-                    let handler: LayerMouseDownHandler =
-                        Rc::new(move |_event: &MouseDownEvent, _window, cx| {
-                            entity.update(cx, |this, cx| {
-                                this.handle_row_mouse_down(id, cx);
-                            });
-                        });
-                    let entity = list_panel.clone();
-                    let on_delete: LayerDeleteHandler =
-                        Rc::new(move |_event: &ClickEvent, _window, cx| {
-                            entity.update(cx, |this, cx| {
-                                this.delete_patch(id, cx);
-                            });
-                        });
-                    let entity = list_panel.clone();
-                    let on_repaint: LayerRepaintHandler =
-                        Rc::new(move |_event: &ClickEvent, _window, cx| {
-                            entity.update(cx, |this, cx| {
-                                this.request_repaint(id, cx);
-                            });
-                        });
-                            LayerRow::new(
-                                data,
-                                selected,
-                                visible,
-                                thumbnail,
-                                height,
-                                handler,
-                                on_delete,
-                                on_repaint,
-                            )
-                            .bulk_busy(busy)
-                            .into_any_element()
-                        }
-                    };
-                })
-                .collect()
-        })
+                            }
+                        };
+                    })
+                    .collect()
+            },
+        )
         .track_scroll(&self.scroll_handle)
         .size_full();
         // Publish the list's real width to the size table (the
@@ -1200,9 +1199,8 @@ mod tests {
         LAYERS_PANEL_SELECTOR, LAYERS_VISIBILITY_BUTTON_SELECTOR, LAYERS_VISIBILITY_SELECTOR,
         LayerItem, LayersPanel, LayersPanelEvent, layer_delete_chip_selector,
         layer_delete_selector, layer_ellipsis_selector, layer_image_header_selector,
-        layer_repaint_selector,
-        layer_row_selector, layer_subtitle_selector, layer_thumb_image_selector,
-        layer_thumb_placeholder_selector, layer_title_selector,
+        layer_repaint_selector, layer_row_selector, layer_subtitle_selector,
+        layer_thumb_image_selector, layer_thumb_placeholder_selector, layer_title_selector,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
@@ -1217,10 +1215,9 @@ mod tests {
 
     impl Recorder {
         fn new(panel: &Entity<LayersPanel>, cx: &mut gpui_kit::Context<Self>) -> Self {
-            let subscribed =
-                cx.subscribe(panel, |this, _panel, event: &LayersPanelEvent, _cx| {
-                    this.events.push(*event);
-                });
+            let subscribed = cx.subscribe(panel, |this, _panel, event: &LayersPanelEvent, _cx| {
+                this.events.push(*event);
+            });
             Self {
                 events: Vec::new(),
                 _subscriptions: vec![subscribed],
@@ -1267,10 +1264,7 @@ mod tests {
         vcx.run_until_parked();
     }
 
-    fn recorder_on(
-        cx: &mut TestAppContext,
-        panel: &Entity<LayersPanel>,
-    ) -> Entity<Recorder> {
+    fn recorder_on(cx: &mut TestAppContext, panel: &Entity<LayersPanel>) -> Entity<Recorder> {
         let panel = panel.clone();
         cx.new(move |cx| Recorder::new(&panel, cx))
     }
@@ -1389,10 +1383,7 @@ mod tests {
     /// The fills painted exactly at a debug target's bounds (the
     /// `painted_fill` read without asserting one exists): empty for
     /// a chrome-neutral control at rest.
-    fn fills_at(
-        vcx: &mut VisualTestContext,
-        selector: &'static str,
-    ) -> Vec<gpui_kit::Background> {
+    fn fills_at(vcx: &mut VisualTestContext, selector: &'static str) -> Vec<gpui_kit::Background> {
         let bounds = vcx.debug_bounds(selector).expect("fill target is drawn");
         vcx.update(|window, _cx| {
             let scaled = bounds.scale(window.scale_factor());
@@ -1422,9 +1413,7 @@ mod tests {
     }
 
     fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
-        let bounds = vcx
-            .debug_bounds(selector)
-            .expect("selector is drawn");
+        let bounds = vcx.debug_bounds(selector).expect("selector is drawn");
         vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
     }
@@ -1682,9 +1671,7 @@ mod tests {
     /// table agree on the wrapped height, so the scrollbar and
     /// the following slot keep the column rhythm.
     #[gpui_kit::test]
-    fn wrapped_row_text_grows_the_slot_and_keeps_the_unselected_ellipsis(
-        cx: &mut TestAppContext,
-    ) {
+    fn wrapped_row_text_grows_the_slot_and_keeps_the_unselected_ellipsis(cx: &mut TestAppContext) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
         let image = model.update(cx, |model, cx| {
             model.add_image("pages/a fairly long page name 01.png", 900.0, 1200.0, cx)
@@ -1852,7 +1839,10 @@ mod tests {
         );
         // The survivor kept its identity throughout.
         assert!(row_drawn(&mut vcx, ids[2]));
-        assert_eq!(layer_row_selector(ids[2]), format!("layer-row-{}", ids[2].0));
+        assert_eq!(
+            layer_row_selector(ids[2]),
+            format!("layer-row-{}", ids[2].0)
+        );
     }
 
     /// Acceptance: toggle/delete update the model correctly.
@@ -2030,7 +2020,11 @@ mod tests {
         assert!(vcx.debug_bounds(repaint_selector_static(ids[1])).is_some());
         click_selector(&mut vcx, repaint_selector_static(ids[1]));
         cx.run_until_parked();
-        assert_eq!(events(cx, &recorder).len(), 2, "disabled click emits nothing");
+        assert_eq!(
+            events(cx, &recorder).len(),
+            2,
+            "disabled click emits nothing"
+        );
         assert!(!panel.update(cx, |panel, cx| panel.request_repaint(ids[1], cx)));
         cx.run_until_parked();
         assert_eq!(events(cx, &recorder).len(), 2);
@@ -2274,11 +2268,7 @@ mod tests {
         // Removing the retained layer repaints through the cache
         // observation and falls back to the placeholder.
         cache.update(cx, |cache, cx| {
-            assert!(cache.remove_inpaint_layer_by_bounds(
-                image1,
-                [10.0, 20.0, 30.0, 40.0],
-                cx,
-            ));
+            assert!(cache.remove_inpaint_layer_by_bounds(image1, [10.0, 20.0, 30.0, 40.0], cx,));
         });
         cx.run_until_parked();
         draw(&mut vcx);
@@ -2344,8 +2334,7 @@ mod tests {
         // inset the list draws on, with the footer hint under it.
         let (inset_x, inset_y, _inset_w, inset_h) = rect_of(&mut vcx, LAYERS_INSET_SELECTOR);
         let (empty_x, empty_y, _empty_w, _empty_h) = rect_of(&mut vcx, LAYERS_EMPTY_SELECTOR);
-        let (footer_x, footer_y, _footer_w, _footer_h) =
-            rect_of(&mut vcx, LAYERS_FOOTER_SELECTOR);
+        let (footer_x, footer_y, _footer_w, _footer_h) = rect_of(&mut vcx, LAYERS_FOOTER_SELECTOR);
         assert_eq!(
             painted_fill(&mut vcx, LAYERS_INSET_SELECTOR),
             layer_inner_bg().into(),

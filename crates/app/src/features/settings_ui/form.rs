@@ -155,18 +155,12 @@ mod tests {
         // The standalone fixture window uses GPUI's default rem,
         // not the app's 12pt Root, so convert the design rems.
         let row = vcx.debug_bounds("st08-row").expect("row draws");
-        let label = vcx
-            .debug_bounds("st08-label")
-            .expect("label column draws");
+        let label = vcx.debug_bounds("st08-label").expect("label column draws");
         let slot = vcx
             .debug_bounds("st08-control")
             .expect("control slot draws");
-        let control = vcx
-            .debug_bounds("st08-control-box")
-            .expect("control draws");
-        let helper = vcx
-            .debug_bounds("st08-helper")
-            .expect("helper draws");
+        let control = vcx.debug_bounds("st08-control-box").expect("control draws");
+        let helper = vcx.debug_bounds("st08-helper").expect("helper draws");
         let role_12 = vcx
             .debug_bounds("st08-role-12")
             .expect("12px role probe draws");
@@ -190,8 +184,8 @@ mod tests {
         // The control slot follows after the legacy 8px gap, and the
         // control itself starts on that spine (not right-aligned).
         let expected_gap = rem * 8.0 / 12.0;
-        let gap = f32::from(slot.origin.x)
-            - (f32::from(label.origin.x) + f32::from(label.size.width));
+        let gap =
+            f32::from(slot.origin.x) - (f32::from(label.origin.x) + f32::from(label.size.width));
         assert!(
             (gap - expected_gap).abs() <= 0.6,
             "label column to control gap is 8px: {gap} vs {expected_gap}"
@@ -202,10 +196,8 @@ mod tests {
         );
 
         // Label and control share one vertical center line.
-        let label_center =
-            f32::from(label.origin.y) + f32::from(label.size.height) / 2.0;
-        let control_center =
-            f32::from(slot.origin.y) + f32::from(slot.size.height) / 2.0;
+        let label_center = f32::from(label.origin.y) + f32::from(label.size.height) / 2.0;
+        let control_center = f32::from(slot.origin.y) + f32::from(slot.size.height) / 2.0;
         assert!(
             (label_center - control_center).abs() <= 1.0,
             "label and control share a center line: {label_center} vs {control_center}"
@@ -214,15 +206,13 @@ mod tests {
         // The label is the legacy 12px role and the helper the 11px
         // one (the kit's default body size would be larger).
         assert!(
-            (f32::from(label.size.height) - f32::from(role_12.size.height)).abs()
-                <= 0.6,
+            (f32::from(label.size.height) - f32::from(role_12.size.height)).abs() <= 0.6,
             "label uses the 12px role: {:?} vs {:?}",
             label.size,
             role_12.size
         );
         assert!(
-            (f32::from(helper.size.height) - f32::from(role_11.size.height)).abs()
-                <= 0.6,
+            (f32::from(helper.size.height) - f32::from(role_11.size.height)).abs() <= 0.6,
             "helper uses the 11px role: {:?} vs {:?}",
             helper.size,
             role_11.size
@@ -239,8 +229,7 @@ mod tests {
             "helper starts on the row's leading edge"
         );
         assert!(
-            f32::from(helper.origin.y)
-                >= f32::from(row.origin.y) + f32::from(row.size.height),
+            f32::from(helper.origin.y) >= f32::from(row.origin.y) + f32::from(row.size.height),
             "helper sits below the row"
         );
     }
@@ -256,15 +245,11 @@ mod tests {
             vcx.update(|window, _cx| window.set_rem_size(px(rem)));
             vcx.update(|window, cx| window.render_frame(cx));
             vcx.run_until_parked();
-            let label = vcx
-                .debug_bounds("st08-label")
-                .expect("label column draws");
+            let label = vcx.debug_bounds("st08-label").expect("label column draws");
             let slot = vcx
                 .debug_bounds("st08-control")
                 .expect("control slot draws");
-            let helper = vcx
-                .debug_bounds("st08-helper")
-                .expect("helper draws");
+            let helper = vcx.debug_bounds("st08-helper").expect("helper draws");
             let gap = f32::from(slot.origin.x)
                 - (f32::from(label.origin.x) + f32::from(label.size.width));
             (

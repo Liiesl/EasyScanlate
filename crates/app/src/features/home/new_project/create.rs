@@ -29,9 +29,7 @@ use std::path::{Path, PathBuf};
 
 use easyscanlate_model::Project;
 
-use crate::features::project::io::{
-    InpaintSavePayload, normalize_mmtl_path, save_project_to_disk,
-};
+use crate::features::project::io::{InpaintSavePayload, normalize_mmtl_path, save_project_to_disk};
 
 use super::dialog::NewProjectCreateRequest;
 use super::intake::{clean_path_text, resolve_path, sort_image_paths};
@@ -53,8 +51,10 @@ pub(crate) struct CreatedProject {
 /// Whether a character cannot appear in a Windows file name (the
 /// strict common set; the app runs on Windows and Linux).
 fn is_invalid_file_char(character: char) -> bool {
-    matches!(character, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-        || character.is_control()
+    matches!(
+        character,
+        '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+    ) || character.is_control()
 }
 
 /// Sanitize the typed project name into a file stem: invalid file
@@ -149,9 +149,7 @@ fn readable_dimensions(images: &[PathBuf]) -> Vec<(PathBuf, f32, f32)> {
 /// (dimension probes and the zip write): call on the background
 /// executor. Returns the written path plus the page count and the
 /// request's original language for the completion status.
-pub(crate) fn create_project(
-    request: &NewProjectCreateRequest,
-) -> Result<CreatedProject, String> {
+pub(crate) fn create_project(request: &NewProjectCreateRequest) -> Result<CreatedProject, String> {
     let images = source_images(request)?;
     let pages = readable_dimensions(&images);
     if pages.is_empty() {
@@ -170,11 +168,7 @@ pub(crate) fn create_project(
     for (path, width, height) in &pages {
         project.add_image(path.to_string_lossy().into_owned(), *width, *height);
     }
-    let path = save_project_to_disk(
-        &project,
-        &InpaintSavePayload::default(),
-        &destination,
-    )?;
+    let path = save_project_to_disk(&project, &InpaintSavePayload::default(), &destination)?;
     Ok(CreatedProject {
         path,
         image_count: pages.len(),
@@ -190,8 +184,8 @@ mod tests {
     use gpui_kit::SharedString;
 
     use super::{create_project, safe_project_file_stem};
-    use crate::features::project::io::load_project_from_disk;
     use crate::features::home::new_project::dialog::NewProjectCreateRequest;
+    use crate::features::project::io::load_project_from_disk;
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 

@@ -203,9 +203,16 @@ mod tests {
         assert_eq!(OnboardingStep::Done.index(), 4);
         assert_eq!(OnboardingStep::Welcome.next(), OnboardingStep::Models);
         assert_eq!(OnboardingStep::Models.next(), OnboardingStep::Preferences);
-        assert_eq!(OnboardingStep::Preferences.next(), OnboardingStep::Translation);
+        assert_eq!(
+            OnboardingStep::Preferences.next(),
+            OnboardingStep::Translation
+        );
         assert_eq!(OnboardingStep::Translation.next(), OnboardingStep::Done);
-        assert_eq!(OnboardingStep::Done.next(), OnboardingStep::Done, "next clamps at Done");
+        assert_eq!(
+            OnboardingStep::Done.next(),
+            OnboardingStep::Done,
+            "next clamps at Done"
+        );
         assert_eq!(OnboardingStep::Done.previous(), OnboardingStep::Translation);
         assert_eq!(
             OnboardingStep::Welcome.previous(),
@@ -222,7 +229,10 @@ mod tests {
 
     #[test]
     fn labels_pin_stepper_order_and_wording() {
-        let labels: Vec<&str> = OnboardingStep::ALL.iter().map(|step| step.label()).collect();
+        let labels: Vec<&str> = OnboardingStep::ALL
+            .iter()
+            .map(|step| step.label())
+            .collect();
         assert_eq!(
             labels,
             ["Welcome", "Models", "Preferences", "Translation", "Done"],
@@ -237,7 +247,10 @@ mod tests {
     fn only_the_models_step_is_gated() {
         for step in OnboardingStep::ALL {
             if step == OnboardingStep::Models {
-                assert!(!step.can_advance(false), "models step blocks while downloads missing");
+                assert!(
+                    !step.can_advance(false),
+                    "models step blocks while downloads missing"
+                );
                 assert!(step.can_advance(true));
             } else {
                 assert!(step.can_advance(false), "{step:?} must not gate on models");
@@ -258,7 +271,11 @@ mod tests {
     fn auto_preferences_read_and_apply_their_settings_fields() {
         let mut settings = easyscanlate_settings::Settings::default();
         for preference in AutoPreference::ALL {
-            assert!(preference.read(&settings), "defaults are on: {}", preference.label());
+            assert!(
+                preference.read(&settings),
+                "defaults are on: {}",
+                preference.label()
+            );
             preference.apply(&mut settings, false);
             assert!(!preference.read(&settings));
             preference.apply(&mut settings, true);

@@ -255,9 +255,10 @@ impl TranslateRun {
         let model_id = provider.model_id;
         let api_key = provider.api_key;
         self.task = Some(cx.spawn(async move |this, cx| {
-            let result =
-                easyscanlate_translation::translate_all(&items, &lang, &gateway, &model_id, api_key)
-                    .await;
+            let result = easyscanlate_translation::translate_all(
+                &items, &lang, &gateway, &model_id, api_key,
+            )
+            .await;
             let _ = this.update(cx, |run, cx| {
                 run.finish_batch(run_id, result, &model, cx);
             });
@@ -296,14 +297,7 @@ impl TranslateRun {
         let api_key = provider.api_key;
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = easyscanlate_translation::translate_one_with_context(
-                &text,
-                &lang,
-                &gateway,
-                &model_id,
-                api_key,
-                &context,
-                entry_id,
-                &filename,
+                &text, &lang, &gateway, &model_id, api_key, &context, entry_id, &filename,
             )
             .await;
             let _ = this.update(cx, |run, cx| {
@@ -348,7 +342,8 @@ impl TranslateRun {
     }
 
     fn take_pending_batch(&mut self, run_id: u64) -> Option<BatchPlan> {
-        if !matches!(self.status, TranslateRunStatus::Running{run_id: current, ..} if current == run_id) {
+        if !matches!(self.status, TranslateRunStatus::Running{run_id: current, ..} if current == run_id)
+        {
             return None;
         }
         match self.pending.take() {
@@ -361,7 +356,8 @@ impl TranslateRun {
     }
 
     fn take_pending_retranslate(&mut self, run_id: u64) -> Option<RetranslatePlan> {
-        if !matches!(self.status, TranslateRunStatus::Running{run_id: current, ..} if current == run_id) {
+        if !matches!(self.status, TranslateRunStatus::Running{run_id: current, ..} if current == run_id)
+        {
             return None;
         }
         match self.pending.take() {
@@ -646,12 +642,7 @@ mod tests {
         let (model, recorder, run, image_id, ids) = setup(cx);
         let run_id = run
             .update(cx, |run, cx| {
-                run.start_batch(
-                    plan(image_id, &ids),
-                    provider_snapshot(),
-                    model.clone(),
-                    cx,
-                )
+                run.start_batch(plan(image_id, &ids), provider_snapshot(), model.clone(), cx)
             })
             .expect("run started");
         assert_eq!(run_id, 1);
@@ -697,12 +688,7 @@ mod tests {
         let (model, _recorder, run, image_id, ids) = setup(cx);
         let run_id = run
             .update(cx, |run, cx| {
-                run.start_batch(
-                    plan(image_id, &ids),
-                    provider_snapshot(),
-                    model.clone(),
-                    cx,
-                )
+                run.start_batch(plan(image_id, &ids), provider_snapshot(), model.clone(), cx)
             })
             .expect("run started");
 
@@ -734,12 +720,7 @@ mod tests {
         let (model, _recorder, run, image_id, ids) = setup(cx);
         let run_id = run
             .update(cx, |run, cx| {
-                run.start_batch(
-                    plan(image_id, &ids),
-                    provider_snapshot(),
-                    model.clone(),
-                    cx,
-                )
+                run.start_batch(plan(image_id, &ids), provider_snapshot(), model.clone(), cx)
             })
             .expect("run started");
 
@@ -768,12 +749,7 @@ mod tests {
         let (model, _recorder, run, image_id, ids) = setup(cx);
         let first = run
             .update(cx, |run, cx| {
-                run.start_batch(
-                    plan(image_id, &ids),
-                    provider_snapshot(),
-                    model.clone(),
-                    cx,
-                )
+                run.start_batch(plan(image_id, &ids), provider_snapshot(), model.clone(), cx)
             })
             .expect("first run started");
         run.update(cx, |run, cx| run.cancel(cx));
@@ -784,12 +760,7 @@ mod tests {
 
         let second = run
             .update(cx, |run, cx| {
-                run.start_batch(
-                    plan(image_id, &ids),
-                    provider_snapshot(),
-                    model.clone(),
-                    cx,
-                )
+                run.start_batch(plan(image_id, &ids), provider_snapshot(), model.clone(), cx)
             })
             .expect("second run started");
         assert_ne!(first, second);
@@ -826,20 +797,10 @@ mod tests {
     fn busy_run_rejects_a_second_dispatch(cx: &mut TestAppContext) {
         let (model, _recorder, run, image_id, ids) = setup(cx);
         run.update(cx, |run, cx| {
-            run.start_batch(
-                plan(image_id, &ids),
-                provider_snapshot(),
-                model.clone(),
-                cx,
-            )
+            run.start_batch(plan(image_id, &ids), provider_snapshot(), model.clone(), cx)
         });
         let second = run.update(cx, |run, cx| {
-            run.start_batch(
-                plan(image_id, &ids),
-                provider_snapshot(),
-                model.clone(),
-                cx,
-            )
+            run.start_batch(plan(image_id, &ids), provider_snapshot(), model.clone(), cx)
         });
         assert_eq!(second, None);
         assert_eq!(run.update(cx, |run, _cx| run.run_id()), 1);

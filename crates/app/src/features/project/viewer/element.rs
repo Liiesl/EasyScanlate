@@ -81,16 +81,21 @@ use std::sync::Arc;
 use easyscanlate_model::{EntryId, ImageId};
 use gpui_kit::component::Theme;
 use gpui_kit::{
-    App, Bounds, CursorStyle, Element, ElementId, Entity, GlobalElementId, Hitbox,
-    HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, ScrollEvent, Style, Window,
-    fill, point, px, relative, size,
+    App, Bounds, CursorStyle, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior,
+    Hsla, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, RenderImage, ScrollEvent, Style, Window, fill, point, px, relative, size,
 };
 
 use super::super::page_cache::{PageEntry, PageInpaintLayer};
 use super::super::toolbar::ManualToolMode;
+use super::ViewerState;
 use super::align::{AxisLockGuide, DragGuides};
 use super::compare::{CompareConfig, PaneLayers};
+use super::handles::{
+    GradientHandleSource, ResolvedGradientHandles, RotateHandle, gradient_hit_rect,
+    hit_rotate_handle, paint_gradient_handles, paint_rotate_handle, resolve_gradient_handles,
+    rotate_handle,
+};
 use super::hit_test::{
     EntryHitRegion, ResizeHandle, handle_anchors, handle_rect, resolve_entry_region,
 };
@@ -99,21 +104,13 @@ use super::input::{
     resolve_hit, wheel_scroll_delta,
 };
 use super::interaction::manual::ManualEvent;
-use super::handles::{
-    GradientHandleSource, ResolvedGradientHandles, RotateHandle, gradient_hit_rect,
-    hit_rotate_handle, paint_gradient_handles, paint_rotate_handle, resolve_gradient_handles,
-    rotate_handle,
-};
 use super::interaction::move_resize::{MoveResizeOutcome, MoveResizeSeed};
 use super::interaction::transform::{HandleTransform, TransformSeed, handle_transform};
-use super::selection;
 use super::marquee::{ManualSpan, MarqueeTile};
 use super::paint_pages;
+use super::scroll::{SCROLLBAR_MARGIN, SCROLLBAR_WIDTH, ScrollbarGeometry, scrollbar_geometry};
+use super::selection;
 use super::text::{self, EntryPlacement, EntryTextData};
-use super::scroll::{
-    SCROLLBAR_MARGIN, SCROLLBAR_WIDTH, ScrollbarGeometry, scrollbar_geometry,
-};
-use super::ViewerState;
 use crate::shell::theme::{handle_fill, ocr_marquee};
 
 /// One page as the viewer needs it for one frame: stable
@@ -297,10 +294,7 @@ fn selection_chrome_visible(
 /// reappear while OCR/inpaint selection is active (VW-09);
 /// gating here keeps even a stale snapshot from painting or
 /// publishing chrome.
-fn selection_visible(
-    manual_mode: ManualToolMode,
-    selected: Option<EntryId>,
-) -> Option<EntryId> {
+fn selection_visible(manual_mode: ManualToolMode, selected: Option<EntryId>) -> Option<EntryId> {
     (manual_mode == ManualToolMode::None)
         .then_some(selected)
         .flatten()
@@ -434,10 +428,7 @@ pub struct TileSpan {
 /// ends (legacy tile_layout: flush at x=0 with no gap). A
 /// page with no usable source width lays out at height 0,
 /// as in the legacy tile_layout.
-pub fn layout_tiles(
-    pages: &[PageView],
-    viewport_width: Pixels,
-) -> (Vec<TileSpan>, Pixels, Pixels) {
+pub fn layout_tiles(pages: &[PageView], viewport_width: Pixels) -> (Vec<TileSpan>, Pixels, Pixels) {
     let width = content_width(viewport_width);
     let mut spans = Vec::with_capacity(pages.len());
     let mut y = px(0.0);
@@ -821,12 +812,7 @@ impl Element for ViewerElement {
                         tile.source_width,
                     ) {
                         if let Some(placement) = text::build_placement(
-                            entry,
-                            &region,
-                            scale,
-                            rem_size,
-                            &mut cache,
-                            window,
+                            entry, &region, scale, rem_size, &mut cache, window,
                         ) {
                             tile.text.push(placement);
                         }
@@ -887,8 +873,7 @@ impl Element for ViewerElement {
                 .and_then(|page| page.entries.iter().find(|entry| entry.id == hit.id))
         });
         let selected_interacting = selected_hit.is_some_and(|hit| {
-            move_resize_active
-                .is_some_and(|active| active.id() == hit.id && active.is_started())
+            move_resize_active.is_some_and(|active| active.id() == hit.id && active.is_started())
                 || transform_active
                     .is_some_and(|active| active.id() == hit.id && active.is_started())
         });
@@ -902,9 +887,7 @@ impl Element for ViewerElement {
         let selection_chrome =
             selection_chrome_visible(self.manual_mode, selected_hidden, selected_interacting);
         let mut handle_hitboxes = Vec::new();
-        if selection_chrome
-            && let Some(hit) = selected_hit
-        {
+        if selection_chrome && let Some(hit) = selected_hit {
             for (handle, anchor) in handle_anchors(hit.quad) {
                 let hitbox = window.insert_hitbox(handle_rect(anchor), HitboxBehavior::Normal);
                 handle_hitboxes.push((handle, hitbox));
@@ -931,8 +914,7 @@ impl Element for ViewerElement {
             // below stay for the gradient drag feedback.
             if selection_chrome {
                 let geom = rotate_handle(hit.quad, hit.bounds, bounds);
-                let hitbox =
-                    window.insert_hitbox(handle_rect(geom.anchor), HitboxBehavior::Normal);
+                let hitbox = window.insert_hitbox(handle_rect(geom.anchor), HitboxBehavior::Normal);
                 rotate_geom = Some(geom);
                 rotate_hitbox = Some(hitbox);
             }
@@ -963,24 +945,19 @@ impl Element for ViewerElement {
                 {
                     spec.angle = angle;
                 }
-                let factor = self
-                    .viewer_state
-                    .read(cx)
-                    .transform()
-                    .gradient_rest_factor(spec.page_index, spec.id, spec.field);
+                let factor = self.viewer_state.read(cx).transform().gradient_rest_factor(
+                    spec.page_index,
+                    spec.id,
+                    spec.field,
+                );
                 let drag = match transform_active {
-                    Some(active) if active.id() == hit.id => {
-                        active.gradient_drag_paint()
-                    }
+                    Some(active) if active.id() == hit.id => active.gradient_drag_paint(),
                     _ => None,
                 };
-                let resolved =
-                    resolve_gradient_handles(spec, hit.bounds, factor, drag);
+                let resolved = resolve_gradient_handles(spec, hit.bounds, factor, drag);
                 for (endpoint, square) in resolved.squares.iter().enumerate() {
-                    let hitbox = window.insert_hitbox(
-                        gradient_hit_rect(*square),
-                        HitboxBehavior::Normal,
-                    );
+                    let hitbox =
+                        window.insert_hitbox(gradient_hit_rect(*square), HitboxBehavior::Normal);
                     gradient_hitboxes.push((endpoint, hitbox));
                 }
                 gradient_handles = Some(resolved);
@@ -1193,10 +1170,8 @@ impl Element for ViewerElement {
                 if tile.bounds.origin.x != guides.pane_origin_x {
                     continue;
                 }
-                let visible = intersect_bounds(
-                    intersect_bounds(tile.bounds, tile.pane_bounds),
-                    bounds,
-                );
+                let visible =
+                    intersect_bounds(intersect_bounds(tile.bounds, tile.pane_bounds), bounds);
                 if f32::from(visible.size.width) <= 0.0 || f32::from(visible.size.height) <= 0.0 {
                     continue;
                 }
@@ -1246,7 +1221,12 @@ impl Element for ViewerElement {
         let manual_tiles = self.manual_mode != ManualToolMode::None;
         for (page_index, hitbox) in &prepaint.tile_hitboxes {
             window.set_cursor_style(
-                cursor_for_region(Some(HitRegion::Tile { page_index: *page_index }), manual_tiles),
+                cursor_for_region(
+                    Some(HitRegion::Tile {
+                        page_index: *page_index,
+                    }),
+                    manual_tiles,
+                ),
                 hitbox,
             );
         }
@@ -1305,8 +1285,13 @@ impl Element for ViewerElement {
         // prepaint (#144): in Compare the same page
         // appears once per pane, and the resolver picks
         // the pane the point is actually over.
-        let tile_rects: Rc<Vec<(usize, Bounds<Pixels>)>> =
-            Rc::new(prepaint.tiles.iter().map(|tile| (tile.index, tile.bounds)).collect());
+        let tile_rects: Rc<Vec<(usize, Bounds<Pixels>)>> = Rc::new(
+            prepaint
+                .tiles
+                .iter()
+                .map(|tile| (tile.index, tile.bounds))
+                .collect(),
+        );
         let scrollbar_snapshot = prepaint.scrollbar;
         let viewport_bounds = bounds;
         // Entry hit regions resolved in prepaint (#140
@@ -1332,14 +1317,9 @@ impl Element for ViewerElement {
                         .iter()
                         .find(|entry| entry.id == region.id)
                         .map(|entry| entry.quad)?;
-                    let tile = prepaint
-                        .tiles
-                        .iter()
-                        .rev()
-                        .find(|tile| {
-                            tile.index == region.page_index
-                                && tile.layers.show_translated_overlay
-                        })?;
+                    let tile = prepaint.tiles.iter().rev().find(|tile| {
+                        tile.index == region.page_index && tile.layers.show_translated_overlay
+                    })?;
                     Some(MoveResizeSeed {
                         page_index: region.page_index,
                         id: region.id,
@@ -1466,8 +1446,7 @@ impl Element for ViewerElement {
                 if let Some(gradient) = &down_gradient
                     && let Some(endpoint) = gradient.hit(event.position)
                     && let Some(seed) = down_seeds.iter().find(|seed| {
-                        seed.page_index == gradient.spec.page_index
-                            && seed.id == gradient.spec.id
+                        seed.page_index == gradient.spec.page_index && seed.id == gradient.spec.id
                     })
                 {
                     let mut transform_seed = TransformSeed::from_move_resize_seed(seed);
@@ -1510,10 +1489,7 @@ impl Element for ViewerElement {
                 // An unseeded region (no resolved frame
                 // this paint) falls through to it.
                 let pressed = match region {
-                    Some(HitRegion::Entry {
-                        page_index,
-                        id,
-                    }) => Some((page_index, id, None)),
+                    Some(HitRegion::Entry { page_index, id }) => Some((page_index, id, None)),
                     Some(HitRegion::ResizeHandle {
                         page_index,
                         id,
@@ -1536,23 +1512,28 @@ impl Element for ViewerElement {
                         && let Some(transform) = handle_transform(handle, event.modifiers)
                     {
                         let transform_seed = TransformSeed::from_move_resize_seed(&seed);
-                        begun = match transform {
-                            HandleTransform::Distort { corner } => state
-                                .transform_mut()
-                                .begin_distort(transform_seed, corner, event.position),
-                            HandleTransform::Skew { handle } => state
-                                .transform_mut()
-                                .begin_skew(transform_seed, handle, event.position),
-                        };
+                        begun =
+                            match transform {
+                                HandleTransform::Distort { corner } => state
+                                    .transform_mut()
+                                    .begin_distort(transform_seed, corner, event.position),
+                                HandleTransform::Skew { handle } => state
+                                    .transform_mut()
+                                    .begin_skew(transform_seed, handle, event.position),
+                            };
                     }
                     let begun = begun
                         || match handle {
-                            Some(handle) => state
-                                .move_resize_mut()
-                                .begin_resize(seed, handle, event.position),
-                            None => state
-                                .move_resize_mut()
-                                .begin_move(seed, event.position, event.click_count),
+                            Some(handle) => {
+                                state
+                                    .move_resize_mut()
+                                    .begin_resize(seed, handle, event.position)
+                            }
+                            None => state.move_resize_mut().begin_move(
+                                seed,
+                                event.position,
+                                event.click_count,
+                            ),
                         };
                     if begun {
                         return;
@@ -1633,9 +1614,7 @@ impl Element for ViewerElement {
                     }
                     return;
                 }
-                if !press_active
-                    && !move_viewport_hitbox.is_hovered_at(event.position, window)
-                {
+                if !press_active && !move_viewport_hitbox.is_hovered_at(event.position, window) {
                     return;
                 }
                 let hover_region = if press_active {
@@ -1802,11 +1781,11 @@ mod tests {
     use std::sync::Arc;
 
     use easyscanlate_model::ImageId;
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, RenderImage,
         Styled as _, TestAppContext, Window, div, px,
     };
-    use gpui_kit::test::TestWindowExt as _;
 
     use super::{
         CompareConfig, HitRegion, PageView, ViewerElement, content_width, layout_tiles,
@@ -1829,7 +1808,11 @@ mod tests {
     #[test]
     fn selection_decorations_hide_in_manual_edit_and_drag() {
         assert!(selection_chrome_visible(ManualToolMode::None, false, false));
-        assert!(!selection_chrome_visible(ManualToolMode::Inpaint, false, false));
+        assert!(!selection_chrome_visible(
+            ManualToolMode::Inpaint,
+            false,
+            false
+        ));
         assert!(!selection_chrome_visible(ManualToolMode::Ocr, false, false));
         assert!(!selection_chrome_visible(ManualToolMode::None, true, false));
         assert!(!selection_chrome_visible(ManualToolMode::None, false, true));
@@ -1856,12 +1839,12 @@ mod tests {
     #[test]
     fn manual_press_maps_page_regions_to_the_marquee() {
         let id = easyscanlate_model::EntryId(1);
-        assert_eq!(manual_press_page(Some(HitRegion::Tile { page_index: 2 })), Some(2));
         assert_eq!(
-            manual_press_page(Some(HitRegion::Entry {
-                page_index: 2,
-                id
-            })),
+            manual_press_page(Some(HitRegion::Tile { page_index: 2 })),
+            Some(2)
+        );
+        assert_eq!(
+            manual_press_page(Some(HitRegion::Entry { page_index: 2, id })),
             Some(2)
         );
         assert_eq!(
@@ -1917,7 +1900,11 @@ mod tests {
         assert_eq!(content_width(px(10.0)), px(0.0));
         assert_eq!(content_width(px(4.0)), px(0.0));
 
-        let pages = vec![page(0, 100.0, 100.0), page(1, 100.0, 50.0), page(2, 50.0, 100.0)];
+        let pages = vec![
+            page(0, 100.0, 100.0),
+            page(1, 100.0, 50.0),
+            page(2, 50.0, 100.0),
+        ];
         let (spans, content_height, width) = layout_tiles(&pages, px(124.0));
         assert_eq!(width, px(114.0));
         assert_eq!(spans[0].y, px(0.0));
@@ -1946,7 +1933,10 @@ mod tests {
         let bottom_scroll = px(f32::from(content_height) - 224.0);
         let at_bottom = visible_range(&spans, bottom_scroll, px(224.0));
         assert_eq!(at_bottom, 98..100);
-        assert!(at_bottom.contains(&99), "last page is visible at the bottom");
+        assert!(
+            at_bottom.contains(&99),
+            "last page is visible at the bottom"
+        );
 
         // Strict legacy intersection: a tile ending
         // exactly at the scroll top is not visible.
@@ -1976,15 +1966,12 @@ mod tests {
 
     impl Render for ViewerHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .w(px(124.0))
-                .h(px(224.0))
-                .child(ViewerElement::new(
-                    self.pages.clone(),
-                    self.state.clone(),
-                    self.manual_mode,
-                    self.manual_selections.clone(),
-                ))
+            div().w(px(124.0)).h(px(224.0)).child(ViewerElement::new(
+                self.pages.clone(),
+                self.state.clone(),
+                self.manual_mode,
+                self.manual_selections.clone(),
+            ))
         }
     }
 
@@ -2044,7 +2031,11 @@ mod tests {
             "100 pages stack to the rem-derived height: {content_height:?} vs {expected_content}"
         );
         let rem_seen = state.read_with(cx, |state, _cx| state.last_rem_size());
-        assert_eq!(rem_seen, Some(px(rem)), "prepaint records the frame rem size");
+        assert_eq!(
+            rem_seen,
+            Some(px(rem)),
+            "prepaint records the frame rem size"
+        );
 
         // At scroll 0 the scrollbar thumb sits at the
         // track top (#137 geometry published on the state).
@@ -2064,8 +2055,14 @@ mod tests {
 
         let at_bottom = state.read_with(cx, |state, _cx| state.visible_range());
         let at_bottom = at_bottom.expect("range published at the bottom");
-        assert_eq!(at_bottom.end, 100, "range ends at the last page at the bottom");
-        assert!(at_bottom.contains(&99), "last page is visible at the bottom");
+        assert_eq!(
+            at_bottom.end, 100,
+            "range ends at the last page at the bottom"
+        );
+        assert!(
+            at_bottom.contains(&99),
+            "last page is visible at the bottom"
+        );
 
         // At max offset the thumb bottom reaches the track
         // bottom: the scrollbar reflects the bottom.
@@ -2255,7 +2252,11 @@ mod tests {
             Modifiers::default(),
         );
         let hover = state.read_with(vcx, |state, _cx| state.pointer().hover());
-        assert_eq!(hover, Some(HitRegion::ScrollbarThumb), "thumb hover recorded");
+        assert_eq!(
+            hover,
+            Some(HitRegion::ScrollbarThumb),
+            "thumb hover recorded"
+        );
         assert_eq!(cursor_for_region(hover, false), CursorStyle::PointingHand);
 
         // Press: DragStarted once, no scroll yet.
@@ -2294,7 +2295,11 @@ mod tests {
             "drag scrolls to the grab-maths offset: {offset:?} vs {expected:?}"
         );
         assert!(offset != px(0.0), "drag moved the offset from the top");
-        assert_eq!(seen_events.borrow().len(), 1, "no second drag-start during the drag");
+        assert_eq!(
+            seen_events.borrow().len(),
+            1,
+            "no second drag-start during the drag"
+        );
 
         // Release away from the thumb: DragEnded once;
         // a repeated release re-emits nothing.
@@ -2316,7 +2321,11 @@ mod tests {
             "press cleared on release"
         );
         vcx.simulate_mouse_up(release_at, MouseButton::Left, Modifiers::default());
-        assert_eq!(seen_events.borrow().len(), 2, "repeated release emits nothing");
+        assert_eq!(
+            seen_events.borrow().len(),
+            2,
+            "repeated release emits nothing"
+        );
 
         // Click side: hovering a page tile records the
         // tile region; press+release emits no drag events
@@ -2334,7 +2343,11 @@ mod tests {
         );
         vcx.simulate_mouse_down(tile_point, MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_up(tile_point, MouseButton::Left, Modifiers::default());
-        assert_eq!(seen_events.borrow().len(), 2, "tile click emits no drag events");
+        assert_eq!(
+            seen_events.borrow().len(),
+            2,
+            "tile click emits no drag events"
+        );
         assert!(
             !state.read_with(vcx, |state, _cx| state.pointer().is_press_active()),
             "tile click leaves no stuck press"
@@ -2421,7 +2434,10 @@ mod tests {
         let at_top = state.read_with(cx, |state, _cx| state.visible_range());
         let at_top = at_top.expect("range published with tiered pages");
         assert_eq!(at_top.start, 0);
-        assert!(at_top.contains(&0) && at_top.contains(&1), "tiered pages visible");
+        assert!(
+            at_top.contains(&0) && at_top.contains(&1),
+            "tiered pages visible"
+        );
 
         // Scroll to the bottom so the placeholder page
         // paints, then repaint without a panic.
@@ -2450,18 +2466,15 @@ mod tests {
 
     impl Render for CompareHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .w(px(260.0))
-                .h(px(224.0))
-                .child(
-                    ViewerElement::new(
-                        self.pages.clone(),
-                        self.state.clone(),
-                        crate::features::project::toolbar::ManualToolMode::None,
-                        Rc::new(Vec::new()),
-                    )
-                    .with_compare_config(self.config),
+            div().w(px(260.0)).h(px(224.0)).child(
+                ViewerElement::new(
+                    self.pages.clone(),
+                    self.state.clone(),
+                    crate::features::project::toolbar::ManualToolMode::None,
+                    Rc::new(Vec::new()),
                 )
+                .with_compare_config(self.config),
+            )
         }
     }
 
@@ -2523,7 +2536,10 @@ mod tests {
         });
         vcx.update(|window, cx| window.render_frame(cx));
         let anchor_before = state.read_with(vcx, |state, _cx| state.anchor());
-        assert!(anchor_before > 0.3 && anchor_before < 0.5, "anchor {anchor_before}");
+        assert!(
+            anchor_before > 0.3 && anchor_before < 0.5,
+            "anchor {anchor_before}"
+        );
 
         // Flip the same mounted surface to Compare.
         vcx.update(|_window, cx| {
@@ -2556,7 +2572,10 @@ mod tests {
         let range = state
             .read_with(vcx, |state, _cx| state.visible_range())
             .expect("range published in Compare");
-        assert!(range.start < range.end, "pages visible in both panes: {range:?}");
+        assert!(
+            range.start < range.end,
+            "pages visible in both panes: {range:?}"
+        );
     }
 
     /// Acceptance (#143): VisualTestContext covers the
@@ -2620,14 +2639,8 @@ mod tests {
             .expect("prepaint publishes viewport bounds");
         let scale = (124.0 - 10.0) / 100.0;
         assert!(scale > 0.0, "content width positive");
-        let press = point(
-            viewport.origin.x + px(10.0),
-            viewport.origin.y + px(10.0),
-        );
-        let release = point(
-            viewport.origin.x + px(40.0),
-            viewport.origin.y + px(35.0),
-        );
+        let press = point(viewport.origin.x + px(10.0), viewport.origin.y + px(10.0));
+        let release = point(viewport.origin.x + px(40.0), viewport.origin.y + px(35.0));
         let expected = ManualSpan {
             page_index: 0,
             rect: PageRect {
@@ -2639,7 +2652,11 @@ mod tests {
         };
         let close = |a: f32, b: f32| (a - b).abs() <= 0.01;
         let assert_span = |event: &ManualEvent, mode: ManualToolMode| {
-            let ManualEvent::SelectionCompleted { mode: got_mode, spans } = event else {
+            let ManualEvent::SelectionCompleted {
+                mode: got_mode,
+                spans,
+            } = event
+            else {
                 panic!("expected a completed selection, got {event:?}");
             };
             assert_eq!(*got_mode, mode);
@@ -2684,7 +2701,11 @@ mod tests {
             "drag cleared on release"
         );
         vcx.simulate_mouse_up(release, MouseButton::Left, Modifiers::default());
-        assert_eq!(seen_events.borrow().len(), 1, "repeated release emits nothing");
+        assert_eq!(
+            seen_events.borrow().len(),
+            1,
+            "repeated release emits nothing"
+        );
 
         // Switch to inpaint: prepaint syncs the mode and
         // the next identical drag completes under it.
@@ -2717,7 +2738,11 @@ mod tests {
         );
         vcx.simulate_mouse_move(release, Some(MouseButton::Left), Modifiers::default());
         vcx.simulate_mouse_up(release, MouseButton::Left, Modifiers::default());
-        assert_eq!(seen_events.borrow().len(), 2, "cancelled drag emits nothing");
+        assert_eq!(
+            seen_events.borrow().len(),
+            2,
+            "cancelled drag emits nothing"
+        );
 
         // No mode: a tile drag is a plain pointer click
         // with no marquee event.
@@ -2744,19 +2769,16 @@ mod tests {
 
     impl Render for SelectionHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .w(px(124.0))
-                .h(px(224.0))
-                .child(
-                    ViewerElement::new(
-                        self.pages.clone(),
-                        self.state.clone(),
-                        ManualToolMode::None,
-                        Rc::new(Vec::new()),
-                    )
-                    .with_selected_entry(self.selected)
-                    .with_gradient_handle_source(self.gradient_source),
+            div().w(px(124.0)).h(px(224.0)).child(
+                ViewerElement::new(
+                    self.pages.clone(),
+                    self.state.clone(),
+                    ManualToolMode::None,
+                    Rc::new(Vec::new()),
                 )
+                .with_selected_entry(self.selected)
+                .with_gradient_handle_source(self.gradient_source),
+            )
         }
     }
 
@@ -2864,12 +2886,23 @@ mod tests {
         vcx.simulate_mouse_move(drag_to, Some(MouseButton::Left), Modifiers::default());
         let preview = state
             .read_with(vcx, |state, _cx| {
-                state.move_resize().active().map(|active| active.current_quad())
+                state
+                    .move_resize()
+                    .active()
+                    .map(|active| active.current_quad())
             })
             .expect("drag in flight previews");
-        let expected = [100.0 + 12.0 / scale, 100.0 + 10.0 / scale, 300.0 + 12.0 / scale, 200.0 + 10.0 / scale];
+        let expected = [
+            100.0 + 12.0 / scale,
+            100.0 + 10.0 / scale,
+            300.0 + 12.0 / scale,
+            200.0 + 10.0 / scale,
+        ];
         for (actual, want) in preview.bounds().iter().zip(expected) {
-            assert!((actual - want).abs() <= 0.05, "preview bounds {actual} vs {want}");
+            assert!(
+                (actual - want).abs() <= 0.05,
+                "preview bounds {actual} vs {want}"
+            );
         }
         assert_eq!(seen_events.borrow().len(), 1, "no commit before release");
         vcx.simulate_mouse_up(drag_to, MouseButton::Left, Modifiers::default());
@@ -2877,17 +2910,28 @@ mod tests {
             let events = seen_events.borrow();
             assert_eq!(events.len(), 2, "one move commit at release: {events:?}");
             match events[1] {
-                MoveResizeEvent::EntryMoved { page_index, id, quad } => {
+                MoveResizeEvent::EntryMoved {
+                    page_index,
+                    id,
+                    quad,
+                } => {
                     assert_eq!((page_index, id), (0, EntryId(7)));
                     for (actual, want) in quad.bounds().iter().zip(expected) {
-                        assert!((actual - want).abs() <= 0.05, "moved bounds {actual} vs {want}");
+                        assert!(
+                            (actual - want).abs() <= 0.05,
+                            "moved bounds {actual} vs {want}"
+                        );
                     }
                 }
                 other => panic!("expected EntryMoved, got {other:?}"),
             }
         }
         vcx.simulate_mouse_up(drag_to, MouseButton::Left, Modifiers::default());
-        assert_eq!(seen_events.borrow().len(), 2, "repeated release emits nothing");
+        assert_eq!(
+            seen_events.borrow().len(),
+            2,
+            "repeated release emits nothing"
+        );
 
         // SE resize: press on the painted SE anchor,
         // drag out by (10,10) window px, release once.
@@ -2895,13 +2939,22 @@ mod tests {
         let grow_to = point(se_anchor.x + px(10.0), se_anchor.y + px(10.0));
         vcx.simulate_mouse_down(se_anchor, MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_move(grow_to, Some(MouseButton::Left), Modifiers::default());
-        assert_eq!(seen_events.borrow().len(), 2, "no resize commit before release");
+        assert_eq!(
+            seen_events.borrow().len(),
+            2,
+            "no resize commit before release"
+        );
         vcx.simulate_mouse_up(grow_to, MouseButton::Left, Modifiers::default());
         {
             let events = seen_events.borrow();
             assert_eq!(events.len(), 3, "one resize commit at release: {events:?}");
             match events[2] {
-                MoveResizeEvent::EntryResized { page_index, id, handle, quad } => {
+                MoveResizeEvent::EntryResized {
+                    page_index,
+                    id,
+                    handle,
+                    quad,
+                } => {
                     assert_eq!((page_index, id, handle), (0, EntryId(7), ResizeHandle::SE));
                     let want = [100.0, 100.0, 300.0 + 10.0 / scale, 200.0 + 10.0 / scale];
                     for (actual, w) in quad.bounds().iter().zip(want) {
@@ -3007,11 +3060,18 @@ mod tests {
         // midpoint, swing to the right-edge midpoint.
         // A quarter turn about the centroid; preview
         // only until release, one commit.
-        let knob = point(at_image(300.0, 300.0).x, at_image(300.0, 300.0).y - px(16.0));
+        let knob = point(
+            at_image(300.0, 300.0).x,
+            at_image(300.0, 300.0).y - px(16.0),
+        );
         let swing_to = at_image(500.0, 400.0);
         vcx.simulate_mouse_down(knob, MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_move(swing_to, Some(MouseButton::Left), Modifiers::default());
-        assert_eq!(seen_events.borrow().len(), 0, "no rotate commit before release");
+        assert_eq!(
+            seen_events.borrow().len(),
+            0,
+            "no rotate commit before release"
+        );
         let preview = state
             .read_with(vcx, |state, _cx| {
                 state.transform().active().and_then(|a| a.quad_preview())
@@ -3037,14 +3097,21 @@ mod tests {
             let [rx1, ry1] = preview.1.points[(i + 1) % 4];
             let before = (x1 - x0).hypot(y1 - y0);
             let after = (rx1 - rx0).hypot(ry1 - ry0);
-            assert!((after - before).abs() <= 0.05, "edge {i} length preserved by rotation");
+            assert!(
+                (after - before).abs() <= 0.05,
+                "edge {i} length preserved by rotation"
+            );
         }
         vcx.simulate_mouse_up(swing_to, MouseButton::Left, Modifiers::default());
         {
             let events = seen_events.borrow();
             assert_eq!(events.len(), 1, "one rotate commit at release: {events:?}");
             match events[0] {
-                TransformEvent::EntryTransformed { page_index, id, quad } => {
+                TransformEvent::EntryTransformed {
+                    page_index,
+                    id,
+                    quad,
+                } => {
                     assert_eq!((page_index, id), (0, EntryId(7)));
                     assert_eq!(quad, preview.1, "commit carries the preview quad");
                 }
@@ -3052,7 +3119,11 @@ mod tests {
             }
         }
         vcx.simulate_mouse_up(swing_to, MouseButton::Left, Modifiers::default());
-        assert_eq!(seen_events.borrow().len(), 1, "repeated release emits nothing");
+        assert_eq!(
+            seen_events.borrow().len(),
+            1,
+            "repeated release emits nothing"
+        );
 
         // Distort: Ctrl + NW corner drags only that
         // corner, by the window delta in image space.
@@ -3060,7 +3131,11 @@ mod tests {
         let distort_to = point(nw.x - px(10.0), nw.y - px(10.0));
         vcx.simulate_mouse_down(nw, MouseButton::Left, control);
         vcx.simulate_mouse_move(distort_to, Some(MouseButton::Left), control);
-        assert_eq!(seen_events.borrow().len(), 1, "no distort commit before release");
+        assert_eq!(
+            seen_events.borrow().len(),
+            1,
+            "no distort commit before release"
+        );
         vcx.simulate_mouse_up(distort_to, MouseButton::Left, control);
         {
             let events = seen_events.borrow();
@@ -3089,7 +3164,11 @@ mod tests {
         let skew_to = point(e_mid.x + px(10.0), e_mid.y);
         vcx.simulate_mouse_down(e_mid, MouseButton::Left, control);
         vcx.simulate_mouse_move(skew_to, Some(MouseButton::Left), control);
-        assert_eq!(seen_events.borrow().len(), 2, "no skew commit before release");
+        assert_eq!(
+            seen_events.borrow().len(),
+            2,
+            "no skew commit before release"
+        );
         vcx.simulate_mouse_up(skew_to, MouseButton::Left, control);
         {
             let events = seen_events.borrow();
@@ -3123,28 +3202,55 @@ mod tests {
         let gradient_to = at_image(500.0, 400.0);
         vcx.simulate_mouse_down(end_stop, MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_move(gradient_to, Some(MouseButton::Left), Modifiers::default());
-        assert_eq!(seen_events.borrow().len(), 3, "no gradient commit before release");
+        assert_eq!(
+            seen_events.borrow().len(),
+            3,
+            "no gradient commit before release"
+        );
         let preview = state
             .read_with(vcx, |state, _cx| {
-                state.transform().active().and_then(|a| a.gradient_preview())
+                state
+                    .transform()
+                    .active()
+                    .and_then(|a| a.gradient_preview())
             })
             .expect("gradient previews mid-drag");
         assert_eq!(preview.1, GradientField::Fill);
-        assert!((preview.2 - 90.0).abs() <= 0.01, "gradient preview angle {}", preview.2);
+        assert!(
+            (preview.2 - 90.0).abs() <= 0.01,
+            "gradient preview angle {}",
+            preview.2
+        );
         vcx.simulate_mouse_up(gradient_to, MouseButton::Left, Modifiers::default());
         {
             let events = seen_events.borrow();
-            assert_eq!(events.len(), 4, "one gradient commit at release: {events:?}");
+            assert_eq!(
+                events.len(),
+                4,
+                "one gradient commit at release: {events:?}"
+            );
             match events[3] {
-                TransformEvent::GradientAngleChanged { page_index, id, field, angle } => {
-                    assert_eq!((page_index, id, field), (0, EntryId(7), GradientField::Fill));
+                TransformEvent::GradientAngleChanged {
+                    page_index,
+                    id,
+                    field,
+                    angle,
+                } => {
+                    assert_eq!(
+                        (page_index, id, field),
+                        (0, EntryId(7), GradientField::Fill)
+                    );
                     assert!((angle - 90.0).abs() <= 0.01, "committed angle {angle}");
                 }
                 other => panic!("expected GradientAngleChanged, got {other:?}"),
             }
         }
         vcx.simulate_mouse_up(gradient_to, MouseButton::Left, Modifiers::default());
-        assert_eq!(seen_events.borrow().len(), 4, "repeated release emits nothing");
+        assert_eq!(
+            seen_events.borrow().len(),
+            4,
+            "repeated release emits nothing"
+        );
         assert!(
             state.read_with(vcx, |state, _cx| state.transform().active().is_none()),
             "transform machine idle after release"
@@ -3249,7 +3355,10 @@ mod tests {
         vcx.simulate_mouse_move(swing_to, Some(MouseButton::Left), Modifiers::default());
         let preview = state
             .read_with(vcx, |state, _cx| {
-                state.transform().active().and_then(|a| a.gradient_preview())
+                state
+                    .transform()
+                    .active()
+                    .and_then(|a| a.gradient_preview())
             })
             .expect("the open Stroke picker gates its drag");
         assert_eq!(preview.1, GradientField::Stroke);
@@ -3263,9 +3372,14 @@ mod tests {
             let events = seen_events.borrow();
             assert_eq!(events.len(), 1, "one stroke commit: {events:?}");
             match events[0] {
-                TransformEvent::GradientAngleChanged { id, field, angle, .. } => {
+                TransformEvent::GradientAngleChanged {
+                    id, field, angle, ..
+                } => {
                     assert_eq!((id, field), (EntryId(7), GradientField::Stroke));
-                    assert!((angle - 90.0).abs() <= 0.01, "committed stroke angle {angle}");
+                    assert!(
+                        (angle - 90.0).abs() <= 0.01,
+                        "committed stroke angle {angle}"
+                    );
                 }
                 other => panic!("expected GradientAngleChanged, got {other:?}"),
             }

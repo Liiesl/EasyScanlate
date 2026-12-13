@@ -33,11 +33,7 @@ pub(crate) fn bgra_to_rgba(bytes: &[u8]) -> Vec<u8> {
 
 /// Build the image frame buffer for `RenderImage::new` from an RGBA
 /// page buffer, swapping the channels into BGRA.
-pub(crate) fn image_from_rgba(
-    width: u32,
-    height: u32,
-    rgba: Vec<u8>,
-) -> Option<image::RgbaImage> {
+pub(crate) fn image_from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Option<image::RgbaImage> {
     image::RgbaImage::from_raw(width, height, rgba_to_bgra(rgba))
 }
 
@@ -48,7 +44,10 @@ mod tests {
     #[test]
     fn rgba_to_bgra_swaps_red_and_blue_only() {
         let rgba = vec![200, 30, 90, 255, 1, 2, 3, 4];
-        assert_eq!(rgba_to_bgra(rgba.clone()), vec![90, 30, 200, 255, 3, 2, 1, 4]);
+        assert_eq!(
+            rgba_to_bgra(rgba.clone()),
+            vec![90, 30, 200, 255, 3, 2, 1, 4]
+        );
         assert_eq!(bgra_to_rgba(&rgba_to_bgra(rgba.clone())), rgba);
     }
 

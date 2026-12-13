@@ -22,7 +22,7 @@
 //! the P6 run seam, not this machine: no OCR/inpaint
 //! execution happens here.
 
-use gpui_kit::{Bounds, EventEmitter, Modifiers, Point, Pixels};
+use gpui_kit::{Bounds, EventEmitter, Modifiers, Pixels, Point};
 
 use crate::features::project::toolbar::ManualToolMode;
 use crate::features::project::viewer::marquee::{ManualSpan, adjust_points, normalized_bounds};
@@ -183,7 +183,7 @@ impl ManualInput {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Modifiers, Point, Pixels, point, px};
+    use gpui_kit::{Modifiers, Pixels, Point, point, px};
 
     use super::{ActiveMarquee, ManualInput};
     use crate::features::project::toolbar::ManualToolMode;
@@ -290,7 +290,11 @@ mod tests {
         };
         let squared = drag.adjusted_bounds(shift);
         assert_eq!(f32::from(squared.size.width), 40.0);
-        assert_eq!(f32::from(squared.size.height), 40.0, "shift squares the band");
+        assert_eq!(
+            f32::from(squared.size.height),
+            40.0,
+            "shift squares the band"
+        );
 
         let alt = Modifiers {
             alt: true,
@@ -298,7 +302,15 @@ mod tests {
         };
         let centred = drag.adjusted_bounds(alt);
         assert_eq!(centred.origin, at(-30.0, 0.0), "alt centres on the start");
-        assert_eq!(f32::from(centred.size.width), 80.0, "alt doubles the x travel");
-        assert_eq!(f32::from(centred.size.height), 20.0, "alt doubles the y travel");
+        assert_eq!(
+            f32::from(centred.size.width),
+            80.0,
+            "alt doubles the x travel"
+        );
+        assert_eq!(
+            f32::from(centred.size.height),
+            20.0,
+            "alt doubles the y travel"
+        );
     }
 }

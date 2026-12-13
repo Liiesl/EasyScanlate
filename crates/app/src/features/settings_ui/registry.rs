@@ -302,9 +302,8 @@ pub(crate) fn any_field_matches(ids: &[&str], query: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
-        field_matches_query, filter_fields, matches_query, normalize_for_search,
-        search_fields, search_tabs,
+        ControlKind, FieldDescriptor, FieldValidation, any_field_matches, field_matches_query,
+        filter_fields, matches_query, normalize_for_search, search_fields, search_tabs,
     };
     use crate::features::settings_ui::navigation::SettingsTab;
 
@@ -319,7 +318,10 @@ mod tests {
                 tab: SettingsTab::Appearance,
                 keywords: &["zoom", "scale"],
                 control_kind: ControlKind::NumberInput,
-                validation: FieldValidation::Range { min: 8.0, max: 32.0 },
+                validation: FieldValidation::Range {
+                    min: 8.0,
+                    max: 32.0,
+                },
             },
             FieldDescriptor {
                 id: "ocr_workers",
@@ -361,7 +363,10 @@ mod tests {
         assert!(matches_query("   ", "anything"));
         assert!(matches_query("font-size", "UI font size"));
         assert!(matches_query("FONT Size", "ui_font_size"));
-        assert!(!matches_query("font ocr", "UI font size"), "all tokens must match");
+        assert!(
+            !matches_query("font ocr", "UI font size"),
+            "all tokens must match"
+        );
         assert!(!matches_query("zoom", "UI font size"));
     }
 
@@ -380,7 +385,10 @@ mod tests {
         assert_eq!(ids(&filter_fields(&fields, "ocr-threads")), ["ocr_workers"]);
         // Home-tab label is searchable.
         assert_eq!(ids(&filter_fields(&fields, "appearance")), ["ui_font_size"]);
-        assert_eq!(ids(&filter_fields(&fields, "updates")), ["auto_check_updates"]);
+        assert_eq!(
+            ids(&filter_fields(&fields, "updates")),
+            ["auto_check_updates"]
+        );
         // Tokens split across different fields match nothing:
         // filtering is per field, never a global join.
         assert!(filter_fields(&fields, "font ocr").is_empty());
@@ -395,7 +403,10 @@ mod tests {
         let fields = sample_fields();
         assert_eq!(
             fields[0].validation,
-            FieldValidation::Range { min: 8.0, max: 32.0 }
+            FieldValidation::Range {
+                min: 8.0,
+                max: 32.0
+            }
         );
         assert_eq!(fields[1].validation, FieldValidation::NonEmpty);
         assert_eq!(fields[2].validation, FieldValidation::None);
@@ -440,11 +451,10 @@ mod tests {
         // descriptors in registration order (general, OCR,
         // Inpaint, Styling, Translation, Project, then
         // Advanced) and nothing else.
-        let mut expected_ids: Vec<&str> =
-            crate::features::settings_ui::tabs::general::DESCRIPTORS
-                .iter()
-                .map(|d| d.id)
-                .collect();
+        let mut expected_ids: Vec<&str> = crate::features::settings_ui::tabs::general::DESCRIPTORS
+            .iter()
+            .map(|d| d.id)
+            .collect();
         expected_ids.extend([
             "ocr_language",
             "ocr_workers",
@@ -521,7 +531,9 @@ mod tests {
         // reach its switch descriptor.
         for term in ["manage", "dropdown"] {
             assert!(
-                search_fields(term).iter().any(|d| d.id == "free_models_only"),
+                search_fields(term)
+                    .iter()
+                    .any(|d| d.id == "free_models_only"),
                 "{term} must find the translation options card"
             );
         }

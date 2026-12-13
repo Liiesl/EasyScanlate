@@ -66,11 +66,7 @@ impl DecodeScheduler {
     /// calling); the snapshot, not the range, is what a later
     /// settle promotes. A newer schedule supersedes any older
     /// pending generation.
-    pub(crate) fn schedule(
-        &mut self,
-        range: Range<usize>,
-        visible_ids: &[ImageId],
-    ) -> u64 {
+    pub(crate) fn schedule(&mut self, range: Range<usize>, visible_ids: &[ImageId]) -> u64 {
         let seq = self.inner.schedule(range);
         self.pending_ids = Some(visible_ids.to_vec());
         self.pending_seq = Some(seq);
@@ -173,7 +169,10 @@ mod tests {
         assert!(scheduler.settle());
         assert_eq!(scheduler.settled_ids(), Some(ids(&[20, 30]).as_slice()));
         assert_eq!(scheduler.pending_ids(), None);
-        assert!(!scheduler.accept_elapsed(seq), "the elapsed generation is spent");
+        assert!(
+            !scheduler.accept_elapsed(seq),
+            "the elapsed generation is spent"
+        );
         assert!(!scheduler.settle(), "a second settle is a no-op");
         assert_eq!(scheduler.settled_ids(), Some(ids(&[20, 30]).as_slice()));
     }
@@ -183,7 +182,10 @@ mod tests {
         let mut scheduler = DecodeScheduler::new();
         let stale = scheduler.schedule(0..2, &ids(&[1, 2]));
         let current = scheduler.schedule(3..5, &ids(&[4, 5]));
-        assert!(!scheduler.accept_elapsed(stale), "rapid scroll orphans the first settle");
+        assert!(
+            !scheduler.accept_elapsed(stale),
+            "rapid scroll orphans the first settle"
+        );
         assert!(scheduler.accept_elapsed(current));
 
         assert!(scheduler.settle());
@@ -204,7 +206,10 @@ mod tests {
         let pending = scheduler.schedule(5..7, &ids(&[6, 7]));
         scheduler.invalidate_pending();
         assert_eq!(scheduler.pending_ids(), None);
-        assert!(!scheduler.accept_elapsed(pending), "the cancelled settle cannot land late");
+        assert!(
+            !scheduler.accept_elapsed(pending),
+            "the cancelled settle cannot land late"
+        );
         assert_eq!(
             scheduler.settled_ids(),
             Some(ids(&[2, 3]).as_slice()),
@@ -217,6 +222,9 @@ mod tests {
     fn statics_delegate_to_the_pure_policy() {
         assert_eq!(DecodeScheduler::full_window(10, &(3..4)), 1..6);
         assert_eq!(DecodeScheduler::keep_range(30, &(10..13)), 4..19);
-        assert_eq!(DecodeScheduler::decode_order(10, &(3..4)), vec![3, 4, 2, 5, 1]);
+        assert_eq!(
+            DecodeScheduler::decode_order(10, &(3..4)),
+            vec![3, 4, 2, 5, 1]
+        );
     }
 }

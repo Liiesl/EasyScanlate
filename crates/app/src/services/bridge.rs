@@ -81,7 +81,12 @@ impl<T> BridgeSender<T> {
     /// been dropped (the consumer handle was cancelled) - the
     /// producer's cue to stop its loop.
     pub(crate) fn send(&self, item: T) -> Result<(), mpsc::SendError<T>> {
-        if *self.shared.receiver_dropped.lock().expect("bridge receiver flag poisoned") {
+        if *self
+            .shared
+            .receiver_dropped
+            .lock()
+            .expect("bridge receiver flag poisoned")
+        {
             return Err(mpsc::SendError(item));
         }
         self.tx.send(item)?;
@@ -150,7 +155,12 @@ impl<T> Drop for BridgeReceiver<T> {
             .receiver_dropped
             .lock()
             .expect("bridge receiver flag poisoned") = true;
-        let _ = self.shared.waker.lock().expect("bridge waker poisoned").take();
+        let _ = self
+            .shared
+            .waker
+            .lock()
+            .expect("bridge waker poisoned")
+            .take();
     }
 }
 
@@ -200,8 +210,8 @@ pub(crate) fn spawn_thread_cancellable<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use std::future::Future as _;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Context as TaskContext, Poll, Wake, Waker};
 
     use super::channel;
@@ -224,10 +234,7 @@ mod tests {
         (counter, waker)
     }
 
-    fn poll_once<F: std::future::Future + Unpin>(
-        future: &mut F,
-        waker: &Waker,
-    ) -> Poll<F::Output> {
+    fn poll_once<F: std::future::Future + Unpin>(future: &mut F, waker: &Waker) -> Poll<F::Output> {
         std::pin::Pin::new(future).poll(&mut TaskContext::from_waker(waker))
     }
 

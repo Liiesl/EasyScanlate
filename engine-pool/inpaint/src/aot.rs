@@ -48,8 +48,7 @@ pub(crate) const MODEL_FILE_AOT: &str = "inpainting_aot.onnx";
 #[cfg(feature = "onnx")]
 pub(crate) fn build_session() -> Result<Session, String> {
     let path = easyscanlate_settings::resolve_model_path(MODEL_FILE_AOT);
-    let env = easyscanlate_ort_env::environment()
-        .map_err(|e| format!("ORT init failed: {e}"))?;
+    let env = easyscanlate_ort_env::environment().map_err(|e| format!("ORT init failed: {e}"))?;
     // Helper to build a CPU session for a given model path.
     let build_cpu = |path: &Path| -> Result<Session, String> {
         Session::builder(env)

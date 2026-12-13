@@ -118,42 +118,40 @@
 
 use std::path::{Path, PathBuf};
 
+use gpui_kit::InteractiveElement as _;
+use gpui_kit::StatefulInteractiveElement as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::InteractiveElement as _;
-use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::*;
 
 use easyscanlate_model::{ProfileId, Project};
 
-use crate::features::project::io::translation_io::{
-    pick_and_export_translation, pick_and_import_translation, resolve_export_profile,
-};
-use crate::shell::theme::TEXT_LABEL;
 #[cfg(test)]
 use crate::features::project::io::translation_io::{
     export_translation_to as export_translation_to_path,
     import_translation_from as import_translation_from_path,
 };
+use crate::features::project::io::translation_io::{
+    pick_and_export_translation, pick_and_import_translation, resolve_export_profile,
+};
 use crate::features::project::model::ProjectModel;
 use crate::platform::updater::{FailurePhase, UpdateFlow, UpdatePhase};
 use crate::settings_state::{SettingsState, SettingsStateEvent};
 use crate::shell::services::UpdaterHandle;
+use crate::shell::theme::TEXT_LABEL;
 
 use super::super::card::{card, plain_separator};
 use super::super::form::{field_row, helper_text};
 use super::super::navigation::SettingsTab;
-use super::super::registry::{
-    ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
-};
+use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation, any_field_matches};
 
 /// Tab heading (legacy Advanced card title).
 pub(crate) const TAB_TITLE: &str = "Advanced";
@@ -176,13 +174,11 @@ const ASSOC_CARD_SUBTITLE: &str = "Open .mmtl projects with EasyScanlate";
 /// 'file_association' control label.
 const ASSOC_LABEL: &str = "Associate .mmtl files";
 /// File-association helper (legacy CLI wording).
-const ASSOC_HELPER: &str =
-    "Double-clicking a .mmtl project opens it in EasyScanlate.";
+const ASSOC_HELPER: &str = "Double-clicking a .mmtl project opens it in EasyScanlate.";
 /// Diagnostics card heading.
 const DIAGNOSTICS_CARD_TITLE: &str = "Diagnostics";
 /// Diagnostics helper.
-const DIAGNOSTICS_HELPER: &str =
-    "Copy the app version and folder locations for a bug report.";
+const DIAGNOSTICS_HELPER: &str = "Copy the app version and folder locations for a bug report.";
 /// 'auto_check_updates' control label (legacy wording).
 const AUTO_CHECK_LABEL: &str = "Check for updates on startup";
 /// Auto-check helper (legacy wording).
@@ -204,8 +200,7 @@ const STATUS_DISABLED: &str = "Updates are not available in this build.";
 /// Updates card wording).
 const CHECK_AGAIN_LABEL: &str = "Check again";
 /// Download helper (legacy Updates card wording).
-const DOWNLOAD_HELPER: &str =
-    "We only download what's changed when we can, so it's quick.";
+const DOWNLOAD_HELPER: &str = "We only download what's changed when we can, so it's quick.";
 /// Ready helper (legacy Updates card wording).
 const READY_HELPER: &str =
     "The app will restart and install the update \u{2014} no admin rights needed.";
@@ -262,8 +257,7 @@ pub(crate) const TRANSFER_STATUS_SELECTOR: &str = "advanced-transfer-status";
 /// Translation transfer card heading (legacy wording).
 const TRANSFER_CARD_TITLE: &str = "Translation transfer";
 /// Translation transfer card subtitle (legacy wording).
-const TRANSFER_CARD_SUBTITLE: &str =
-    "Export one profile to a file, or import one back";
+const TRANSFER_CARD_SUBTITLE: &str = "Export one profile to a file, or import one back";
 /// Translation transfer card subtitle without an open project
 /// (legacy wording; Iced swapped the subtitle, not just the body).
 const TRANSFER_CARD_SUBTITLE_NO_PROJECT: &str =
@@ -337,15 +331,17 @@ fn transfer_card_subtitle(has_project: bool) -> &'static str {
 /// picker held no valid profile, so the copy must follow the
 /// picker rather than always describe the project selection.
 fn transfer_export_summary(project: &Project, requested: Option<ProfileId>) -> (usize, String) {
-    let Some((_id, profile_name, total, translated)) =
-        resolve_export_profile(project, requested)
+    let Some((_id, profile_name, total, translated)) = resolve_export_profile(project, requested)
     else {
         return (0, "No profiles yet.".to_string());
     };
     if profile_name.is_empty() {
         (total, "No profiles yet.".to_string())
     } else if total == 0 {
-        (total, "Run OCR first \u{2014} there are no lines to export.".to_string())
+        (
+            total,
+            "Run OCR first \u{2014} there are no lines to export.".to_string(),
+        )
     } else {
         let line_word = if total == 1 { "line" } else { "lines" };
         (
@@ -440,9 +436,7 @@ fn validation_message(validation: PathValidation, expect: PathExpectation) -> &'
         (PathValidation::WrongKind, PathExpectation::Folder) => {
             "This path exists but is not a folder."
         }
-        (PathValidation::WrongKind, PathExpectation::File) => {
-            "This path exists but is not a file."
-        }
+        (PathValidation::WrongKind, PathExpectation::File) => "This path exists but is not a file.",
     }
 }
 
@@ -653,16 +647,8 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         label: "Check for updates",
         tab: SettingsTab::Updates,
         keywords: &[
-            "updates",
-            "update",
-            "version",
-            "download",
-            "install",
-            "velopack",
-            "github",
-            "release",
-            "check",
-            "manual",
+            "updates", "update", "version", "download", "install", "velopack", "github", "release",
+            "check", "manual",
         ],
         control_kind: ControlKind::Action,
         validation: FieldValidation::None,
@@ -734,23 +720,17 @@ impl AdvancedTab {
     ) -> Self {
         let current_version = updater.current_version();
         let assoc_registered = crate::preflight::file_association_registered();
-        let subscription = cx.subscribe_in(
-            &settings,
-            window,
-            |_this, _state, event, _window, cx| {
+        let subscription =
+            cx.subscribe_in(&settings, window, |_this, _state, event, _window, cx| {
                 if matches!(event, SettingsStateEvent::Changed { .. }) {
                     cx.notify();
                 }
-            },
-        );
+            });
         let empty_profiles = SearchableVec::<TransferProfileOption>::new(Vec::new());
-        let export_select =
-            cx.new(|cx| SelectState::new(empty_profiles.clone(), None, window, cx));
-        let import_select =
-            cx.new(|cx| SelectState::new(empty_profiles, None, window, cx));
-        let import_name = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(IMPORT_NAME_PLACEHOLDER)
-        });
+        let export_select = cx.new(|cx| SelectState::new(empty_profiles.clone(), None, window, cx));
+        let import_select = cx.new(|cx| SelectState::new(empty_profiles, None, window, cx));
+        let import_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder(IMPORT_NAME_PLACEHOLDER));
         let export_subscription = cx.subscribe_in(
             &export_select,
             window,
@@ -1238,13 +1218,14 @@ impl AdvancedTab {
                     .child(validation_message(validation, expect)),
             )
             .child(
-                div().flex().gap_2().child(
-                    Button::new(button_id).label("Open").on_click(
-                        cx.listener(move |this, _event, _window, cx| {
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(Button::new(button_id).label("Open").on_click(cx.listener(
+                        move |this, _event, _window, cx| {
                             this.open_path(open_path.clone(), cx);
-                        }),
-                    ),
-                ),
+                        },
+                    ))),
             )
     }
 
@@ -1260,34 +1241,38 @@ impl AdvancedTab {
             cx,
         )
         .child(Self::render_path_row(
-                MODELS_LABEL,
-                &easyscanlate_settings::models_dir(),
-                PathExpectation::Folder,
-                "advanced-open-models",
-                MODELS_PATH_SELECTOR,
-                cx,
-            ))
-            .child(plain_separator())
-            .child(Self::render_path_row(
-                AUTOSAVE_LABEL,
-                &easyscanlate_settings::autosave_root(),
-                PathExpectation::Folder,
-                "advanced-open-autosave",
-                AUTOSAVE_PATH_SELECTOR,
-                cx,
-            ))
-            .child(plain_separator())
-            .child(Self::render_path_row(
-                CONFIG_LABEL,
-                &easyscanlate_settings::config_file_path(),
-                PathExpectation::File,
-                "advanced-open-config",
-                CONFIG_PATH_SELECTOR,
-                cx,
-            ));
+            MODELS_LABEL,
+            &easyscanlate_settings::models_dir(),
+            PathExpectation::Folder,
+            "advanced-open-models",
+            MODELS_PATH_SELECTOR,
+            cx,
+        ))
+        .child(plain_separator())
+        .child(Self::render_path_row(
+            AUTOSAVE_LABEL,
+            &easyscanlate_settings::autosave_root(),
+            PathExpectation::Folder,
+            "advanced-open-autosave",
+            AUTOSAVE_PATH_SELECTOR,
+            cx,
+        ))
+        .child(plain_separator())
+        .child(Self::render_path_row(
+            CONFIG_LABEL,
+            &easyscanlate_settings::config_file_path(),
+            PathExpectation::File,
+            "advanced-open-config",
+            CONFIG_PATH_SELECTOR,
+            cx,
+        ));
         if let Some(error) = &self.open_error {
-            paths_card =
-                paths_card.child(div().text_size(TEXT_LABEL).text_color(danger).child(error.clone()));
+            paths_card = paths_card.child(
+                div()
+                    .text_size(TEXT_LABEL)
+                    .text_color(danger)
+                    .child(error.clone()),
+            );
         }
 
         let mut assoc_card = card(
@@ -1298,18 +1283,27 @@ impl AdvancedTab {
             cx,
         )
         .child(
-                Switch::new("advanced-file-association")
-                    .label(ASSOC_LABEL)
-                    .checked(self.assoc_registered)
-                    .on_change(cx.listener(|this, checked, _window, cx| {
-                        this.set_association(*checked, cx);
-                    })),
-            )
-            .child(plain_separator())
-            .child(div().text_size(TEXT_LABEL).text_color(muted).child(ASSOC_HELPER));
+            Switch::new("advanced-file-association")
+                .label(ASSOC_LABEL)
+                .checked(self.assoc_registered)
+                .on_change(cx.listener(|this, checked, _window, cx| {
+                    this.set_association(*checked, cx);
+                })),
+        )
+        .child(plain_separator())
+        .child(
+            div()
+                .text_size(TEXT_LABEL)
+                .text_color(muted)
+                .child(ASSOC_HELPER),
+        );
         if let Some(error) = &self.assoc_error {
-            assoc_card =
-                assoc_card.child(div().text_size(TEXT_LABEL).text_color(danger).child(error.clone()));
+            assoc_card = assoc_card.child(
+                div()
+                    .text_size(TEXT_LABEL)
+                    .text_color(danger)
+                    .child(error.clone()),
+            );
         }
 
         let mut diagnostics_card = card(
@@ -1320,14 +1314,14 @@ impl AdvancedTab {
             cx,
         )
         .child(
-                div().flex().gap_2().child(
-                    Button::new("advanced-copy-diagnostics")
-                        .label("Copy diagnostics")
-                        .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.copy_diagnostics(cx);
-                        })),
-                ),
-            );
+            div().flex().gap_2().child(
+                Button::new("advanced-copy-diagnostics")
+                    .label("Copy diagnostics")
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.copy_diagnostics(cx);
+                    })),
+            ),
+        );
         if self.diagnostics_copied {
             diagnostics_card = diagnostics_card.child(
                 div()
@@ -1383,8 +1377,12 @@ impl AdvancedTab {
             cx,
         );
         let Some(project) = &self.project else {
-            return card
-                .child(div().text_size(TEXT_LABEL).text_color(muted).child(TRANSFER_NO_PROJECT));
+            return card.child(
+                div()
+                    .text_size(TEXT_LABEL)
+                    .text_color(muted)
+                    .child(TRANSFER_NO_PROJECT),
+            );
         };
         // ST-15: the description follows the Export picker (legacy
         // adv_export_profile), not always the project selection.
@@ -1409,11 +1407,7 @@ impl AdvancedTab {
                             .w_full(),
                     ),
             ))
-            .child(helper_text(
-                TRANSFER_DESCRIPTION_SELECTOR,
-                description,
-                cx,
-            ))
+            .child(helper_text(TRANSFER_DESCRIPTION_SELECTOR, description, cx))
             .child(
                 div().flex().justify_end().child(
                     Button::new(EXPORT_TRANSLATION_SELECTOR)
@@ -1446,11 +1440,7 @@ impl AdvancedTab {
                     .debug_selector(|| IMPORT_NAME_SELECTOR.to_string())
                     .child(Input::new(&self.import_name)),
             )
-            .child(helper_text(
-                "advanced-import-helper",
-                IMPORT_HELPER,
-                cx,
-            ))
+            .child(helper_text("advanced-import-helper", IMPORT_HELPER, cx))
             .child(helper_text(
                 "advanced-import-overwrite-helper",
                 IMPORT_OVERWRITE_HELPER,
@@ -1524,16 +1514,19 @@ impl AdvancedTab {
                                 })),
                         ),
                 )
-                .child(div().text_size(TEXT_LABEL).text_color(muted).child(AUTO_CHECK_HELPER)),
+                .child(
+                    div()
+                        .text_size(TEXT_LABEL)
+                        .text_color(muted)
+                        .child(AUTO_CHECK_HELPER),
+                ),
         )
         .child(plain_separator())
         .child(
             div()
                 .text_size(TEXT_LABEL)
                 .text_color(muted)
-                .child(SharedString::from(format!(
-                    "Current version: {current}"
-                ))),
+                .child(SharedString::from(format!("Current version: {current}"))),
         )
         .child(plain_separator());
 
@@ -1565,9 +1558,7 @@ impl AdvancedTab {
                         div()
                             .debug_selector(|| UPDATE_VERSION_SELECTOR.to_string())
                             .text_color(accent)
-                            .child(SharedString::from(update_available_line(
-                                &current, &target,
-                            ))),
+                            .child(SharedString::from(update_available_line(&current, &target))),
                     );
                     if let Some(notes) = notes.clone() {
                         live = live.child(update_notes_box(
@@ -1587,26 +1578,20 @@ impl AdvancedTab {
                                     .debug_selector(|| DOWNLOAD_UPDATE_SELECTOR.to_string())
                                     .primary()
                                     .label("Download")
-                                    .on_click(cx.listener(
-                                        move |_this, _event, _window, cx| {
-                                            let _ = download_flow
-                                                .downgrade()
-                                                .update(cx, |flow, cx| {
-                                                    flow.start_download(cx);
-                                                });
-                                        },
-                                    )),
+                                    .on_click(cx.listener(move |_this, _event, _window, cx| {
+                                        let _ = download_flow.downgrade().update(cx, |flow, cx| {
+                                            flow.start_download(cx);
+                                        });
+                                    })),
                             )
                             .child(
                                 Button::new("advanced-dismiss-update")
                                     .debug_selector(|| DISMISS_UPDATE_SELECTOR.to_string())
                                     .outline()
                                     .label("Dismiss")
-                                    .on_click(cx.listener(
-                                        move |_this, _event, _window, cx| {
-                                            dismiss_update_offer(&dismiss_flow, cx);
-                                        },
-                                    )),
+                                    .on_click(cx.listener(move |_this, _event, _window, cx| {
+                                        dismiss_update_offer(&dismiss_flow, cx);
+                                    })),
                             ),
                     );
                     live = live.child(
@@ -1636,14 +1621,11 @@ impl AdvancedTab {
                                     .rounded(px(3.)),
                             ),
                     );
-                    live = live.child(
-                        div()
-                            .text_size(TEXT_LABEL)
-                            .text_color(muted)
-                            .child(SharedString::from(format!(
-                                "{progress}% \u{2014} the app will restart when it's finished."
-                            ))),
-                    );
+                    live = live.child(div().text_size(TEXT_LABEL).text_color(muted).child(
+                        SharedString::from(format!(
+                            "{progress}% \u{2014} the app will restart when it's finished."
+                        )),
+                    ));
                     let cancel_flow = flow.clone();
                     live = live.child(
                         div().flex().gap_2().child(
@@ -1651,15 +1633,11 @@ impl AdvancedTab {
                                 .debug_selector(|| CANCEL_UPDATE_SELECTOR.to_string())
                                 .outline()
                                 .label("Cancel download")
-                                .on_click(cx.listener(
-                                    move |_this, _event, _window, cx| {
-                                        let _ = cancel_flow
-                                            .downgrade()
-                                            .update(cx, |flow, cx| {
-                                                flow.cancel_download(cx);
-                                            });
-                                    },
-                                )),
+                                .on_click(cx.listener(move |_this, _event, _window, cx| {
+                                    let _ = cancel_flow.downgrade().update(cx, |flow, cx| {
+                                        flow.cancel_download(cx);
+                                    });
+                                })),
                         ),
                     );
                 }
@@ -1675,9 +1653,7 @@ impl AdvancedTab {
                             div()
                                 .text_size(TEXT_LABEL)
                                 .text_color(muted)
-                                .child(SharedString::from(update_ready_line(
-                                    &current, &target,
-                                ))),
+                                .child(SharedString::from(update_ready_line(&current, &target))),
                         );
                     }
                     if let Some(notes) = notes.clone() {
@@ -1698,26 +1674,20 @@ impl AdvancedTab {
                                     .debug_selector(|| RESTART_UPDATE_SELECTOR.to_string())
                                     .primary()
                                     .label("Restart & Update")
-                                    .on_click(cx.listener(
-                                        move |_this, _event, _window, cx| {
-                                            let _ = apply_flow
-                                                .downgrade()
-                                                .update(cx, |flow, cx| {
-                                                    flow.start_apply(cx);
-                                                });
-                                        },
-                                    )),
+                                    .on_click(cx.listener(move |_this, _event, _window, cx| {
+                                        let _ = apply_flow.downgrade().update(cx, |flow, cx| {
+                                            flow.start_apply(cx);
+                                        });
+                                    })),
                             )
                             .child(
                                 Button::new("advanced-later-update")
                                     .debug_selector(|| LATER_UPDATE_SELECTOR.to_string())
                                     .outline()
                                     .label("Later")
-                                    .on_click(cx.listener(
-                                        move |_this, _event, _window, cx| {
-                                            dismiss_update_offer(&later_flow, cx);
-                                        },
-                                    )),
+                                    .on_click(cx.listener(move |_this, _event, _window, cx| {
+                                        dismiss_update_offer(&later_flow, cx);
+                                    })),
                             ),
                     );
                     live = live.child(
@@ -1756,19 +1726,17 @@ impl AdvancedTab {
                     if let Some(selector) = selector {
                         button = button.debug_selector(move || selector.to_string());
                     }
-                    live = live.child(div().flex().gap_2().child(
-                        button.on_click(cx.listener(
-                            move |_this, _event, _window, cx| {
-                                let _ = retry_flow.downgrade().update(cx, |flow, cx| {
-                                    if apply {
-                                        flow.start_apply(cx);
-                                    } else {
-                                        flow.retry(cx);
-                                    }
-                                });
-                            },
-                        )),
-                    ));
+                    live = live.child(div().flex().gap_2().child(button.on_click(cx.listener(
+                        move |_this, _event, _window, cx| {
+                            let _ = retry_flow.downgrade().update(cx, |flow, cx| {
+                                if apply {
+                                    flow.start_apply(cx);
+                                } else {
+                                    flow.retry(cx);
+                                }
+                            });
+                        },
+                    ))));
                 }
                 UpdatePhase::UpToDate => {
                     live = live.child(
@@ -1784,7 +1752,12 @@ impl AdvancedTab {
                             .child(SharedString::from(format!("Current: v{current}"))),
                     );
                     live = live.child(self.check_button(CHECK_AGAIN_LABEL, !enabled, cx));
-                    live = live.child(div().text_size(TEXT_LABEL).text_color(muted).child(STATUS_IDLE));
+                    live = live.child(
+                        div()
+                            .text_size(TEXT_LABEL)
+                            .text_color(muted)
+                            .child(STATUS_IDLE),
+                    );
                 }
                 UpdatePhase::Idle => {
                     live = live.child(
@@ -1835,11 +1808,7 @@ impl AdvancedTab {
                         self.update_status,
                     ))),
             );
-            live = live.child(self.check_button(
-                CHECK_LABEL,
-                !enabled || checking,
-                cx,
-            ));
+            live = live.child(self.check_button(CHECK_LABEL, !enabled || checking, cx));
         }
         updates_card = updates_card.child(live);
         body.child(updates_card)
@@ -1847,12 +1816,7 @@ impl AdvancedTab {
 
     /// The Updates-card manual check button (shared by the
     /// flow-delegated and local paths).
-    fn check_button(
-        &self,
-        label: &'static str,
-        disabled: bool,
-        cx: &mut Context<Self>,
-    ) -> Button {
+    fn check_button(&self, label: &'static str, disabled: bool, cx: &mut Context<Self>) -> Button {
         Button::new("advanced-check-updates")
             .label(label)
             .disabled(disabled)
@@ -1942,24 +1906,24 @@ mod tests {
     use crate::features::project::io::translation_io::read_import_from_disk;
     use crate::features::project::model::ProjectModel;
     use crate::features::settings_ui::navigation::SettingsTab;
-    use crate::settings_state::SettingsState;
     use crate::platform::updater::{UpdateDescriptor, UpdateFlow, UpdatePhase};
+    use crate::settings_state::SettingsState;
     use crate::shell::services::UpdaterHandle;
 
-    use super::{
-        ADVANCED_SECTION_SELECTOR, AUTOSAVE_PATH_SELECTOR, CONFIG_PATH_SELECTOR, DESCRIPTORS,
-        DISMISS_UPDATE_SELECTOR, DOWNLOAD_UPDATE_SELECTOR, EXPORT_PROFILE_SELECTOR,
-        EXPORT_TRANSLATION_SELECTOR, IMPORT_NAME_SELECTOR, IMPORT_TARGET_SELECTOR,
-        IMPORT_TRANSLATION_SELECTOR, LATER_UPDATE_SELECTOR, MODELS_PATH_SELECTOR,
-        PathExpectation, PathValidation, RESTART_UPDATE_SELECTOR, STUB_DETAIL, STUB_TITLE,
-        TRANSFER_CARD_SELECTOR, TRANSFER_DESCRIPTION_SELECTOR, TRANSFER_STATUS_SELECTOR,
-        UPDATE_LIVE_SELECTOR, UPDATE_NOTES_SELECTOR, UPDATE_PROGRESS_SELECTOR,
-        UPDATE_VERSION_SELECTOR, UPDATES_CARD_SELECTOR, UpdateCheckStatus, AdvancedTab,
-        diagnostics_text, transfer_card_subtitle, transfer_export_summary,
-        transfer_status_is_error, transfer_status_line, update_available_line, update_ready_line,
-        update_status_text, validate_path, validation_message,
-    };
     use super::super::super::registry::{ControlKind, FieldValidation};
+    use super::{
+        ADVANCED_SECTION_SELECTOR, AUTOSAVE_PATH_SELECTOR, AdvancedTab, CONFIG_PATH_SELECTOR,
+        DESCRIPTORS, DISMISS_UPDATE_SELECTOR, DOWNLOAD_UPDATE_SELECTOR, EXPORT_PROFILE_SELECTOR,
+        EXPORT_TRANSLATION_SELECTOR, IMPORT_NAME_SELECTOR, IMPORT_TARGET_SELECTOR,
+        IMPORT_TRANSLATION_SELECTOR, LATER_UPDATE_SELECTOR, MODELS_PATH_SELECTOR, PathExpectation,
+        PathValidation, RESTART_UPDATE_SELECTOR, STUB_DETAIL, STUB_TITLE, TRANSFER_CARD_SELECTOR,
+        TRANSFER_DESCRIPTION_SELECTOR, TRANSFER_STATUS_SELECTOR, UPDATE_LIVE_SELECTOR,
+        UPDATE_NOTES_SELECTOR, UPDATE_PROGRESS_SELECTOR, UPDATE_VERSION_SELECTOR,
+        UPDATES_CARD_SELECTOR, UpdateCheckStatus, diagnostics_text, transfer_card_subtitle,
+        transfer_export_summary, transfer_status_is_error, transfer_status_line,
+        update_available_line, update_ready_line, update_status_text, validate_path,
+        validation_message,
+    };
 
     fn custom_settings(auto_check_updates: bool) -> easyscanlate_settings::Settings {
         easyscanlate_settings::Settings {
@@ -1984,8 +1948,7 @@ mod tests {
     /// delta for the first entry when 'translated' is set.
     fn sample_project(translated: bool) -> (Project, Vec<EntryId>) {
         let mut project = Project::new();
-        let image_id =
-            project.add_image("pages/page-1.png".to_string(), 100.0, 100.0);
+        let image_id = project.add_image("pages/page-1.png".to_string(), 100.0, 100.0);
         let quad = Quad {
             points: [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
         };
@@ -2010,8 +1973,8 @@ mod tests {
         let (en_id, _created) = project.create_profile_with_event("EN");
         let _selected = project.select_profile_with_event(en_id);
         if translated {
-            let _translated = project
-                .set_translation_with_event(ids[0], Some("first translated".to_string()));
+            let _translated =
+                project.set_translation_with_event(ids[0], Some("first translated".to_string()));
         }
         (project, ids)
     }
@@ -2023,8 +1986,8 @@ mod tests {
         let en = project.profiles.find_by_name("EN").expect("EN profile");
         let (es, _created) = project.create_profile_with_event("ES");
         let _selected = project.select_profile_with_event(es);
-        let _translated = project
-            .set_translation_with_event(ids[1], Some("second translated".to_string()));
+        let _translated =
+            project.set_translation_with_event(ids[1], Some("second translated".to_string()));
         let _selected = project.select_profile_with_event(en);
         (project, ids)
     }
@@ -2035,8 +1998,7 @@ mod tests {
     macro_rules! mount_tab {
         ($cx:expr, $auto_check_updates:expr) => {{
             $cx.update(crate::bootstrap::init_app);
-            let settings =
-                $cx.new(|_| SettingsState::new(custom_settings($auto_check_updates)));
+            let settings = $cx.new(|_| SettingsState::new(custom_settings($auto_check_updates)));
             let (tab, vcx) = $cx.add_window_view(|window, cx| {
                 AdvancedTab::new(window, cx, settings.clone(), UpdaterHandle::new())
             });
@@ -2138,8 +2100,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
-        let root: PathBuf =
-            std::env::temp_dir().join(format!("easyscanlate-advanced-test-{}-{nanos}", std::process::id()));
+        let root: PathBuf = std::env::temp_dir().join(format!(
+            "easyscanlate-advanced-test-{}-{nanos}",
+            std::process::id()
+        ));
         let folder = root.join("folder");
         let file = root.join("file.txt");
         std::fs::create_dir_all(&folder).expect("fixture folder");
@@ -2180,13 +2144,22 @@ mod tests {
             validation_message(PathValidation::Exists, PathExpectation::Folder),
             "Exists."
         );
-        assert!(validation_message(PathValidation::Missing, PathExpectation::Folder).contains("first use"));
+        assert!(
+            validation_message(PathValidation::Missing, PathExpectation::Folder)
+                .contains("first use")
+        );
         assert_eq!(
             validation_message(PathValidation::Missing, PathExpectation::File),
             "Not created yet."
         );
-        assert!(validation_message(PathValidation::WrongKind, PathExpectation::Folder).contains("not a folder"));
-        assert!(validation_message(PathValidation::WrongKind, PathExpectation::File).contains("not a file"));
+        assert!(
+            validation_message(PathValidation::WrongKind, PathExpectation::Folder)
+                .contains("not a folder")
+        );
+        assert!(
+            validation_message(PathValidation::WrongKind, PathExpectation::File)
+                .contains("not a file")
+        );
     }
 
     #[test]
@@ -2204,9 +2177,15 @@ mod tests {
         assert!(text.contains("config.toml"), "{text}");
         assert!(text.contains("models"), "{text}");
         assert!(text.contains("autosave"), "{text}");
-        assert!(text.contains("Check for updates on startup: true"), "{text}");
+        assert!(
+            text.contains("Check for updates on startup: true"),
+            "{text}"
+        );
         assert!(text.contains(".mmtl file association: false"), "{text}");
-        assert!(text.contains("Updates available in this build: false"), "{text}");
+        assert!(
+            text.contains("Updates available in this build: false"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2262,7 +2241,10 @@ mod tests {
     #[test]
     fn stub_copy_is_stable_for_by_id_dispatch() {
         assert_eq!(STUB_TITLE, "Advanced");
-        assert_eq!(STUB_DETAIL, "Advanced settings are edited on the Advanced tab.");
+        assert_eq!(
+            STUB_DETAIL,
+            "Advanced settings are edited on the Advanced tab."
+        );
     }
 
     #[gpui_kit::test]
@@ -2287,9 +2269,7 @@ mod tests {
         // Toggle handler flips the stored value exactly
         // once; repeating the same value persists nothing.
         vcx.update(|_window, cx| tab.update(cx, |tab, cx| tab.set_auto_check_updates(false, cx)));
-        assert!(
-            !settings.read_with(vcx, |state, _cx| state.settings().auto_check_updates)
-        );
+        assert!(!settings.read_with(vcx, |state, _cx| state.settings().auto_check_updates));
         assert_eq!(settings.read_with(vcx, |state, _cx| state.revision()), 1);
         vcx.update(|_window, cx| tab.update(cx, |tab, cx| tab.set_auto_check_updates(false, cx)));
         assert_eq!(
@@ -2303,7 +2283,10 @@ mod tests {
     fn sections_follow_the_navigation_tab(cx: &mut TestAppContext) {
         let (tab, _settings, vcx) = mount_tab!(cx, true);
         vcx.update(|window, cx| window.render_frame(cx));
-        assert!(vcx.debug_bounds(ADVANCED_SECTION_SELECTOR).is_some(), "paths section draws first");
+        assert!(
+            vcx.debug_bounds(ADVANCED_SECTION_SELECTOR).is_some(),
+            "paths section draws first"
+        );
         assert!(vcx.debug_bounds(UPDATES_CARD_SELECTOR).is_none());
 
         // Updates navigation lands on the Updates section.
@@ -2313,7 +2296,10 @@ mod tests {
         });
         assert!(changed);
         vcx.update(|window, cx| window.render_frame(cx));
-        assert!(vcx.debug_bounds(UPDATES_CARD_SELECTOR).is_some(), "updates card draws");
+        assert!(
+            vcx.debug_bounds(UPDATES_CARD_SELECTOR).is_some(),
+            "updates card draws"
+        );
         assert!(vcx.debug_bounds(ADVANCED_SECTION_SELECTOR).is_none());
 
         // Re-selecting Updates is a no-change; Advanced and
@@ -2332,14 +2318,21 @@ mod tests {
         vcx.update(|_window, cx| {
             changed = tab.update(cx, |tab, cx| tab.set_section(SettingsTab::General, cx));
         });
-        assert!(!changed, "other tabs normalize to the current Advanced section");
+        assert!(
+            !changed,
+            "other tabs normalize to the current Advanced section"
+        );
     }
 
     #[gpui_kit::test]
     fn path_rows_draw_with_validation(cx: &mut TestAppContext) {
         let (_tab, _settings, vcx) = mount_tab!(cx, true);
         vcx.update(|window, cx| window.render_frame(cx));
-        for selector in [MODELS_PATH_SELECTOR, AUTOSAVE_PATH_SELECTOR, CONFIG_PATH_SELECTOR] {
+        for selector in [
+            MODELS_PATH_SELECTOR,
+            AUTOSAVE_PATH_SELECTOR,
+            CONFIG_PATH_SELECTOR,
+        ] {
             assert!(vcx.debug_bounds(selector).is_some(), "{selector} must draw");
         }
     }
@@ -2761,8 +2754,7 @@ mod tests {
         // up, and the profile text arrives only through import.
         let (target_project, target_ids) = sample_project(false);
         assert_eq!(target_ids, ids, "fixture ids align across models");
-        let target =
-            vcx.update(|_window, cx| cx.new(|_| ProjectModel::new(target_project)));
+        let target = vcx.update(|_window, cx| cx.new(|_| ProjectModel::new(target_project)));
         vcx.update(|window, cx| {
             tab.update(cx, |tab, cx| {
                 tab.set_project(window, Some(target.clone()), cx);
@@ -2834,14 +2826,13 @@ mod tests {
         let es_id = model.read_with(vcx, |model, _cx| {
             model.project().profiles.find_by_name("ES").expect("ES")
         });
-        let description =
-            |vcx: &gpui_kit::VisualTestContext, tab: &Entity<AdvancedTab>| {
-                tab.read_with(vcx, |tab, cx| {
-                    let requested = tab.export_select.read(cx).selected_value().copied();
-                    let project = tab.project().expect("project").read(cx).project();
-                    transfer_export_summary(project, requested).1
-                })
-            };
+        let description = |vcx: &gpui_kit::VisualTestContext, tab: &Entity<AdvancedTab>| {
+            tab.read_with(vcx, |tab, cx| {
+                let requested = tab.export_select.read(cx).selected_value().copied();
+                let project = tab.project().expect("project").read(cx).project();
+                transfer_export_summary(project, requested).1
+            })
+        };
         let before = description(vcx, &tab);
         assert!(before.contains("\u{201c}EN\u{201d}"), "{before}");
         assert_eq!(
@@ -2880,7 +2871,10 @@ mod tests {
             "the explicit pick survives a model notification"
         );
         let after_notice = description(vcx, &tab);
-        assert!(after_notice.contains("\u{201c}ES\u{201d}"), "{after_notice}");
+        assert!(
+            after_notice.contains("\u{201c}ES\u{201d}"),
+            "{after_notice}"
+        );
 
         // The export action resolves the same picked profile.
         let dir = temp_dir("picked-profile");

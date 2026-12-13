@@ -80,12 +80,7 @@ impl RenderOnce for SegmentedGroup {
 /// tooltip and click handler. Active cells use the accent over the
 /// panel fill (the legacy selected segment); idle cells stay
 /// transparent so the group's `INPUT_BG` well shows through.
-pub(crate) fn segment_button(
-    id: &'static str,
-    active: bool,
-    enabled: bool,
-    cx: &App,
-) -> Button {
+pub(crate) fn segment_button(id: &'static str, active: bool, enabled: bool, cx: &App) -> Button {
     let foreground = if active {
         cx.theme().primary
     } else if !enabled {
@@ -142,40 +137,36 @@ mod tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let first = self.hits.clone();
             let second = self.hits.clone();
-            div()
-                .w(px(320.0))
-                .h(px(120.0))
-                .p(px(20.0))
-                .child(
-                    SegmentedGroup::new()
-                        .debug_selector(GROUP_SELECTOR)
-                        .child(
-                            div()
-                                .debug_selector(|| FIRST_SELECTOR.to_string())
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    segment_button("segmented-test-first", false, true, cx)
-                                        .w_full()
-                                        .on_click(move |_event, _window, _cx| {
-                                            first.borrow_mut().push(0);
-                                        }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .debug_selector(|| SECOND_SELECTOR.to_string())
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    segment_button("segmented-test-second", true, true, cx)
-                                        .w_full()
-                                        .on_click(move |_event, _window, _cx| {
-                                            second.borrow_mut().push(1);
-                                        }),
-                                ),
-                        ),
-                )
+            div().w(px(320.0)).h(px(120.0)).p(px(20.0)).child(
+                SegmentedGroup::new()
+                    .debug_selector(GROUP_SELECTOR)
+                    .child(
+                        div()
+                            .debug_selector(|| FIRST_SELECTOR.to_string())
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                segment_button("segmented-test-first", false, true, cx)
+                                    .w_full()
+                                    .on_click(move |_event, _window, _cx| {
+                                        first.borrow_mut().push(0);
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| SECOND_SELECTOR.to_string())
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                segment_button("segmented-test-second", true, true, cx)
+                                    .w_full()
+                                    .on_click(move |_event, _window, _cx| {
+                                        second.borrow_mut().push(1);
+                                    }),
+                            ),
+                    ),
+            )
         }
     }
 
@@ -210,8 +201,8 @@ mod tests {
             first_inset >= padding && first_inset <= padding + 1.5,
             "segment starts inside the 2px well padding and 1px border: {first_inset}"
         );
-        let actual_gap = f32::from(second.origin.x)
-            - (f32::from(first.origin.x) + f32::from(first.size.width));
+        let actual_gap =
+            f32::from(second.origin.x) - (f32::from(first.origin.x) + f32::from(first.size.width));
         assert!(
             (actual_gap - gap).abs() < 0.5,
             "segments are separated by the 2px group gap: {actual_gap}"

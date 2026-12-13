@@ -210,7 +210,12 @@ impl CrashReport {
 
     /// First line of the panic, capped for dialog titles / issue titles.
     fn short_message(&self) -> String {
-        let first = self.message.lines().next().unwrap_or("Unknown error").trim();
+        let first = self
+            .message
+            .lines()
+            .next()
+            .unwrap_or("Unknown error")
+            .trim();
         truncate_chars(first, 200)
     }
 
@@ -548,9 +553,16 @@ mod retest_tests {
         let body = dialog_body(&report, Some("/tmp/easyscanlate-crash-1.log"));
         assert!(body.contains("EasyScanlate crashed unexpectedly."));
         assert!(body.contains("boom"), "got: {body}");
-        assert!(body.contains("/tmp/easyscanlate-crash-1.log"), "got: {body}");
+        assert!(
+            body.contains("/tmp/easyscanlate-crash-1.log"),
+            "got: {body}"
+        );
         assert!(!body.contains(&"x".repeat(700)), "traceback not capped");
-        assert!(body.chars().count() < 2000, "body too long: {}", body.chars().count());
+        assert!(
+            body.chars().count() < 2000,
+            "body too long: {}",
+            body.chars().count()
+        );
     }
 
     #[test]
@@ -575,10 +587,8 @@ mod retest_tests {
 
     #[test]
     fn crash_log_write_roundtrips_in_a_scratch_dir() {
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-crash-retest-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-crash-retest-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch dir");
         let written = write_crash_log_to(&dir, 42, "hello crash log")
@@ -587,7 +597,10 @@ mod retest_tests {
             std::path::Path::new(&written).file_name().unwrap(),
             "easyscanlate-crash-42.log"
         );
-        assert_eq!(std::fs::read_to_string(&written).unwrap(), "hello crash log");
+        assert_eq!(
+            std::fs::read_to_string(&written).unwrap(),
+            "hello crash log"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

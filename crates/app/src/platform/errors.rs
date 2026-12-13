@@ -49,8 +49,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogFooter, DialogId};
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::{
-    AnyWindowHandle, App, ClipboardItem, InteractiveElement as _, ParentElement as _,
-    SharedString, Styled as _, Window, div, px,
+    AnyWindowHandle, App, ClipboardItem, InteractiveElement as _, ParentElement as _, SharedString,
+    Styled as _, Window, div, px,
 };
 
 /// Debug selector wrapping the dialog body text.
@@ -83,10 +83,7 @@ pub(crate) struct ErrorDialogSpec {
 }
 
 impl ErrorDialogSpec {
-    pub(crate) fn new(
-        title: impl Into<SharedString>,
-        message: impl Into<SharedString>,
-    ) -> Self {
+    pub(crate) fn new(title: impl Into<SharedString>, message: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
             message: message.into(),
@@ -302,10 +299,7 @@ fn dialog_window(cx: &App) -> Option<AnyWindowHandle> {
 }
 
 fn has_kit_root(window: &Window) -> bool {
-    window
-        .root::<gpui_kit::base::Root>()
-        .flatten()
-        .is_some()
+    window.root::<gpui_kit::base::Root>().flatten().is_some()
 }
 
 /// Once per opening (never in the builder): the stderr record
@@ -343,24 +337,25 @@ fn show_error_impl(
         // lives on a plain dialog button of the same weight as the
         // footer's other actions (no icon, exactly like legacy).
         let copy_on_click = copy_text.clone();
-        let mut footer = DialogFooter::new()
-            .child(
-                div()
-                    .debug_selector(|| ERROR_COPY_SELECTOR.to_string())
-                    .child(
-                        Button::new("platform-error-copy-details")
-                            .label(COPY_LABEL)
-                            .on_click(move |_event: &gpui_kit::ClickEvent,
-                                window: &mut Window,
-                                cx: &mut App| {
+        let mut footer = DialogFooter::new().child(
+            div()
+                .debug_selector(|| ERROR_COPY_SELECTOR.to_string())
+                .child(
+                    Button::new("platform-error-copy-details")
+                        .label(COPY_LABEL)
+                        .on_click(
+                            move |_event: &gpui_kit::ClickEvent,
+                                  window: &mut Window,
+                                  cx: &mut App| {
                                 cx.stop_propagation();
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     copy_on_click.clone(),
                                 ));
                                 window.push_notification("Error details copied", cx);
-                            }),
-                    ),
-            );
+                            },
+                        ),
+                ),
+        );
         if let Some(retry) = &retry_for_builder {
             let retry_click = retry.clone();
             let retry_label = retry.label.clone();
@@ -369,12 +364,12 @@ fn show_error_impl(
                     .debug_selector(|| ERROR_RETRY_SELECTOR.to_string())
                     .outline()
                     .label(retry_label)
-                    .on_click(move |_event: &gpui_kit::ClickEvent,
-                        window: &mut Window,
-                        cx: &mut App| {
-                        window.close_dialog(cx);
-                        (retry_click.action)(window, cx);
-                    }),
+                    .on_click(
+                        move |_event: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+                            window.close_dialog(cx);
+                            (retry_click.action)(window, cx);
+                        },
+                    ),
             );
         }
         footer = footer.child(
@@ -440,14 +435,16 @@ mod tests {
         );
         let long = spec_with_long_details();
         let copied = long.copy_text();
-        assert!(copied.contains(&"x".repeat(2000)), "copy text must be whole");
+        assert!(
+            copied.contains(&"x".repeat(2000)),
+            "copy text must be whole"
+        );
         assert!(copied.starts_with("Couldn't open the project"));
     }
 
     #[test]
     fn blank_details_and_blank_message_never_add_sections() {
-        let blank_details =
-            ErrorDialogSpec::new("Title", "Message").with_details("   ");
+        let blank_details = ErrorDialogSpec::new("Title", "Message").with_details("   ");
         assert_eq!(blank_details.copy_text(), "Title\n\nMessage");
         assert_eq!(blank_details.dialog_body(), "Message");
         let blank_message = ErrorDialogSpec::new("Title", "");
@@ -475,7 +472,10 @@ mod tests {
             "The load failed.".chars().count() + 2 + MAX_DIALOG_CHARS,
             "the cut keeps exactly MAX_DIALOG_CHARS chars after the whole message"
         );
-        assert!(shown.ends_with('…'), "the cut ends with the legacy ellipsis");
+        assert!(
+            shown.ends_with('…'),
+            "the cut ends with the legacy ellipsis"
+        );
     }
 
     #[test]
@@ -484,8 +484,7 @@ mod tests {
         // details body, so it must not consume the 900-char
         // long-form budget.
         let message = "m".repeat(MAX_DIALOG_CHARS + 120);
-        let spec = ErrorDialogSpec::new("Title", message.clone())
-            .with_details("C:/book.mmtl");
+        let spec = ErrorDialogSpec::new("Title", message.clone()).with_details("C:/book.mmtl");
         let body = spec.dialog_body();
         assert!(body.starts_with(&message), "the message line stays whole");
         assert!(
@@ -513,19 +512,14 @@ mod tests {
 
     #[test]
     fn short_body_is_verbatim_without_truncation_note() {
-        let spec = ErrorDialogSpec::new("Title", "Short message.")
-            .with_details("short details");
+        let spec = ErrorDialogSpec::new("Title", "Short message.").with_details("short details");
         assert_eq!(spec.dialog_body(), "Short message.\n\nshort details");
     }
 
     struct HostView;
 
     impl Render for HostView {
-        fn render(
-            &mut self,
-            _: &mut Window,
-            _: &mut Context<Self>,
-        ) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().size_full().child("host")
         }
     }
@@ -552,9 +546,7 @@ mod tests {
         use gpui_kit::WindowOptions;
         cx.update(crate::bootstrap::init_app);
         let opening = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(|_| HostView)
-            })
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| HostView))
         });
         cx.run_until_parked();
         let (handle, _view) = ready(opening).expect("host window opens");

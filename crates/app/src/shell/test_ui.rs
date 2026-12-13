@@ -156,9 +156,9 @@ impl Render for TestUiView {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::TestAppContext;
     use gpui_kit::component::TITLE_BAR_HEIGHT;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::TestAppContext;
 
     use super::{TEST_UI_PAGE_SELECTOR, TEST_UI_SELECTOR, TestUiView};
     use crate::bootstrap::init_app;
@@ -200,7 +200,11 @@ mod tests {
         // A post-construction mutation travels the event path
         // into this view's subscription.
         let first_entry = model.update(cx, |model, _cx| {
-            model.project().visible_entries().next().map(|entry| entry.id)
+            model
+                .project()
+                .visible_entries()
+                .next()
+                .map(|entry| entry.id)
         });
         let first_entry = first_entry.expect("fake entries exist");
         model.update(cx, |model, cx| {
@@ -217,9 +221,8 @@ mod tests {
     #[gpui_kit::test]
     fn shell_with_test_ui_flag_hosts_fake_tab(cx: &mut TestAppContext) {
         cx.update(init_app);
-        let (shell, cx) = cx.add_window_view(|window, cx| {
-            AppShell::new_with_test_ui(window, cx, startup(), true)
-        });
+        let (shell, cx) = cx
+            .add_window_view(|window, cx| AppShell::new_with_test_ui(window, cx, startup(), true));
         cx.update(|window, cx| window.render_frame(cx));
 
         assert!(shell.read_with(cx, |shell, _cx| shell.is_test_ui()));
@@ -257,14 +260,12 @@ mod tests {
     #[gpui_kit::test]
     fn shell_without_test_ui_flag_hosts_no_fake_tab(cx: &mut TestAppContext) {
         cx.update(init_app);
-        let (shell, cx) = cx.add_window_view(|window, cx| {
-            AppShell::new_with_test_ui(window, cx, startup(), false)
-        });
+        let (shell, cx) = cx
+            .add_window_view(|window, cx| AppShell::new_with_test_ui(window, cx, startup(), false));
         cx.update(|window, cx| window.render_frame(cx));
 
         assert!(!shell.read_with(cx, |shell, _cx| shell.is_test_ui()));
-        assert!(shell
-            .read_with(cx, |shell, _cx| shell.test_ui_view().is_none()));
+        assert!(shell.read_with(cx, |shell, _cx| shell.test_ui_view().is_none()));
         assert!(cx.debug_bounds(TEST_UI_PAGE_SELECTOR).is_none());
         assert!(cx.debug_bounds(TEST_UI_SELECTOR).is_none());
     }

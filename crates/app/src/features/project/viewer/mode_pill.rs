@@ -166,11 +166,11 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui_kit::{
-        AppContext as _, Context, IntoElement, Modifiers, MouseButton, ParentElement as _,
-        Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
-    };
     use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, IntoElement, Modifiers, MouseButton, ParentElement as _, Render,
+        Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
+    };
 
     use super::{
         MODE_PILL_GROUP_SELECTOR, MODE_PILL_SELECTOR, ModePill, mode_for_index, mode_index,
@@ -202,9 +202,7 @@ mod tests {
     }
 
     fn click_pill_segment(cx: &mut VisualTestContext, compare: bool) {
-        let bounds = cx
-            .debug_bounds(MODE_PILL_SELECTOR)
-            .expect("pill is drawn");
+        let bounds = cx.debug_bounds(MODE_PILL_SELECTOR).expect("pill is drawn");
         // Segments are centred halves of the pill (the
         // toolbar manual-group quarter precedent): the
         // left quarter is View, the right quarter Compare.
@@ -252,9 +250,7 @@ mod tests {
     fn mode_pill_reports_view_and_compare(cx: &mut TestAppContext) {
         cx.update(init_app);
         let (recorded, mut vcx) = mount(cx, CompareConfig::default());
-        let bounds = vcx
-            .debug_bounds(MODE_PILL_SELECTOR)
-            .expect("pill is drawn");
+        let bounds = vcx.debug_bounds(MODE_PILL_SELECTOR).expect("pill is drawn");
         assert!(
             f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0,
             "pill has positive size: {bounds:?}"

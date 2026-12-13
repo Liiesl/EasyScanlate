@@ -22,9 +22,10 @@ pub fn clear_interaction(app: &mut App) {
 /// on the same row within [`DOUBLE_CLICK_DELAY`] opens the project.
 pub fn handle_project_click(app: &mut App, path: String) -> Task<Message> {
     let now = Instant::now();
-    let is_double = app.home_last_click.as_ref().is_some_and(|(at, prev)| {
-        prev == &path && now.duration_since(*at) <= DOUBLE_CLICK_DELAY
-    });
+    let is_double = app
+        .home_last_click
+        .as_ref()
+        .is_some_and(|(at, prev)| prev == &path && now.duration_since(*at) <= DOUBLE_CLICK_DELAY);
 
     app.home_series_creating = None;
     app.home_series_name.clear();
@@ -73,11 +74,7 @@ pub fn handle_series_create_confirm(app: &mut App) -> Task<Message> {
 /// Reassigns `path` to `series` (`None` = standalone). The series index is a
 /// derived cache: update it immediately for the Home UI, and persist the tag
 /// into the `.mmtl` when the project is not currently open.
-pub fn handle_series_changed(
-    app: &mut App,
-    path: String,
-    series: Option<String>,
-) -> Task<Message> {
+pub fn handle_series_changed(app: &mut App, path: String, series: Option<String>) -> Task<Message> {
     app.home_last_click = None;
     app.home_series_creating = None;
     app.home_series_name.clear();
@@ -121,9 +118,6 @@ pub fn handle_series_persisted(
 ) -> Task<Message> {
     match result {
         Ok(()) => Task::none(),
-        Err(e) => super::error::show(
-            "Couldn't save the series tag",
-            format!("{path}\n{e}"),
-        ),
+        Err(e) => super::error::show("Couldn't save the series tag", format!("{path}\n{e}")),
     }
 }

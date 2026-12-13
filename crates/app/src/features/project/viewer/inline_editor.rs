@@ -67,8 +67,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::{
-    AnyElement, App, Bounds, Entity, Hsla, KeyDownEvent, MouseButton, Pixels, Styled as _,
-    Window, div, point, px, size,
+    AnyElement, App, Bounds, Entity, Hsla, KeyDownEvent, MouseButton, Pixels, Styled as _, Window,
+    div, point, px, size,
 };
 
 use super::compare::{CompareConfig, PaneKind};
@@ -210,8 +210,7 @@ pub fn editor_metrics(
         let mut shape = data.clone();
         shape.hide_text = false;
         let mut cache = TextCache::new();
-        if let Some(cached) =
-            shape_entry_text(&mut cache, &shape, box_img, scale, rem_size, window)
+        if let Some(cached) = shape_entry_text(&mut cache, &shape, box_img, scale, rem_size, window)
         {
             // Iced clamps the editor's fitted size to 8px
             // after fitting; keep the same floor and at
@@ -290,10 +289,7 @@ pub fn editor_layout(rect: Bounds<Pixels>, metrics: EditorMetrics) -> EditorLayo
     let centre = (f32::from(rect.size.height) - content_height).max(0.0) / 2.0;
     let text_top = f32::from(rect.origin.y) + centre;
     let bounds = Bounds {
-        origin: point(
-            px(f32::from(rect.origin.x) - pad),
-            px(text_top - pad),
-        ),
+        origin: point(px(f32::from(rect.origin.x) - pad), px(text_top - pad)),
         size: size(
             px(f32::from(rect.size.width) + pad + right_pad),
             px(content_height + pad * 2.0),
@@ -301,9 +297,8 @@ pub fn editor_layout(rect: Bounds<Pixels>, metrics: EditorMetrics) -> EditorLayo
     };
     // The textarea's own content is wider than the visible
     // box; the wrapper clips the surplus right padding.
-    let textarea_width = f32::from(rect.size.width)
-        + TEXTAREA_INTERNAL_PADDING_X * 2.0
-        + TEXTAREA_WRAP_COMPENSATION;
+    let textarea_width =
+        f32::from(rect.size.width) + TEXTAREA_INTERNAL_PADDING_X * 2.0 + TEXTAREA_WRAP_COMPENSATION;
     EditorLayout {
         bounds,
         textarea_bounds: Bounds {
@@ -368,10 +363,10 @@ pub fn render_overlay(
     // Absolute placement inside the visible box: the
     // textarea is wider than the box so its own soft-wrap
     // margin cannot narrow the entry's wrap width.
-    let textarea_left = f32::from(layout.textarea_bounds.origin.x)
-        - f32::from(layout.bounds.origin.x);
-    let textarea_top = f32::from(layout.textarea_bounds.origin.y)
-        - f32::from(layout.bounds.origin.y);
+    let textarea_left =
+        f32::from(layout.textarea_bounds.origin.x) - f32::from(layout.bounds.origin.x);
+    let textarea_top =
+        f32::from(layout.textarea_bounds.origin.y) - f32::from(layout.bounds.origin.y);
     let textarea = Textarea::new(&state)
         .xsmall()
         .appearance(false)
@@ -488,10 +483,7 @@ mod tests {
     /// of a stale one.
     #[test]
     fn rect_follows_scroll_and_second_page() {
-        let pages = vec![
-            page(0, vec![entry_data(1)]),
-            page(1, vec![entry_data(2)]),
-        ];
+        let pages = vec![page(0, vec![entry_data(1)]), page(1, vec![entry_data(2)])];
         let viewport = bounds(0.0, 0.0, 224.0, 300.0);
         // VW-02 flush layout: content width 224 - 10
         // scrollbar gutter = 214, so a 200px page scales
@@ -534,13 +526,7 @@ mod tests {
             "unknown entry has no rect"
         );
         assert_eq!(
-            editing_rect(
-                &pages,
-                None,
-                px(0.0),
-                CompareConfig::default(),
-                EntryId(1),
-            ),
+            editing_rect(&pages, None, px(0.0), CompareConfig::default(), EntryId(1),),
             None,
             "no measurement yet has no rect (overlay waits a frame)"
         );
@@ -577,9 +563,18 @@ mod tests {
             EntryId(1),
         )
         .expect("resized entry resolves");
-        assert!(approx(f32::from(resized.origin.x), 41.4), "resized x {resized:?}");
-        assert!(approx(f32::from(resized.origin.y), 82.8), "resized y {resized:?}");
-        assert!(approx(f32::from(resized.size.width), 207.0), "resized w {resized:?}");
+        assert!(
+            approx(f32::from(resized.origin.x), 41.4),
+            "resized x {resized:?}"
+        );
+        assert!(
+            approx(f32::from(resized.origin.y), 82.8),
+            "resized y {resized:?}"
+        );
+        assert!(
+            approx(f32::from(resized.size.width), 207.0),
+            "resized w {resized:?}"
+        );
     }
 
     /// Acceptance (pure, VW-10): Iced editor box
@@ -639,8 +634,9 @@ mod tests {
 
     fn model_with_entry(cx: &mut TestAppContext) -> (Entity<ProjectModel>, EntryId) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
-        let image_id =
-            model.update(cx, |model, cx| model.add_image("page.png", 200.0, 800.0, cx));
+        let image_id = model.update(cx, |model, cx| {
+            model.add_image("page.png", 200.0, 800.0, cx)
+        });
         let ids = model
             .update(cx, |model, cx| {
                 model.append_ocr_for_image(
@@ -694,7 +690,11 @@ mod tests {
     ) -> String {
         vcx.update(|_window, cx| {
             model.update(cx, |model, _cx| {
-                model.project().display_text_for(id).unwrap_or("").to_string()
+                model
+                    .project()
+                    .display_text_for(id)
+                    .unwrap_or("")
+                    .to_string()
             })
         })
     }
@@ -713,9 +713,7 @@ mod tests {
     /// to the viewer panel; VW-11 / Iced edit.rs key
     /// semantics).
     #[gpui_kit::test]
-    fn overlay_rect_follows_scroll_and_resize_then_ctrl_enter_commits(
-        cx: &mut TestAppContext,
-    ) {
+    fn overlay_rect_follows_scroll_and_resize_then_ctrl_enter_commits(cx: &mut TestAppContext) {
         let (model, id) = model_with_entry(cx);
         cx.update(init_app);
         let (panel, mut vcx) =
@@ -735,20 +733,14 @@ mod tests {
 
         assert_eq!(editing(vcx, &panel), Some(id), "overlay session open");
         let editor_state = edit_state(vcx, &panel);
-        let editor_focused = vcx.update(|window, cx| {
-            editor_state.read(cx).focus_handle(cx).is_focused(window)
-        });
+        let editor_focused =
+            vcx.update(|window, cx| editor_state.read(cx).focus_handle(cx).is_focused(window));
         assert!(editor_focused, "focus moved into the overlay editor");
 
         // VW-02: the page is flush at the panel origin and
         // only the 10px scrollbar gutter is reserved.
         let scale = (324.0 - 10.0) / 200.0;
-        let entry_rect = bounds(
-            20.0 * scale,
-            40.0 * scale,
-            100.0 * scale,
-            40.0 * scale,
-        );
+        let entry_rect = bounds(20.0 * scale, 40.0 * scale, 100.0 * scale, 40.0 * scale);
         // VW-10: the floating editor is a styled box, not
         // a stock Textarea: the fitted text sits on the
         // entry rect inside Iced's padding and border.
@@ -782,25 +774,37 @@ mod tests {
         // within a logical pixel.
         let close = |actual: f32, expected: f32| (actual - expected).abs() <= 1.0;
         assert!(
-            close(f32::from(overlay.origin.x), f32::from(layout.bounds.origin.x)),
+            close(
+                f32::from(overlay.origin.x),
+                f32::from(layout.bounds.origin.x)
+            ),
             "overlay x {} vs expected {}",
             f32::from(overlay.origin.x),
             f32::from(layout.bounds.origin.x)
         );
         assert!(
-            close(f32::from(overlay.origin.y), f32::from(layout.bounds.origin.y)),
+            close(
+                f32::from(overlay.origin.y),
+                f32::from(layout.bounds.origin.y)
+            ),
             "overlay y {} vs expected {}",
             f32::from(overlay.origin.y),
             f32::from(layout.bounds.origin.y)
         );
         assert!(
-            close(f32::from(overlay.size.width), f32::from(layout.bounds.size.width)),
+            close(
+                f32::from(overlay.size.width),
+                f32::from(layout.bounds.size.width)
+            ),
             "overlay w {} vs expected {}",
             f32::from(overlay.size.width),
             f32::from(layout.bounds.size.width)
         );
         assert!(
-            close(f32::from(overlay.size.height), f32::from(layout.bounds.size.height)),
+            close(
+                f32::from(overlay.size.height),
+                f32::from(layout.bounds.size.height)
+            ),
             "overlay h {} vs expected {}",
             f32::from(overlay.size.height),
             f32::from(layout.bounds.size.height)
@@ -816,25 +820,37 @@ mod tests {
             .read_with(vcx, |state, _cx| state.text_bounds())
             .expect("editor text laid out");
         assert!(
-            close(f32::from(text_box.origin.x), f32::from(layout.text_bounds.origin.x)),
+            close(
+                f32::from(text_box.origin.x),
+                f32::from(layout.text_bounds.origin.x)
+            ),
             "text x {} vs entry {}",
             f32::from(text_box.origin.x),
             f32::from(layout.text_bounds.origin.x)
         );
         assert!(
-            close(f32::from(text_box.origin.y), f32::from(layout.text_bounds.origin.y)),
+            close(
+                f32::from(text_box.origin.y),
+                f32::from(layout.text_bounds.origin.y)
+            ),
             "text y {} vs entry {}",
             f32::from(text_box.origin.y),
             f32::from(layout.text_bounds.origin.y)
         );
         assert!(
-            close(f32::from(text_box.size.width), f32::from(layout.text_bounds.size.width)),
+            close(
+                f32::from(text_box.size.width),
+                f32::from(layout.text_bounds.size.width)
+            ),
             "text viewport keeps the entry wrap width: {} vs {}",
             f32::from(text_box.size.width),
             f32::from(layout.text_bounds.size.width)
         );
         assert!(
-            close(f32::from(text_box.size.height), f32::from(layout.text_bounds.size.height)),
+            close(
+                f32::from(text_box.size.height),
+                f32::from(layout.text_bounds.size.height)
+            ),
             "text block height {} vs fitted {}",
             f32::from(text_box.size.height),
             f32::from(layout.text_bounds.size.height)
@@ -889,7 +905,9 @@ mod tests {
         vcx.simulate_resize(size(px(424.0), px(300.0)));
         draw(vcx);
         draw(vcx);
-        let settled = vcx.debug_bounds(selector(id)).expect("overlay after resize");
+        let settled = vcx
+            .debug_bounds(selector(id))
+            .expect("overlay after resize");
         let settled_scale = (424.0 - 10.0) / 200.0;
         let settled_rect = bounds(
             20.0 * settled_scale,
@@ -997,8 +1015,8 @@ mod tests {
         draw(vcx);
         draw(vcx);
 
-        let viewer_panel =
-            vcx.update(|_window, cx| editor.update(cx, |editor, _cx| editor.viewer_panel().clone()));
+        let viewer_panel = vcx
+            .update(|_window, cx| editor.update(cx, |editor, _cx| editor.viewer_panel().clone()));
         let viewer_state = viewer_state_of(vcx, &viewer_panel);
         let viewport = viewer_state
             .read_with(vcx, |state, _cx| state.viewport_bounds())
@@ -1062,7 +1080,11 @@ mod tests {
             "discard me",
             "Escape committed the draft"
         );
-        assert_eq!(editing(vcx, &viewer_panel), None, "session closed on commit");
+        assert_eq!(
+            editing(vcx, &viewer_panel),
+            None,
+            "session closed on commit"
+        );
         let panel_focused = vcx.update(|window, cx| {
             viewer_panel.update(cx, |panel, cx| panel.focus_handle(cx).is_focused(window))
         });

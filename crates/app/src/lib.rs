@@ -17,8 +17,8 @@
 //! suites name; widening is additive and changes no
 //! behavior of the shipped binary.
 
-pub mod bootstrap;
 pub(crate) mod bgra;
+pub mod bootstrap;
 pub mod crash;
 pub mod features;
 pub mod fonts;

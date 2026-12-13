@@ -154,16 +154,16 @@ pub(crate) mod segmented;
 // dispatch, #119 settings UI); allow dead code until then so the
 // check build stays warning-free without fake callers (same
 // seam as features::project in features/mod.rs).
+#[cfg(test)]
+mod engine_wiring_tests;
 pub(crate) mod services;
-pub(crate) mod update_dialog;
 pub(crate) mod settings_observer;
 mod state;
 pub(crate) mod tab_bar;
 pub(crate) mod test_ui;
-#[cfg(test)]
-mod engine_wiring_tests;
 pub(crate) mod theme;
 pub(crate) mod title_bar;
+pub(crate) mod update_dialog;
 pub(crate) mod window_state;
 
 use std::collections::VecDeque;
@@ -187,38 +187,38 @@ use crate::features::onboarding::{OnboardingEvent, OnboardingView};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dialog::DialogId;
 
-use crate::features::project::autosave::{
-    AutosaveFound, clear_autosave, clear_autosave_dir, find_fresher_autosave,
-    format_saved_at, load_autosave_project, now_unix, should_autosave, write_autosave,
-};
-use crate::features::project::commands::{ProjectCommandEvent, ProjectCommandPolicy};
-use crate::features::project::io::{
-    inpaint_save_payload, normalize_mmtl_path, record_opened, resolve_inpaint_payload,
-    save_project_to_disk,
-};
-use crate::features::project::page_cache::{InpaintLayerPixels, PageInpaintLayer};
-use crate::features::project::editor_view::ProjectEditor;
-use crate::features::project::engine_wiring::EngineWiring;
-use crate::features::project::model::ProjectModel;
-use crate::features::project::project_settings::project_title;
-use crate::features::project::runs::export::ExportOverlayState;
-use crate::features::settings_ui::{SettingsView, SettingsViewEvent};
-use crate::features::settings_ui::navigation::SettingsTab;
-use crate::platform::errors::{
-    ErrorDialogSpec, ErrorRetry, show_error_dialog_with_retry_on_active_window,
-};
-use crate::preflight::PreflightOutcome;
 use self::aurora::{AuroraBackdrop, AuroraCache, logical_size};
 use self::commands::ShellTabPolicy;
 use self::export_progress::ExportOverlay;
 use self::loading_splash::OpenSplash;
-use crate::platform::updater::UpdateFlow;
 use self::services::ShellServices;
 use self::settings_observer::SettingsObserver;
 use self::tab_bar::{DocumentTabId, DocumentTabSnapshot, ShellTabBar, ShellTabSelection};
 use self::test_ui::TestUiView;
 use self::theme::AuroraSettings;
 use self::title_bar::ShellTitleBar;
+use crate::features::project::autosave::{
+    AutosaveFound, clear_autosave, clear_autosave_dir, find_fresher_autosave, format_saved_at,
+    load_autosave_project, now_unix, should_autosave, write_autosave,
+};
+use crate::features::project::commands::{ProjectCommandEvent, ProjectCommandPolicy};
+use crate::features::project::editor_view::ProjectEditor;
+use crate::features::project::engine_wiring::EngineWiring;
+use crate::features::project::io::{
+    inpaint_save_payload, normalize_mmtl_path, record_opened, resolve_inpaint_payload,
+    save_project_to_disk,
+};
+use crate::features::project::model::ProjectModel;
+use crate::features::project::page_cache::{InpaintLayerPixels, PageInpaintLayer};
+use crate::features::project::project_settings::project_title;
+use crate::features::project::runs::export::ExportOverlayState;
+use crate::features::settings_ui::navigation::SettingsTab;
+use crate::features::settings_ui::{SettingsView, SettingsViewEvent};
+use crate::platform::errors::{
+    ErrorDialogSpec, ErrorRetry, show_error_dialog_with_retry_on_active_window,
+};
+use crate::platform::updater::UpdateFlow;
+use crate::preflight::PreflightOutcome;
 use state::{ActiveView, ShellState};
 
 /// Whether a stored onboarding flag/version pair counts as complete.
@@ -299,7 +299,12 @@ impl DocumentTab {
     /// (or the requested path while loading), derived through
     /// the one project_title helper (#121 legacy parity).
     fn title(&self, cx: &App) -> SharedString {
-        project_title(self.model.read(cx).mmtl_path().or(self.open_path.as_deref()))
+        project_title(
+            self.model
+                .read(cx)
+                .mmtl_path()
+                .or(self.open_path.as_deref()),
+        )
     }
 
     /// A tab is dirty when the model has unsaved changes or
@@ -307,8 +312,7 @@ impl DocumentTab {
     /// reached the model yet (issue #309): the close guard must
     /// never drop a style edit just because the model is clean.
     fn is_dirty(&self, cx: &App) -> bool {
-        self.model.read(cx).is_dirty()
-            || self.editor.read(cx).has_uncommitted_style_edits(cx)
+        self.model.read(cx).is_dirty() || self.editor.read(cx).has_uncommitted_style_edits(cx)
     }
 }
 
@@ -630,9 +634,9 @@ impl AppShell {
         let (ipc_bridge, ipc_task) = match ipc_listener {
             Some(mut listener) => {
                 let (bridge, rx) =
-                    crate::platform::single_instance::ListenerBridge::spawn(
-                        move || listener.poll(),
-                    );
+                    crate::platform::single_instance::ListenerBridge::spawn(move || {
+                        listener.poll()
+                    });
                 let task = cx.spawn(async move |this, cx| {
                     use std::sync::mpsc::TryRecvError;
                     loop {
@@ -738,10 +742,9 @@ impl AppShell {
         // Home OpenProject seam (P4-01): the shell reacts by
         // recording the path and hosting the editor; loading
         // the project itself is P4-02.
-        let home_subscription =
-            cx.subscribe(&home_view, |this, _home, event: &HomeEvent, cx| {
-                this.on_home_event(event, cx);
-            });
+        let home_subscription = cx.subscribe(&home_view, |this, _home, event: &HomeEvent, cx| {
+            this.on_home_event(event, cx);
+        });
         // ProjectEditor (P4-01, #120), built once here: the
         // DockArea needs the window. Under test-ui it wraps
         // the fake project model (the fake tab view still
@@ -753,12 +756,7 @@ impl AppShell {
         };
         let editor_translation_session = services.translation_session().clone();
         let project_editor = cx.new(|cx| {
-            ProjectEditor::new_with_session(
-                window,
-                editor_model,
-                editor_translation_session,
-                cx,
-            )
+            ProjectEditor::new_with_session(window, editor_model, editor_translation_session, cx)
         });
         // Install the shell's engine handoff (#250) on the boot
         // editor; document tabs get the same clone in
@@ -780,14 +778,15 @@ impl AppShell {
         // are routed by on_project_command_event (opens defer to
         // the pending-open funnel, #253); engine commands run
         // inside the editor through its wiring (#250).
-        let project_command_subscription =
-            cx.subscribe(&project_editor, |this, _editor, event: &ProjectCommandEvent, cx| {
+        let project_command_subscription = cx.subscribe(
+            &project_editor,
+            |this, _editor, event: &ProjectCommandEvent, cx| {
                 this.on_project_command_event(event, cx);
-            });
-        let project_observe_subscription =
-            cx.observe(&project_editor, |this, _editor, cx| {
-                this.refresh_menus(cx);
-            });
+            },
+        );
+        let project_observe_subscription = cx.observe(&project_editor, |this, _editor, cx| {
+            this.refresh_menus(cx);
+        });
         let mut shell_state = ShellState::new();
         if test_ui_enabled {
             // Start on the editor whose tab-bar entry is the
@@ -835,7 +834,8 @@ impl AppShell {
             &settings_view,
             |this, _view, event: &SettingsViewEvent, cx| {
                 if matches!(event, SettingsViewEvent::OnboardingReplay) {
-                    this.onboarding_view.update(cx, |wizard, cx| wizard.restart(cx));
+                    this.onboarding_view
+                        .update(cx, |wizard, cx| wizard.restart(cx));
                     this.refresh_menus(cx);
                     cx.notify();
                 }
@@ -1164,11 +1164,7 @@ impl AppShell {
     /// enters the same pending-open funnel as a Home/drop/CLI open and
     /// hosts the editor; Cancelled needs no shell state (the dialog
     /// already restored the New Project button focus).
-    fn on_new_project_event(
-        &mut self,
-        event: &NewProjectDialogEvent,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_new_project_event(&mut self, event: &NewProjectDialogEvent, cx: &mut Context<Self>) {
         match event {
             NewProjectDialogEvent::CreateRequested(request) => {
                 self.pending_project_creations.push_back(request.clone());
@@ -1199,11 +1195,7 @@ impl AppShell {
     /// an ExternalPaths drag is over the window. The event
     /// bounds are the root element's bounds; containment
     /// decides hover (drop_zone::on_drag_move parity).
-    fn on_app_drag_move(
-        &mut self,
-        event: &DragMoveEvent<ExternalPaths>,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_app_drag_move(&mut self, event: &DragMoveEvent<ExternalPaths>, cx: &mut Context<Self>) {
         let hovered = event.bounds.contains(&event.event.position);
         self.set_file_drop_hovered(hovered, cx);
     }
@@ -1383,9 +1375,11 @@ impl AppShell {
         let settings_view = self.settings_view.clone();
         settings_view.update(cx, |view, cx| view.close(window, cx));
         let normalized = crate::features::project::io::normalize_mmtl_path(&path);
-        if let Some(ix) = self.document_tabs.iter().position(|tab| {
-            tab.effective_path(cx).as_deref() == Some(normalized.as_path())
-        }) {
+        if let Some(ix) = self
+            .document_tabs
+            .iter()
+            .position(|tab| tab.effective_path(cx).as_deref() == Some(normalized.as_path()))
+        {
             // Mirror the io dedup side effects (status wording
             // and recents bump) on the existing tab model.
             let model = self.document_tabs[ix].model.clone();
@@ -1436,13 +1430,11 @@ impl AppShell {
         cx: &mut Context<Self>,
         open_path: Option<PathBuf>,
     ) -> usize {
-        let adopt_boot = self.document_tabs.is_empty()
-            && !self.is_test_ui()
-            && {
-                let boot_model = self.project_editor.read(cx).model().clone();
-                let boot = boot_model.read(cx);
-                boot.mmtl_path().is_none() && !boot.is_dirty()
-            };
+        let adopt_boot = self.document_tabs.is_empty() && !self.is_test_ui() && {
+            let boot_model = self.project_editor.read(cx).model().clone();
+            let boot = boot_model.read(cx);
+            boot.mmtl_path().is_none() && !boot.is_dirty()
+        };
         let (model, editor) = if adopt_boot {
             let editor = self.project_editor.clone();
             let model = editor.read(cx).model().clone();
@@ -1451,9 +1443,8 @@ impl AppShell {
             let model = cx.new(|_| ProjectModel::new(Project::new()));
             let session = self.services.translation_session().clone();
             let model_for_editor = model.clone();
-            let editor = cx.new(|cx| {
-                ProjectEditor::new_with_session(window, model_for_editor, session, cx)
-            });
+            let editor =
+                cx.new(|cx| ProjectEditor::new_with_session(window, model_for_editor, session, cx));
             (model, editor)
         };
         // Engine handoff (#250): every tab editor starts runs
@@ -1538,10 +1529,7 @@ impl AppShell {
             .map(|tab| tab.id)
             .collect();
         if !dirty.is_empty() {
-            self.begin_close_request(
-                close_guard::CloseRequest::Others { keep, dirty },
-                cx,
-            );
+            self.begin_close_request(close_guard::CloseRequest::Others { keep, dirty }, cx);
             return;
         }
         self.document_tabs.retain(|tab| tab.id == keep);
@@ -1635,14 +1623,7 @@ impl AppShell {
                 self.document_tabs
                     .iter()
                     .find(|tab| tab.id == *id)
-                    .map(|tab| {
-                        (
-                            *id,
-                            title.clone(),
-                            tab.model.clone(),
-                            tab.editor.clone(),
-                        )
-                    })
+                    .map(|tab| (*id, title.clone(), tab.model.clone(), tab.editor.clone()))
             })
             .collect();
         if targets.is_empty() {
@@ -1707,9 +1688,9 @@ impl AppShell {
                     continue;
                 };
                 let result = cx
-                    .background_spawn(async move {
-                        save_project_to_disk(&project, &payload, &dest)
-                    })
+                    .background_spawn(
+                        async move { save_project_to_disk(&project, &payload, &dest) },
+                    )
                     .await;
                 let applied = model_weak.update(cx, |m, cx| {
                     match &result {
@@ -1743,11 +1724,7 @@ impl AppShell {
     /// first error inline. Targets edited back to dirty while
     /// saving keep the dialog in Confirming instead of closing
     /// over fresh unsaved work.
-    fn finish_save_all(
-        &mut self,
-        failures: Vec<(SharedString, String)>,
-        cx: &mut Context<Self>,
-    ) {
+    fn finish_save_all(&mut self, failures: Vec<(SharedString, String)>, cx: &mut Context<Self>) {
         self._close_save_task = None;
         let Some(mut pending) = self.close_pending.take() else {
             return;
@@ -1768,9 +1745,7 @@ impl AppShell {
                 match &mut pending.request {
                     close_guard::CloseRequest::Window { dirty }
                     | close_guard::CloseRequest::All { dirty } => *dirty = remaining.clone(),
-                    close_guard::CloseRequest::Others { dirty, .. } => {
-                        *dirty = remaining.clone()
-                    }
+                    close_guard::CloseRequest::Others { dirty, .. } => *dirty = remaining.clone(),
                     close_guard::CloseRequest::Tab(_) => {}
                 }
                 pending.targets.retain(|(id, _)| remaining.contains(id));
@@ -1829,8 +1804,7 @@ impl AppShell {
             }
             close_guard::CloseRequest::Others { keep, .. } => {
                 self.document_tabs.retain(|tab| tab.id == keep);
-                self.active_document_ix =
-                    self.document_tabs.iter().position(|tab| tab.id == keep);
+                self.active_document_ix = self.document_tabs.iter().position(|tab| tab.id == keep);
                 self.refresh_menus(cx);
                 cx.notify();
             }
@@ -1972,11 +1946,11 @@ impl AppShell {
             }
         };
         if let Some((model, last)) = done {
-                model.update(cx, |m, cx| {
-                    if m.status().is_empty() || m.status().starts_with("Autosaved") {
-                        m.set_status(format!("Autosaved {}", format_saved_at(last)), cx);
-                    }
-                });
+            model.update(cx, |m, cx| {
+                if m.status().is_empty() || m.status().starts_with("Autosaved") {
+                    m.set_status(format!("Autosaved {}", format_saved_at(last)), cx);
+                }
+            });
         }
     }
 
@@ -2068,8 +2042,7 @@ impl AppShell {
                 .find(|tab| tab.id == id && !tab.is_dirty(cx))
                 .map(|tab| tab.title(cx));
             if let Some(title) = title {
-                self.autosave_prompt =
-                    Some(close_guard::AutosavePrompt::new(id, title, found));
+                self.autosave_prompt = Some(close_guard::AutosavePrompt::new(id, title, found));
                 return;
             }
         }
@@ -2253,8 +2226,7 @@ impl AppShell {
         if self.close_dialog_id.is_none()
             && let Some(entity) = cx.weak_entity().upgrade()
         {
-            self.close_dialog_id =
-                Some(close_guard::show_close_dialog(window, cx, entity));
+            self.close_dialog_id = Some(close_guard::show_close_dialog(window, cx, entity));
         }
     }
 
@@ -2318,8 +2290,7 @@ impl AppShell {
                 self.update_dialog_id.is_some(),
             ) {
                 let flow = self.update_flow.clone();
-                self.update_dialog_id =
-                    Some(update_dialog::show_update_dialog(window, cx, flow));
+                self.update_dialog_id = Some(update_dialog::show_update_dialog(window, cx, flow));
             } else if self.update_dialog_id.is_some()
                 && (!popup_requested || blockers.is_suppressed())
             {
@@ -2341,11 +2312,11 @@ impl AppShell {
             self.autosave_prompt = None;
             return;
         }
-        if self.autosave_prompt.is_some() && self.autosave_dialog_id.is_none()
+        if self.autosave_prompt.is_some()
+            && self.autosave_dialog_id.is_none()
             && let Some(entity) = cx.weak_entity().upgrade()
         {
-            self.autosave_dialog_id =
-                Some(close_guard::show_autosave_dialog(window, cx, entity));
+            self.autosave_dialog_id = Some(close_guard::show_autosave_dialog(window, cx, entity));
         }
     }
     fn active_document_id(&self) -> Option<DocumentTabId> {
@@ -2361,12 +2332,9 @@ impl AppShell {
         let Some(mut pending) = self.close_pending.take() else {
             return;
         };
-        let existing: Vec<DocumentTabId> =
-            self.document_tabs.iter().map(|tab| tab.id).collect();
+        let existing: Vec<DocumentTabId> = self.document_tabs.iter().map(|tab| tab.id).collect();
         if pending.request.retain_existing(&existing) {
-            pending
-                .targets
-                .retain(|(id, _)| existing.contains(id));
+            pending.targets.retain(|(id, _)| existing.contains(id));
             self.close_pending = Some(pending);
         }
     }
@@ -2513,9 +2481,7 @@ impl AppShell {
                 }
                 Err(error) => {
                     window.push_notification(
-                        Notification::error(format!(
-                            "Couldn't create the project: {error}"
-                        )),
+                        Notification::error(format!("Couldn't create the project: {error}")),
                         cx,
                     );
                 }
@@ -2589,11 +2555,7 @@ impl AppShell {
     /// dirty targets' titles for the dialog, replace any
     /// earlier pending request, and notify (the render-top
     /// pass opens the dialog where a Window is at hand).
-    fn begin_close_request(
-        &mut self,
-        request: close_guard::CloseRequest,
-        cx: &mut Context<Self>,
-    ) {
+    fn begin_close_request(&mut self, request: close_guard::CloseRequest, cx: &mut Context<Self>) {
         let targets = request
             .dirty_ids()
             .iter()
@@ -2696,11 +2658,7 @@ impl AppShell {
         } else {
             None
         };
-        let advanced_tab = self
-            .settings_view
-            .read(cx)
-            .advanced_tab()
-            .clone();
+        let advanced_tab = self.settings_view.read(cx).advanced_tab().clone();
         advanced_tab.update(cx, |tab, cx| {
             tab.set_project(window, project.clone(), cx);
         });
@@ -2840,16 +2798,14 @@ impl Render for AppShell {
             // New Project dialog form registers its own intake
             // listeners in its Root overlay tree (#107); those
             // drops never reach this root.
-            .on_drag_move(cx.listener(
-                |this, event: &DragMoveEvent<ExternalPaths>, _window, cx| {
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _window, cx| {
                     this.on_app_drag_move(event, cx);
-                },
-            ))
-            .on_drop(cx.listener(
-                |this, paths: &ExternalPaths, _window, cx| {
-                    this.on_app_drop_paths(paths.paths(), cx);
-                },
-            ))
+                }),
+            )
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
+                this.on_app_drop_paths(paths.paths(), cx);
+            }))
             .on_file_drop_exit(cx.listener(|this, _event, _window, cx| {
                 this.set_file_drop_hovered(false, cx);
             }))
@@ -2928,9 +2884,7 @@ mod tests {
     use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt as _;
 
-    use super::{
-        ActiveView, AppShell, ShellTabSelection, gated_view, is_onboarding_completed,
-    };
+    use super::{ActiveView, AppShell, ShellTabSelection, gated_view, is_onboarding_completed};
     use crate::bootstrap::init_app;
     use crate::preflight::PreflightOutcome;
 
@@ -2992,9 +2946,8 @@ mod tests {
         // Count notifications delivered to observers of the shell entity.
         let notifications = Rc::new(Cell::new(0usize));
         let seen = notifications.clone();
-        let _subscription = cx.update(|_window, cx| {
-            cx.observe(&shell, move |_entity, _cx| seen.set(seen.get() + 1))
-        });
+        let _subscription = cx
+            .update(|_window, cx| cx.observe(&shell, move |_entity, _cx| seen.set(seen.get() + 1)));
 
         shell.update(cx, |shell, cx| shell.set_active_view(ActiveView::Home, cx));
         cx.run_until_parked();
@@ -3010,7 +2963,9 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(notifications.get(), 1);
 
-        shell.update(cx, |shell, cx| shell.set_active_view(ActiveView::Editor, cx));
+        shell.update(cx, |shell, cx| {
+            shell.set_active_view(ActiveView::Editor, cx)
+        });
         cx.run_until_parked();
         assert_eq!(
             shell.read_with(cx, |shell, _cx| shell.active_view()),
@@ -3019,7 +2974,9 @@ mod tests {
         assert_eq!(notifications.get(), 2);
         cx.update(|window, cx| window.render_frame(cx));
 
-        shell.update(cx, |shell, cx| shell.set_active_view(ActiveView::Onboarding, cx));
+        shell.update(cx, |shell, cx| {
+            shell.set_active_view(ActiveView::Onboarding, cx)
+        });
         cx.run_until_parked();
         assert_eq!(
             shell.read_with(cx, |shell, _cx| shell.active_view()),
@@ -3043,17 +3000,14 @@ mod tests {
         let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
         cx.update(|window, cx| window.render_frame(cx));
 
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-shell-open-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-shell-open-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let file = dir.join("solo.mmtl");
         std::fs::write(&file, b"x").expect("temp project file");
         let path = file.to_string_lossy().to_string();
 
-        let editor_id =
-            shell.read_with(cx, |shell, _cx| shell.project_editor().entity_id());
+        let editor_id = shell.read_with(cx, |shell, _cx| shell.project_editor().entity_id());
         let home_view = shell.read_with(cx, |shell, _cx| shell.home_view.clone());
         let opened = home_view.update(cx, |home, cx| {
             home.open_project_path(&gpui_kit::SharedString::from(path.clone()), cx)
@@ -3090,13 +3044,13 @@ mod tests {
 
         cx.update(init_app);
         let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
-        shell.update(cx, |shell, cx| shell.set_onboarding_completed_override(true, cx));
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx)
+        });
         cx.update(|window, cx| window.render_frame(cx));
 
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-shell-splash-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-shell-splash-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let file = dir.join("pending.mmtl");
@@ -3137,9 +3091,8 @@ mod tests {
             "the splash leaves the title bar band interactive"
         );
         assert!(
-            (f32::from(scrim.origin.y) + f32::from(scrim.size.height)
-                - f32::from(viewport.height))
-            .abs()
+            (f32::from(scrim.origin.y) + f32::from(scrim.size.height) - f32::from(viewport.height))
+                .abs()
                 <= 1.0,
             "the scrim reaches the window bottom"
         );
@@ -3151,8 +3104,7 @@ mod tests {
         // The card is centered in the dimmed content area; the status
         // line paints inside it (top-left, legacy layout).
         let card_center = f32::from(card.origin.y) + f32::from(card.size.height) / 2.0;
-        let content_center =
-            f32::from(scrim.origin.y) + f32::from(scrim.size.height) / 2.0;
+        let content_center = f32::from(scrim.origin.y) + f32::from(scrim.size.height) / 2.0;
         assert!(
             (card_center - content_center).abs() <= 1.0,
             "the splash card is centered in the content area"
@@ -3210,10 +3162,8 @@ mod tests {
             shell.set_active_view(ActiveView::Editor, cx);
         });
 
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-shell-export-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-shell-export-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
 
@@ -3236,7 +3186,9 @@ mod tests {
             // Hold the in-flight state: drop the consumer task so the
             // producer's page results cannot finalize the run before
             // the Cancel click, keeping the interaction deterministic.
-            editor.export_run().update(cx, |run, _cx| run.hold_for_test());
+            editor
+                .export_run()
+                .update(cx, |run, _cx| run.hold_for_test());
         });
         vcx.update(|window, cx| window.render_frame(cx));
 
@@ -3322,10 +3274,8 @@ mod tests {
 
         // Home runs its picker; the scripted result stands in for the
         // native dialog so CI never opens one.
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-home-pick-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-home-pick-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
 
@@ -3422,10 +3372,8 @@ mod tests {
         let (mut vcx, shell) = open_shell_window(cx);
         vcx.update(|window, cx| window.render_frame(cx));
 
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-home-series-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-home-series-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("closed.mmtl");
@@ -3514,7 +3462,9 @@ mod tests {
 
         // Ctrl+O on tab A: the picker would return second_path
         // and its continuation requests the shell open it.
-        first_editor.update(cx, |editor, cx| editor.request_open_project_path(second_path, cx));
+        first_editor.update(cx, |editor, cx| {
+            editor.request_open_project_path(second_path, cx)
+        });
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
@@ -3542,7 +3492,9 @@ mod tests {
 
         // Picking A again (same path) dedups to the existing
         // tab: no third tab, A active again, edit intact.
-        first_editor.update(cx, |editor, cx| editor.request_open_project_path(first_path, cx));
+        first_editor.update(cx, |editor, cx| {
+            editor.request_open_project_path(first_path, cx)
+        });
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
@@ -3704,9 +3656,10 @@ mod tests {
             "the app mark sits inside the Home chip"
         );
         assert!(
-            selector_bounds(cx, super::tab_bar::document_tab_selector(
-                super::tab_bar::DocumentTabId(1)
-            ))
+            selector_bounds(
+                cx,
+                super::tab_bar::document_tab_selector(super::tab_bar::DocumentTabId(1))
+            )
             .is_none(),
             "no document tabs are drawn before any document opens"
         );
@@ -3731,9 +3684,10 @@ mod tests {
             Some(1)
         );
         assert!(
-            selector_bounds(cx, super::tab_bar::document_tab_selector(
-                super::tab_bar::DocumentTabId(1)
-            ))
+            selector_bounds(
+                cx,
+                super::tab_bar::document_tab_selector(super::tab_bar::DocumentTabId(1))
+            )
             .is_some(),
             "first document tab is drawn"
         );
@@ -3741,10 +3695,10 @@ mod tests {
         // Click the first document tab: its editor hosts and
         // that tab becomes the selection.
         let tab = selector_bounds(
-            cx, super::tab_bar::document_tab_selector(
-                super::tab_bar::DocumentTabId(1),
-            ))
-            .expect("first document tab is drawn");
+            cx,
+            super::tab_bar::document_tab_selector(super::tab_bar::DocumentTabId(1)),
+        )
+        .expect("first document tab is drawn");
         cx.simulate_mouse_down(tab.center(), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(tab.center(), MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
@@ -3813,10 +3767,10 @@ mod tests {
         // removes that (clean) tab without selecting it first.
         cx.update(|window, cx| window.render_frame(cx));
         let close = selector_bounds(
-            cx, super::tab_bar::document_tab_close_selector(
-                super::tab_bar::DocumentTabId(2),
-            ))
-            .expect("second document tab close button is drawn");
+            cx,
+            super::tab_bar::document_tab_close_selector(super::tab_bar::DocumentTabId(2)),
+        )
+        .expect("second document tab close button is drawn");
         cx.simulate_mouse_down(close.center(), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(close.center(), MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
@@ -3835,9 +3789,10 @@ mod tests {
         // reports the dirty state live from the model.
         cx.update(|window, cx| window.render_frame(cx));
         assert!(
-            selector_bounds(cx, super::tab_bar::document_tab_dirty_selector(
-                super::tab_bar::DocumentTabId(1)
-            ))
+            selector_bounds(
+                cx,
+                super::tab_bar::document_tab_dirty_selector(super::tab_bar::DocumentTabId(1))
+            )
             .is_none(),
             "clean tab shows no dirty dot"
         );
@@ -3850,9 +3805,10 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
         assert!(
-            selector_bounds(cx, super::tab_bar::document_tab_dirty_selector(
-                super::tab_bar::DocumentTabId(1)
-            ))
+            selector_bounds(
+                cx,
+                super::tab_bar::document_tab_dirty_selector(super::tab_bar::DocumentTabId(1))
+            )
             .is_some(),
             "dirty tab shows its dirty dot"
         );
@@ -3880,10 +3836,10 @@ mod tests {
             "Home entry fits a narrow window"
         );
         let tab = selector_bounds(
-            cx, super::tab_bar::document_tab_selector(
-                super::tab_bar::DocumentTabId(1),
-            ))
-            .expect("first document tab is drawn at narrow width");
+            cx,
+            super::tab_bar::document_tab_selector(super::tab_bar::DocumentTabId(1)),
+        )
+        .expect("first document tab is drawn at narrow width");
         assert_eq!(
             tab.size.width,
             super::tab_bar::TAB_CHIP_WIDTH,
@@ -3921,12 +3877,10 @@ mod tests {
         let home = cx
             .debug_bounds(super::tab_bar::HOME_ENTRY_SELECTOR)
             .expect("Home chip is drawn");
-        let inactive =
-            selector_bounds(cx, document_tab_selector(DocumentTabId(1)))
-                .expect("first document chip is drawn");
-        let active =
-            selector_bounds(cx, document_tab_selector(DocumentTabId(2)))
-                .expect("second document chip is drawn");
+        let inactive = selector_bounds(cx, document_tab_selector(DocumentTabId(1)))
+            .expect("first document chip is drawn");
+        let active = selector_bounds(cx, document_tab_selector(DocumentTabId(2)))
+            .expect("second document chip is drawn");
         for (name, bounds) in [("Home", home), ("inactive", inactive), ("active", active)] {
             assert_eq!(
                 bounds.size,
@@ -3968,7 +3922,10 @@ mod tests {
         });
         let radius = px(6.).scale(scale);
         assert_eq!(radii.top_left, radius, "top-left radius is the legacy 6px");
-        assert_eq!(radii.top_right, radius, "top-right radius is the legacy 6px");
+        assert_eq!(
+            radii.top_right, radius,
+            "top-right radius is the legacy 6px"
+        );
         assert_eq!(
             radii.bottom_left,
             px(0.).scale(scale),
@@ -4112,15 +4069,18 @@ mod tests {
             "the incomplete gate must host the wizard"
         );
         assert!(
-            vcx.debug_bounds(crate::features::onboarding::NEXT_SELECTOR).is_some(),
+            vcx.debug_bounds(crate::features::onboarding::NEXT_SELECTOR)
+                .is_some(),
             "the wizard is drawn"
         );
         assert!(
-            vcx.debug_bounds(super::title_bar::TITLE_BAR_CONTENT_SELECTOR).is_some(),
+            vcx.debug_bounds(super::title_bar::TITLE_BAR_CONTENT_SELECTOR)
+                .is_some(),
             "the title bar stays visible while setup is mandatory"
         );
         assert!(
-            vcx.debug_bounds(super::title_bar::SETTINGS_BUTTON_SELECTOR).is_none(),
+            vcx.debug_bounds(super::title_bar::SETTINGS_BUTTON_SELECTOR)
+                .is_none(),
             "the Settings gear is part of the strip row and hides with it while setup is mandatory"
         );
         assert!(
@@ -4143,11 +4103,13 @@ mod tests {
             "the tab strip returns once setup is complete"
         );
         assert!(
-            vcx.debug_bounds(super::tab_bar::HOME_ENTRY_SELECTOR).is_some(),
+            vcx.debug_bounds(super::tab_bar::HOME_ENTRY_SELECTOR)
+                .is_some(),
             "the Home entry is part of the restored strip"
         );
         assert!(
-            vcx.debug_bounds(super::title_bar::SETTINGS_BUTTON_SELECTOR).is_some(),
+            vcx.debug_bounds(super::title_bar::SETTINGS_BUTTON_SELECTOR)
+                .is_some(),
             "the Settings control still renders with the strip"
         );
     }
@@ -4230,9 +4192,7 @@ mod tests {
         cx: &mut gpui_kit::VisualTestContext,
         shell_focus: &gpui_kit::FocusHandle,
     ) {
-        cx.update(|window, cx| {
-            shell_focus.dispatch_action(&super::commands::NewTab, window, cx)
-        });
+        cx.update(|window, cx| shell_focus.dispatch_action(&super::commands::NewTab, window, cx));
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
     }
@@ -4307,7 +4267,9 @@ mod tests {
 
         // Clean close of the middle tab: it removes, and the
         // active tab (id 3) keeps selection at its shifted index.
-        shell.update(cx, |shell, cx| shell.close_document_tab(DocumentTabId(2), cx));
+        shell.update(cx, |shell, cx| {
+            shell.close_document_tab(DocumentTabId(2), cx)
+        });
         cx.run_until_parked();
         assert_eq!(
             shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
@@ -4373,7 +4335,9 @@ mod tests {
         );
 
         // A direct dirty close blocks the same way.
-        shell.update(cx, |shell, cx| shell.close_document_tab(DocumentTabId(4), cx));
+        shell.update(cx, |shell, cx| {
+            shell.close_document_tab(DocumentTabId(4), cx)
+        });
         cx.run_until_parked();
         assert_eq!(
             shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
@@ -4457,8 +4421,11 @@ mod tests {
         );
         for raw in 1..=6u64 {
             assert!(
-                selector_bounds(cx, super::tab_bar::document_tab_selector(DocumentTabId(raw)))
-                    .is_some(),
+                selector_bounds(
+                    cx,
+                    super::tab_bar::document_tab_selector(DocumentTabId(raw))
+                )
+                .is_some(),
                 "document tab {raw} is drawn at default width"
             );
         }
@@ -4472,8 +4439,7 @@ mod tests {
             f32::from(home.origin.x) + f32::from(home.size.width) <= 220.0,
             "Home entry fits a narrow window with many tabs"
         );
-        let first =
-            selector_bounds(cx, super::tab_bar::document_tab_selector(DocumentTabId(1)))
+        let first = selector_bounds(cx, super::tab_bar::document_tab_selector(DocumentTabId(1)))
             .expect("first document tab is drawn at narrow width");
         assert_eq!(
             first.size.width,
@@ -4547,8 +4513,7 @@ mod tests {
             settings_view.read_with(cx, |view, _cx| view.is_open()),
             "Settings button must open the settings dialog"
         );
-        let search_input =
-            settings_view.read_with(cx, |view, _cx| view.search().input().clone());
+        let search_input = settings_view.read_with(cx, |view, _cx| view.search().input().clone());
         vcx.update(|window, cx| {
             assert!(
                 search_input.read(cx).focus_handle(cx).is_focused(window),
@@ -4658,9 +4623,7 @@ mod tests {
     /// so its export/import actions always act on the project
     /// the editor is showing (Home/Onboarding pass None).
     #[gpui_kit::test]
-    fn settings_open_wires_the_active_project_into_the_advanced_tab(
-        cx: &mut TestAppContext,
-    ) {
+    fn settings_open_wires_the_active_project_into_the_advanced_tab(cx: &mut TestAppContext) {
         cx.update(init_app);
         let (mut vcx, shell) = open_shell_window(cx);
         vcx.update(|window, cx| window.render_frame(cx));
@@ -4679,8 +4642,7 @@ mod tests {
             settings_view.read_with(cx, |view, _cx| view.is_open()),
             "settings dialog opens through Root"
         );
-        let advanced = settings_view
-            .read_with(cx, |view, _cx| view.advanced_tab().clone());
+        let advanced = settings_view.read_with(cx, |view, _cx| view.advanced_tab().clone());
         assert_eq!(
             advanced.read_with(cx, |tab, _cx| tab
                 .project()
@@ -4734,9 +4696,7 @@ mod tests {
     /// retained Manage Models dialog instead of dropping the
     /// footer action.
     #[gpui_kit::test]
-    fn manage_models_request_opens_settings_and_the_nested_dialog(
-        cx: &mut TestAppContext,
-    ) {
+    fn manage_models_request_opens_settings_and_the_nested_dialog(cx: &mut TestAppContext) {
         use crate::features::project::panels::results::ResultsPanelEvent;
 
         cx.update(init_app);
@@ -4746,8 +4706,7 @@ mod tests {
         create_document_tab(&mut vcx, &shell_focus);
         let editor = shell.read_with(&vcx, |shell, _cx| shell.active_project_editor().clone());
         let settings_view = shell.read_with(&vcx, |shell, _cx| shell.settings_view.clone());
-        let manage_models =
-            settings_view.read_with(&vcx, |view, _cx| view.manage_models().clone());
+        let manage_models = settings_view.read_with(&vcx, |view, _cx| view.manage_models().clone());
         assert!(!settings_view.read_with(&vcx, |view, _cx| view.is_open()));
 
         let results = editor.read_with(&vcx, |editor, _cx| editor.results_panel().clone());
@@ -4798,15 +4757,16 @@ mod tests {
 
         cx.update(init_app);
         let (mut vcx, shell) = open_shell_window(cx);
-        shell.update(cx, |shell, cx| shell.set_onboarding_completed_override(true, cx));
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx)
+        });
         vcx.update(|window, cx| window.render_frame(cx));
         assert_eq!(
             shell.read_with(cx, |shell, _cx| shell.gated_active_view()),
             ActiveView::Home
         );
         let settings_view = shell.read_with(cx, |shell, _cx| shell.settings_view.clone());
-        let manage_models =
-            settings_view.read_with(cx, |view, _cx| view.manage_models().clone());
+        let manage_models = settings_view.read_with(cx, |view, _cx| view.manage_models().clone());
 
         // The check finds an update while Settings is up: the popup
         // stays hidden instead of stacking over the modal.
@@ -4851,7 +4811,9 @@ mod tests {
 
         // Later dismisses it; New Project then blocks the next find.
         shell.update(cx, |shell, cx| {
-            shell.update_flow.update(cx, |flow, cx| flow.dismiss_popup(cx));
+            shell
+                .update_flow
+                .update(cx, |flow, cx| flow.dismiss_popup(cx));
         });
         settle_dialog(&mut vcx, cx);
         assert!(!update_popup_drawn(&mut vcx));
@@ -4859,11 +4821,18 @@ mod tests {
         let new_project = vcx
             .debug_bounds(crate::features::home::sidebar::NEW_PROJECT_BUTTON_ID)
             .expect("New Project button is drawn on Home");
-        vcx.simulate_mouse_down(new_project.center(), MouseButton::Left, Modifiers::default());
-        vcx.simulate_mouse_up(new_project.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_down(
+            new_project.center(),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        vcx.simulate_mouse_up(
+            new_project.center(),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
         settle_dialog(&mut vcx, cx);
-        let new_project_dialog =
-            shell.read_with(cx, |shell, _cx| shell.new_project_dialog.clone());
+        let new_project_dialog = shell.read_with(cx, |shell, _cx| shell.new_project_dialog.clone());
         assert!(
             new_project_dialog.read_with(cx, |dialog, _cx| dialog.is_open()),
             "the New Project dialog opens from the Home sidebar"
@@ -4900,13 +4869,13 @@ mod tests {
 
         cx.update(init_app);
         let (mut vcx, shell) = open_shell_window(cx);
-        shell.update(cx, |shell, cx| shell.set_onboarding_completed_override(true, cx));
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx)
+        });
         vcx.update(|window, cx| window.render_frame(cx));
 
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-dl06-loading-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-dl06-loading-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let file = dir.join("pending.mmtl");
@@ -4964,10 +4933,8 @@ mod tests {
             shell.set_active_view(ActiveView::Editor, cx);
         });
 
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-dl06-export-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-dl06-export-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
 
@@ -4987,7 +4954,9 @@ mod tests {
                 .expect("manual export starts");
             // Hold the run so page failures cannot finalize it
             // before the assertion.
-            editor.export_run().update(cx, |run, _cx| run.hold_for_test());
+            editor
+                .export_run()
+                .update(cx, |run, _cx| run.hold_for_test());
         });
         vcx.update(|window, cx| window.render_frame(cx));
         assert!(vcx.debug_bounds(EXPORT_CARD_SELECTOR).is_some());
@@ -5032,10 +5001,7 @@ mod tests {
         let model = shell
             .read_with(cx, |shell, _cx| shell.document_tab_model(0))
             .expect("tab model exists");
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-guard-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("easyscanlate-guard-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let mmtl = dir.join("chapter.mmtl");
@@ -5049,10 +5015,9 @@ mod tests {
             Some(DocumentTabId(1))
         );
         assert!(
-            shell
-                .read_with(cx, |shell, _cx| shell
-                    .close_pending()
-                    .is_some_and(|p| p.request.is_window())),
+            shell.read_with(cx, |shell, _cx| shell
+                .close_pending()
+                .is_some_and(|p| p.request.is_window())),
             "window close records a Window request"
         );
 
@@ -5068,7 +5033,9 @@ mod tests {
             "cancel keeps the dirty tab"
         );
 
-        shell.update(cx, |shell, cx| shell.close_document_tab(DocumentTabId(1), cx));
+        shell.update(cx, |shell, cx| {
+            shell.close_document_tab(DocumentTabId(1), cx)
+        });
         cx.run_until_parked();
         assert_eq!(
             shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
@@ -5128,10 +5095,8 @@ mod tests {
             (image_id, ids[0])
         });
         let editor = shell.read_with(cx, |shell, _cx| shell.project_editor().clone());
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-style-guard-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-style-guard-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         model.update(cx, |model, cx| {
             model.mark_saved(dir.join("chapter.mmtl"), cx);
@@ -5184,17 +5149,16 @@ mod tests {
         let model = shell
             .read_with(cx, |shell, _cx| shell.document_tab_model(0))
             .expect("tab model exists");
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-saveall-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("easyscanlate-saveall-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let mmtl = dir.join("chapter.mmtl");
         model.update(cx, |m, cx| m.mark_saved(mmtl.clone(), cx));
         mark_document_dirty(&model, cx);
 
-        shell.update(cx, |shell, cx| shell.close_document_tab(DocumentTabId(1), cx));
+        shell.update(cx, |shell, cx| {
+            shell.close_document_tab(DocumentTabId(1), cx)
+        });
         shell.update(cx, |shell, cx| shell.confirm_save_all(cx));
         cx.run_until_parked();
 
@@ -5231,10 +5195,8 @@ mod tests {
         let model = shell
             .read_with(cx, |shell, _cx| shell.document_tab_model(0))
             .expect("tab model exists");
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-savefail-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-savefail-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         // Parent dir does not exist: the save must fail.
@@ -5242,7 +5204,9 @@ mod tests {
         model.update(cx, |m, cx| m.mark_saved(mmtl.clone(), cx));
         mark_document_dirty(&model, cx);
 
-        shell.update(cx, |shell, cx| shell.close_document_tab(DocumentTabId(1), cx));
+        shell.update(cx, |shell, cx| {
+            shell.close_document_tab(DocumentTabId(1), cx)
+        });
         shell.update(cx, |shell, cx| shell.confirm_save_all(cx));
         cx.run_until_parked();
 
@@ -5256,8 +5220,7 @@ mod tests {
             "failed save keeps dirty"
         );
         assert!(
-            model
-                .read_with(cx, |m, _cx| m.status().starts_with("Save failed:")),
+            model.read_with(cx, |m, _cx| m.status().starts_with("Save failed:")),
             "failure reports on the model status"
         );
         assert!(
@@ -5348,10 +5311,7 @@ mod tests {
         let model = shell
             .read_with(cx, |shell, _cx| shell.document_tab_model(0))
             .expect("tab model exists");
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-winsave-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("easyscanlate-winsave-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let mmtl = dir.join("chapter.mmtl");
@@ -5377,10 +5337,7 @@ mod tests {
         // Either way pending cleared + file saved (asserted
         // above) proves the clean Save All completion ran.
         let staged = shell.read_with(cx, |shell, _cx| {
-            shell
-                .ready_close
-                .as_ref()
-                .is_some_and(|r| r.is_window())
+            shell.ready_close.as_ref().is_some_and(|r| r.is_window())
         });
         let executed = shell.read_with(cx, |shell, _cx| shell.close_dialog_id.is_none());
         assert!(
@@ -5404,9 +5361,7 @@ mod tests {
         use gpui_kit::component::ActiveTheme as _;
 
         use super::tab_bar::DocumentTabId;
-        use crate::features::project::autosave::{
-            AutosaveFound, write_autosave_in_root,
-        };
+        use crate::features::project::autosave::{AutosaveFound, write_autosave_in_root};
 
         cx.update(init_app);
         let (mut vcx, shell) = open_shell_window(cx);
@@ -5416,10 +5371,8 @@ mod tests {
         let model = shell
             .read_with(cx, |shell, _cx| shell.document_tab_model(0))
             .expect("tab model exists");
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-autoprompt-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-autoprompt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let mmtl = dir.join("chapter.mmtl");
@@ -5511,8 +5464,7 @@ mod tests {
             "recovered work is unsaved (dirty)"
         );
         assert!(
-            model
-                .read_with(cx, |m, _cx| m.status().starts_with("Loaded autosave from")),
+            model.read_with(cx, |m, _cx| m.status().starts_with("Loaded autosave from")),
             "legacy recovery status"
         );
         assert!(
@@ -5539,8 +5491,7 @@ mod tests {
         );
         assert!(!backup_dir.exists(), "discard deletes the backup");
         assert!(
-            model
-                .read_with(cx, |m, _cx| m.status().as_str() == "Autosave discarded."),
+            model.read_with(cx, |m, _cx| m.status().as_str() == "Autosave discarded."),
             "discard notes the tab status"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -5604,7 +5555,9 @@ mod tests {
 
         let layers = cache
             .read_with(cx, |cache, _cx| {
-                cache.get(image_id).map(|entry| entry.inpaint_layers().to_vec())
+                cache
+                    .get(image_id)
+                    .map(|entry| entry.inpaint_layers().to_vec())
             })
             .expect("page entry survives recovery");
         assert_eq!(layers.len(), 1, "recovered pixels land in the cache");
@@ -5626,9 +5579,7 @@ mod tests {
     /// window) survive. Real open_window like the settings
     /// dialog test - add_window_view has no Root layer.
     #[gpui_kit::test]
-    fn close_dialog_opens_on_dirty_window_close_and_cancel_keeps_tab(
-        cx: &mut TestAppContext,
-    ) {
+    fn close_dialog_opens_on_dirty_window_close_and_cancel_keeps_tab(cx: &mut TestAppContext) {
         use gpui_kit::AppContext as _;
         use gpui_kit::component::ActiveTheme as _;
         use gpui_kit::{Modifiers, MouseButton, VisualTestContext, WindowOptions};
@@ -5672,10 +5623,7 @@ mod tests {
         });
         cx.run_until_parked();
 
-        assert!(
-            !vcx.simulate_close(),
-            "dirty window close must block"
-        );
+        assert!(!vcx.simulate_close(), "dirty window close must block");
         vcx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
         vcx.update(|window, cx| window.render_frame(cx));
@@ -5914,10 +5862,8 @@ mod tests {
         let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(window, cx, startup()));
         cx.update(|window, cx| window.render_frame(cx));
 
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-shell-drop-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-shell-drop-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let file = dir.join("dropped.mmtl");
@@ -5990,10 +5936,8 @@ mod tests {
         assert!(shell.read_with(cx, |shell, _cx| shell._ipc_task.is_none()));
         assert!(shell.read_with(cx, |shell, _cx| shell._ipc_bridge.is_none()));
 
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-shell-ipc-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-shell-ipc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let file = dir.join("forwarded.mmtl");
@@ -6006,9 +5950,7 @@ mod tests {
         // would already consume it).
         shell.update(cx, |shell, cx| {
             shell.apply_ipc_forward(
-                crate::platform::single_instance::parse_forwarded(&[
-                    "junk.txt".to_string(),
-                ]),
+                crate::platform::single_instance::parse_forwarded(&["junk.txt".to_string()]),
                 cx,
             );
             assert!(shell.ipc_focus_requested, "apply must stage activation");
@@ -6042,9 +5984,9 @@ mod tests {
         // alongside is consumed by the same pass.
         shell.update(cx, |shell, cx| {
             shell.apply_ipc_forward(
-                crate::platform::single_instance::parse_forwarded(&[
-                    file.to_string_lossy().into_owned(),
-                ]),
+                crate::platform::single_instance::parse_forwarded(&[file
+                    .to_string_lossy()
+                    .into_owned()]),
                 cx,
             );
         });
@@ -6073,9 +6015,7 @@ mod tests {
     /// button's handler body); the background creation and tab load
     /// then settle through the shell's render-top passes.
     #[gpui_kit::test]
-    fn new_project_button_creates_saves_and_opens_a_project_tab(
-        cx: &mut TestAppContext,
-    ) {
+    fn new_project_button_creates_saves_and_opens_a_project_tab(cx: &mut TestAppContext) {
         use std::path::{Path, PathBuf};
 
         use gpui_kit::{Modifiers, MouseButton};
@@ -6117,10 +6057,8 @@ mod tests {
             "the retained dialog must open from the sidebar button"
         );
 
-        let dir = std::env::temp_dir().join(format!(
-            "easyscanlate-new-project-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("easyscanlate-new-project-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         write_png(&dir.join("1.png"));
@@ -6128,10 +6066,8 @@ mod tests {
 
         // Fill the form: name + typed source folder, then the same
         // Load path intake the dialog button runs.
-        let name_input =
-            dialog.read_with(cx, |dialog, _cx| dialog.inputs().name().clone());
-        let path_input =
-            dialog.read_with(cx, |dialog, _cx| dialog.inputs().path().clone());
+        let name_input = dialog.read_with(cx, |dialog, _cx| dialog.inputs().name().clone());
+        let path_input = dialog.read_with(cx, |dialog, _cx| dialog.inputs().path().clone());
         let folder = dir.to_string_lossy().into_owned();
         // Unique per process so a persisted project name on a
         // developer machine cannot trip the duplicate-name check.
@@ -6193,11 +6129,7 @@ mod tests {
             .read_with(cx, |shell, _cx| shell.document_tab_id(0))
             .expect("document tab exists");
         assert!(
-            selector_bounds(
-                &mut vcx,
-                super::tab_bar::document_tab_selector(tab_id)
-            )
-            .is_some(),
+            selector_bounds(&mut vcx, super::tab_bar::document_tab_selector(tab_id)).is_some(),
             "the project tab is drawn in the tab bar"
         );
         let model = shell
@@ -6226,9 +6158,7 @@ mod tests {
     /// handed to the shell, which closes the dialog and opens the
     /// project through the document-tab funnel.
     #[gpui_kit::test]
-    fn new_project_cancel_restores_focus_and_dropped_project_opens_tab(
-        cx: &mut TestAppContext,
-    ) {
+    fn new_project_cancel_restores_focus_and_dropped_project_opens_tab(cx: &mut TestAppContext) {
         use gpui_kit::{Modifiers, MouseButton};
 
         cx.update(init_app);
@@ -6321,9 +6251,7 @@ mod tests {
     /// Settings dialog closes, the gate hosts the wizard again and
     /// the retained wizard restarts at Welcome.
     #[gpui_kit::test]
-    fn setup_wizard_replay_closes_settings_and_restarts_onboarding(
-        cx: &mut TestAppContext,
-    ) {
+    fn setup_wizard_replay_closes_settings_and_restarts_onboarding(cx: &mut TestAppContext) {
         use crate::features::onboarding::state::OnboardingStep;
 
         cx.update(init_app);
@@ -6340,8 +6268,7 @@ mod tests {
             let _ = state.update(
                 |s| {
                     s.onboarding_completed = true;
-                    s.onboarding_version =
-                        easyscanlate_settings::CURRENT_ONBOARDING_VERSION;
+                    s.onboarding_version = easyscanlate_settings::CURRENT_ONBOARDING_VERSION;
                 },
                 cx,
             );
@@ -6364,9 +6291,7 @@ mod tests {
 
         // Click the real card button in the retained General tab.
         let bounds = vcx
-            .debug_bounds(
-                crate::features::settings_ui::tabs::general::SETUP_WIZARD_BUTTON_SELECTOR,
-            )
+            .debug_bounds(crate::features::settings_ui::tabs::general::SETUP_WIZARD_BUTTON_SELECTOR)
             .expect("the Setup Wizard card is drawn in Settings → General");
         vcx.simulate_mouse_down(
             bounds.center(),

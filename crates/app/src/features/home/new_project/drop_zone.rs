@@ -119,10 +119,7 @@ pub(crate) fn on_drag_move(
 
 /// File-drop-exit handler: the platform drag left the window
 /// while hovering the dialog; clear the highlight.
-pub(crate) fn on_file_drop_exit(
-    dialog: &mut NewProjectDialog,
-    cx: &mut Context<NewProjectDialog>,
-) {
+pub(crate) fn on_file_drop_exit(dialog: &mut NewProjectDialog, cx: &mut Context<NewProjectDialog>) {
     set_drop_hovered(dialog, false, cx);
 }
 
@@ -211,10 +208,7 @@ mod tests {
         );
         // Images win over projects in a mixed drop.
         assert_eq!(
-            classify_dropped_paths(&[
-                PathBuf::from("a/book.mmtl"),
-                PathBuf::from("a/1.png"),
-            ]),
+            classify_dropped_paths(&[PathBuf::from("a/book.mmtl"), PathBuf::from("a/1.png"),]),
             DroppedClassification::Images(vec![PathBuf::from("a/1.png")])
         );
         assert_eq!(
@@ -259,7 +253,11 @@ mod tests {
 
     fn setup<'a>(
         cx: &'a mut TestAppContext,
-    ) -> (Entity<NewProjectDialog>, Entity<Recorder>, &'a mut VisualTestContext) {
+    ) -> (
+        Entity<NewProjectDialog>,
+        Entity<Recorder>,
+        &'a mut VisualTestContext,
+    ) {
         cx.update(crate::bootstrap::init_app);
         let (dialog, cx) = cx.add_window_view(|window, cx| {
             NewProjectDialog::new(window, cx, Vec::new(), Vec::new())

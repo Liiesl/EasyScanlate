@@ -47,7 +47,7 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as
 use gpui_kit::component::{Sizable as _, h_flex};
 use gpui_kit::{
     App, Bounds, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
-    RenderOnce, Rems, Size, StatefulInteractiveElement as _, Styled, Window, div, point, px, rems,
+    Rems, RenderOnce, Size, StatefulInteractiveElement as _, Styled, Window, div, point, px, rems,
 };
 
 use super::hit_test::TOOLBAR_GAP;
@@ -279,9 +279,7 @@ impl RenderOnce for EntryToolbar {
             .children(
                 EntryToolbarButton::ALL
                     .into_iter()
-                    .filter(move |button| {
-                        *button != EntryToolbarButton::Revert || show_revert
-                    })
+                    .filter(move |button| *button != EntryToolbarButton::Revert || show_revert)
                     .map(|button| {
                         Self::render_button(button, self.entry, handler.clone(), rem, cx)
                     }),
@@ -408,11 +406,11 @@ mod tests {
     use std::rc::Rc;
 
     use easyscanlate_model::{EntryId, InpaintId};
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Bounds, Context, IntoElement, Modifiers, MouseButton, ParentElement as _,
         Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, size,
     };
-    use gpui_kit::test::TestWindowExt as _;
 
     use super::{
         ENTRY_TOOLBAR_BUTTON_WIDTH, ENTRY_TOOLBAR_DELETE_SELECTOR, ENTRY_TOOLBAR_HEIGHT,
@@ -441,9 +439,18 @@ mod tests {
         // Revert action (VW-06) sits after them: the painted
         // 56px strip cannot produce index 2, so it never
         // aliases a legacy toolbar cell.
-        assert_eq!(EntryToolbarButton::from_index(0), Some(EntryToolbarButton::Rename));
-        assert_eq!(EntryToolbarButton::from_index(1), Some(EntryToolbarButton::Delete));
-        assert_eq!(EntryToolbarButton::from_index(2), Some(EntryToolbarButton::Revert));
+        assert_eq!(
+            EntryToolbarButton::from_index(0),
+            Some(EntryToolbarButton::Rename)
+        );
+        assert_eq!(
+            EntryToolbarButton::from_index(1),
+            Some(EntryToolbarButton::Delete)
+        );
+        assert_eq!(
+            EntryToolbarButton::from_index(2),
+            Some(EntryToolbarButton::Revert)
+        );
         assert_eq!(EntryToolbarButton::from_index(3), None);
         assert_eq!(EntryToolbarButton::Rename.index(), 0);
         assert_eq!(EntryToolbarButton::Delete.index(), 1);
@@ -523,11 +530,14 @@ mod tests {
         impl Render for PatchHost {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let recorded = self.recorded.clone();
-                div().w(px(360.0)).h(px(120.0)).child(
-                    PatchToolbar::new(InpaintId(9)).on_action(move |button, _window, _cx| {
-                        recorded.borrow_mut().push(button);
-                    }),
-                )
+                div()
+                    .w(px(360.0))
+                    .h(px(120.0))
+                    .child(PatchToolbar::new(InpaintId(9)).on_action(
+                        move |button, _window, _cx| {
+                            recorded.borrow_mut().push(button);
+                        },
+                    ))
             }
         }
 
@@ -611,8 +621,7 @@ mod tests {
             .expect("Delete chip draws");
 
         assert!(
-            approx(f32::from(bar.size.width), 56.0)
-                && approx(f32::from(bar.size.height), 22.0),
+            approx(f32::from(bar.size.width), 56.0) && approx(f32::from(bar.size.height), 22.0),
             "the legacy 56x22 strip: {:?}",
             bar.size
         );
@@ -674,10 +683,8 @@ mod tests {
         // the helper and the drawn strip agree at any zoom.
         let rem = vcx.update(|window, _cx| window.rem_size());
         assert!(
-            approx(
-                f32::from(ENTRY_TOOLBAR_BUTTON_WIDTH.to_pixels(rem)),
-                28.0
-            ) && approx(f32::from(ENTRY_TOOLBAR_HEIGHT.to_pixels(rem)), 22.0),
+            approx(f32::from(ENTRY_TOOLBAR_BUTTON_WIDTH.to_pixels(rem)), 28.0)
+                && approx(f32::from(ENTRY_TOOLBAR_HEIGHT.to_pixels(rem)), 22.0),
             "one design rem resolves to the legacy chip at the 12pt base"
         );
         assert!(approx(
@@ -717,8 +724,7 @@ mod tests {
             .debug_bounds(ENTRY_TOOLBAR_REVERT_SELECTOR)
             .expect("a transformed entry offers Revert on the canvas");
         assert!(
-            approx(f32::from(bar.size.width), 84.0)
-                && approx(f32::from(bar.size.height), 22.0),
+            approx(f32::from(bar.size.width), 84.0) && approx(f32::from(bar.size.height), 22.0),
             "Revert appends a third chip to the 56x22 strip: {:?}",
             bar.size
         );

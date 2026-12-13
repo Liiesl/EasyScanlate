@@ -48,8 +48,7 @@ pub(crate) const OCR_BUTTON_SELECTOR: &str = "project-editor-actions-bar-ocr-but
 pub(crate) const OCR_PROGRESS_SELECTOR: &str = "project-editor-actions-bar-ocr-progress";
 /// Debug selector wrapping the actions-bar Settings button (the Iced
 /// actions row carries its own gear beside the status line).
-pub(crate) const ACTIONS_SETTINGS_SELECTOR: &str =
-    "project-editor-actions-bar-settings";
+pub(crate) const ACTIONS_SETTINGS_SELECTOR: &str = "project-editor-actions-bar-settings";
 
 /// Iced progress bar length (ui/src/panel/actions.rs:38-40). The bar
 /// rides inside the Start/Stop button, in its content row.
@@ -397,8 +396,7 @@ mod tests {
     #[test]
     fn unavailable_ocr_disables_start_and_explains_the_build_limit() {
         let mut bar = snapshot();
-        bar.ocr_availability =
-            Availability::Unavailable(Subsystem::Ocr.unavailable_message());
+        bar.ocr_availability = Availability::Unavailable(Subsystem::Ocr.unavailable_message());
         assert!(!bar.can_start_ocr());
         assert!(!bar.is_stop_ocr());
         assert!(bar.is_ocr_button_disabled());
@@ -467,8 +465,7 @@ mod tests {
     fn unavailable_start_button_dispatches_nothing(cx: &mut TestAppContext) {
         cx.update(init_app);
         let mut bar = snapshot();
-        bar.ocr_availability =
-            Availability::Unavailable(Subsystem::Ocr.unavailable_message());
+        bar.ocr_availability = Availability::Unavailable(Subsystem::Ocr.unavailable_message());
         let recorded: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
         let host_recorded = recorded.clone();
         let (_host, mut vcx) = cx.add_window_view(move |_, _cx| BarHost {

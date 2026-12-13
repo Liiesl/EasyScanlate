@@ -65,15 +65,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 use gpui_kit::component::dock::{
     BasePanel, DockArea, DockAreaState, DockEvent, Panel, PanelEvent, panel_handle, register_panel,
 };
 use gpui_kit::component::input::InputEvent;
 #[cfg(test)]
 use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::*;
+use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use easyscanlate_model::{EntryId, ImageId, InpaintId};
 use easyscanlate_translation_session::{TranslationSession, TranslationSessionEvent};
@@ -101,9 +101,7 @@ use super::panels::styling::{
     ColorKind, GradientPickerField, GradientPickerSnapshot, StylingPanel, StylingPanelEvent,
 };
 use super::pipeline::{PipelineProducers, PipelineRun};
-use super::runs::availability::{
-    FeatureSet, Subsystem, availability, first_unavailable,
-};
+use super::runs::availability::{FeatureSet, Subsystem, availability, first_unavailable};
 use super::runs::export::{ExportOverlayState, ExportRun, ExportRunEvent, build_export_plan};
 use super::runs::inpaint::InpaintRun;
 use super::runs::ocr::OcrRun;
@@ -117,18 +115,22 @@ use crate::settings_state::SettingsSnapshot;
 // The Styling panel owns its stable persisted name and
 // selector (P4-08); re-exported here so the factory seam
 // and this module's tests keep citing them unchanged.
-pub(crate) use super::panels::styling::{STYLING_PANEL_NAME, STYLING_PANEL_SELECTOR};
 use super::panels::actions::{ActionsBar, ActionsBarSnapshot};
+pub(crate) use super::panels::styling::{STYLING_PANEL_NAME, STYLING_PANEL_SELECTOR};
 use super::toolbar::{ManualToolMode, ToolRail, ToolRailSnapshot};
 use super::viewer::compare::PaneKind;
-use super::viewer::inline_editor;
-use super::viewer::input::ViewerEvent;
 use super::viewer::context_menu::{EntryMenuSnapshot, entry_menu, save_menu};
-use super::viewer::handles::{GradientField, GradientHandleSource};
 use super::viewer::focus::{
     CancelDrag, VIEWER_DRAG_KEY_CONTEXT, VIEWER_KEY_CONTEXT, context_target, is_focus_visible,
     restore_focus,
 };
+use super::viewer::handles::{GradientField, GradientHandleSource};
+use super::viewer::inline_editor;
+use super::viewer::input::ViewerEvent;
+use super::viewer::interaction::manual::ManualEvent;
+use super::viewer::interaction::move_resize::MoveResizeEvent;
+use super::viewer::interaction::transform::TransformEvent;
+use super::viewer::marquee::{ManualSpan, normalize_spans};
 use super::viewer::patch::{
     PATCH_HIGHLIGHT_SELECTOR, SelectedPatch, clip_to_viewport, display_rect as patch_display_rect,
 };
@@ -143,10 +145,6 @@ use super::viewer::{
     CompareConfig, ManualBanner, ModePill, PageView, ViewerElement, ViewerState,
     manual_banner::MANUAL_BANNER_INSET,
 };
-use super::viewer::interaction::manual::ManualEvent;
-use super::viewer::interaction::move_resize::MoveResizeEvent;
-use super::viewer::interaction::transform::TransformEvent;
-use super::viewer::marquee::{ManualSpan, normalize_spans};
 
 /// DockArea id recorded in serialized layouts (the host's own
 /// persistence key; never rename without a schema bump).
@@ -168,9 +166,8 @@ const DOCK_LAYOUT_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
 /// rail's 6px outer inset, its fixed 36px width and the 12px gutter
 /// before the right column (Iced `GAP`). The default layout resolves its
 /// ratios against the Dock space that remains.
-const DOCK_LEFT_CHROME: f32 = super::panels::EDITOR_CARD_MARGIN
-    + super::toolbar::TOOL_RAIL_WIDTH
-    + super::panels::EDITOR_GAP;
+const DOCK_LEFT_CHROME: f32 =
+    super::panels::EDITOR_CARD_MARGIN + super::toolbar::TOOL_RAIL_WIDTH + super::panels::EDITOR_GAP;
 
 /// Vertical chrome above the Dock (ED-01): the actions row's 6px top
 /// inset, its 30px height and the 6px gap to the first card row.
@@ -453,11 +450,7 @@ impl ViewerPanel {
     /// on an actual change, so an unchanged sync (the
     /// pill round-trip after the editor applies the
     /// request) does not schedule a redundant frame.
-    pub(crate) fn set_compare_config(
-        &mut self,
-        config: CompareConfig,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn set_compare_config(&mut self, config: CompareConfig, cx: &mut Context<Self>) {
         if self.compare_config != config {
             self.compare_config = config;
             cx.notify();
@@ -585,24 +578,20 @@ impl ViewerPanel {
         let mut session =
             PanelEditSession::open(entry, seed.as_str(), self.focus_handle.clone(), window, cx);
         let state = session.state().clone();
-        let subscription = cx.subscribe_in(
-            &state,
-            window,
-            |this, _state, event, window, cx| {
-                // Enter inserts a newline (Iced edit.rs), so
-                // only the secondary PressEnter (Ctrl+Enter)
-                // commits; blur commits as before.
-                if matches!(
-                    event,
-                    InputEvent::PressEnter {
-                        secondary: true,
-                        ..
-                    } | InputEvent::Blur
-                ) {
-                    this.commit_inline_edit(window, cx);
-                }
-            },
-        );
+        let subscription = cx.subscribe_in(&state, window, |this, _state, event, window, cx| {
+            // Enter inserts a newline (Iced edit.rs), so
+            // only the secondary PressEnter (Ctrl+Enter)
+            // commits; blur commits as before.
+            if matches!(
+                event,
+                InputEvent::PressEnter {
+                    secondary: true,
+                    ..
+                } | InputEvent::Blur
+            ) {
+                this.commit_inline_edit(window, cx);
+            }
+        });
         session.set_subscription(subscription);
         // Direct blur guard alongside InputEvent::Blur,
         // mirroring the Results panel session: both
@@ -626,11 +615,7 @@ impl ViewerPanel {
     /// through the ProjectModel once, close the session.
     /// No-op when no session is open (late signals after
     /// a close land here harmlessly).
-    pub(crate) fn commit_inline_edit(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn commit_inline_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_inline_edit_session(window, cx, true);
     }
 
@@ -746,11 +731,7 @@ impl Panel for ViewerPanel {
         Some(SharedString::from("Viewer"))
     }
 
-    fn title(
-        &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div().child("Viewer")
     }
 
@@ -775,7 +756,11 @@ impl Render for ViewerPanel {
         // never run in render); GPUI clears the vanished
         // textarea focus to the nearest ancestor.
         let invalidated = self.edit_session.as_ref().is_some_and(|session| {
-            self.model.read(cx).project().entry(session.entry()).is_none()
+            self.model
+                .read(cx)
+                .project()
+                .entry(session.entry())
+                .is_none()
         });
         if invalidated {
             self.edit_session = None;
@@ -852,21 +837,24 @@ impl Render for ViewerPanel {
                     .flat_map(|page| page.entries.iter())
                     .find(|data| data.id == entry)
                     .cloned();
-                frame.zip(measured).zip(data).map(|((frame, origin), data)| {
-                    (
-                        entry,
-                        session.state().clone(),
-                        data,
-                        frame.scale,
-                        Bounds {
-                            origin: point(
-                                frame.rect.origin.x - origin.origin.x,
-                                frame.rect.origin.y - origin.origin.y,
-                            ),
-                            size: frame.rect.size,
-                        },
-                    )
-                })
+                frame
+                    .zip(measured)
+                    .zip(data)
+                    .map(|((frame, origin), data)| {
+                        (
+                            entry,
+                            session.state().clone(),
+                            data,
+                            frame.scale,
+                            Bounds {
+                                origin: point(
+                                    frame.rect.origin.x - origin.origin.x,
+                                    frame.rect.origin.y - origin.origin.y,
+                                ),
+                                size: frame.rect.size,
+                            },
+                        )
+                    })
             }
             _ => None,
         };
@@ -947,8 +935,8 @@ impl Render for ViewerPanel {
         // selection fallback inside EntryMenuSnapshot.
         let hover_region = self.viewer_state.read(cx).pointer().hover();
         let menu_target = context_target(hover_region, self.selected_snapshot);
-        let menu_has_transform = menu_target
-            .is_some_and(|id| self.model.read(cx).project().has_view_quad(id));
+        let menu_has_transform =
+            menu_target.is_some_and(|id| self.model.read(cx).project().has_view_quad(id));
         let menu_snapshot = EntryMenuSnapshot::new(
             hover_region,
             self.selected_snapshot,
@@ -1124,34 +1112,29 @@ impl Render for ViewerPanel {
             let panel = cx.entity();
             let focus_handle = self.focus_handle.clone();
             card = card.child(
-                div()
-                    .absolute()
-                    .left(origin.x)
-                    .top(origin.y)
-                    .child(
-                        EntryToolbar::new(entry_id)
-                            .show_revert(show_revert)
-                            .on_action(move |button, window, cx| {
-                                match button {
-                                    // Rename opens the inline editor
-                                    // (#145): the session takes focus
-                                    // and its close path restores the
-                                    // viewer handle, so no restore here.
-                                    EntryToolbarButton::Rename => {
-                                        panel.update(cx, |this, cx| {
-                                            this.start_inline_edit(entry_id, window, cx);
-                                        });
-                                    }
-                                    EntryToolbarButton::Delete
-                                    | EntryToolbarButton::Revert => {
-                                        panel.update(cx, |this, cx| {
-                                            this.request_entry_action(button, entry_id, cx);
-                                        });
-                                        restore_focus(&focus_handle, window, cx);
-                                    }
+                div().absolute().left(origin.x).top(origin.y).child(
+                    EntryToolbar::new(entry_id)
+                        .show_revert(show_revert)
+                        .on_action(move |button, window, cx| {
+                            match button {
+                                // Rename opens the inline editor
+                                // (#145): the session takes focus
+                                // and its close path restores the
+                                // viewer handle, so no restore here.
+                                EntryToolbarButton::Rename => {
+                                    panel.update(cx, |this, cx| {
+                                        this.start_inline_edit(entry_id, window, cx);
+                                    });
                                 }
-                            }),
-                    ),
+                                EntryToolbarButton::Delete | EntryToolbarButton::Revert => {
+                                    panel.update(cx, |this, cx| {
+                                        this.request_entry_action(button, entry_id, cx);
+                                    });
+                                    restore_focus(&focus_handle, window, cx);
+                                }
+                            }
+                        }),
+                ),
             );
         }
         // Selected-patch toolbar (LY-02, legacy
@@ -1162,9 +1145,7 @@ impl Render for ViewerPanel {
         // status via the editor's PatchDeleted handler); Repaint
         // reports the same intent as the row action. The handler
         // restores viewer focus before returning.
-        if !is_empty
-            && let Some((patch, rect, viewport_size)) = patch_overlay
-        {
+        if !is_empty && let Some((patch, rect, viewport_size)) = patch_overlay {
             let rem = f32::from(window.rem_size());
             let bar_size = size(
                 px(PATCH_TOOLBAR_WIDTH_REM * rem),
@@ -1179,13 +1160,7 @@ impl Render for ViewerPanel {
                 });
                 restore_focus(&focus_handle, window, cx);
             });
-            card = card.child(
-                div()
-                    .absolute()
-                    .left(origin.x)
-                    .top(origin.y)
-                    .child(toolbar),
-            );
+            card = card.child(div().absolute().left(origin.x).top(origin.y).child(toolbar));
         }
         // Quick actions (P8 visual VW-05, legacy overlay column):
         // Up/Save/Down 12px from the current pane's bottom-left,
@@ -1205,16 +1180,12 @@ impl Render for ViewerPanel {
                 .read(cx)
                 .viewport_bounds()
                 .map(|viewport| {
-                    quick_actions::current_pane_left(
-                        viewport,
-                        self.compare_config.effective_mode(),
-                    )
+                    quick_actions::current_pane_left(viewport, self.compare_config.effective_mode())
                 })
                 .unwrap_or_else(|| px(0.0));
-            let left = px(
-                f32::from(pane_left)
-                    + f32::from(quick_actions::QUICK_ACTIONS_INSET.to_pixels(rem)),
-            );
+            let left =
+                px(f32::from(pane_left)
+                    + f32::from(quick_actions::QUICK_ACTIONS_INSET.to_pixels(rem)));
             let bottom = quick_actions::QUICK_ACTIONS_INSET.to_pixels(rem);
             let up_state = self.viewer_state.clone();
             let down_state = self.viewer_state.clone();
@@ -1265,13 +1236,11 @@ impl Render for ViewerPanel {
         root.context_menu(move |menu, _window, cx| {
             let popup = cx.entity();
             let _ = panel.update(cx, |this, cx| {
-                this._menu_dismiss_subscription = Some(cx.subscribe(
-                    &popup,
-                    |this, _popup, _: &DismissEvent, cx| {
+                this._menu_dismiss_subscription =
+                    Some(cx.subscribe(&popup, |this, _popup, _: &DismissEvent, cx| {
                         this.restore_focus_pending = true;
                         cx.notify();
-                    },
-                ));
+                    }));
             });
             let rename_panel = panel.clone();
             // Rename opens the inline editor (#145)
@@ -1318,9 +1287,9 @@ fn make_results_panel(
     cx: &mut App,
 ) -> Entity<ResultsPanel> {
     match session {
-        Some(session) => cx.new(|cx| {
-            ResultsPanel::with_session(window, model.clone(), session.clone(), cx)
-        }),
+        Some(session) => {
+            cx.new(|cx| ResultsPanel::with_session(window, model.clone(), session.clone(), cx))
+        }
         None => cx.new(|cx| ResultsPanel::new(window, model.clone(), cx)),
     }
 }
@@ -1420,8 +1389,9 @@ fn subscribe_viewer_move_resize(
     cx: &mut Context<ProjectEditor>,
 ) -> Subscription {
     let viewer_state = viewer_panel.read(cx).viewer_state().clone();
-    cx.subscribe(&viewer_state, |this, _state, event: &MoveResizeEvent, cx| {
-        match event {
+    cx.subscribe(
+        &viewer_state,
+        |this, _state, event: &MoveResizeEvent, cx| match event {
             MoveResizeEvent::EntryClicked { id, .. } => {
                 let resolved = this
                     .model
@@ -1437,8 +1407,8 @@ fn subscribe_viewer_move_resize(
                 this.model()
                     .update(cx, |model, cx| model.set_view_quad(id, quad, cx));
             }
-        }
-    })
+        },
+    )
 }
 
 /// Forward viewer double-clicks (#145, plan 7.4: the
@@ -1496,8 +1466,9 @@ fn subscribe_viewer_transform(
     cx: &mut Context<ProjectEditor>,
 ) -> Subscription {
     let viewer_state = viewer_panel.read(cx).viewer_state().clone();
-    cx.subscribe(&viewer_state, |this, _state, event: &TransformEvent, cx| {
-        match event {
+    cx.subscribe(
+        &viewer_state,
+        |this, _state, event: &TransformEvent, cx| match event {
             TransformEvent::EntryTransformed { id, quad, .. } => {
                 let (id, quad) = (*id, *quad);
                 this.model()
@@ -1516,8 +1487,8 @@ fn subscribe_viewer_transform(
                     panel.apply_gradient_angle(id, kind, angle, cx);
                 });
             }
-        }
-    })
+        },
+    )
 }
 
 /// Forward the Results panel's events (plan section 4.2:
@@ -1606,8 +1577,9 @@ fn subscribe_styling_event(
     styling: &Entity<StylingPanel>,
     cx: &mut Context<ProjectEditor>,
 ) -> Subscription {
-    cx.subscribe(styling, |this, _panel, event: &StylingPanelEvent, cx| {
-        match event {
+    cx.subscribe(
+        styling,
+        |this, _panel, event: &StylingPanelEvent, cx| match event {
             StylingPanelEvent::InpaintBackgroundRequested => {
                 this.start_styling_background_inpaint(cx);
             }
@@ -1617,8 +1589,8 @@ fn subscribe_styling_event(
             StylingPanelEvent::PickerChanged(snapshot) => {
                 this.apply_gradient_snapshot(*snapshot, cx);
             }
-        }
-    })
+        },
+    )
 }
 
 /// Forward the Layers panel's semantic events (issue #255):
@@ -1662,9 +1634,7 @@ fn subscribe_layers_events(
                 this.set_show_inpaint_layer(*shown, cx);
             }
             LayersPanelEvent::PatchDeleted {
-                image_id,
-                bounds,
-                ..
+                image_id, bounds, ..
             } => {
                 this.on_inpaint_patch_deleted(*image_id, *bounds, cx);
             }
@@ -1727,9 +1697,7 @@ fn subscribe_viewer_mode(
                         let deleted = this
                             .model()
                             .update(cx, |model, cx| model.delete_entry(id, cx));
-                        if deleted
-                            && this.selected_entry().map(|(_, eid)| eid) == Some(id)
-                        {
+                        if deleted && this.selected_entry().map(|(_, eid)| eid) == Some(id) {
                             this.set_selected_entry(None, cx);
                         }
                     }
@@ -1780,10 +1748,8 @@ fn install_default_layout(
     // Resolve slots against the space the Dock actually gets: the 4px
     // outer frame, the rail lane on the left and the actions row on top
     // are outside it now that both are editor-level siblings (ED-01).
-    let available_width =
-        (f32::from(viewport.width) - 8.0 - DOCK_LEFT_CHROME).max(0.0);
-    let available_height =
-        (f32::from(viewport.height) - 8.0 - DOCK_TOP_CHROME).max(0.0);
+    let available_width = (f32::from(viewport.width) - 8.0 - DOCK_LEFT_CHROME).max(0.0);
+    let available_height = (f32::from(viewport.height) - 8.0 - DOCK_TOP_CHROME).max(0.0);
     let sizes = DefaultLayoutSizes::at(available_width, available_height);
     let layout = layout::default_layout(
         panel_handle(results.clone()),
@@ -2107,14 +2073,13 @@ impl ProjectEditor {
             this.sync_layout_binding(cx);
             cx.notify();
         });
-        let dock_subscription =
-            cx.subscribe(&dock_area, |this, _area, event: &DockEvent, cx| {
-                if matches!(event, DockEvent::LayoutChanged) {
-                    let state = this.dump_dock_state(cx);
-                    this.dock_state = Some(state);
-                    this.schedule_dock_layout_save(cx);
-                }
-            });
+        let dock_subscription = cx.subscribe(&dock_area, |this, _area, event: &DockEvent, cx| {
+            if matches!(event, DockEvent::LayoutChanged) {
+                let state = this.dump_dock_state(cx);
+                this.dock_state = Some(state);
+                this.schedule_dock_layout_save(cx);
+            }
+        });
         let results_selection = subscribe_results_selection(&results_panel, cx);
         let styling_event = subscribe_styling_event(&styling_panel, cx);
         let layers_events = subscribe_layers_events(&layers_panel, cx);
@@ -2131,60 +2096,47 @@ impl ProjectEditor {
         // (disk only) and subscribe to refresh completions
         // to persist fresh listings back to that cache.
         let translate_run = cx.new(|_| TranslateRun::new());
-        let translate_run_observation =
-            cx.observe(&translate_run, |_this, _run, cx| cx.notify());
+        let translate_run_observation = cx.observe(&translate_run, |_this, _run, cx| cx.notify());
         // Style runs (issue #151): created and observed like
         // the translation run so chrome refreshes when a
         // classification starts/finishes; dispatch starts
         // land with the pipeline wiring (#154).
         let style_run = cx.new(|_| StyleRun::new());
-        let style_run_observation =
-            cx.observe(&style_run, |_this, _run, cx| cx.notify());
+        let style_run_observation = cx.observe(&style_run, |_this, _run, cx| cx.notify());
         // Style status lines (#292): the run writes its
         // terminal line itself, so the editor reports the
         // start progress and start refusals here.
-        let style_run_events =
-            cx.subscribe(&style_run, |this, _run, event: &StyleRunEvent, cx| {
-                let status = match event {
-                    StyleRunEvent::Started { total, .. } => Some(if *total == 1 {
-                        "Detecting text style...".to_string()
-                    } else {
-                        format!("Detecting text styles for {total} entries...")
-                    }),
-                    StyleRunEvent::Failed { message, .. } => Some(message.clone()),
-                    StyleRunEvent::Cancelled { .. } => {
-                        Some("Style detection cancelled.".to_string())
-                    }
-                    StyleRunEvent::Finished { .. } => None,
-                };
-                if let Some(status) = status {
-                    this.model
-                        .update(cx, |model, cx| model.set_status(status, cx));
-                }
-            });
+        let style_run_events = cx.subscribe(&style_run, |this, _run, event: &StyleRunEvent, cx| {
+            let status = match event {
+                StyleRunEvent::Started { total, .. } => Some(if *total == 1 {
+                    "Detecting text style...".to_string()
+                } else {
+                    format!("Detecting text styles for {total} entries...")
+                }),
+                StyleRunEvent::Failed { message, .. } => Some(message.clone()),
+                StyleRunEvent::Cancelled { .. } => Some("Style detection cancelled.".to_string()),
+                StyleRunEvent::Finished { .. } => None,
+            };
+            if let Some(status) = status {
+                this.model
+                    .update(cx, |model, cx| model.set_status(status, cx));
+            }
+        });
         // SFX-filter runs (issue #150): created and observed
         // like the translation run; dispatch starts land with
         // the pipeline wiring (#154).
         let segment_run = cx.new(|_| SegmentRun::new());
-        let segment_run_observation =
-            cx.observe(&segment_run, |_this, _run, cx| cx.notify());
+        let segment_run_observation = cx.observe(&segment_run, |_this, _run, cx| cx.notify());
         // Inpaint runs (issue #152): same pattern - the run
         // entity over the shared model and the viewer panel's
         // page cache, observed for command policy/chrome. Its
         // dispatch owner derives from the model entity id, so
         // each document queues under its own stable owner.
-        let page_cache = viewer_panel
-            .read(cx)
-            .page_list()
-            .read(cx)
-            .cache()
-            .clone();
-        let inpaint_owner =
-            easyscanlate_engine_pool::OwnerId(model.entity_id().as_u64().max(1));
+        let page_cache = viewer_panel.read(cx).page_list().read(cx).cache().clone();
+        let inpaint_owner = easyscanlate_engine_pool::OwnerId(model.entity_id().as_u64().max(1));
         let inpaint_run =
             cx.new(|_| InpaintRun::new(model.clone(), page_cache.clone(), inpaint_owner));
-        let inpaint_run_observation =
-            cx.observe(&inpaint_run, |_this, _run, cx| cx.notify());
+        let inpaint_run_observation = cx.observe(&inpaint_run, |_this, _run, cx| cx.notify());
         // OCR / export / pipeline runs (issues #149/#153/
         // #154): created and observed like the runs above.
         // The pipeline entity subscribes to every run once
@@ -2229,13 +2181,12 @@ impl ProjectEditor {
                                 "Saved {saved} of {total} image(s) to {} ({failed} failed)",
                                 folder.display()
                             ),
-                            Some(folder) => format!(
-                                "Saved {saved} image(s) to {}",
-                                folder.display()
-                            ),
-                            None if *failed > 0 => format!(
-                                "Saved {saved} of {total} image(s) ({failed} failed)"
-                            ),
+                            Some(folder) => {
+                                format!("Saved {saved} image(s) to {}", folder.display())
+                            }
+                            None if *failed > 0 => {
+                                format!("Saved {saved} of {total} image(s) ({failed} failed)")
+                            }
                             None => format!("Saved {saved} image(s)"),
                         })
                     }
@@ -2253,10 +2204,7 @@ impl ProjectEditor {
                         if manual {
                             show_error_dialog_on_active_window(
                                 cx,
-                                ErrorDialogSpec::new(
-                                    "Couldn't export images",
-                                    message.clone(),
-                                ),
+                                ErrorDialogSpec::new("Couldn't export images", message.clone()),
                             );
                         }
                         Some(message.clone())
@@ -2285,19 +2233,17 @@ impl ProjectEditor {
                 cx,
             )
         });
-        let pipeline_run_observation =
-            cx.observe(&pipeline_run, |_this, _run, cx| cx.notify());
+        let pipeline_run_observation = cx.observe(&pipeline_run, |_this, _run, cx| cx.notify());
         let (translation_session_subscription, offline_cache_task) = match &session {
             Some(session_entity) => {
                 let session_for_save = session_entity.clone();
-                let subscription =
-                    cx.subscribe(session_entity, move |this, _session, event: &TranslationSessionEvent, cx| {
+                let subscription = cx.subscribe(
+                    session_entity,
+                    move |this, _session, event: &TranslationSessionEvent, cx| {
                         if matches!(event, TranslationSessionEvent::ModelsRefreshed)
-                            && let Some(provider) =
-                                session_for_save.read(cx).selected_provider()
+                            && let Some(provider) = session_for_save.read(cx).selected_provider()
                         {
-                            let providers =
-                                HashMap::from([(provider.id.clone(), provider)]);
+                            let providers = HashMap::from([(provider.id.clone(), provider)]);
                             this._translation_save_task = Some(cx.spawn(async move |_this, cx| {
                                 cx.background_spawn(async move {
                                     super::translation::save_provider_listings(&providers);
@@ -2305,9 +2251,9 @@ impl ProjectEditor {
                                 .await;
                             }));
                         }
-                    });
-                let task =
-                    super::translation::spawn_offline_cache_load(session_entity.clone(), cx);
+                    },
+                );
+                let task = super::translation::spawn_offline_cache_load(session_entity.clone(), cx);
                 (Some(subscription), Some(task))
             }
             None => (None, None),
@@ -2482,10 +2428,7 @@ impl ProjectEditor {
             // busy run ignores record_start_failure (the
             // running dispatch owns the state).
             run.update(cx, |run, cx| {
-                run.record_start_failure(
-                    "That text entry no longer exists.".to_string(),
-                    cx,
-                );
+                run.record_start_failure("That text entry no longer exists.".to_string(), cx);
             });
         }
     }
@@ -2736,11 +2679,7 @@ impl ProjectEditor {
     /// Start a single-entry retranslate for the resolved
     /// (ImageId, EntryId) selection (the RetranslateEntry
     /// action; the panel row button carries its own entry).
-    pub(crate) fn start_retranslate(
-        &mut self,
-        entry: (ImageId, EntryId),
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn start_retranslate(&mut self, entry: (ImageId, EntryId), cx: &mut Context<Self>) {
         match self.results_panel.read(cx).translate_payload(cx) {
             Some(payload) => super::translation::start_retranslate_from_payload(
                 &self.model,
@@ -2836,8 +2775,7 @@ impl ProjectEditor {
     /// `EntryStyleUpdated` event when the copy differs, a no-op
     /// otherwise. Returns whether a commit landed.
     pub(crate) fn commit_styling_edits(&self, cx: &mut App) -> bool {
-        self.styling_panel
-            .update(cx, |panel, cx| panel.commit(cx))
+        self.styling_panel.update(cx, |panel, cx| panel.commit(cx))
     }
 
     /// Whether the Styling panel holds edits that have not
@@ -3010,7 +2948,10 @@ impl ProjectEditor {
         let resolved = selected.and_then(|id| {
             let model = self.model.read(cx);
             let project = model.project();
-            let patch = project.inpaint_patches().iter().find(|patch| patch.id == id)?;
+            let patch = project
+                .inpaint_patches()
+                .iter()
+                .find(|patch| patch.id == id)?;
             let ordinal = project
                 .inpaint_patches()
                 .iter()
@@ -3323,8 +3264,9 @@ impl ProjectEditor {
     fn sync_manual_to_viewer(&self, cx: &mut Context<Self>) {
         let selections = Rc::new(self.manual_selections.clone());
         let mode = self.manual_mode;
-        self.viewer_panel
-            .update(cx, |panel, cx| panel.set_manual_snapshot(mode, selections, cx));
+        self.viewer_panel.update(cx, |panel, cx| {
+            panel.set_manual_snapshot(mode, selections, cx)
+        });
     }
 
     /// Start OCR, bound by the StartOcr action handler and the
@@ -3424,11 +3366,7 @@ impl ProjectEditor {
     /// folder creation) is the #153 foreground seam; the run
     /// streams the raster work off-thread. Returns the run id, or
     /// None when the plan failed or a run is already in flight.
-    pub(crate) fn start_export(
-        &mut self,
-        folder: PathBuf,
-        cx: &mut Context<Self>,
-    ) -> Option<u64> {
+    pub(crate) fn start_export(&mut self, folder: PathBuf, cx: &mut Context<Self>) -> Option<u64> {
         let cache = self
             .viewer_panel
             .read(cx)
@@ -3476,11 +3414,7 @@ impl ProjectEditor {
     /// its retained tab when `tab` is None. RES-03: the not-connected
     /// translate bar's gear passes Translation, matching the legacy
     /// `SettingsOpenTab(SettingsTab::Translation)` jump.
-    pub(crate) fn open_settings_on(
-        &mut self,
-        tab: Option<SettingsTab>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn open_settings_on(&mut self, tab: Option<SettingsTab>, cx: &mut Context<Self>) {
         cx.emit(super::commands::ProjectCommandEvent::OpenSettingsRequested { tab });
     }
 
@@ -3496,10 +3430,7 @@ impl ProjectEditor {
         let ocr_availability = availability(features, Subsystem::Ocr);
         let (has_images, mut status) = {
             let model = self.model.read(cx);
-            (
-                model.project().image_count() > 0,
-                model.status().clone(),
-            )
+            (model.project().image_count() > 0, model.status().clone())
         };
         // A feature-off build names the first missing editor
         // subsystem in the otherwise empty status line as soon
@@ -3647,12 +3578,10 @@ impl ProjectEditor {
         self.sync_manual_to_viewer(cx);
         self._viewer_move_resize_subscription =
             subscribe_viewer_move_resize(&self.viewer_panel, cx);
-        self._viewer_transform_subscription =
-            subscribe_viewer_transform(&self.viewer_panel, cx);
+        self._viewer_transform_subscription = subscribe_viewer_transform(&self.viewer_panel, cx);
         self.sync_selected_to_panels(cx);
         self._viewer_mode_request = subscribe_viewer_mode(&self.viewer_panel, cx);
-        self._viewer_inline_edit =
-            subscribe_viewer_inline_edit(&self.viewer_panel, window, cx);
+        self._viewer_inline_edit = subscribe_viewer_inline_edit(&self.viewer_panel, window, cx);
         self.sync_viewer_compare(cx);
         self.dock_state = Some(self.dock_area.read(cx).dump(cx));
         true
@@ -3819,7 +3748,10 @@ impl Render for ProjectEditor {
             .map(|wiring| wiring.settings().read(cx).settings().inpaint_backend)
             .unwrap_or_else(|| easyscanlate_settings::get(|s| s.inpaint_backend));
         let styling_busy = self.bulk_busy(cx);
-        let styling_settings = self.engine_wiring.as_ref().map(|wiring| wiring.settings().clone());
+        let styling_settings = self
+            .engine_wiring
+            .as_ref()
+            .map(|wiring| wiring.settings().clone());
         let styling_panel = self.styling_panel.clone();
         styling_panel.update(cx, |panel, _cx| {
             panel.set_inpaint_state(styling_backend, styling_busy, styling_settings);
@@ -4061,7 +3993,10 @@ mod tests {
                 let viewer_id = PanelId::from(editor.viewer_panel().entity_id());
                 let area = editor.dock_area().read(cx);
                 let tree = area.layout(DockPlacement::Center).expect("center tree");
-                (results_id, tree.find_panel_node(viewer_id).expect("viewer node"))
+                (
+                    results_id,
+                    tree.find_panel_node(viewer_id).expect("viewer node"),
+                )
             });
             editor.update(cx, |editor, cx| {
                 editor.dock_area().update(cx, |area, cx| {
@@ -4132,9 +4067,8 @@ mod tests {
     fn fake_project_opens_into_three_pane_dock(cx: &mut TestAppContext) {
         cx.update(init_app);
         let model = fake_model(cx);
-        let (editor, cx) = cx.add_window_view(|window, cx| {
-            ProjectEditor::new(window, model.clone(), cx)
-        });
+        let (editor, cx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
         cx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
         assert_all_panels_drawn(cx);
@@ -4169,9 +4103,8 @@ mod tests {
     fn default_arrangement_matches_ratios_at_1024x600(cx: &mut TestAppContext) {
         cx.update(init_app);
         let model = cx.new(|_| ProjectModel::new(Project::new()));
-        let (_editor, cx) = cx.add_window_view(|window, cx| {
-            ProjectEditor::new(window, model.clone(), cx)
-        });
+        let (_editor, cx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
         cx.simulate_resize(size(px(1024.), px(600.)));
         cx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
@@ -4183,9 +4116,15 @@ mod tests {
         let results = cx
             .debug_bounds(RESULTS_CARD_SELECTOR)
             .expect("results drawn");
-        let layers = cx.debug_bounds(LAYERS_PANEL_SELECTOR).expect("layers drawn");
-        let viewer = cx.debug_bounds(VIEWER_PANEL_SELECTOR).expect("viewer drawn");
-        let styling = cx.debug_bounds(STYLING_PANEL_SELECTOR).expect("styling drawn");
+        let layers = cx
+            .debug_bounds(LAYERS_PANEL_SELECTOR)
+            .expect("layers drawn");
+        let viewer = cx
+            .debug_bounds(VIEWER_PANEL_SELECTOR)
+            .expect("viewer drawn");
+        let styling = cx
+            .debug_bounds(STYLING_PANEL_SELECTOR)
+            .expect("styling drawn");
 
         let results_w = f32::from(results.size.width);
         let viewer_w = f32::from(viewer.size.width);
@@ -4232,9 +4171,8 @@ mod tests {
     fn editor_chrome_is_a_full_height_dock_sibling(cx: &mut TestAppContext) {
         cx.update(init_app);
         let model = fake_model(cx);
-        let (editor, cx) = cx.add_window_view(|window, cx| {
-            ProjectEditor::new(window, model.clone(), cx)
-        });
+        let (editor, cx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
         cx.simulate_resize(size(px(1024.), px(600.)));
         redraw(cx);
         redraw(cx);
@@ -4244,7 +4182,9 @@ mod tests {
         let actions = cx
             .debug_bounds(ACTIONS_BAR_SELECTOR)
             .expect("actions bar drawn");
-        let viewer = cx.debug_bounds(VIEWER_PANEL_SELECTOR).expect("viewer drawn");
+        let viewer = cx
+            .debug_bounds(VIEWER_PANEL_SELECTOR)
+            .expect("viewer drawn");
         let results = cx
             .debug_bounds(RESULTS_PANEL_SELECTOR)
             .expect("results drawn");
@@ -4372,7 +4312,10 @@ mod tests {
             .debug_bounds(ACTIONS_BAR_SELECTOR)
             .expect("actions row survives an inactive Viewer tab");
         assert_eq!(
-            (f32::from(rail_after.origin.x), f32::from(rail_after.origin.y)),
+            (
+                f32::from(rail_after.origin.x),
+                f32::from(rail_after.origin.y)
+            ),
             (f32::from(rail.origin.x), f32::from(rail.origin.y))
         );
         assert_eq!(
@@ -4522,7 +4465,10 @@ mod tests {
         assert_eq!(panel_names(&state2), default_names());
         restored.read_with(cx, |editor, cx| {
             let model_id = model.entity_id();
-            assert_eq!(editor.results_panel().read(cx).model().entity_id(), model_id);
+            assert_eq!(
+                editor.results_panel().read(cx).model().entity_id(),
+                model_id
+            );
             assert_eq!(editor.viewer_panel().read(cx).model().entity_id(), model_id);
         });
     }
@@ -4801,9 +4747,8 @@ mod tests {
 
         cx.update(init_app);
         let model = fake_model(cx);
-        let (editor, mut vcx) = cx.add_window_view(|window, cx| {
-            ProjectEditor::new(window, model.clone(), cx)
-        });
+        let (editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
         redraw(vcx);
         let recorder = vcx.new(|cx| CommandRecorder::new(&editor, cx));
         let results = editor.read_with(vcx, |editor, _cx| editor.results_panel().clone());
@@ -4830,9 +4775,8 @@ mod tests {
     fn actions_bar_and_tool_rail_render_and_dispatch(cx: &mut TestAppContext) {
         cx.update(init_app);
         let model = fake_model(cx);
-        let (editor, cx) = cx.add_window_view(|window, cx| {
-            ProjectEditor::new(window, model.clone(), cx)
-        });
+        let (editor, cx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
         redraw(cx);
 
         for selector in [
@@ -5048,7 +4992,10 @@ mod tests {
                 assert!(state.move_resize_mut().begin_move(seed, press, 1));
                 assert!(state.move_resize_mut().update(moved, Modifiers::default()));
                 assert_ne!(
-                    state.move_resize().active().map(|active| active.current_quad()),
+                    state
+                        .move_resize()
+                        .active()
+                        .map(|active| active.current_quad()),
                     Some(quad_before),
                     "move drag previews before Escape"
                 );
@@ -5068,7 +5015,11 @@ mod tests {
         );
         vcx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
         vcx.run_until_parked();
-        assert_eq!(model_quad(&mut vcx), quad_before, "no move commit after Escape");
+        assert_eq!(
+            model_quad(&mut vcx),
+            quad_before,
+            "no move commit after Escape"
+        );
 
         // Rotate: same contract through the transform machine.
         vcx.update(|_window, cx| {
@@ -5099,12 +5050,18 @@ mod tests {
         );
         vcx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
         vcx.run_until_parked();
-        assert_eq!(model_quad(&mut vcx), quad_before, "no transform commit after Escape");
+        assert_eq!(
+            model_quad(&mut vcx),
+            quad_before,
+            "no transform commit after Escape"
+        );
 
         // Manual marquee: Escape drops the rubber band without
         // producing a selection; the mode itself stays active.
         vcx.update(|_window, cx| {
-            editor.update(cx, |editor, cx| editor.enter_manual_mode(ManualToolMode::Ocr, cx));
+            editor.update(cx, |editor, cx| {
+                editor.enter_manual_mode(ManualToolMode::Ocr, cx)
+            });
         });
         redraw(&mut vcx);
         vcx.update(|_window, cx| {
@@ -5435,7 +5392,10 @@ mod tests {
         click_selector(&mut vcx, LAYERS_VISIBILITY_SELECTOR);
         redraw(&mut vcx);
         editor.read_with(vcx, |editor, cx| {
-            assert!(!editor.show_inpaint_layer(), "panel switch updates the owner");
+            assert!(
+                !editor.show_inpaint_layer(),
+                "panel switch updates the owner"
+            );
             assert!(
                 !editor.layers_panel().read(cx).show_inpaint(),
                 "panel mirror follows the owner"
@@ -5697,7 +5657,12 @@ mod tests {
         redraw(&mut vcx);
         editor.read_with(vcx, |editor, cx| {
             assert!(
-                editor.model().read(cx).project().inpaint_patches().is_empty(),
+                editor
+                    .model()
+                    .read(cx)
+                    .project()
+                    .inpaint_patches()
+                    .is_empty(),
                 "the canvas Delete removed the patch"
             );
             assert_eq!(
@@ -5861,9 +5826,7 @@ mod tests {
         let ids: Vec<easyscanlate_model::ImageId> = model.update(cx, |model, cx| {
             paths
                 .iter()
-                .map(|path| {
-                    model.add_image(path.to_string_lossy().into_owned(), 8.0, 12.0, cx)
-                })
+                .map(|path| model.add_image(path.to_string_lossy().into_owned(), 8.0, 12.0, cx))
                 .collect()
         });
 
@@ -5877,9 +5840,7 @@ mod tests {
         vcx.executor().advance_clock(Duration::from_millis(200));
         vcx.run_until_parked();
 
-        let cache = panel.read_with(vcx, |panel, cx| {
-            panel.page_list().read(cx).cache().clone()
-        });
+        let cache = panel.read_with(vcx, |panel, cx| panel.page_list().read(cx).cache().clone());
         cache.read_with(vcx, |cache, _cx| {
             assert_eq!(
                 cache.settled_page_ids().and_then(|settled| settled.first()),
@@ -5953,9 +5914,7 @@ mod tests {
         vcx.run_until_parked();
 
         let styling = editor.read_with(vcx, |editor, _cx| editor.styling_panel().clone());
-        assert!(styling.update(vcx, |panel, cx| {
-            panel.request_inpaint_background(cx)
-        }));
+        assert!(styling.update(vcx, |panel, cx| { panel.request_inpaint_background(cx) }));
         vcx.run_until_parked();
         model.read_with(vcx, |model, _cx| {
             assert_eq!(
@@ -6093,9 +6052,7 @@ mod tests {
     /// the editor records the refusal on the StyleRun (status
     /// line, no dispatch) instead of pretending to start.
     #[gpui_kit::test]
-    fn styling_auto_detect_refuses_without_classifier_without_dispatch(
-        cx: &mut TestAppContext,
-    ) {
+    fn styling_auto_detect_refuses_without_classifier_without_dispatch(cx: &mut TestAppContext) {
         use crate::features::project::engine_wiring::EngineWiring;
         use crate::features::project::panels::styling::STYLING_AUTO_DETECT_SELECTOR;
         use crate::features::project::pipeline::PipelineProducers;
@@ -6119,7 +6076,10 @@ mod tests {
         redraw(&mut vcx);
 
         let message = "Style detection is not available in this build.";
-        let failed = StyleRunStatus::Failed { run_id: 0, message: message.to_string() };
+        let failed = StyleRunStatus::Failed {
+            run_id: 0,
+            message: message.to_string(),
+        };
 
         // No shell wiring at all: the editor reports the build
         // refusal through the run instead of dispatching.
@@ -6387,7 +6347,9 @@ mod tests {
             "save clears dirty"
         );
         assert_eq!(
-            model.read_with(vcx, |model, _cx| model.project().entry_style(entry_id)).font_size,
+            model
+                .read_with(vcx, |model, _cx| model.project().entry_style(entry_id))
+                .font_size,
             48.0,
             "save committed the working copy first"
         );
@@ -6434,7 +6396,9 @@ mod tests {
             })
             .collect();
         let target = model
-            .update(cx, |model, cx| model.append_ocr_for_image(fake.image_id, extra, cx))
+            .update(cx, |model, cx| {
+                model.append_ocr_for_image(fake.image_id, extra, cx)
+            })
             .expect("non-empty overflow batch")
             .last()
             .copied()
@@ -6481,8 +6445,7 @@ mod tests {
             .debug_bounds(RESULTS_PANEL_SELECTOR)
             .expect("results panel drawn");
         assert!(
-            row.origin.y >= results.origin.y
-                && row.bottom_right().y <= results.bottom_right().y,
+            row.origin.y >= results.origin.y && row.bottom_right().y <= results.bottom_right().y,
             "the revealed row sits inside the Results pane: row {row:?}, panel {results:?}"
         );
     }
@@ -6521,13 +6484,18 @@ mod tests {
         click(vcx, first);
         editor.read_with(vcx, |editor, cx| {
             assert_eq!(editor.selected_entry(), Some((fake.image_id, first)));
-            assert_eq!(editor.results_panel().read(cx).selected_entry(), Some(first));
+            assert_eq!(
+                editor.results_panel().read(cx).selected_entry(),
+                Some(first)
+            );
             assert_eq!(editor.styling_panel().read(cx).bound_entry(), Some(first));
         });
 
         // Entering a manual mode clears all three.
         vcx.update(|_window, cx| {
-            editor.update(cx, |editor, cx| editor.enter_manual_mode(ManualToolMode::Ocr, cx));
+            editor.update(cx, |editor, cx| {
+                editor.enter_manual_mode(ManualToolMode::Ocr, cx)
+            });
         });
         vcx.run_until_parked();
         editor.read_with(vcx, |editor, cx| {
