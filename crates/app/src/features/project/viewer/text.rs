@@ -72,13 +72,30 @@
 //! VW-17 deviation), and fill (solid, or
 //! the gradient clipped into cells along the flow: a glyph
 //! sprite takes one solid colour, so Iced's glyph-outline
-//! shader becomes the same 24-step quantization the VW-15
+//! shader becomes the same 24-step quantization the
 //! background bands use — VW-16). The gradient stroke stays
 //! one sample per glyph, matching Iced's per-outline
 //! StrokePaint::color_at. Emoji glyphs paint through
 //! paint_emoji and keep their own bitmap colours: GPUI
 //! exposes no tint for them, a primitive-limited residual
 //! recorded in the P8 visual audit.
+//!
+//! VW-18 (overlay fidelity) keeps the background at Iced's
+//! quality instead of replacing it with a coarse polygon:
+//! an upright entry paints a native PaintQuad, so the
+//! corner radius is a real arc and a background gradient is
+//! the GPU linear-gradient shader (Iced filled
+//! Path::rounded_rectangle with a Linear fill); an
+//! affine-mapped entry paints a cubic-corner path (affine
+//! maps preserve Béziers); the perspective branch clips
+//! 16-segment corner outlines into adaptive strips. The
+//! text gradient and gradient stroke sample the shaped
+//! text block, not the entry box, matching the block_rect
+//! Iced passed to fill_gradient_text/draw_spaced_text.
+//! Entries with empty or whitespace-only text still paint
+//! their background box: Iced filled the box before any
+//! shaping, and GPUI now returns an empty shaped block so
+//! the placement exists.
 //!
 //! The inline editor rect seam (#145) reads placements
 //! from the element prepaint state; this module exposes
@@ -89,8 +106,9 @@ use std::hash::{Hash, Hasher};
 
 use easyscanlate_model::{EntryId, EntryStyle, Quad, TextAlign, apply_caps};
 use gpui_kit::{
-    Bounds, ContentMask, Font, FontStyle, FontWeight, Hsla, PathBuilder, Pixels, Point,
-    ShapedLine, SharedString, TextRun, Window, font as gpui_font, point, px, size,
+    Background, Bounds, ContentMask, Corners, Font, FontStyle, FontWeight, Hsla, PathBuilder,
+    Pixels, Point, ShapedLine, SharedString, TextRun, Window, fill, font as gpui_font,
+    linear_color_stop, linear_gradient, point, px, size,
 };
 
 use super::hit_test::EntryHitRegion;
@@ -697,7 +715,9 @@ impl StrokePaint {
         }
     }
 
-    /// Solid stroke colour at point p in box coords.
+    /// Solid stroke colour at point p in the sampling rect
+    /// (the shaped text block for the viewer overlay,
+    /// matching legacy draw_spaced_text's block_rect).
     pub fn color_at(&self, box_xywh: [f32; 4], p: [f32; 2]) -> [u8; 4] {
         match *self {
             Self::Solid(c) => c,
@@ -1080,7 +1100,17 @@ fn glyph_count(line: &ShapedLine) -> usize {
 /// and tile scale, through the cache. Returns the
 /// cached shaped lines (cloned handles on a hit — no
 /// per-frame shaping for unchanged entries). None for
-/// hidden/empty text or an unusable scale/box.
+/// hidden text or an unusable scale/box.
+///
+/// Empty / whitespace-only text returns an empty shaped
+/// block instead of None: legacy painted the background box
+/// before shaping (overlay/mod.rs fills it for every
+/// entry that is not hide_text), and build_placement must
+/// still produce a placement for that box. Nothing is
+/// cached or shaped for it (no glyphs, and the VW-18 perf
+/// budget keeps zero shaping passes for empty entries); the
+/// metrics mirror inline_editor's fallback so the floating
+/// editor keeps its old caret row.
 pub fn shape_entry_text(
     cache: &mut TextCache,
     entry: &EntryTextData,
@@ -1089,7 +1119,7 @@ pub fn shape_entry_text(
     rem_size: Pixels,
     window: &mut Window,
 ) -> Option<CachedText> {
-    if entry.hide_text || entry.text.is_empty() {
+    if entry.hide_text {
         return None;
     }
     if !scale.is_finite() || scale <= 0.0 || box_img[0] <= 0.0 || box_img[1] <= 0.0 {
@@ -1097,10 +1127,20 @@ pub fn shape_entry_text(
     }
     let style = &entry.style;
     let display = apply_caps(&entry.text, style.caps);
-    if display.trim().is_empty() && !display.contains('\n') {
-        return None;
-    }
     let lh = style.line_height.clamp(0.5, 3.0);
+    if display.trim().is_empty() && !display.contains('\n') {
+        let font_size = if style.auto_size {
+            px(8.0)
+        } else {
+            px((style.font_size.max(1.0) * scale).max(8.0))
+        };
+        return Some(CachedText {
+            lines: Vec::new(),
+            font_size,
+            line_height: px(f32::from(font_size) * lh),
+            total_height: px(0.0),
+        });
+    }
     let ls_img = style.letter_spacing.clamp(0.0, 20.0);
     let font = gpui_font_for(style, &display);
     let fill_color = hsla(style.text_color);
@@ -1361,10 +1401,23 @@ pub fn build_placement(
 // shadow / stroke halo / fill under the placement map.
 // ---------------------------------------------------------------------
 
+/// Corner sampling for the perspective branch and gradient
+/// bands: 16 points per quarter arc, so a large radius
+/// (50 px) has a sub-0.1 px chord error. Legacy warp used 8,
+/// which read as facets at viewer zoom (VW-18). The upright
+/// and affine branches use true cubic arcs instead.
+const ROUNDED_OUTLINE_SEGMENTS: usize = 16;
+
+/// Cubic circle-approximation constant: a quarter arc from
+/// (r, 0) to (0, r) uses controls at kappa * r.
+const ARC_KAPPA: f32 = 0.552_284_8;
+
 /// Sampled rounded-rect outline points in layout coords
-/// (legacy perspective_rounded_rect_path point set:
-/// edges + 8 arc segments per corner; plain quad when
-/// the radius is negligible).
+/// (legacy perspective_rounded_rect_path point set, now
+/// 16 segments per corner; plain quad when the radius is
+/// negligible). Used by the perspective fill (a projective
+/// map does not preserve Bezier controls) and by the
+/// gradient band clipper.
 fn rounded_rect_points(box_xywh: [f32; 4], radius: f32) -> Vec<[f32; 2]> {
     let (x, y, w, h) = (box_xywh[0], box_xywh[1], box_xywh[2], box_xywh[3]);
     if w <= 0.0 || h <= 0.0 {
@@ -1383,35 +1436,159 @@ fn rounded_rect_points(box_xywh: [f32; 4], radius: f32) -> Vec<[f32; 2]> {
     let cx2 = x + w - r;
     let cy1 = y + r;
     let cy2 = y + h - r;
-    const SEGMENTS: usize = 8;
+    let segments = ROUNDED_OUTLINE_SEGMENTS;
     let mut points = Vec::new();
     let mut push = |p: [f32; 2]| points.push(p);
     push([x + r, y]);
     push([x + w - r, y]);
-    for i in 1..=SEGMENTS {
-        let t = i as f32 / SEGMENTS as f32;
+    for i in 1..=segments {
+        let t = i as f32 / segments as f32;
         let ang = -std::f32::consts::FRAC_PI_2 + t * std::f32::consts::FRAC_PI_2;
         push([cx2 + r * ang.cos(), cy1 + r * ang.sin()]);
     }
     push([x + w, y + h - r]);
-    for i in 1..=SEGMENTS {
-        let t = i as f32 / SEGMENTS as f32;
+    for i in 1..=segments {
+        let t = i as f32 / segments as f32;
         let ang = t * std::f32::consts::FRAC_PI_2;
         push([cx2 + r * ang.cos(), cy2 + r * ang.sin()]);
     }
     push([x + r, y + h]);
-    for i in 1..=SEGMENTS {
-        let t = i as f32 / SEGMENTS as f32;
+    for i in 1..=segments {
+        let t = i as f32 / segments as f32;
         let ang = std::f32::consts::FRAC_PI_2 + t * std::f32::consts::FRAC_PI_2;
         push([cx1 + r * ang.cos(), cy2 + r * ang.sin()]);
     }
     push([x, y + r]);
-    for i in 1..=SEGMENTS {
-        let t = i as f32 / SEGMENTS as f32;
+    for i in 1..=segments {
+        let t = i as f32 / segments as f32;
         let ang = std::f32::consts::PI + t * std::f32::consts::FRAC_PI_2;
         push([cx1 + r * ang.cos(), cy1 + r * ang.sin()]);
     }
     points
+}
+
+/// One segment of a rounded-rect outline described with
+/// cubic corners (layout coords). Affine maps preserve
+/// Beziers, so a rotated entry's corners stay exact arcs
+/// instead of becoming the sampled polygon (VW-18).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum RectSegment {
+    Move([f32; 2]),
+    Line([f32; 2]),
+    Cubic {
+        control_a: [f32; 2],
+        control_b: [f32; 2],
+        end: [f32; 2],
+    },
+}
+
+/// Rounded-rect outline with cubic quarter arcs, clockwise
+/// from the top edge (layout coords). The radius clamp
+/// matches rounded_rect_points.
+fn rounded_rect_segments(box_xywh: [f32; 4], radius: f32) -> Vec<RectSegment> {
+    let (x, y, w, h) = (box_xywh[0], box_xywh[1], box_xywh[2], box_xywh[3]);
+    if w <= 0.0 || h <= 0.0 {
+        return Vec::new();
+    }
+    let r = radius.clamp(0.0, w.min(h) / 2.0);
+    if r <= 0.5 {
+        return vec![
+            RectSegment::Move([x, y]),
+            RectSegment::Line([x + w, y]),
+            RectSegment::Line([x + w, y + h]),
+            RectSegment::Line([x, y + h]),
+        ];
+    }
+    let k = ARC_KAPPA * r;
+    vec![
+        RectSegment::Move([x + r, y]),
+        RectSegment::Line([x + w - r, y]),
+        RectSegment::Cubic {
+            control_a: [x + w - r + k, y],
+            control_b: [x + w, y + r - k],
+            end: [x + w, y + r],
+        },
+        RectSegment::Line([x + w, y + h - r]),
+        RectSegment::Cubic {
+            control_a: [x + w, y + h - r + k],
+            control_b: [x + w - r + k, y + h],
+            end: [x + w - r, y + h],
+        },
+        RectSegment::Line([x + r, y + h]),
+        RectSegment::Cubic {
+            control_a: [x + r - k, y + h],
+            control_b: [x, y + h - r + k],
+            end: [x, y + h - r],
+        },
+        RectSegment::Line([x, y + r]),
+        RectSegment::Cubic {
+            control_a: [x, y + r - k],
+            control_b: [x + r - k, y],
+            end: [x + r, y],
+        },
+    ]
+}
+
+fn mapped_point(placement: &EntryPlacement, p: [f32; 2]) -> Point<Pixels> {
+    let mapped = placement.map_point(p);
+    point(px(mapped[0]), px(mapped[1]))
+}
+
+/// Fill or stroke the rounded background outline under the
+/// placement map: cubic arcs for identity/affine (exact
+/// under an affine), sampled 16-segment corners for the
+/// perspective plan (its map is not affine, so control
+/// points cannot be carried through). `stroke_width` None
+/// fills; Some strokes that width in window px.
+fn paint_rounded_outline(
+    window: &mut Window,
+    placement: &EntryPlacement,
+    radius: f32,
+    color: Hsla,
+    stroke_width: Option<f32>,
+) {
+    let mut builder = match stroke_width {
+        Some(width) => PathBuilder::stroke(px(width)),
+        None => PathBuilder::fill(),
+    };
+    if placement.plan.warp {
+        let outline = rounded_rect_points(placement.box_rect, radius);
+        if outline.len() < 3 {
+            return;
+        }
+        for (index, &p) in outline.iter().enumerate() {
+            let pt = mapped_point(placement, p);
+            if index == 0 {
+                builder.move_to(pt);
+            } else {
+                builder.line_to(pt);
+            }
+        }
+    } else {
+        let segments = rounded_rect_segments(placement.box_rect, radius);
+        if segments.len() < 3 {
+            return;
+        }
+        for segment in &segments {
+            match *segment {
+                RectSegment::Move(p) => builder.move_to(mapped_point(placement, p)),
+                RectSegment::Line(p) => builder.line_to(mapped_point(placement, p)),
+                RectSegment::Cubic {
+                    control_a,
+                    control_b,
+                    end,
+                } => builder.cubic_bezier_to(
+                    mapped_point(placement, end),
+                    mapped_point(placement, control_a),
+                    mapped_point(placement, control_b),
+                ),
+            }
+        }
+    }
+    builder.close();
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
+    }
 }
 
 fn paint_polygon(window: &mut Window, points: &[[f32; 2]], color: Hsla) {
@@ -1497,18 +1674,26 @@ fn gradient_background_bands(
     // Banded strips along the gradient axis (native solid
     // quads; GPUI paths take one colour). Each band is the
     // outline clipped between two axis half-planes, mapped
-    // like the glyphs.
-    const STRIPS: usize = 24;
-    let mut bands = Vec::with_capacity(STRIPS);
+    // like the glyphs. Upright entries never reach this
+    // function: they paint the GPU linear-gradient shader.
+    // A rotated/perspective entry has no path-gradient
+    // primitive, so the strip count follows the axis length
+    // in window px instead of the old fixed 24 (VW-18): a
+    // 2 px target keeps each step at most one 8-bit colour
+    // level for a two-stop ramp, and the bounds cap the
+    // paint cost on huge boxes.
+    let axis_length = axis_len_sq(angle_deg, box_xywh).sqrt();
+    let strips = gradient_band_count(axis_length);
+    let mut bands = Vec::with_capacity(strips);
     if outline.len() < 3 {
         return bands;
     }
     let (start, end) = gradient_start_end_angle(angle_deg, box_xywh);
     let axis = [end[0] - start[0], end[1] - start[1]];
     let back = [-axis[0], -axis[1]];
-    for i in 0..STRIPS {
-        let t0 = i as f32 / STRIPS as f32;
-        let t1 = (i + 1) as f32 / STRIPS as f32;
+    for i in 0..strips {
+        let t0 = i as f32 / strips as f32;
+        let t1 = (i + 1) as f32 / strips as f32;
         let p0 = [start[0] + axis[0] * t0, start[1] + axis[1] * t0];
         let p1 = [start[0] + axis[0] * t1, start[1] + axis[1] * t1];
         // Band = the outline between the two stop planes:
@@ -1521,7 +1706,7 @@ fn gradient_background_bands(
         // corner wedges must not stay unpainted).
         let (band, color) = if i == 0 {
             (clip_half_plane(outline, p1, axis), a)
-        } else if i + 1 == STRIPS {
+        } else if i + 1 == strips {
             (clip_half_plane(outline, p0, back), b)
         } else {
             let after_start = clip_half_plane(outline, p0, back);
@@ -1538,6 +1723,34 @@ fn gradient_background_bands(
     bands
 }
 
+/// Target band length along the gradient axis in window px:
+/// one 8-bit colour level per step for a two-stop ramp at
+/// the 255 levels Iced's shader resolved.
+const GRADIENT_BAND_TARGET_PX: f32 = 2.0;
+/// Legacy quantization floor (the old fixed 24 bands) and
+/// the paint-cost cap for very large transformed boxes.
+const GRADIENT_BAND_MIN: usize = 24;
+const GRADIENT_BAND_MAX: usize = 128;
+
+/// Number of flat bands needed to draw a `length` px
+/// gradient axis without visible steps.
+fn gradient_band_count(length: f32) -> usize {
+    if !length.is_finite() || length <= 0.0 {
+        return GRADIENT_BAND_MIN;
+    }
+    ((length / GRADIENT_BAND_TARGET_PX).ceil() as usize)
+        .clamp(GRADIENT_BAND_MIN, GRADIENT_BAND_MAX)
+}
+
+/// Squared length of the gradient axis (stop 0 -> stop 1)
+/// over box, matching gradient_start_end_angle.
+fn axis_len_sq(angle_deg: f32, box_xywh: [f32; 4]) -> f32 {
+    let (start, end) = gradient_start_end_angle(angle_deg, box_xywh);
+    let dx = end[0] - start[0];
+    let dy = end[1] - start[1];
+    dx * dx + dy * dy
+}
+
 /// Selected-entry outline width in logical px (legacy
 /// overlay `SELECTED_WIDTH`). Iced strokes the background
 /// path itself, so a rounded bubble keeps its corner cut;
@@ -1546,38 +1759,59 @@ fn gradient_background_bands(
 const SELECTION_WIDTH: f32 = 2.0;
 
 /// Stroke the selected entry's background outline (the
-/// same rounded-rect point set `paint_background` fills)
-/// in the brand accent. Painted between the background and
-/// the glyphs: Iced draws the selected stroke with the
-/// entry box, so text and its stroke halo stay on top of
-/// the outline (VW-06).
+/// same rounded outline `paint_background` fills) in the
+/// brand accent. Painted between the background and the
+/// glyphs: Iced draws the selected stroke with the entry
+/// box, so text and its stroke halo stay on top of the
+/// outline (VW-06).
 fn paint_selection_outline(window: &mut Window, placement: &EntryPlacement, color: Hsla) {
     let radius = placement.style.bg_radius * placement.scale;
-    let outline = rounded_rect_points(placement.box_rect, radius);
-    if outline.len() < 3 {
-        return;
-    }
-    let mut builder = PathBuilder::stroke(px(SELECTION_WIDTH));
-    for (index, &p) in outline.iter().enumerate() {
-        let mapped = placement.map_point(p);
-        let pt = point(px(mapped[0]), px(mapped[1]));
-        if index == 0 {
-            builder.move_to(pt);
-        } else {
-            builder.line_to(pt);
-        }
-    }
-    builder.close();
-    if let Ok(path) = builder.build() {
-        window.paint_path(path, color);
-    }
+    paint_rounded_outline(window, placement, radius, color, Some(SELECTION_WIDTH));
+}
+
+/// True when the layout rect is already window-space: no
+/// rotated/skewed affine and no perspective warp. Only this
+/// branch can use PaintQuad, which gives the background a
+/// native rounded-rect fill (anti-aliased arc corners) and
+/// the GPU linear-gradient shader instead of flat bands.
+fn is_axis_aligned(placement: &EntryPlacement) -> bool {
+    !placement.plan.warp && placement.affine.is_none()
 }
 
 fn paint_background(window: &mut Window, placement: &EntryPlacement) {
     let style = &placement.style;
     let radius = style.bg_radius * placement.scale;
-    let outline = rounded_rect_points(placement.box_rect, radius);
+    if is_axis_aligned(placement) {
+        let [x, y, w, h] = placement.box_rect;
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let background: Background = if style.bg_gradient {
+            linear_gradient(
+                style.bg_gradient_angle,
+                linear_color_stop(hsla(style.bg_gradient_a), 0.0),
+                linear_color_stop(hsla(style.bg_gradient_b), 1.0),
+            )
+        } else if style.bg_color[3] != 0 {
+            hsla(style.bg_color).into()
+        } else {
+            return;
+        };
+        let corners = Corners::all(px(radius.clamp(0.0, w.min(h) / 2.0)));
+        window.paint_quad(
+            fill(
+                Bounds {
+                    origin: point(px(x), px(y)),
+                    size: size(px(w), px(h)),
+                },
+                background,
+            )
+            .corner_radii(corners),
+        );
+        return;
+    }
     if style.bg_gradient {
+        let outline = rounded_rect_points(placement.box_rect, radius);
         for (band, color) in gradient_background_bands(
             &outline,
             placement.box_rect,
@@ -1596,11 +1830,23 @@ fn paint_background(window: &mut Window, placement: &EntryPlacement) {
     if style.bg_color[3] == 0 {
         return;
     }
-    let mapped: Vec<[f32; 2]> = outline
-        .iter()
-        .map(|&p| placement.map_point(p))
-        .collect();
-    paint_polygon(window, &mapped, hsla(style.bg_color));
+    paint_rounded_outline(window, placement, radius, hsla(style.bg_color), None);
+}
+
+/// Legacy text gradient / gradient-stroke sampling rect
+/// (overlay/mod.rs block_rect): the shaped text block inside
+/// the entry box, not the whole box. Iced filled gradients
+/// with `gradient_start_end_angle(angle, block_rect)` and
+/// sampled the gradient stroke against the same rect, so
+/// the ramp spans the ink block even when the bubble box is
+/// much taller (VW-18).
+pub fn text_block_rect(placement: &EntryPlacement) -> [f32; 4] {
+    [
+        placement.plan.pos[0],
+        placement.block_top,
+        placement.plan.width,
+        f32::from(placement.cached.total_height),
+    ]
 }
 
 /// Paint one glyph (or emoji) at a mapped window point.
@@ -1866,9 +2112,14 @@ fn paint_text(window: &mut Window, placement: &EntryPlacement) {
     let shadow_passes: Vec<([f32; 2], [u8; 4])> =
         shadow.map(|paint| paint.passes()).unwrap_or_default();
     let stroke = StrokePaint::for_style(style, style.stroke_width * scale);
+    // Legacy sampled the text gradient and the gradient
+    // stroke over block_rect (the shaped text block), not
+    // the entry box; a tall bubble must not wash the ramp
+    // out toward the midpoint (VW-18).
+    let block_rect = text_block_rect(placement);
     let gradient_cells = style.text_gradient.then(|| {
         let cells = gradient_text_cells(
-            placement.box_rect,
+            block_rect,
             style.gradient_angle,
             style.gradient_a,
             style.gradient_b,
@@ -1903,8 +2154,7 @@ fn paint_text(window: &mut Window, placement: &EntryPlacement) {
                 // sizes). Colour sampled per glyph for
                 // gradient strokes.
                 if let Some((paint, stroke_width)) = &stroke {
-                    let stroke_color =
-                        hsla(paint.color_at(placement.box_rect, mapped.center_layout));
+                    let stroke_color = hsla(paint.color_at(block_rect, mapped.center_layout));
                     for off in stroke_halo_offsets(*stroke_width) {
                         let mapped_delta = placement.map_delta(off, mapped.layout);
                         paint_glyph_at(
@@ -2344,19 +2594,22 @@ mod tests {
         (dx * dx + dy * dy).sqrt() <= r + eps
     }
 
-    /// Acceptance (VW-15): a rounded + gradient background is the
-    /// gradient banding clipped to the rounded outline, not the
+    /// Acceptance (VW-15/VW-18): a rounded + gradient background is
+    /// the gradient banding clipped to the rounded outline, not the
     /// legacy flat midpoint colour. The bands sweep from stop a to
     /// stop b, every vertex stays inside the corner arcs, and the
     /// bands tile the outline exactly (no overlap, nothing spilled
-    /// into the corners a rounded fill does not cover). Unrounded
-    /// backgrounds keep their exact per-band rect fill.
+    /// into the corners a rounded fill does not cover). Band count
+    /// now follows the axis length (VW-18) instead of a fixed 24.
+    /// Unrounded backgrounds keep their exact per-band rect fill.
     #[test]
     fn rounded_gradient_background_bands_are_clipped_strips() {
         let box_xywh = [0.0, 0.0, 100.0, 60.0];
         let corner_radius = 12.0;
         let red = [255, 0, 0, 255];
         let blue = [0, 0, 255, 255];
+        let axis = axis_len_sq(90.0, box_xywh).sqrt();
+        let expected = gradient_band_count(axis);
 
         let outline = rounded_rect_points(box_xywh, corner_radius);
         // The corner cut is real: the outline is smaller than the
@@ -2375,7 +2628,11 @@ mod tests {
             red,
             blue,
         );
-        assert_eq!(bands.len(), 24, "legacy 24 gradient bands");
+        assert!(
+            expected >= 24 && bands.len() == expected,
+            "one band per 2 px of axis (at least the legacy 24): {} vs {expected}",
+            bands.len()
+        );
 
         // The bug painted one flat midpoint colour for the whole
         // bubble; the end bands clamp to the stops instead.
@@ -2395,8 +2652,9 @@ mod tests {
         // also exercise the clamped end bands (corner wedges
         // beyond the stop planes).
         for angle in [0.0, 45.0, 90.0, 135.0, 180.0, 270.0, 300.0] {
+            let expected = gradient_band_count(axis_len_sq(angle, box_xywh).sqrt());
             let bands = gradient_background_bands(&outline, box_xywh, angle, red, blue);
-            assert_eq!(bands.len(), 24, "24 bands at angle {angle}");
+            assert_eq!(bands.len(), expected, "band count at angle {angle}");
             let mut covered = 0.0;
             for (band, _) in &bands {
                 for p in band {
@@ -2417,7 +2675,7 @@ mod tests {
         // (the pre-VW-15 path, now shared).
         let rect = rounded_rect_points(box_xywh, 0.0);
         let rect_bands = gradient_background_bands(&rect, box_xywh, 90.0, red, blue);
-        assert_eq!(rect_bands.len(), 24);
+        assert_eq!(rect_bands.len(), expected);
         let rect_covered: f32 = rect_bands.iter().map(|(band, _)| polygon_area(band)).sum();
         assert!(
             approx(rect_covered, box_xywh[2] * box_xywh[3], 1.0),
@@ -2847,5 +3105,241 @@ mod tests {
                 glyph.origin
             );
         }
+    }
+
+    /// Acceptance (VW-18): the upright/affine background
+    /// outline carries each corner as one cubic quarter arc
+    /// (affine maps preserve Beziers), not as the sampled
+    /// polygon; the perspective branch samples 16 points per
+    /// arc instead of the legacy 8.
+    #[test]
+    fn rounded_rect_segments_use_cubic_arcs() {
+        let segments = rounded_rect_segments([0.0, 0.0, 100.0, 60.0], 12.0);
+        assert_eq!(segments.len(), 9, "move + 4 edges + 4 corner cubics");
+        assert_eq!(segments[0], RectSegment::Move([12.0, 0.0]));
+        assert_eq!(segments[1], RectSegment::Line([88.0, 0.0]));
+        let k = ARC_KAPPA * 12.0;
+        assert_eq!(
+            segments[2],
+            RectSegment::Cubic {
+                control_a: [88.0 + k, 0.0],
+                control_b: [100.0, 12.0 - k],
+                end: [100.0, 12.0],
+            }
+        );
+        assert_eq!(
+            segments
+                .iter()
+                .filter(|segment| matches!(segment, RectSegment::Cubic { .. }))
+                .count(),
+            4,
+            "one cubic arc per corner"
+        );
+
+        let outline = rounded_rect_points([0.0, 0.0, 100.0, 60.0], 12.0);
+        assert_eq!(
+            outline.len(),
+            5 + 4 * ROUNDED_OUTLINE_SEGMENTS,
+            "sampled outline joins the same corners"
+        );
+        assert_eq!(outline[0], [12.0, 0.0]);
+        assert_eq!(outline[1], [88.0, 0.0]);
+
+        let square = rounded_rect_segments([0.0, 0.0, 100.0, 60.0], 0.0);
+        assert_eq!(square.len(), 4, "no radius is a plain quad");
+        assert_eq!(square[0], RectSegment::Move([0.0, 0.0]));
+    }
+
+    /// Acceptance (VW-18): the transformed-background band
+    /// count follows the gradient axis length at a 2 px
+    /// target instead of a fixed 24, with the legacy floor
+    /// and a paint-cost cap.
+    #[test]
+    fn gradient_band_count_tracks_the_axis_length() {
+        assert_eq!(gradient_band_count(0.0), GRADIENT_BAND_MIN);
+        assert_eq!(gradient_band_count(f32::NAN), GRADIENT_BAND_MIN);
+        assert_eq!(gradient_band_count(10.0), GRADIENT_BAND_MIN);
+        assert_eq!(gradient_band_count(100.0), 50);
+        assert_eq!(gradient_band_count(200.0), 100);
+        assert_eq!(gradient_band_count(100_000.0), GRADIENT_BAND_MAX);
+    }
+
+    /// Acceptance (VW-18): the text gradient and the
+    /// gradient stroke sample the shaped text block, not the
+    /// entry box (legacy block_rect), so a tall bubble keeps
+    /// the full 0..=1 ramp across its ink.
+    #[test]
+    fn text_gradient_samples_the_shaped_block() {
+        let placement = EntryPlacement {
+            entry_id: EntryId(1),
+            quad: [point(px(0.0), px(0.0)); 4],
+            quad_xy: [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]],
+            bounds: Bounds {
+                origin: point(px(0.0), px(0.0)),
+                size: size(px(100.0), px(100.0)),
+            },
+            plan: LayoutPlan {
+                pos: [10.0, 20.0],
+                width: 100.0,
+                height: 80.0,
+                transform: None,
+                warp: false,
+            },
+            box_rect: [10.0, 20.0, 100.0, 80.0],
+            affine: None,
+            block_top: 50.0,
+            scale: 1.0,
+            style: EntryStyle::default(),
+            cached: CachedText {
+                lines: Vec::new(),
+                font_size: px(14.0),
+                line_height: px(16.8),
+                total_height: px(20.0),
+            },
+        };
+        assert_eq!(text_block_rect(&placement), [10.0, 50.0, 100.0, 20.0]);
+        let vertical = gradient_text_cells(
+            text_block_rect(&placement),
+            180.0,
+            [255, 0, 0, 255],
+            [0, 0, 255, 255],
+        );
+        assert_eq!(vertical.first().map(|cell| cell.color[0] > 240), Some(true));
+        assert_eq!(vertical.last().map(|cell| cell.color[2] > 240), Some(true));
+    }
+
+    /// Acceptance (VW-18): only an identity layout takes the
+    /// native PaintQuad/linear-gradient background; a rotated
+    /// or perspective layout must keep the mapped path/bands.
+    #[test]
+    fn axis_aligned_backgrounds_take_the_native_quad_branch() {
+        let mut placement = EntryPlacement {
+            entry_id: EntryId(1),
+            quad: [point(px(0.0), px(0.0)); 4],
+            quad_xy: [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]],
+            bounds: Bounds {
+                origin: point(px(0.0), px(0.0)),
+                size: size(px(100.0), px(100.0)),
+            },
+            plan: LayoutPlan {
+                pos: [0.0, 0.0],
+                width: 100.0,
+                height: 100.0,
+                transform: None,
+                warp: false,
+            },
+            box_rect: [0.0, 0.0, 100.0, 100.0],
+            affine: None,
+            block_top: 0.0,
+            scale: 1.0,
+            style: EntryStyle::default(),
+            cached: CachedText {
+                lines: Vec::new(),
+                font_size: px(14.0),
+                line_height: px(16.8),
+                total_height: px(0.0),
+            },
+        };
+        assert!(is_axis_aligned(&placement), "upright uses the native quad");
+        placement.affine = Some(Affine2 {
+            m00: 1.0,
+            m01: 0.0,
+            m10: 0.0,
+            m11: 1.0,
+            tx: 0.0,
+            ty: 0.0,
+        });
+        assert!(
+            !is_axis_aligned(&placement),
+            "a mapped outline must not take the axis-aligned quad"
+        );
+        placement.affine = None;
+        placement.plan.warp = true;
+        assert!(
+            !is_axis_aligned(&placement),
+            "a perspective outline must not take the axis-aligned quad"
+        );
+    }
+
+    /// Acceptance (VW-18): an entry with empty/whitespace
+    /// text still yields a placement so its background box
+    /// paints (legacy filled the box before shaping), and
+    /// nothing is shaped or cached for it.
+    #[gpui_kit::test]
+    fn empty_text_entry_still_places_its_background(cx: &mut gpui_kit::TestAppContext) {
+        use easyscanlate_model::Quad;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{
+            Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
+        };
+
+        use super::super::hit_test::resolve_entry_region;
+        use crate::bootstrap::init_app;
+
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(200.0)).h(px(200.0))
+            }
+        }
+
+        cx.update(init_app);
+        let (_host, vcx) = cx.add_window_view(|_, _| Host);
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let entry = EntryTextData {
+            id: EntryId(9),
+            text: "   ".to_string(),
+            quad: Quad::from_xyxy(10.0, 10.0, 90.0, 90.0),
+            style: EntryStyle {
+                bg_color: [255, 0, 0, 255],
+                bg_radius: 8.0,
+                ..EntryStyle::default()
+            },
+            hide_text: false,
+        };
+        vcx.update(|window, _cx| {
+            let tile = Bounds {
+                origin: point(px(0.0), px(0.0)),
+                size: size(px(200.0), px(200.0)),
+            };
+            let region = resolve_entry_region(0, entry.id, entry.quad, tile, 100.0)
+                .expect("entry region resolves");
+            let mut cache = TextCache::new();
+            let placement = build_placement(&entry, &region, 2.0, px(16.0), &mut cache, window)
+                .expect("empty text still places its background box");
+            assert!(placement.cached.lines.is_empty(), "no glyphs to paint");
+            assert_eq!(cache.len(), 0, "no shaping pass or cache entry");
+            assert_eq!(
+                placement.box_rect,
+                [20.0, 20.0, 160.0, 160.0],
+                "the box still maps like any other entry"
+            );
+            assert_eq!(text_block_rect(&placement), [20.0, 100.0, 160.0, 0.0]);
+        });
+
+        let mut hidden = entry.clone();
+        hidden.hide_text = true;
+        let hidden_region = vcx.update(|_window, _cx| {
+            resolve_entry_region(
+                0,
+                hidden.id,
+                hidden.quad,
+                Bounds {
+                    origin: point(px(0.0), px(0.0)),
+                    size: size(px(200.0), px(200.0)),
+                },
+                100.0,
+            )
+            .expect("region resolves")
+        });
+        let placed = vcx.update(|window, _cx| {
+            let mut cache = TextCache::new();
+            build_placement(&hidden, &hidden_region, 2.0, px(16.0), &mut cache, window)
+        });
+        assert!(
+            placed.is_none(),
+            "the inline-edited entry still hides its canvas box"
+        );
     }
 }
