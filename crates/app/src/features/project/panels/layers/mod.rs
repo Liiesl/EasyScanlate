@@ -50,20 +50,26 @@
 //! dropping the panel unsubscribes.
 //!
 //! Virtualization (gpui-guide/base/virtual-list.md): a
-//! v_virtual_list with uniform row heights and its own
+//! v_virtual_list with content-driven row heights and its own
 //! VirtualListScrollHandle, held on the entity. The size
-//! table is rebuilt only when the row count or the window
-//! rem size changes (the coding-guides invalidation key for
-//! cached layout), never per frame. Only the visible range
-//! is rendered; row elements are RenderOnce values keyed by
-//! ("layer-row", InpaintId) - no index-based ids and no
-//! per-row entities. There is no custom scroll-measurement
-//! operation: scrolling to a patch goes through the scroll
-//! handle's scroll_to_item, whose offsets come from the size
-//! table. Rows are page-grouped: pages in tab (insertion)
-//! order, each page's patches in model order under one
-//! per-image header - the legacy iteration over the loaded
-//! images (ui/src/panel/inpaint.rs:293-347). A patch added
+//! table is rebuilt only when the row count, the window rem
+//! size, the measured list width, or the selection changes
+//! (the coding-guides invalidation key for cached layout:
+//! wrapped row heights include rem and width), never per
+//! frame. Rows wrap their title/subtitle at the width the
+//! action column leaves, so the table measures the wrapped
+//! line counts (LY-08, #405); a Dock resize publishes its
+//! real width from prepaint, exactly like the Results list.
+//! Only the visible range is rendered; row elements are
+//! RenderOnce values keyed by ("layer-row", InpaintId) - no
+//! index-based ids and no per-row entities. There is no
+//! custom scroll-measurement operation: scrolling to a patch
+//! goes through the scroll handle's scroll_to_item, whose
+//! offsets come from the size table. Rows are page-grouped:
+//! pages in tab (insertion) order, each page's patches in
+//! model order under one per-image header - the legacy
+//! iteration over the loaded images
+//! (ui/src/panel/inpaint.rs:293-347). A patch added
 //! out of page order therefore files under its own page
 //! instead of opening a second header or pushing later pages
 //! up (LY-03). A patch whose page is unknown (unreachable:
@@ -136,9 +142,9 @@ mod row;
 
 #[allow(unused_imports)]
 pub(crate) use row::{
-    LayerRow, LayerRowData, layer_delete_selector, layer_repaint_selector, layer_row_selector,
-    layer_subtitle_selector, layer_thumb_image_selector, layer_thumb_placeholder_selector,
-    layer_title_selector,
+    LayerRow, LayerRowData, layer_delete_selector, layer_ellipsis_selector,
+    layer_repaint_selector, layer_row_selector, layer_subtitle_selector,
+    layer_thumb_image_selector, layer_thumb_placeholder_selector, layer_title_selector,
 };
 use row::{LayerDeleteHandler, LayerMouseDownHandler, LayerRepaintHandler, row_height};
 
@@ -182,6 +188,15 @@ const LIST_GAP_REM: f32 = 0.5;
 /// The slot gap at the given rem size (Iced `scale::s(6.0)`).
 fn list_gap(rem: Pixels) -> Pixels {
     px(f32::from(rem) * LIST_GAP_REM)
+}
+
+/// Width assumed for the list until the first prepaint reports
+/// the Dock's real width (20 rem, the panel's design width).
+/// The first frame wraps at this width; the prepaint then
+/// publishes the measured width and the next frame re-measures
+/// the row heights (LY-08).
+fn nominal_list_width(rem: Pixels) -> Pixels {
+    px(f32::from(rem) * 20.0)
 }
 
 /// One virtual-list slot: the per-image section header or one patch
@@ -257,6 +272,13 @@ pub(crate) fn layer_image_header_selector(image_id: ImageId) -> String {
     format!("layer-image-header-{}", image_id.0)
 }
 
+/// Cached VirtualList table and its invalidation key: (row
+/// count, rem size, measured list width, selection, slot
+/// sizes). The width and selection belong to the key because
+/// row text wraps at the width the action column leaves
+/// (LY-08).
+type LayerSizeCache = (usize, Pixels, Pixels, Option<InpaintId>, Rc<Vec<Size<Pixels>>>);
+
 /// The Layers panel entity: retained list state over the
 /// shared ProjectModel.
 pub(crate) struct LayersPanel {
@@ -291,8 +313,17 @@ pub(crate) struct LayersPanel {
     /// solely by set_bulk_busy at render time.
     bulk_busy: bool,
     /// Cached VirtualList size table keyed by (row count,
-    /// rem size): rebuilt only when either changes.
-    cached_sizes: Option<(usize, Pixels, Rc<Vec<Size<Pixels>>>)>,
+    /// rem size, measured list width, selection): rebuilt only
+    /// when one of them changes. The width and selection are
+    /// part of the key because row text wraps at the width the
+    /// action column leaves (LY-08).
+    cached_sizes: Option<LayerSizeCache>,
+    /// Width of the list viewport from the last prepaint
+    /// (the Results panel pattern). The size table measures
+    /// each row's wrapped text at this width; None measures at
+    /// the nominal 20 rem design width until the first
+    /// prepaint reports the real one.
+    measured_width: Option<Pixels>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -321,6 +352,7 @@ impl LayersPanel {
             show_inpaint: true,
             bulk_busy: false,
             cached_sizes: None,
+            measured_width: None,
             _subscriptions: vec![observed, subscribed],
         }
     }
@@ -596,21 +628,31 @@ impl LayersPanel {
     }
 
     /// The VirtualList size table for the current snapshot,
-    /// cached behind Rc and keyed by (row count, rem size)
-    /// so ordinary frames clone the handle only. Row height
-    /// is uniform (row.rs), so the count and the rem size are
-    /// the whole key. A changed rem size (application zoom)
-    /// rebuilds the table. Every slot but the last includes
-    /// the Iced 6px column gap after its content (LIST_GAP_REM),
-    /// so the cards themselves keep their heights and the
-    /// coloured rows read as separate blocks (LY-04).
-    fn item_sizes(&mut self, rem: Pixels) -> Rc<Vec<Size<Pixels>>> {
-        if let Some((count, cached_rem, sizes)) = &self.cached_sizes {
-            if *count == self.items.len() && *cached_rem == rem {
+    /// cached behind Rc and keyed by (row count, rem size,
+    /// measured list width, selection) so ordinary frames clone
+    /// the handle only. Row height is content-driven now
+    /// (row.rs, LY-08): the title/subtitle wrap at the real
+    /// list width, so a Dock resize or selection (the action
+    /// column changes width) re-measures; a changed rem size
+    /// (application zoom) likewise. Every slot but the last
+    /// includes the Iced 6px column gap after its content
+    /// (LIST_GAP_REM), so the cards themselves keep their
+    /// heights and the coloured rows read as separate blocks
+    /// (LY-04).
+    fn item_sizes(&mut self, window: &mut Window) -> Rc<Vec<Size<Pixels>>> {
+        let rem = window.rem_size();
+        let width = self.measured_width.unwrap_or_else(|| nominal_list_width(rem));
+        let selected = self.selected;
+        if let Some((count, cached_rem, cached_width, cached_selected, sizes)) = &self.cached_sizes
+        {
+            if *count == self.items.len()
+                && *cached_rem == rem
+                && *cached_width == width
+                && *cached_selected == selected
+            {
                 return sizes.clone();
             }
         }
-        let width = px(f32::from(rem) * 20.0);
         let header_height = px(f32::from(rem) * 1.75);
         let gap = list_gap(rem);
         let last = self.items.len().saturating_sub(1);
@@ -621,7 +663,10 @@ impl LayersPanel {
                 .map(|(ix, item)| {
                     let content = match item {
                         LayerItem::Header { .. } => header_height,
-                        LayerItem::Row(_) => row_height(rem),
+                        LayerItem::Row(row_ix) => {
+                            let row = &self.rows[*row_ix];
+                            row_height(window, row, width, selected == Some(row.id))
+                        }
                     };
                     // Iced's column spacing inserts the gap
                     // between slots, never after the last one.
@@ -630,7 +675,13 @@ impl LayersPanel {
                 })
                 .collect(),
         );
-        self.cached_sizes = Some((self.items.len(), rem, sizes.clone()));
+        self.cached_sizes = Some((
+            self.items.len(),
+            rem,
+            width,
+            selected,
+            sizes.clone(),
+        ));
         sizes
     }
 
@@ -746,7 +797,35 @@ impl LayersPanel {
             self.clear_selection(cx);
         } else {
             self.select_patch(id, cx);
+            self.reveal_wrapped_row(id);
         }
+    }
+
+    /// A wrapped row can be taller than the Layers viewport; its
+    /// vertically centered actions would then sit below the
+    /// visible content mask, out of reach of the press that
+    /// selected it. Center such a row so Delete/Repaint stay
+    /// reachable (LY-08). Short rows and rows already within
+    /// the viewport keep their scroll position.
+    fn reveal_wrapped_row(&self, id: InpaintId) {
+        let Some(row_ix) = self.row_ix(id) else {
+            return;
+        };
+        let Some(item_ix) = self.item_ix(row_ix) else {
+            return;
+        };
+        let Some((_, _, _, _, sizes)) = &self.cached_sizes else {
+            return;
+        };
+        let Some(slot) = sizes.get(item_ix) else {
+            return;
+        };
+        let viewport = self.scroll_handle.bounds().size.height;
+        if viewport <= px(0.0) || slot.height <= viewport {
+            return;
+        }
+        self.scroll_handle
+            .scroll_to_item(item_ix, ScrollStrategy::Center);
     }
 
     /// Select the snapshot row at `ix` (clamped) and scroll
@@ -839,7 +918,6 @@ impl Panel for LayersPanel {
 
 impl Render for LayersPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rem = window.rem_size();
         let muted = cx.theme().muted_foreground;
         // Iced header: LAYERS + count pill, with the show/hide eye
         // as a neutral icon button at the trailing edge
@@ -983,7 +1061,7 @@ impl Render for LayersPanel {
             }
             return root.child(card.child(inset.child(empty)).child(footer));
         }
-        let sizes = self.item_sizes(rem);
+        let sizes = self.item_sizes(window);
         let panel = cx.entity();
         let list_panel = panel.clone();
         let list = v_virtual_list(panel, LAYERS_LIST_ID, sizes, move |this, range, window, cx| {
@@ -1030,7 +1108,10 @@ impl Render for LayersPanel {
                     let visible = this.show_inpaint;
                     let busy = this.bulk_busy();
                     let thumbnail = this.thumbnail_for(row_ix, cx);
-                    let height = row_height(window.rem_size());
+                    let list_width = this
+                        .measured_width
+                        .unwrap_or_else(|| nominal_list_width(window.rem_size()));
+                    let height = row_height(window, &data, list_width, selected);
                     let entity = list_panel.clone();
                     let id = data.id;
                     let handler: LayerMouseDownHandler =
@@ -1072,7 +1153,32 @@ impl Render for LayersPanel {
         })
         .track_scroll(&self.scroll_handle)
         .size_full();
-        inset = inset.child(list).child(Scrollbar::vertical(&self.scroll_handle));
+        // Publish the list's real width to the size table (the
+        // Results panel pattern): the first frame measures at the
+        // nominal 20 rem, this prepaint reports the Dock width,
+        // and the next frame re-wraps/re-measures the rows
+        // (LY-08). The scrollbar is an overlay sibling, so the
+        // first child is the list itself.
+        let width_panel = cx.entity();
+        inset = inset
+            .on_children_prepainted(move |children, _window, cx| {
+                let Some(list_bounds) = children.first() else {
+                    return;
+                };
+                let width = list_bounds.size.width;
+                if width <= px(0.0) {
+                    return;
+                }
+                width_panel.update(cx, |this, cx| {
+                    if this.measured_width != Some(width) {
+                        this.measured_width = Some(width);
+                        this.cached_sizes = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .child(list)
+            .child(Scrollbar::vertical(&self.scroll_handle));
         root.child(card.child(inset).child(footer))
     }
 }
@@ -1084,7 +1190,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Entity, Modifiers, MouseButton, SharedString, TestAppContext,
-        VisualTestContext, px,
+        VisualTestContext, px, size,
     };
 
     use super::{
@@ -1092,9 +1198,9 @@ mod tests {
         LAYERS_FOOTER_SELECTOR, LAYERS_HEADER_LABEL_SELECTOR, LAYERS_INSET_SELECTOR,
         LAYERS_PANEL_SELECTOR, LAYERS_VISIBILITY_BUTTON_SELECTOR, LAYERS_VISIBILITY_SELECTOR,
         LayerItem, LayersPanel, LayersPanelEvent, layer_delete_selector,
-        layer_image_header_selector, layer_repaint_selector, layer_row_selector,
-        layer_subtitle_selector, layer_thumb_image_selector, layer_thumb_placeholder_selector,
-        layer_title_selector,
+        layer_ellipsis_selector, layer_image_header_selector, layer_repaint_selector,
+        layer_row_selector, layer_subtitle_selector, layer_thumb_image_selector,
+        layer_thumb_placeholder_selector, layer_title_selector,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
@@ -1203,6 +1309,10 @@ mod tests {
 
     fn subtitle_selector_static(id: InpaintId) -> &'static str {
         Box::leak(layer_subtitle_selector(id).into_boxed_str())
+    }
+
+    fn ellipsis_selector_static(id: InpaintId) -> &'static str {
+        Box::leak(layer_ellipsis_selector(id).into_boxed_str())
     }
 
     fn delete_selector_static(id: InpaintId) -> &'static str {
@@ -1473,21 +1583,43 @@ mod tests {
     /// 0.5 rem of inner inset shows between every header/row card
     /// - header to first row, row to row, row to next header - and
     /// nothing trails the last slot. The cards themselves keep
-    /// their legacy heights (1.75 rem header, 3.5 rem row), so
-    /// coloured rows read as separate blocks instead of one flush
-    /// stack.
+    /// their measured heights (1.75 rem header, content-driven
+    /// rows at least 3.5 rem tall), so coloured rows read as
+    /// separate blocks instead of one flush stack.
     #[gpui_kit::test]
     fn list_slots_keep_the_iced_six_px_column_rhythm(cx: &mut TestAppContext) {
         let (model, image1, image2, ids) = model_with_patches(cx);
         let (panel, mut vcx) = panel_on(cx, model.clone());
+        // The first frame measures the list width in prepaint;
+        // the second sizes rows at it (the VirtualList's
+        // content-driven heights are width-keyed, LY-08).
+        draw(&mut vcx);
         draw(&mut vcx);
 
         let rem_px = vcx.update(|window, _cx| window.rem_size());
         let rem = f32::from(rem_px);
         let gap = rem * 0.5;
-        let row_h = rem * 3.5;
         let header_h = rem * 1.75;
         let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+
+        // The size table driving the scrollbar: content-driven
+        // rows are at least the 3.5 rem card rhythm (they may grow
+        // past it when GPUI's line boxes need more), and only the
+        // last slot omits the trailing column gap.
+        let table: Vec<f32> = vcx.update(|window, cx| {
+            panel.update(cx, |panel, _cx| {
+                panel
+                    .item_sizes(window)
+                    .iter()
+                    .map(|size| f32::from(size.height))
+                    .collect()
+            })
+        });
+        let row_h = table[1] - gap;
+        assert!(
+            row_h >= rem * 3.5 - 0.01,
+            "rows keep at least the 3.5 rem rhythm: {row_h}"
+        );
 
         // Painted bounds: each card keeps its own height; the
         // distance to the next card's top is that height + gap.
@@ -1521,16 +1653,6 @@ mod tests {
             );
         }
 
-        // The size table driving the scrollbar carries the same
-        // rhythm, and only the last slot omits the trailing gap
-        // (a column's spacing does not trail).
-        let table: Vec<f32> = panel.update(cx, |panel, _cx| {
-            panel
-                .item_sizes(rem_px)
-                .iter()
-                .map(|size| f32::from(size.height))
-                .collect()
-        });
         let expected = [
             header_h + gap,
             row_h + gap,
@@ -1547,10 +1669,86 @@ mod tests {
         }
     }
 
+    /// Acceptance (LY-08, #405): the title/subtitle wrap at the
+    /// real list width instead of truncating inside a fixed row,
+    /// and an unselected row keeps Iced's muted ellipsis
+    /// affordance. The painted row and the VirtualList size
+    /// table agree on the wrapped height, so the scrollbar and
+    /// the following slot keep the column rhythm.
+    #[gpui_kit::test]
+    fn wrapped_row_text_grows_the_slot_and_keeps_the_unselected_ellipsis(
+        cx: &mut TestAppContext,
+    ) {
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let image = model.update(cx, |model, cx| {
+            model.add_image("pages/a fairly long page name 01.png", 900.0, 1200.0, cx)
+        });
+        let patch = model.update(cx, |model, cx| {
+            model.add_inpaint_patch(image, [10.0, 20.0, 30.0, 40.0], cx)
+        });
+        let (panel, mut vcx) = panel_on(cx, model);
+        vcx.update(|window, _cx| window.set_rem_size(px(12.0)));
+        vcx.simulate_resize(size(px(320.0), px(600.0)));
+        // The first frame measures the list width in prepaint;
+        // the second wraps the rows at it.
+        draw(&mut vcx);
+        draw(&mut vcx);
+
+        let (row_top, row_h) = bounds_of(&mut vcx, row_selector_static(patch));
+        assert!(
+            row_h > 42.0 + 0.5,
+            "wrapped text grows the 3.5 rem row: {row_h}"
+        );
+        let (subtitle_top, subtitle_h) = bounds_of(&mut vcx, subtitle_selector_static(patch));
+        assert!(
+            subtitle_h > 20.0,
+            "the subtitle wraps to multiple lines instead of truncating: {subtitle_h}px"
+        );
+        assert!(
+            subtitle_top + subtitle_h <= row_top + row_h + 0.5,
+            "the wrapped subtitle stays inside the row: {} vs {}",
+            subtitle_top + subtitle_h,
+            row_top + row_h
+        );
+        assert!(
+            vcx.debug_bounds(ellipsis_selector_static(patch)).is_some(),
+            "an unselected row ends with the legacy ellipsis"
+        );
+        assert!(
+            vcx.debug_bounds(delete_selector_static(patch)).is_none(),
+            "actions stay selected-only"
+        );
+
+        // The size table that drives the scrollbar carries the
+        // painted wrapped height (this is the only slot, so no
+        // trailing column gap).
+        let slot_h = vcx.update(|window, cx| {
+            panel.update(cx, |panel, _cx| {
+                f32::from(panel.item_sizes(window)[1].height)
+            })
+        });
+        assert!(
+            (slot_h - row_h).abs() < 0.5,
+            "the size table matches the painted row: {slot_h} vs {row_h}"
+        );
+
+        // Selecting swaps the ellipsis for Delete/Repaint.
+        panel.update(cx, |panel, cx| panel.select_patch(patch, cx));
+        cx.run_until_parked();
+        draw(&mut vcx);
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds(ellipsis_selector_static(patch)).is_none(),
+            "the selected row shows actions, not the ellipsis"
+        );
+        assert!(vcx.debug_bounds(delete_selector_static(patch)).is_some());
+        assert!(vcx.debug_bounds(repaint_selector_static(patch)).is_some());
+    }
+
     /// Acceptance (LY-07): the row's type scales with the rem
     /// base exactly like the row card and thumbnail, so a large
-    /// `ui_font_size` never grows the 3.5 rem slot around fixed-px
-    /// text. TH-01 converted the row's literal px roles to
+    /// `ui_font_size` never leaves fixed-px text in the growing
+    /// card. TH-01 converted the row's literal px roles to
     /// design rems; this pins the painted Layers row itself: at
     /// a 24px base font the title/subtitle line boxes, the row
     /// height and the thumbnail all double.
@@ -1560,6 +1758,9 @@ mod tests {
         let (_panel, mut vcx) = panel_on(cx, model);
         let measure = |vcx: &mut VisualTestContext, rem: f32| -> (f32, f32, f32, f32) {
             vcx.update(|window, _cx| window.set_rem_size(px(rem)));
+            // Re-measure the wrapped rows at the real list
+            // width after the prepaint publishes it.
+            draw(vcx);
             draw(vcx);
             let title = vcx
                 .debug_bounds(title_selector_static(ids[0]))
