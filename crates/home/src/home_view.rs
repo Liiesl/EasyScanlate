@@ -2333,8 +2333,8 @@ mod tests {
         cx.update(|cx| {
             cx.bind_keys([gpui_kit::KeyBinding::new(
                 easyscanlate_project::commands::KEY_OPEN_PROJECT,
-                OpenProject,
-                Some(HOME_KEY_CONTEXT),
+                easyscanlate_project::commands::OpenProject,
+                Some(super::HOME_KEY_CONTEXT),
             )]);
         });
         let (view, cx) =
