@@ -44,7 +44,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use gpui_kit::{App, AppContext as _, AsyncApp, Context, Task, WeakEntity};
+use gpui_kit::{App, AsyncApp, Context, Task, WeakEntity};
 
 use easyscanlate_engine_pool::{EngineOutcome, JobKind, OwnerId, QueuedJob};
 

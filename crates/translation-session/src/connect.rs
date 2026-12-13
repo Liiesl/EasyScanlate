@@ -5,9 +5,10 @@
 //! settings-ui forced onboarding to depend on the whole settings screen.
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::input::{Input, InputContentType};
+use gpui_kit::component::input::{Input, InputContentType, InputState};
 use gpui_kit::{
-    App, Entity, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div,
+    App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    Styled as _, Window, div,
 };
 use easyscanlate_settings::Connection;
 
