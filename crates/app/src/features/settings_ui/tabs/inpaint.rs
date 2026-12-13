@@ -74,6 +74,15 @@
 //! settings snapshot (skipping the radius input while it
 //! is focused, so external sync never clobbers typing).
 //!
+//! Visual parity ST-17 (#370): the two Mixed warnings are the
+//! legacy amber settings-card lines (`settings_warning`, rgb(240,
+//! 200, 80)), not `danger` red. The first warning sits inline in
+//! the model row after the picker and only while auto-inpaint is
+//! on; the second is its own line below. The picker's item list is
+//! rebuilt whenever the auto style detection gate changes, even
+//! when the committed selection happens to stay the same, so a
+//! stale list can never hide or offer Mixed after the gate flips.
+//!
 //! The #110 'InpaintTabStub' below is retained only so
 //! tabs::render_stub_by_id stays uniform for the modules
 //! that are still stubs; it constructs nothing and reads
@@ -100,10 +109,20 @@ use super::super::navigation::SettingsTab;
 use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
 };
-use crate::shell::theme::TEXT_LABEL;
+use crate::shell::theme::{TEXT_LABEL, settings_warning};
 
 /// Tab heading (legacy card title).
 pub(crate) const TAB_TITLE: &str = "Inpaint";
+/// Debug selector for the auto-model row (ST-17 layout test).
+const AUTO_MODEL_ROW_SELECTOR: &str = "inpaint-auto-model-row";
+/// Debug selector for the auto-model picker trigger.
+const AUTO_MODEL_SELECT_SELECTOR: &str = "inpaint-auto-model-select";
+/// Debug selector for the inline Mixed warning (ST-17).
+const MIXED_WARNING_INLINE_SELECTOR: &str = "inpaint-mixed-inline";
+/// Debug selector for the standalone Mixed warning (ST-17).
+const MIXED_WARNING_HINT_SELECTOR: &str = "inpaint-mixed-hint";
+/// Debug selector for the manual card's item separator.
+const MANUAL_SEPARATOR_SELECTOR: &str = "inpaint-manual-separator";
 /// Auto card heading (legacy wording).
 const AUTO_CARD_TITLE: &str = "Auto-Inpaint";
 /// Auto card subtitle (legacy full-feature wording).
@@ -328,6 +347,11 @@ pub(crate) struct InpaintTab {
     search_filter: Option<String>,
     backend_select: Entity<SelectState<Vec<BackendOption>>>,
     auto_model_select: Entity<SelectState<Vec<AutoModelOption>>>,
+    /// The options last handed to the auto-model picker. Compared
+    /// on every settings sync so a change to the auto style
+    /// detection gate rebuilds the list even when the committed
+    /// selection stays the same (ST-17).
+    synced_auto_models: Vec<AutoModelOption>,
     radius_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
@@ -373,7 +397,12 @@ impl InpaintTab {
             .position(|option| option.0 == effective)
             .unwrap_or(0);
         let auto_model_select = cx.new(|cx| {
-            SelectState::new(auto_models, Some(IndexPath::new(auto_index)), window, cx)
+            SelectState::new(
+                auto_models.clone(),
+                Some(IndexPath::new(auto_index)),
+                window,
+                cx,
+            )
         });
 
         let radius_input = cx.new(|cx| {
@@ -431,6 +460,7 @@ impl InpaintTab {
             search_filter: None,
             backend_select,
             auto_model_select,
+            synced_auto_models: auto_models,
             radius_input,
             _subscriptions: subscriptions,
         }
@@ -462,6 +492,14 @@ impl InpaintTab {
     #[cfg(test)]
     pub(crate) fn auto_model_select(&self) -> &Entity<SelectState<Vec<AutoModelOption>>> {
         &self.auto_model_select
+    }
+
+    /// The auto-model options the picker currently holds. Lets the
+    /// ST-17 sync test observe the list itself, not just the
+    /// committed selection.
+    #[cfg(test)]
+    pub(crate) fn auto_model_options(&self) -> &[AutoModelOption] {
+        &self.synced_auto_models
     }
 
     /// Retained radius input handle.
@@ -578,11 +616,23 @@ impl InpaintTab {
             });
         }
 
+        // Rebuild the item list whenever the style-detection gate
+        // changes, independent of the committed selection: the
+        // selection can already equal the effective value while the
+        // available options are still stale (ST-17). The kit's
+        // `set_items` keeps a selection that the new list still
+        // holds by value and drops one it does not.
+        let items = available_auto_models(auto_style);
+        if items != self.synced_auto_models {
+            let replacement = items.clone();
+            self.auto_model_select.update(cx, |state, cx| {
+                state.set_items(replacement, window, cx);
+            });
+            self.synced_auto_models = items;
+        }
         let effective = effective_auto_model(model, auto_style);
         if self.auto_model_select.read(cx).selected_value() != Some(&effective) {
-            let items = available_auto_models(auto_style);
             self.auto_model_select.update(cx, |state, cx| {
-                state.set_items(items, window, cx);
                 state.set_selected_value(&effective, window, cx);
             });
         }
@@ -612,7 +662,7 @@ impl Render for InpaintTab {
             )
         };
         let muted = cx.theme().muted_foreground;
-        let danger = cx.theme().danger;
+        let warning = settings_warning();
         let searching = self.search_filter.is_some();
 
         let mut auto_card = card(
@@ -631,25 +681,44 @@ impl Render for InpaintTab {
                     })),
             )
             .child(div().text_size(TEXT_LABEL).text_color(muted).child(AUTO_HELPER))
-            .child(
-                div()
+            .child({
+                // Legacy draws the first warning inline in the model
+                // row, after the picker, and only while auto-inpaint
+                // is on (ui/src/settings.rs:2161-2185).
+                let mut row = div()
+                    .debug_selector(|| AUTO_MODEL_ROW_SELECTOR.to_string())
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(div().text_size(TEXT_LABEL).child(AUTO_MODEL_LABEL))
                     .child(
-                        Select::new(&self.auto_model_select)
-                            .accessibility_label(AUTO_MODEL_LABEL)
-                            .w(px(240.)),
-                    ),
-            );
+                        div()
+                            .debug_selector(|| AUTO_MODEL_SELECT_SELECTOR.to_string())
+                            .child(
+                                Select::new(&self.auto_model_select)
+                                    .accessibility_label(AUTO_MODEL_LABEL)
+                                    .w(px(240.)),
+                            ),
+                    );
+                if auto_inpaint && auto_model == AutoInpaintModel::Mixed && !auto_style {
+                    row = row.child(
+                        div()
+                            .debug_selector(|| MIXED_WARNING_INLINE_SELECTOR.to_string())
+                            .text_size(TEXT_LABEL)
+                            .text_color(warning)
+                            .child(MIXED_WARNING_INLINE),
+                    );
+                }
+                row
+            });
         if auto_model == AutoInpaintModel::Mixed && !auto_style {
-            if auto_inpaint {
-                auto_card = auto_card
-                    .child(div().text_size(TEXT_LABEL).text_color(danger).child(MIXED_WARNING_INLINE));
-            }
-            auto_card =
-                auto_card.child(div().text_size(TEXT_LABEL).text_color(danger).child(MIXED_WARNING_HINT));
+            auto_card = auto_card.child(
+                div()
+                    .debug_selector(|| MIXED_WARNING_HINT_SELECTOR.to_string())
+                    .text_size(TEXT_LABEL)
+                    .text_color(warning)
+                    .child(MIXED_WARNING_HINT),
+            );
         }
         auto_card = auto_card.child(div().text_size(TEXT_LABEL).text_color(muted).child(AUTO_RUNS_HELPER));
 
@@ -675,7 +744,10 @@ impl Render for InpaintTab {
             ));
         }
         manual_card = manual_card
-            .child(plain_separator())
+            .child(
+                plain_separator()
+                    .debug_selector(|| MANUAL_SEPARATOR_SELECTOR.to_string()),
+            )
             .child(field_row(
                 "inpaint-radius",
                 RADIUS_LABEL,
@@ -740,8 +812,10 @@ mod tests {
     use crate::settings_state::SettingsState;
 
     use super::{
-        DESCRIPTORS, InpaintTab, available_auto_models, canonical_radius,
-        effective_auto_model, parse_radius, radius_applies,
+        AUTO_MODEL_ROW_SELECTOR, AUTO_MODEL_SELECT_SELECTOR, DESCRIPTORS, InpaintTab,
+        MANUAL_SEPARATOR_SELECTOR, MIXED_WARNING_HINT_SELECTOR, MIXED_WARNING_INLINE_SELECTOR,
+        available_auto_models, canonical_radius, effective_auto_model, parse_radius,
+        radius_applies,
     };
     use crate::features::settings_ui::registry::{ControlKind, FieldValidation};
 
@@ -1011,5 +1085,202 @@ mod tests {
         assert_eq!(synced.0, Some(InpaintBackend::ShiftMap));
         assert_eq!(synced.1, Some(AutoInpaintModel::Harmonic));
         assert_eq!(synced.2, "3");
+    }
+
+    /// ST-17 (#370): the picker's item list follows the auto style
+    /// detection gate even when the committed model does not change.
+    /// Previously the list was only replaced alongside a selection
+    /// change, so Mixed could stay hidden after the gate turned on
+    /// (or stay offered after it turned off).
+    #[gpui_kit::test]
+    fn auto_style_gate_rebuilds_the_model_list_without_a_selection_change(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::bootstrap::init_app);
+        let mut initial = custom_settings();
+        initial.auto_inpaint_model = AutoInpaintModel::Lama;
+        initial.auto_style_detect = false;
+        let settings = cx.new(|_| SettingsState::new(initial));
+        let (tab, vcx) = cx.add_window_view(|window, cx| {
+            InpaintTab::new(window, cx, settings.clone())
+        });
+
+        assert_eq!(
+            tab.read_with(vcx, |tab, _cx| tab
+                .auto_model_options()
+                .iter()
+                .map(|option| option.0)
+                .collect::<Vec<_>>()),
+            [
+                AutoInpaintModel::Telea,
+                AutoInpaintModel::Harmonic,
+                AutoInpaintModel::Lama,
+                AutoInpaintModel::Aot,
+            ],
+            "Mixed is not offered while auto style detection is off"
+        );
+
+        // Gate turns on while the stored model stays Lama: the
+        // selection does not change, but Mixed becomes available.
+        let mut on = custom_settings();
+        on.auto_inpaint_model = AutoInpaintModel::Lama;
+        on.auto_style_detect = true;
+        vcx.update(|_window, cx| {
+            settings.update(cx, |state, cx| state.replace(on, cx));
+        });
+        vcx.run_until_parked();
+        assert_eq!(
+            tab.read_with(vcx, |tab, _cx| tab
+                .auto_model_options()
+                .iter()
+                .map(|option| option.0)
+                .collect::<Vec<_>>()),
+            [
+                AutoInpaintModel::Telea,
+                AutoInpaintModel::Harmonic,
+                AutoInpaintModel::Lama,
+                AutoInpaintModel::Aot,
+                AutoInpaintModel::Mixed,
+            ],
+            "Mixed joins the list when the gate turns on"
+        );
+        assert_eq!(
+            tab.read_with(vcx, |tab, cx| tab
+                .auto_model_select()
+                .read(cx)
+                .selected_value()
+                .copied()),
+            Some(AutoInpaintModel::Lama),
+            "an unchanged committed model keeps its selection"
+        );
+
+        // Gate turns off while Mixed is stored: Mixed leaves the
+        // list and the select shows the legacy Telea fallback.
+        let mut off = custom_settings();
+        off.auto_inpaint = true;
+        off.auto_inpaint_model = AutoInpaintModel::Mixed;
+        off.auto_style_detect = false;
+        vcx.update(|_window, cx| {
+            settings.update(cx, |state, cx| state.replace(off, cx));
+        });
+        vcx.run_until_parked();
+        assert_eq!(
+            tab.read_with(vcx, |tab, _cx| tab
+                .auto_model_options()
+                .iter()
+                .map(|option| option.0)
+                .collect::<Vec<_>>()),
+            [
+                AutoInpaintModel::Telea,
+                AutoInpaintModel::Harmonic,
+                AutoInpaintModel::Lama,
+                AutoInpaintModel::Aot,
+            ],
+            "Mixed leaves the list when the gate turns off"
+        );
+        assert_eq!(
+            tab.read_with(vcx, |tab, cx| tab
+                .auto_model_select()
+                .read(cx)
+                .selected_value()
+                .copied()),
+            Some(AutoInpaintModel::Telea),
+            "the stored Mixed value displays as Telea"
+        );
+    }
+
+    /// ST-17 (#370): the two Mixed warnings are the legacy amber
+    /// lines -- the first inline beside the picker while
+    /// auto-inpaint is on, the second on its own line -- and the
+    /// restored cards keep their header icon/title/subtitle and the
+    /// manual item separator.
+    #[gpui_kit::test]
+    fn mixed_warnings_are_inline_and_cards_keep_their_chrome(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let mut initial = custom_settings();
+        initial.auto_inpaint = true;
+        initial.auto_inpaint_model = AutoInpaintModel::Mixed;
+        initial.auto_style_detect = false;
+        let settings = cx.new(|_| SettingsState::new(initial));
+        let (_tab, vcx) = cx.add_window_view(|window, cx| {
+            InpaintTab::new(window, cx, settings.clone())
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        for selector in [
+            "inpaint-auto-card",
+            "inpaint-auto-card-icon",
+            "inpaint-auto-card-title",
+            "inpaint-auto-card-subtitle",
+            "inpaint-manual-card",
+            "inpaint-manual-card-icon",
+            "inpaint-manual-card-title",
+            "inpaint-manual-card-subtitle",
+            MANUAL_SEPARATOR_SELECTOR,
+        ] {
+            assert!(
+                vcx.debug_bounds(selector).is_some(),
+                "ST-17 card chrome {selector} must draw"
+            );
+        }
+
+        let row = vcx
+            .debug_bounds(AUTO_MODEL_ROW_SELECTOR)
+            .expect("the auto-model row draws");
+        let picker = vcx
+            .debug_bounds(AUTO_MODEL_SELECT_SELECTOR)
+            .expect("the auto-model picker draws");
+        let inline = vcx
+            .debug_bounds(MIXED_WARNING_INLINE_SELECTOR)
+            .expect("the inline Mixed warning draws");
+        let hint = vcx
+            .debug_bounds(MIXED_WARNING_HINT_SELECTOR)
+            .expect("the standalone Mixed warning draws");
+
+        let picker_right = f32::from(picker.origin.x) + f32::from(picker.size.width);
+        assert!(
+            f32::from(inline.origin.x) >= picker_right,
+            "the first warning follows the picker in the same row: {:?} vs {picker_right}",
+            inline.origin
+        );
+        let picker_mid = f32::from(picker.origin.y) + f32::from(picker.size.height) / 2.0;
+        let inline_mid = f32::from(inline.origin.y) + f32::from(inline.size.height) / 2.0;
+        assert!(
+            (inline_mid - picker_mid).abs() <= 1.5,
+            "the first warning is centered with the picker: {inline_mid} vs {picker_mid}"
+        );
+        assert!(
+            f32::from(hint.origin.y)
+                >= f32::from(row.origin.y) + f32::from(row.size.height) - 1.0,
+            "the second warning is its own line below the model row: {:?} vs {:?}",
+            hint.origin,
+            row.origin
+        );
+
+        // Auto-inpaint off: the inline warning disappears, the
+        // standalone hint stays (the legacy condition reads the
+        // stored model only).
+        let mut off = custom_settings();
+        off.auto_inpaint = false;
+        off.auto_inpaint_model = AutoInpaintModel::Mixed;
+        off.auto_style_detect = false;
+        vcx.update(|_window, cx| {
+            settings.update(cx, |state, cx| state.replace(off, cx));
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(vcx.debug_bounds(MIXED_WARNING_INLINE_SELECTOR).is_none());
+        assert!(vcx.debug_bounds(MIXED_WARNING_HINT_SELECTOR).is_some());
+
+        // Style detection on: both warnings disappear.
+        let mut detected = custom_settings();
+        detected.auto_inpaint = true;
+        detected.auto_inpaint_model = AutoInpaintModel::Mixed;
+        detected.auto_style_detect = true;
+        vcx.update(|_window, cx| {
+            settings.update(cx, |state, cx| state.replace(detected, cx));
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(vcx.debug_bounds(MIXED_WARNING_INLINE_SELECTOR).is_none());
+        assert!(vcx.debug_bounds(MIXED_WARNING_HINT_SELECTOR).is_none());
     }
 }
