@@ -1848,6 +1848,119 @@ mod tests {
         }
     }
 
+    /// Visual parity ST-08: the field-bearing tabs keep Iced's form
+    /// spine -- a fixed 160px label column, an 8px gap and the control
+    /// on the same vertical center line -- with a 12px label over an
+    /// 11px helper. The port had stacked labels above full-width
+    /// controls (or floated a 176px control to the right edge), so
+    /// the spine was lost and the cards grew taller.
+    #[gpui_kit::test]
+    fn form_rows_keep_the_legacy_label_spine(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        // The series and transfer rows only draw with a bound model.
+        let model = cx.new(|_| {
+            crate::features::project::model::ProjectModel::new(
+                easyscanlate_model::Project::new(),
+            )
+        });
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let settings = default_settings(cx);
+            let translation_session = default_translation_session(cx);
+            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.set_project(Some(model.clone()), window, cx);
+            });
+        });
+        // The shell also binds the Advanced tab directly (the
+        // transfer card sits on the current project).
+        let advanced_tab = view.read_with(vcx, |view, _cx| view.advanced_tab().clone());
+        vcx.update(|window, cx| {
+            advanced_tab.update(cx, |tab, cx| {
+                tab.set_project(window, Some(model.clone()), cx);
+            });
+        });
+        // Directly mounted SettingsView uses GPUI's default rem, not
+        // the app's 12pt Root; convert the design rems.
+        let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
+
+        let cases: &[(SettingsTab, &str, &str)] = &[
+            (SettingsTab::Ocr, "ocr_workers", "ocr_workers-helper"),
+            (
+                SettingsTab::Project,
+                "project-series",
+                "project-series-helper",
+            ),
+            (
+                SettingsTab::Advanced,
+                "advanced-export-profile",
+                super::super::tabs::advanced::TRANSFER_DESCRIPTION_SELECTOR,
+            ),
+        ];
+        for (tab, field_id, helper_id) in cases {
+            view.update(vcx, |view, cx| {
+                assert!(view.select_tab(*tab, cx), "{tab:?} is selectable");
+            });
+            vcx.update(|window, cx| window.render_frame(cx));
+
+            // The shared form row tags its surface, label column and
+            // control slot as field-row, field-label and field-control.
+            let row_id: &'static str =
+                Box::leak(format!("{field_id}-row").into_boxed_str());
+            let label_id: &'static str =
+                Box::leak(format!("{field_id}-label").into_boxed_str());
+            let control_id: &'static str =
+                Box::leak(format!("{field_id}-control").into_boxed_str());
+            let row = vcx
+                .debug_bounds(row_id)
+                .unwrap_or_else(|| panic!("{tab:?} form row is missing: {row_id}"));
+            let label = vcx
+                .debug_bounds(label_id)
+                .unwrap_or_else(|| panic!("{tab:?} label column is missing"));
+            let control = vcx
+                .debug_bounds(control_id)
+                .unwrap_or_else(|| panic!("{tab:?} control slot is missing"));
+            assert!(
+                vcx.debug_bounds(*helper_id).is_some(),
+                "{tab:?} helper is missing"
+            );
+
+            // Fixed legacy 160px label column on the row's leading edge.
+            let expected_column = rem * 160.0 / 12.0;
+            assert!(
+                (f32::from(label.size.width) - expected_column).abs() <= 0.6,
+                "{tab:?} label column is not the 160px design width: {:?} vs {expected_column}",
+                label.size
+            );
+            assert!(
+                (f32::from(label.origin.x) - f32::from(row.origin.x)).abs() <= 0.5,
+                "{tab:?} label does not start on the row's leading edge"
+            );
+
+            // The control follows after the legacy 8px gap.
+            let expected_gap = rem * 8.0 / 12.0;
+            let gap = f32::from(control.origin.x)
+                - (f32::from(label.origin.x) + f32::from(label.size.width));
+            assert!(
+                (gap - expected_gap).abs() <= 0.6,
+                "{tab:?} label/control gap is not 8px: {gap} vs {expected_gap}"
+            );
+
+            // One vertical spine through the label and control.
+            let label_center =
+                f32::from(label.origin.y) + f32::from(label.size.height) / 2.0;
+            let control_center =
+                f32::from(control.origin.y) + f32::from(control.size.height) / 2.0;
+            assert!(
+                (label_center - control_center).abs() <= 1.0,
+                "{tab:?} label and control do not share a center line: \
+                 {label_center} vs {control_center}"
+            );
+        }
+    }
+
     /// ST-04: the selected row swaps its bar and icon to the accent
     /// color, its label to white and its resting fill to 9% white;
     /// idle rows are muted with no resting fill (hover is 6%).

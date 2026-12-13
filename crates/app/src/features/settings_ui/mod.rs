@@ -38,6 +38,7 @@
 
 pub(crate) mod card;
 pub(crate) mod connect;
+pub(crate) mod form;
 pub(crate) mod manage_models;
 pub(crate) mod navigation;
 pub(crate) mod registry;

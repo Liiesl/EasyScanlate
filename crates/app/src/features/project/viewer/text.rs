@@ -1466,6 +1466,41 @@ fn gradient_background_bands(
     bands
 }
 
+/// Selected-entry outline width in logical px (legacy
+/// overlay `SELECTED_WIDTH`). Iced strokes the background
+/// path itself, so a rounded bubble keeps its corner cut;
+/// the GPUI text layer paints the same path under the
+/// glyphs (VW-06).
+const SELECTION_WIDTH: f32 = 2.0;
+
+/// Stroke the selected entry's background outline (the
+/// same rounded-rect point set `paint_background` fills)
+/// in the brand accent. Painted between the background and
+/// the glyphs: Iced draws the selected stroke with the
+/// entry box, so text and its stroke halo stay on top of
+/// the outline (VW-06).
+fn paint_selection_outline(window: &mut Window, placement: &EntryPlacement, color: Hsla) {
+    let radius = placement.style.bg_radius * placement.scale;
+    let outline = rounded_rect_points(placement.box_rect, radius);
+    if outline.len() < 3 {
+        return;
+    }
+    let mut builder = PathBuilder::stroke(px(SELECTION_WIDTH));
+    for (index, &p) in outline.iter().enumerate() {
+        let mapped = placement.map_point(p);
+        let pt = point(px(mapped[0]), px(mapped[1]));
+        if index == 0 {
+            builder.move_to(pt);
+        } else {
+            builder.line_to(pt);
+        }
+    }
+    builder.close();
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
+    }
+}
+
 fn paint_background(window: &mut Window, placement: &EntryPlacement) {
     let style = &placement.style;
     let radius = style.bg_radius * placement.scale;
@@ -1513,21 +1548,29 @@ fn paint_glyph_at(
     }
 }
 
-/// Paint one placed entry: background first, then every
+/// Paint one placed entry: background first, then the
+/// selection outline when the entry is selected, then every
 /// glyph's shadow, stroke halo, and fill under the
 /// tile-intersect-viewport mask the caller supplies
 /// (the same mask paint_pages paints the page under, so
 /// text can never bleed into a neighbouring tile).
+/// `selection` is the brand accent for a selected entry and
+/// None otherwise: the outline is a text-layer paint so it
+/// sits under the glyphs, the legacy overlay order (VW-06).
 pub fn paint_placement(
     window: &mut Window,
     placement: &EntryPlacement,
     mask: Bounds<Pixels>,
+    selection: Option<Hsla>,
 ) {
     if f32::from(mask.size.width) <= 0.0 || f32::from(mask.size.height) <= 0.0 {
         return;
     }
     window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
         paint_background(window, placement);
+        if let Some(color) = selection {
+            paint_selection_outline(window, placement, color);
+        }
         paint_text(window, placement);
     });
 }

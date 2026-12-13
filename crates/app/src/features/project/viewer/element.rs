@@ -83,7 +83,7 @@ use gpui_kit::component::Theme;
 use gpui_kit::{
     App, Bounds, CursorStyle, Element, ElementId, Entity, GlobalElementId, Hitbox,
     HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, RenderImage, ScrollEvent, Style, Window,
+    MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, ScrollEvent, Style, Window,
     fill, point, px, relative, size,
 };
 
@@ -243,6 +243,12 @@ pub struct ViewerPrepaint {
     /// handle hitboxes, and the resolver's
     /// toolbar/handle precedence.
     selected_hit: Option<SelectedHit>,
+    /// Whether the selected-entry decorations paint this
+    /// frame (#141, VW-06): false in manual modes, while
+    /// the inline editor hides the entry, and while a
+    /// started drag owns it. The selection outline is a
+    /// text-layer paint and is not gated here.
+    selection_chrome: bool,
     /// Resize-handle hitboxes (#141), one per handle
     /// in handle_anchors order, carrying the resize
     /// cursors in paint.
@@ -258,6 +264,22 @@ pub struct ViewerPrepaint {
     /// Padded stop-square hitboxes in endpoint order,
     /// carrying the grabbing cursor in paint.
     gradient_hitboxes: Vec<(usize, Hitbox)>,
+}
+
+/// Whether the selected-entry decorations (the eight
+/// resize handles, the rotate knob, and the gradient stop
+/// squares) paint this frame. Legacy
+/// draw_selection_decorations returns in manual modes,
+/// while the entry's text is hidden for the inline editor,
+/// and while one of its drags has started; the selection
+/// outline is painted with the entry text and is not part
+/// of this gate (VW-06).
+fn selection_chrome_visible(
+    manual_mode: ManualToolMode,
+    hide_text: bool,
+    interacting: bool,
+) -> bool {
+    manual_mode == ManualToolMode::None && !hide_text && !interacting
 }
 
 /// Width available to page tiles inside the viewport:
@@ -622,11 +644,8 @@ impl Element for ViewerElement {
         // pointer mid-drag. The model still holds the
         // press quad; commit happens once at release.
         let transform_active = self.viewer_state.read(cx).transform().active();
-        let drag_preview = self
-            .viewer_state
-            .read(cx)
-            .move_resize()
-            .active()
+        let move_resize_active = self.viewer_state.read(cx).move_resize().active();
+        let drag_preview = move_resize_active
             .map(|active| (active.id(), active.current_quad()))
             .or_else(|| transform_active.and_then(|active| active.quad_preview()));
         let gradient_preview = transform_active.and_then(|active| active.gradient_preview());
@@ -733,8 +752,38 @@ impl Element for ViewerElement {
         // quad included while dragging). Hitboxes are
         // inserted front-most, after tiles and text.
         let selected_hit = selection::selected_hit(&entry_regions, self.selected_entry);
+        // Selection decorations (#141, VW-06): legacy
+        // draw_selection_decorations returns while the entry
+        // is edited inline (hide_text) or while a started drag
+        // owns it, so the eight handles and the rotate knob
+        // never trail the committed quad mid-gesture. The
+        // gradient squares stay for the gradient drag feedback
+        // (legacy evaluates that branch first), and the outline
+        // belongs to the text layer, under the glyphs.
+        let selected_data = selected_hit.and_then(|hit| {
+            self.pages
+                .get(hit.page_index)
+                .and_then(|page| page.entries.iter().find(|entry| entry.id == hit.id))
+        });
+        let selected_interacting = selected_hit.is_some_and(|hit| {
+            move_resize_active
+                .is_some_and(|active| active.id() == hit.id && active.is_started())
+                || transform_active
+                    .is_some_and(|active| active.id() == hit.id && active.is_started())
+        });
+        let selected_hidden = selected_data.is_some_and(|entry| entry.hide_text);
+        // Gradient squares are the one exception to the drag
+        // gate: legacy evaluates the gradient branch before its
+        // `interacting_with_selected` return, so the grabbed
+        // square keeps following the cursor.
+        let selection_decorations =
+            selection_chrome_visible(self.manual_mode, selected_hidden, false);
+        let selection_chrome =
+            selection_chrome_visible(self.manual_mode, selected_hidden, selected_interacting);
         let mut handle_hitboxes = Vec::new();
-        if let Some(hit) = selected_hit {
+        if selection_chrome
+            && let Some(hit) = selected_hit
+        {
             for (handle, anchor) in handle_anchors(hit.quad) {
                 let hitbox = window.insert_hitbox(handle_rect(anchor), HitboxBehavior::Normal);
                 handle_hitboxes.push((handle, hitbox));
@@ -743,58 +792,58 @@ impl Element for ViewerElement {
         // Transform handles (#142, handles.rs): the
         // rotate knob and gradient stop squares for the
         // selected entry, suppressed in manual modes and
-        // while the inline editor hides the entry text
-        // (legacy draw/hit gating). Geometry is the
-        // prepaint SelectedHit - the live preview quad
-        // mid-drag - so painting and hit-testing agree.
+        // while the inline editor hides the entry text; the
+        // rotate knob also hides once a started drag owns the
+        // entry (legacy draw/hit gating, VW-06). Geometry is
+        // the prepaint SelectedHit, so painting and
+        // hit-testing agree while the chrome shows.
         let mut rotate_geom = None;
         let mut rotate_hitbox = None;
         let mut gradient_handles = None;
         let mut gradient_hitboxes = Vec::new();
-        if self.manual_mode == ManualToolMode::None
+        if selection_decorations
             && let Some(hit) = selected_hit
+            && let Some(selected_data) = selected_data
         {
-            let selected_data = self
-                .pages
-                .get(hit.page_index)
-                .and_then(|page| page.entries.iter().find(|e| e.id == hit.id));
-            if selected_data.is_some_and(|entry| !entry.hide_text) {
+            // Resize handles and the rotate knob hide once a
+            // started drag owns the entry; the gradient squares
+            // below stay for the gradient drag feedback.
+            if selection_chrome {
                 let geom = rotate_handle(hit.quad, hit.bounds, bounds);
                 let hitbox =
                     window.insert_hitbox(handle_rect(geom.anchor), HitboxBehavior::Normal);
                 rotate_geom = Some(geom);
                 rotate_hitbox = Some(hitbox);
-                if let Some(entry) = selected_data
-                    && let Some(mut spec) =
-                        gradient_spec_for(hit.page_index, hit.id, &entry.style)
+            }
+            if let Some(mut spec) =
+                gradient_spec_for(hit.page_index, hit.id, &selected_data.style)
+            {
+                if let Some((preview_id, _field, angle)) = gradient_preview
+                    && preview_id == hit.id
                 {
-                    if let Some((preview_id, _field, angle)) = gradient_preview
-                        && preview_id == hit.id
-                    {
-                        spec.angle = angle;
-                    }
-                    let factor = self
-                        .viewer_state
-                        .read(cx)
-                        .transform()
-                        .gradient_rest_factor(spec.page_index, spec.id, spec.field);
-                    let drag = match transform_active {
-                        Some(active) if active.id() == hit.id => {
-                            active.gradient_drag_paint()
-                        }
-                        _ => None,
-                    };
-                    let resolved =
-                        resolve_gradient_handles(spec, hit.bounds, factor, drag);
-                    for (endpoint, square) in resolved.squares.iter().enumerate() {
-                        let hitbox = window.insert_hitbox(
-                            gradient_hit_rect(*square),
-                            HitboxBehavior::Normal,
-                        );
-                        gradient_hitboxes.push((endpoint, hitbox));
-                    }
-                    gradient_handles = Some(resolved);
+                    spec.angle = angle;
                 }
+                let factor = self
+                    .viewer_state
+                    .read(cx)
+                    .transform()
+                    .gradient_rest_factor(spec.page_index, spec.id, spec.field);
+                let drag = match transform_active {
+                    Some(active) if active.id() == hit.id => {
+                        active.gradient_drag_paint()
+                    }
+                    _ => None,
+                };
+                let resolved =
+                    resolve_gradient_handles(spec, hit.bounds, factor, drag);
+                for (endpoint, square) in resolved.squares.iter().enumerate() {
+                    let hitbox = window.insert_hitbox(
+                        gradient_hit_rect(*square),
+                        HitboxBehavior::Normal,
+                    );
+                    gradient_hitboxes.push((endpoint, hitbox));
+                }
+                gradient_handles = Some(resolved);
             }
         }
         // Selected-entry bounds publish (#146):
@@ -824,6 +873,7 @@ impl Element for ViewerElement {
             scrollbar_hitboxes,
             entry_regions,
             selected_hit,
+            selection_chrome,
             handle_hitboxes,
             rotate_handle: rotate_geom,
             rotate_hitbox,
@@ -853,6 +903,7 @@ impl Element for ViewerElement {
         // single pane is the element bounds, so this is
         // the pre-#144 paint exactly.
         let theme = Theme::global(cx);
+        let accent = theme.primary;
         let muted = theme.muted_foreground;
         let placeholders = paint_pages::PlaceholderTokens {
             background: theme.background,
@@ -883,7 +934,14 @@ impl Element for ViewerElement {
             if !tile.text.is_empty() {
                 let mask = paint_pages::intersect_bounds(tile.bounds, tile.pane_bounds);
                 for placement in &tile.text {
-                    text::paint_placement(window, placement, mask);
+                    // Selected-entry outline (VW-06): the text
+                    // layer strokes the background path under the
+                    // glyphs, the legacy draw_entries order.
+                    let selection = self
+                        .selected_entry
+                        .is_some_and(|selected| selected == placement.entry_id)
+                        .then_some(accent);
+                    text::paint_placement(window, placement, mask, selection);
                 }
             }
         }
@@ -938,31 +996,21 @@ impl Element for ViewerElement {
         }
 
         // Selection handles (#141, legacy draw order:
-        // over the text, under the scrollbar): the
-        // selected quad stroked 1px in the brand accent
-        // (`primary`, the legacy selected_color) plus the
-        // eight handle squares (white centre, brand-accent
-        // frame, the legacy HANDLE_FILL/handle_border pair)
-        // at the #138 anchors.
-        // Geometry is the prepaint SelectedHit - the live
-        // preview quad mid-drag - so painting and
-        // hit-testing cannot drift apart. The selection
-        // toolbar's painted chrome and button actions
-        // are #146; its hit region already resolves.
-        if let Some(selected) = prepaint.selected_hit {
+        // over the text, under the scrollbar): the eight
+        // handle squares (white centre, brand-accent frame,
+        // the legacy HANDLE_FILL/handle_border pair) at the
+        // #138 anchors. The outline is no longer painted here:
+        // it strokes the entry's background path under its
+        // text in the text layer (VW-06).
+        // Geometry is the prepaint SelectedHit and the
+        // decorations hide while the entry is edited inline or
+        // a started drag owns it (prepaint selection_chrome).
+        // The selection toolbar's painted chrome and button
+        // actions are #146; its hit region already resolves.
+        if prepaint.selection_chrome
+            && let Some(selected) = prepaint.selected_hit
+        {
             let theme = Theme::global(cx);
-            let mut outline = PathBuilder::stroke(px(1.0));
-            for (i, pt) in selected.quad.iter().enumerate() {
-                if i == 0 {
-                    outline.move_to(*pt);
-                } else {
-                    outline.line_to(*pt);
-                }
-            }
-            outline.close();
-            if let Ok(path) = outline.build() {
-                window.paint_path(path, theme.primary);
-            }
             for (_handle, anchor) in handle_anchors(selected.quad) {
                 let rect = handle_rect(anchor);
                 window.paint_quad(fill(rect, theme.primary));
@@ -976,8 +1024,8 @@ impl Element for ViewerElement {
 
         // Transform handles (#142, handles.rs): the
         // rotate stem and knob plus the gradient stop
-        // line and squares, over the selection outline
-        // and resize handles, under the scrollbar (the
+        // line and squares, over the entry text and
+        // resize handles, under the scrollbar (the
         // legacy decor paint order). Geometry is the
         // prepaint resolution, so the grabbed gradient
         // square sticks to the cursor mid-drag.
@@ -1557,13 +1605,32 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
 
     use super::{
-        CompareConfig, PageView, ViewerElement, content_width, layout_tiles, visible_range,
+        CompareConfig, PageView, ViewerElement, content_width, layout_tiles,
+        selection_chrome_visible, visible_range,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::toolbar::ManualToolMode;
     use crate::features::project::viewer::ViewerState;
     use crate::features::project::viewer::interaction::manual::ManualEvent;
     use crate::features::project::viewer::marquee::{ManualSpan, PageRect};
+
+    /// Acceptance (VW-06 visibility): the selected-entry
+    /// decorations show only when nothing else owns the entry.
+    /// A manual mode, the inline editor's hidden text, and a
+    /// started drag each hide them (legacy
+    /// draw_selection_decorations early returns); an idle
+    /// selection shows them. A sub-threshold press leaves the
+    /// drag unstarted, so the caller's is_started() gate keeps
+    /// the chrome visible until the pointer crosses it.
+    #[test]
+    fn selection_decorations_hide_in_manual_edit_and_drag() {
+        assert!(selection_chrome_visible(ManualToolMode::None, false, false));
+        assert!(!selection_chrome_visible(ManualToolMode::Inpaint, false, false));
+        assert!(!selection_chrome_visible(ManualToolMode::Ocr, false, false));
+        assert!(!selection_chrome_visible(ManualToolMode::None, true, false));
+        assert!(!selection_chrome_visible(ManualToolMode::None, false, true));
+        assert!(!selection_chrome_visible(ManualToolMode::Ocr, true, true));
+    }
 
     fn page(id: u64, width: f32, height: f32) -> PageView {
         PageView {

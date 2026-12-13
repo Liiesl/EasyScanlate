@@ -3,9 +3,10 @@
 //! the sections, mirroring the legacy panel
 //! (`ui/src/panel/styling.rs` presets grid).
 //!
-//! Tiles: a filled slot shows the preset's background with
-//! "Aa" in its text color (bold/italic carried by the
-//! font style); an empty slot is a muted tile; a trailing
+//! Tiles: a filled slot shows the preset's background over
+//! the shared transparency checkerboard with "Aa" in its
+//! text color (bold/italic carried by the font style); an
+//! empty slot is a muted tile; a trailing
 //! "+" tile captures the current working style. Left click
 //! applies a preset to the bound entry (disabled while
 //! nothing is bound); clicking a tile's menu affordance
@@ -36,6 +37,34 @@ const TILE_SIDE: f32 = 36.0;
 /// Stable debug selector for one preset tile, by slot index.
 pub(crate) fn preset_tile_selector(index: usize) -> String {
     format!("styling-preset-{index}")
+}
+
+/// Side of one transparency-checkerboard tile, in pixels
+/// (the legacy preset underlay used an 8px bitmap checker).
+const CHECKER_TILE: f32 = 8.0;
+/// The legacy checkerboard pair (`CHECKER_LIGHT` /
+/// `CHECKER_DARK` in `ui/src/panel/styling.rs`, named in the
+/// iced picker's style comments as `#E6E6E6` / `#C8C8C8`).
+const CHECKER_LIGHT: [u8; 4] = [230, 230, 230, 255];
+const CHECKER_DARK: [u8; 4] = [200, 200, 200, 255];
+
+/// Transparency checkerboard behind a semi-transparent color
+/// fill (library/recents swatches, picker previews and preset
+/// tiles). GPUI's `checkerboard` paints only the alternating
+/// cells, so the light tile is a solid base and the dark tile
+/// is the pattern layer on top (legacy even cells were light).
+pub(crate) fn checkerboard_layer(selector: String) -> impl IntoElement {
+    div()
+        .debug_selector(move || selector.clone())
+        .absolute()
+        .size_full()
+        .bg(rgba_to_hsla(CHECKER_LIGHT))
+        .child(
+            div()
+                .absolute()
+                .size_full()
+                .bg(checkerboard(rgba_to_hsla(CHECKER_DARK), CHECKER_TILE)),
+        )
 }
 
 /// RGBA bytes to a GPUI color, at the UI boundary (the
@@ -99,18 +128,22 @@ impl PresetsGrid {
         let filled = slot.is_some();
         let apply_panel = self.panel.clone();
         let menu_panel = self.panel.clone();
+        let checker_selector = format!("{selector}-checker");
         div()
             .id(("styling-preset", index))
             .debug_selector(move || selector.clone())
+            .relative()
+            .overflow_hidden()
             .w(px(TILE_SIDE))
             .h(px(TILE_SIDE))
             .flex_none()
             .rounded(px(5.0))
-            .bg(background)
             .text_color(glyph_color)
             .flex()
             .items_center()
             .justify_center()
+            .child(checkerboard_layer(checker_selector))
+            .child(div().absolute().size_full().bg(background))
             .on_click(move |_event, _window, cx| {
                 apply_panel.update(cx, |this, cx| {
                     if filled && can_apply {
