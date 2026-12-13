@@ -1728,6 +1728,79 @@ mod tests {
         );
     }
 
+    /// Visual parity ST-07: every tab draws its fields inside the
+    /// legacy card primitive -- a surface with the accent 14px
+    /// header icon, the 10px inset, a 13px title and a 11px muted
+    /// subtitle -- instead of bare gap columns.
+    #[gpui_kit::test]
+    fn every_tab_draws_the_legacy_settings_card_primitive(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::bootstrap::init_app);
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let settings = default_settings(cx);
+            let translation_session = default_translation_session(cx);
+            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        // Directly mounted SettingsView uses GPUI's default rem, not
+        // the app's 12pt Root; convert the card design rems.
+        let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
+        let expected_icon = rem * 14.0 / 12.0;
+        let expected_inset = 1.0 + rem * 10.0 / 12.0;
+
+        let cases: &[(SettingsTab, &str)] = &[
+            (SettingsTab::General, "general-automation-card"),
+            (SettingsTab::Project, "project-series-card"),
+            (SettingsTab::Appearance, "general-font-card"),
+            (SettingsTab::Ocr, "ocr-engine-card"),
+            (SettingsTab::Inpaint, "inpaint-auto-card"),
+            (SettingsTab::Translation, "translation-connected-card"),
+            (SettingsTab::Advanced, "advanced-paths-section"),
+            (SettingsTab::Updates, "advanced-updates-card"),
+        ];
+        for (tab, card_id) in cases {
+            view.update(vcx, |view, cx| {
+                view.select_tab(*tab, cx);
+            });
+            vcx.update(|window, cx| window.render_frame(cx));
+
+            let card = vcx
+                .debug_bounds(card_id)
+                .unwrap_or_else(|| panic!("{tab:?} card is missing: {card_id}"));
+            // debug_bounds takes a 'static selector; these are
+            // per-case test ids, so leak the formatted names.
+            let icon_id: &'static str =
+                Box::leak(format!("{card_id}-icon").into_boxed_str());
+            let icon = vcx
+                .debug_bounds(icon_id)
+                .unwrap_or_else(|| panic!("{tab:?} card icon is missing: {icon_id}"));
+            let title_id: &'static str =
+                Box::leak(format!("{card_id}-title").into_boxed_str());
+            assert!(
+                vcx.debug_bounds(title_id).is_some(),
+                "{tab:?} card title is missing"
+            );
+            assert!(
+                (f32::from(icon.size.width) - expected_icon).abs() <= 0.6
+                    && (f32::from(icon.size.height) - expected_icon).abs() <= 0.6,
+                "{tab:?} card icon is not the 14px design size: {:?} vs {expected_icon}",
+                icon.size
+            );
+            let inset_x = f32::from(icon.origin.x) - f32::from(card.origin.x);
+            assert!(
+                (inset_x - expected_inset).abs() <= 1.0,
+                "{tab:?} card icon does not keep the border + 10px padding inset: {inset_x} vs {expected_inset}"
+            );
+            assert!(
+                card.size.height > icon.size.height,
+                "{tab:?} card is only the header height: {:?}",
+                card.size
+            );
+        }
+    }
+
     /// ST-04: the selected row swaps its bar and icon to the accent
     /// color, its label to white and its resting fill to 9% white;
     /// idle rows are muted with no resting fill (hover is 6%).

@@ -80,6 +80,7 @@
 //! nothing. SettingsView renders this entity directly for
 //! the Inpaint tab.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::IndexPath;
@@ -93,6 +94,7 @@ use easyscanlate_settings::{AutoInpaintModel, InpaintBackend};
 
 use crate::settings_state::{SettingsState, SettingsStateEvent};
 
+use super::super::card::{card, plain_separator};
 use super::super::navigation::SettingsTab;
 use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
@@ -595,23 +597,6 @@ impl InpaintTab {
         }
     }
 
-    fn render_card_heading(
-        title: &'static str,
-        subtitle: &'static str,
-        cx: &mut App,
-    ) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(div().text_base().child(title))
-            .child(
-                div()
-                    .text_size(TEXT_LABEL)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(subtitle),
-            )
-    }
 }
 
 impl Render for InpaintTab {
@@ -629,12 +614,14 @@ impl Render for InpaintTab {
         let danger = cx.theme().danger;
         let searching = self.search_filter.is_some();
 
-        let mut auto_card = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(Self::render_card_heading(AUTO_CARD_TITLE, AUTO_CARD_SUBTITLE, cx))
-            .child(
+        let mut auto_card = card(
+            "inpaint-auto-card",
+            IconName::Sparkles,
+            AUTO_CARD_TITLE,
+            AUTO_CARD_SUBTITLE,
+            cx,
+        )
+        .child(
                 Switch::new("inpaint-auto-inpaint")
                     .label(AUTO_INPAINT_LABEL)
                     .checked(auto_inpaint)
@@ -665,16 +652,14 @@ impl Render for InpaintTab {
         }
         auto_card = auto_card.child(div().text_size(TEXT_LABEL).text_color(muted).child(AUTO_RUNS_HELPER));
 
-        let mut manual_card = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(Self::render_card_heading(
-                MANUAL_CARD_TITLE,
-                MANUAL_CARD_SUBTITLE,
-                cx,
-            ))
-            .child(
+        let mut manual_card = card(
+            "inpaint-manual-card",
+            IconName::Brush,
+            MANUAL_CARD_TITLE,
+            MANUAL_CARD_SUBTITLE,
+            cx,
+        )
+        .child(
                 div()
                     .flex()
                     .items_center()
@@ -690,7 +675,9 @@ impl Render for InpaintTab {
             manual_card =
                 manual_card.child(div().text_size(TEXT_LABEL).text_color(muted).child(helper));
         }
-        manual_card = manual_card.child(
+        manual_card = manual_card
+            .child(plain_separator())
+            .child(
             div()
                 .flex()
                 .items_center()

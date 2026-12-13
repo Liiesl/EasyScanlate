@@ -49,6 +49,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
@@ -57,7 +58,7 @@ use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
 };
 
@@ -72,6 +73,7 @@ use super::super::navigation::SettingsTab;
 use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches, matches_query,
 };
+use super::super::card::{card, plain_separator};
 use super::super::write::{SettingsWriteOutcome, write_settings};
 use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
@@ -93,6 +95,14 @@ const FEATURE_URL: &str =
     "https://github.com/Liiesl/EasyScanlate/issues/new?template=feature_request.yml";
 const BUG_URL: &str =
     "https://github.com/Liiesl/EasyScanlate/issues/new?template=bug_report.yml";
+
+/// Debug selectors of the General/Appearance cards (visual
+/// parity ST-07: every legacy card is one measured surface).
+const AUTOMATION_CARD_SELECTOR: &str = "general-automation-card";
+const AUTOSAVE_CARD_SELECTOR: &str = "general-autosave-card";
+const HELP_CARD_SELECTOR: &str = "general-help-card";
+const FONT_CARD_SELECTOR: &str = "general-font-card";
+const AURORA_CARD_SELECTOR: &str = "general-aurora-card";
 
 /// Debug selector of the Setup Wizard replay card (ST-13;
 /// legacy `ui/src/settings.rs:1019-1035`).
@@ -792,23 +802,6 @@ impl GeneralTab {
             )
     }
 
-    fn card(&self, cx: &mut App, title: &'static str, subtitle: &'static str) -> gpui_kit::Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(div().child(title))
-            .child(
-                div()
-                    .text_size(TEXT_LABEL)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(subtitle),
-            )
-    }
-
     fn render_general(&self, cx: &mut Context<Self>) -> impl IntoElement {
         // Copy the values out first: the read borrow must not
         // outlive the &mut cx switch/card calls below.
@@ -824,9 +817,14 @@ impl GeneralTab {
         let muted = cx.theme().muted_foreground;
         let searching = self.search_filter.is_some();
 
-        let automation = self
-            .card(cx, "Automation", "Style & SFX filtering")
-            .child(self.checkbox_row(
+        let automation = card(
+            AUTOMATION_CARD_SELECTOR,
+            IconName::Sparkles,
+            "Automation",
+            "Style & SFX filtering",
+            cx,
+        )
+        .child(self.checkbox_row(
                 cx,
                 "general-auto-style-detect",
                 "Auto-detect entry styles",
@@ -834,6 +832,7 @@ impl GeneralTab {
                 auto_style_detect,
                 Self::set_auto_style_detect,
             ))
+            .child(plain_separator())
             .child(self.checkbox_row(
                 cx,
                 "general-auto-sfx-filter",
@@ -842,6 +841,7 @@ impl GeneralTab {
                 auto_sfx_filter,
                 Self::set_auto_sfx_filter,
             ))
+            .child(plain_separator())
             .child(self.switch_row(
                 cx,
                 "general-auto-inpaint",
@@ -851,9 +851,14 @@ impl GeneralTab {
                 Self::set_auto_inpaint,
             ));
 
-        let autosave = self
-            .card(cx, "Autosave", "Recover your work after a crash")
-            .child(self.checkbox_row(
+        let autosave = card(
+            AUTOSAVE_CARD_SELECTOR,
+            IconName::Download,
+            "Autosave",
+            "Recover your work after a crash",
+            cx,
+        )
+        .child(self.checkbox_row(
                 cx,
                 "general-autosave-enabled",
                 "Back up open projects automatically",
@@ -861,6 +866,7 @@ impl GeneralTab {
                 autosave_enabled,
                 Self::set_autosave_enabled,
             ))
+            .child(plain_separator())
             .child(
                 div()
                     .flex()
@@ -962,8 +968,13 @@ impl GeneralTab {
     /// the walkthrough copy plus the \`Start setup again…\` button
     /// that resets the completion flag (\`replay_onboarding\`).
     fn render_setup_wizard_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.card(cx, "Setup Wizard", "Replay the first-run walkthrough")
-            .debug_selector(|| SETUP_WIZARD_CARD_SELECTOR.to_string())
+        card(
+            SETUP_WIZARD_CARD_SELECTOR,
+            IconName::Sparkles,
+            "Setup Wizard",
+            "Replay the first-run walkthrough",
+            cx,
+        )
             .child(
                 div()
                     .text_size(TEXT_LABEL)
@@ -987,16 +998,23 @@ impl GeneralTab {
     }
 
     fn render_help_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.card(cx, "Help & Support", "Docs, ideas & bug reports")
-            .child(self.help_row(
-                cx,
-                "general-help-docs",
-                "First-project guide",
-                "New to EasyScanlate? Start here.",
-                "Documentation",
-                DOCS_URL,
-            ))
-            .child(self.help_row(
+        card(
+            HELP_CARD_SELECTOR,
+            IconName::Info,
+            "Help & Support",
+            "Docs, ideas & bug reports",
+            cx,
+        )
+        .child(self.help_row(
+            cx,
+            "general-help-docs",
+            "First-project guide",
+            "New to EasyScanlate? Start here.",
+            "Documentation",
+            DOCS_URL,
+        ))
+        .child(plain_separator())
+        .child(self.help_row(
                 cx,
                 "general-help-feature",
                 "Request a feature",
@@ -1004,6 +1022,7 @@ impl GeneralTab {
                 "Request feature",
                 FEATURE_URL,
             ))
+            .child(plain_separator())
             .child(self.help_row(
                 cx,
                 "general-help-bug",
@@ -1040,13 +1059,14 @@ impl GeneralTab {
 
         // ST-14: legacy drew a typed/stepped NumberInput over
         // 8..=30 (step 1, Shift step 5), not a slider.
-        let font_card = self
-            .card(
-                cx,
-                "UI Font Size",
-                "Bigger text also scales spacing and corner rounding, so the layout stays balanced.",
-            )
-            .child(
+        let font_card = card(
+            FONT_CARD_SELECTOR,
+            IconName::Type,
+            "UI Font Size",
+            "Bigger text also scales spacing and corner rounding, so the layout stays balanced.",
+            cx,
+        )
+        .child(
                 div()
                     .debug_selector(|| "general-font-size".to_string())
                     .flex()
@@ -1133,9 +1153,14 @@ impl GeneralTab {
             schema_group = schema_group.child(Radio::new(id).label(*label));
         }
 
-        let aurora_card = self
-            .card(cx, "Aurora Background", "The animated gradient behind the app")
-            .child(
+        let aurora_card = card(
+            AURORA_CARD_SELECTOR,
+            IconName::Palette,
+            "Aurora Background",
+            "The animated gradient behind the app",
+            cx,
+        )
+        .child(
                 div()
                     .flex()
                     .flex_col()
