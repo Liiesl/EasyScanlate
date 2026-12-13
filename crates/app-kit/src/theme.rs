@@ -810,7 +810,9 @@ impl gpui_kit::base::RootPlugin for RootSurfacePlugin {
     fn style(&self, surface: &mut Stateful<Div>, _window: &mut Window, cx: &mut App) {
         // Aurora keeps the component WindowState fill (the opaque base).
         if window_material(cx) == BackgroundStyle::Mica {
-            surface.bg(transparent_black());
+            // `surface` is borrowed mutably here, so edit its refinement directly
+            // instead of the consuming `Styled::bg` builder method.
+            surface.style().background = Some(transparent_black().into());
         }
     }
 
