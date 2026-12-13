@@ -78,6 +78,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent};
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
     Hsla, InteractiveElement, IntoElement, ParentElement as _, Render, Rems,
@@ -123,6 +124,11 @@ pub(crate) const SETTINGS_SIDEBAR_SELECTOR: &str = "settings-sidebar";
 
 /// Debug selector for the tab body shell.
 pub(crate) const SETTINGS_BODY_SELECTOR: &str = "settings-tab-body";
+
+/// Debug selector of the tab body's scrollbar overlay (visual
+/// parity ST-05, #444): the bar fills the body viewport while the
+/// tab content scrolls beneath it, like the Styling panel's.
+pub(crate) const SETTINGS_BODY_SCROLLBAR_SELECTOR: &str = "settings-tab-body-scrollbar";
 
 /// Debug selector / element id of the sidebar "Manage models..."
 /// button that opens the nested Manage Models dialog (#117).
@@ -439,7 +445,7 @@ impl SettingsView {
             handle.focus(window, cx);
         }
         let search_input = dialog.read(cx).search().input().clone();
-        let dialog_for_builder = dialog.clone();
+        let dialog_for_content = dialog.clone();
         let dialog_for_cancel = dialog.clone();
         let initial_focus = Cell::new(true);
         let id = window.open_dialog(cx, move |dlg, window, cx| {
@@ -457,7 +463,24 @@ impl SettingsView {
                 .w(viewport.width * SETTINGS_DIALOG_FRACTION)
                 .h(viewport.height * SETTINGS_DIALOG_FRACTION)
                 .centered()
-                .child(dialog_for_builder.clone())
+                // Visual parity ST-05 (#444): host the shell as the
+                // dialog's flex content instead of its scrolling
+                // body. The body wrapper lays its content out at
+                // auto height (kit Scrollable), so the shell column
+                // used to grow with the tab content and the tab
+                // body could never own the scroll. The content slot
+                // is a flex_1 column under the fixed-height
+                // surface, so the shell fills the surface and the
+                // tab body becomes the bounded scroll viewport
+                // (with its own scrollbar).
+                .content({
+                    let dialog_for_content = dialog_for_content.clone();
+                    move |content, _window, _cx| {
+                        content
+                            .overflow_hidden()
+                            .child(dialog_for_content.clone())
+                    }
+                })
                 .on_ok(|_event, _window, _cx| false)
                 .on_cancel(move |_event, _window, cx| {
                     for_cancel.update(cx, |this, cx| this.request_close(cx));
@@ -735,7 +758,27 @@ impl SettingsView {
                     ))),
                 );
         }
-        body
+        // Visual parity ST-05 (#444): iced wrapped every tab body in
+        // a styled scrollable, so a long tab kept a visible
+        // affordance. Keep the retained per-tab handle on the scroll
+        // area and overlay the kit's vertical scrollbar in the
+        // non-scrolling container (Results/Layers/Styling
+        // precedent), so the bar stays pinned to the viewport.
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(body)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .debug_selector(|| SETTINGS_BODY_SCROLLBAR_SELECTOR.to_string())
+                    .child(Scrollbar::vertical(&scroll_handle)),
+            )
     }
 }
 
@@ -802,8 +845,8 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Context, Entity, FocusHandle, Modifiers, MouseButton,
-        ParentElement as _, Render, Subscription, TestAppContext, VisualTestContext,
-        WindowOptions, div, px,
+        ParentElement as _, Render, ScrollDelta, ScrollEvent, Subscription, TestAppContext,
+        VisualTestContext, WindowOptions, div, point, px, size,
     };
 
     use crate::settings_state::SettingsState;
@@ -1625,6 +1668,122 @@ mod tests {
         assert_eq!(idle.label.h, muted.h);
         assert_eq!(idle.label.a, muted.a);
         assert!(idle.selected_fill.is_none());
+    }
+
+    /// Visual parity ST-05 (#444): every iced tab body sat in a
+    /// styled scrollable, so a long tab kept a visible scroll
+    /// affordance. The GPUI body keeps the retained per-tab
+    /// ScrollHandle but overlays the kit's vertical scrollbar on
+    /// the viewport, pinned while the content scrolls beneath it.
+    #[gpui_kit::test]
+    fn settings_body_overlays_a_vertical_scrollbar(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| HostView::new(window, cx))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, host) = ready(opening).expect("host window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let settings_view = host.read_with(cx, |host, _cx| host.settings_view.clone());
+
+        // A short window keeps the (zoomed) Advanced page taller than
+        // the 80% settings surface, so the wheel really scrolls it.
+        vcx.simulate_resize(size(px(900.), px(500.)));
+        vcx.update(|window, cx| window.render_frame(cx));
+        click_selector(&mut vcx, "host-open-settings");
+        // Settle the SlideDown entrance (the ST-03 sequence).
+        for _ in 0..3 {
+            cx.run_until_parked();
+            vcx.update(|window, cx| window.render_frame(cx));
+        }
+
+        // The Advanced tab is the long tab (ST-09): switch to it
+        // directly (its sidebar row is the pinned-entity seam) and
+        // zoom the UI once so the body really overflows.
+        settings_view.update(cx, |view, cx| {
+            view.select_tab(SettingsTab::Advanced, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            gpui_kit::component::Theme::update(cx, |theme| {
+                theme.font_size = px(24.);
+            });
+        });
+        for _ in 0..2 {
+            cx.run_until_parked();
+            vcx.update(|window, cx| window.render_frame(cx));
+        }
+        assert_eq!(
+            settings_view.read_with(cx, |view, _cx| view.active_tab()),
+            SettingsTab::Advanced
+        );
+
+        let body = vcx
+            .debug_bounds(SETTINGS_BODY_SELECTOR)
+            .expect("the tab body is painted");
+        let bar = vcx
+            .debug_bounds(SETTINGS_BODY_SCROLLBAR_SELECTOR)
+            .expect("the tab body paints a scrollbar overlay");
+        // The bar overlays the body's viewport, not the scrolled
+        // content and not the surrounding dialog.
+        assert!(
+            (f32::from(bar.origin.x) - f32::from(body.origin.x)).abs() <= 0.5
+                && (f32::from(bar.origin.y) - f32::from(body.origin.y)).abs() <= 0.5,
+            "the scrollbar is not pinned to the body origin: {:?} vs {:?}",
+            bar.origin,
+            body.origin
+        );
+        assert!(
+            (f32::from(bar.size.width) - f32::from(body.size.width)).abs() <= 0.5
+                && (f32::from(bar.size.height) - f32::from(body.size.height)).abs() <= 0.5,
+            "the scrollbar does not cover the body viewport: {:?} vs {:?}",
+            bar.size,
+            body.size
+        );
+
+        // The retained handle owns the scroll: the zoomed Advanced
+        // page is taller than the body, a wheel over the body moves
+        // the offset, and the bar stays put.
+        let scroll_handle = settings_view.read_with(cx, |view, _cx| {
+            view.navigation.scroll_handle_for(view.active_tab())
+        });
+        assert!(
+            scroll_handle.max_offset().y > px(0.),
+            "the Advanced tab must overflow the body viewport: body {:?}, bar {:?}, \
+             handle bounds {:?}, max offset {:?}",
+            body,
+            bar,
+            scroll_handle.bounds(),
+            scroll_handle.max_offset()
+        );
+        vcx.simulate_event(ScrollEvent {
+            position: body.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-2_000.0))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        let offset = settings_view.read_with(cx, |view, _cx| {
+            view.navigation
+                .scroll_handle_for(SettingsTab::Advanced)
+                .offset()
+                .y
+        });
+        assert!(
+            offset < px(0.),
+            "the wheel must scroll the retained body handle, got {offset:?}"
+        );
+        let bar_after = vcx
+            .debug_bounds(SETTINGS_BODY_SCROLLBAR_SELECTOR)
+            .expect("the scrollbar overlay stays painted while scrolling");
+        assert!(
+            (f32::from(bar_after.origin.y) - f32::from(bar.origin.y)).abs() <= 0.5,
+            "the scrollbar must stay pinned to the viewport: {:?} -> {:?}",
+            bar.origin.y,
+            bar_after.origin.y
+        );
     }
 
     /// Nested lifecycle (#117): Manage Models opens above
