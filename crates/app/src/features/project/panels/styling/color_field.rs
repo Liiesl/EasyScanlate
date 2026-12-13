@@ -58,6 +58,16 @@
 //! the styling model stores only the two stop colors, as
 //! the legacy app did.
 //!
+//! Iced parity (SP-08): the eyedropper button keeps iced's
+//! pipette glyph (an icon-only button, selected while
+//! picking) and, while picking, the cursor carries the
+//! legacy magnifier lens - a 13x13 grid of 12px source
+//! pixels with a crosshair ring on the exact pixel sampled
+//! and a 20px `#RRGGBB` pill below it. The lens is a
+//! deferred window-relative overlay, flipped and clamped
+//! inside the window exactly like iced's
+//! `lens_backdrop_rect`.
+//!
 //! Ownership: one `ColorPickerView` entity per field,
 //! created once by the Styling panel alongside its
 //! retained control states. The view holds only a
@@ -75,14 +85,15 @@
 //!
 //! Eyedropper (D2, kept): on Windows the button arms a
 //! picking loop — a per-frame `on_next_frame` poll
-//! samples the pixel under the cursor (GDI `GetPixel`
-//! at `GetCursorPos`) for a live preview, and the next
-//! left-button press (`GetAsyncKeyState`) commits it.
-//! No screenshot or hook machinery: the OS call reads
-//! the desktop pixel directly, a superset of the legacy
-//! window-screenshot picker. Other platforms render
-//! the button disabled (the capability seam is explicit
-//! in [`eyedropper_available`]).
+//! samples the 13x13 pixel neighborhood under the cursor
+//! (GDI `GetPixel` at `GetCursorPos`) for the live lens,
+//! and the next left-button press (`GetAsyncKeyState`)
+//! commits the center pixel. No screenshot or hook
+//! machinery: the OS call reads the desktop pixels
+//! directly, a superset of the legacy window-screenshot
+//! picker. Other platforms render the button disabled
+//! (the capability seam is explicit in
+//! [`eyedropper_available`]).
 
 use easyscanlate_model::{EntryStyle, format_hex_rgba};
 use gpui_kit::Focusable as _;
@@ -114,6 +125,37 @@ const SV_SQUARE_DIM: f32 = 149.0;
 const TRACK_HEIGHT: f32 = 16.0;
 /// Diameter of a strip handle and of the square indicator.
 const TRACK_HANDLE_DIM: f32 = 16.0;
+
+/// Iced parity (SP-08): the eyedropper magnifier geometry
+/// (legacy `LENS_SRC_RADIUS`, `LENS_CELL`, `LENS_GAP`,
+/// `LENS_PAD`, `LENS_PILL_HEIGHT`, `LENS_CURSOR_MARGIN`).
+/// The lens samples a 13x13 pixel neighborhood around the
+/// hovered pixel, one 12px cell per pixel with a 1px grid
+/// gap, inside a 5px-padded backdrop with a 20px hex pill.
+const LENS_SRC_RADIUS: usize = 6;
+const LENS_GRID: usize = 2 * LENS_SRC_RADIUS + 1;
+const LENS_CELLS: usize = LENS_GRID * LENS_GRID;
+/// Index of the hovered pixel inside `LENS_CELLS`.
+const LENS_CENTER: usize = LENS_SRC_RADIUS * LENS_GRID + LENS_SRC_RADIUS;
+const LENS_CELL: f32 = 12.0;
+const LENS_GAP: f32 = 1.0;
+const LENS_PAD: f32 = 5.0;
+const LENS_PILL_HEIGHT: f32 = 20.0;
+const LENS_CURSOR_MARGIN: f32 = 18.0;
+/// Total span of the magnifier pixel grid (legacy
+/// `lens_grid_span`).
+const LENS_GRID_SPAN: f32 = LENS_GRID as f32 * LENS_CELL + (LENS_GRID as f32 - 1.0) * LENS_GAP;
+/// Full size of the lens backdrop (legacy
+/// `lens_backdrop_size`).
+const LENS_BACKDROP_WIDTH: f32 = LENS_GRID_SPAN + 2.0 * LENS_PAD;
+const LENS_BACKDROP_HEIGHT: f32 = LENS_PAD + LENS_GRID_SPAN + LENS_PAD + LENS_PILL_HEIGHT;
+/// Iced renders pixels outside the captured frame with its
+/// checkerboard's second tone (#C8C8C8).
+#[cfg(windows)]
+const LENS_MISSING_PIXEL: [u8; 4] = [0xC8, 0xC8, 0xC8, 255];
+/// Deferred-layer priority: above pickers/popovers (`100`),
+/// below tooltips (`200`).
+const LENS_PRIORITY: usize = 150;
 
 /// Iced parity (SP-06): the gradient stop bar's geometry
 /// (legacy `GRADIENT_BAR_HEIGHT` / `GRADIENT_PIN_*`). The
@@ -298,17 +340,35 @@ pub(crate) fn eyedropper_available() -> bool {
     cfg!(windows)
 }
 
-/// The RGBA pixel currently under the mouse cursor, or
-/// `None` when unavailable/capture failed. Windows
+/// The 13x13 RGBA pixel grid currently under the mouse
+/// cursor, or `None` when unavailable/capture failed
+/// (legacy `LENS_SRC_RADIUS` neighborhood). Windows
 /// implementation in the `eyedropper` module below.
-pub(crate) fn sample_under_cursor() -> Option<[u8; 4]> {
+fn sample_lens_under_cursor() -> Option<[[u8; 4]; LENS_CELLS]> {
     #[cfg(windows)]
     {
-        eyedropper::sample_under_cursor()
+        eyedropper::sample_lens_under_cursor()
     }
     #[cfg(not(windows))]
     {
         None
+    }
+}
+
+/// One live eyedropper lens frame: the window-relative
+/// cursor it follows and the sampled 13x13 grid. Rendering
+/// is independent of `picking` so tests can inject a frame
+/// without arming the platform capture loop.
+#[derive(Clone, Debug)]
+struct PickLens {
+    cursor: Point<Pixels>,
+    samples: [[u8; 4]; LENS_CELLS],
+}
+
+impl PickLens {
+    /// The hovered pixel (legacy's crosshair cell).
+    fn center(&self) -> [u8; 4] {
+        self.samples[LENS_CENTER]
     }
 }
 
@@ -374,7 +434,7 @@ mod eyedropper {
     /// `GetPixel` failure sentinel (`CLR_INVALID`).
     const CLR_INVALID: u32 = 0xFFFF_FFFF;
 
-    pub(super) fn sample_under_cursor() -> Option<[u8; 4]> {
+    pub(super) fn sample_lens_under_cursor() -> Option<[[u8; 4]; super::LENS_CELLS]> {
         let mut point = Point { x: 0, y: 0 };
         let fetched = unsafe { GetCursorPos(&mut point) };
         if fetched == 0 {
@@ -384,15 +444,24 @@ mod eyedropper {
         if dc.is_null() {
             return None;
         }
-        let pixel = unsafe { GetPixel(dc, point.x, point.y) };
+        let mut samples = [[0u8; 4]; super::LENS_CELLS];
+        let radius = super::LENS_SRC_RADIUS as i32;
+        for row in 0..super::LENS_GRID {
+            for col in 0..super::LENS_GRID {
+                let dx = col as i32 - radius;
+                let dy = row as i32 - radius;
+                let pixel = unsafe { GetPixel(dc, point.x + dx, point.y + dy) };
+                samples[row * super::LENS_GRID + col] = if pixel == CLR_INVALID {
+                    super::LENS_MISSING_PIXEL
+                } else {
+                    super::colorref_to_rgba(pixel)
+                };
+            }
+        }
         unsafe {
             ReleaseDC(std::ptr::null_mut(), dc);
         }
-        if pixel == CLR_INVALID {
-            None
-        } else {
-            Some(super::colorref_to_rgba(pixel))
-        }
+        Some(samples)
     }
 
     pub(super) fn left_button_down() -> bool {
@@ -569,6 +638,106 @@ fn picker_title(label: &'static str, cx: &App) -> impl IntoElement {
         .text_size(TEXT_SMALL)
         .text_color(cx.theme().muted_foreground)
         .child(label)
+}
+
+/// Positions the magnifier backdrop relative to the cursor,
+/// flipping to the opposite quadrant near the right/bottom
+/// edges and clamping so it stays fully inside `viewport`
+/// (legacy `lens_backdrop_rect`).
+fn lens_origin(cursor: Point<Pixels>, viewport: Size<Pixels>) -> Point<Pixels> {
+    let cursor_x = f32::from(cursor.x);
+    let cursor_y = f32::from(cursor.y);
+    let viewport_width = f32::from(viewport.width);
+    let viewport_height = f32::from(viewport.height);
+    let mut x = cursor_x + LENS_CURSOR_MARGIN;
+    let mut y = cursor_y + LENS_CURSOR_MARGIN;
+    if x + LENS_BACKDROP_WIDTH > viewport_width {
+        x = cursor_x - LENS_CURSOR_MARGIN - LENS_BACKDROP_WIDTH;
+    }
+    if y + LENS_BACKDROP_HEIGHT > viewport_height {
+        y = cursor_y - LENS_CURSOR_MARGIN - LENS_BACKDROP_HEIGHT;
+    }
+    x = x
+        .max(0.0)
+        .min((viewport_width - LENS_BACKDROP_WIDTH).max(0.0));
+    y = y
+        .max(0.0)
+        .min((viewport_height - LENS_BACKDROP_HEIGHT).max(0.0));
+    point(px(x), px(y))
+}
+
+/// Iced's eyedropper magnifier (SP-08): a 13x13 grid of
+/// zoomed source pixels, a crosshair ring on the exact
+/// hovered pixel and a `#RRGGBB` pill below the grid.
+fn pick_lens_element(ix: usize, lens: &PickLens, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let black = rgba_to_hsla([0, 0, 0, 255]);
+    let center = lens.center();
+    let hex = format!("#{:02X}{:02X}{:02X}", center[0], center[1], center[2]);
+    let pitch = LENS_CELL + LENS_GAP;
+    let center_offset = LENS_PAD + LENS_SRC_RADIUS as f32 * pitch;
+    let grid = div()
+        .absolute()
+        .left(px(LENS_PAD))
+        .top(px(LENS_PAD))
+        .flex()
+        .flex_col()
+        .gap(px(LENS_GAP))
+        .children((0..LENS_GRID).map(|row| {
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(LENS_GAP))
+                .children((0..LENS_GRID).map(|col| {
+                    let selector = format!("color-picker-lens-cell-{row}-{col}-{ix}");
+                    div()
+                        .debug_selector(move || selector.clone())
+                        .w(px(LENS_CELL))
+                        .h(px(LENS_CELL))
+                        .rounded(px(2.0))
+                        .bg(rgba_to_hsla(lens.samples[row * LENS_GRID + col]))
+                }))
+        }));
+    let crosshair = div()
+        .debug_selector(move || format!("color-picker-lens-crosshair-{ix}"))
+        .absolute()
+        .left(px(center_offset - 2.0))
+        .top(px(center_offset - 2.0))
+        .w(px(LENS_CELL + 4.0))
+        .h(px(LENS_CELL + 4.0))
+        .rounded(px(4.0))
+        .border_2()
+        .border_color(theme.primary);
+    let pill = div()
+        .debug_selector(move || format!("color-picker-lens-hex-{ix}"))
+        .absolute()
+        .left(px(LENS_PAD))
+        .top(px(LENS_PAD + LENS_GRID_SPAN + LENS_PAD))
+        .w(px(LENS_GRID_SPAN))
+        .h(px(LENS_PILL_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.popover.blend(black.opacity(0.5)))
+        .text_size(px(13.0))
+        .text_color(theme.foreground)
+        .child(hex);
+    div()
+        .debug_selector(move || format!("color-picker-lens-{ix}"))
+        .relative()
+        .w(px(LENS_BACKDROP_WIDTH))
+        .h(px(LENS_BACKDROP_HEIGHT))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(theme.background)
+        .bg(theme.popover.blend(black.opacity(0.35)))
+        .child(grid)
+        .child(crosshair)
+        .child(pill)
+        .into_any_element()
 }
 
 /// One library/recents swatch: a bordered 24px tile
@@ -1053,6 +1222,10 @@ pub(crate) struct ColorPickerView {
     /// the next press commits instead of the arm click.
     pick_armed: bool,
     pick_sample: Option<[u8; 4]>,
+    /// Latest magnifier frame while picking (SP-08); also
+    /// rendered when tests inject one without the platform
+    /// capture loop.
+    pick_lens: Option<PickLens>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1186,6 +1359,7 @@ impl ColorPickerView {
             picking: false,
             pick_armed: false,
             pick_sample: None,
+            pick_lens: None,
             _subscriptions: subscriptions,
         }
     }
@@ -1659,10 +1833,12 @@ impl ColorPickerView {
     fn toggle_picking(&mut self, cx: &mut Context<Self>) {
         if self.picking {
             self.picking = false;
+            self.pick_lens = None;
         } else if eyedropper_available() {
             self.picking = true;
             self.pick_armed = false;
             self.pick_sample = None;
+            self.pick_lens = None;
         }
         cx.notify();
     }
@@ -1671,12 +1847,17 @@ impl ColorPickerView {
     /// render while picking): refresh the live sample,
     /// arm after the arming click releases, and commit
     /// on the next left-button press.
-    fn poll_pick(&mut self, cx: &mut Context<Self>) {
+    fn poll_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.picking {
             return;
         }
-        if let Some(sample) = sample_under_cursor() {
-            self.pick_sample = Some(sample);
+        if let Some(samples) = sample_lens_under_cursor() {
+            let lens = PickLens {
+                cursor: window.mouse_position(),
+                samples,
+            };
+            self.pick_sample = Some(lens.center());
+            self.pick_lens = Some(lens);
         }
         if !self.pick_armed {
             if !pick_button_down() {
@@ -1684,6 +1865,7 @@ impl ColorPickerView {
             }
         } else if pick_button_down() {
             self.picking = false;
+            self.pick_lens = None;
             if let Some(rgba) = self.pick_sample {
                 self.apply_edited(rgba, cx);
                 self.record_recent(PickedColor::Solid(rgba), cx);
@@ -1932,8 +2114,8 @@ impl Render for ColorPickerView {
         // notifies, which re-renders and re-registers).
         if self.picking {
             let this = cx.entity();
-            window.on_next_frame(move |_window, cx| {
-                this.update(cx, |this, cx| this.poll_pick(cx));
+            window.on_next_frame(move |window, cx| {
+                this.update(cx, |this, cx| this.poll_pick(window, cx));
             });
         }
         let (value, enabled) = {
@@ -2020,14 +2202,29 @@ impl Render for ColorPickerView {
         mode_row = mode_row
             .child(div().flex_1().min_w_0())
             .child(
-            Button::new(("color-picker-eyedropper", ix))
-                .small()
-                .label(if picking { "Cancel pick" } else { "Pick" })
-                .disabled(!enabled || !eyedropper_available())
-                .on_click(move |_event, _window, cx| {
-                    pick_this.update(cx, |this, cx| this.toggle_picking(cx));
-                }),
-        );
+                div()
+                    .debug_selector(move || format!("color-picker-eyedropper-{ix}"))
+                    .child(
+                        Button::new(("color-picker-eyedropper", ix))
+                            .small()
+                            .icon(IconName::Pipette)
+                            .selected(picking)
+                            .tooltip(if picking {
+                                "Cancel pick"
+                            } else {
+                                "Pick a color from the screen"
+                            })
+                            .accessibility_label(if picking {
+                                "Cancel picking a color"
+                            } else {
+                                "Pick a color from the screen"
+                            })
+                            .disabled(!enabled || !eyedropper_available())
+                            .on_click(move |_event, _window, cx| {
+                                pick_this.update(cx, |this, cx| this.toggle_picking(cx));
+                            }),
+                    ),
+            );
         body = body.child(mode_row);
 
         // Live eyedropper preview while picking.
@@ -2062,6 +2259,16 @@ impl Render for ColorPickerView {
                             .text_color(muted)
                             .child("Click anywhere to pick the pixel under the cursor."),
                     ),
+            );
+        }
+
+        // Iced parity (SP-08): the magnifier lens follows the
+        // cursor, painted above every picker surface.
+        if let Some(lens) = &self.pick_lens {
+            let origin = lens_origin(lens.cursor, window.viewport_size());
+            body = body.child(
+                deferred(anchored().position(origin).child(pick_lens_element(ix, lens, cx)))
+                    .with_priority(LENS_PRIORITY),
             );
         }
 
@@ -3014,12 +3221,13 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext,
-        VisualTestContext, point,
+        VisualTestContext, point, px, size,
     };
 
     use super::{
-        ChannelSlider, ColorValue, GradientStop, colorref_to_rgba, eyedropper_available,
-        hsv_to_rgba, lerp_rgba, rgba_to_hsv, set_gradient_stop_offset,
+        ChannelSlider, ColorValue, GradientStop, LENS_BACKDROP_HEIGHT, LENS_BACKDROP_WIDTH,
+        LENS_CELLS, LENS_GRID, PickLens, colorref_to_rgba, eyedropper_available, hsv_to_rgba,
+        lens_origin, lerp_rgba, rgba_to_hsv, set_gradient_stop_offset,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::color_library::{ColorLibrary, PickedColor};
@@ -3510,6 +3718,96 @@ mod tests {
                 "transparency checkerboard is drawn for {selector}"
             );
         }
+    }
+
+    /// Acceptance (SP-08): the eyedropper keeps the pipette
+    /// button and, while picking, draws iced's magnifier
+    /// lens - a 13x13 px grid, the crosshair ring and the
+    /// hex pill.
+    #[gpui_kit::test]
+    fn eyedropper_draws_pipette_and_magnifier_lens(cx: &mut TestAppContext) {
+        let (model, entry) = model_with_one_entry(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(entry), cx));
+        draw(&mut vcx);
+
+        let swatch = vcx
+            .debug_bounds("style-color-swatch-0")
+            .expect("fill color swatch is drawn");
+        vcx.simulate_click(swatch.center(), Modifiers::default());
+        draw(&mut vcx);
+
+        assert!(
+            vcx.debug_bounds("color-picker-eyedropper-0").is_some(),
+            "the eyedropper keeps an icon button"
+        );
+
+        // Inject a capture frame: the platform loop cannot
+        // arm on Linux CI, and the lens render is independent
+        // of `picking` so the geometry and selectors stay
+        // testable everywhere.
+        let picker = panel.update(cx, |panel, _cx| panel.color_picker(ColorKind::Fill));
+        picker.update(cx, |picker, cx| {
+            picker.pick_lens = Some(PickLens {
+                cursor: point(px(120.0), px(120.0)),
+                samples: [[0x33, 0x66, 0x99, 255]; LENS_CELLS],
+            });
+            picker.pick_sample = Some([0x33, 0x66, 0x99, 255]);
+            cx.notify();
+        });
+        draw(&mut vcx);
+
+        let lens = vcx
+            .debug_bounds("color-picker-lens-0")
+            .expect("magnifier lens is drawn");
+        assert!(
+            (f32::from(lens.size.width) - LENS_BACKDROP_WIDTH).abs() < 2.0,
+            "legacy lens backdrop width, got {:?}",
+            lens.size.width
+        );
+        assert!(
+            (f32::from(lens.size.height) - LENS_BACKDROP_HEIGHT).abs() < 2.0,
+            "legacy lens backdrop height, got {:?}",
+            lens.size.height
+        );
+        for row in 0..LENS_GRID {
+            for col in 0..LENS_GRID {
+                let selector = format!("color-picker-lens-cell-{row}-{col}-0");
+                assert!(
+                    vcx.debug_bounds(&selector).is_some(),
+                    "lens draws the 13x13 grid cell {selector}"
+                );
+            }
+        }
+        assert!(
+            vcx.debug_bounds("color-picker-lens-crosshair-0").is_some(),
+            "lens marks the sampled pixel with a crosshair ring"
+        );
+        assert!(
+            vcx.debug_bounds("color-picker-lens-hex-0").is_some(),
+            "lens keeps the #RRGGBB readout pill"
+        );
+
+        // Near the edges the lens flips to the opposite
+        // quadrant and clamps fully inside the window.
+        let cursor = point(px(120.0), px(120.0));
+        let viewport = size(px(800.0), px(600.0));
+        assert_eq!(
+            lens_origin(cursor, viewport),
+            point(px(138.0), px(138.0)),
+            "the lens sits below/right of the cursor by the legacy margin"
+        );
+        assert_eq!(
+            lens_origin(point(px(700.0), px(500.0)), viewport),
+            point(px(504.0), px(284.0)),
+            "the lens flips to the opposite quadrant near the edges"
+        );
+        assert_eq!(
+            lens_origin(point(px(-50.0), px(900.0)), viewport),
+            point(px(0.0), px(402.0)),
+            "the lens clamps fully inside the window"
+        );
     }
 
     /// Acceptance (SP-02): the picker draws iced's 149px
