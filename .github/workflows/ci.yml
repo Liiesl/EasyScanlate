@@ -88,33 +88,24 @@ jobs:
           echo "$HOME/.forge/bin" >> "$GITHUB_PATH"
           "$HOME/.forge/bin/forge" --forge-version
 
-      - name: Forge check (GPUI)
+      # One cargo invocation over every kept package: a single resolution
+      # builds shared dependencies once with one unified feature set
+      # instead of re-checking them on each per-`-p` step.
+      - name: Forge check (all kept packages)
         run: |
           set -euo pipefail
-          forge check -p easyscanlate-gpui 2>&1 | tee forge-check.log
-
-      - name: Forge check (page-decode)
-        run: forge check -p easyscanlate-page-decode
-
-      - name: Forge check (translation-session)
-        run: forge check -p easyscanlate-translation-session
-
-      - name: Forge check (extracted GPUI crates)
-        run: |
-          set -euo pipefail
-          for package in \
-            easyscanlate-app-kit \
-            easyscanlate-settings-state \
-            easyscanlate-engine-dispatch \
-            easyscanlate-updater \
-            easyscanlate-project \
-            easyscanlate-home \
-            easyscanlate-settings-ui \
-            easyscanlate-onboarding; do
-            echo "::group::forge check -p $package"
-            forge check -p "$package"
-            echo "::endgroup::"
-          done
+          forge check \
+            -p easyscanlate-gpui \
+            -p easyscanlate-page-decode \
+            -p easyscanlate-translation-session \
+            -p easyscanlate-app-kit \
+            -p easyscanlate-settings-state \
+            -p easyscanlate-engine-dispatch \
+            -p easyscanlate-updater \
+            -p easyscanlate-project \
+            -p easyscanlate-home \
+            -p easyscanlate-settings-ui \
+            -p easyscanlate-onboarding 2>&1 | tee forge-check.log
 
       - name: Upload Forge check log
         if: always()
