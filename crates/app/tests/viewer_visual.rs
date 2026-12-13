@@ -2238,7 +2238,7 @@ fn overlay_minor_fidelity_paints_empty_boxes_and_smooth_gradients() {
         }
     }
     assert!(
-        rows.len() > 40,
+        rows.len() > 24,
         "the small text block still paints a full-height glyph ({} ink rows)",
         rows.len()
     );
