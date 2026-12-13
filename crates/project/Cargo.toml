@@ -1,0 +1,43 @@
+[package]
+name = "easyscanlate-project"
+version.workspace = true
+edition.workspace = true
+description = "GPUI project editor feature for EasyScanlate"
+publish = false
+
+[features]
+test-support = []
+default = ["ocr", "segment", "styling", "inpaint"]
+ocr = ["easyscanlate-engine-pool/ocr"]
+segment = ["easyscanlate-engine-pool/segment"]
+styling = ["easyscanlate-engine-pool/styling"]
+inpaint = ["easyscanlate-engine-pool/inpaint"]
+models = []
+updates = []
+file-assoc = []
+
+[dependencies]
+gpui-kit = { workspace = true }
+image = { workspace = true }
+tiny-skia = { workspace = true }
+cosmic-text = { workspace = true }
+rfd = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+easyscanlate-model = { workspace = true }
+easyscanlate-mmtl = { workspace = true }
+easyscanlate-settings = { workspace = true }
+easyscanlate-translation = { workspace = true }
+easyscanlate-translation-session = { workspace = true }
+easyscanlate-page-decode = { workspace = true }
+easyscanlate-engine-pool = { workspace = true }
+easyscanlate-app-kit = { workspace = true }
+easyscanlate-settings-state = { workspace = true }
+easyscanlate-engine-dispatch = { workspace = true }
+
+[dev-dependencies]
+easyscanlate-app-kit = { workspace = true, features = ["test-support"] }
+easyscanlate-settings-state = { workspace = true, features = ["test-support"] }
+easyscanlate-engine-dispatch = { workspace = true, features = ["test-support"] }
+gpui-kit = { workspace = true, features = ["test-support"] }

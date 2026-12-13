@@ -1,0 +1,20 @@
+[package]
+name = "easyscanlate-updater"
+version.workspace = true
+edition.workspace = true
+description = "Velopack update flow and updater handle for the GPUI shell"
+publish = false
+
+[features]
+test-support = []
+updates = ["dep:velopack"]
+
+[dependencies]
+gpui-kit = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+velopack = { version = "1.2", optional = true }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+easyscanlate-app-kit = { workspace = true }

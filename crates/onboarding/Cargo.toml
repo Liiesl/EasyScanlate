@@ -1,0 +1,26 @@
+[package]
+name = "easyscanlate-onboarding"
+version.workspace = true
+edition.workspace = true
+description = "GPUI onboarding wizard feature for EasyScanlate"
+publish = false
+
+[features]
+default = ["models"]
+test-support = []
+models = ["dep:easyscanlate-models", "dep:tokio"]
+
+[dependencies]
+gpui-kit = { workspace = true }
+open = { workspace = true }
+easyscanlate-settings = { workspace = true }
+easyscanlate-translation-session = { workspace = true }
+easyscanlate-app-kit = { workspace = true }
+easyscanlate-settings-state = { workspace = true }
+easyscanlate-models = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+
+[dev-dependencies]
+easyscanlate-app-kit = { workspace = true, features = ["test-support"] }
+easyscanlate-settings-state = { workspace = true, features = ["test-support"] }
+gpui-kit = { workspace = true, features = ["test-support"] }

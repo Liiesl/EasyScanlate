@@ -87,6 +87,23 @@ jobs:
       - name: Forge test (translation-session)
         run: forge test -p easyscanlate-translation-session
 
+      - name: Forge test (extracted GPUI crates)
+        run: |
+          set -euo pipefail
+          for package in \
+            easyscanlate-app-kit \
+            easyscanlate-settings-state \
+            easyscanlate-engine-dispatch \
+            easyscanlate-updater \
+            easyscanlate-project \
+            easyscanlate-home \
+            easyscanlate-settings-ui \
+            easyscanlate-onboarding; do
+            echo "::group::forge test -p $package"
+            forge test -p "$package"
+            echo "::endgroup::"
+          done
+
       - name: Upload Forge test log
         if: always()
         uses: actions/upload-artifact@v7

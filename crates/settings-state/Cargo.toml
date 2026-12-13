@@ -1,0 +1,17 @@
+[package]
+name = "easyscanlate-settings-state"
+version.workspace = true
+edition.workspace = true
+description = "GPUI-owned settings entity and foreground write contract"
+publish = false
+
+[features]
+test-support = []
+
+[dependencies]
+gpui-kit = { workspace = true }
+easyscanlate-settings = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

@@ -55,6 +55,8 @@
 //! Offline/on-disk cached listings enter through
 //! [`TranslationSession::apply_fetched_providers`].
 
+pub mod connect;
+
 use std::collections::HashMap;
 
 use gpui_kit::{Context, EventEmitter, Task};

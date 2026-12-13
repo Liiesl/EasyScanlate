@@ -22,9 +22,9 @@ default = ["file-assoc", "updates", "models", "segment", "inpaint", "ocr", "styl
 # the GPUI binary. Lean builds (`--no-default-features --features
 # test-ui`) drop it and the run entity reports the legacy
 # "not available in this build" failure instead.
-inpaint = ["easyscanlate-engine-pool/inpaint"]
-file-assoc = ["dep:winreg"]
-updates = ["dep:velopack"]
+inpaint = ["easyscanlate-engine-pool/inpaint", "easyscanlate-project/inpaint"]
+file-assoc = ["easyscanlate-app-kit/file-assoc", "easyscanlate-project/file-assoc", "easyscanlate-settings-ui/file-assoc"]
+updates = ["dep:velopack", "easyscanlate-updater/updates", "easyscanlate-project/updates"]
 # UI-dev fake project tab (issue #94): empty on purpose, mirroring the
 # legacy root package's `test-ui` feature name so the documented
 # `--features test-ui` command works on this package too. It enables
@@ -36,21 +36,21 @@ test-ui = []
 # (fast-down-api chain) and the Tokio runtime its producer threads
 # run on. Default-on like the legacy root package's `models` switch;
 # lean test-ui builds skip both and the wizard's model list is empty.
-models = ["dep:easyscanlate-models", "dep:tokio"]
+models = ["easyscanlate-onboarding/models", "easyscanlate-project/models"]
 # SFX segment filter (issue #150): enables the pool's segment
 # feature (easyscanlate-segment + run_segment_grid) so the
 # SegmentRun producer thread can build/cache/stream grids.
 # The engine still loads lazily at dispatch, never at boot.
-segment = ["easyscanlate-engine-pool/segment"]
+segment = ["easyscanlate-engine-pool/segment", "easyscanlate-project/segment"]
 # OCR pipeline producer (issue #154): enables the pool's ocr
 # feature (easyscanlate-ocr ParallelEngine) so the pipeline's
 # real producer can build canvases and pump RunSession. The
 # engine still loads lazily at dispatch, never at boot.
-ocr = ["easyscanlate-engine-pool/ocr"]
+ocr = ["easyscanlate-engine-pool/ocr", "easyscanlate-project/ocr", "easyscanlate-settings-ui/ocr"]
 # Style classifier (issue #154): enables the pool's styling
 # feature (easyscanlate-styling Engine) for the pipeline's
 # real classifier closure. Lazy at dispatch like segment.
-styling = ["easyscanlate-engine-pool/styling"]
+styling = ["easyscanlate-engine-pool/styling", "easyscanlate-project/styling"]
 
 [dependencies]
 gpui-kit = { workspace = true }
@@ -58,12 +58,6 @@ gpui-kit = { workspace = true }
 # are built from image::Frame, so the already-workspace-pinned image
 # crate is a direct dependency (same 0.25 line GPUI itself uses).
 image = { workspace = true }
-# Raster export (features/project/runs/export.rs, issue #153): the
-# tiny-skia rasterizer kept from the legacy exporter plus cosmic-text
-# glyph rasterization for entry text. Both are already workspace /
-# lockfile staples of the legacy binary; no Iced types are involved.
-tiny-skia = { workspace = true }
-cosmic-text = { workspace = true }
 rfd = { workspace = true }
 open = { workspace = true }
 serde_json = { workspace = true }
@@ -97,19 +91,33 @@ easyscanlate-page-decode = { workspace = true }
 # Onboarding model downloads (issue #118, `models` feature above):
 # registry/progress download APIs consumed read-only; the download
 # itself runs on producer threads owned by the onboarding entity.
-easyscanlate-models = { workspace = true, optional = true }
 # Producer-thread runtime for the model downloads above (the
 # model-store async download APIs need a Tokio context).
-tokio = { workspace = true, optional = true }
+
+easyscanlate-app-kit = { workspace = true }
+easyscanlate-engine-dispatch = { workspace = true }
+easyscanlate-home = { workspace = true }
+easyscanlate-onboarding = { workspace = true, default-features = false }
+easyscanlate-project = { workspace = true, default-features = false }
+easyscanlate-settings-state = { workspace = true }
+easyscanlate-settings-ui = { workspace = true, default-features = false }
+easyscanlate-updater = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-winreg = { version = "0.53", optional = true }
 velopack = { version = "1.2", optional = true }
 
 [build-dependencies]
 winres = "0.1"
 
 [dev-dependencies]
+easyscanlate-app-kit = { workspace = true, features = ["test-support"] }
+easyscanlate-engine-dispatch = { workspace = true, features = ["test-support"] }
+easyscanlate-home = { workspace = true, features = ["test-support"] }
+easyscanlate-onboarding = { workspace = true, features = ["test-support"] }
+easyscanlate-project = { workspace = true, default-features = false, features = ["test-support"] }
+easyscanlate-settings-state = { workspace = true, features = ["test-support"] }
+easyscanlate-settings-ui = { workspace = true, features = ["test-support"] }
+easyscanlate-updater = { workspace = true, features = ["test-support"] }
 # GPUI context tests (bootstrap.rs asserts one window / one Root) run
 # through gpui-kit's test support; the feature unifies with the normal
 # gpui-kit dependency for test builds only.

@@ -1,7 +1,5 @@
-//! Shell-owned async services (issue #148, plan section 6.1): the thread-to-async bridge and the
-//! EngineQueue dispatch service consumed by the Phase 6 run entities (#149-#153). The dispatch
-//! service is constructed once inside ShellServices (shell/services.rs); run entities receive it
-//! through the shell bundle like every other service handle.
+//! Shell-owned async services (issue #148, plan section 6.1), now in the engine-dispatch crate
+//! (#165). The aliases keep the shell's existing `crate::services::engine_dispatch` and
+//! `crate::services::bridge` paths stable.
 
-pub(crate) mod bridge;
-pub(crate) mod engine_dispatch;
+pub(crate) use easyscanlate_engine_dispatch::{bridge, dispatch as engine_dispatch};
