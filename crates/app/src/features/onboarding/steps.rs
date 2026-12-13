@@ -140,6 +140,12 @@ pub(crate) fn model_card_selector(id: &str) -> String {
     format!("onboarding-model-card:{id}")
 }
 
+/// Stable selector for one model row's progress bar (also the kit
+/// Progress element id, so the painted tint is measurable).
+pub(crate) fn download_progress_selector(id: &str) -> String {
+    format!("onboarding-model-progress:{id}")
+}
+
 /// Stable selector for one translation section's heading icon.
 pub(crate) fn section_icon_selector(title: &str) -> String {
     format!("onboarding-section-icon:{title}")
@@ -632,6 +638,17 @@ impl OnboardingView {
             }
             let row_debug_id = row.id.clone();
             let card_id = row.id.clone();
+            let progress_selector = download_progress_selector(&row.id);
+            // A failed download keeps the legacy red bar tint (ON-07,
+            // #354; ui/src/onboarding.rs:647-670): failure resets the
+            // fraction to 0 in both toolkits, so the danger tone reads
+            // through the kit Progress, which derives its track from
+            // the same bar color, instead of the label alone.
+            let mut progress = Progress::new(format!("onboarding-model-progress:{}", row.id))
+                .value(row.status.fraction() * 100.0);
+            if is_failed {
+                progress = progress.color(danger);
+            }
             // Per-model inner card (ON-04, #350): the legacy models
             // step wraps each row in an 8px-padded card
             // (ui/src/onboarding.rs:856-861).
@@ -668,8 +685,9 @@ impl OnboardingView {
                             .child(actions),
                     )
                     .child(
-                        Progress::new(format!("onboarding-model-progress:{}", row.id))
-                            .value(row.status.fraction() * 100.0),
+                        div()
+                            .debug_selector(move || progress_selector.clone())
+                            .child(progress),
                     ),
                 ),
             );
@@ -1332,6 +1350,10 @@ mod tests {
         );
         assert_eq!(download_retry_selector("a"), "onboarding-download-retry:a");
         assert_eq!(download_cancel_selector("a"), "onboarding-download-cancel:a");
+        assert_eq!(
+            download_progress_selector("a"),
+            "onboarding-model-progress:a"
+        );
         assert_ne!(provider_connect_selector("a"), provider_connect_selector("b"));
     }
 }

@@ -19,12 +19,13 @@
 //! blanking the tile for a frame, never painting both
 //! tiers, and an evicted full tier falls back to the
 //! retained thumb instead of to empty. Before either
-//! tier is decoded the tile paints a theme-derived
-//! placeholder quad -- stronger when the thumb decode
-//! failed (legacy draw_placeholder parity:
-//! "Loading..." vs "Failed to load" backgrounds in
-//! ui/src/main_area/viewer/draw.rs; the label text itself
-//! joins with the text layer, #140).
+//! tier is decoded the tile paints an opaque muted
+//! surface with the legacy centered 16px label
+//! ("Loading..." / "Failed to load"); a failed thumb
+//! decode tints that surface with the semantic danger
+//! role, the legacy dark-red FAILED_BG, so a broken page
+//! never reads as still loading (draw_placeholder parity,
+//! ui/src/main_area/viewer/draw.rs).
 //!
 //! Inpaint layers: painted over the tier image, clipped
 //! to the tile rect intersected with the viewport, in
@@ -43,16 +44,17 @@
 //! into the neighbouring tile below it.
 //!
 //! No overlay text and no transformed-entry painting
-//! here: those are #140. Colours derive from theme
-//! tokens passed in by the element (muted foreground at
-//! different opacities, the scrollbar precedent in
-//! element.rs); plan 7.3 moves the legacy raw colour
+//! here: those are #140. Placeholder colours derive
+//! from the theme tokens the element passes in (the
+//! muted surface/label and the danger tint/label, never
+//! raw colour literals); plan 7.3 moves the legacy
 //! constants to theme tokens rather than literal ports.
 
 use std::sync::Arc;
 
 use gpui_kit::{
-    Bounds, Corners, Hsla, Pixels, RenderImage, Window, fill, point, px, size,
+    App, Bounds, ContentMask, Corners, Hsla, Pixels, RenderImage, SharedString,
+    TextAlign, TextRun, Window, fill, point, px, size,
 };
 
 use super::super::page_cache::PageInpaintLayer;
@@ -67,18 +69,101 @@ pub(crate) fn resolve_tier_image<'a>(
     full.as_ref().or_else(|| thumb.as_ref())
 }
 
-/// Placeholder tone for a tile with no decoded tier:
-/// faint while the thumb decode is pending, stronger
-/// once it has failed, so a broken page does not read
-/// as still loading. Both derive from the one theme
-/// token the element passes in (no raw colour literals,
-/// plan 7.3).
-pub(crate) fn placeholder_color(muted_foreground: Hsla, thumb_failed: bool) -> Hsla {
+/// Legacy placeholder label size (Iced draw_placeholder
+/// shapes `Pixels(16.0)`), in logical pixels.
+pub(crate) const PLACEHOLDER_FONT_SIZE: f32 = 16.0;
+
+/// Share of the semantic danger colour mixed into the
+/// placeholder surface when the thumb decode failed:
+/// the legacy FAILED_BG is a dark-red tint of the
+/// loading tile, not the saturated danger fill.
+pub(crate) const FAILED_TILE_TINT: f32 = 0.18;
+
+/// Theme tokens the placeholder surface derives from.
+#[derive(Debug, Clone, Copy)]
+pub struct PlaceholderTokens {
+    /// Viewer background: the base the loading surface
+    /// composites over, so the tile is always opaque.
+    pub(crate) background: Hsla,
+    /// Muted surface token for a page still loading.
+    pub(crate) muted: Hsla,
+    /// Muted text token for the "Loading..." label.
+    pub(crate) muted_foreground: Hsla,
+    /// Semantic failure surface for a failed decode.
+    pub(crate) danger: Hsla,
+    /// Semantic failure text for the "Failed to load" label.
+    pub(crate) danger_foreground: Hsla,
+}
+
+/// What a placeholder tile paints: opaque surface,
+/// centered label, and label colour (legacy
+/// draw_placeholder: 16px text on an opaque tile).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PlaceholderStyle {
+    pub(crate) background: Hsla,
+    pub(crate) foreground: Hsla,
+    pub(crate) label: &'static str,
+}
+
+/// Placeholder surface + label for a tile with no decoded
+/// tier. Loading: the opaque muted surface with
+/// "Loading...". Failed: that surface tinted with the
+/// danger role (the legacy dark-red FAILED_BG) and
+/// "Failed to load", so the two states cannot read alike.
+pub(crate) fn placeholder_style(
+    tokens: PlaceholderTokens,
+    thumb_failed: bool,
+) -> PlaceholderStyle {
+    let surface = tokens.background.blend(tokens.muted);
     if thumb_failed {
-        muted_foreground.opacity(0.28)
+        PlaceholderStyle {
+            background: surface.blend(tokens.danger.opacity(FAILED_TILE_TINT)),
+            foreground: tokens.danger_foreground,
+            label: "Failed to load",
+        }
     } else {
-        muted_foreground.opacity(0.12)
+        PlaceholderStyle {
+            background: surface,
+            foreground: tokens.muted_foreground,
+            label: "Loading...",
+        }
     }
+}
+
+/// Paint the placeholder label centered on the tile at
+/// the legacy 16px size, clipped to the visible tile
+/// slice so a half-scrolled tile cannot bleed its label
+/// into a neighbour.
+fn paint_placeholder_label(
+    window: &mut Window,
+    cx: &mut App,
+    tile_bounds: Bounds<Pixels>,
+    visible: Bounds<Pixels>,
+    style: PlaceholderStyle,
+) {
+    let label = style.label;
+    let run = TextRun {
+        len: label.len(),
+        font: window.text_style().font(),
+        color: style.foreground,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window.text_system().shape_line(
+        SharedString::from(label),
+        px(PLACEHOLDER_FONT_SIZE),
+        &[run],
+        None,
+    );
+    let line_height = line.ascent + line.descent;
+    let origin = point(
+        tile_bounds.origin.x + (tile_bounds.size.width - line.width()) / 2.0,
+        tile_bounds.origin.y + (tile_bounds.size.height - line_height) / 2.0,
+    );
+    window.with_content_mask(Some(ContentMask { bounds: visible }), |window| {
+        let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
+    });
 }
 
 /// Intersection of two window-space rects, clamped to a
@@ -179,13 +264,15 @@ pub(crate) fn placement_mask(
     has_area(mask).then_some(mask)
 }
 
-/// Paint one visible tile: placeholder quad or the
+/// Paint one visible tile: placeholder tile or the
 /// resolved tier image first, then every inpaint layer
 /// in retained order under the tile/viewport mask.
-/// muted_foreground is the theme token placeholder and
-/// failed tones derive from. Empty tiles paint nothing.
+/// Placeholder colours and labels derive from the theme
+/// tokens the element passes in. Empty tiles paint
+/// nothing.
 pub(crate) fn paint_tile(
     window: &mut Window,
+    cx: &mut App,
     viewport_bounds: Bounds<Pixels>,
     tile_bounds: Bounds<Pixels>,
     source_width: f32,
@@ -193,7 +280,7 @@ pub(crate) fn paint_tile(
     full: &Option<Arc<RenderImage>>,
     thumb_failed: bool,
     inpaint_layers: &[PageInpaintLayer],
-    muted_foreground: Hsla,
+    placeholders: PlaceholderTokens,
 ) {
     if !has_area(tile_bounds) {
         return;
@@ -217,12 +304,11 @@ pub(crate) fn paint_tile(
             }
         }
         None => {
-            let placeholder = intersect_bounds(tile_bounds, viewport_bounds);
-            if has_area(placeholder) {
-                window.paint_quad(fill(
-                    placeholder,
-                    placeholder_color(muted_foreground, thumb_failed),
-                ));
+            let visible = intersect_bounds(tile_bounds, viewport_bounds);
+            if has_area(visible) {
+                let style = placeholder_style(placeholders, thumb_failed);
+                window.paint_quad(fill(visible, style.background));
+                paint_placeholder_label(window, cx, tile_bounds, visible, style);
             }
         }
     }
@@ -256,11 +342,11 @@ mod tests {
     use std::sync::Arc;
 
     use easyscanlate_model::Quad;
-    use gpui_kit::{Bounds, Hsla, RenderImage, point, px, size};
+    use gpui_kit::{Bounds, Hsla, RenderImage, Rgba, point, px, size};
 
     use super::{
-        inpaint_placements, intersect_bounds, placement_mask, placeholder_color,
-        resolve_tier_image,
+        FAILED_TILE_TINT, PLACEHOLDER_FONT_SIZE, PlaceholderTokens, inpaint_placements,
+        intersect_bounds, placement_mask, placeholder_style, resolve_tier_image,
     };
     use crate::features::project::page_cache::PageInpaintLayer;
 
@@ -278,6 +364,26 @@ mod tests {
         Bounds {
             origin: point(px(x), px(y)),
             size: size(px(w), px(h)),
+        }
+    }
+
+    fn rgba(r: u8, g: u8, b: u8) -> Hsla {
+        Rgba {
+            r: f32::from(r) / 255.0,
+            g: f32::from(g) / 255.0,
+            b: f32::from(b) / 255.0,
+            a: 1.0,
+        }
+        .into()
+    }
+
+    fn tokens() -> PlaceholderTokens {
+        PlaceholderTokens {
+            background: rgba(30, 30, 30),
+            muted: rgba(45, 47, 60),
+            muted_foreground: rgba(140, 145, 160),
+            danger: rgba(239, 68, 68),
+            danger_foreground: rgba(250, 250, 250),
         }
     }
 
@@ -333,16 +439,42 @@ mod tests {
         assert_eq!(resolved, vec![false, true, true, true, true]);
     }
 
-    /// Placeholder tones: loading is fainter than failed,
-    /// both from the one theme token.
+    /// Acceptance (VW-04): the placeholder is an opaque
+    /// muted tile carrying the legacy 16px label; a failed
+    /// thumb decode swaps to the danger-tinted dark red
+    /// and "Failed to load", so failure never reads as a
+    /// slightly darker loading tile.
     #[test]
-    fn placeholder_tone_distinguishes_failed_from_loading() {
-        let muted = Hsla { h: 0.0, s: 0.0, l: 0.5, a: 1.0 };
-        let loading = placeholder_color(muted, false);
-        let failed = placeholder_color(muted, true);
-        assert!(loading.a < failed.a, "{loading:?} vs {failed:?}");
-        assert_eq!(loading.h, muted.h);
-        assert_eq!(failed.h, muted.h);
+    fn placeholder_style_labels_and_failed_tint() {
+        assert_eq!(PLACEHOLDER_FONT_SIZE, 16.0, "legacy draw_placeholder size");
+
+        let tokens = tokens();
+        let loading = placeholder_style(tokens, false);
+        assert_eq!(loading.label, "Loading...");
+        assert_eq!(loading.background.a, 1.0, "loading tile is opaque");
+        assert_eq!(loading.background.h, tokens.muted.h);
+        assert_eq!(loading.background.s, tokens.muted.s);
+        assert_eq!(loading.background.l, tokens.muted.l);
+        assert_eq!(loading.foreground.l, tokens.muted_foreground.l);
+
+        let failed = placeholder_style(tokens, true);
+        assert_eq!(failed.label, "Failed to load");
+        assert_eq!(failed.background.a, 1.0, "failed tile is opaque");
+        assert_eq!(failed.foreground.l, tokens.danger_foreground.l);
+        let failed_rgba = Rgba::from(failed.background);
+        let loading_rgba = Rgba::from(loading.background);
+        assert!(
+            failed_rgba.r > failed_rgba.g && failed_rgba.r > failed_rgba.b,
+            "failed tile is red-tinted: {failed_rgba:?}"
+        );
+        assert!(
+            (failed_rgba.r - loading_rgba.r).abs() > 0.04,
+            "failure changes the tile tone: {failed_rgba:?} vs {loading_rgba:?}"
+        );
+        assert!(
+            FAILED_TILE_TINT > 0.0 && FAILED_TILE_TINT < 0.5,
+            "a tint, not a saturated danger fill"
+        );
     }
 
     /// Acceptance: patches land in correct page

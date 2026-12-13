@@ -127,6 +127,15 @@ impl RenderOnce for ShellTitleBar {
                 .child(settings),
         );
 
-        TitleBar::new().child(content)
+        // SH-05 / #326: Iced's palette background is transparent, so
+        // the window aurora shows through the title strip. The kit
+        // TitleBar paints its own opaque title-bar gradient and a 1px
+        // bottom border over the top 34px; clear both the way the
+        // editor dock skin clears its chrome frames, leaving the aurora
+        // backdrop visible behind the bar and its tabs.
+        TitleBar::new()
+            .bg(transparent_black())
+            .border_color(transparent_black())
+            .child(content)
     }
 }
