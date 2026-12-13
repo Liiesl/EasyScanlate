@@ -49,6 +49,7 @@ pub(crate) const SETTINGS_BUTTON_SELECTOR: &str = "shell-settings-button";
 #[derive(IntoElement)]
 pub(crate) struct ShellTitleBar {
     tabs: Option<AnyElement>,
+    settings: bool,
     settings_focus: FocusHandle,
     on_settings_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
 }
@@ -57,6 +58,7 @@ impl ShellTitleBar {
     pub(crate) fn new(settings_focus: FocusHandle) -> Self {
         Self {
             tabs: None,
+            settings: true,
             settings_focus,
             on_settings_click: None,
         }
@@ -66,6 +68,16 @@ impl ShellTitleBar {
     /// and the New Tab button (ShellTabBar).
     pub(crate) fn tabs(mut self, tabs: impl IntoElement) -> Self {
         self.tabs = Some(tabs.into_any_element());
+        self
+    }
+
+    /// Whether the bar draws the Settings button (default true). The
+    /// onboarding gate turns it off with the strip (SH-09): Iced's
+    /// frame passed no title content while setup was mandatory, and
+    /// the gear sits at the end of the strip row rather than in the
+    /// frame's own chrome.
+    pub(crate) fn settings(mut self, settings: bool) -> Self {
+        self.settings = settings;
         self
     }
 
@@ -86,16 +98,24 @@ impl RenderOnce for ShellTitleBar {
         // Settings invoking control: tracked on the shell-owned
         // focus handle so the Dialog layer can restore focus to
         // this button on close (P3-06); the click handler is the
-        // shell's open path, absent only in isolated renders.
-        let mut settings = Button::new(SETTINGS_BUTTON_ID)
-            .icon(IconName::Settings)
-            .tooltip("Settings")
-            .ghost()
-            .small()
-            .track_focus(&self.settings_focus);
-        if let Some(handler) = self.on_settings_click.clone() {
-            settings = settings.on_click(move |event, window, cx| handler(event, window, cx));
-        }
+        // shell's open path, absent only in isolated renders. The
+        // button is hidden with the strip while the onboarding gate
+        // blocks (SH-09, see `Self::settings`).
+        let settings = self.settings.then(|| {
+            let mut settings = Button::new(SETTINGS_BUTTON_ID)
+                .icon(IconName::Settings)
+                .tooltip("Settings")
+                .ghost()
+                .small()
+                .track_focus(&self.settings_focus);
+            if let Some(handler) = self.on_settings_click.clone() {
+                settings = settings.on_click(move |event, window, cx| handler(event, window, cx));
+            }
+            div()
+                .flex_shrink_0()
+                .debug_selector(|| SETTINGS_BUTTON_SELECTOR.to_string())
+                .child(settings)
+        });
 
         let mut content = div()
             .flex()
@@ -115,17 +135,14 @@ impl RenderOnce for ShellTitleBar {
                     .child(tabs),
             );
         } else {
-            // No strip (onboarding gate, ON-02): the Settings button
-            // keeps its end-of-bar position instead of moving to the
-            // start of the title bar.
+            // No strip (onboarding gate, ON-02): the row stays an empty
+            // band, so a Settings button that is shown keeps its
+            // end-of-bar position instead of moving to the start.
             content = content.child(div().flex_1());
         }
-        content = content.child(
-            div()
-                .flex_shrink_0()
-                .debug_selector(|| SETTINGS_BUTTON_SELECTOR.to_string())
-                .child(settings),
-        );
+        if let Some(settings) = settings {
+            content = content.child(settings);
+        }
 
         // SH-05 / #326: Iced's palette background is transparent, so
         // the window aurora shows through the title strip. The kit
