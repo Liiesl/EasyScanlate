@@ -5,6 +5,9 @@ edition.workspace = true
 description = "Engine queue dispatch and thread-to-async bridge for the GPUI shell"
 publish = false
 
+[features]
+test-support = []
+
 [dependencies]
 gpui-kit = { workspace = true }
 easyscanlate-engine-pool = { workspace = true }

@@ -2170,7 +2170,7 @@ impl ProjectEditor {
 
     /// Whether this editor received the shell engine handoff (the shell wiring test asserts the
     /// injection).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn has_engine_wiring(&self) -> bool {
         self.engine_wiring.is_some()
     }
@@ -2264,7 +2264,7 @@ impl ProjectEditor {
 
     /// The editor-owned raster export run entity (#153). The export-failure dialog test drives page
     /// results through it; production reaches it through start_export.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn export_run(&self) -> &Entity<ExportRun> {
         &self.export_run
     }
@@ -3201,7 +3201,7 @@ impl ProjectEditor {
     }
 
     /// The live Results panel entity (refreshed on restore).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn results_panel(&self) -> &Entity<ResultsPanel> {
         &self.results_panel
     }
@@ -3218,7 +3218,7 @@ impl ProjectEditor {
     }
 
     /// The live Styling panel entity (refreshed on restore).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn styling_panel(&self) -> &Entity<StylingPanel> {
         &self.styling_panel
     }

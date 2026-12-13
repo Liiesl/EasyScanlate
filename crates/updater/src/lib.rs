@@ -773,7 +773,7 @@ impl UpdateFlow {
     /// Seed an Available state for dialog/flow tests (no network, no Velopack info on real builds).
     /// The pending info exists only where the stub UpdateInfo can be constructed; the download then
     /// follows the test paths above (Downloading with no producer).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn seed_available_for_test(&mut self, descriptor: UpdateDescriptor) {
         self.machine.generation = self.machine.generation.wrapping_add(1);
         self.machine.descriptor = Some(descriptor);
@@ -790,7 +790,7 @@ impl UpdateFlow {
     }
 
     /// Seed the ReadyToRestart state on top of a seeded Available (dialog apply-path tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn seed_ready_for_test(&mut self) {
         if matches!(self.machine.phase, UpdatePhase::Available) {
             self.machine.phase = UpdatePhase::ReadyToRestart;

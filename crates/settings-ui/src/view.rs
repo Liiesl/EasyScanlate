@@ -341,7 +341,7 @@ impl SettingsView {
     }
 
     /// The retained Manage Models dialog entity (#117).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn manage_models(&self) -> &Entity<ManageModelsDialog> {
         &self.manage_models
     }

@@ -6,6 +6,7 @@ description = "Velopack update flow and updater handle for the GPUI shell"
 publish = false
 
 [features]
+test-support = []
 updates = ["dep:velopack"]
 
 [dependencies]

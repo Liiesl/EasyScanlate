@@ -27,7 +27,7 @@ impl EngineHandle {
     }
 
     /// The shared pool behind this handle. Clones share the Arc.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn pool(&self) -> &Arc<Mutex<EnginePool>> {
         &self.pool
     }

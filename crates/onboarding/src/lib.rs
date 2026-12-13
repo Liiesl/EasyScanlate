@@ -206,7 +206,7 @@ impl OnboardingView {
     }
 
     /// Current wizard step.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn step(&self) -> OnboardingStep {
         self.step
     }

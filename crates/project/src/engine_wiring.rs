@@ -48,7 +48,7 @@ impl EngineWiring {
 
     /// Explicit producers (tests): the same wiring shape as `real`, with caller-supplied stage
     /// closures so a shell test can drive the production path deterministically.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_producers(
         dispatch: EngineDispatch,
         settings: Entity<SettingsState>,

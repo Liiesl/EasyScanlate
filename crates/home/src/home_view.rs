@@ -127,7 +127,7 @@ fn native_project_picker() -> ProjectPicker {
 
 /// Test seam for the picker: an immediate, scripted result. Lives here so Home and shell tests
 /// share one picker contract.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn picker_returning(path: PathBuf) -> ProjectPicker {
     Rc::new(move || -> Pin<Box<dyn Future<Output = Option<PathBuf>>>> {
         let path = path.clone();
@@ -472,7 +472,7 @@ impl HomeView {
 
     /// Replace the Open Project picker (test seam). Production keeps the native dialog from
     /// `native_project_picker`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_project_picker(&mut self, picker: ProjectPicker) {
         self.project_picker = picker;
     }

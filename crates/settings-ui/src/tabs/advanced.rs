@@ -770,7 +770,7 @@ impl AdvancedTab {
 
     /// The active project model handed in by the shell, if any.
     // Read by the transfer-card tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn project(&self) -> Option<&Entity<ProjectModel>> {
         self.project.as_ref()
     }

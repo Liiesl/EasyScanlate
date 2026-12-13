@@ -6,6 +6,7 @@ description = "App presentation and platform foundation for the EasyScanlate GPU
 publish = false
 
 [features]
+test-support = []
 file-assoc = ["dep:winreg"]
 
 [dependencies]

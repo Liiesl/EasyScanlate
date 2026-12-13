@@ -71,7 +71,7 @@ impl SettingsState {
 
     /// How many times the in-memory value has been replaced since construction (0 = the boot
     /// snapshot is still current). Test-only reader; production observes `SettingsStateEvent`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -199,7 +199,7 @@ impl SettingsSnapshot {
     }
 
     /// The entity revision this snapshot was taken at. Test-only reader.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn revision(&self) -> u64 {
         self.revision
     }

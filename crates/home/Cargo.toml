@@ -5,6 +5,9 @@ edition.workspace = true
 description = "GPUI Home and New Project feature for EasyScanlate"
 publish = false
 
+[features]
+test-support = []
+
 [dependencies]
 gpui-kit = { workspace = true }
 image = { workspace = true }

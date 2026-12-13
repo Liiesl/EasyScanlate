@@ -6,6 +6,7 @@ description = "GPUI project editor feature for EasyScanlate"
 publish = false
 
 [features]
+test-support = []
 default = ["ocr", "segment", "styling", "inpaint"]
 ocr = ["easyscanlate-engine-pool/ocr"]
 segment = ["easyscanlate-engine-pool/segment"]

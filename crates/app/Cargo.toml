@@ -59,6 +59,7 @@ gpui-kit = { workspace = true }
 # crate is a direct dependency (same 0.25 line GPUI itself uses).
 image = { workspace = true }
 rfd = { workspace = true }
+open = { workspace = true }
 serde_json = { workspace = true }
 # Autosave meta.toml (features/project/autosave.rs, #123): the
 # legacy delta format is toml+serde; workspace-pinned already.
@@ -109,6 +110,14 @@ velopack = { version = "1.2", optional = true }
 winres = "0.1"
 
 [dev-dependencies]
+easyscanlate-app-kit = { workspace = true, features = ["test-support"] }
+easyscanlate-engine-dispatch = { workspace = true, features = ["test-support"] }
+easyscanlate-home = { workspace = true, features = ["test-support"] }
+easyscanlate-onboarding = { workspace = true, features = ["test-support"] }
+easyscanlate-project = { workspace = true, default-features = false, features = ["test-support"] }
+easyscanlate-settings-state = { workspace = true, features = ["test-support"] }
+easyscanlate-settings-ui = { workspace = true, features = ["test-support"] }
+easyscanlate-updater = { workspace = true, features = ["test-support"] }
 # GPUI context tests (bootstrap.rs asserts one window / one Root) run
 # through gpui-kit's test support; the feature unifies with the normal
 # gpui-kit dependency for test builds only.

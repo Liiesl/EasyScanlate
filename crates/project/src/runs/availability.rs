@@ -117,7 +117,7 @@ impl FeatureSet {
     /// Every switch on: the fully enabled reference build the availability and command-policy tests
     /// flip one subsystem off from. Test-only: no shipped build enables DirectML today (module
     /// docs).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub const ALL_ON: FeatureSet = FeatureSet {
         ocr: true,
         segment: true,

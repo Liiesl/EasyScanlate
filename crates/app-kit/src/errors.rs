@@ -667,7 +667,7 @@ mod tests {
 /// Test fixture shared by feature tests that assert the error service is wired (io, translation
 /// exchange, pipeline): a real kit window (Root present) made active, plus the frame and click
 /// helpers the dialog layer needs.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{

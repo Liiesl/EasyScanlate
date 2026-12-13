@@ -190,7 +190,7 @@ pub struct PipelineProducers {
 impl PipelineProducers {
     /// Explicit producers (tests, and callers that already hold closures for their own reasons).
     /// Test-only.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(
         ocr: Option<PipelineOcrProducer>,
         style_classifier: Option<StyleClassifier>,
