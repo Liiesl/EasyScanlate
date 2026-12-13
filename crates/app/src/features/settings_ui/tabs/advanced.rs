@@ -998,8 +998,14 @@ impl AdvancedTab {
         let new_name = self.import_name.read(cx).value().to_string();
         #[cfg(test)]
         {
-            self.last_import_request = Some((target, new_name.clone()));
+            // The native picker cannot open in the headless test
+            // harness; the tests observe the assembled request and
+            // use import_translation_from for the picker-free path.
+            self.last_import_request = Some((target, new_name));
+            let _ = (project, cx);
+            return;
         }
+        #[cfg(not(test))]
         pick_and_import_translation(project, target, new_name, cx);
     }
 
