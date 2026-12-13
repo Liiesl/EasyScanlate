@@ -80,7 +80,7 @@ impl ProjectModel {
     }
 
     /// Wrap a project loaded from (or already saved to) `mmtl_path`, not dirty.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_mmtl_path(project: Project, mmtl_path: PathBuf) -> Self {
         Self {
             mmtl_path: Some(mmtl_path),

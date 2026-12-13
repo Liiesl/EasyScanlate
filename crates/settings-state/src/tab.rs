@@ -121,7 +121,7 @@ impl SettingsTab {
     }
 
     /// Tab at a display-order index, or None out of range.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn from_index(ix: usize) -> Option<Self> {
         Self::ALL.get(ix).copied()
     }
