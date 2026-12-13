@@ -184,6 +184,13 @@ pub(crate) fn layer_delete_selector(id: InpaintId) -> String {
     format!("layer-delete-{}", id.0)
 }
 
+/// Stable debug selector for the Delete button element itself
+/// (inside the wrapper), so fill gates read the chip's own
+/// painted bounds (LY-09).
+pub(crate) fn layer_delete_chip_selector(id: InpaintId) -> String {
+    format!("layer-delete-chip-{}", id.0)
+}
+
 /// Stable debug selector for a row's Repaint button wrapper,
 /// derived from the same InpaintId.
 pub(crate) fn layer_repaint_selector(id: InpaintId) -> String {
@@ -448,6 +455,7 @@ impl RenderOnce for LayerRow {
         let id = self.data.id;
         let selector = layer_row_selector(id);
         let delete_selector = layer_delete_selector(id);
+        let delete_chip_selector = layer_delete_chip_selector(id);
         let repaint_selector = layer_repaint_selector(id);
         // TH-06 (#439): Iced keeps the title and subtitle on
         // their own roles when the row is selected; only the row
@@ -574,9 +582,13 @@ impl RenderOnce for LayerRow {
         // Legacy parity: Delete and Repaint appear only on the
         // selected row, Delete first. Both wrappers carry stable
         // debug selectors (the settings-tab pattern) so tests
-        // click the buttons by identity. Repaint disables and
-        // reports "Busy" while a bulk run owns the project; the
-        // legacy tooltip swaps to the same word.
+        // click the buttons by identity. Iced paints Delete with
+        // the shared neutral panel-button chip
+        // (ui/src/panel/mod.rs::button_style, used at
+        // ui/src/panel/inpaint.rs:179-203), so the destructive
+        // action is not a red danger button (LY-09). Repaint
+        // disables and reports "Busy" while a bulk run owns the
+        // project; the legacy tooltip swaps to the same word.
         if self.selected {
             row = row
                 .child(
@@ -596,7 +608,7 @@ impl RenderOnce for LayerRow {
                         })
                         .child(
                             Button::new(format!("layers-delete-{}", id.0))
-                                .danger()
+                                .debug_selector(move || delete_chip_selector.clone())
                                 .xsmall()
                                 .icon(IconName::Trash)
                                 .tooltip("Delete patch")
@@ -658,10 +670,10 @@ mod tests {
 
     use super::{
         LayerRowData, THUMB_BORDER, THUMB_EDGE_PX, THUMB_IMAGE_BG, THUMB_PLACEHOLDER_BG,
-        THUMB_PLACEHOLDER_HIDDEN_BG, THUMB_RADIUS_PX, layer_delete_selector,
-        layer_ellipsis_selector, layer_repaint_selector, layer_row_selector,
-        layer_subtitle_color, layer_title_color, row_height, thumbnail_opacity,
-        wrapped_line_count,
+        THUMB_PLACEHOLDER_HIDDEN_BG, THUMB_RADIUS_PX, layer_delete_chip_selector,
+        layer_delete_selector, layer_ellipsis_selector, layer_repaint_selector,
+        layer_row_selector, layer_subtitle_color, layer_title_color, row_height,
+        thumbnail_opacity, wrapped_line_count,
     };
     use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::{
@@ -864,6 +876,10 @@ mod tests {
         // never the key.
         assert_eq!(layer_row_selector(InpaintId(7)), "layer-row-7");
         assert_eq!(layer_delete_selector(InpaintId(7)), "layer-delete-7");
+        assert_eq!(
+            layer_delete_chip_selector(InpaintId(7)),
+            "layer-delete-chip-7"
+        );
         assert_eq!(layer_repaint_selector(InpaintId(7)), "layer-repaint-7");
         assert_eq!(
             layer_ellipsis_selector(InpaintId(7)),
