@@ -789,7 +789,9 @@ mod tests {
             f32::from(text_box.size.height),
             f32::from(layout.text_bounds.size.height)
         );
-        let editor_line_height = editor_state.read_with(vcx, |state, _cx| state.line_height());
+        let editor_line_height = editor_state
+            .read_with(vcx, |state, _cx| state.line_height())
+            .expect("editor line height laid out");
         assert!(
             close(
                 f32::from(editor_line_height),
