@@ -19,8 +19,12 @@
 //! One API limitation is documented honestly rather than
 //! papered over: in the pinned gpui-pre (0.3.16),
 //! Window::paint_glyph inserts glyph sprites with a unit
-//! TransformationMatrix, so a glyph sprite itself cannot
-//! be rotated/skewed by the scene. What the mapping DOES
+//! TransformationMatrix (src/window.rs:5601-5673; the
+//! rasterizer and next-frame scene are pub(crate), and only
+//! SVG elements expose a paint transform), so a glyph
+//! sprite itself cannot be rotated/skewed by the scene.
+//! VW-14 (issue #421) records that as an accepted deviation
+//! in the P8 visual audit. What the mapping DOES
 //! transform natively is glyph placement: each glyph's
 //! baseline origin, the letter-spacing advance, shadow
 //! and stroke-halo offsets, gradient sampling points,
@@ -1575,11 +1579,81 @@ pub fn paint_placement(
     });
 }
 
+/// One glyph's mapped paint inputs for one line: the
+/// shaped glyph and font, the window-space origin the
+/// entry map produces, and the un-mapped layout origin /
+/// glyph centre that shadow offsets and gradient sampling
+/// still need. GPUI's per-glyph API accepts only this
+/// origin (paint_glyph inserts a unit-matrix sprite), so
+/// this is the complete transform a glyph receives
+/// (VW-14 accepted deviation).
+struct MappedGlyph<'a> {
+    font_id: gpui_kit::FontId,
+    glyph: &'a gpui_kit::ShapedGlyph,
+    layout: [f32; 2],
+    origin: [f32; 2],
+    center_layout: [f32; 2],
+}
+
+/// Map every glyph of one shaped line through the entry's
+/// affine/perspective plan. The paint loop below and the
+/// VW-14 visual test share this mapping, so the tested
+/// transform cannot drift from the painted one.
+fn line_glyph_map<'a>(
+    placement: &EntryPlacement,
+    cached_line: &'a CachedLine,
+) -> Vec<MappedGlyph<'a>> {
+    let style = &placement.style;
+    let size_px = f32::from(placement.cached.font_size);
+    let ls_px = style.letter_spacing.clamp(0.0, 20.0) * placement.scale;
+    let eff_w = f32::from(cached_line.width);
+    let pen_start_x = match style.text_align {
+        TextAlign::Left => placement.plan.pos[0],
+        TextAlign::Center | TextAlign::Circular => {
+            placement.plan.pos[0] + (placement.plan.width - eff_w) / 2.0
+        }
+        TextAlign::Right => placement.plan.pos[0] + placement.plan.width - eff_w,
+    };
+    let line = &cached_line.line;
+    let line_top = placement.block_top + f32::from(cached_line.y);
+    let line_height_px = f32::from(placement.cached.line_height);
+    let padding_top = (line_height_px - f32::from(line.ascent) - f32::from(line.descent)) / 2.0;
+    let baseline_y = line_top + padding_top + f32::from(line.ascent);
+
+    // Flatten glyphs in paint order (runs in order),
+    // keeping font ids for paint_glyph. Glyph index
+    // drives the letter-spacing advance.
+    let mut flat: Vec<(gpui_kit::FontId, &gpui_kit::ShapedGlyph, f32)> = Vec::new();
+    for run in &line.runs {
+        for glyph in run.glyphs.iter() {
+            flat.push((run.font_id, glyph, f32::from(glyph.position.x)));
+        }
+    }
+    flat.iter()
+        .enumerate()
+        .map(|(index, (font_id, glyph, glyph_x))| {
+            let advance = flat
+                .get(index + 1)
+                .map(|(_, _, next_x)| (next_x - glyph_x).max(0.0))
+                .unwrap_or(size_px * 0.5);
+            let layout = [
+                pen_start_x + glyph_x + ls_px * index as f32,
+                baseline_y + f32::from(glyph.position.y),
+            ];
+            MappedGlyph {
+                font_id: *font_id,
+                glyph: *glyph,
+                layout,
+                origin: placement.map_point(layout),
+                center_layout: [layout[0] + advance / 2.0, layout[1] - size_px * 0.35],
+            }
+        })
+        .collect()
+}
+
 fn paint_text(window: &mut Window, placement: &EntryPlacement) {
     let style = &placement.style;
     let scale = placement.scale;
-    let ls_img = style.letter_spacing.clamp(0.0, 20.0);
-    let ls_px = ls_img * scale;
     let shadow = ShadowPaint::for_style(style, scale);
     let shadow_passes: Vec<([f32; 2], [u8; 4])> =
         shadow.map(|paint| paint.passes()).unwrap_or_default();
@@ -1587,58 +1661,23 @@ fn paint_text(window: &mut Window, placement: &EntryPlacement) {
     let gradient = style
         .text_gradient
         .then_some((style.gradient_angle, style.gradient_a, style.gradient_b));
-    let size_px = f32::from(placement.cached.font_size);
-    let plan = &placement.plan;
 
     for cached_line in &placement.cached.lines {
-        let line = &cached_line.line;
-        let eff_w = f32::from(cached_line.width);
-        let pen_start_x = match style.text_align {
-            TextAlign::Left => plan.pos[0],
-            TextAlign::Center | TextAlign::Circular => {
-                plan.pos[0] + (plan.width - eff_w) / 2.0
-            }
-            TextAlign::Right => plan.pos[0] + plan.width - eff_w,
-        };
-        let line_top = placement.block_top + f32::from(cached_line.y);
-        let line_height_px = f32::from(placement.cached.line_height);
-        let padding_top = (line_height_px - f32::from(line.ascent) - f32::from(line.descent)) / 2.0;
-        let baseline_y = line_top + padding_top + f32::from(line.ascent);
-
-        // Flatten glyphs in paint order (runs in order),
-        // keeping font ids for paint_glyph. Glyph index
-        // drives the letter-spacing advance.
-        let mut flat: Vec<(gpui_kit::FontId, &gpui_kit::ShapedGlyph, f32)> = Vec::new();
-        for run in &line.runs {
-            for glyph in run.glyphs.iter() {
-                flat.push((run.font_id, glyph, f32::from(glyph.position.x)));
-            }
-        }
-        for (index, (font_id, glyph, glyph_x)) in flat.iter().enumerate() {
-            let advance = flat
-                .get(index + 1)
-                .map(|(_, _, next_x)| (next_x - glyph_x).max(0.0))
-                .unwrap_or(size_px * 0.5);
-            let layout_pt = [
-                pen_start_x + glyph_x + ls_px * index as f32,
-                baseline_y + f32::from(glyph.position.y),
-            ];
-            let center_layout = [
-                layout_pt[0] + advance / 2.0,
-                layout_pt[1] - size_px * 0.35,
-            ];
-            let mapped = placement.map_point(layout_pt);
-            let is_emoji = glyph.is_emoji;
+        for mapped in line_glyph_map(placement, cached_line) {
+            let is_emoji = mapped.glyph.is_emoji;
 
             if !is_emoji {
                 // Shadow passes behind everything.
                 for (delta, shadow_color) in &shadow_passes {
-                    let mapped_delta = placement.map_delta(*delta, layout_pt);
+                    let mapped_delta = placement.map_delta(*delta, mapped.layout);
                     paint_glyph_at(
                         window,
-                        [mapped[0] + mapped_delta[0], mapped[1] + mapped_delta[1]],
-                        *font_id,
-                        glyph,
+                        [
+                            mapped.origin[0] + mapped_delta[0],
+                            mapped.origin[1] + mapped_delta[1],
+                        ],
+                        mapped.font_id,
+                        mapped.glyph,
                         placement.cached.font_size,
                         hsla(*shadow_color),
                     );
@@ -1650,7 +1689,8 @@ fn paint_text(window: &mut Window, placement: &EntryPlacement) {
                 // sizes). Colour sampled per glyph for
                 // gradient strokes.
                 if let Some((paint, stroke_width)) = &stroke {
-                    let stroke_color = hsla(paint.color_at(placement.box_rect, center_layout));
+                    let stroke_color =
+                        hsla(paint.color_at(placement.box_rect, mapped.center_layout));
                     let d = stroke_width / 2.0;
                     const DIAG: f32 = std::f32::consts::FRAC_1_SQRT_2;
                     for off in [
@@ -1663,12 +1703,15 @@ fn paint_text(window: &mut Window, placement: &EntryPlacement) {
                         [-d * DIAG, -d * DIAG],
                         [d * DIAG, -d * DIAG],
                     ] {
-                        let mapped_delta = placement.map_delta(off, layout_pt);
+                        let mapped_delta = placement.map_delta(off, mapped.layout);
                         paint_glyph_at(
                             window,
-                            [mapped[0] + mapped_delta[0], mapped[1] + mapped_delta[1]],
-                            *font_id,
-                            glyph,
+                            [
+                                mapped.origin[0] + mapped_delta[0],
+                                mapped.origin[1] + mapped_delta[1],
+                            ],
+                            mapped.font_id,
+                            mapped.glyph,
                             placement.cached.font_size,
                             stroke_color,
                         );
@@ -1682,16 +1725,16 @@ fn paint_text(window: &mut Window, placement: &EntryPlacement) {
                 hsla(lerp_rgba(
                     a,
                     b,
-                    gradient_t_angle(angle, placement.box_rect, center_layout),
+                    gradient_t_angle(angle, placement.box_rect, mapped.center_layout),
                 ))
             } else {
                 hsla(style.text_color)
             };
             paint_glyph_at(
                 window,
-                mapped,
-                *font_id,
-                glyph,
+                mapped.origin,
+                mapped.font_id,
+                mapped.glyph,
                 placement.cached.font_size,
                 fill,
             );
@@ -2232,5 +2275,167 @@ mod tests {
         );
         let hits = state.read_with(vcx, |state, _cx| state.text_cache().hits());
         assert!(hits >= 3, "second frame served every entry from cache");
+    }
+
+    fn origin_run(glyphs: &[MappedGlyph<'_>]) -> [f32; 2] {
+        let first = glyphs.first().expect("shaped glyph");
+        let last = glyphs.last().expect("shaped glyph");
+        [
+            last.origin[0] - first.origin[0],
+            last.origin[1] - first.origin[1],
+        ]
+    }
+
+    fn layout_run(glyphs: &[MappedGlyph<'_>]) -> [f32; 2] {
+        let first = glyphs.first().expect("shaped glyph");
+        let last = glyphs.last().expect("shaped glyph");
+        [
+            last.layout[0] - first.layout[0],
+            last.layout[1] - first.layout[1],
+        ]
+    }
+
+    /// Acceptance (VW-14, issue #421): the entry transform is applied
+    /// per glyph, not just to the line box. A rotated entry advances
+    /// its glyph origins along the rotated top edge, a sheared entry
+    /// keeps them on the sheared baseline, and a perspective entry
+    /// paints every glyph through the warp map. The sprites themselves
+    /// stay upright because the pinned gpui-pre paints each glyph with
+    /// a unit matrix (accepted deviation, P8 audit section 4); this
+    /// test pins the origin map that is the whole transform the API
+    /// exposes.
+    #[gpui_kit::test]
+    fn transformed_entries_map_every_glyph_origin(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{Context, IntoElement, Render, Styled as _, Window, div, px, size};
+
+        use super::super::hit_test::resolve_entry_region;
+        use crate::bootstrap::init_app;
+
+        struct Host;
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(400.0)).h(px(400.0))
+            }
+        }
+
+        cx.update(init_app);
+        let (_host, vcx) = cx.add_window_view(|_, _| Host);
+
+        let tile = Bounds {
+            origin: point(px(0.0), px(0.0)),
+            size: size(px(400.0), px(400.0)),
+        };
+        let mut cache = TextCache::new();
+        let mut place = |id: u64, text: &str, quad: Quad, style: EntryStyle| {
+            let region = resolve_entry_region(0, EntryId(id), quad, tile, 400.0).expect("region");
+            let entry = EntryTextData {
+                id: EntryId(id),
+                text: text.to_string(),
+                quad,
+                style,
+                hide_text: false,
+            };
+            vcx.update(|window, _cx| {
+                build_placement(&entry, &region, 1.0, px(16.0), &mut cache, window)
+            })
+            .expect("entry shapes")
+        };
+
+        let style = || EntryStyle {
+            font_size: 24.0,
+            auto_size: false,
+            text_align: TextAlign::Center,
+            ..EntryStyle::default()
+        };
+        let rotated = place(
+            1,
+            "Rotate",
+            Quad {
+                points: [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]],
+            }
+            .rotate([50.0, 50.0], 0.5),
+            style(),
+        );
+        let shear = place(
+            2,
+            "Shear",
+            Quad {
+                points: [[30.0, 10.0], [230.0, 10.0], [210.0, 90.0], [10.0, 90.0]],
+            },
+            style(),
+        );
+        let warp = place(
+            3,
+            "Warped",
+            Quad {
+                points: [[30.0, 10.0], [180.0, 30.0], [200.0, 90.0], [20.0, 60.0]],
+            },
+            style(),
+        );
+
+        // Rotated rect: the layout baseline is horizontal, but the
+        // painted origins run along the quad's rotated top edge.
+        assert!(rotated.affine.is_some() && !rotated.plan.warp);
+        let rotated_glyphs = line_glyph_map(&rotated, &rotated.cached.lines[0]);
+        assert!(
+            rotated_glyphs.len() >= 4,
+            "rotated entry shaped {} glyphs",
+            rotated_glyphs.len()
+        );
+        let painted = origin_run(&rotated_glyphs);
+        let laid_out = layout_run(&rotated_glyphs);
+        let top = [
+            rotated.quad_xy[1][0] - rotated.quad_xy[0][0],
+            rotated.quad_xy[1][1] - rotated.quad_xy[0][1],
+        ];
+        let top_len = top[0].hypot(top[1]);
+        let painted_len = painted[0].hypot(painted[1]);
+        assert!(painted_len > 1.0, "glyphs keep their advance: {painted:?}");
+        let cross = (painted[0] * top[1] - painted[1] * top[0]).abs();
+        assert!(
+            cross / (top_len * painted_len) < 0.02,
+            "rotated baseline follows the quad top edge: run {painted:?}, top {top:?}"
+        );
+        assert!(
+            laid_out[1].abs() < 1.0 && painted[1].abs() > 1.0,
+            "the map rotates the layout baseline: layout {laid_out:?}, painted {painted:?}"
+        );
+
+        // Shear: the parallelogram's top edge is horizontal, so the
+        // painted baseline stays horizontal while its x advance scales.
+        assert!(shear.affine.is_some() && !shear.plan.warp);
+        let shear_glyphs = line_glyph_map(&shear, &shear.cached.lines[0]);
+        let shear_run = origin_run(&shear_glyphs);
+        assert!(shear_run[0].abs() > 1.0, "sheared advance: {shear_run:?}");
+        assert!(
+            shear_run[1].abs() < 0.5,
+            "sheared baseline stays horizontal: {shear_run:?}"
+        );
+
+        // Perspective: a quad that no affine fits warps per glyph, so
+        // the painted origins follow the slanted top edge and stay in
+        // the entry's window bounds.
+        assert!(warp.plan.warp && warp.affine.is_none());
+        let warp_glyphs = line_glyph_map(&warp, &warp.cached.lines[0]);
+        let warp_run = origin_run(&warp_glyphs);
+        assert!(
+            warp_run[0].abs() > 1.0 && warp_run[1].abs() > 1.0,
+            "warped baseline follows the slanted quad: {warp_run:?}"
+        );
+        let x0 = f32::from(warp.bounds.origin.x);
+        let y0 = f32::from(warp.bounds.origin.y);
+        let x1 = x0 + f32::from(warp.bounds.size.width);
+        let y1 = y0 + f32::from(warp.bounds.size.height);
+        for glyph in &warp_glyphs {
+            assert!(
+                glyph.origin[0] >= x0 - 1.0
+                    && glyph.origin[0] <= x1 + 1.0
+                    && glyph.origin[1] >= y0 - 1.0
+                    && glyph.origin[1] <= y1 + 1.0,
+                "warped glyph origin {:?} stays inside the entry bounds",
+                glyph.origin
+            );
+        }
     }
 }
