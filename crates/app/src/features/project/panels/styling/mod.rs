@@ -84,9 +84,10 @@ pub(crate) mod sections;
 use color_field::{ColorFieldStates, ColorPickerView};
 use font::FontComboboxState;
 use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS};
+pub(crate) use sections::ColorKind;
 use sections::{
-    ColorKind, ColorSection, FormatAlignRow, InpaintBackgroundControl, ShadowSection,
-    TrailingNumber, TypographySection,
+    ColorSection, FormatAlignRow, InpaintBackgroundControl, ShadowSection, TrailingNumber,
+    TypographySection,
 };
 
 /// Stable persisted name of the Styling panel. Once
@@ -110,9 +111,34 @@ pub(crate) const STYLING_HINT_SELECTOR: &str = "project-editor-styling-hint";
 /// Empty-selection hint (legacy panel copy).
 const NO_SELECTION_HINT: &str = "Select a text entry in the image to style it.";
 
+/// Which gradient-capable color field a picker-gated
+/// gradient handle source edits (the legacy StyleField
+/// subset without Shadow). The editor maps it to the
+/// viewer's GradientField.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GradientPickerField {
+    Fill,
+    Stroke,
+    Background,
+}
+
+/// Picker-gated gradient handle snapshot (VW-12): the open
+/// picker's field and the working angle/stops the viewer
+/// paints. The event carries this snapshot so the editor
+/// never reads the Styling panel from inside its own update
+/// (a re-entrant entity borrow would panic).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct GradientPickerSnapshot {
+    pub(crate) entry: EntryId,
+    pub(crate) field: GradientPickerField,
+    pub(crate) angle: f32,
+    pub(crate) color_a: [u8; 4],
+    pub(crate) color_b: [u8; 4],
+}
+
 /// Semantic events the panel reports to its owner (the
 /// editor), which owns the engine wiring and run entities.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum StylingPanelEvent {
     /// The Inpaint Background action half was pressed with a
     /// bound entry and no busy run (issue #263).
@@ -121,6 +147,10 @@ pub(crate) enum StylingPanelEvent {
     /// and no busy run (issue #292). The editor owns the
     /// engine wiring and the StyleRun entity.
     AutoDetectRequested,
+    /// A color picker opened/closed, or the open picker's
+    /// working value changed (VW-12): the editor re-forwards
+    /// this gated source to the viewer.
+    PickerChanged(Option<GradientPickerSnapshot>),
 }
 
 /// Retained per-control states, created once in
@@ -323,6 +353,11 @@ pub(crate) struct StylingPanel {
     /// Bound entry by stable id (selection is reported by
     /// the Results panel through the editor).
     bound_entry: Option<EntryId>,
+    /// Color field whose picker popover is open (legacy
+    /// `style_picker`), None when all are closed (VW-12).
+    /// The viewer paints that field's gradient-angle pair
+    /// only while this is Some and the field is a gradient.
+    open_picker: Option<ColorKind>,
     /// Render-time sync request: control states are stale
     /// relative to `working` (selection load, preset
     /// apply, external change) and re-sync on next render.
@@ -649,6 +684,7 @@ impl StylingPanel {
             working: working.clone(),
             committed: working,
             bound_entry: None,
+            open_picker: None,
             needs_sync: false,
             fonts_cache: fonts,
             presets: easyscanlate_settings::get(|s| s.style_presets.clone()),
@@ -671,6 +707,80 @@ impl StylingPanel {
     /// The entry the working copy is bound to, if any.
     pub(crate) fn bound_entry(&self) -> Option<EntryId> {
         self.bound_entry
+    }
+
+    /// The color field whose picker popover is open, if any
+    /// (legacy `style_picker`). The editor builds the
+    /// viewer's gradient handle source from this field and
+    /// the working copy (VW-12).
+    pub(crate) fn open_picker(&self) -> Option<ColorKind> {
+        self.open_picker
+    }
+
+    /// Record a picker popover open/close (VW-12, legacy
+    /// `style_picker`). Opening a field makes it the one
+    /// gradient handle source; closing it clears the source
+    /// only while it is still the tracked field, so closing
+    /// an older popover cannot hide the newer one's handles.
+    pub(crate) fn set_picker_open(
+        &mut self,
+        kind: ColorKind,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let next = if open {
+            Some(kind)
+        } else if self.open_picker == Some(kind) {
+            None
+        } else {
+            self.open_picker
+        };
+        if next != self.open_picker {
+            self.open_picker = next;
+            cx.notify();
+            let snapshot = self.picker_snapshot();
+            cx.emit(StylingPanelEvent::PickerChanged(snapshot));
+        }
+    }
+
+    /// The viewer's gated source for the open picker, if the
+    /// field is a gradient in the working copy (None on the
+    /// Color tab, on Shadow, with no bound entry, or with no
+    /// picker open).
+    fn picker_snapshot(&self) -> Option<GradientPickerSnapshot> {
+        let kind = self.open_picker?;
+        let field = match kind {
+            ColorKind::Fill => GradientPickerField::Fill,
+            ColorKind::Stroke => GradientPickerField::Stroke,
+            ColorKind::Background => GradientPickerField::Background,
+            ColorKind::Shadow => return None,
+        };
+        let entry = self.bound_entry?;
+        let (angle, color_a, color_b) = match kind {
+            ColorKind::Fill if self.working.text_gradient => (
+                self.working.gradient_angle,
+                self.working.gradient_a,
+                self.working.gradient_b,
+            ),
+            ColorKind::Stroke if self.working.stroke_gradient => (
+                self.working.stroke_gradient_angle,
+                self.working.stroke_gradient_a,
+                self.working.stroke_gradient_b,
+            ),
+            ColorKind::Background if self.working.bg_gradient => (
+                self.working.bg_gradient_angle,
+                self.working.bg_gradient_a,
+                self.working.bg_gradient_b,
+            ),
+            _ => return None,
+        };
+        Some(GradientPickerSnapshot {
+            entry,
+            field,
+            angle,
+            color_a,
+            color_b,
+        })
     }
 
     /// Replace the Inpaint Background control's pushed state.
@@ -887,6 +997,10 @@ impl StylingPanel {
         }
         self.commit(cx);
         self.bound_entry = next;
+        // A picker is per-entry chrome (legacy cleared
+        // `style_picker` on selection); the popover may be
+        // torn down with the panel's next render.
+        self.open_picker = None;
         let style = next
             .map(|entry| self.model.read(cx).project().entry_style(entry))
             .unwrap_or_default();
@@ -915,6 +1029,14 @@ impl StylingPanel {
         if next != self.working {
             self.working = next;
             cx.notify();
+            // The open picker owns the viewer's gradient
+            // handle source (VW-12): a live tab/stop/angle
+            // edit must reach the canvas even though the
+            // model commit still waits for selection/OK.
+            if self.open_picker.is_some() {
+                let snapshot = self.picker_snapshot();
+                cx.emit(StylingPanelEvent::PickerChanged(snapshot));
+            }
         }
     }
 
@@ -1182,6 +1304,53 @@ impl StylingPanel {
     pub(crate) fn set_bg_gradient_angle(&mut self, value: f32, cx: &mut Context<Self>) {
         let value = normalize_angle(value);
         self.mutate_working(|s| s.bg_gradient_angle = value, cx);
+    }
+
+    /// Live angle commit from the viewer's gradient handle
+    /// (VW-12, legacy `handle_gradient_angle`): only the
+    /// bound entry's gradient-enabled field accepts it, and
+    /// the whole working copy commits so the picker's other
+    /// live edits and the new angle land in one model event.
+    /// The kit popover that gated the handle already closed
+    /// on the canvas press that started the drag, so the
+    /// gate here is the bound entry and its gradient field,
+    /// not `open_picker`.
+    pub(crate) fn apply_gradient_angle(
+        &mut self,
+        id: EntryId,
+        kind: ColorKind,
+        angle: f32,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.bound_entry != Some(id) {
+            return false;
+        }
+        let normalized = normalize_angle(angle);
+        let mut next = self.working.clone();
+        let current = match kind {
+            ColorKind::Fill if next.text_gradient => next.gradient_angle,
+            ColorKind::Stroke if next.stroke_gradient => next.stroke_gradient_angle,
+            ColorKind::Background if next.bg_gradient => next.bg_gradient_angle,
+            _ => return false,
+        };
+        if (normalize_angle(current) - normalized).abs() < 0.05 {
+            return false;
+        }
+        match kind {
+            ColorKind::Fill => next.gradient_angle = normalized,
+            ColorKind::Stroke => next.stroke_gradient_angle = normalized,
+            ColorKind::Background => next.bg_gradient_angle = normalized,
+            ColorKind::Shadow => return false,
+        }
+        self.working = next;
+        self.commit(cx);
+        self.needs_sync = true;
+        cx.notify();
+        if self.open_picker.is_some() {
+            let snapshot = self.picker_snapshot();
+            cx.emit(StylingPanelEvent::PickerChanged(snapshot));
+        }
+        true
     }
 
     /// Fill gradient toggle: enabling seeds both stops
@@ -1692,7 +1861,7 @@ mod tests {
         STYLING_FORMAT_GROUP_SELECTOR, STYLING_ITALIC_SLOT_SELECTOR, face_tooltip,
     };
     use super::{
-        HexField, NumberField, STYLING_HINT_SELECTOR, STYLING_PANEL_SELECTOR,
+        ColorKind, HexField, NumberField, STYLING_HINT_SELECTOR, STYLING_PANEL_SELECTOR,
         STYLING_RESET_SELECTOR, StylingPanel, fmt_num, normalize_angle,
     };
     use crate::bootstrap::init_app;
@@ -2086,6 +2255,52 @@ mod tests {
             panel.update(cx, |panel, _cx| panel.working_style().clone()),
             EntryStyle::default()
         );
+    }
+
+    /// Acceptance (VW-12): a finished canvas gradient drag
+    /// applies only to the bound entry's gradient-enabled
+    /// field, normalizes the angle, and commits the whole
+    /// working copy once (legacy handle_gradient_angle), so
+    /// the picker's live edits and the angle land together.
+    #[gpui_kit::test]
+    fn gradient_angle_drag_commits_the_working_copy(cx: &mut TestAppContext) {
+        let (model, _image, ids) = model_with_two_entries(cx);
+        let recorder = recorder_on(cx, &model);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[0]), cx));
+        panel.update(cx, |panel, cx| panel.set_fill_gradient(true, cx));
+        cx.run_until_parked();
+
+        // Another entry and a solid field are rejected without
+        // a model event (legacy ignored both).
+        assert!(!panel.update(cx, |panel, cx| {
+            panel.apply_gradient_angle(ids[1], ColorKind::Fill, 90.0, cx)
+        }));
+        assert!(!panel.update(cx, |panel, cx| {
+            panel.apply_gradient_angle(ids[0], ColorKind::Stroke, 90.0, cx)
+        }));
+        cx.run_until_parked();
+        assert!(style_updates(cx, &recorder).is_empty());
+
+        // Fill gradient: the normalized angle lands in the
+        // working copy and the model in one commit.
+        assert!(panel.update(cx, |panel, cx| {
+            panel.apply_gradient_angle(ids[0], ColorKind::Fill, 450.0, cx)
+        }));
+        cx.run_until_parked();
+        assert_eq!(style_updates(cx, &recorder), vec![ids[0]]);
+        let style = entry_style(cx, &model, ids[0]);
+        assert!(style.text_gradient, "the drag keeps the picker's gradient mode");
+        assert!((style.gradient_angle - 90.0).abs() < f32::EPSILON);
+        assert!(!panel.update(cx, |panel, _cx| panel.has_uncommitted_edits()));
+
+        // Within the legacy 0.05-degree tolerance: silent.
+        assert!(!panel.update(cx, |panel, cx| {
+            panel.apply_gradient_angle(ids[0], ColorKind::Fill, 90.02, cx)
+        }));
+        cx.run_until_parked();
+        assert_eq!(style_updates(cx, &recorder), vec![ids[0]]);
     }
 
     /// Number parsing clamps to the legacy ranges; invalid

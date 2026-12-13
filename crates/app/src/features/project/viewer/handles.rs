@@ -17,16 +17,17 @@
 //! and squares stay grabbable at 50% and 200% zoom while
 //! their positions re-derive from the quad each frame.
 //!
-//! Gradient visibility: legacy showed the squares only
-//! while a gradient picker was open for one style field
-//! (its GradientHandleSpec). GPUI styling has no
-//! picker-open signal reaching the viewer yet, so the
-//! element derives the spec from the selected entry
-//! style (gradient_spec_for): the first enabled gradient
-//! field in Fill, Stroke, Background order. A
-//! picker-open spec forwarded from the styling panel can
-//! replace that derivation later without touching the
-//! geometry or drag maths here.
+//! Gradient visibility (VW-12): legacy showed the squares
+//! only while a gradient picker was open for one style
+//! field, on that picker's Gradient tab, and painted the
+//! working copy live. The Styling panel forwards the open
+//! picker's field and working angle/stops as a
+//! GradientHandleSource; the element paints a handle pair
+//! only for that field, never a pristine pair for every
+//! gradient-styled entry. A started drag keeps its own
+//! source alive from the transform machine because the kit
+//! popover dismisses on the canvas press that begins it.
+//! Geometry and drag maths are unchanged.
 
 use easyscanlate_model::{EntryId, EntryStyle};
 use gpui_kit::{
@@ -66,18 +67,15 @@ pub(crate) enum GradientField {
 }
 
 impl GradientField {
-    /// First enabled gradient field in Fill, Stroke,
-    /// Background order, or None when the style paints
-    /// no gradient (no gradient handles then).
-    pub(crate) fn first_enabled(style: &EntryStyle) -> Option<Self> {
-        if style.text_gradient {
-            Some(Self::Fill)
-        } else if style.stroke_gradient {
-            Some(Self::Stroke)
-        } else if style.bg_gradient {
-            Some(Self::Background)
-        } else {
-            None
+    /// Whether this field paints a gradient in `style`.
+    /// The gradient handles need the field's picker open on
+    /// its Gradient tab (VW-12), which the Styling panel
+    /// mirrors into this flag.
+    pub(crate) fn is_enabled(self, style: &EntryStyle) -> bool {
+        match self {
+            Self::Fill => style.text_gradient,
+            Self::Stroke => style.stroke_gradient,
+            Self::Background => style.bg_gradient,
         }
     }
 
@@ -129,23 +127,69 @@ pub(crate) struct GradientHandleSpec {
     pub(crate) color_b: [u8; 4],
 }
 
-/// Build the spec for a selected entry from its style,
-/// or None when no gradient is enabled on it.
-pub(crate) fn gradient_spec_for(
-    page_index: usize,
-    id: EntryId,
-    style: &EntryStyle,
-) -> Option<GradientHandleSpec> {
-    let field = GradientField::first_enabled(style)?;
-    let (color_a, color_b) = field.colors(style);
-    Some(GradientHandleSpec {
-        page_index,
-        id,
-        field,
-        angle: field.angle(style),
-        color_a,
-        color_b,
-    })
+/// Picker-gated gradient handle source (VW-12, legacy
+/// GradientHandleSpec fed from the working copy while
+/// `style_picker == field`): the field whose styling picker
+/// is open on its Gradient tab, with the working angle and
+/// stop colors the canvas pair paints.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct GradientHandleSource {
+    pub(crate) id: EntryId,
+    pub(crate) field: GradientField,
+    pub(crate) angle: f32,
+    pub(crate) color_a: [u8; 4],
+    pub(crate) color_b: [u8; 4],
+}
+
+impl GradientHandleSource {
+    /// Source for `field` when its gradient is enabled in
+    /// the working copy the picker edits, or None while the
+    /// field is still solid (legacy hid the pair on the Color
+    /// tab).
+    pub(crate) fn from_style(
+        id: EntryId,
+        field: GradientField,
+        style: &EntryStyle,
+    ) -> Option<Self> {
+        if !field.is_enabled(style) {
+            return None;
+        }
+        Some(Self::for_style(id, field, style))
+    }
+
+    /// Source for a field without the tab gate: an in-flight
+    /// gradient drag outlives the popover that gated it,
+    /// because the canvas press that started the drag
+    /// dismissed the popover. The stops come from `style`
+    /// (the angle rides the drag preview).
+    pub(crate) fn for_style(id: EntryId, field: GradientField, style: &EntryStyle) -> Self {
+        let (color_a, color_b) = field.colors(style);
+        Self {
+            id,
+            field,
+            angle: field.angle(style),
+            color_a,
+            color_b,
+        }
+    }
+
+    /// This frame's handle spec for the selected entry, or
+    /// None when the source belongs to another entry (the
+    /// panel can still be bound to a previous selection for
+    /// a frame).
+    pub(crate) fn spec_for(self, page_index: usize, id: EntryId) -> Option<GradientHandleSpec> {
+        if self.id != id {
+            return None;
+        }
+        Some(GradientHandleSpec {
+            page_index,
+            id,
+            field: self.field,
+            angle: self.angle,
+            color_a: self.color_a,
+            color_b: self.color_b,
+        })
+    }
 }
 
 /// Rotate-knob geometry for the selected entry (legacy
@@ -643,10 +687,10 @@ mod tests {
     use gpui_kit::{Bounds, Point, Pixels, point, px, size};
 
     use super::{
-        GradientDragPaint, GradientField, gradient_angle_from_point, gradient_box_center,
-        gradient_edge_distance, gradient_free_points, gradient_handle_hit,
-        gradient_pointer_angle, gradient_release_factor, gradient_spec_for,
-        hit_rotate_handle, resolve_gradient_handles, rotate_handle, wrap_angle_delta,
+        GradientDragPaint, GradientField, GradientHandleSource, gradient_angle_from_point,
+        gradient_box_center, gradient_edge_distance, gradient_free_points,
+        gradient_handle_hit, gradient_pointer_angle, gradient_release_factor, hit_rotate_handle,
+        resolve_gradient_handles, rotate_handle, wrap_angle_delta,
     };
 
     fn pt(x: f32, y: f32) -> Point<Pixels> {
@@ -668,11 +712,18 @@ mod tests {
         (actual - expected).abs() <= 0.01
     }
 
-    fn spec_with_angle(angle: f32) -> super::GradientHandleSpec {
+    fn source_with_angle(angle: f32) -> GradientHandleSource {
         let mut style = EntryStyle::default();
         style.text_gradient = true;
         style.gradient_angle = angle;
-        gradient_spec_for(0, EntryId(7), &style).expect("gradient spec")
+        GradientHandleSource::from_style(EntryId(7), GradientField::Fill, &style)
+            .expect("gradient source")
+    }
+
+    fn spec_with_angle(angle: f32) -> super::GradientHandleSpec {
+        source_with_angle(angle)
+            .spec_for(0, EntryId(7))
+            .expect("gradient spec")
     }
 
     /// Rotate knob: on an axis-aligned entry the stem
@@ -885,29 +936,52 @@ mod tests {
         assert_eq!(resolved.hover, Some(1));
     }
 
-    /// Spec derivation: no gradient means no handles;
-    /// the first enabled field in Fill, Stroke,
-    /// Background order wins, with its angle and stops,
-    /// and set_angle writes that field normalized.
+    /// VW-12 source derivation: a solid field yields no
+    /// source, and every enabled gradient field builds its
+    /// own source with its angle and stops (the open picker
+    /// decides which one paints, never a first-enabled
+    /// fallback). A source built for another entry resolves
+    /// no spec, and set_angle still normalizes the field it
+    /// owns.
     #[test]
-    fn gradient_spec_picks_the_first_enabled_field() {
+    fn gradient_source_follows_the_open_picker_field() {
         let mut style = EntryStyle::default();
-        assert_eq!(gradient_spec_for(0, EntryId(7), &style), None);
+        assert_eq!(
+            GradientHandleSource::from_style(EntryId(7), GradientField::Fill, &style),
+            None,
+            "solid fields have no gradient handles"
+        );
 
         style.stroke_gradient = true;
         style.stroke_gradient_angle = 10.0;
         style.stroke_gradient_a = [1, 2, 3, 255];
-        let spec = gradient_spec_for(2, EntryId(7), &style).expect("stroke spec");
-        assert_eq!(spec.field, GradientField::Stroke);
-        assert_eq!(spec.page_index, 2);
-        assert!(approx(spec.angle, 10.0));
-        assert_eq!(spec.color_a, [1, 2, 3, 255]);
+        let stroke = GradientHandleSource::from_style(EntryId(7), GradientField::Stroke, &style)
+            .expect("stroke source");
+        assert_eq!(stroke.field, GradientField::Stroke);
+        assert!(approx(stroke.angle, 10.0));
+        assert_eq!(stroke.color_a, [1, 2, 3, 255]);
+        assert_eq!(stroke.spec_for(0, EntryId(7)).map(|s| s.page_index), Some(0));
+        assert_eq!(
+            stroke.spec_for(0, EntryId(8)),
+            None,
+            "another entry gets no handles"
+        );
 
         style.text_gradient = true;
         style.gradient_angle = 45.0;
-        let spec = gradient_spec_for(0, EntryId(7), &style).expect("fill spec");
-        assert_eq!(spec.field, GradientField::Fill, "fill wins over stroke");
+        let fill = GradientHandleSource::from_style(EntryId(7), GradientField::Fill, &style)
+            .expect("fill source");
+        assert_eq!(fill.field, GradientField::Fill, "fill source is its own field");
+        assert!(approx(fill.angle, 45.0));
+        let spec = fill.spec_for(2, EntryId(7)).expect("fill spec");
+        assert_eq!(spec.page_index, 2);
         assert!(approx(spec.angle, 45.0));
+        // Both gradients enabled: the stroke source still
+        // builds stroke values instead of collapsing to fill.
+        let stroke = GradientHandleSource::from_style(EntryId(7), GradientField::Stroke, &style)
+            .expect("stroke source");
+        assert!(approx(stroke.angle, 10.0));
+        assert_eq!(stroke.color_a, [1, 2, 3, 255]);
 
         GradientField::Fill.set_angle(&mut style, 450.0);
         assert!(approx(style.gradient_angle, 90.0), "set_angle normalizes");
@@ -917,8 +991,9 @@ mod tests {
         let mut bg_only = EntryStyle::default();
         bg_only.bg_gradient = true;
         bg_only.bg_gradient_angle = 270.0;
-        let spec = gradient_spec_for(0, EntryId(7), &bg_only).expect("bg spec");
-        assert_eq!(spec.field, GradientField::Background);
-        assert!(approx(spec.angle, 270.0));
+        let bg = GradientHandleSource::from_style(EntryId(7), GradientField::Background, &bg_only)
+            .expect("bg source");
+        assert_eq!(bg.field, GradientField::Background);
+        assert!(approx(bg.angle, 270.0));
     }
 }

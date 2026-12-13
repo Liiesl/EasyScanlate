@@ -1561,7 +1561,10 @@ impl ColorPickerView {
 
     /// Popover open change: capture the pre-open value for
     /// the "Original" preview and Reset (iced snapshots
-    /// `initial_picked` when the picker opens).
+    /// `initial_picked` when the picker opens), and report
+    /// the field to the panel so the viewer gates its
+    /// gradient-angle pair on the open picker (VW-12,
+    /// legacy `style_picker`).
     fn on_popover_open_change(&mut self, open: bool, cx: &mut Context<Self>) {
         if open {
             if let Some(panel) = self.panel.upgrade() {
@@ -1571,6 +1574,10 @@ impl ColorPickerView {
             self.active_stop = GradientStop::Start;
             self.stop_offsets = [0.0, 1.0];
             self.dragging_stop = None;
+        }
+        let kind = self.kind;
+        if let Some(panel) = self.panel.upgrade() {
+            panel.update(cx, |panel, cx| panel.set_picker_open(kind, open, cx));
         }
         cx.notify();
     }

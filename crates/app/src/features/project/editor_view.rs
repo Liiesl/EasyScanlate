@@ -97,7 +97,9 @@ pub(crate) use super::panels::layers::{LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR}
 pub(crate) use super::panels::results::{
     RESULTS_CARD_SELECTOR, RESULTS_PANEL_NAME, RESULTS_PANEL_SELECTOR,
 };
-use super::panels::styling::{StylingPanel, StylingPanelEvent};
+use super::panels::styling::{
+    ColorKind, GradientPickerField, GradientPickerSnapshot, StylingPanel, StylingPanelEvent,
+};
 use super::pipeline::{PipelineProducers, PipelineRun};
 use super::runs::availability::{
     FeatureSet, Subsystem, availability, first_unavailable,
@@ -122,6 +124,7 @@ use super::viewer::compare::PaneKind;
 use super::viewer::inline_editor;
 use super::viewer::input::ViewerEvent;
 use super::viewer::context_menu::{EntryMenuSnapshot, entry_menu, save_menu};
+use super::viewer::handles::{GradientField, GradientHandleSource};
 use super::viewer::focus::{
     CancelDrag, VIEWER_DRAG_KEY_CONTEXT, VIEWER_KEY_CONTEXT, context_target, is_focus_visible,
     restore_focus,
@@ -234,6 +237,12 @@ pub(crate) struct ViewerPanel {
     /// the actions bar. A render snapshot, never a second
     /// source.
     bulk_busy: bool,
+    /// Picker-gated gradient handle source for the element
+    /// (VW-12): the Styling panel's open picker field with
+    /// its working angle and stops. Pushed by the editor on
+    /// every picker/working change and each render; the
+    /// panel only renders it, never owns it.
+    gradient_source: Option<GradientHandleSource>,
     focus_handle: FocusHandle,
     _page_list_observation: Subscription,
     _viewer_state_observation: Subscription,
@@ -298,6 +307,7 @@ impl ViewerPanel {
             viewer_state,
             compare_config: CompareConfig::default(),
             bulk_busy: false,
+            gradient_source: None,
             // Tab stop (#146): the viewer panel is a
             // keyboard region of its own; its tracked
             // root carries the Viewer key context.
@@ -461,6 +471,22 @@ impl ViewerPanel {
     pub(crate) fn set_bulk_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         if self.bulk_busy != busy {
             self.bulk_busy = busy;
+            cx.notify();
+        }
+    }
+
+    /// Replace the picker-gated gradient handle source
+    /// (VW-12, legacy `gradient_handle_spec`): the Styling
+    /// panel's open picker field and working angle/stops.
+    /// Called by the editor on picker/working changes and at
+    /// the top of its render; notifies only on a change.
+    pub(crate) fn set_gradient_handle_source(
+        &mut self,
+        source: Option<GradientHandleSource>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.gradient_source != source {
+            self.gradient_source = source;
             cx.notify();
         }
     }
@@ -894,6 +920,7 @@ impl Render for ViewerPanel {
             )
             .with_compare_config(self.compare_config)
             .with_selected_entry(self.selected_snapshot)
+            .with_gradient_handle_source(self.gradient_source)
             .with_overlay_text_hidden(self.selected_patch.is_some())
             .into_any_element()
         };
@@ -1457,10 +1484,12 @@ fn subscribe_viewer_inline_edit(
 /// 7.4): EntryTransformed commits the quad once through
 /// ProjectModel::set_view_quad (the domain EntryMoved,
 /// as rotate, skew, and distort alike in legacy);
-/// GradientAngleChanged commits the one angle field
-/// through set_entry_style on the entry current style.
-/// Re-created whenever a dock load rebuilds the viewer
-/// panel (restore path), mirroring
+/// GradientAngleChanged commits the whole Styling working
+/// copy through the panel (VW-12, legacy
+/// handle_gradient_angle), so the picker's live edits and
+/// the new angle land in one model event; without that
+/// binding the drag is ignored. Re-created whenever a dock
+/// load rebuilds the viewer panel (restore path), mirroring
 /// subscribe_viewer_move_resize.
 fn subscribe_viewer_transform(
     viewer_panel: &Entity<ViewerPanel>,
@@ -1478,10 +1507,13 @@ fn subscribe_viewer_transform(
                 id, field, angle, ..
             } => {
                 let (id, field, angle) = (*id, *field, *angle);
-                this.model().update(cx, |model, cx| {
-                    let mut style = model.project().entry_style(id);
-                    field.set_angle(&mut style, angle);
-                    model.set_entry_style(id, style, cx);
+                let kind = match field {
+                    GradientField::Fill => ColorKind::Fill,
+                    GradientField::Stroke => ColorKind::Stroke,
+                    GradientField::Background => ColorKind::Background,
+                };
+                this.styling_panel.update(cx, |panel, cx| {
+                    panel.apply_gradient_angle(id, kind, angle, cx);
                 });
             }
         }
@@ -1563,11 +1595,13 @@ fn subscribe_results_selection(
 }
 
 /// Forward the Styling panel's run intents (issues #263 and
-/// #292): the panel owns only the controls, the editor owns
-/// the engine wiring and the run entities, so the action
-/// halves report here and each start runs through the same
-/// submit-time snapshot path as every other run. Re-created
-/// on dock restore like subscribe_results_selection.
+/// #292) and its picker/working changes (VW-12): the panel
+/// owns only the controls, the editor owns the engine wiring
+/// and the run entities, so the action halves report here
+/// and each start runs through the same submit-time snapshot
+/// path as every other run. A picker change re-forwards the
+/// gated gradient handle source to the viewer. Re-created on
+/// dock restore like subscribe_results_selection.
 fn subscribe_styling_event(
     styling: &Entity<StylingPanel>,
     cx: &mut Context<ProjectEditor>,
@@ -1579,6 +1613,9 @@ fn subscribe_styling_event(
             }
             StylingPanelEvent::AutoDetectRequested => {
                 this.start_style_auto_detect(cx);
+            }
+            StylingPanelEvent::PickerChanged(snapshot) => {
+                this.apply_gradient_snapshot(*snapshot, cx);
             }
         }
     })
@@ -2882,6 +2919,9 @@ impl ProjectEditor {
             .update(cx, |panel, cx| panel.set_selected_entry(selected, cx));
         self.styling_panel
             .update(cx, |panel, cx| panel.on_selection_changed(selected, cx));
+        // A selection change clears the picker (legacy), so
+        // the viewer's gated gradient pair must clear too.
+        self.sync_gradient_handle_source(cx);
     }
 
     /// Push the editor-owned selection into the viewer
@@ -2893,6 +2933,67 @@ impl ProjectEditor {
         let selected = self.selected_entry.map(|(_, id)| id);
         self.viewer_panel
             .update(cx, |panel, cx| panel.set_selected_snapshot(selected, cx));
+    }
+
+    /// Forward the Styling panel's picker-gated gradient
+    /// field (VW-12, legacy `gradient_handle_spec`): only
+    /// that field's canvas pair paints, from the working
+    /// copy the picker edits. Called after selection syncs
+    /// and from the editor render; live picker changes come
+    /// through the panel's PickerChanged snapshot.
+    fn sync_gradient_handle_source(&self, cx: &mut Context<Self>) {
+        let source = self.gradient_handle_source(cx);
+        let viewer_panel = self.viewer_panel.clone();
+        viewer_panel.update(cx, |panel, cx| {
+            panel.set_gradient_handle_source(source, cx);
+        });
+    }
+
+    /// Forward a snapshotted picker source to the viewer
+    /// (VW-12). The event carries the working values, so
+    /// this path never re-reads the Styling panel from
+    /// inside its own update.
+    fn apply_gradient_snapshot(
+        &self,
+        snapshot: Option<GradientPickerSnapshot>,
+        cx: &mut Context<Self>,
+    ) {
+        let source = snapshot.map(|snapshot| {
+            let field = match snapshot.field {
+                GradientPickerField::Fill => GradientField::Fill,
+                GradientPickerField::Stroke => GradientField::Stroke,
+                GradientPickerField::Background => GradientField::Background,
+            };
+            GradientHandleSource {
+                id: snapshot.entry,
+                field,
+                angle: snapshot.angle,
+                color_a: snapshot.color_a,
+                color_b: snapshot.color_b,
+            }
+        });
+        let viewer_panel = self.viewer_panel.clone();
+        viewer_panel.update(cx, |panel, cx| {
+            panel.set_gradient_handle_source(source, cx);
+        });
+    }
+
+    /// The Styling panel's open picker field as a gradient
+    /// handle source: Some only while that field's picker is
+    /// open on its Gradient tab (the port carries that tab
+    /// as the working copy's gradient flag) and an entry is
+    /// bound.
+    fn gradient_handle_source(&self, cx: &App) -> Option<GradientHandleSource> {
+        let panel = self.styling_panel.read(cx);
+        let kind = panel.open_picker()?;
+        let field = match kind {
+            ColorKind::Fill => GradientField::Fill,
+            ColorKind::Stroke => GradientField::Stroke,
+            ColorKind::Background => GradientField::Background,
+            ColorKind::Shadow => return None,
+        };
+        let id = panel.bound_entry()?;
+        GradientHandleSource::from_style(id, field, panel.working_style())
     }
 
     /// Forward the Layers panel's selected patch into the viewer
@@ -3733,9 +3834,14 @@ impl Render for ProjectEditor {
         // Manual banner (#407): the viewer panel cannot read the
         // editor-owned runs during its own render, so the same
         // bulk-busy gate is pushed down before the dock paints it.
+        // The picker-gated gradient source (VW-12) rides the same
+        // push so a restore or a stale event cannot leave the
+        // canvas painting a pair for the wrong field.
+        let gradient_source = self.gradient_handle_source(cx);
         let viewer_panel = self.viewer_panel.clone();
         viewer_panel.update(cx, |panel, cx| {
             panel.set_bulk_busy(styling_busy, cx);
+            panel.set_gradient_handle_source(gradient_source, cx);
         });
         div()
             .debug_selector(|| EDITOR_SELECTOR.to_string())
