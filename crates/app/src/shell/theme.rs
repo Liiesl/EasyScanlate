@@ -882,10 +882,11 @@ mod tests {
 
     use crate::shell::theme::{
         FALLBACK_ACCENT_DARK, FALLBACK_ACCENT_LIGHT, INNER_CARD_BG_RGBA, INNER_CARD_BORDER_RGBA,
-        TAB_INACTIVE_LIGHT_RGBA, TAB_INACTIVE_RGBA, TEXT_LABEL, TEXT_SMALL, AuroraSchema,
-        AuroraSettings, aurora_accent_color, aurora_accent_hover_color, aurora_base_color,
-        aurora_label_color, clamped_font_size, color_to_hsv, design_rems,
-        generate_aurora_palette, hsla, hsv_to_color, parse_hex_color, row_hover, sync_theme,
+        INPUT_BG_RGBA, TAB_INACTIVE_LIGHT_RGBA, TAB_INACTIVE_RGBA, TEXT_LABEL, TEXT_SMALL,
+        AuroraSchema, AuroraSettings, aurora_accent_color, aurora_accent_hover_color,
+        aurora_base_color, aurora_label_color, clamped_font_size, color_to_hsv, design_rems,
+        generate_aurora_palette, hsla, hsv_to_color, input_bg, parse_hex_color, row_hover,
+        sync_theme,
     };
 
     fn luminance(color: [u8; 4]) -> f32 {
@@ -941,6 +942,14 @@ mod tests {
             [255, 255, 255, 20],
             "8% white card border and heading rule"
         );
+    }
+
+    /// TH-04: the segmented pill's well keeps Iced's `INPUT_BG`
+    /// (#141419) on top of the #32323e group border.
+    #[test]
+    fn segmented_group_tokens_match_legacy_input_well() {
+        assert_eq!(INPUT_BG_RGBA, [20, 20, 25, 255]);
+        assert_eq!(input_bg(), hsla([20, 20, 25, 255]));
     }
 
     #[test]

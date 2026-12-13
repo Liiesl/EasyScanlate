@@ -317,7 +317,10 @@ pub(crate) fn show_close_dialog(
         dlg.title(title)
             .w(px(440.))
             .centered()
-            .overlay_closable(false)
+            // Iced routes a press on the dim layer to TabCloseCancel
+            // (confirm_close.rs:143-161); choices stay inert while
+            // Save All runs, so the backdrop does too.
+            .overlay_closable(!saving)
             .close_button(false)
             .child(content)
             .footer({

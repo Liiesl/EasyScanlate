@@ -15,10 +15,15 @@
 //! - The dropdown always offers "No series" (standalone) plus
 //!   every known series; picking one selects it as the pending
 //!   series for the not-yet-created project.
-//! - "+ New series" opens an inline name field with Add/Cancel.
-//!   Add trims through the service and selects the new name;
-//!   Cancel discards the typed name and keeps the previous
-//!   selection.
+//! - NP-06: the section starts collapsed behind a divider and a
+//!   muted "+ Add to a series" toggle. Expanding (or any existing
+//!   selection) draws the searchable dropdown
+//!   (ui/src/new_project.rs:423-525).
+//! - "+ New series" lives in the dropdown footer, not below the
+//!   trigger: it closes the menu and opens an inline name field
+//!   with Add/Cancel. Add trims through the service and selects the
+//!   new name; Cancel discards the typed name and keeps the
+//!   previous selection.
 //! - Blank means standalone everywhere, and case is preserved
 //!   and significant (`Solo` and `solo` are different series).
 //!   All of that lives in `easyscanlate_settings::series`
@@ -37,21 +42,41 @@
 //! recorded only when the created project is touched in the
 //! index (settings series module docs).
 
+use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::IndexPath;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Subscription, Window, div,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Window, div, px,
 };
-use crate::shell::theme::TEXT_LABEL;
+use crate::shell::theme::{TEXT_LABEL, design_rems, panel_border, panel_muted};
 
 /// Label of the standalone dropdown option (legacy `SeriesOption`
 /// display for `None`).
 const NO_SERIES_LABEL: &str = "No series";
+
+/// Collapsed-section toggle (legacy `new_project.rs:502-518`).
+const ADD_TO_SERIES_LABEL: &str = "+ Add to a series";
+
+/// Footer action label, inside the dropdown (legacy `Footer::new`).
+const CREATE_SERIES_LABEL: &str = "+ New series";
+
+/// Debug selector of the section divider (NP-06).
+pub(crate) const SERIES_DIVIDER_SELECTOR: &str = "new-project-series-divider";
+/// Debug selector of the collapsed "+ Add to a series" toggle (NP-06).
+pub(crate) const SERIES_ADD_SELECTOR: &str = "new-project-series-add";
+/// Debug selector of the expanded searchable picker (NP-06).
+pub(crate) const SERIES_PICKER_SELECTOR: &str = "new-project-series-picker";
+/// Debug selector of the dropdown's "+ New series" footer action (NP-06).
+pub(crate) const SERIES_CREATE_SELECTOR: &str = "new-project-series-create";
+/// Debug selector of the inline new-series name row (NP-06).
+pub(crate) const SERIES_CREATE_ROW_SELECTOR: &str = "new-project-series-create-row";
 
 /// One series dropdown option: `None` = standalone ("No
 /// series"), `Some(name)` = a known series. Mirrors the legacy
@@ -107,6 +132,9 @@ pub(crate) struct SeriesPicker {
     /// re-selected and duplicate-checked before any index
     /// write exists (the project is not created yet).
     pending_created: Option<String>,
+    /// Whether the collapsed "+ Add to a series" section has been
+    /// expanded (NP-06, legacy `NewProjectState::series_open`).
+    open: bool,
     creating: bool,
     error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
@@ -158,6 +186,7 @@ impl SeriesPicker {
             create_input,
             available: available_series,
             pending_created: None,
+            open: false,
             creating: false,
             error: None,
             _subscriptions: subscriptions,
@@ -180,6 +209,40 @@ impl SeriesPicker {
     #[cfg(test)]
     pub(crate) fn is_creating(&self) -> bool {
         self.creating
+    }
+
+    /// Whether the section draws the picker: expanded by the user,
+    /// or already carrying a selection (NP-06, legacy
+    /// `series_open || series.is_some()`).
+    pub(crate) fn is_expanded(&self, cx: &App) -> bool {
+        self.open || self.selected_series(cx).is_some()
+    }
+
+    /// Expand the collapsed section (legacy
+    /// `NewProjectSeriesToggle`, NP-06). The combobox trigger takes
+    /// focus so the keyboard can open the searchable menu directly.
+    fn expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            return;
+        }
+        self.open = true;
+        self.combobox.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Reset the section for a fresh dialog opening: legacy
+    /// `NewProjectState` starts with `series_open: false` and no
+    /// in-flight creator (NP-06). The pending selection is retained,
+    /// as it always was in the port.
+    pub(crate) fn reset_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let changed = self.open || self.creating || self.error.is_some();
+        self.open = false;
+        self.creating = false;
+        self.error = None;
+        self.clear_create_input(window, cx);
+        if changed {
+            cx.notify();
+        }
     }
 
     /// Current picker error (blank or duplicate new-series
@@ -246,6 +309,8 @@ impl SeriesPicker {
             return;
         }
         self.creating = true;
+        // The creator only exists inside the expanded section.
+        self.open = true;
         self.error = None;
         self.clear_create_input(window, cx);
         cx.notify();
@@ -400,20 +465,88 @@ impl SeriesPicker {
 
 impl Render for SeriesPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // NP-06 parity: Iced keeps the section behind a divider and a
+        // muted "+ Add to a series" toggle until it is expanded or a
+        // series is selected; only then does the searchable dropdown
+        // appear (ui/src/new_project.rs:423-525).
+        let divider = div()
+            .id(SERIES_DIVIDER_SELECTOR)
+            .debug_selector(|| SERIES_DIVIDER_SELECTOR.to_string())
+            .h(px(1.))
+            .w_full()
+            .bg(panel_border());
+        if !self.is_expanded(cx) {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(design_rems(4.))
+                .w_full()
+                .child(divider)
+                .child(
+                    Button::new(SERIES_ADD_SELECTOR)
+                        .debug_selector(|| SERIES_ADD_SELECTOR.to_string())
+                        .ghost()
+                        .small()
+                        .compact()
+                        .label(ADD_TO_SERIES_LABEL)
+                        .w_full()
+                        .justify_start()
+                        .text_color(panel_muted())
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            this.expand(window, cx);
+                        })),
+                );
+        }
+        // The footer closure receives only `App`, so it re-enters the
+        // picker through a weak handle (the HM-01 pattern). Closing the
+        // menu first lets its deferred focus restore run before the
+        // creator focuses its name input.
+        let weak = cx.entity().downgrade();
+        let footer = move |_window: &mut Window, _cx: &mut App| -> AnyElement {
+            let weak = weak.clone();
+            Button::new(SERIES_CREATE_SELECTOR)
+                .debug_selector(|| SERIES_CREATE_SELECTOR.to_string())
+                .ghost()
+                .small()
+                .label(CREATE_SERIES_LABEL)
+                .w_full()
+                .justify_start()
+                .on_click(
+                    move |_event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        window.dispatch_action(Box::new(Cancel), cx);
+                        _ = weak.update(cx, |_this, cx| {
+                            cx.defer_in(window, |this, window, cx| {
+                                this.start_create(window, cx);
+                            });
+                        });
+                    },
+                )
+                .into_any_element()
+        };
         let mut picker = div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(div().text_size(TEXT_LABEL).child(SharedString::from("Series (optional)")))
+            .gap(design_rems(8.))
+            .w_full()
+            .child(divider)
             .child(
-                Combobox::new(&self.combobox)
-                    .placeholder(NO_SERIES_LABEL)
-                    .search_placeholder("Search series...")
-                    .w_full(),
+                div()
+                    .id(SERIES_PICKER_SELECTOR)
+                    .debug_selector(|| SERIES_PICKER_SELECTOR.to_string())
+                    .w_full()
+                    .child(
+                        Combobox::new(&self.combobox)
+                            .placeholder(NO_SERIES_LABEL)
+                            .search_placeholder("Search series...")
+                            .w_full()
+                            .footer(footer),
+                    ),
             );
         if self.creating {
             picker = picker.child(
                 div()
+                    .id(SERIES_CREATE_ROW_SELECTOR)
+                    .debug_selector(|| SERIES_CREATE_ROW_SELECTOR.to_string())
                     .flex()
                     .gap_2()
                     .child(div().flex_1().child(Input::new(&self.create_input)))
@@ -433,17 +566,6 @@ impl Render for SeriesPicker {
                             })),
                     ),
             );
-        } else {
-            picker = picker.child(
-                div().flex().child(
-                    Button::new("new-series-start")
-                        .ghost()
-                        .label("+ New series")
-                        .on_click(cx.listener(|this, _event, window, cx| {
-                            this.start_create(window, cx);
-                        })),
-                ),
-            );
         }
         if let Some(error) = self.error.clone() {
             picker = picker.child(
@@ -460,7 +582,7 @@ impl Render for SeriesPicker {
 #[cfg(test)]
 mod tests {
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{TestAppContext, VisualTestContext};
+    use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext, px};
 
     use super::*;
 
@@ -533,6 +655,116 @@ mod tests {
         cx.update(|window, cx| {
             picker.update(cx, |picker, cx| picker.cancel_create(window, cx))
         });
+    }
+
+    /// Click the center of a debug-selector target (the Home tests'
+    /// helper shape).
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} must be drawn"));
+        cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+    }
+
+    fn render(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+    }
+
+    /// NP-06 parity: Iced starts the series section collapsed as
+    /// "+ Add to a series"; expanding reveals the searchable dropdown,
+    /// and "+ New series" lives in that dropdown's footer, not as a
+    /// button under the trigger (ui/src/new_project.rs:423-525).
+    #[gpui_kit::test]
+    fn section_starts_collapsed_and_creates_from_the_dropdown_footer(
+        cx: &mut TestAppContext,
+    ) {
+        let (picker, cx) = setup(cx);
+        // The legacy section is rem-based like the rest of the form.
+        cx.update(|window, _cx| window.set_rem_size(px(12.)));
+        render(cx);
+
+        // Collapsed: only the divider and the muted toggle exist. The
+        // picker and the create action are not standalone controls.
+        assert!(!picker.read_with(cx, |picker, cx| picker.is_expanded(cx)));
+        let divider = cx
+            .debug_bounds(SERIES_DIVIDER_SELECTOR)
+            .expect("the section divider is painted");
+        let add = cx
+            .debug_bounds(SERIES_ADD_SELECTOR)
+            .expect("the collapsed toggle is painted");
+        assert!(
+            add.top() > divider.bottom(),
+            "the toggle follows the divider: {add:?} vs {divider:?}"
+        );
+        assert!(
+            cx.debug_bounds(SERIES_PICKER_SELECTOR).is_none(),
+            "the searchable picker stays hidden while collapsed"
+        );
+        assert!(
+            cx.debug_bounds(SERIES_CREATE_SELECTOR).is_none(),
+            "the create action is not drawn outside the dropdown"
+        );
+
+        // Expanding swaps the toggle for the searchable picker.
+        click(cx, SERIES_ADD_SELECTOR);
+        render(cx);
+        assert!(picker.read_with(cx, |picker, cx| picker.is_expanded(cx)));
+        assert!(
+            cx.debug_bounds(SERIES_ADD_SELECTOR).is_none(),
+            "the toggle gives way to the picker"
+        );
+        let trigger = cx
+            .debug_bounds(SERIES_PICKER_SELECTOR)
+            .expect("the expanded picker is painted");
+        assert!(
+            trigger.top() > divider.bottom(),
+            "the picker follows the divider: {trigger:?} vs {divider:?}"
+        );
+
+        // The footer action appears only while the dropdown is open,
+        // which proves it lives inside the menu rather than under it.
+        assert!(cx.debug_bounds(SERIES_CREATE_SELECTOR).is_none());
+        click(cx, SERIES_PICKER_SELECTOR);
+        render(cx);
+        assert!(
+            cx.debug_bounds(SERIES_CREATE_SELECTOR).is_some(),
+            "the dropdown footer carries the create action"
+        );
+
+        // The footer closes the menu and opens the inline creator.
+        click(cx, SERIES_CREATE_SELECTOR);
+        render(cx);
+        assert!(
+            picker.read_with(cx, |picker, _cx| picker.is_creating()),
+            "the footer starts the inline creator"
+        );
+        assert!(
+            cx.debug_bounds(SERIES_CREATE_ROW_SELECTOR).is_some(),
+            "the inline name row is painted"
+        );
+        assert!(
+            cx.debug_bounds(SERIES_CREATE_SELECTOR).is_none(),
+            "the menu closes when the creator opens"
+        );
+
+        // Creating through the footer selects the new name and keeps
+        // the section expanded, as Iced's `series.is_some()` branch.
+        set_create_text(cx, &picker, "  Fresh  ");
+        confirm_create(cx, &picker);
+        render(cx);
+        assert_eq!(selected(cx, &picker), Some("Fresh".to_string()));
+        assert!(!picker.read_with(cx, |picker, _cx| picker.is_creating()));
+        assert!(
+            cx.debug_bounds(SERIES_PICKER_SELECTOR).is_some(),
+            "a selected series keeps the picker visible"
+        );
+        assert!(
+            cx.debug_bounds(SERIES_ADD_SELECTOR).is_none(),
+            "the collapsed toggle never returns while a series is selected"
+        );
     }
 
     #[gpui_kit::test]

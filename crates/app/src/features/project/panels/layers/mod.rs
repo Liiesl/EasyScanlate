@@ -137,7 +137,8 @@ mod row;
 #[allow(unused_imports)]
 pub(crate) use row::{
     LayerRow, LayerRowData, layer_delete_selector, layer_repaint_selector, layer_row_selector,
-    layer_thumb_image_selector, layer_thumb_placeholder_selector,
+    layer_subtitle_selector, layer_thumb_image_selector, layer_thumb_placeholder_selector,
+    layer_title_selector,
 };
 use row::{LayerDeleteHandler, LayerMouseDownHandler, LayerRepaintHandler, row_height};
 
@@ -1083,7 +1084,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Entity, Modifiers, MouseButton, SharedString, TestAppContext,
-        VisualTestContext,
+        VisualTestContext, px,
     };
 
     use super::{
@@ -1092,7 +1093,8 @@ mod tests {
         LAYERS_PANEL_SELECTOR, LAYERS_VISIBILITY_BUTTON_SELECTOR, LAYERS_VISIBILITY_SELECTOR,
         LayerItem, LayersPanel, LayersPanelEvent, layer_delete_selector,
         layer_image_header_selector, layer_repaint_selector, layer_row_selector,
-        layer_thumb_image_selector, layer_thumb_placeholder_selector,
+        layer_subtitle_selector, layer_thumb_image_selector, layer_thumb_placeholder_selector,
+        layer_title_selector,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
@@ -1193,6 +1195,14 @@ mod tests {
     /// precedent).
     fn row_selector_static(id: InpaintId) -> &'static str {
         Box::leak(layer_row_selector(id).into_boxed_str())
+    }
+
+    fn title_selector_static(id: InpaintId) -> &'static str {
+        Box::leak(layer_title_selector(id).into_boxed_str())
+    }
+
+    fn subtitle_selector_static(id: InpaintId) -> &'static str {
+        Box::leak(layer_subtitle_selector(id).into_boxed_str())
     }
 
     fn delete_selector_static(id: InpaintId) -> &'static str {
@@ -1533,6 +1543,52 @@ mod tests {
             assert!(
                 close(*actual, want),
                 "slot {ix} height {actual}px vs {want}px"
+            );
+        }
+    }
+
+    /// Acceptance (LY-07): the row's type scales with the rem
+    /// base exactly like the row card and thumbnail, so a large
+    /// `ui_font_size` never grows the 3.5 rem slot around fixed-px
+    /// text. TH-01 converted the row's literal px roles to
+    /// design rems; this pins the painted Layers row itself: at
+    /// a 24px base font the title/subtitle line boxes, the row
+    /// height and the thumbnail all double.
+    #[gpui_kit::test]
+    fn layer_row_type_and_chrome_double_with_the_rem_base(cx: &mut TestAppContext) {
+        let (model, _image1, _image2, ids) = model_with_patches(cx);
+        let (_panel, mut vcx) = panel_on(cx, model);
+        let measure = |vcx: &mut VisualTestContext, rem: f32| -> (f32, f32, f32, f32) {
+            vcx.update(|window, _cx| window.set_rem_size(px(rem)));
+            draw(vcx);
+            let title = vcx
+                .debug_bounds(title_selector_static(ids[0]))
+                .expect("the row title is drawn")
+                .size
+                .height;
+            let subtitle = vcx
+                .debug_bounds(subtitle_selector_static(ids[0]))
+                .expect("the row subtitle is drawn")
+                .size
+                .height;
+            let (_, row_h) = bounds_of(vcx, row_selector_static(ids[0]));
+            let (_, thumb_h) = bounds_of(vcx, thumb_placeholder_selector_static(ids[0]));
+            (f32::from(title), f32::from(subtitle), row_h, thumb_h)
+        };
+        let base = measure(&mut vcx, 12.0);
+        let zoomed = measure(&mut vcx, 24.0);
+        for (role, at_base, at_zoom) in [
+            ("title", base.0, zoomed.0),
+            ("subtitle", base.1, zoomed.1),
+            ("row card", base.2, zoomed.2),
+            ("thumbnail", base.3, zoomed.3),
+        ] {
+            assert!(at_base > 0.0, "{role} has a painted box: {at_base}");
+            // Line boxes can round to whole px; the 10% band still
+            // rejects the fixed-px regression (a 1.0 ratio).
+            assert!(
+                (at_zoom / at_base - 2.0).abs() < 0.1,
+                "24px base should double the {role}: {at_zoom} vs {at_base}"
             );
         }
     }

@@ -434,6 +434,11 @@ impl NewProjectDialog {
             this.invoking_focus = invoking_focus.clone();
             this.errors = NewProjectFieldErrors::default();
             this.attempted = false;
+            // NP-06: Iced builds a fresh dialog state per opening, so
+            // the series section starts collapsed again.
+            this.series_picker.update(cx, |picker, cx| {
+                picker.reset_section(window, cx);
+            });
             cx.notify();
         });
         if let Some(handle) = &invoking_focus {

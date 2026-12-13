@@ -44,9 +44,11 @@
 //! deleted, the selection advances to the visible entry that
 //! takes its snapshot position (the last entry when the tail
 //! was selected, None when the list empties). Row presses
-//! select on left mouse-down and activate on double-click;
-//! keyboard arrows/Home/End/Page keys move the selection and
-//! keep it scrolled into view, Enter activates.
+//! select on left mouse-down, double-click activates, and a
+//! single press on the Edit-mode current box opens the panel
+//! editor (legacy `PanelEntryEdit`, RES-07 #384); keyboard
+//! arrows/Home/End/Page keys move the selection and keep it
+//! scrolled into view, Enter activates.
 //! SelectionChanged / EntryActivated events report both to
 //! the editor (consumers arrive with #126 and later). The
 //! editor can also mirror a selection it owns (a viewer
@@ -96,9 +98,10 @@
 //! Out of scope here: translation execution (#133) and
 //! the per-row action buttons (#130). Inline editing
 //! lands in edit.rs (#131): one retained PanelEditSession
-//! owned by this panel, opened on double-click, Enter
-//! commits / Escape cancels / blur commits, focus
-//! restores to this panel's handle. The
+//! owned by this panel, opened on a single press of the
+//! Edit-mode text box (the legacy current-box press,
+//! RES-07 #384), Enter commits / Escape cancels / blur
+//! commits, focus restores to this panel's handle. The
 //! row shows mode-specific content: the selected profile's
 //! name and display text in Edit mode, and the legacy dual
 //! base/target columns in Translate mode (RES-01, #380).
@@ -136,7 +139,7 @@ mod translate_bar;
 pub(crate) use modes::{ResultsPanelMode, TargetProfileSelection};
 pub(crate) use row::{
     EntryRow, EntryRowColumn, EntryRowData, entry_base_column_selector, entry_content_selector,
-    entry_row_selector, entry_target_column_selector,
+    entry_row_selector, entry_target_column_selector, entry_text_box_selector,
 };
 pub(crate) use translate_bar::TranslatePayload;
 use controls::{
@@ -149,7 +152,8 @@ use modes::{
     resolve_base, resolve_target,
 };
 use row::{
-    EntryDeleteHandler, EntryMouseDownHandler, EntryRetranslateHandler, LIST_GAP, row_height,
+    EntryDeleteHandler, EntryEditHandler, EntryMouseDownHandler, EntryRetranslateHandler, LIST_GAP,
+    row_height,
 };
 use translate_bar::{TranslateBar, build_payload};
 use super::{EDITOR_CARD_MARGIN, EDITOR_CARD_RADIUS, PANEL_LABEL_SIZE};
@@ -1503,15 +1507,19 @@ impl ResultsPanel {
         }
     }
 
-    /// Row press reported by EntryRow: left press selects,
-    /// double-click also activates and opens the panel
-    /// edit session (#131, Edit mode only). Pressing a
-    /// different row commits any open draft first.
+    /// Row press reported by EntryRow: left press selects and
+    /// double-click activates (#125). Pressing a different row
+    /// commits any open draft first. A single press on the
+    /// Edit-mode text box never reaches here: its own handler
+    /// opens the editor (RES-07, #384), and row chrome no
+    /// longer opens it on a double-click - Iced's results row
+    /// only selects, while the editor opens from the current
+    /// box.
     fn handle_row_mouse_down(
         &mut self,
         id: EntryId,
         event: &MouseDownEvent,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.editing_entry() != Some(id) && self.edit_session.is_some() {
@@ -1519,7 +1527,6 @@ impl ResultsPanel {
         }
         if event.click_count >= 2 {
             self.activate_entry(id, cx);
-            self.start_panel_edit(id, window, cx);
         } else {
             self.select_entry(id, cx);
         }
@@ -1806,9 +1813,24 @@ impl Render for ResultsPanel {
                         let height = row_sizes[ix].height;
                         let entity = list_panel.clone();
                         let edit_panel = list_panel.clone();
+                        let text_edit_panel = list_panel.clone();
                         let retranslate_panel = list_panel.clone();
                         let delete_panel = list_panel.clone();
                         let id = data.id;
+                        // Legacy current-box press (RES-07, #384):
+                        // one left press on the Edit-mode text box
+                        // opens the panel editor. The row handler
+                        // below still owns presses elsewhere on the
+                        // row; the edit handler stops propagation so
+                        // the same press never selects or reaches the
+                        // panel-root click-away commit.
+                        let text_edit: EntryEditHandler =
+                            Rc::new(move |_event: &MouseDownEvent, window, cx| {
+                                text_edit_panel.update(cx, |this, cx| {
+                                    this.start_panel_edit(id, window, cx);
+                                });
+                                cx.stop_propagation();
+                            });
                         let retranslate_enabled = can_translate;
                         let retranslate: EntryRetranslateHandler =
                             Rc::new(move |_event: &ClickEvent, _window, cx| {
@@ -1860,6 +1882,7 @@ impl Render for ResultsPanel {
                                 selected,
                                 height,
                                 handler,
+                                text_edit,
                                 retranslate,
                                 delete,
                                 retranslate_enabled,
@@ -1969,6 +1992,7 @@ mod tests {
 
     use super::controls::ModelValue;
     use super::loading_bar::TRANSLATE_LOADING_BAR_SELECTOR;
+    use super::modes::{MODE_SWITCH_GROUP_SELECTOR, MODE_SWITCH_SELECTOR, MODE_SWITCH_WIDTH};
     use super::translate_bar::{
         TRANSLATE_BUTTON_SELECTOR, TRANSLATE_MANAGE_MODELS_SELECTOR,
         TRANSLATE_MODEL_COMBOBOX_SELECTOR, TRANSLATE_SETTINGS_BUTTON_SELECTOR, TranslatePayload,
@@ -2326,6 +2350,37 @@ mod tests {
         assert!(
             (ratio - 2.0).abs() < 0.05,
             "24px base font should double the label box: {zoomed} vs {base}"
+        );
+    }
+
+    /// TH-04: the Edit|Translate switch keeps Iced's fixed 180px
+    /// pill and renders it as a bordered segmented well (not a bare
+    /// TabBar row).
+    #[gpui_kit::test]
+    fn mode_switch_keeps_legacy_pill_width_and_group_surface(cx: &mut TestAppContext) {
+        let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let (_panel, mut vcx) = panel_on(cx, model);
+        vcx.update(|window, _cx| window.set_rem_size(px(12.0)));
+        draw(&mut vcx);
+
+        let switch = vcx
+            .debug_bounds(MODE_SWITCH_SELECTOR)
+            .expect("mode switch is drawn");
+        let group = vcx
+            .debug_bounds(MODE_SWITCH_GROUP_SELECTOR)
+            .expect("mode switch group well is drawn");
+        let legacy_width = MODE_SWITCH_WIDTH.0 * 12.0;
+        assert!(
+            (f32::from(switch.size.width) - legacy_width).abs() < 1.0,
+            "Edit|Translate is the legacy scale::s(180) pill: {switch:?}"
+        );
+        assert!(
+            (f32::from(group.size.width) - legacy_width).abs() < 1.0,
+            "the group well fills the fixed pill width: {group:?}"
+        );
+        assert!(
+            f32::from(group.size.height) > f32::from(group.size.width) * 0.1,
+            "the well has the segmented row's height: {group:?}"
         );
     }
 

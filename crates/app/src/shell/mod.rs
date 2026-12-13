@@ -148,6 +148,7 @@ pub(crate) mod commands;
 pub(crate) mod export_progress;
 pub(crate) mod loading_splash;
 pub(crate) mod menus;
+pub(crate) mod segmented;
 // The services bundle's individual handles are consumed by
 // feature views landing in later issues (#93 home, #103 engine
 // dispatch, #119 settings UI); allow dead code until then so the
@@ -201,7 +202,7 @@ use crate::features::project::engine_wiring::EngineWiring;
 use crate::features::project::model::ProjectModel;
 use crate::features::project::project_settings::project_title;
 use crate::features::project::runs::export::ExportOverlayState;
-use crate::features::settings_ui::SettingsView;
+use crate::features::settings_ui::{SettingsView, SettingsViewEvent};
 use crate::features::settings_ui::navigation::SettingsTab;
 use crate::platform::errors::{
     ErrorDialogSpec, ErrorRetry, show_error_dialog_with_retry_on_active_window,
@@ -389,6 +390,12 @@ pub(crate) struct AppShell {
     /// on close by the Dialog layer (and by SettingsView::close
     /// for programmatic closes).
     settings_focus: FocusHandle,
+    /// Subscription to SettingsView semantic events: the Setup
+    /// Wizard replay card (ST-13) closes the dialog itself after
+    /// resetting the stored completion flag, and this restarts
+    /// the retained wizard at Welcome. Declared after
+    /// settings_view so it drops (unsubscribes) first.
+    _settings_view_subscription: Subscription,
     /// Subscription to HomeView semantic events (P4-01): a
     /// HomeEvent::OpenProject records the path and switches
     /// the gated view to the editor. Declared after home_view
@@ -819,6 +826,21 @@ impl AppShell {
                 }
             },
         );
+        // Setup Wizard replay (ST-13): the General tab has already
+        // reset the stored completion flag and the Settings shell
+        // has closed itself; restart the retained wizard so the
+        // gate hosts a fresh run and refresh the menus for the
+        // onboarding chrome.
+        let settings_view_subscription = cx.subscribe(
+            &settings_view,
+            |this, _view, event: &SettingsViewEvent, cx| {
+                if matches!(event, SettingsViewEvent::OnboardingReplay) {
+                    this.onboarding_view.update(cx, |wizard, cx| wizard.restart(cx));
+                    this.refresh_menus(cx);
+                    cx.notify();
+                }
+            },
+        );
         let settings_focus = cx.focus_handle().tab_stop(true);
         // Tab-bar keyboard chrome (issue #90, plan section 4.3):
         // Ctrl+1 is Home and Ctrl+2..9 are document tabs 1..8,
@@ -855,6 +877,7 @@ impl AppShell {
             _onboarding_subscription: onboarding_subscription,
             settings_view,
             settings_focus,
+            _settings_view_subscription: settings_view_subscription,
             _update_flow_subscription: update_flow_subscription,
             update_flow,
             update_dialog_id: None,
@@ -5682,6 +5705,60 @@ mod tests {
         );
     }
 
+    /// DL-08 (#433): Iced's dirty-close overlay routes a press on the
+    /// dim layer to TabCloseCancel (confirm_close.rs:143-161); the port
+    /// disabled the backdrop, leaving only Escape and Cancel. A press
+    /// below the card must clear the pending close and keep the tab.
+    #[gpui_kit::test]
+    fn close_dialog_backdrop_press_cancels_the_pending_close(cx: &mut TestAppContext) {
+        use std::path::PathBuf;
+
+        use gpui_kit::{Modifiers, MouseButton};
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+
+        create_document_tab(&mut vcx, &shell_focus);
+        let model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("tab model exists");
+        model.update(cx, |model, cx| {
+            model.mark_saved(PathBuf::from("chapter.mmtl"), cx);
+            let _ = model.set_series(Some("Dirty Series".to_owned()), cx);
+        });
+        cx.run_until_parked();
+
+        assert!(!vcx.simulate_close(), "dirty window close must block");
+        settle_dialog(&mut vcx, cx);
+        let surface = vcx
+            .debug_bounds("dialog-0")
+            .expect("the confirm card is drawn");
+        assert!(
+            shell.read_with(cx, |shell, _cx| shell.close_pending().is_some()),
+            "the confirm dialog is up before the press"
+        );
+
+        // The dim layer below the card (above it is the non-cancelling
+        // title strip, like Iced's title_dim).
+        let below = gpui_kit::point(surface.center().x, surface.bottom() + gpui_kit::px(40.));
+        vcx.simulate_mouse_down(below, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(below, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        settle_dialog(&mut vcx, cx);
+
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.pending_close_tab()),
+            None,
+            "a backdrop press cancels like Iced's TabCloseCancel"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            1,
+            "cancel keeps the dirty tab (and the window)"
+        );
+    }
+
     /// DL-03 (#428): the dirty-close dialog keeps Iced's copy
     /// (confirm_close.rs:74-79) - the question quotes a single tab
     /// name, a batch counts the blocking tabs and lists one quoted
@@ -6202,5 +6279,100 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ST-13: the Setup Wizard card in Settings → General replays
+    /// onboarding. The card resets the stored completion flag, the
+    /// Settings dialog closes, the gate hosts the wizard again and
+    /// the retained wizard restarts at Welcome.
+    #[gpui_kit::test]
+    fn setup_wizard_replay_closes_settings_and_restarts_onboarding(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::features::onboarding::state::OnboardingStep;
+
+        cx.update(init_app);
+        let original = easyscanlate_settings::get(|s| s.clone());
+        let (mut vcx, shell) = open_shell_window(cx);
+        // A fresh store is incomplete; force the gate complete so
+        // Settings opens, then mark this run complete in the entity
+        // + store so the card's reset is observable.
+        shell.update(&mut vcx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx);
+        });
+        let settings = shell.read_with(&vcx, |shell, _cx| shell.services.settings().clone());
+        settings.update(&mut vcx, |state, cx| {
+            let _ = state.update(
+                |s| {
+                    s.onboarding_completed = true;
+                    s.onboarding_version =
+                        easyscanlate_settings::CURRENT_ONBOARDING_VERSION;
+                },
+                cx,
+            );
+        });
+        // Back to the production gate read before the replay.
+        shell.update(&mut vcx, |shell, cx| {
+            shell.onboarding_completed_override = None;
+            cx.notify();
+        });
+        vcx.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.open_settings(window, cx));
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        let settings_view = shell.read_with(&vcx, |shell, _cx| shell.settings_view.clone());
+        assert!(
+            settings_view.read_with(&vcx, |view, _cx| view.is_open()),
+            "Settings opens through Root"
+        );
+
+        // Click the real card button in the retained General tab.
+        let bounds = vcx
+            .debug_bounds(
+                crate::features::settings_ui::tabs::general::SETUP_WIZARD_BUTTON_SELECTOR,
+            )
+            .expect("the Setup Wizard card is drawn in Settings → General");
+        vcx.simulate_mouse_down(
+            bounds.center(),
+            gpui_kit::MouseButton::Left,
+            gpui_kit::Modifiers::default(),
+        );
+        vcx.simulate_mouse_up(
+            bounds.center(),
+            gpui_kit::MouseButton::Left,
+            gpui_kit::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        assert!(
+            !settings_view.read_with(&vcx, |view, _cx| view.is_open()),
+            "replaying setup closes the Settings dialog"
+        );
+        assert!(
+            !settings.read_with(&vcx, |state, _cx| state.settings().onboarding_completed),
+            "the card resets the stored completion flag"
+        );
+        assert_eq!(
+            settings.read_with(&vcx, |state, _cx| state.settings().onboarding_version),
+            0,
+            "legacy reset_onboarding clears the stored version"
+        );
+        assert_eq!(
+            shell.read_with(&vcx, |shell, _cx| shell.gated_active_view()),
+            ActiveView::Onboarding,
+            "the gate hosts the wizard again"
+        );
+        assert_eq!(
+            shell.read_with(&vcx, |shell, cx| shell.onboarding_view.read(cx).step()),
+            OnboardingStep::Welcome,
+            "the retained wizard restarts at Welcome"
+        );
+
+        // Restore the process store this test wrote.
+        settings.update(&mut vcx, |state, cx| {
+            let _ = state.update(|s| *s = original, cx);
+        });
     }
 }

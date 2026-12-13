@@ -26,6 +26,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::Rems;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
@@ -37,6 +38,7 @@ use gpui_kit::*;
 
 use crate::features::project::runs::availability::Availability;
 use crate::features::project::toolbar::tooltip_text;
+use crate::shell::theme::design_rems;
 
 /// Debug selector for the whole actions bar surface.
 pub(crate) const ACTIONS_BAR_SELECTOR: &str = "project-editor-actions-bar";
@@ -48,6 +50,13 @@ pub(crate) const OCR_PROGRESS_SELECTOR: &str = "project-editor-actions-bar-ocr-p
 /// actions row carries its own gear beside the status line).
 pub(crate) const ACTIONS_SETTINGS_SELECTOR: &str =
     "project-editor-actions-bar-settings";
+
+/// Iced progress bar length (ui/src/panel/actions.rs:38-40). The bar
+/// rides inside the Start/Stop button, in its content row.
+const OCR_PROGRESS_LENGTH: Rems = design_rems(60.0);
+/// Fixed percentage lane beside the bar: Iced reserves
+/// `scale::s(38.0)` so 99 -> 100 % cannot resize the Stop button.
+const OCR_PROGRESS_PERCENT_WIDTH: Rems = design_rems(38.0);
 
 /// Pure actions-bar state, derived by the editor from the
 /// model (images, status line) and the run snapshots (busy,
@@ -140,8 +149,8 @@ impl ActionsBarSnapshot {
     }
 }
 
-/// The actions bar: Start/Stop OCR button, its progress
-/// readout when a run reports one, and the status line.
+/// The actions bar: Start/Stop OCR button (carrying its progress
+/// readout when a run reports one) and the status line.
 /// Value-like (RenderOnce): controlled snapshot in, Start/Stop
 /// intent callbacks out. The click handler is attached only
 /// when the corresponding action is actually available, so a
@@ -206,6 +215,12 @@ impl ActionsBar {
             })
             .tooltip(snapshot.ocr_tooltip())
             .disabled(snapshot.is_ocr_button_disabled());
+        // The legacy progress bar and its percentage ride inside the
+        // Start/Stop button's click surface (ui/src/panel/actions.rs:27-56),
+        // so the whole readout is part of the stop target.
+        if let Some(percent) = snapshot.progress_percent() {
+            button = button.child(Self::render_progress(percent));
+        }
         // Dispatch follows the snapshot mode, mirroring the
         // legacy on_press_maybe: Stop while running, Start
         // only when starting is allowed, nothing otherwise.
@@ -223,24 +238,32 @@ impl ActionsBar {
             .child(button)
     }
 
-    fn render_progress(&self) -> Option<impl IntoElement> {
-        let percent = self.snapshot.progress_percent()?;
-        Some(
-            div()
-                .debug_selector(|| OCR_PROGRESS_SELECTOR.to_string())
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div().w_16().child(
-                        Progress::new("project-editor-ocr-progress")
-                            .value(percent)
-                            .small()
-                            .accessibility_label("OCR progress"),
-                    ),
-                )
-                .child(div().child(format!("{percent:.0}%"))),
-        )
+    /// Legacy progress readout (ui/src/panel/actions.rs:38-51): the
+    /// 60px live bar plus the percentage in its fixed 38px lane, both
+    /// inside the button's content row so the readout cannot resize
+    /// the button as the digits change.
+    fn render_progress(percent: f32) -> impl IntoElement {
+        div()
+            .debug_selector(|| OCR_PROGRESS_SELECTOR.to_string())
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_shrink_0()
+            .child(
+                div().w(OCR_PROGRESS_LENGTH).flex_shrink_0().child(
+                    Progress::new("project-editor-ocr-progress")
+                        .value(percent)
+                        .small()
+                        .accessibility_label("OCR progress"),
+                ),
+            )
+            .child(
+                div()
+                    .w(OCR_PROGRESS_PERCENT_WIDTH)
+                    .flex_shrink_0()
+                    .text_size(super::PANEL_LABEL_SIZE)
+                    .child(format!("{percent:.0}%")),
+            )
     }
 
     fn render_settings_button(&self) -> impl IntoElement {
@@ -263,7 +286,7 @@ impl RenderOnce for ActionsBar {
         let status = self.snapshot.status.clone();
         // Transparent strip on the aurora backdrop, matching the Iced
         // actions row: neutral Start OCR, white status, gear at the end.
-        let mut bar = div()
+        let bar = div()
             .debug_selector(|| ACTIONS_BAR_SELECTOR.to_string())
             .flex()
             .items_center()
@@ -271,9 +294,6 @@ impl RenderOnce for ActionsBar {
             .w_full()
             .h(px(super::ACTIONS_ROW_HEIGHT))
             .child(self.render_ocr_button());
-        if let Some(progress) = self.render_progress() {
-            bar = bar.child(progress);
-        }
         bar.child(
             div()
                 .flex_1()
@@ -528,6 +548,63 @@ mod tests {
         assert!(
             empty_recorded.borrow().is_empty(),
             "disabled Start OCR dispatches nothing"
+        );
+    }
+
+    /// Acceptance (ED-05): the progress readout lives inside the OCR
+    /// button's click surface, so the bar itself stops the run, and the
+    /// fixed percentage lane keeps one button width across 99 -> 100 %.
+    #[gpui_kit::test]
+    fn progress_readout_rides_inside_the_ocr_button(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let mut widths = Vec::new();
+        for fraction in [0.99f32, 1.0] {
+            let mut bar = snapshot();
+            bar.ocr_running = true;
+            bar.progress = Some(fraction);
+            let recorded: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+            let host_recorded = recorded.clone();
+            let (_host, mut vcx) = cx.add_window_view(move |_, _cx| BarHost {
+                snapshot: bar,
+                recorded: host_recorded,
+            });
+            vcx.update(|window, cx| window.render_frame(cx));
+            vcx.run_until_parked();
+
+            let button = vcx
+                .debug_bounds(OCR_BUTTON_SELECTOR)
+                .expect("OCR button is drawn");
+            let progress = vcx
+                .debug_bounds(OCR_PROGRESS_SELECTOR)
+                .expect("progress readout is drawn inside the running button");
+            let left = f32::from(button.origin.x);
+            let top = f32::from(button.origin.y);
+            let right = left + f32::from(button.size.width);
+            let bottom = top + f32::from(button.size.height);
+            let progress_left = f32::from(progress.origin.x);
+            let progress_top = f32::from(progress.origin.y);
+            let progress_right = progress_left + f32::from(progress.size.width);
+            let progress_bottom = progress_top + f32::from(progress.size.height);
+            assert!(
+                progress_left >= left - 0.5
+                    && progress_top >= top - 0.5
+                    && progress_right <= right + 0.5
+                    && progress_bottom <= bottom + 0.5,
+                "progress readout is inside the click surface: progress {progress:?}, button {button:?}"
+            );
+
+            // The readout is part of the button: clicking the bar stops.
+            let center = progress.center();
+            vcx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
+            vcx.simulate_mouse_up(center, MouseButton::Left, Modifiers::default());
+            vcx.run_until_parked();
+            assert_eq!(recorded.borrow().as_slice(), ["stop"]);
+
+            widths.push(f32::from(button.size.width));
+        }
+        assert!(
+            (widths[0] - widths[1]).abs() < 0.5,
+            "the fixed percentage lane keeps one button width at 99 and 100 %, got {widths:?}"
         );
     }
 }

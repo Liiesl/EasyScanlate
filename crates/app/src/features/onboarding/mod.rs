@@ -222,6 +222,23 @@ impl OnboardingView {
         self.step
     }
 
+    /// Restart the wizard at Welcome for the Setup Wizard replay
+    /// card (ST-13; legacy \`handle_replay\` builds a fresh
+    /// \`OnboardingState\`): drop the previous run's step, inline
+    /// errors, expanded connect form and download state, and
+    /// re-snapshot the model rows from disk. The card resets the
+    /// stored completion flag first, so the shell gate hosts this
+    /// entity again; nothing here writes settings.
+    pub(crate) fn restart(&mut self, cx: &mut Context<Self>) {
+        self.step = OnboardingStep::Welcome;
+        self.error = None;
+        self.connect_provider = None;
+        self.connect_error = None;
+        self.downloads = ModelDownloads::from_disk();
+        self.scroll_handle = ScrollHandle::new();
+        cx.notify();
+    }
+
     /// The download state (rows/tasks).
     #[cfg(test)]
     pub(crate) fn downloads(&self) -> &ModelDownloads {
@@ -1490,6 +1507,43 @@ mod tests {
         restore_store(original);
     }
 
+    /// ST-13: replay restarts the wizard at Welcome and drops the
+    /// previous run's errors, expanded connect form and download
+    /// rows, re-snapshotting from disk like a fresh wizard.
+    #[gpui_kit::test]
+    fn restart_returns_the_wizard_to_a_fresh_welcome_run(cx: &mut TestAppContext) {
+        let (view, _session, _settings, vcx) = mount_view(cx);
+        view.update(vcx, |view, cx| {
+            view.step = OnboardingStep::Done;
+            view.error = Some("stale error".into());
+            view.connect_provider = Some("openai".to_string());
+            view.connect_error = Some("stale connect error".into());
+            view.downloads
+                .replace_rows(vec![test_row("a", DownloadStatus::Done)]);
+            view.restart(cx);
+        });
+        assert_eq!(
+            view.read_with(vcx, |view, _cx| view.step()),
+            OnboardingStep::Welcome,
+            "a replay starts at the first step"
+        );
+        assert!(view.read_with(vcx, |view, _cx| view.error.is_none()));
+        assert!(
+            view.read_with(vcx, |view, _cx| view.connect_provider().is_none()),
+            "the expanded connect form closes"
+        );
+        assert!(view.read_with(vcx, |view, _cx| view.connect_error().is_none()));
+        assert!(
+            view.read_with(vcx, |view, _cx| view.downloads().row("a").is_none()),
+            "download rows are re-snapshotted from disk"
+        );
+        assert_eq!(
+            view.read_with(vcx, |view, _cx| view.downloads().generation("a")),
+            0,
+            "stale download generations are dropped"
+        );
+    }
+
     /// Acceptance (ON-06, #353): the translation rows keep the
     /// legacy controls - a 6px status dot, Disconnect on a
     /// connected row, Close in place of the row action while the
@@ -1633,5 +1687,69 @@ mod tests {
         assert!(vcx.debug_bounds(close).is_none());
 
         restore_store(original);
+    }
+
+    /// Acceptance (ON-07, #354): a failed download row keeps the
+    /// legacy danger tint on its progress bar, while every other
+    /// state keeps the accent bar (ui/src/onboarding.rs:647-670).
+    /// Failure resets the fraction to 0 in both toolkits, so the
+    /// kit Progress paints the tone through the track it derives
+    /// from the same bar color.
+    #[gpui_kit::test]
+    fn failed_download_row_tints_its_progress_bar(cx: &mut TestAppContext) {
+        use gpui_kit::Background;
+        use gpui_kit::component::ActiveTheme as _;
+
+        use super::steps::download_progress_selector;
+
+        /// The topmost non-transparent fill painted at a debug
+        /// target's bounds (the Home and shell tests' read): proves
+        /// the visible surface without rasterizing the frame.
+        fn painted_fill(vcx: &mut VisualTestContext, selector: &'static str) -> Background {
+            let bounds = vcx.debug_bounds(selector).expect("fill target is drawn");
+            vcx.update(|window, _cx| {
+                let scaled = bounds.scale(window.scale_factor());
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|quad| quad.bounds == scaled && !quad.background.is_transparent())
+                    .max_by_key(|quad| quad.order)
+                    .map(|quad| quad.background)
+                    .unwrap_or_else(|| panic!("a fill is painted at {selector}"))
+            })
+        }
+
+        let (view, _session, _settings, vcx) = mount_view(cx);
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        let danger = vcx.update(|_window, cx| cx.theme().danger);
+        let accent = vcx.update(|_window, cx| cx.theme().tokens.progress_bar.color);
+
+        view.update(vcx, |view, cx| {
+            view.downloads.replace_rows(vec![test_row(
+                "a",
+                DownloadStatus::Failed("network down".to_string()),
+            )]);
+            view.step = OnboardingStep::Models;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        let bar = Box::leak(download_progress_selector("a").into_boxed_str());
+        assert_eq!(
+            painted_fill(vcx, bar),
+            Background::from(danger.opacity(0.2)),
+            "the failed row keeps the legacy danger bar tint"
+        );
+
+        view.update(vcx, |view, cx| {
+            view.downloads
+                .replace_rows(vec![test_row("a", DownloadStatus::NotStarted)]);
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            painted_fill(vcx, bar),
+            Background::from(accent.opacity(0.2)),
+            "a non-failed row keeps the accent bar"
+        );
     }
 }

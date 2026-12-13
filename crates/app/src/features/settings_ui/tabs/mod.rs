@@ -73,7 +73,9 @@ pub(crate) const REGISTERED_TABS: &[TabDescriptor] = &[
         id: "general",
         navigation_tabs: &[SettingsTab::General, SettingsTab::Appearance],
         descriptors: general::DESCRIPTORS,
-        extra_search: None,
+        // ST-13: the Setup Wizard replay card is chrome, not a
+        // field, so the module matches its legacy keywords here.
+        extra_search: Some(general::extra_search_matches),
     },
     TabDescriptor {
         id: "ocr",
