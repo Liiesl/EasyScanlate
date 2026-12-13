@@ -13,10 +13,9 @@
 //! width) at prepaint, this machine converts every
 //! pointer position back to image space through the tile
 //! scale, so a drag lands on the same image quad at any
-//! zoom. The canvas align snap and its guides stay
-//! legacy-only (no #141 acceptance covers them); the
-//! Shift axis lock and Alt/Shift resize modifiers port
-//! with the maths.
+//! zoom. The canvas align snap and its pink guides port
+//! with the maths (P8 visual VW-07, align.rs); the Shift
+//! axis lock and Alt/Shift resize modifiers port as before.
 //!
 //! Commit rule (acceptance): the in-flight quad lives
 //! only here, as a live preview the element substitutes
@@ -30,8 +29,9 @@
 //! click (selection), emitting no quad at all.
 
 use easyscanlate_model::{EntryId, Quad};
-use gpui_kit::{Bounds, EventEmitter, Modifiers, Point, Pixels};
+use gpui_kit::{Bounds, EventEmitter, Modifiers, Point, Pixels, px};
 
+use super::super::align::{self, AxisLockGuide};
 use super::super::hit_test::ResizeHandle;
 use super::super::input::DRAG_THRESHOLD;
 use super::super::state::ViewerState;
@@ -108,6 +108,12 @@ pub struct ActiveMoveResize {
     original: Quad,
     current: Quad,
     started: bool,
+    /// Canvas snap line (tile-local view x) resolved on
+    /// the last move, None when not snapped (P8 VW-07).
+    align_guide_x: Option<Pixels>,
+    /// Shift axis lock resolved on the last move, None
+    /// when Shift is not held (P8 VW-07).
+    axis_lock: Option<AxisLockGuide>,
 }
 
 impl ActiveMoveResize {
@@ -130,6 +136,24 @@ impl ActiveMoveResize {
     /// result after.
     pub fn current_quad(&self) -> Quad {
         self.current
+    }
+
+    /// Canvas snap guide (tile-local view x) resolved on
+    /// the last move, or None when nothing snapped.
+    pub fn align_guide(&self) -> Option<Pixels> {
+        self.align_guide_x
+    }
+
+    /// Shift axis-lock guide (tile-local view) resolved on
+    /// the last move, or None when Shift is not held.
+    pub fn axis_lock_guide(&self) -> Option<AxisLockGuide> {
+        self.axis_lock
+    }
+
+    /// The press-time tile frame (window space): paint
+    /// matches its pane column for the guide segments.
+    pub fn tile_bounds(&self) -> Bounds<Pixels> {
+        self.tile_bounds
     }
 
     // test/diagnostic reads
@@ -215,12 +239,22 @@ pub fn window_to_image(
     ])
 }
 
-/// Move result (legacy drag_quad without the canvas
-/// align snap): the original quad translated by the
-/// image-space press-to-current delta. Shift locks to
-/// the dominant window-space axis measured from the
-/// press point (horizontal travel keeps the press row,
-/// vertical keeps the press column), as legacy.
+/// Shift axis-lock orientation (legacy drag_quad): true
+/// when the vertical window travel dominates, so X is
+/// frozen and the drag runs vertically.
+pub fn shift_locks_vertical(press_window: Point<Pixels>, current_window: Point<Pixels>) -> bool {
+    let travel_x = f32::from(current_window.x) - f32::from(press_window.x);
+    let travel_y = f32::from(current_window.y) - f32::from(press_window.y);
+    travel_y.abs() > travel_x.abs()
+}
+
+/// Move result (legacy drag_quad): the original quad
+/// translated by the image-space press-to-current delta.
+/// Shift locks to the dominant window-space axis measured
+/// from the press point (horizontal travel keeps the press
+/// row, vertical keeps the press column), as legacy. The
+/// canvas align snap is applied by the move update on the
+/// resulting box (align.rs).
 pub fn moved_quad(
     original: Quad,
     press_image: [f32; 2],
@@ -232,12 +266,10 @@ pub fn moved_quad(
     let mut dx = current_image[0] - press_image[0];
     let mut dy = current_image[1] - press_image[1];
     if modifiers.shift {
-        let travel_x = f32::from(current_window.x) - f32::from(press_window.x);
-        let travel_y = f32::from(current_window.y) - f32::from(press_window.y);
-        if travel_x.abs() >= travel_y.abs() {
-            dy = 0.0;
-        } else {
+        if shift_locks_vertical(press_window, current_window) {
             dx = 0.0;
+        } else {
+            dy = 0.0;
         }
     }
     original.translate(dx, dy)
@@ -528,6 +560,8 @@ impl MoveResizeInput {
             original: seed.quad,
             current: seed.quad,
             started: false,
+            align_guide_x: None,
+            axis_lock: None,
         });
         true
     }
@@ -551,11 +585,13 @@ impl MoveResizeInput {
 
     /// Drag move: crosses into started once at the
     /// legacy 3px window threshold, then recomputes the
-    /// preview quad from the press-time original.
+    /// preview quad from the press-time original. A move
+    /// also re-resolves the canvas snap and its pink
+    /// guides (P8 VW-07); a resize clears them.
     /// Returns whether anything painted changed (the
-    /// start transition or a new preview quad), so
-    /// sub-threshold travel stays silent and nothing
-    /// here ever touches the model.
+    /// start transition, a new preview quad, or a new
+    /// guide), so sub-threshold travel stays silent and
+    /// nothing here ever touches the model.
     pub fn update(
         &mut self,
         position: Point<Pixels>,
@@ -580,6 +616,8 @@ impl MoveResizeInput {
         else {
             return became_started;
         };
+        let previous_guide = active.align_guide_x;
+        let previous_axis = active.axis_lock;
         let new_quad = match active.kind {
             MoveResizeKind::Move => {
                 let Some(press_image) = window_to_image(
@@ -589,27 +627,65 @@ impl MoveResizeInput {
                 ) else {
                     return became_started;
                 };
-                moved_quad(
+                let mut quad = moved_quad(
                     active.original,
                     press_image,
                     current_image,
                     active.press,
                     position,
                     modifiers,
-                )
+                );
+                // Canvas auto-align (P8 VW-07): snap the
+                // moved box's left/centre/right to the
+                // canvas when within the legacy threshold.
+                // Alt and a Shift vertical lock disable it,
+                // as legacy drag_quad.
+                let vertical = modifiers.shift && shift_locks_vertical(active.press, position);
+                let scale = tile_scale(active.tile_bounds, active.source_width).unwrap_or(0.0);
+                if scale > 0.0 {
+                    let bounds = quad.bounds();
+                    let width = bounds[2] - bounds[0];
+                    let (snapped_min_x, guide) = align::snap_image_min_x(
+                        bounds[0],
+                        width,
+                        scale,
+                        f32::from(active.tile_bounds.size.width),
+                        !modifiers.alt && !vertical,
+                    );
+                    if snapped_min_x != bounds[0] {
+                        quad = quad.translate(snapped_min_x - bounds[0], 0.0);
+                    }
+                    active.align_guide_x = guide.map(px);
+                    active.axis_lock = if modifiers.shift {
+                        align::axis_lock_guide(&quad, scale, vertical)
+                    } else {
+                        None
+                    };
+                } else {
+                    active.align_guide_x = None;
+                    active.axis_lock = None;
+                }
+                quad
             }
             MoveResizeKind::Resize(handle) => {
+                // Resize never auto-aligns: clear any
+                // guides a previous move in this gesture
+                // set.
+                active.align_guide_x = None;
+                active.axis_lock = None;
                 let scale = tile_scale(active.tile_bounds, active.source_width)
                     .unwrap_or(0.0);
                 resized_quad(active.original, handle, current_image, scale, modifiers)
                     .unwrap_or(active.original)
             }
         };
+        let guides_changed = active.align_guide_x != previous_guide
+            || active.axis_lock != previous_axis;
         if new_quad != active.current {
             active.current = new_quad;
             true
         } else {
-            became_started
+            became_started || guides_changed
         }
     }
 
@@ -658,8 +734,9 @@ mod tests {
     use gpui_kit::{Bounds, Modifiers, point, px, size};
 
     use super::{
-        ActiveMoveResize, MIN_BOX_EDGE, MoveResizeInput, MoveResizeKind, MoveResizeOutcome,
-        MoveResizeSeed, moved_quad, resized_quad, tile_scale, window_to_image,
+        ActiveMoveResize, AxisLockGuide, MIN_BOX_EDGE, MoveResizeInput, MoveResizeKind,
+        MoveResizeOutcome, MoveResizeSeed, moved_quad, resized_quad, tile_scale,
+        window_to_image,
     };
     use crate::features::project::viewer::hit_test::ResizeHandle;
 
@@ -956,5 +1033,104 @@ mod tests {
         assert_eq!(active.id(), EntryId(7));
         assert_eq!(active.kind(), MoveResizeKind::Move);
         assert!(!active.is_started());
+    }
+
+    /// Acceptance (VW-07): a started move snaps the
+    /// preview's right edge onto the canvas centre within
+    /// the legacy 6px threshold and records the guide; the
+    /// quad is snapped in image space, so release would
+    /// commit the snapped box.
+    #[test]
+    fn move_snaps_to_canvas_and_records_the_guide() {
+        let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
+        let tile = bounds(10.0, 20.0, 500.0, 500.0);
+        let mut drag = MoveResizeInput::new();
+        // Press at image (200,150); drag so the right
+        // edge sits 3 view px short of the canvas centre
+        // (image 294 + width 200 -> right 247 of 250).
+        let press = point(px(110.0), px(95.0));
+        let target = point(px(207.0), px(115.0));
+        assert!(drag.begin_move(seed(quad, tile, 1000.0), press));
+        assert!(drag.update(target, Modifiers::default()));
+        let active = drag.active().expect("drag in flight");
+        // Image delta (194, 40); the 3 view px snap moves
+        // X 6 image px right so bounds X = 300 (right at
+        // view 250); Y is never touched.
+        assert_eq!(active.current_quad().bounds(), [300.0, 140.0, 500.0, 240.0]);
+        assert_eq!(active.align_guide(), Some(px(250.0)));
+        assert_eq!(active.axis_lock_guide(), None);
+    }
+
+    /// Acceptance (VW-07): Shift records its axis-lock
+    /// guide with the move. Horizontal travel keeps the
+    /// row and reports the horizontal guide; vertical
+    /// travel freezes the column, reports the vertical
+    /// guide, and disables the snap (legacy drag_quad).
+    #[test]
+    fn shift_move_records_the_locked_axis_guide() {
+        let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
+        let tile = bounds(10.0, 20.0, 500.0, 500.0);
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let press = point(px(110.0), px(95.0));
+
+        // Horizontal: +40px window x, +5px y.
+        let mut drag = MoveResizeInput::new();
+        assert!(drag.begin_move(seed(quad, tile, 1000.0), press));
+        assert!(drag.update(point(px(150.0), px(100.0)), shift));
+        let active = drag.active().expect("drag in flight");
+        assert_eq!(active.current_quad().bounds(), [180.0, 100.0, 380.0, 200.0]);
+        assert_eq!(
+            active.axis_lock_guide(),
+            Some(AxisLockGuide::Horizontal(px(75.0))),
+            "the entry row is locked and guided"
+        );
+        assert!(drag.finish().is_some());
+
+        // Vertical: +5px window x, +40px y freezes X.
+        let mut drag = MoveResizeInput::new();
+        assert!(drag.begin_move(seed(quad, tile, 1000.0), press));
+        assert!(drag.update(point(px(115.0), px(135.0)), shift));
+        let active = drag.active().expect("drag in flight");
+        assert_eq!(active.current_quad().bounds(), [100.0, 180.0, 300.0, 280.0]);
+        assert_eq!(
+            active.axis_lock_guide(),
+            Some(AxisLockGuide::Vertical(px(100.0))),
+            "the entry column is locked and guided"
+        );
+        assert_eq!(
+            active.align_guide(),
+            None,
+            "a frozen X never snaps (a guide would mislead)"
+        );
+    }
+
+    /// Alt disables the canvas snap on the same drag that
+    /// otherwise lands 3 view px from the centre, and no
+    /// guide is recorded (legacy Alt gate).
+    #[test]
+    fn alt_disables_the_canvas_snap() {
+        let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
+        let tile = bounds(10.0, 20.0, 500.0, 500.0);
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        let mut drag = MoveResizeInput::new();
+        assert!(drag.begin_move(
+            seed(quad, tile, 1000.0),
+            point(px(110.0), px(95.0))
+        ));
+        assert!(drag.update(point(px(207.0), px(115.0)), alt));
+        let active = drag.active().expect("drag in flight");
+        assert_eq!(
+            active.current_quad().bounds(),
+            [294.0, 140.0, 494.0, 240.0],
+            "unsnapped image box keeps the raw delta"
+        );
+        assert_eq!(active.align_guide(), None);
+        assert_eq!(active.axis_lock_guide(), None);
     }
 }
