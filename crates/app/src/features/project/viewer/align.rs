@@ -185,14 +185,14 @@ mod tests {
     fn snaps_each_box_edge_to_its_canvas_line() {
         assert_eq!(image_box_view_xs(395.0, 100.0, 1.0), [395.0, 445.0, 495.0]);
 
-        // Right edge 5px inside the centre: snaps to 500.
+        // Right edge 5px short of the centre: snaps to 500.
         let (min_x, guide) = snap_image_min_x(395.0, 100.0, 1.0, 1000.0, true);
-        assert!(approx(min_x, 390.0), "right edge lands on 500: {min_x}");
+        assert!(approx(min_x, 400.0), "right edge lands on 500: {min_x}");
         assert_eq!(guide, Some(500.0));
 
-        // Centre edge 3px outside the centre: snaps back.
+        // Centre edge 3px short of the centre: snaps over.
         let (min_x, guide) = snap_image_min_x(447.0, 100.0, 1.0, 1000.0, true);
-        assert!(approx(min_x, 444.0), "centre lands on 500: {min_x}");
+        assert!(approx(min_x, 450.0), "centre lands on 500: {min_x}");
         assert_eq!(guide, Some(500.0));
 
         // Left edge 3px inside the canvas left: snaps to 0.
@@ -227,7 +227,7 @@ mod tests {
         );
         assert_eq!(
             best_canvas_snap([4.5, 5.5, 6.5], 10.0, ALIGN_SNAP_THRESHOLD),
-            Some((0.5, 5.0)),
+            Some((-0.5, 5.0)),
             "the centre is nearer than the left edge"
         );
     }

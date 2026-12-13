@@ -1053,8 +1053,8 @@ mod tests {
         assert!(drag.begin_move(seed(quad, tile, 1000.0), press));
         assert!(drag.update(target, Modifiers::default()));
         let active = drag.active().expect("drag in flight");
-        // Image delta (194, 40); the 3 view px snap pulls
-        // X back 6 image px so bounds X = 300 (right at
+        // Image delta (194, 40); the 3 view px snap moves
+        // X 6 image px right so bounds X = 300 (right at
         // view 250); Y is never touched.
         assert_eq!(active.current_quad().bounds(), [300.0, 140.0, 500.0, 240.0]);
         assert_eq!(active.align_guide(), Some(px(250.0)));
