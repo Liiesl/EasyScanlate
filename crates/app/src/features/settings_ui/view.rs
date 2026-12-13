@@ -1887,35 +1887,35 @@ mod tests {
         let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
 
         let cases: &[(SettingsTab, &str, &str)] = &[
-            (
-                SettingsTab::Ocr,
-                "ocr_workers-row",
-                "ocr_workers-helper",
-            ),
+            (SettingsTab::Ocr, "ocr_workers", "ocr_workers-helper"),
             (
                 SettingsTab::Project,
-                "project-series-row",
+                "project-series",
                 "project-series-helper",
             ),
             (
                 SettingsTab::Advanced,
-                "advanced-export-profile-row",
+                "advanced-export-profile",
                 super::super::tabs::advanced::TRANSFER_DESCRIPTION_SELECTOR,
             ),
         ];
-        for (tab, row_id, helper_id) in cases {
+        for (tab, field_id, helper_id) in cases {
             view.update(vcx, |view, cx| {
                 assert!(view.select_tab(*tab, cx), "{tab:?} is selectable");
             });
             vcx.update(|window, cx| window.render_frame(cx));
 
-            let row = vcx
-                .debug_bounds(*row_id)
-                .unwrap_or_else(|| panic!("{tab:?} form row is missing: {row_id}"));
+            // The shared form row tags its surface, label column and
+            // control slot as field-row, field-label and field-control.
+            let row_id: &'static str =
+                Box::leak(format!("{field_id}-row").into_boxed_str());
             let label_id: &'static str =
-                Box::leak(format!("{row_id}-label").into_boxed_str());
+                Box::leak(format!("{field_id}-label").into_boxed_str());
             let control_id: &'static str =
-                Box::leak(format!("{row_id}-control").into_boxed_str());
+                Box::leak(format!("{field_id}-control").into_boxed_str());
+            let row = vcx
+                .debug_bounds(row_id)
+                .unwrap_or_else(|| panic!("{tab:?} form row is missing: {row_id}"));
             let label = vcx
                 .debug_bounds(label_id)
                 .unwrap_or_else(|| panic!("{tab:?} label column is missing"));
