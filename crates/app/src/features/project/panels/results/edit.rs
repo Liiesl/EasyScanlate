@@ -710,7 +710,7 @@ mod tests {
     /// An unchanged draft commits silently: no model write
     /// (dirty stays clear), session still closes.
     #[gpui_kit::test]
-    fn unchanged_enter_writes_nothing(cx: &mut TestAppContext) {
+    fn unchanged_ctrl_enter_writes_nothing(cx: &mut TestAppContext) {
         let (model, ids) = model_with_entries(cx, &[("alpha", 0.0)]);
         model.update(cx, |model, cx| {
             model.mark_saved(std::path::PathBuf::from("chapter.mmtl"), cx);
@@ -719,7 +719,7 @@ mod tests {
         draw(&mut vcx);
 
         open_edit(&panel, &mut vcx, ids[0]);
-        vcx.simulate_keystrokes("enter");
+        vcx.simulate_keystrokes("ctrl-enter");
         cx.run_until_parked();
 
         assert_eq!(editing(cx, &panel), None);
