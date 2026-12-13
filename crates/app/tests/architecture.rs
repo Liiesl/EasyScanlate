@@ -4,7 +4,7 @@
 //! cargo invocation) and enforces the dependency direction documented in the issue:
 //!
 //! - every internal edge points downward; the graph is acyclic;
-//! - only `easyscanlate-gpui` may depend on a feature crate;
+//! - only `easyscanlate` may depend on a feature crate;
 //! - feature crates cross-depend only through the two deliberate one-way edges
 //!   (home -> project, settings-ui -> project);
 //! - no GPUI crate links the legacy Iced stack;
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 /// Crates that make up the GPUI rewrite. Kept pure crates are included so the cycle check covers
 /// the whole dependency graph.
 const GPUI_CRATES: &[&str] = &[
-    "easyscanlate-gpui",
+    "easyscanlate",
     "easyscanlate-app-kit",
     "easyscanlate-settings-state",
     "easyscanlate-engine-dispatch",
@@ -48,10 +48,10 @@ fn workspace_root() -> PathBuf {
 }
 
 fn crate_manifest(root: &Path, package: &str) -> PathBuf {
-    // Every package name maps to the directory that carries it. The GPUI shell keeps its package
-    // name while living under crates/app.
+    // Every package name maps to the directory that carries it. The GPUI shell package is named
+    // `easyscanlate` and lives under crates/app.
     let relative = match package {
-        "easyscanlate-gpui" => "crates/app/Cargo.toml",
+        "easyscanlate" => "crates/app/Cargo.toml",
         "easyscanlate-project" => "crates/project/Cargo.toml",
         "easyscanlate-home" => "crates/home/Cargo.toml",
         "easyscanlate-settings-ui" => "crates/settings-ui/Cargo.toml",
@@ -91,7 +91,9 @@ fn collect_dependencies(section: Option<&toml::Value>, out: &mut BTreeSet<String
         return;
     };
     for key in table.keys() {
-        if key.starts_with("easyscanlate-") || LEGACY_CRATES.contains(&key.as_str()) {
+        // The GPUI shell package is the bare `easyscanlate`; feature crates
+        // use the `easyscanlate-*` prefix.
+        if key.starts_with("easyscanlate") || LEGACY_CRATES.contains(&key.as_str()) {
             out.insert(key.clone());
         }
     }
@@ -107,9 +109,9 @@ fn dependency_graph_is_acyclic_and_points_downward() {
 
     // Downward direction: the shell composes features; features never depend on the shell.
     for (package, dependencies) in &graph {
-        if package != "easyscanlate-gpui" {
+        if package != "easyscanlate" {
             assert!(
-                !dependencies.contains("easyscanlate-gpui"),
+                !dependencies.contains("easyscanlate"),
                 "{package} must not depend on the shell crate"
             );
         }
@@ -190,12 +192,12 @@ fn extracted_crates_do_not_import_the_app_tree() {
     let root = workspace_root();
     let forbidden = [
         "crate::features",
-        "easyscanlate_gpui",
+        "easyscanlate::",
         "use iced",
         "neverliie_iced_widgets",
         "easyscanlate_ui",
     ];
-    for package in GPUI_CRATES.iter().filter(|package| **package != "easyscanlate-gpui") {
+    for package in GPUI_CRATES.iter().filter(|package| **package != "easyscanlate") {
         let src = match *package {
             "easyscanlate-project" => root.join("crates/project/src"),
             "easyscanlate-home" => root.join("crates/home/src"),

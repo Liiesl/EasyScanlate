@@ -166,8 +166,8 @@ pub const VIEWER_PANEL_SELECTOR: &str = "project-editor-viewer-panel";
 pub const VIEWER_EMPTY_SELECTOR: &str = "project-editor-viewer-empty";
 
 /// Subsystems the project editor's own run commands start, in Subsystem::ALL order (#267). Export
-/// has no build switch and DirectML is never forwarded by the GPUI binary, so neither is listed;
-/// first_unavailable names the first missing one in an otherwise empty status line.
+/// has no build switch, so it is not listed; first_unavailable names the first missing one in an
+/// otherwise empty status line.
 const EDITOR_RUN_SUBSYSTEMS: [Subsystem; 5] = [
     Subsystem::Ocr,
     Subsystem::Inpaint,

@@ -11,8 +11,8 @@
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let Some(startup) = easyscanlate_gpui::preflight::run(args) else {
+    let Some(startup) = easyscanlate::preflight::run(args) else {
         return;
     };
-    easyscanlate_gpui::bootstrap::run(startup);
+    easyscanlate::bootstrap::run(startup);
 }

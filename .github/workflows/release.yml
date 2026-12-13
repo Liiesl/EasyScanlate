@@ -26,9 +26,9 @@ env:
 
 jobs:
   build-and-package:
-    # Legacy publish flow (unchanged): PRs must never pack/upload a
-    # release. The GPUI binary becomes the shipped exe only at the
-    # Phase 8 cutover; until then this job ships the Iced binary.
+    # Publish flow: PRs must never pack/upload a release. The GPUI
+    # binary (`easyscanlate`) is the shipped exe; the Iced binary
+    # (`easyscanlate-iced`) stays as a reference build only.
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
     permissions:
@@ -64,14 +64,14 @@ jobs:
           export VELPK_VERSION="${{ steps.version.outputs.VERSION }}"
           export VPK_PACK_VERSION="${{ steps.version.outputs.VERSION }}"
           export VERSION="${{ steps.version.outputs.VERSION }}"
-          cargo build --release -p easyscanlate --features file-assoc
+          cargo build --release -p easyscanlate --features file-assoc,directml
 
       - name: Stage files
         shell: pwsh
         run: |
           if (Test-Path staging) { Remove-Item -Recurse -Force staging }
           New-Item -ItemType Directory -Path staging | Out-Null
-          Copy-Item target/release/EasyScanlate.exe staging/
+          Copy-Item target/release/easyscanlate.exe staging/EasyScanlate.exe
 
       - name: Create Velopack Release
         shell: bash
@@ -198,7 +198,7 @@ jobs:
           # short diagnostic lines and keep the full log as an
           # artifact (upload step below runs always()).
           set +e
-          cargo build --release -p easyscanlate-gpui --features file-assoc 2>&1 | tee "$RUNNER_TEMP/gpui-build.log"
+          cargo build --release -p easyscanlate --features file-assoc,directml 2>&1 | tee "$RUNNER_TEMP/gpui-build.log"
           status=${PIPESTATUS[0]}
           set -e
           if [ "$status" -ne 0 ]; then
@@ -212,7 +212,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $src = 'target/release/easyscanlate-gpui.exe'
+          $src = 'target/release/easyscanlate.exe'
           if (-not (Test-Path $src)) { Write-Error "GPUI release exe not found at $src"; exit 1 }
           if (Test-Path staging-gpui) { Remove-Item -Recurse -Force staging-gpui }
           New-Item -ItemType Directory -Path staging-gpui | Out-Null

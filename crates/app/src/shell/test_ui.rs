@@ -10,8 +10,8 @@
 //! Dev command (verification stays CI-only per the issue):
 //!
 //! ```text
-//! cargo run -p easyscanlate-gpui --features test-ui
-//! cargo test -p easyscanlate-gpui --features test-ui
+//! cargo run -p easyscanlate --features test-ui
+//! cargo test -p easyscanlate --features test-ui
 //! ```
 
 use easyscanlate_model::{ModelEvent, Project};

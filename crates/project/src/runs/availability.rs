@@ -17,10 +17,8 @@
 //! - translation -> no GPUI feature: the translation crate is
 //! an unconditional dependency of the GPUI binary, so translation is always available in this build
 //! graph.
-//! - directml -> no GPUI feature: the engine pool forwards
-//! directml to the OCR/segment/inpaint crates, but the GPUI binary never enables it, so DirectML
-//! acceleration is unavailable in the GPUI build today. Pinned by tests so adding the switch later
-//! is a deliberate matrix change.
+//! - directml -> directml (forwards easyscanlate-engine-pool/directml; default-on in the GPUI
+//! binary, off in `--no-default-features --features test-ui` lean builds)
 //!
 //! Unavailable wording follows the legacy status strings where they exist ("OCR is not available in
 //! this build." in legacy src/app/ocr.rs and pipeline.rs, "Inpaint is not available in this build."
@@ -115,8 +113,8 @@ pub struct FeatureSet {
 
 impl FeatureSet {
     /// Every switch on: the fully enabled reference build the availability and command-policy tests
-    /// flip one subsystem off from. Test-only: no shipped build enables DirectML today (module
-    /// docs).
+    /// flip one subsystem off from. Test-only: production derives the set from compile-time
+    /// features via `current()`.
     #[cfg(any(test, feature = "test-support"))]
     pub const ALL_ON: FeatureSet = FeatureSet {
         ocr: true,
@@ -131,8 +129,7 @@ impl FeatureSet {
     };
 
     /// The running binary's switches. Mirrors crates/app/Cargo.toml: engine/model/update/file-assoc
-    /// switches are real features; translation has no switch (unconditional dep); directml is never
-    /// forwarded by the GPUI binary.
+    /// and directml switches are real features; translation has no switch (unconditional dep).
     pub fn current() -> Self {
         Self {
             ocr: cfg!(feature = "ocr"),
@@ -140,7 +137,7 @@ impl FeatureSet {
             styling: cfg!(feature = "styling"),
             inpaint: cfg!(feature = "inpaint"),
             translation: true,
-            directml: false,
+            directml: cfg!(feature = "directml"),
             updates: cfg!(feature = "updates"),
             models: cfg!(feature = "models"),
             file_assoc: cfg!(feature = "file-assoc"),
@@ -355,6 +352,7 @@ mod tests {
         assert_eq!(current.updates, cfg!(feature = "updates"));
         assert_eq!(current.models, cfg!(feature = "models"));
         assert_eq!(current.file_assoc, cfg!(feature = "file-assoc"));
+        assert_eq!(current.directml, cfg!(feature = "directml"));
         for subsystem in Subsystem::ALL {
             assert_eq!(
                 availability(current, subsystem).is_available(),
@@ -366,21 +364,19 @@ mod tests {
     }
 
     #[test]
-    fn translation_is_always_available_and_directml_never_forwarded() {
-        // Documented mapping gaps (module docs): the GPUI binary
-        // links the translation crate unconditionally, and never
-        // enables the pool's directml forwarding. If either ever
-        // changes, this test must be updated deliberately.
+    fn translation_is_always_available_and_directml_mirrors_the_feature() {
+        // The GPUI binary links the translation crate unconditionally. DirectML is a real build
+        // switch: default-on in crates/app, off in lean test-ui builds.
         let current = FeatureSet::current();
         assert!(current.translation);
         assert_eq!(
             availability(current, Subsystem::Translation),
             Availability::Available
         );
-        assert!(!current.directml);
+        assert_eq!(current.directml, cfg!(feature = "directml"));
         assert_eq!(
-            availability(current, Subsystem::Directml),
-            Availability::Unavailable(Subsystem::Directml.unavailable_message())
+            availability(current, Subsystem::Directml).is_available(),
+            current.directml
         );
     }
 

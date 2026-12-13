@@ -1,12 +1,17 @@
 [package]
-name = "easyscanlate"
+name = "easyscanlate-iced"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "easyscanlate-iced"
+path = "src/main.rs"
+
 [workspace]
 members = ["model", "translation", "ui", "settings", "mmtl", "engine-pool", "engine-pool/ocr", "engine-pool/segment", "engine-pool/styling", "engine-pool/inpaint", "engine-pool/model-store", "engine-pool/ort-env", "crates/app", "crates/app-kit", "crates/engine-dispatch", "crates/home", "crates/onboarding", "crates/page-decode", "crates/project", "crates/settings-state", "crates/settings-ui", "crates/translation-session", "crates/updater"]
-# The GPUI binary is the default build/run target while the Iced binary is
-# kept buildable with `cargo build -p easyscanlate` until the Phase 8 cutover.
+# The GPUI binary (`easyscanlate`, crates/app) is the default build/run
+# target. The Iced binary (`easyscanlate-iced`, this root package) is the
+# reference implementation built explicitly with `-p easyscanlate-iced`.
 default-members = ["crates/app"]
 resolver = "3"
 exclude = ["iced", "rapidocr-core", "NeverLiieIcedWidgets"]
@@ -46,7 +51,10 @@ open = "5"
 serde = { version = "1", features = ["derive"] }
 lucide-icons = { version = "1", features = ["iced"] }
 ndarray = "0.17"
-ort = "=2.0.0-rc.15"
+# DirectML is in the GPUI app's default features. On targets that have no
+# DirectML prebuilt (Linux CI), lax matching falls back to the CPU runtime
+# instead of failing the link; Windows resolves the exact directml dist.
+ort = { version = "=2.0.0-rc.15", features = ["lax-feature-matching"] }
 imageproc = "0.27"
 inpaint = { version = "0.1", features = ["image"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }

@@ -31,22 +31,22 @@ use easyscanlate_model::{EntryId, EntryStyle, ImageId, Quad};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Bounds, Pixels, point, px, size};
 
-use easyscanlate_gpui::bootstrap::init_app;
-use easyscanlate_gpui::features::project::commands::EditorViewMode;
-use easyscanlate_gpui::features::project::toolbar::ManualToolMode;
-use easyscanlate_gpui::features::project::viewer::ManualBanner;
-use easyscanlate_gpui::features::project::viewer::compare::CompareConfig;
-use easyscanlate_gpui::features::project::viewer::element::{
+use easyscanlate::bootstrap::init_app;
+use easyscanlate::features::project::commands::EditorViewMode;
+use easyscanlate::features::project::toolbar::ManualToolMode;
+use easyscanlate::features::project::viewer::ManualBanner;
+use easyscanlate::features::project::viewer::compare::CompareConfig;
+use easyscanlate::features::project::viewer::element::{
     PageView, ViewerElement, layout_tiles,
 };
-use easyscanlate_gpui::features::project::viewer::inline_editor::editing_rect;
-use easyscanlate_gpui::features::project::viewer::interaction::manual::ManualEvent;
-use easyscanlate_gpui::features::project::viewer::interaction::move_resize::MoveResizeEvent;
-use easyscanlate_gpui::features::project::viewer::marquee::{ManualSpan, PageRect};
-use easyscanlate_gpui::features::project::viewer::scroll;
-use easyscanlate_gpui::features::project::viewer::state::ViewerState;
-use easyscanlate_gpui::features::project::viewer::text::{EntryTextData, shape_entry_text};
-use easyscanlate_gpui::features::project::viewer::text_cache::TextCache;
+use easyscanlate::features::project::viewer::inline_editor::editing_rect;
+use easyscanlate::features::project::viewer::interaction::manual::ManualEvent;
+use easyscanlate::features::project::viewer::interaction::move_resize::MoveResizeEvent;
+use easyscanlate::features::project::viewer::marquee::{ManualSpan, PageRect};
+use easyscanlate::features::project::viewer::scroll;
+use easyscanlate::features::project::viewer::state::ViewerState;
+use easyscanlate::features::project::viewer::text::{EntryTextData, shape_entry_text};
+use easyscanlate::features::project::viewer::text_cache::TextCache;
 
 /// The three base sizes from the issue zoom matrix (settings
 /// ui_font_size values, which become the window rem size).
@@ -146,7 +146,7 @@ fn zoom_matrix_layout_tiles() {
 /// actually starts at the viewport edge.
 #[gpui_kit::test]
 fn pages_stack_flush_with_scrollbar_gutter(cx: &mut gpui_kit::TestAppContext) {
-    use easyscanlate_gpui::features::project::viewer::scroll::{SCROLLBAR_MARGIN, SCROLLBAR_WIDTH};
+    use easyscanlate::features::project::viewer::scroll::{SCROLLBAR_MARGIN, SCROLLBAR_WIDTH};
     use gpui_kit::{Modifiers, MouseButton, point};
 
     let gutter = SCROLLBAR_WIDTH + SCROLLBAR_MARGIN;
@@ -784,7 +784,7 @@ fn move_drag_preview_stable_across_mid_drag_scroll(cx: &mut gpui_kit::TestAppCon
 /// guides.
 #[gpui_kit::test]
 fn move_snaps_to_canvas_and_records_smart_guides(cx: &mut gpui_kit::TestAppContext) {
-    use easyscanlate_gpui::features::project::viewer::align::AxisLockGuide;
+    use easyscanlate::features::project::viewer::align::AxisLockGuide;
     use gpui_kit::{Modifiers, MouseButton, point};
 
     cx.update(init_app);
@@ -953,7 +953,7 @@ fn move_snaps_to_canvas_and_records_smart_guides(cx: &mut gpui_kit::TestAppConte
 #[cfg(target_os = "linux")]
 #[test]
 fn canvas_snap_guide_paints_the_legacy_pink() {
-    use easyscanlate_gpui::features::project::viewer::interaction::move_resize::MoveResizeSeed;
+    use easyscanlate::features::project::viewer::interaction::move_resize::MoveResizeSeed;
     use gpui_kit::{Bounds, Modifiers, RenderImage, point, px, size};
 
     let has_renderer = matches!(
@@ -2914,7 +2914,7 @@ impl gpui_kit::Render for ManualBannerHost {
 /// while a bulk run is busy; Cancel always reports.
 #[gpui_kit::test]
 fn manual_banner_draws_legacy_card_and_dispatches(cx: &mut gpui_kit::TestAppContext) {
-    use easyscanlate_gpui::features::project::viewer::manual_banner::{
+    use easyscanlate::features::project::viewer::manual_banner::{
         MANUAL_BANNER_CANCEL_SELECTOR, MANUAL_BANNER_RESET_SELECTOR, MANUAL_BANNER_SELECTOR,
         MANUAL_BANNER_START_SELECTOR, MANUAL_BANNER_WIDTH,
     };
@@ -2970,7 +2970,7 @@ fn manual_banner_draws_legacy_card_and_dispatches(cx: &mut gpui_kit::TestAppCont
 /// but not Reset, as in the legacy on_press_maybe gates.
 #[gpui_kit::test]
 fn manual_banner_gates_actions(cx: &mut gpui_kit::TestAppContext) {
-    use easyscanlate_gpui::features::project::viewer::manual_banner::{
+    use easyscanlate::features::project::viewer::manual_banner::{
         MANUAL_BANNER_CANCEL_SELECTOR, MANUAL_BANNER_RESET_SELECTOR, MANUAL_BANNER_START_SELECTOR,
     };
     use gpui_kit::{Modifiers, MouseButton};
@@ -3019,7 +3019,7 @@ fn manual_banner_gates_actions(cx: &mut gpui_kit::TestAppContext) {
 /// leaves Reset available, so pending spans can be discarded.
 #[gpui_kit::test]
 fn manual_banner_blocks_start_while_busy(cx: &mut gpui_kit::TestAppContext) {
-    use easyscanlate_gpui::features::project::viewer::manual_banner::{
+    use easyscanlate::features::project::viewer::manual_banner::{
         MANUAL_BANNER_RESET_SELECTOR, MANUAL_BANNER_START_SELECTOR,
     };
     use gpui_kit::{Modifiers, MouseButton};
@@ -3092,8 +3092,8 @@ impl gpui_kit::Render for QuickActionsHost {
         window: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Self>,
     ) -> impl gpui_kit::IntoElement {
-        use easyscanlate_gpui::features::project::viewer::compare::PaneKind;
-        use easyscanlate_gpui::features::project::viewer::quick_actions::{
+        use easyscanlate::features::project::viewer::compare::PaneKind;
+        use easyscanlate::features::project::viewer::quick_actions::{
             self, QUICK_ACTIONS_INSET, QuickActions,
         };
         use gpui_kit::{ParentElement as _, Styled as _, div};
@@ -3154,7 +3154,7 @@ impl gpui_kit::Render for QuickActionsHost {
 /// its menu at the chip's right, not below it.
 #[gpui_kit::test]
 fn quick_actions_match_the_legacy_column(cx: &mut gpui_kit::TestAppContext) {
-    use easyscanlate_gpui::features::project::viewer::quick_actions::{
+    use easyscanlate::features::project::viewer::quick_actions::{
         QUICK_ACTIONS_BOTTOM_SELECTOR, QUICK_ACTIONS_CIRCLE, QUICK_ACTIONS_GAP,
         QUICK_ACTIONS_INSET, QUICK_ACTIONS_SAVE_HEIGHT, QUICK_ACTIONS_SAVE_SELECTOR,
         QUICK_ACTIONS_SAVE_WIDTH, QUICK_ACTIONS_SELECTOR, QUICK_ACTIONS_TOP_SELECTOR,
@@ -3324,8 +3324,8 @@ fn quick_actions_match_the_legacy_column(cx: &mut gpui_kit::TestAppContext) {
 /// current pane's left edge in Compare (the legacy right-pane inset).
 #[gpui_kit::test]
 fn quick_actions_hide_in_manual_and_compare_original(cx: &mut gpui_kit::TestAppContext) {
-    use easyscanlate_gpui::features::project::viewer::compare::PaneKind;
-    use easyscanlate_gpui::features::project::viewer::quick_actions::{
+    use easyscanlate::features::project::viewer::compare::PaneKind;
+    use easyscanlate::features::project::viewer::quick_actions::{
         QUICK_ACTIONS_INSET, QUICK_ACTIONS_SELECTOR, current_pane_left, visible_for,
     };
 
@@ -3419,7 +3419,7 @@ fn quick_actions_hide_in_manual_and_compare_original(cx: &mut gpui_kit::TestAppC
 #[cfg(target_os = "linux")]
 #[test]
 fn quick_actions_paint_current_pane_only() {
-    use easyscanlate_gpui::features::project::viewer::quick_actions::{
+    use easyscanlate::features::project::viewer::quick_actions::{
         QUICK_ACTIONS_CIRCLE, QUICK_ACTIONS_GAP, QUICK_ACTIONS_INSET, QUICK_ACTIONS_SAVE_HEIGHT,
         QUICK_ACTIONS_SAVE_WIDTH,
     };

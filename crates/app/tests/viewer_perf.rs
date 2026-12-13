@@ -32,12 +32,12 @@ use easyscanlate_model::{EntryId, EntryStyle, ImageId, Quad};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Bounds, Pixels, RenderImage, point, px, size};
 
-use easyscanlate_gpui::bootstrap::init_app;
-use easyscanlate_gpui::features::project::toolbar::ManualToolMode;
-use easyscanlate_gpui::features::project::viewer::element::{PageView, ViewerElement};
-use easyscanlate_gpui::features::project::viewer::state::ViewerState;
-use easyscanlate_gpui::features::project::viewer::text::EntryTextData;
-use easyscanlate_gpui::features::project::viewer::text_cache::{
+use easyscanlate::bootstrap::init_app;
+use easyscanlate::features::project::toolbar::ManualToolMode;
+use easyscanlate::features::project::viewer::element::{PageView, ViewerElement};
+use easyscanlate::features::project::viewer::state::ViewerState;
+use easyscanlate::features::project::viewer::text::EntryTextData;
+use easyscanlate::features::project::viewer::text_cache::{
     CachedText, MAX_CACHED_TEXTS, TextCache, TextCacheKey,
 };
 

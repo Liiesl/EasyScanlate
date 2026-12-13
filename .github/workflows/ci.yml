@@ -95,7 +95,7 @@ jobs:
         run: |
           set -euo pipefail
           forge check \
-            -p easyscanlate-gpui \
+            -p easyscanlate \
             -p easyscanlate-page-decode \
             -p easyscanlate-translation-session \
             -p easyscanlate-app-kit \

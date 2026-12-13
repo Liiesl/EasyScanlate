@@ -1258,18 +1258,17 @@ dismissal that the current code reimplements by hand in `shell/mod.rs`,
   aliases only). `ui` crate and its mirror features are deleted;
   features formerly propagated into `ui` (`easyscanlate-ui/ocr`…)
   disappear with it.
-- During transition (Phases 1–7) the workspace carries **two binaries**:
-  existing Iced `easyscanlate` and the GPUI `easyscanlate-gpui` package
-  under `crates/app`, sharing all kept crates. `default-members` points at
-  `crates/app`, so Cargo targets the GPUI package by default; the Iced
-  binary is built explicitly with `-p easyscanlate`. Iced binary is
-  deleted at Phase 8 parity. Both binaries can
-  coexist because kept crates never depend on a toolkit — verify no
-  Iced type leaks into `model/settings/mmtl/translation/engine-pool`
-  during Phase 2 cleanup (known leaks today: `ui/src/loaded.rs` and
-  `decode.rs` define the page types both binaries would need — they
-  move into `project` feature / a shared `page-cache` module inside
-  the GPUI app, *not* into kept crates).
+- The workspace carries **two binaries**: the GPUI `easyscanlate`
+  package under `crates/app` (default) and the Iced reference
+  `easyscanlate-iced` root package, sharing all kept crates.
+  `default-members` points at `crates/app`, so Cargo targets the GPUI
+  package by default; the Iced reference is built explicitly with
+  `-p easyscanlate-iced`. Both binaries can coexist because kept crates
+  never depend on a toolkit — verify no Iced type leaks into
+  `model/settings/mmtl/translation/engine-pool` during cleanup (known
+  leaks today: `ui/src/loaded.rs` and `decode.rs` define the page types
+  both binaries would need — they move into `project` feature / a shared
+  `page-cache` module inside the GPUI app, *not* into kept crates).
 - Packaging: Velopack flow unchanged (it ships the exe). **`build.rs`
   moves with the binary package:** root `build.rs` (winres icon +
   comctl32-v6 manifest that rfd's TaskDialog needs) belongs to the root

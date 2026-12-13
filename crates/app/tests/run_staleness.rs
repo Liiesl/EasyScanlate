@@ -40,7 +40,7 @@ fn default_features(text: &str) -> String {
 }
 
 fn run_binary(args: &[&str]) -> Output {
-    let exe = env!("CARGO_BIN_EXE_easyscanlate-gpui");
+    let exe = env!("CARGO_BIN_EXE_easyscanlate");
     Command::new(exe)
         .args(args)
         .output()
@@ -58,6 +58,7 @@ fn gpui_default_features_enable_every_switchable_subsystem() {
         "\"inpaint\"",
         "\"ocr\"",
         "\"styling\"",
+        "\"directml\"",
     ] {
         assert!(
             defaults.contains(feature),
@@ -71,7 +72,7 @@ fn engine_features_forward_to_the_pool() {
     // The shell forwards each engine switch to the pool, and the project feature crate carries
     // the engine-gated code that consumes it.
     let text = manifest();
-    for feature in ["ocr", "segment", "styling", "inpaint"] {
+    for feature in ["ocr", "segment", "styling", "inpaint", "directml"] {
         let pool = format!("\"easyscanlate-engine-pool/{feature}\"");
         let project = format!("\"easyscanlate-project/{feature}\"");
         assert!(
@@ -102,19 +103,26 @@ fn test_ui_feature_is_empty_and_pool_defaults_are_off() {
 }
 
 #[test]
-fn translation_and_directml_have_no_gpui_switch() {
-    // Documented mapping gaps (runs/availability.rs): legacy
-    // root declares both; the GPUI binary links translation
-    // unconditionally and never forwards directml. Pin the
-    // absence so adding a switch is a deliberate matrix change.
+fn translation_has_no_gpui_switch_and_directml_does() {
+    // runs/availability.rs mapping: the GPUI binary links
+    // translation unconditionally, and directml is a real
+    // forwarded switch (default-on in crates/app).
     let text = manifest();
     assert!(
         !text.contains("\ntranslation ="),
         "GPUI app must not grow a translation feature silently"
     );
     assert!(
-        !text.contains("\ndirectml ="),
-        "GPUI app must not grow a directml feature silently"
+        text.contains("\ndirectml ="),
+        "GPUI app declares the directml switch"
+    );
+    assert!(
+        text.contains("\"easyscanlate-engine-pool/directml\""),
+        "directml forwarding reaches the engine pool"
+    );
+    assert!(
+        text.contains("\"easyscanlate-project/directml\""),
+        "directml forwarding reaches the project availability matrix"
     );
     let legacy = default_features(&workspace_manifest());
     assert!(

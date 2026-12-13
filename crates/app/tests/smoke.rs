@@ -2,7 +2,7 @@
 //! section 15: application smoke tests for complete workflows).
 //!
 //! These are black-box integration tests: they run the built
-//! `easyscanlate-gpui` binary through its pre-window fast paths
+//! `easyscanlate` binary through its pre-window fast paths
 //! (CLI flags, headless JSON) and never open a window, so they
 //! pass in the headless CI jobs. The fake-tab proof ("the smoke
 //! test opens the fake tab") lives at the lower layers the guide
@@ -17,8 +17,8 @@
 //! issue; never run these during agent verification):
 //!
 //! ```text
-//! cargo test -p easyscanlate-gpui --features test-ui
-//! cargo run -p easyscanlate-gpui --features test-ui
+//! cargo test -p easyscanlate --features test-ui
+//! cargo run -p easyscanlate --features test-ui
 //! ```
 //!
 //! The `test-ui` feature is empty: it links no
@@ -34,7 +34,7 @@ use std::process::{Command, Output};
 /// The binary path comes from Cargo (`CARGO_BIN_EXE_<name>` for
 /// the package's `[[bin]]` target).
 fn run_binary(args: &[&str]) -> Output {
-    let exe = env!("CARGO_BIN_EXE_easyscanlate-gpui");
+    let exe = env!("CARGO_BIN_EXE_easyscanlate");
     Command::new(exe)
         .args(args)
         .output()
@@ -51,7 +51,7 @@ fn stdout(output: &Output) -> String {
 /// real, non-empty executable artifact.
 #[test]
 fn second_binary_is_built() {
-    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_easyscanlate-gpui"));
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_easyscanlate"));
     assert!(exe.is_file(), "GPUI binary exists at {exe:?}");
     let len = std::fs::metadata(exe).expect("binary metadata").len();
     assert!(len > 0, "GPUI binary is non-empty");

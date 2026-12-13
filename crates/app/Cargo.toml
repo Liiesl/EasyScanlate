@@ -1,5 +1,5 @@
 [package]
-name = "easyscanlate-gpui"
+name = "easyscanlate"
 version.workspace = true
 edition.workspace = true
 rust-version = "1.100"
@@ -7,7 +7,7 @@ publish = false
 build = "build.rs"
 
 [[bin]]
-name = "easyscanlate-gpui"
+name = "easyscanlate"
 path = "src/main.rs"
 
 # Subsystem switches mirror the legacy root package (`updates`,
@@ -16,7 +16,7 @@ path = "src/main.rs"
 # them. Both optional deps are Windows-target-only, so a default
 # (feature-on) build on Linux still compiles the stub paths.
 [features]
-default = ["file-assoc", "updates", "models", "segment", "inpaint", "ocr", "styling"]
+default = ["file-assoc", "updates", "models", "segment", "inpaint", "ocr", "styling", "directml"]
 # Engine-backed inpaint runs (features/project/runs/inpaint.rs, issue
 # #152): the pool's inpaint engines (all five backends) linked into
 # the GPUI binary. Lean builds (`--no-default-features --features
@@ -51,6 +51,11 @@ ocr = ["easyscanlate-engine-pool/ocr", "easyscanlate-project/ocr", "easyscanlate
 # feature (easyscanlate-styling Engine) for the pipeline's
 # real classifier closure. Lazy at dispatch like segment.
 styling = ["easyscanlate-engine-pool/styling", "easyscanlate-project/styling"]
+# DirectML execution provider for the OCR/segment/inpaint engines,
+# forwarded through the pool and reflected in the project's build
+# availability matrix. Default-on for Windows; ort's
+# lax-feature-matching lets Linux CI fall back to the CPU runtime.
+directml = ["easyscanlate-engine-pool/directml", "easyscanlate-project/directml"]
 
 [dependencies]
 gpui-kit = { workspace = true }

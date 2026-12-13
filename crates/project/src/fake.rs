@@ -11,8 +11,8 @@
 //! Dev command (documented for UI iteration; verification stays CI-only per the issue):
 //!
 //! ```text
-//! cargo run -p easyscanlate-gpui --features test-ui
-//! cargo test -p easyscanlate-gpui --features test-ui
+//! cargo run -p easyscanlate --features test-ui
+//! cargo test -p easyscanlate --features test-ui
 //! ```
 //!
 //! The feature is empty in `crates/app/Cargo.toml`: it turns on the shell's fake-tab host at boot
