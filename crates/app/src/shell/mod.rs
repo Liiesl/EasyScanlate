@@ -2598,7 +2598,7 @@ impl Render for AppShell {
             .size_full()
             // The same Root surface fill the surface plugin applies: the
             // aurora base normally, transparent while Mica supplies the
-            // backdrop. Component tokens stay opaque.
+            // backdrop. Component surfaces keep their own Mica-tinted tokens.
             .bg(self::theme::window_surface_fill(cx))
             .text_color(cx.theme().foreground)
             // Tab-bar keyboard context (issues #90/#122): the tracked

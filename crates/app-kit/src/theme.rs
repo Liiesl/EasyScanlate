@@ -56,8 +56,10 @@
 //! and the aurora colors are applied in a second `Theme::update`, because `change` reloads the
 //! registered stock theme for the mode (kit `Theme::update` docs).
 
+use std::cell::Cell;
+
 use easyscanlate_settings::BackgroundStyle;
-use gpui_kit::component::{Theme, ThemeColor, ThemeMode, scroll::ScrollbarMode};
+use gpui_kit::component::{Theme, ThemeColor, ThemeMode, ThemeToken, scroll::ScrollbarMode};
 use gpui_kit::*;
 
 /// Legacy `scale.rs` bounds for `ui_font_size`.
@@ -125,14 +127,54 @@ const ALIGN_GUIDE_RGBA: [u8; 4] = [255, 45, 120, 255];
 /// (`TOOLBAR_BG`/`TOOLBAR_HOVER_BG`), so the chip reads on the page in both theme modes (VW-05).
 const VIEWER_CHIP_TEXT_RGBA: [u8; 4] = [215, 220, 235, 255];
 
+/// Which surface treatment the palette helpers should produce for this UI thread. Set by
+/// `apply_aurora_theme`; the palette helpers below are context-free and are also called directly
+/// by feature views, so they read this thread-local instead of taking a context.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SurfaceMode {
+    #[default]
+    Aurora,
+    /// Dark Mica: the material is close to the dark panel palette, so surfaces can drop further.
+    MicaDark,
+    /// Light Mica: the panels are dark cards on a light backdrop, so keep more body for contrast.
+    MicaLight,
+}
+
+impl SurfaceMode {
+    fn is_mica(self) -> bool {
+        self != Self::Aurora
+    }
+
+    fn alpha(self, alpha: u8) -> u8 {
+        match self {
+            Self::Aurora => alpha,
+            Self::MicaDark => ((alpha as u16 * 2) / 3) as u8,
+            Self::MicaLight => ((alpha as u16 * 7) / 8) as u8,
+        }
+    }
+}
+
+thread_local! {
+    static SURFACE_MODE: Cell<SurfaceMode> = const { Cell::new(SurfaceMode::Aurora) };
+}
+
+/// A surface color: the legacy bytes in Aurora, the same hue at a reduced alpha under Mica.
+fn surface_color(rgba: [u8; 4], mode: SurfaceMode) -> Hsla {
+    hsla([rgba[0], rgba[1], rgba[2], mode.alpha(rgba[3])])
+}
+
+fn surface(rgba: [u8; 4]) -> Hsla {
+    surface_color(rgba, SURFACE_MODE.with(|mode| mode.get()))
+}
+
 /// Card/sidebar surface over the aurora backdrop.
 pub fn panel_bg() -> Hsla {
-    hsla(PANEL_BG_RGBA)
+    surface(PANEL_BG_RGBA)
 }
 
 /// New Project source summary card surface.
 pub fn summary_bg() -> Hsla {
-    hsla(SUMMARY_BG_RGBA)
+    surface(SUMMARY_BG_RGBA)
 }
 
 /// Iced `INPUT_BG`: #141419, the unfilled input/segmented surface (ui/src/segmented.rs:19). The
@@ -144,7 +186,7 @@ const LANGUAGE_PILL_ACTIVE_RGBA: [u8; 4] = [90, 60, 160, 64];
 
 /// Unfilled input/segmented fill.
 pub fn input_bg() -> Hsla {
-    hsla(INPUT_BG_RGBA)
+    surface(INPUT_BG_RGBA)
 }
 
 /// Active Original language pill fill (Iced lang_pill, NP-05).
@@ -154,22 +196,22 @@ pub fn language_pill_active_bg() -> Hsla {
 
 /// Raised button fill (legacy `button_style` hover/active family).
 pub fn panel_hover() -> Hsla {
-    hsla(PANEL_HOVER_RGBA)
+    surface(PANEL_HOVER_RGBA)
 }
 
 /// Pressed button fill.
 pub fn panel_pressed() -> Hsla {
-    hsla(PANEL_PRESSED_RGBA)
+    surface(PANEL_PRESSED_RGBA)
 }
 
 /// Selected sidebar item / table row.
 pub fn selected_bg() -> Hsla {
-    hsla(SELECTED_BG_RGBA)
+    surface(SELECTED_BG_RGBA)
 }
 
 /// Table header bar.
 pub fn header_bg() -> Hsla {
-    hsla(HEADER_BG_RGBA)
+    surface(HEADER_BG_RGBA)
 }
 
 /// Primary text on a panel.
@@ -339,27 +381,27 @@ const LAYER_SELECTED_BG_RGBA: [u8; 4] = [52, 58, 76, 178];
 
 /// Results row's inner text box.
 pub fn panel_field_bg() -> Hsla {
-    hsla(PANEL_FIELD_BG_RGBA)
+    surface(PANEL_FIELD_BG_RGBA)
 }
 
 /// Layers list inset behind the rows.
 pub fn layer_inner_bg() -> Hsla {
-    hsla(LAYER_INNER_BG_RGBA)
+    surface(LAYER_INNER_BG_RGBA)
 }
 
 /// Unselected inpaint-layer row.
 pub fn layer_row_bg() -> Hsla {
-    hsla(LAYER_ROW_BG_RGBA)
+    surface(LAYER_ROW_BG_RGBA)
 }
 
 /// Inpaint-layer row while its layer is globally hidden.
 pub fn layer_row_dimmed() -> Hsla {
-    hsla(LAYER_ROW_DIMMED_RGBA)
+    surface(LAYER_ROW_DIMMED_RGBA)
 }
 
 /// Selected inpaint-layer row.
 pub fn layer_selected_bg() -> Hsla {
-    hsla(LAYER_SELECTED_BG_RGBA)
+    surface(LAYER_SELECTED_BG_RGBA)
 }
 
 /// Achromatic fallback accents (legacy `accent.rs`): sky blue in dark mode, darkened sky in light
@@ -763,9 +805,38 @@ fn text_selection(accent: [u8; 4]) -> Hsla {
 // Theme application
 // ---------------------------------------------------------------------------
 
+/// Shared component surface alpha under Mica: dialogs, sheets and accordions keep their hue but
+/// let the material show through. Dark Mica can be more transparent because the dark panels already
+/// sit close to the material; light Mica keeps more body so the dark cards stay readable.
+const MICA_DARK_COMPONENT_ALPHA: f32 = 0.55;
+const MICA_LIGHT_COMPONENT_ALPHA: f32 = 0.78;
+/// Popover/menu surface alpha under Mica: a little more body so text menus stay crisp.
+const MICA_DARK_POPOVER_ALPHA: f32 = 0.68;
+const MICA_LIGHT_POPOVER_ALPHA: f32 = 0.88;
+
+fn mica_component_alpha(is_dark: bool) -> f32 {
+    if is_dark {
+        MICA_DARK_COMPONENT_ALPHA
+    } else {
+        MICA_LIGHT_COMPONENT_ALPHA
+    }
+}
+
+fn mica_popover_alpha(is_dark: bool) -> f32 {
+    if is_dark {
+        MICA_DARK_POPOVER_ALPHA
+    } else {
+        MICA_LIGHT_POPOVER_ALPHA
+    }
+}
+
+fn mica_component_token(base: Hsla, is_dark: bool) -> ThemeToken {
+    ThemeToken::new(base, base.opacity(mica_component_alpha(is_dark)).into())
+}
+
 /// The window surface fill for a background style. Aurora paints the opaque aurora base under the
 /// cached raster; Mica leaves the Root frame transparent so DWM's material shows through, while
-/// every component surface keeps its own opaque theme token.
+/// component surfaces keep their own Mica-tinted theme tokens.
 fn window_surface_fill_for(base: Hsla, material: BackgroundStyle) -> Fill {
     if material.effective() == BackgroundStyle::Mica {
         transparent_black().into()
@@ -782,8 +853,8 @@ pub fn window_surface_fill(cx: &App) -> Fill {
 }
 
 /// The material behind the app, mirrored from the last applied settings snapshot. Kept outside the
-/// component `Theme` so making the Root frame transparent never turns opaque component surfaces
-/// (dialogs, sheets, tabs) transparent with it.
+/// component `Theme` so the Root frame can be fully transparent in Mica while component surfaces
+/// keep their own Mica-tinted (not fully transparent) theme tokens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct WindowMaterial(BackgroundStyle);
 
@@ -842,6 +913,17 @@ pub fn window_background_appearance(style: BackgroundStyle) -> WindowBackgroundA
 /// function only edits colors and the base font size. It resets to the stock palette for the mode
 /// first, then applies the aurora-derived roles from the module mapping table.
 pub fn apply_aurora_theme(theme: &mut Theme, settings: &AuroraSettings) {
+    // Context-free palette helpers (panel_bg and friends) read this on the UI thread.
+    let surface_mode = if settings.is_mica() {
+        if settings.is_dark {
+            SurfaceMode::MicaDark
+        } else {
+            SurfaceMode::MicaLight
+        }
+    } else {
+        SurfaceMode::Aurora
+    };
+    SURFACE_MODE.with(|mode| mode.set(surface_mode));
     let stock = if settings.is_dark {
         ThemeColor::dark()
     } else {
@@ -870,6 +952,15 @@ pub fn apply_aurora_theme(theme: &mut Theme, settings: &AuroraSettings) {
     // not aurora-tinted cards. Only the backdrop and the title strip
     // carry the aurora base.
     theme.background = base_h;
+    // Kit component surfaces (dialogs, sheets, accordions, menus) sit above the Root frame. In
+    // Mica mode they keep the aurora base hue with a translucent background; Aurora stays opaque.
+    if settings.is_mica() {
+        theme.tokens.background = mica_component_token(base_h, settings.is_dark);
+        theme.popover = base_h.opacity(mica_popover_alpha(settings.is_dark));
+        theme.accordion = base_h.opacity(mica_component_alpha(settings.is_dark));
+    } else {
+        theme.tokens.background = ThemeToken::new(base_h, base_h.into());
+    }
     theme.group_box = panel_bg();
     theme.sidebar = panel_bg();
     theme.status_bar = panel_bg();
@@ -991,7 +1082,7 @@ pub fn apply_aurora_theme(theme: &mut Theme, settings: &AuroraSettings) {
 /// applied.
 pub fn sync_theme(cx: &mut App, settings: &AuroraSettings) -> AuroraSettings {
     // Mirror the material beside the theme: the Root surface plugin and the shell root read it,
-    // while component surfaces continue to read their opaque `Theme` tokens.
+    // while component surfaces continue to read their own `Theme` tokens.
     cx.set_global(WindowMaterial(settings.background_style.effective()));
     let desired_mode = settings.theme_mode();
     if Theme::global(cx).mode != desired_mode {
@@ -1018,20 +1109,21 @@ mod tests {
     use gpui_kit::component::scroll::Scrollbar;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        Context, Fill, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Render,
-        ScrollHandle, StatefulInteractiveElement as _, Styled as _, TestAppContext,
-        VisualTestContext, Window, WindowBackgroundAppearance, div, point, px, size,
-        transparent_black,
+        Background, Context, Fill, InteractiveElement as _, IntoElement, Modifiers,
+        ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
+        TestAppContext, VisualTestContext, Window, WindowBackgroundAppearance, div, point, px,
+        size, transparent_black,
     };
 
     use crate::theme::{
         AuroraSchema, AuroraSettings, FALLBACK_ACCENT_DARK, FALLBACK_ACCENT_LIGHT,
-        INNER_CARD_BG_RGBA, INNER_CARD_BORDER_RGBA, INPUT_BG_RGBA, TAB_INACTIVE_LIGHT_RGBA,
-        TAB_INACTIVE_RGBA, TEXT_LABEL, TEXT_SMALL, aurora_accent_color, aurora_accent_hover_color,
-        aurora_base_color, aurora_label_color, clamped_font_size, color_to_hsv, design_rems,
-        dialog_overlay, dialog_overlay_alpha, generate_aurora_palette, hsla, hsv_to_color,
-        input_bg, parse_hex_color, row_hover, sync_theme, text_selection,
-        window_background_appearance, window_material, window_surface_fill_for,
+        INNER_CARD_BG_RGBA, INNER_CARD_BORDER_RGBA, INPUT_BG_RGBA, MICA_DARK_COMPONENT_ALPHA,
+        MICA_LIGHT_COMPONENT_ALPHA, SurfaceMode, TAB_INACTIVE_LIGHT_RGBA, TAB_INACTIVE_RGBA,
+        TEXT_LABEL, TEXT_SMALL, aurora_accent_color, aurora_accent_hover_color, aurora_base_color,
+        aurora_label_color, clamped_font_size, color_to_hsv, design_rems, dialog_overlay,
+        dialog_overlay_alpha, generate_aurora_palette, hsla, hsv_to_color, input_bg,
+        mica_component_token, parse_hex_color, row_hover, surface_color, sync_theme,
+        text_selection, window_background_appearance, window_material, window_surface_fill_for,
     };
 
     fn luminance(color: [u8; 4]) -> f32 {
@@ -1274,6 +1366,57 @@ mod tests {
     }
 
     #[test]
+    fn mica_surfaces_keep_their_hue_with_reduced_alpha() {
+        // A panel byte fixture: legacy 70% slate.
+        let rgba = [34, 36, 44, 178];
+        let aurora = surface_color(rgba, SurfaceMode::Aurora);
+        assert_eq!(aurora, hsla(rgba));
+
+        let dark = surface_color(rgba, SurfaceMode::MicaDark);
+        assert_eq!(
+            (dark.h, dark.s, dark.l),
+            (aurora.h, aurora.s, aurora.l),
+            "Mica changes only the surface alpha"
+        );
+        assert!(
+            dark.a < aurora.a * 0.75,
+            "dark Mica panels are clearly more transparent: {} vs {}",
+            dark.a,
+            aurora.a
+        );
+
+        let light = surface_color(rgba, SurfaceMode::MicaLight);
+        assert_eq!((light.h, light.s, light.l), (aurora.h, aurora.s, aurora.l));
+        assert!(
+            light.a < aurora.a && light.a > dark.a,
+            "light Mica keeps more body for contrast: {} between {} and {}",
+            light.a,
+            dark.a,
+            aurora.a
+        );
+        assert!(
+            (light.a - aurora.a * 7.0 / 8.0).abs() < 0.005,
+            "light Mica scales to 7/8 alpha: {}",
+            light.a
+        );
+
+        let base = hsla([12, 20, 40, 255]);
+        let dark_component = mica_component_token(base, true);
+        assert_eq!(dark_component.color, base, "the semantic base stays opaque");
+        assert_eq!(
+            dark_component.background,
+            Background::from(base.opacity(MICA_DARK_COMPONENT_ALPHA)),
+            "dark dialogs/sheets read the more transparent component surface"
+        );
+        let light_component = mica_component_token(base, false);
+        assert_eq!(
+            light_component.background,
+            Background::from(base.opacity(MICA_LIGHT_COMPONENT_ALPHA)),
+            "light dialogs/sheets keep more body"
+        );
+    }
+
+    #[test]
     fn window_surface_is_transparent_only_for_supported_mica() {
         use easyscanlate_settings::BackgroundStyle;
 
@@ -1322,6 +1465,8 @@ mod tests {
                 BackgroundStyle::Aurora
             };
             assert_eq!(window_material(cx), expected);
+            // Restore the thread-local palette for the rest of this thread's work.
+            sync_theme(cx, &aurora);
         });
     }
 
