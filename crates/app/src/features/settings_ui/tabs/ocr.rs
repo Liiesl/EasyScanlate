@@ -68,6 +68,17 @@
 //!   engine fall back at OCR start; the visible revert
 //!   is the deliberate plan-section-10.3 deviation.
 //!
+//! Build feature gate (ST-16, #446): the tab asks the
+//! shared availability matrix (#267) whether this build
+//! links the OCR subsystem. With the `ocr` feature off
+//! (crates/app/Cargo.toml) -- the `test-ui` lean build --
+//! it renders the legacy card header/helper instead of
+//! the live fields: title "OCR Engine", subtitle "Not
+//! available in this build", and "This build was made
+//! without OCR support, so these settings are
+//! unavailable." The switch is the same FeatureSet the
+//! project commands gate on, not a second cfg check.
+//!
 //! Ownership: 'OcrTab' is a retained entity owned by
 //! 'SettingsView' (constructed once there, like the
 //! search input and the New Project series picker), so
@@ -89,12 +100,14 @@ use gpui_kit::component::input::{InputEvent, InputState, NumberInput};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels,
-    Render, SharedString, Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, Rems, SharedString, Styled as _, Subscription, Window,
+    div, px,
 };
 
 use easyscanlate_settings::{OcrLanguage, Settings};
 
+use crate::features::project::runs::availability::{FeatureSet, Subsystem, availability};
 use crate::settings_state::SettingsState;
 
 use super::super::card::{card, plain_separator};
@@ -102,19 +115,35 @@ use super::super::navigation::SettingsTab;
 use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
 };
-use crate::shell::theme::TEXT_LABEL;
+use crate::shell::theme::{TEXT_LABEL, design_rems};
 
 /// Tab heading (legacy card header).
 pub(crate) const TAB_TITLE: &str = "OCR";
 /// Card subtitle (legacy wording): edits apply on the
 /// next OCR run, never mid-run.
 pub(crate) const TAB_SUBTITLE: &str = "Applies the next time you run OCR";
+/// Card subtitle in a build without the `ocr` feature
+/// (legacy `#[cfg(not(feature = "ocr"))]` card).
+pub(crate) const UNAVAILABLE_SUBTITLE: &str = "Not available in this build";
+/// Helper line in a build without the `ocr` feature
+/// (legacy wording verbatim).
+pub(crate) const UNAVAILABLE_HELPER: &str =
+    "This build was made without OCR support, so these settings are unavailable.";
+/// Debug selector for the unavailable helper line.
+pub(crate) const UNAVAILABLE_HELPER_SELECTOR: &str = "ocr-unavailable-helper";
 
 /// Width of the number/select controls (legacy fixed
 /// 80px text fields were narrow; the GPUI controls get
 /// a readable column). A named constant like the
 /// settings dialog sizes in view.rs.
 const CONTROL_WIDTH: Pixels = px(176.);
+/// Legacy fixed 160px label column (`field_row`,
+/// ui/src/settings.rs:408-416); design rems so the
+/// column scales with `ui_font_size`.
+const LABEL_WIDTH: Rems = design_rems(160.);
+/// Legacy 8px gap between the label column and the
+/// control (`row.spacing(scale::s(8.0))`).
+const ROW_GAP: Rems = design_rems(8.);
 
 /// Recognition languages in legacy pick-list order.
 const LANGUAGES: [OcrLanguage; 3] = [
@@ -405,6 +434,10 @@ fn number_input(
 /// rendering only reads the handles.
 pub(crate) struct OcrTab {
     settings: Entity<SettingsState>,
+    /// This build's subsystem switches (#267). With `ocr`
+    /// off the render is the legacy "Not available in this
+    /// build" card, not the live fields (ST-16).
+    features: FeatureSet,
     /// Global-search filter (#355); `None` renders the full
     /// tab body, `Some(query)` only the matching rows.
     search_filter: Option<String>,
@@ -506,6 +539,7 @@ impl OcrTab {
 
         Self {
             settings,
+            features: FeatureSet::current(),
             search_filter: None,
             language,
             workers,
@@ -530,6 +564,16 @@ impl OcrTab {
     /// this entity in the same frame.
     pub(crate) fn set_search_filter(&mut self, query: Option<String>) {
         self.search_filter = query;
+    }
+
+    /// Replace the build switches. Production never calls
+    /// this (features are compile-time); tests use it to
+    /// render the `test-ui` lean build's unavailable card
+    /// in the default-feature CI run.
+    #[cfg(test)]
+    pub(crate) fn set_features(&mut self, features: FeatureSet, cx: &mut Context<Self>) {
+        self.features = features;
+        cx.notify();
     }
 
     /// Whether the field `id` survives the active search
@@ -664,36 +708,18 @@ impl OcrTab {
         }
     }
 
-    /// Language row: label + helper (legacy copy) with
-    /// the select on the right.
+    /// Language row: the legacy 160px label column, then
+    /// the select, with the helper line underneath (ST-16).
     fn render_language_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .items_center()
-                    .child(div().flex_1().child("Language"))
-                    .child(
-                        div()
-                            .w(CONTROL_WIDTH)
-                            .child(
-                                Select::new(&self.language)
-                                    .small()
-                                    .accessibility_label("Language"),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(TEXT_LABEL)
-                    .text_color(muted)
-                    .child("Korean uses its dedicated model; Chinese and Japanese share the multilingual PP-OCRv6 model."),
-            )
+        field_row(
+            "ocr_language",
+            "Language",
+            Select::new(&self.language)
+                .small()
+                .accessibility_label("Language"),
+            "Korean uses its dedicated model; Chinese and Japanese share the multilingual PP-OCRv6 model.",
+            cx,
+        )
     }
 
     /// One numeric row: label + helper (legacy copy)
@@ -729,27 +755,61 @@ impl OcrTab {
                 "Images with a side longer than this (in pixels) are scaled down first. Larger values keep more detail but use more memory.",
             ),
         };
-        let muted = cx.theme().muted_foreground;
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .items_center()
-                    .child(div().flex_1().child(label))
-                    .child(
-                        div().w(CONTROL_WIDTH).child(
-                            NumberInput::new(self.input_for(field))
-                                .small()
-                                .accessibility_label(label),
-                        ),
-                    ),
-            )
-            .child(div().text_size(TEXT_LABEL).text_color(muted).child(helper))
+        field_row(
+            field.descriptor_id(),
+            label,
+            NumberInput::new(self.input_for(field))
+                .small()
+                .accessibility_label(label),
+            helper,
+            cx,
+        )
     }
+}
+
+/// One legacy form row (`field_row`, ui/src/settings.rs:408-416):
+/// a fixed 160px label column, the control immediately after it
+/// with the legacy 8px gap, and the 11px helper line underneath.
+/// The pre-ST-16 row pushed the control to the far right with
+/// `flex_1`; the aligned label/control spine is what the Iced
+/// card drew (ST-16; the cross-tab type pass is ST-08).
+fn field_row(
+    id: &'static str,
+    label: &'static str,
+    control: impl IntoElement,
+    helper: &'static str,
+    cx: &App,
+) -> impl IntoElement {
+    let muted = cx.theme().muted_foreground;
+    let row_selector = format!("{id}-row");
+    let label_selector = format!("{id}-label");
+    let control_selector = format!("{id}-control");
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(ROW_GAP)
+                .debug_selector(move || row_selector.clone())
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(LABEL_WIDTH)
+                        .debug_selector(move || label_selector.clone())
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(CONTROL_WIDTH)
+                        .debug_selector(move || control_selector.clone())
+                        .child(control),
+                ),
+        )
+        .child(div().text_size(TEXT_LABEL).text_color(muted).child(helper))
 }
 
 impl Render for OcrTab {
@@ -765,6 +825,28 @@ impl Render for OcrTab {
                     .gap_1()
                     .child(div().text_xl().child(TAB_TITLE))
                     .child(div().text_size(TEXT_LABEL).text_color(muted).child(TAB_SUBTITLE)),
+            );
+        }
+        // ST-16: the legacy `#[cfg(not(feature = "ocr"))]` card.
+        // A build without the OCR subsystem (the lean `test-ui`
+        // build) reports it through the shared availability matrix
+        // and draws the header/helper instead of dead controls.
+        if !availability(self.features, Subsystem::Ocr).is_available() {
+            return body.child(
+                card(
+                    "ocr-engine-card",
+                    IconName::ScanSearch,
+                    "OCR Engine",
+                    UNAVAILABLE_SUBTITLE,
+                    cx,
+                )
+                .child(
+                    div()
+                        .debug_selector(|| UNAVAILABLE_HELPER_SELECTOR.to_string())
+                        .text_size(TEXT_LABEL)
+                        .text_color(muted)
+                        .child(UNAVAILABLE_HELPER),
+                ),
             );
         }
         // Visual parity ST-07: the legacy OCR fields live in one
@@ -1138,5 +1220,80 @@ mod tests {
         // Restore the process store to the default.
         select(vcx, OcrLanguage::Korean);
         assert_eq!(persisted(vcx, &settings).ocr_language, OcrLanguage::Korean);
+    }
+
+    /// ST-16 (#446): the rows keep Iced's form spine -- a fixed
+    /// 160px label column with the control immediately after it
+    /// -- instead of a `flex_1` label and a far-right 176px
+    /// control (ui/src/settings.rs:408-416).
+    #[gpui_kit::test]
+    fn form_rows_keep_the_legacy_label_column_and_left_control(cx: &mut TestAppContext) {
+        let (_tab, _settings, vcx) = setup(cx, Settings::default());
+        vcx.update(|window, cx| window.render_frame(cx));
+        // Directly mounted tabs use GPUI's default rem, not the
+        // app's 12pt Root; convert the 160px design column.
+        let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
+        let expected_label = rem * 160.0 / 12.0;
+        for id in ["ocr_language", "ocr_workers", "ocr_max_side_len"] {
+            let row_selector: &'static str =
+                Box::leak(format!("{id}-row").into_boxed_str());
+            let label_selector: &'static str =
+                Box::leak(format!("{id}-label").into_boxed_str());
+            let control_selector: &'static str =
+                Box::leak(format!("{id}-control").into_boxed_str());
+            let row = vcx
+                .debug_bounds(row_selector)
+                .unwrap_or_else(|| panic!("{id} form row is missing"));
+            let label = vcx
+                .debug_bounds(label_selector)
+                .unwrap_or_else(|| panic!("{id} label column is missing"));
+            let control = vcx
+                .debug_bounds(control_selector)
+                .unwrap_or_else(|| panic!("{id} control is missing"));
+            assert!(
+                (f32::from(label.size.width) - expected_label).abs() <= 1.0,
+                "{id} label column is not the legacy 160px: {:?} vs {expected_label}",
+                label.size
+            );
+            let label_right = f32::from(label.origin.x) + f32::from(label.size.width);
+            let control_left = f32::from(control.origin.x);
+            assert!(
+                control_left >= label_right,
+                "{id} control must follow the label column: {control_left} vs {label_right}"
+            );
+            let row_mid = f32::from(row.origin.x) + f32::from(row.size.width) / 2.0;
+            assert!(
+                control_left < row_mid,
+                "{id} control is right-aligned again: {control_left} vs row middle {row_mid}"
+            );
+        }
+    }
+
+    /// ST-16 (#446): an OCR-off build draws the legacy
+    /// "Not available in this build" card and no live rows; the
+    /// normal build draws the rows and no placeholder.
+    #[gpui_kit::test]
+    fn ocr_off_build_draws_the_legacy_unavailable_card(cx: &mut TestAppContext) {
+        let (tab, _settings, vcx) = setup(cx, Settings::default());
+        let set_ocr = |vcx: &mut VisualTestContext, enabled: bool| {
+            vcx.update(|_window, cx| {
+                let mut features = FeatureSet::ALL_ON;
+                features.ocr = enabled;
+                tab.update(cx, |tab, cx| tab.set_features(features, cx));
+            });
+            vcx.update(|window, cx| window.render_frame(cx));
+        };
+
+        set_ocr(vcx, true);
+        assert!(vcx.debug_bounds("ocr-engine-card").is_some());
+        assert!(vcx.debug_bounds("ocr_language-row").is_some());
+        assert!(vcx.debug_bounds(UNAVAILABLE_HELPER_SELECTOR).is_none());
+
+        set_ocr(vcx, false);
+        assert!(vcx.debug_bounds("ocr-engine-card").is_some());
+        assert!(vcx.debug_bounds("ocr-engine-card-subtitle").is_some());
+        assert!(vcx.debug_bounds(UNAVAILABLE_HELPER_SELECTOR).is_some());
+        assert!(vcx.debug_bounds("ocr_language-row").is_none());
+        assert!(vcx.debug_bounds("ocr_workers-row").is_none());
     }
 }
