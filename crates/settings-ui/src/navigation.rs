@@ -63,6 +63,7 @@ impl SettingsNavigation {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::assets::IconName;
     
     use super::{SettingsNavigation, SettingsTab};
 
