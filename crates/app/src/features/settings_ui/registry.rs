@@ -61,8 +61,6 @@ pub(crate) enum ControlKind {
     /// Numeric entry validated on commit (legacy 'NumberInput'
     /// and the raw-string numeric fields parsed at use).
     NumberInput,
-    /// Continuous numeric choice (plan section 8.5 forms).
-    Slider,
     /// Free-text entry (provider ids, labels, paths typed in).
     TextInput,
     /// Filesystem path entry (advanced paths, #116).
