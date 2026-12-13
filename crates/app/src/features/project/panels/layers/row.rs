@@ -36,6 +36,21 @@
 //! the same panel-global visibility dims the thumbnail and
 //! title, and the header switch is the one toggle
 //! (controlled value, coding-guides).
+//!
+//! Text wrapping (LY-08, #405): the legacy row lets the
+//! title/subtitle wrap to the width left by the actions
+//! instead of truncating them. The VirtualList needs each
+//! row's height up front (gpui-guide/base/virtual-list.md),
+//! so the panel measures the wrapped line counts at the
+//! row's real width with the same text system the row lays
+//! out with, exactly like the Results rows (#377): a narrow
+//! Dock or a long page name grows the row instead of
+//! clipping the text. The text keeps Iced's default
+//! `LineHeight::Relative(1.3)`, so the 3.5 rem card rhythm
+//! and the measured wrapped lines use the same leading. An
+//! unselected row keeps Iced's trailing ellipsis affordance,
+//! and selecting it swaps that icon for the Delete/Repaint
+//! actions.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -72,8 +87,41 @@ pub(crate) type LayerDeleteHandler =
 pub(crate) type LayerRepaintHandler =
     Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// Uniform row height in rem units (see row_height).
+/// Minimum row height in rem units (see row_height). A row
+/// with one-line title and subtitle keeps the Iced card
+/// rhythm; a row whose text wraps grows past it.
 const ROW_HEIGHT_REM: f32 = 3.5;
+
+/// Row vertical padding at the 12pt design size: Iced
+/// `scale::s(6.0)`.
+const ROW_PAD_Y: f32 = 6.0;
+/// Row horizontal padding at the 12pt design size: Iced
+/// `scale::s(8.0)`.
+const ROW_PAD_X: f32 = 8.0;
+/// Eye column width: Iced `scale::s(16.0)`.
+const EYE_WIDTH: f32 = 16.0;
+/// Gap between row children: Iced `row.spacing(scale::s(8.0))`.
+const ROW_GAP: f32 = 8.0;
+/// Title type role: Iced `scale::s(11.0)`.
+const TITLE_SIZE: f32 = 11.0;
+/// Subtitle type role: Iced `scale::s(10.0)`.
+const SUBTITLE_SIZE: f32 = 10.0;
+/// Gap between the title and subtitle lines: Iced
+/// `column.spacing(scale::s(1.0))`.
+const TITLE_GAP: f32 = 1.0;
+/// Line height of the title/subtitle: Iced's default
+/// `LineHeight::Relative(1.3)` (iced_core::text). The row's
+/// 3.5 rem card rhythm was authored against this leading, so
+/// the wrapped-line measurement and the painted text share it.
+const TEXT_LINE_HEIGHT: f32 = 1.3;
+/// Unselected-row ellipsis icon: Iced
+/// `scale::s(14.0)` (`Icon::EllipsisVertical`).
+const ELLIPSIS_SIZE: f32 = 14.0;
+/// Edge of one selected-row action button: the kit's xsmall
+/// icon button is `size_5()`, i.e. 1.25 rem. The measurement
+/// below reserves the same width the Delete/Repaint wrappers
+/// occupy, so a selected row wraps exactly where it paints.
+const ACTION_BUTTON_REMS: f32 = 1.25;
 
 /// Thumbnail edge at the 12pt design size: Iced
 /// `scale::s(28.0)` (ui/src/panel/inpaint.rs:126).
@@ -122,6 +170,13 @@ pub(crate) fn layer_subtitle_selector(id: InpaintId) -> String {
     format!("layer-subtitle-{}", id.0)
 }
 
+/// Stable debug selector for an unselected row's trailing
+/// ellipsis affordance (Iced's `Icon::EllipsisVertical`;
+/// LY-08).
+pub(crate) fn layer_ellipsis_selector(id: InpaintId) -> String {
+    format!("layer-ellipsis-{}", id.0)
+}
+
 /// Stable debug selector for a row's Delete button wrapper,
 /// derived from the same InpaintId.
 pub(crate) fn layer_delete_selector(id: InpaintId) -> String {
@@ -147,14 +202,102 @@ pub(crate) fn layer_thumb_placeholder_selector(id: InpaintId) -> String {
     format!("layer-thumb-placeholder-{}", id.0)
 }
 
-/// Uniform row height at the given rem size: vertical padding
-/// (py_2, 1 rem total) + title line (text_sm leading, 1.25 rem)
-/// + gap_1 (0.25 rem) + subtitle line (text_xs leading, 1 rem)
-/// = 3.5 rem. Keyed by `rem` so application zoom re-measures
-/// instead of clipping (coding-guides: cached layout must
-/// include window.rem_size() in its key).
-pub(crate) fn row_height(rem: Pixels) -> Pixels {
-    px(f32::from(rem) * ROW_HEIGHT_REM)
+/// A design size in pixels at the window's current rem size
+/// (Iced `scale::s(base) = base * font_size / 12`).
+fn design_px(base: f32, rem: Pixels) -> Pixels {
+    design_rems(base).to_pixels(rem)
+}
+
+/// Line height GPUI gives text at `font_size` with the row's
+/// `TEXT_LINE_HEIGHT` refinement, converted exactly like the
+/// text element's measurement (gpui `TextMeasure`): the
+/// relative leading against the font size, pixel-snapped
+/// against the window scale factor.
+fn text_line_height(font_size: Pixels, window: &Window) -> Pixels {
+    window.pixel_snap(font_size * TEXT_LINE_HEIGHT)
+}
+
+/// Wrapped line count of `text` at `font_size`, wrapping at
+/// `width` exactly like the row's text element (normal white
+/// space). Explicit newlines always start a new line; empty
+/// text is one (empty) line. Shaping failures fall back to the
+/// explicit newline count, which never overflows a row.
+fn wrapped_line_count(
+    window: &mut Window,
+    text: &str,
+    font_size: Pixels,
+    width: Pixels,
+) -> usize {
+    let style = window.text_style();
+    let run = style.to_run(text.len());
+    window
+        .text_system()
+        .shape_text(SharedString::from(text), font_size, &[run], Some(width), None)
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries().len() + 1)
+                .sum::<usize>()
+                .max(1)
+        })
+        .unwrap_or_else(|_| text.split('\n').count().max(1))
+}
+
+/// Width left for the title/subtitle column at `list_width`:
+/// the row's horizontal padding, eye, thumbnail, trailing
+/// actions, and the children gaps subtracted, mirroring the
+/// element tree in `LayerRow::render`. Selected rows carry two
+/// xsmall action buttons where unselected rows carry the 14px
+/// ellipsis, so the same patch wraps differently once selected -
+/// exactly like the legacy row, whose action group takes the
+/// space of the ellipsis.
+fn text_width(list_width: Pixels, rem: Pixels, selected: bool) -> Pixels {
+    let gaps = if selected { 4.0 } else { 3.0 };
+    let actions = if selected {
+        rems(ACTION_BUTTON_REMS).to_pixels(rem) * 2.0
+    } else {
+        design_px(ELLIPSIS_SIZE, rem)
+    };
+    (list_width
+        - design_px(ROW_PAD_X, rem) * 2.0
+        - design_px(EYE_WIDTH, rem)
+        - design_px(THUMB_EDGE_PX, rem)
+        - actions
+        - design_px(ROW_GAP, rem) * gaps)
+        .max(px(1.0))
+}
+
+/// Height of one row at `list_width`: the row's vertical
+/// padding plus the taller of the text column and the
+/// thumbnail, never below the 3.5 rem card rhythm. The title
+/// and subtitle line counts are measured by the same text
+/// system at the same width the row paints with (LY-08, #405;
+/// the Results row measurement, #377), so wrapped text grows
+/// the row instead of truncating. The panel keys its size-table
+/// cache by row count, rem size, measured list width, and the
+/// selection (action widths), so a Dock resize, zoom, or
+/// selection re-measures instead of clipping.
+pub(crate) fn row_height(
+    window: &mut Window,
+    data: &LayerRowData,
+    list_width: Pixels,
+    selected: bool,
+) -> Pixels {
+    let rem = window.rem_size();
+    let title_size = design_px(TITLE_SIZE, rem);
+    let subtitle_size = design_px(SUBTITLE_SIZE, rem);
+    let title_line_height = text_line_height(title_size, window);
+    let subtitle_line_height = text_line_height(subtitle_size, window);
+    let width = text_width(list_width, rem, selected);
+    let title_lines = wrapped_line_count(window, data.title.as_str(), title_size, width);
+    let subtitle_lines =
+        wrapped_line_count(window, data.subtitle.as_str(), subtitle_size, width);
+    let text_height = title_line_height * title_lines as f32
+        + design_px(TITLE_GAP, rem)
+        + subtitle_line_height * subtitle_lines as f32;
+    let content_height = text_height.max(design_px(THUMB_EDGE_PX, rem));
+    (design_px(ROW_PAD_Y, rem) * 2.0 + content_height)
+        .max(px(f32::from(rem) * ROW_HEIGHT_REM))
 }
 
 /// One patch's snapshot row, retained by the panel across
@@ -315,6 +458,7 @@ impl RenderOnce for LayerRow {
         };
         let title_selector = layer_title_selector(id);
         let subtitle_selector = layer_subtitle_selector(id);
+        let ellipsis_selector = layer_ellipsis_selector(id);
         let thumb_image_selector = layer_thumb_image_selector(id);
         let thumb_placeholder_selector = layer_thumb_placeholder_selector(id);
         let thumbnail = self.thumbnail;
@@ -399,17 +543,17 @@ impl RenderOnce for LayerRow {
                     .child(
                         div()
                             .debug_selector(move || title_selector.clone())
-                            .text_size(design_rems(11.0))
+                            .text_size(design_rems(TITLE_SIZE))
+                            .line_height(relative(TEXT_LINE_HEIGHT))
                             .text_color(title_color)
-                            .truncate()
                             .child(self.data.title.clone()),
                     )
                     .child(
                         div()
                             .debug_selector(move || subtitle_selector.clone())
-                            .text_size(design_rems(10.0))
+                            .text_size(design_rems(SUBTITLE_SIZE))
+                            .line_height(relative(TEXT_LINE_HEIGHT))
                             .text_color(subtitle_color)
-                            .truncate()
                             .child(self.data.subtitle.clone()),
                     ),
             );
@@ -427,6 +571,10 @@ impl RenderOnce for LayerRow {
                 .child(
                     div()
                         .debug_selector(move || delete_selector.clone())
+                        // The measured row reserves exactly this
+                        // button's xsmall edge (ACTION_BUTTON_REMS);
+                        // shrink-to-fit would invalidate the wrap.
+                        .flex_none()
                         // The action owns presses inside it: keep the
                         // row's select/deselect toggle from seeing the
                         // press that activates Delete (the legacy row's
@@ -450,6 +598,7 @@ impl RenderOnce for LayerRow {
                 .child(
                     div()
                         .debug_selector(move || repaint_selector.clone())
+                        .flex_none()
                         // Same press ownership as Delete: activating
                         // Repaint must not toggle the row selection
                         // (the legacy buttons captured clicks before
@@ -470,6 +619,23 @@ impl RenderOnce for LayerRow {
                                 }),
                         ),
                 );
+        } else {
+            // Legacy unselected row: a muted EllipsisVertical
+            // affordance takes the action slot (LY-08). Selecting
+            // the row swaps it for Delete/Repaint, as in Iced.
+            row = row.child(
+                div()
+                    .debug_selector(move || ellipsis_selector.clone())
+                    .flex_none()
+                    .w(design_rems(ELLIPSIS_SIZE))
+                    .h(design_rems(ELLIPSIS_SIZE))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(design_rems(ELLIPSIS_SIZE))
+                    .text_color(theme.muted_foreground)
+                    .child(IconName::EllipsisVertical),
+            );
         }
         row
     }
@@ -482,9 +648,27 @@ mod tests {
     use super::{
         LayerRowData, THUMB_BORDER, THUMB_EDGE_PX, THUMB_IMAGE_BG, THUMB_PLACEHOLDER_BG,
         THUMB_PLACEHOLDER_HIDDEN_BG, THUMB_RADIUS_PX, layer_delete_selector,
-        layer_repaint_selector, layer_row_selector, row_height, thumbnail_opacity,
+        layer_ellipsis_selector, layer_repaint_selector, layer_row_selector, row_height,
+        thumbnail_opacity, wrapped_line_count,
     };
-    use gpui_kit::{Pixels, px};
+    use gpui_kit::{
+        Context, IntoElement, Render, TestAppContext, VisualTestContext, Window, div, px,
+    };
+
+    /// Minimal host so a test owns a real window (text system and
+    /// rem size); the row measurement is window-scoped.
+    struct Host;
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    fn host(cx: &mut TestAppContext) -> VisualTestContext {
+        let (_host, vcx) = cx.add_window_view(|_, _| Host);
+        vcx.clone()
+    }
 
     #[test]
     fn title_and_subtitle_keep_the_legacy_formats() {
@@ -542,17 +726,86 @@ mod tests {
         );
     }
 
-    #[test]
-    fn row_height_scales_with_rem() {
-        let rem = px(16.);
-        let base: Pixels = row_height(rem);
-        assert!((f32::from(base) - 56.0).abs() < 0.01, "3.5 rem at 16px");
-        let zoomed: Pixels = row_height(px(20.));
-        assert!(
-            f32::from(zoomed) > f32::from(base),
-            "zoomed rem re-measures taller"
-        );
-        assert!((f32::from(zoomed) - 70.0).abs() < 0.01);
+    /// LY-08 (#405): wrapping is measured by the text system at
+    /// the row's real width, so a long title/subtitle grows the
+    /// card exactly like the legacy row instead of truncating.
+    #[gpui_kit::test]
+    fn row_height_measures_wrapped_text_at_the_list_width(cx: &mut TestAppContext) {
+        let mut vcx = host(cx);
+        vcx.update(|window, _cx| {
+            window.set_rem_size(px(12.0));
+            let short = LayerRowData::new(
+                InpaintId(1),
+                1,
+                "p.png".to_string(),
+                [0.0, 0.0, 1.0, 1.0],
+            );
+            let long = LayerRowData::new(
+                InpaintId(2),
+                1,
+                "a very long scan name that must wrap ".repeat(3),
+                [0.0, 0.0, 1.0, 1.0],
+            );
+            // A one-line row keeps at least the 3.5 rem card
+            // rhythm (GPUI's default line box needs a little
+            // more, exactly as the row paints).
+            let wide = px(600.0);
+            let short_wide = row_height(window, &short, wide, false);
+            assert!(
+                f32::from(short_wide) >= 42.0 - 0.01,
+                "at least 3.5 rem at the 12px base: {short_wide}"
+            );
+            // The long subtitle wraps and the row grows.
+            let long_wide = row_height(window, &long, wide, false);
+            assert!(
+                f32::from(long_wide) > f32::from(short_wide) + 1.0,
+                "the wrapped row is taller: {long_wide} vs {short_wide}"
+            );
+            // A narrow list wraps sooner than a wide one.
+            let narrow = px(160.0);
+            let long_narrow = row_height(window, &long, narrow, false);
+            assert!(
+                f32::from(long_narrow) > f32::from(long_wide),
+                "the narrow row wraps more: {long_narrow} vs {long_wide}"
+            );
+            // Selected rows reserve two xsmall buttons instead of
+            // the ellipsis, so their text column is narrower.
+            let short_narrow_unselected = row_height(window, &short, narrow, false);
+            let short_narrow_selected = row_height(window, &short, narrow, true);
+            assert!(
+                f32::from(short_narrow_selected) >= f32::from(short_narrow_unselected),
+                "the action row never measures shorter"
+            );
+            // The measurement is rem-keyed, like the panel cache.
+            window.set_rem_size(px(24.0));
+            let zoomed = row_height(window, &short, wide, false);
+            assert!(
+                (f32::from(zoomed) - 2.0 * f32::from(short_wide)).abs() <= 1.0,
+                "24px base doubles the 12px card: {zoomed} vs {short_wide}"
+            );
+        });
+    }
+
+    /// The wrapping measure counts soft wraps and explicit
+    /// newlines; empty text is still one line.
+    #[gpui_kit::test]
+    fn wrapped_line_count_measures_wrapping_and_newlines(cx: &mut TestAppContext) {
+        let mut vcx = host(cx);
+        vcx.update(|window, _cx| {
+            window.set_rem_size(px(12.0));
+            let size = px(12.0);
+            let wide = px(600.0);
+            assert_eq!(wrapped_line_count(window, "", size, wide), 1);
+            assert_eq!(wrapped_line_count(window, "short", size, wide), 1);
+            assert_eq!(wrapped_line_count(window, "a\nb", size, wide), 2);
+            assert_eq!(wrapped_line_count(window, "a\n\nb", size, wide), 3);
+            let narrow = px(40.0);
+            assert!(
+                wrapped_line_count(window, "wrapping text", size, narrow)
+                    > wrapped_line_count(window, "wrapping text", size, wide),
+                "narrow rows wrap sooner"
+            );
+        });
     }
 
     #[test]
@@ -565,6 +818,10 @@ mod tests {
         assert_eq!(layer_row_selector(InpaintId(7)), "layer-row-7");
         assert_eq!(layer_delete_selector(InpaintId(7)), "layer-delete-7");
         assert_eq!(layer_repaint_selector(InpaintId(7)), "layer-repaint-7");
+        assert_eq!(
+            layer_ellipsis_selector(InpaintId(7)),
+            "layer-ellipsis-7"
+        );
         assert_eq!(
             layer_row_selector(InpaintId(7)),
             layer_row_selector(InpaintId(7))
