@@ -68,12 +68,20 @@ fn gpui_default_features_enable_every_switchable_subsystem() {
 
 #[test]
 fn engine_features_forward_to_the_pool() {
-    // Each engine switch is exactly the pool forwarding line, so
-    // disabling it removes the engine crate from the graph.
+    // The shell forwards each engine switch to the pool, and the project feature crate carries
+    // the engine-gated code that consumes it.
     let text = manifest();
     for feature in ["ocr", "segment", "styling", "inpaint"] {
-        let line = format!("{feature} = [\"easyscanlate-engine-pool/{feature}\"]");
-        assert!(text.contains(&line), "forwarding line present: {line}");
+        let pool = format!("\"easyscanlate-engine-pool/{feature}\"");
+        let project = format!("\"easyscanlate-project/{feature}\"");
+        assert!(
+            text.contains(&pool),
+            "the shell still forwards {feature} to the engine pool"
+        );
+        assert!(
+            text.contains(&project),
+            "the project feature crate carries the {feature} engine code"
+        );
     }
 }
 
