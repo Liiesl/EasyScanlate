@@ -87,6 +87,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn write_settings_commits_once_and_skips_noops(cx: &mut TestAppContext) {
+        let _store_guard = crate::STORE_LOCK.lock().expect("store test lock");
         // Committed writes persist through the process-wide
         // store; restore it afterwards like the tab tests do.
         let original = easyscanlate_settings::get(|s| s.clone());

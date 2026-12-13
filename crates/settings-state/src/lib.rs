@@ -285,6 +285,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn update_if_changed_skips_noops_and_commits_changes_once(cx: &mut TestAppContext) {
+        let _store_guard = crate::STORE_LOCK.lock().expect("store test lock");
         // A committed change persists through the process-wide
         // store; restore it afterwards like the tab tests do.
         let original = easyscanlate_settings::get(|s| s.clone());
@@ -412,3 +413,8 @@ pub mod write;
 
 pub use tab::SettingsTab;
 pub use write::{SettingsWriteOutcome, write_settings};
+
+/// Serializes the two settings-state tests that mutate the process-wide persisted store: they
+/// run in the same crate test binary and must not interleave their save/restore windows.
+#[cfg(test)]
+pub(crate) static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
