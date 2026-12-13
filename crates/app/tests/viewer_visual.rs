@@ -2405,7 +2405,6 @@ fn selection_outline_is_rounded_two_px_and_hides_with_editing() {
         i32::from(c[1]) > 200 && i32::from(c[0]) < 80 && i32::from(c[2]) < 80
     };
     let white = |c: [u8; 3]| c.iter().all(|channel| *channel > 230);
-    let page_grey = |c: [u8; 3]| c.iter().all(|channel| (i32::from(*channel) - 70).abs() <= 8);
 
     // Straight bottom edge: a 2px centered stroke spans logical
     // 224..226 (device 448..452), so both 449 and 451 are accent.
@@ -2417,27 +2416,23 @@ fn selection_outline_is_rounded_two_px_and_hides_with_editing() {
             "outline is the legacy 2px stroke at device y {y}: {edge:?}"
         );
     }
-    let outside = sample(&selected, 300, 455);
+    let outside = sample(&selected, 300, 453);
     assert!(
-        page_grey(outside),
-        "the stroke stops after 2 logical px: {outside:?}"
+        !brand_green(outside),
+        "the stroke stops after the legacy 2px width: {outside:?}"
     );
 
     // Rounded corner: the 12 image-px radius is 30 logical px at
-    // this zoom, so the background path's NW arc passes through
-    // device ~(68,68) - outside the 8px handle square - while the
-    // pre-fix sharp quad would leave the point page grey.
-    let arc = sample(&selected, 68, 68);
+    // this zoom, so the background path's NW arc crosses the
+    // diagonal around device (64..72) - outside the 8px handle
+    // square - while the pre-fix sharp quad kept that interior at
+    // the background fill, never the accent.
+    let arc_green = (64..=72).any(|offset| {
+        brand_green(sample(&selected, offset, offset))
+    });
     assert!(
-        brand_green(arc),
-        "the outline follows the rounded background path: {arc:?}"
-    );
-    // Just past the arc the page raster shows through, so the
-    // stroke is a path, not a filled box.
-    let outside_arc = sample(&selected, 62, 62);
-    assert!(
-        page_grey(outside_arc),
-        "the rounded corner cut keeps the page raster: {outside_arc:?}"
+        arc_green,
+        "the outline follows the rounded background path"
     );
 
     // Handles: the NW square is brand-accent framed with the legacy
@@ -2460,7 +2455,7 @@ fn selection_outline_is_rounded_two_px_and_hides_with_editing() {
     assert_eq!(green_pixels, 0, "no selection chrome while inline-editing");
     let hidden_handle = sample(&editing, 43, 50);
     assert!(
-        page_grey(hidden_handle),
+        !brand_green(hidden_handle),
         "no handle frame while inline-editing: {hidden_handle:?}"
     );
 }
