@@ -54,7 +54,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogId;
+use gpui_kit::component::dialog::{DialogEntrance, DialogId};
 use gpui_kit::component::input::{Input, InputEvent};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::{
@@ -479,7 +479,8 @@ impl SettingsView {
             // ST-03: resize with the viewport instead of asking for
             // a fixed 860x600 card (kit caps it at the window margin).
             let viewport = window.viewport_size();
-            dlg.title("Settings")
+            dlg.entrance(DialogEntrance::Fade)
+                .title("Settings")
                 .w(viewport.width * SETTINGS_DIALOG_FRACTION)
                 .h(viewport.height * SETTINGS_DIALOG_FRACTION)
                 .centered()
@@ -1623,15 +1624,15 @@ mod tests {
     /// outside the opening size.
     ///
     /// SH-08 (#329) rides the same opening: the kit Root paints the one modal backdrop from the
-    /// theme's `overlay` role, recorded as the accepted deviation (P8 audit section 4). Pin the
-    /// role, the single layer and the full-window coverage, title/tab strip included, so the depth
-    /// cannot drift silently.
+    /// theme's `overlay` role, which `apply_aurora_theme` sets to the app's own darker dialog scrim
+    /// (`dialog_overlay`; the stock kit 20%/5% is too faint). Pin the role, the single layer and the
+    /// full-window coverage, title/tab strip included, so the depth cannot drift silently.
     #[gpui_kit::test]
     fn root_dialog_takes_legacy_modal_fraction_and_sidebar_scale(cx: &mut TestAppContext) {
         cx.update(|cx| {
             easyscanlate_app_kit::init_app(cx);
-            // Read the resting geometry: the default entrance slides
-            // the surface down from the window top.
+            // Read the resting geometry: the dialog fades in place, and
+            // reduced motion shows the final frame immediately.
             cx.set_reduce_motion(true);
         });
         let opening = cx.update(|cx| {
@@ -1645,10 +1646,10 @@ mod tests {
 
         vcx.update(|window, cx| window.render_frame(cx));
         click_selector(&mut vcx, "host-open-settings");
-        // The default SlideDown entrance scales the centered top
-        // offset by its progress; draw, park, and draw again so the
-        // presence animation settles before the geometry is read
-        // (same sequence as the New Project geometry test).
+        // The entrance (fade) still runs on the test clock; draw, park,
+        // and draw again so the presence animation settles before the
+        // geometry is read (same sequence as the New Project geometry
+        // test).
         vcx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
         vcx.update(|window, cx| window.render_frame(cx));
@@ -1688,21 +1689,22 @@ mod tests {
         );
 
         // SH-08 (#329): the kit Root paints exactly one modal
-        // backdrop from the theme's `overlay` role (the accepted
-        // deviation recorded in the P8 audit), and it spans the
-        // whole window, title/tab strip included. Iced instead
-        // dimmed per overlay at 40/45/55/70% and kept a live title
-        // bar under a visual-only strip; the kit Root owns the
+        // backdrop from the theme's `overlay` role -- the app darkens
+        // it to its dialog scrim (legacy Iced dimmed at 40/45/55/70%;
+        // the stock kit 20%/5% is too faint) -- and it spans the whole
+        // window, title/tab strip included. The kit Root owns the one
         // layer and exposes no per-dialog depth.
         let (scrim_fill, scrim_alpha, scrim_is_dark): (gpui_kit::Background, f32, bool) = vcx
             .update(|_window, cx| {
                 let theme = gpui_kit::component::Theme::global(cx);
                 (theme.overlay.into(), theme.overlay.a, theme.is_dark())
             });
-        let recorded_alpha = if scrim_is_dark { 0.20 } else { 0.05 };
+        let recorded_alpha = f32::from(easyscanlate_app_kit::theme::dialog_overlay_alpha(
+            scrim_is_dark,
+        )) / 255.0;
         assert!(
             (scrim_alpha - recorded_alpha).abs() <= 0.005,
-            "the recorded scrim depth is the kit overlay role: {scrim_alpha} vs {recorded_alpha}"
+            "the scrim depth is the app dialog overlay role: {scrim_alpha} vs {recorded_alpha}"
         );
         let scrims = vcx.update(|window, _cx| {
             window
@@ -1831,7 +1833,7 @@ mod tests {
 
         vcx.update(|window, cx| window.render_frame(cx));
         click_selector(&mut vcx, "host-open-settings");
-        // Let the SlideDown entrance settle (the ST-03 sequence).
+        // Let the dialog entrance settle (the ST-03 sequence).
         for _ in 0..3 {
             cx.run_until_parked();
             vcx.update(|window, cx| window.render_frame(cx));
@@ -1945,7 +1947,7 @@ mod tests {
 
         vcx.update(|window, cx| window.render_frame(cx));
         click_selector(&mut vcx, "host-open-settings");
-        // Settle the SlideDown entrance (the ST-03 sequence).
+        // Settle the dialog entrance (the ST-03 sequence).
         for _ in 0..3 {
             cx.run_until_parked();
             vcx.update(|window, cx| window.render_frame(cx));
@@ -2374,7 +2376,7 @@ mod tests {
         vcx.simulate_resize(size(px(900.), px(500.)));
         vcx.update(|window, cx| window.render_frame(cx));
         click_selector(&mut vcx, "host-open-settings");
-        // Settle the SlideDown entrance (the ST-03 sequence).
+        // Settle the dialog entrance (the ST-03 sequence).
         for _ in 0..3 {
             cx.run_until_parked();
             vcx.update(|window, cx| window.render_frame(cx));

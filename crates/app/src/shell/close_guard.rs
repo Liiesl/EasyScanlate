@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogFooter, DialogId};
+use gpui_kit::component::dialog::{DialogEntrance, DialogFooter, DialogId};
 use gpui_kit::*;
 
 use super::tab_bar::DocumentTabId;
@@ -296,7 +296,8 @@ pub(crate) fn show_close_dialog(
         }
         let for_ok = shell_for_ok.clone();
         let for_cancel = shell_for_cancel.clone();
-        dlg.title(title)
+        dlg.entrance(DialogEntrance::Fade)
+            .title(title)
             .w(px(440.))
             .centered()
             // Iced routes a press on the dim layer to TabCloseCancel
@@ -421,7 +422,8 @@ pub(crate) fn show_autosave_dialog(
         let shell_later = shell_for_builder.clone();
         let for_ok = shell_for_ok.clone();
         let for_cancel = shell_for_cancel.clone();
-        dlg.title(title)
+        dlg.entrance(DialogEntrance::Fade)
+            .title(title)
             .w(px(440.))
             .centered()
             .overlay_closable(true)

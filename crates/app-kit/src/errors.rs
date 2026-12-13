@@ -34,7 +34,7 @@ use std::rc::Rc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogFooter, DialogId};
+use gpui_kit::component::dialog::{DialogEntrance, DialogFooter, DialogId};
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::{
     AnyWindowHandle, App, ClipboardItem, InteractiveElement as _, ParentElement as _, SharedString,
@@ -355,6 +355,7 @@ fn show_error_impl(
             .debug_selector(|| ERROR_MESSAGE_SELECTOR.to_string())
             .child(body);
         alert
+            .entrance(DialogEntrance::Fade)
             .icon(error_icon)
             .title(spec_for_builder.title.clone())
             .width(px(480.))

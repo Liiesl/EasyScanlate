@@ -41,7 +41,7 @@ use gpui_kit::base::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogId;
+use gpui_kit::component::dialog::{DialogEntrance, DialogId};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::{
@@ -518,7 +518,8 @@ impl ManageModelsDialog {
                 search_input.read(cx).focus_handle(cx).focus(window, cx);
             }
             let for_cancel = dialog_for_cancel.clone();
-            dlg.title("Manage Models")
+            dlg.entrance(DialogEntrance::Fade)
+                .title("Manage Models")
                 .w(MANAGE_MODELS_DIALOG_WIDTH)
                 .h(MANAGE_MODELS_DIALOG_HEIGHT)
                 .centered()

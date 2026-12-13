@@ -38,7 +38,7 @@ use std::cell::Cell;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogId;
+use gpui_kit::component::dialog::{DialogEntrance, DialogId};
 use gpui_kit::component::input::{Input, InputContentType, InputEvent, InputState};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
@@ -393,7 +393,8 @@ impl ConnectDialog {
                 first_field.read(cx).focus_handle(cx).focus(window, cx);
             }
             let for_cancel = dialog_for_cancel.clone();
-            dlg.title(title.clone())
+            dlg.entrance(DialogEntrance::Fade)
+                .title(title.clone())
                 .w(CONNECT_DIALOG_WIDTH)
                 .h(CONNECT_DIALOG_HEIGHT)
                 .centered()

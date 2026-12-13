@@ -43,7 +43,7 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogId;
+use gpui_kit::component::dialog::{DialogEntrance, DialogId};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths,
@@ -429,7 +429,8 @@ impl NewProjectDialog {
             // (new_project.rs:19-20,624-626). Size and placement
             // are dialog props, so they apply on every rebuild;
             // the surface radius/border stay on the kit tokens.
-            dlg.title("New project")
+            dlg.entrance(DialogEntrance::Fade)
+                .title("New project")
                 .w(NEW_PROJECT_DIALOG_WIDTH)
                 .h(NEW_PROJECT_DIALOG_HEIGHT)
                 .centered()
@@ -1708,7 +1709,7 @@ mod tests {
         cx.update(|cx| {
             easyscanlate_app_kit::init_app(cx);
             // The card must rest at its centered position before
-            // the geometry assertions; the entrance slides down.
+            // the geometry assertions; the entrance fades in place.
             cx.set_reduce_motion(true);
         });
         let opening = cx.update(|cx| {
@@ -1816,7 +1817,7 @@ mod tests {
         cx.update(|cx| {
             easyscanlate_app_kit::init_app(cx);
             // The card must rest at its centered position before
-            // the geometry assertions; the entrance slides down.
+            // the geometry assertions; the entrance fades in place.
             cx.set_reduce_motion(true);
         });
         let opening = cx.update(|cx| {
@@ -1916,7 +1917,7 @@ mod tests {
         cx.update(|cx| {
             easyscanlate_app_kit::init_app(cx);
             // The card must rest at its centered position before the
-            // geometry assertions; the entrance slides down.
+            // geometry assertions; the entrance fades in place.
             cx.set_reduce_motion(true);
         });
         let opening = cx.update(|cx| {

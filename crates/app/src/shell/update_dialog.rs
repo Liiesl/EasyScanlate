@@ -26,7 +26,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogFooter, DialogId};
+use gpui_kit::component::dialog::{DialogEntrance, DialogFooter, DialogId};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::*;
@@ -372,7 +372,8 @@ pub(crate) fn show_update_dialog(
         let for_ok = flow_for_ok.clone();
         let ok_phase = primary_phase.clone();
         let for_cancel = flow_for_cancel.clone();
-        dlg.title("Update available")
+        dlg.entrance(DialogEntrance::Fade)
+            .title("Update available")
             .w(px(UPDATE_W))
             .h(px(UPDATE_H))
             .centered()

@@ -35,6 +35,10 @@
 //! Everything else (foreground, borders, danger/success/info/warning, secondary, popover, table,
 //! ...) keeps the stock GPUI light/dark palette for the active mode, matching the legacy Iced theme
 //! which started from `Palette::DARK`/`Palette::LIGHT` and only overrode the aurora-derived roles.
+//! The dialog `overlay` scrim is the one non-aurora role this module also sets: the stock kit depth
+//! (20% dark / 5% light) is too faint behind a popup panel, so [`dialog_overlay`] owns the darker
+//! app scrim.
+//!
 //! Starting each sync from the stock palette also makes re-syncs idempotent: no stale aurora tint
 //! survives a color, schema, or mode change.
 //!
@@ -205,6 +209,28 @@ const SPLASH_DIM_RGBA: [u8; 4] = [0, 0, 0, 115];
 /// Blocking dim behind the project-open splash card.
 pub fn splash_dim() -> Hsla {
     hsla(SPLASH_DIM_RGBA)
+}
+
+/// Dialog backdrop alpha (black): 35% in dark mode, 12% in light mode.
+///
+/// The kit's stock `overlay` role is 20%/5%; that is too faint over the aurora backdrop and the
+/// fixed panel palette, so the non-panel area around a popup reads as live instead of blocked.
+/// Both values stay black so the aurora tint underneath keeps its hue while only the depth changes.
+const DIALOG_OVERLAY_ALPHA_DARK: u8 = 89;
+const DIALOG_OVERLAY_ALPHA_LIGHT: u8 = 31;
+
+/// Alpha byte of the black scrim behind app dialogs, by mode.
+pub const fn dialog_overlay_alpha(is_dark: bool) -> u8 {
+    if is_dark {
+        DIALOG_OVERLAY_ALPHA_DARK
+    } else {
+        DIALOG_OVERLAY_ALPHA_LIGHT
+    }
+}
+
+/// Black scrim behind app dialogs (the `overlay` theme role the Root paints).
+pub fn dialog_overlay(is_dark: bool) -> Hsla {
+    hsla([0, 0, 0, dialog_overlay_alpha(is_dark)])
 }
 
 /// Iced loading splash status text: rgb(148, 163, 184).
@@ -735,6 +761,9 @@ pub fn apply_aurora_theme(theme: &mut Theme, settings: &AuroraSettings) {
         ThemeColor::light()
     };
     theme.colors = *stock;
+    // Popup panels fade in over a scrim the app owns: the stock kit overlay is
+    // too faint around a dialog, so every Root-hosted dialog gets this depth.
+    theme.overlay = dialog_overlay(settings.is_dark);
 
     let blobs = generate_aurora_palette(
         settings.color,
@@ -909,8 +938,8 @@ mod tests {
         INNER_CARD_BG_RGBA, INNER_CARD_BORDER_RGBA, INPUT_BG_RGBA, TAB_INACTIVE_LIGHT_RGBA,
         TAB_INACTIVE_RGBA, TEXT_LABEL, TEXT_SMALL, aurora_accent_color, aurora_accent_hover_color,
         aurora_base_color, aurora_label_color, clamped_font_size, color_to_hsv, design_rems,
-        generate_aurora_palette, hsla, hsv_to_color, input_bg, parse_hex_color, row_hover,
-        sync_theme, text_selection,
+        dialog_overlay, dialog_overlay_alpha, generate_aurora_palette, hsla, hsv_to_color,
+        input_bg, parse_hex_color, row_hover, sync_theme, text_selection,
     };
 
     fn luminance(color: [u8; 4]) -> f32 {
@@ -947,6 +976,20 @@ mod tests {
         assert!(settings.is_dark);
         assert_eq!(settings.schema, AuroraSchema::Analogous);
         assert_eq!(settings.ui_font_size, 12);
+    }
+
+    /// The dialog scrim is the app's depth, not the kit stock 20%/5%: popups must dim the
+    /// non-panel area in both modes, and the splash/export overlays keep their own 45%.
+    #[test]
+    fn dialog_scrim_pins_the_app_depth() {
+        assert_eq!(dialog_overlay_alpha(true), 89, "35% black dark-mode scrim");
+        assert_eq!(
+            dialog_overlay_alpha(false),
+            31,
+            "12% black light-mode scrim"
+        );
+        assert!((dialog_overlay(true).a - 89.0 / 255.0).abs() < 0.005);
+        assert!((dialog_overlay(false).a - 31.0 / 255.0).abs() < 0.005);
     }
 
     /// Acceptance (ON-04, #350): the inner card keeps the legacy 6% white fill and 8% white
