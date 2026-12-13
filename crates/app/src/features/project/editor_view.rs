@@ -5351,6 +5351,9 @@ mod tests {
         let delete_selector = static_selector(layer_delete_selector(patch));
         click_selector(&mut vcx, row_selector);
         redraw(&mut vcx);
+        let dbg_row = vcx.debug_bounds(row_selector).expect("row drawn");
+        let dbg_delete = vcx.debug_bounds(delete_selector).expect("delete drawn");
+        eprintln!("LY08DBG2 row={dbg_row:?} delete={dbg_delete:?}");
         click_selector(&mut vcx, delete_selector);
         redraw(&mut vcx);
 
@@ -6009,6 +6012,9 @@ mod tests {
         );
         click_selector(&mut vcx, row_selector);
         redraw(&mut vcx);
+        let dbg_row = vcx.debug_bounds(row_selector).expect("row drawn");
+        let dbg_repaint = vcx.debug_bounds(repaint_selector).expect("repaint drawn");
+        eprintln!("LY08DBG row={dbg_row:?} repaint={dbg_repaint:?}");
         click_selector(&mut vcx, repaint_selector);
         redraw(&mut vcx);
 
