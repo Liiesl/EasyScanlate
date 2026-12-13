@@ -30,6 +30,7 @@ use easyscanlate_model::EntryStyle;
 // plain circle for the empty scroll hint.
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::*;
 
@@ -52,6 +53,16 @@ const ADD_GLYPH_SCALE: f32 = 0.5;
 /// Context-menu labels (legacy `preset_menu`).
 const MENU_REPLACE: &str = "Replace with current style";
 const MENU_REMOVE: &str = "Remove preset";
+
+/// Height reserved under the two tile rows for the horizontal
+/// scrollbar (legacy `presets_grid` reserved
+/// `scale::s(PRESET_SIDE * 2 + 4 + 10)` for iced's embedded bar).
+const SCROLLBAR_GUTTER: f32 = 10.0;
+
+/// Debug selector for the strip's horizontal scrollbar overlay
+/// (SP-11: iced wraps the two-row grid in an embedded horizontal
+/// scrollable, so its bar is visible whenever the presets overflow).
+pub(crate) const PRESETS_SCROLLBAR_SELECTOR: &str = "styling-presets-scrollbar";
 
 /// Stable debug selector for one preset tile, by slot index.
 pub(crate) fn preset_tile_selector(index: usize) -> String {
@@ -322,15 +333,33 @@ impl RenderOnce for PresetsGrid {
                     .child("Presets"),
             )
             .child(
+                // Iced's `presets_grid` scrolls the two-row strip in an
+                // embedded horizontal scrollable. The kit paints its
+                // scrollbar as an overlay, so the strip reserves iced's
+                // 10px gutter below the tiles and pins the bar there.
                 div()
-                    .id("styling-presets-scroll")
-                    .debug_selector(|| "styling-presets-scroll".to_string())
-                    .flex()
-                    .flex_row()
-                    .gap(px(4.0))
-                    .overflow_x_scroll()
-                    .track_scroll(&self.scroll_handle)
-                    .children(columns),
+                    .relative()
+                    .h(px(TILE_SIDE * 2.0 + 4.0 + SCROLLBAR_GUTTER))
+                    .child(
+                        div()
+                            .id("styling-presets-scroll")
+                            .debug_selector(|| "styling-presets-scroll".to_string())
+                            .w_full()
+                            .h(px(TILE_SIDE * 2.0 + 4.0))
+                            .flex()
+                            .flex_row()
+                            .gap(px(4.0))
+                            .overflow_x_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            .children(columns),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .debug_selector(|| PRESETS_SCROLLBAR_SELECTOR.to_string())
+                            .child(Scrollbar::horizontal(&self.scroll_handle)),
+                    ),
             )
     }
 }
