@@ -1,30 +1,24 @@
-//! Periodic autosave write/check/recover/discard for the GPUI
-//! editor (issue #123, plan sections 3.3 and 6.3).
+//! Periodic autosave write/check/recover/discard for the GPUI editor (issue
+//! #123, plan sections 3.3 and 6.3).
 //!
-//! Toolkit-free port of the legacy 'src/app/autosave.rs' delta
-//! format (format unchanged, no new policy): centrally under
-//! 'config_dir()/autosave/<stem>__<hash>/' (sibling to the
-//! settings file, never next to the '.mmtl'):
+//! Toolkit-free port of the legacy 'src/app/autosave.rs' delta format (format unchanged, no new
+//! policy): centrally under 'config_dir()/autosave/<stem>__<hash>/' (sibling to the settings file,
+//! never next to the '.mmtl'):
 //! - 'project.xml' - current in-memory 'Project' serialization
 //! - 'inpaint/<file>.png' + 'inpaint_manifest.json' - current
-//!   inpaint layers (the unsaved delta; sources NOT copied)
+//! inpaint layers (the unsaved delta; sources NOT copied)
 //! - 'meta.toml' - mmtl_path/saved_at_unix/source_mtime_unix/
-//!   app_version/project_id, written last so torn writes are
-//!   ignored by the reader
+//! app_version/project_id, written last so torn writes are ignored by the reader
 //!
-//! Recovery: when a project finishes loading clean, the shell
-//! checks (off-thread) for a fresher autosave and prompts.
-//! Load merges the autosaved XML onto the just-loaded images
-//! (paths remapped 1:1 by id) and decodes the manifest PNGs so
-//! the shell can restore those inpaint layers into the
-//! PageCache; Discard deletes the dir; manual save clears it.
-//! Autosave never clears 'dirty' (crash recovery, not a save -
-//! legacy parity).
+//! Recovery: when a project finishes loading clean, the shell checks (off-thread) for a fresher
+//! autosave and prompts. Load merges the autosaved XML onto the just-loaded images (paths remapped
+//! 1:1 by id) and decodes the manifest PNGs so the shell can restore those inpaint layers into the
+//! PageCache; Discard deletes the dir; manual save clears it. Autosave never clears 'dirty' (crash
+//! recovery, not a save - legacy parity).
 //!
-//! Threading: every function here is blocking filesystem work;
-//! callers run them on the background executor with owned
-//! snapshots. The '_in_root' variants root the store at an
-//! explicit directory so tests never touch the real config dir.
+//! Threading: every function here is blocking filesystem work; callers run them on the background
+//! executor with owned snapshots. The '_in_root' variants root the store at an explicit directory
+//! so tests never touch the real config dir.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -40,16 +34,15 @@ struct InpaintManifestEntry {
     bounds: [f32; 4],
 }
 
-/// On-disk 'meta.toml' for one project's autosave dir (legacy
-/// field layout, byte-compatible readers on both binaries).
+/// On-disk 'meta.toml' for one project's autosave dir (legacy field layout, byte-compatible readers
+/// on both binaries).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct AutosaveMeta {
     pub(crate) mmtl_path: String,
     pub(crate) saved_at_unix: i64,
     pub(crate) source_mtime_unix: Option<i64>,
     pub(crate) app_version: String,
-    /// Stable project identity; None for backups written
-    /// before ids existed.
+    /// Stable project identity; None for backups written before ids existed.
     #[serde(default)]
     pub(crate) project_id: Option<String>,
 }
@@ -77,8 +70,8 @@ fn source_mtime_unix(mmtl_path: &Path) -> Option<i64> {
         .map(|d| d.as_secs() as i64)
 }
 
-/// Format unix seconds as 'YYYY-MM-DD HH:MM:SS UTC' without
-/// extra deps (legacy 'format_saved_at' parity).
+/// Format unix seconds as 'YYYY-MM-DD HH:MM:SS UTC' without extra deps (legacy 'format_saved_at'
+/// parity).
 pub(crate) fn format_saved_at(unix: i64) -> String {
     if unix <= 0 {
         return "unknown time".to_string();
@@ -101,12 +94,10 @@ pub(crate) fn format_saved_at(unix: i64) -> String {
     format!("{year:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02} UTC")
 }
 
-/// Pure throttle (plan section 6.3: legacy 'handle_tick' logic
-/// kept as a pure function): an enabled interval has elapsed
-/// since the last attempt for a dirty, pathed, not-busy tab.
-/// Loading/exporting/running are the caller's busy inputs
-/// (legacy skipped them so a half-mutated project is never
-/// snapshotted mid-frame).
+/// Pure throttle (plan section 6.3: legacy 'handle_tick' logic kept as a pure function): an enabled
+/// interval has elapsed since the last attempt for a dirty, pathed, not-busy tab.
+/// Loading/exporting/running are the caller's busy inputs (legacy skipped them so a half-mutated
+/// project is never snapshotted mid-frame).
 pub(crate) fn should_autosave(
     enabled: bool,
     now_unix: i64,
@@ -119,9 +110,8 @@ pub(crate) fn should_autosave(
     enabled && dirty && has_path && !busy && now_unix - last_unix >= interval_secs as i64
 }
 
-/// Write the lightweight delta for 'mmtl_path' under 'root'
-/// (blocking; call on the background executor). 'meta.toml'
-/// is written last so a torn write is ignored.
+/// Write the lightweight delta for 'mmtl_path' under 'root' (blocking; call on the background
+/// executor). 'meta.toml' is written last so a torn write is ignored.
 pub(crate) fn write_autosave_in_root(
     root: &Path,
     project: &Project,
@@ -194,9 +184,8 @@ pub(crate) fn write_autosave_in_root(
     Ok(dir)
 }
 
-/// Write the delta at the settings autosave root
-/// (production path; app version is this binary's package
-/// version - informational in 'meta.toml' only).
+/// Write the delta at the settings autosave root (production path; app version is this binary's
+/// package version - informational in 'meta.toml' only).
 pub(crate) fn write_autosave(
     project: &Project,
     inpaint: &[InpaintImageData],
@@ -211,9 +200,8 @@ pub(crate) fn write_autosave(
     )
 }
 
-/// Delete autosave dirs (other than 'keep_dir') under 'root'
-/// whose 'meta.toml' carries the same project id - leftovers
-/// from a move/rename. Best-effort.
+/// Delete autosave dirs (other than 'keep_dir') under 'root' whose 'meta.toml' carries the same
+/// project id - leftovers from a move/rename. Best-effort.
 fn remove_stale_id_dirs(root: &Path, keep_dir: &Path, project_id: &str) {
     if project_id.is_empty() {
         return;
@@ -238,11 +226,9 @@ fn remove_stale_id_dirs(root: &Path, keep_dir: &Path, project_id: &str) {
     }
 }
 
-/// Locate the autosave dir + meta for 'mmtl_path' under
-/// 'root', if complete. Fast path is the hash dir for the
-/// current path; fallback scans 'root' for a 'meta.toml'
-/// with the same 'project_id' so a moved/renamed project
-/// still finds its backup (newest wins on duplicate ids).
+/// Locate the autosave dir + meta for 'mmtl_path' under 'root', if complete. Fast path is the hash
+/// dir for the current path; fallback scans 'root' for a 'meta.toml' with the same 'project_id' so
+/// a moved/renamed project still finds its backup (newest wins on duplicate ids).
 pub(crate) fn find_autosave_in_root(
     root: &Path,
     mmtl_path: &Path,
@@ -311,9 +297,8 @@ pub(crate) fn find_autosave(
     )
 }
 
-/// True when the autosave should prompt: it exists and is
-/// newer than the last manual save (or the '.mmtl' is gone
-/// but unsaved work survived).
+/// True when the autosave should prompt: it exists and is newer than the last manual save (or the
+/// '.mmtl' is gone but unsaved work survived).
 pub(crate) fn is_fresher(meta: &AutosaveMeta, mmtl_path: &Path) -> bool {
     let Ok(md) = std::fs::metadata(mmtl_path) else {
         return true;
@@ -328,8 +313,8 @@ pub(crate) fn is_fresher(meta: &AutosaveMeta, mmtl_path: &Path) -> bool {
     meta.saved_at_unix > mtime
 }
 
-/// Recovery check payload: 'Some' carries the dir + display
-/// time the prompt dialog shows. Blocking; background only.
+/// Recovery check payload: 'Some' carries the dir + display time the prompt dialog shows. Blocking;
+/// background only.
 pub(crate) fn find_fresher_autosave(
     mmtl_path: &Path,
     project_id: Option<&str>,
@@ -342,9 +327,8 @@ pub(crate) fn find_fresher_autosave(
         })
 }
 
-/// Delete the autosave dir for 'mmtl_path' under 'root'
-/// (manual save / discard path), plus any orphan dir holding
-/// the same project id (moved project).
+/// Delete the autosave dir for 'mmtl_path' under 'root' (manual save / discard path), plus any
+/// orphan dir holding the same project id (moved project).
 pub(crate) fn clear_autosave_in_root(root: &Path, mmtl_path: &Path, project_id: Option<&str>) {
     let dir = easyscanlate_settings::autosave_dir_for_in_root(root, mmtl_path);
     if dir.exists() {
@@ -364,28 +348,21 @@ pub(crate) fn clear_autosave(mmtl_path: &Path, project_id: Option<&str>) {
     );
 }
 
-/// Delete one autosave dir (the Discard path, where the
-/// prompt already resolved the dir).
+/// Delete one autosave dir (the Discard path, where the prompt already resolved the dir).
 pub(crate) fn clear_autosave_dir(dir: &Path) {
     if dir.exists() {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
 
-/// Load the autosaved 'project.xml' from 'dir' onto the
-/// current images: 'current' pairs each live 'ImageId' with
-/// the absolute path the just-loaded '.mmtl' extracted for
-/// it, and ids must match 1:1 or the backup is stale (legacy
-/// parity). Returns the rebuilt project (paths remapped, the
-/// live project id/series preferred when the backup predates
-/// them) and the decoded inpaint layers, ready to restore into
-/// the editor's PageCache. Blocking; call on the background
-/// executor.
+/// Load the autosaved 'project.xml' from 'dir' onto the current images: 'current' pairs each live
+/// 'ImageId' with the absolute path the just-loaded '.mmtl' extracted for it, and ids must match
+/// 1:1 or the backup is stale (legacy parity). Returns the rebuilt project (paths remapped, the
+/// live project id/series preferred when the backup predates them) and the decoded inpaint layers,
+/// ready to restore into the editor's PageCache. Blocking; call on the background executor.
 ///
-/// The recovered patch metadata rides in 'project.xml'
-/// ('inpaint_patches'); the manifest PNGs supply the pixels,
-/// decoded here so a torn backup fails loudly instead of
-/// recovering garbage.
+/// The recovered patch metadata rides in 'project.xml' ('inpaint_patches'); the manifest PNGs
+/// supply the pixels, decoded here so a torn backup fails loudly instead of recovering garbage.
 pub(crate) fn load_autosave_project(
     dir: &Path,
     current: &[(ImageId, String)],
@@ -612,9 +589,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Acceptance (#254): an in-session patch (PageCache
-    /// layer, no retained file) reaches the autosave payload
-    /// and recovery returns the same pixels and bounds.
+    /// Acceptance (#254): an in-session patch (PageCache layer, no retained file) reaches the
+    /// autosave payload and recovery returns the same pixels and bounds.
     #[gpui_kit::test]
     fn autosave_round_trips_in_session_layer_pixels(cx: &mut TestAppContext) {
         let root = temp_root("inpaintpixels");

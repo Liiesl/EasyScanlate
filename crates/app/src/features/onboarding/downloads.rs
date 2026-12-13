@@ -1,35 +1,24 @@
-//! Onboarding model downloads: per-model rows, owned download
-//! tasks, and the producer-thread bridge (issue #118, plan
-//! sections 6.1/8.5).
+//! Onboarding model downloads: per-model rows, owned download tasks, and the producer-thread bridge
+//! (issue #118, plan sections 6.1/8.5).
 //!
-//! Ownership: `ModelDownloads` is plain state owned by the
-//! retained `OnboardingView`. Each started download is a
-//! per-download owned GPUI `Task` (stored in `tasks` until the
-//! next start/cancel for that model replaces it) plus a
-//! producer thread. The producer thread runs the model-store
-//! async download API (`ensure_model_with_sender`, consumed
-//! read-only) on its own current-thread Tokio runtime and
-//! forwards progress over a std mpsc channel; the view's
-//! consumer task (mod.rs) polls that channel on a timer and
-//! applies progress/outcome through the generation-guarded
-//! methods here. This is the plan section 6.1 bridge
-//! (thread -> std mpsc -> cx.spawn consumer) applied to the
-//! legacy onboarding download/poll pair.
+//! Ownership: `ModelDownloads` is plain state owned by the retained `OnboardingView`. Each started
+//! download is a per-download owned GPUI `Task` (stored in `tasks` until the next start/cancel for
+//! that model replaces it) plus a producer thread. The producer thread runs the model-store async
+//! download API (`ensure_model_with_sender`, consumed read-only) on its own current-thread Tokio
+//! runtime and forwards progress over a std mpsc channel; the view's consumer task (mod.rs) polls
+//! that channel on a timer and applies progress/outcome through the generation-guarded methods
+//! here. This is the plan section 6.1 bridge (thread -> std mpsc -> cx.spawn consumer) applied to
+//! the legacy onboarding download/poll pair.
 //!
-//! Cancellation: cancelling a download sets the model's
-//! `Arc<AtomicBool>` flag and bumps its generation. The
-//! producer's select loop observes the flag, drops the
-//! download future, and its runtime shutdown drops the
-//! underlying fast-down tasks (.part/.fd sidecars survive for
-//! resume, legacy parity). Dropping the consumer task stops
-//! foreground polls; the generation bump rejects any late
-//! outcome. Retry is a fresh `begin_download` (new generation,
-//! new producer chain).
+//! Cancellation: cancelling a download sets the model's `Arc<AtomicBool>` flag and bumps its
+//! generation. The producer's select loop observes the flag, drops the download future, and its
+//! runtime shutdown drops the underlying fast-down tasks (.part/.fd sidecars survive for resume,
+//! legacy parity). Dropping the consumer task stops foreground polls; the generation bump rejects
+//! any late outcome. Retry is a fresh `begin_download` (new generation, new producer chain).
 //!
-//! Mandatory set (legacy parity): every available registered
-//! model except the optional AOT inpaint model. In builds
-//! without the `models` feature the list is empty, so the
-//! wizard is immediately complete there (legacy stub parity).
+//! Mandatory set (legacy parity): every available registered model except the optional AOT inpaint
+//! model. In builds without the `models` feature the list is empty, so the wizard is immediately
+//! complete there (legacy stub parity).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,16 +27,15 @@ use std::time::Duration;
 
 use gpui_kit::Task;
 
-/// The optional model excluded from the mandatory first-run set
-/// (legacy parity: AOT downloads lazily on first AOT use).
+/// The optional model excluded from the mandatory first-run set (legacy parity: AOT downloads
+/// lazily on first AOT use).
 pub(crate) const OPTIONAL_MODEL_ID: &str = "aot-inpaint";
 
-/// Consumer poll cadence while a download runs (legacy
-/// onboarding poll subscription parity).
+/// Consumer poll cadence while a download runs (legacy onboarding poll subscription parity).
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Progress tuple forwarded by the model-store sender API:
-/// (percent 0..=100, downloaded bytes, total bytes).
+/// Progress tuple forwarded by the model-store sender API: (percent 0..=100, downloaded bytes,
+/// total bytes).
 pub(crate) type DownloadProgressTuple = (f32, u64, u64);
 
 /// Terminal outcome of one producer-thread download.
@@ -61,8 +49,8 @@ pub(crate) enum DownloadOutcome {
     Cancelled,
 }
 
-/// One mandatory model's download state. Pure data: the view
-/// renders rows from these and the manager applies transitions.
+/// One mandatory model's download state. Pure data: the view renders rows from these and the
+/// manager applies transitions.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ModelDownloadRow {
     /// Stable model id (model-store registry id).
@@ -73,8 +61,8 @@ pub(crate) struct ModelDownloadRow {
     pub(crate) status: DownloadStatus,
 }
 
-/// Per-model download state (legacy `ModelDownloadStatus`
-/// parity, plus an explicit Cancelled state).
+/// Per-model download state (legacy `ModelDownloadStatus` parity, plus an explicit Cancelled
+/// state).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum DownloadStatus {
     /// Not started yet.
@@ -106,8 +94,8 @@ impl DownloadStatus {
         }
     }
 
-    /// Row status text next to the Progress bar (legacy
-    /// wording: percent plus MB sizes while downloading).
+    /// Row status text next to the Progress bar (legacy wording: percent plus MB sizes while
+    /// downloading).
     pub(crate) fn label(&self) -> String {
         match self {
             Self::NotStarted => "Not started".to_string(),
@@ -140,9 +128,8 @@ impl DownloadStatus {
     }
 }
 
-/// Mandatory first-run rows from the model-store registry and
-/// the models directory. Disk checks happen here (view
-/// construction / explicit refresh), never per render.
+/// Mandatory first-run rows from the model-store registry and the models directory. Disk checks
+/// happen here (view construction / explicit refresh), never per render.
 #[cfg(feature = "models")]
 fn mandatory_rows() -> Vec<ModelDownloadRow> {
     easyscanlate_models::MODELS
@@ -166,11 +153,9 @@ fn mandatory_rows() -> Vec<ModelDownloadRow> {
     Vec::new()
 }
 
-/// Overall completion fraction across rows (legacy byte-weighted
-/// algorithm): downloading rows weigh by their known totals,
-/// done/not-started/failed rows weigh at the average known
-/// total, falling back to a plain done count when no totals
-/// are known yet. An empty list is complete (1.0).
+/// Overall completion fraction across rows (legacy byte-weighted algorithm): downloading rows weigh
+/// by their known totals, done/not-started/failed rows weigh at the average known total, falling
+/// back to a plain done count when no totals are known yet. An empty list is complete (1.0).
 pub(crate) fn overall_progress(rows: &[ModelDownloadRow]) -> f32 {
     if rows.is_empty() {
         return 1.0;
@@ -212,10 +197,9 @@ pub(crate) fn overall_progress(rows: &[ModelDownloadRow]) -> f32 {
     done / rows.len() as f32
 }
 
-/// Download state owned by the onboarding view: the rows plus,
-/// per in-flight model, its generation, cancel flag, and owned
-/// consumer task. Dropping a stored task cancels its consumer
-/// poll loop (the producer thread observes the cancel flag).
+/// Download state owned by the onboarding view: the rows plus, per in-flight model, its generation,
+/// cancel flag, and owned consumer task. Dropping a stored task cancels its consumer poll loop (the
+/// producer thread observes the cancel flag).
 pub(crate) struct ModelDownloads {
     rows: Vec<ModelDownloadRow>,
     generations: BTreeMap<String, u64>,
@@ -239,8 +223,8 @@ impl ModelDownloads {
         &self.rows
     }
 
-    /// Replace the rows wholesale (tests seed synthetic states
-    /// here instead of touching the real models directory).
+    /// Replace the rows wholesale (tests seed synthetic states here instead of touching the real
+    /// models directory).
     #[cfg(test)]
     pub(crate) fn replace_rows(&mut self, rows: Vec<ModelDownloadRow>) {
         self.rows = rows;
@@ -258,8 +242,7 @@ impl ModelDownloads {
         self.rows.iter_mut().find(|row| row.id == id)
     }
 
-    /// Whether every row is Done (vacuously true for an empty
-    /// list, e.g. no-models builds).
+    /// Whether every row is Done (vacuously true for an empty list, e.g. no-models builds).
     pub(crate) fn is_all_done(&self) -> bool {
         self.rows
             .iter()
@@ -288,11 +271,10 @@ impl ModelDownloads {
         self.generations.get(id).copied().unwrap_or(0)
     }
 
-    /// Begin one download attempt: mark the row Downloading at
-    /// 0%, mint a fresh generation, and return it with the
-    /// producer cancel flag. No-op (None) for unknown, Done, or
-    /// already-downloading rows. The caller spawns the producer
-    /// thread and the consumer task, then calls `store_task`.
+    /// Begin one download attempt: mark the row Downloading at 0%, mint a fresh generation, and
+    /// return it with the producer cancel flag. No-op (None) for unknown, Done, or
+    /// already-downloading rows. The caller spawns the producer thread and the consumer task, then
+    /// calls `store_task`.
     pub(crate) fn begin_download(&mut self, id: &str) -> Option<(u64, Arc<AtomicBool>)> {
         let row = self.row_mut(id)?;
         if matches!(
@@ -322,8 +304,8 @@ impl ModelDownloads {
         self.tasks.insert(id.to_string(), task);
     }
 
-    /// Apply one progress sample if it belongs to the current
-    /// generation's in-flight attempt. Returns whether applied.
+    /// Apply one progress sample if it belongs to the current generation's in-flight attempt.
+    /// Returns whether applied.
     pub(crate) fn apply_progress(
         &mut self,
         id: &str,
@@ -349,10 +331,9 @@ impl ModelDownloads {
         true
     }
 
-    /// Apply a terminal outcome if it belongs to the current
-    /// generation's in-flight attempt. A cancel already bumped
-    /// the generation and set Cancelled, so late outcomes from
-    /// the cancelled producer are rejected here.
+    /// Apply a terminal outcome if it belongs to the current generation's in-flight attempt. A
+    /// cancel already bumped the generation and set Cancelled, so late outcomes from the cancelled
+    /// producer are rejected here.
     pub(crate) fn apply_outcome(
         &mut self,
         id: &str,
@@ -376,10 +357,9 @@ impl ModelDownloads {
         true
     }
 
-    /// Cancel the in-flight download for one model: set its
-    /// producer flag, bump the generation (late outcomes become
-    /// stale), drop the consumer task, and mark the row
-    /// Cancelled. Returns whether a download was cancelled.
+    /// Cancel the in-flight download for one model: set its producer flag, bump the generation
+    /// (late outcomes become stale), drop the consumer task, and mark the row Cancelled. Returns
+    /// whether a download was cancelled.
     pub(crate) fn cancel(&mut self, id: &str) -> bool {
         let Some(row) = self.row_mut(id) else {
             return false;
@@ -398,11 +378,9 @@ impl ModelDownloads {
     }
 }
 
-/// Spawn the producer thread for one download attempt and
-/// return its progress/outcome receivers. The thread owns a
-/// current-thread Tokio runtime running the model-store sender
-/// download; the cancel flag drops that future (and, on
-/// runtime shutdown, the underlying download tasks).
+/// Spawn the producer thread for one download attempt and return its progress/outcome receivers.
+/// The thread owns a current-thread Tokio runtime running the model-store sender download; the
+/// cancel flag drops that future (and, on runtime shutdown, the underlying download tasks).
 #[cfg(feature = "models")]
 pub(crate) fn spawn_producer(
     id: &str,
@@ -465,10 +443,9 @@ async fn wait_for_cancel(cancel: Arc<AtomicBool>) {
     }
 }
 
-/// No models feature: no producer exists. Receivers are
-/// immediately disconnected; the view never starts downloads
-/// in this build (it marks rows failed-unavailable instead),
-/// so this stub only keeps the signature compiling.
+/// No models feature: no producer exists. Receivers are immediately disconnected; the view never
+/// starts downloads in this build (it marks rows failed-unavailable instead), so this stub only
+/// keeps the signature compiling.
 #[cfg(not(feature = "models"))]
 pub(crate) fn spawn_producer(
     _id: &str,

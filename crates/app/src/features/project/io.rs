@@ -1,64 +1,44 @@
-//! Project file IO for the GPUI editor (issue #121, plan
-//! sections 4.2 and 11.1): open, save, and save-as for real
-//! `.mmtl` files through the kept-verbatim
-//! `easyscanlate-mmtl` crate, plus the legacy recents/series
-//! bookkeeping (`src/app/mmtl.rs` parity) and dedup activation.
+//! Project file IO for the GPUI editor (issue #121, plan sections 4.2 and 11.1): open, save, and
+//! save-as for real `.mmtl` files through the kept-verbatim `easyscanlate-mmtl` crate, plus the
+//! legacy recents/series bookkeeping (`src/app/mmtl.rs` parity) and dedup activation.
 //!
-//! Threading (guide task.md): picker dialogs run on the
-//! foreground executor via `cx.spawn` (`rfd::AsyncFileDialog`,
-//! plan section 11.1), the blocking zip load/save runs on
-//! `background_spawn` with owned snapshots only, and results
-//! are applied back through `WeakEntity<ProjectModel>` on the
-//! foreground thread. Foreground tasks are detached: the
-//! completion is delivered by updating the model entity
-//! itself, so no owner retains the handle; a dropped model
-//! (app shutdown) turns the final update into a no-op.
+//! Threading (guide task.md): picker dialogs run on the foreground executor via `cx.spawn`
+//! (`rfd::AsyncFileDialog`, plan section 11.1), the blocking zip load/save runs on
+//! `background_spawn` with owned snapshots only, and results are applied back through
+//! `WeakEntity<ProjectModel>` on the foreground thread. Foreground tasks are detached: the
+//! completion is delivered by updating the model entity itself, so no owner retains the handle; a
+//! dropped model (app shutdown) turns the final update into a no-op.
 //!
-//! The loader also owns the model's in-flight state
-//! (`begin_load`/`finish_load`): `spawn_load` enters it before the
-//! worker starts and both result branches leave it, which gates the
-//! shell's blocking project-open splash (SH-01, #323).
+//! The loader also owns the model's in-flight state (`begin_load`/`finish_load`): `spawn_load`
+//! enters it before the worker starts and both result branches leave it, which gates the shell's
+//! blocking project-open splash (SH-01, #323).
 //!
-//! Dirty contract (acceptance): `dirty` clears only in
-//! `apply_save_result` on the success branch, after
-//! `save_mmtl` returned `Ok`. A failed or cancelled save
-//! leaves the flag (and the previous `mmtl_path`) untouched;
-//! a real failure also raises the platform error dialog
-//! (`platform::errors`) while the status line stays the
-//! persistent record. Cancellation stays status-only.
+//! Dirty contract (acceptance): `dirty` clears only in `apply_save_result` on the success branch,
+//! after `save_mmtl` returned `Ok`. A failed or cancelled save leaves the flag (and the previous
+//! `mmtl_path`) untouched; a real failure also raises the platform error dialog
+//! (`platform::errors`) while the status line stays the persistent record. Cancellation stays
+//! status-only.
 //!
-//! Loaded assets: `load_mmtl` extracts page images (and
-//! inpaint PNGs) into a temp dir and rewrites `ImageMeta.path`
-//! to point there, so the returned `LoadedProject` retains
-//! the temp dir guard (`LoadedAssets`) for the model's
-//! lifetime; the model stores it via `replace_loaded_project`.
+//! Loaded assets: `load_mmtl` extracts page images (and inpaint PNGs) into a temp dir and rewrites
+//! `ImageMeta.path` to point there, so the returned `LoadedProject` retains the temp dir guard
+//! (`LoadedAssets`) for the model's lifetime; the model stores it via `replace_loaded_project`.
 //!
-//! Inpaint pixels are packaged at save time from two sources,
-//! both resolved against the model's patch list on the
-//! background executor: the retained PNGs decoded from those
-//! assets (patches that came from the last load) and the
-//! in-session PageCache layers snapshotted on the foreground
-//! (patches committed by the runs). Each patch keeps its own
-//! ImageId + bounds association; a patch with pixels in
-//! neither source stays metadata-only (a transparent slot
-//! keeps its siblings' ordinal association when the same page
-//! has pixel patches), and a retained file no surviving patch
-//! claims (a deleted patch) is dropped instead of being
-//! resurrected.
+//! Inpaint pixels are packaged at save time from two sources, both resolved against the model's
+//! patch list on the background executor: the retained PNGs decoded from those assets (patches that
+//! came from the last load) and the in-session PageCache layers snapshotted on the foreground
+//! (patches committed by the runs). Each patch keeps its own ImageId + bounds association; a patch
+//! with pixels in neither source stays metadata-only (a transparent slot keeps its siblings'
+//! ordinal association when the same page has pixel patches), and a retained file no surviving
+//! patch claims (a deleted patch) is dropped instead of being resurrected.
 //!
-//! Disk layer and translation exchange live in the
-//! submodules: `mmtl` owns load/save serialization
-//! (atomic replace, issue #134) and `translation_io`
-//! owns translation import/export (issue #134); both
-//! are re-exported here for existing consumers.
+//! Disk layer and translation exchange live in the submodules: `mmtl` owns load/save serialization
+//! (atomic replace, issue #134) and `translation_io` owns translation import/export (issue #134);
+//! both are re-exported here for existing consumers.
 //!
-//! Dedup (single-editor skeleton; document tabs are #122): if
-//! the model already holds `path`, opening it again does not
-//! reload - it bumps recency (legacy `bump_opened`) and
-//! reports `Already open: {title}`, mirroring
-//! `dedup_activate`. A second load of the same path already
-//! in flight is not tracked: both loads carry identical
-//! content and the last completion wins.
+//! Dedup (single-editor skeleton; document tabs are #122): if the model already holds `path`,
+//! opening it again does not reload - it bumps recency (legacy `bump_opened`) and reports `Already
+//! open: {title}`, mirroring `dedup_activate`. A second load of the same path already in flight is
+//! not tracked: both loads carry identical content and the last completion wins.
 
 use std::path::{Path, PathBuf};
 
@@ -85,19 +65,16 @@ fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Legacy `touch_opened` (`src/app/mmtl.rs`): bump `path` to
-/// the front of recents and record it in the series index
-/// under the project's own series (the `.mmtl` is the source
-/// of truth).
+/// Legacy `touch_opened` (`src/app/mmtl.rs`): bump `path` to the front of recents and record it in
+/// the series index under the project's own series (the `.mmtl` is the source of truth).
 pub(crate) fn record_opened(path: &Path, series: Option<String>) {
     let path = path_string(path);
     easyscanlate_settings::touch_recent(path.clone());
     easyscanlate_settings::series::touch_series(path, series);
 }
 
-/// Legacy `bump_opened`: re-bump recency without a loaded
-/// project change, keeping whatever series the index already
-/// has for `path`.
+/// Legacy `bump_opened`: re-bump recency without a loaded project change, keeping whatever series
+/// the index already has for `path`.
 pub(crate) fn bump_opened(path: &Path) {
     let path = path_string(path);
     let series = easyscanlate_settings::series::resolve_series(&path);
@@ -105,8 +82,7 @@ pub(crate) fn bump_opened(path: &Path) {
     easyscanlate_settings::series::touch_series(path, series);
 }
 
-/// Legacy `drop_missing`: forget `path` in both indexes (the
-/// file moved or was deleted).
+/// Legacy `drop_missing`: forget `path` in both indexes (the file moved or was deleted).
 pub(crate) fn drop_missing(path: &Path) {
     let path = path_string(path);
     easyscanlate_settings::series::remove_series_path(&path);
@@ -116,9 +92,8 @@ pub(crate) fn drop_missing(path: &Path) {
     });
 }
 
-/// Swap a loaded project into the model (clean, path recorded,
-/// status `Loaded {title} ({n} image(s))` - legacy wording)
-/// and record it in recents/series. Foreground only.
+/// Swap a loaded project into the model (clean, path recorded, status `Loaded {title} ({n}
+/// image(s))` - legacy wording) and record it in recents/series. Foreground only.
 fn apply_loaded(model: &mut ProjectModel, loaded: LoadedProject, cx: &mut Context<ProjectModel>) {
     let title = project_title(Some(&loaded.path));
     let image_count = loaded.project.image_count();
@@ -170,11 +145,9 @@ fn apply_open_result(
     }
 }
 
-/// Apply a finished save. Only the success branch clears
-/// dirty / records the new path / touches recents; failures
-/// leave both untouched, report in the status line (legacy
-/// `MmtlSaved` parity) and raise the error dialog with a
-/// retry of the same destination.
+/// Apply a finished save. Only the success branch clears dirty / records the new path / touches
+/// recents; failures leave both untouched, report in the status line (legacy `MmtlSaved` parity)
+/// and raise the error dialog with a retry of the same destination.
 fn apply_save_result(
     model: &mut ProjectModel,
     result: Result<PathBuf, String>,
@@ -212,9 +185,8 @@ fn apply_save_result(
     }
 }
 
-/// Decide an open request against the current model state,
-/// applying the missing-file and dedup side effects. Returns
-/// `true` when the caller should load `path` off-thread.
+/// Decide an open request against the current model state, applying the missing-file and dedup side
+/// effects. Returns `true` when the caller should load `path` off-thread.
 fn handle_open_decision(
     model: &mut ProjectModel,
     path: &Path,
@@ -251,8 +223,8 @@ fn handle_open_decision(
     true
 }
 
-/// Spawn the off-thread load for an already-decided open and
-/// apply its result through the (weak) model handle.
+/// Spawn the off-thread load for an already-decided open and apply its result through the (weak)
+/// model handle.
 fn spawn_load(model: Entity<ProjectModel>, path: PathBuf, cx: &mut App) {
     // Enter the loading state before the worker starts: the shell's
     // project-open splash gates on it, and the legacy placeholder
@@ -272,8 +244,8 @@ fn spawn_load(model: Entity<ProjectModel>, path: PathBuf, cx: &mut App) {
     .detach();
 }
 
-/// Spawn the off-thread save of an owned snapshot and apply
-/// its result through the (weak) model handle.
+/// Spawn the off-thread save of an owned snapshot and apply its result through the (weak) model
+/// handle.
 fn spawn_save(
     model: Entity<ProjectModel>,
     project: Project,
@@ -294,9 +266,8 @@ fn spawn_save(
     .detach();
 }
 
-/// Foreground save snapshot: the model's retained inpaint
-/// files plus the viewer PageCache layers the caller copied
-/// out (empty for models saved without a cache, e.g. tests).
+/// Foreground save snapshot: the model's retained inpaint files plus the viewer PageCache layers
+/// the caller copied out (empty for models saved without a cache, e.g. tests).
 pub(crate) fn inpaint_save_payload(
     model: &ProjectModel,
     cache_pixels: Vec<InpaintLayerPixels>,
@@ -304,12 +275,10 @@ pub(crate) fn inpaint_save_payload(
     InpaintSavePayload::from_cache(model.loaded_inpaint_files().to_vec(), cache_pixels)
 }
 
-/// Foreground save-as snapshot: fork the project id when
-/// `dest` differs from the current path (legacy
-/// `handle_save_picked` parity - the copy diverges), ensure
-/// an id otherwise, then clone the project and build the
-/// inpaint payload for the background write. Returns the
-/// snapshot, the payload, and the normalized dest.
+/// Foreground save-as snapshot: fork the project id when `dest` differs from the current path
+/// (legacy `handle_save_picked` parity - the copy diverges), ensure an id otherwise, then clone the
+/// project and build the inpaint payload for the background write. Returns the snapshot, the
+/// payload, and the normalized dest.
 fn begin_save_as(
     model: &mut ProjectModel,
     dest: &Path,
@@ -330,10 +299,9 @@ fn begin_save_as(
     )
 }
 
-/// Open `path` into `model`: missing files and re-opens of the
-/// already-open project are handled synchronously (status +
-/// index bookkeeping, legacy parity); real loads run
-/// off-thread and swap in clean on completion.
+/// Open `path` into `model`: missing files and re-opens of the already-open project are handled
+/// synchronously (status + index bookkeeping, legacy parity); real loads run off-thread and swap in
+/// clean on completion.
 pub(crate) fn open_path(model: Entity<ProjectModel>, path: PathBuf, cx: &mut App) {
     let should_load = model.update(cx, |model, cx| handle_open_decision(model, &path, cx));
     if should_load {
@@ -341,11 +309,9 @@ pub(crate) fn open_path(model: Entity<ProjectModel>, path: PathBuf, cx: &mut App
     }
 }
 
-/// Save `model` to its recorded path, or fall through to the
-/// save-as picker when it has never been saved (legacy
-/// `handle_save` parity). `cache_pixels` is the foreground
-/// PageCache snapshot (`ProjectEditor::inpaint_cache_pixels`);
-/// an empty snapshot saves retained pixels only.
+/// Save `model` to its recorded path, or fall through to the save-as picker when it has never been
+/// saved (legacy `handle_save` parity). `cache_pixels` is the foreground PageCache snapshot
+/// (`ProjectEditor::inpaint_cache_pixels`); an empty snapshot saves retained pixels only.
 pub(crate) fn save(
     model: Entity<ProjectModel>,
     cache_pixels: Vec<InpaintLayerPixels>,
@@ -367,8 +333,8 @@ pub(crate) fn save(
     }
 }
 
-/// Save `model` to `dest` without a picker (the picker's
-/// continuation and tests call this directly).
+/// Save `model` to `dest` without a picker (the picker's continuation and tests call this
+/// directly).
 pub(crate) fn save_as_to(
     model: Entity<ProjectModel>,
     dest: PathBuf,
@@ -381,10 +347,9 @@ pub(crate) fn save_as_to(
     spawn_save(model, project, payload, dest, cx);
 }
 
-/// Pick a `.mmtl` destination with the native dialog
-/// (foreground task), snapshot through `begin_save_as`, and
-/// save off-thread. Cancelling reports `Save cancelled.` in
-/// the status line (legacy parity).
+/// Pick a `.mmtl` destination with the native dialog (foreground task), snapshot through
+/// `begin_save_as`, and save off-thread. Cancelling reports `Save cancelled.` in the status line
+/// (legacy parity).
 pub(crate) fn pick_and_save_as(
     model: Entity<ProjectModel>,
     cache_pixels: Vec<InpaintLayerPixels>,
@@ -441,8 +406,8 @@ mod tests {
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    /// Unique scratch dir per test (parallel tests share the
-    /// process), removed best-effort by the caller at the end.
+    /// Unique scratch dir per test (parallel tests share the process), removed best-effort by the
+    /// caller at the end.
     fn temp_dir(tag: &str) -> PathBuf {
         let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir =
@@ -492,8 +457,8 @@ mod tests {
         (project, entry_id, profile_id)
     }
 
-    /// Pure layer: the `.mmtl` extension rule matches
-    /// `save_mmtl` (append when missing, case-insensitive keep).
+    /// Pure layer: the `.mmtl` extension rule matches `save_mmtl` (append when missing,
+    /// case-insensitive keep).
     #[test]
     fn normalize_appends_mmtl_only_when_missing() {
         assert_eq!(
@@ -510,10 +475,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (pure layer): a real `.mmtl` round-trips -
-    /// entry translation, series, and selected target profile
-    /// all survive save -> load, and extracted page images
-    /// exist while the loaded guard lives.
+    /// Acceptance (pure layer): a real `.mmtl` round-trips - entry translation, series, and
+    /// selected target profile all survive save -> load, and extracted page images exist while the
+    /// loaded guard lives.
     #[test]
     fn save_then_load_round_trips_real_mmtl() {
         let dir = temp_dir("roundtrip");
@@ -545,9 +509,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Acceptance (#254): an in-session inpaint patch
-    /// (PageCache layer, no retained file) survives save and
-    /// reopen with matching pixels and bounds.
+    /// Acceptance (#254): an in-session inpaint patch (PageCache layer, no retained file) survives
+    /// save and reopen with matching pixels and bounds.
     #[gpui_kit::test]
     fn save_round_trips_in_session_inpaint_pixels(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -599,11 +562,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Acceptance (entity layer): dirty clears only after a
-    /// successful save - a failed save keeps dirty and the old
-    /// path and reports in the status; the next successful
-    /// save clears it; a later edit re-dirties and `save`
-    /// (recorded path) clears it again.
+    /// Acceptance (entity layer): dirty clears only after a successful save - a failed save keeps
+    /// dirty and the old path and reports in the status; the next successful save clears it; a
+    /// later edit re-dirties and `save` (recorded path) clears it again.
     #[gpui_kit::test]
     fn dirty_clears_only_after_successful_save(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -682,9 +643,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Acceptance: save-as to a new path forks the project id
-    /// (legacy parity); save-as back to the current path keeps
-    /// it; the id on disk matches the model's after each save.
+    /// Acceptance: save-as to a new path forks the project id (legacy parity); save-as back to the
+    /// current path keeps it; the id on disk matches the model's after each save.
     #[gpui_kit::test]
     fn save_as_forks_project_id(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -735,10 +695,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Acceptance: `open_path` loads a real `.mmtl` off-thread
-    /// into the existing model (clean, path + recents
-    /// recorded); re-opening the same path dedups - the loaded
-    /// project is not replaced and dirty is preserved.
+    /// Acceptance: `open_path` loads a real `.mmtl` off-thread into the existing model (clean, path
+    /// + recents recorded); re-opening the same path dedups - the loaded project is not replaced
+    /// and dirty is preserved.
     #[gpui_kit::test]
     fn open_loads_then_dedup_activates(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -802,10 +761,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Open failures surface in the status line and leave the
-    /// model untouched: missing file (synchronous legacy
-    /// `Missing:` + index drop) and invalid archive (async
-    /// load error).
+    /// Open failures surface in the status line and leave the model untouched: missing file
+    /// (synchronous legacy `Missing:` + index drop) and invalid archive (async load error).
     #[gpui_kit::test]
     fn open_missing_and_invalid_report_in_status(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -851,11 +808,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Acceptance (#260): a failing save opens the in-window
-    /// error dialog; Copy details writes the full title/path
-    /// text, Retry dismisses and reruns the save (succeeding
-    /// once the destination is writable), and OK dismisses a
-    /// later failure without retrying.
+    /// Acceptance (#260): a failing save opens the in-window error dialog; Copy details writes the
+    /// full title/path text, Retry dismisses and reruns the save (succeeding once the destination
+    /// is writable), and OK dismisses a later failure without retrying.
     #[gpui_kit::test]
     fn failing_save_opens_dialog_and_copy_retry_ok_behave(cx: &mut TestAppContext) {
         let dir = temp_dir("savedialog");
@@ -930,9 +885,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Acceptance (#260): both open failure shapes interrupt:
-    /// the synchronous missing-file decision (deferred out of
-    /// the window update) and the async invalid-archive load.
+    /// Acceptance (#260): both open failure shapes interrupt: the synchronous missing-file decision
+    /// (deferred out of the window update) and the async invalid-archive load.
     #[gpui_kit::test]
     fn failing_open_opens_dialog_and_ok_dismisses(cx: &mut TestAppContext) {
         let dir = temp_dir("opendialog");

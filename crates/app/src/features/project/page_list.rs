@@ -1,31 +1,21 @@
-//! Static page list for the GPUI editor (issues #132/#135,
-//! plan sections 4.2 and 7.3): the Viewer panel's page
-//! column, rendering each project page as a static image
-//! from the PageCache entity (page_cache.rs).
+//! Static page list for the GPUI editor (issues #132/#135, plan sections 4.2 and 7.3): the Viewer
+//! panel's page column, rendering each project page as a static image from the PageCache entity
+//! (page_cache.rs).
 //!
-//! PageList is a retained Render entity: it observes the
-//! shared ProjectModel and the PageCache entity. On every
-//! model change it forwards the model's image list to the
-//! cache's sync and re-reports the visible range (the whole
-//! list until a host reports a real range through
-//! report_visible_range, as the Phase 5 Viewer panel now
-//! does from the viewer element's prepaint measurement);
-//! the cache entity owns the settle timer, the
-//! background decode loop, and generation-guarded applies,
-//! so late results are rejected rather than overwriting
-//! newer pages (guide task.md).
+//! PageList is a retained Render entity: it observes the shared ProjectModel and the PageCache
+//! entity. On every model change it forwards the model's image list to the cache's sync and
+//! re-reports the visible range (the whole list until a host reports a real range through
+//! report_visible_range, as the Phase 5 Viewer panel now does from the viewer element's prepaint
+//! measurement); the cache entity owns the settle timer, the background decode loop, and
+//! generation-guarded applies, so late results are rejected rather than overwriting newer pages
+//! (guide task.md).
 //!
-//! Rendering is deliberately static (scope of #132):
-//! this column remains the standalone/tests surface,
-//! while the Viewer panel paints through the Phase 5
-//! ViewerElement (#136) over the same cache. The column
-//! is a plain vertical column in model order, each page
-//! an img() of its best retained tier (full when decoded,
-//! thumb otherwise) inside a box reserved by the page's
-//! aspect ratio, keyed in debug selectors by stable
-//! ImageId. No overlays, selection, or scroll
-//! virtualization here; those belong to the viewer
-//! element's later Phase 5 issues.
+//! Rendering is deliberately static (scope of #132): this column remains the standalone/tests
+//! surface, while the Viewer panel paints through the Phase 5 ViewerElement (#136) over the same
+//! cache. The column is a plain vertical column in model order, each page an img() of its best
+//! retained tier (full when decoded, thumb otherwise) inside a box reserved by the page's aspect
+//! ratio, keyed in debug selectors by stable ImageId. No overlays, selection, or scroll
+//! virtualization here; those belong to the viewer element's later Phase 5 issues.
 
 use std::ops::Range;
 
@@ -43,57 +33,49 @@ use crate::shell::theme::TEXT_LABEL;
 
 /// Debug selector for the whole page list surface.
 pub(crate) const PAGE_LIST_SELECTOR: &str = "project-page-list";
-/// Element id of the scrolling column (owned scroll region;
-/// .id() first because overflow_y_scroll lives on the
-/// stateful div wrapper).
+/// Element id of the scrolling column (owned scroll region; .id() first because overflow_y_scroll
+/// lives on the stateful div wrapper).
 const PAGE_LIST_SCROLL_ID: &str = "project-page-list-scroll";
-/// Debug selector prefix for one page cell (suffixed with
-/// the stable ImageId, never the list position).
+/// Debug selector prefix for one page cell (suffixed with the stable ImageId, never the list
+/// position).
 const PAGE_ENTRY_SELECTOR_PREFIX: &str = "project-page-list-page-";
 
 fn page_selector(image_id: ImageId) -> String {
     format!("{PAGE_ENTRY_SELECTOR_PREFIX}{}", image_id.0)
 }
 
-/// Snapshot of the model's image list (ImageId, path, and
-/// geometry) for one cache sync.
+/// Snapshot of the model's image list (ImageId, path, and geometry) for one cache sync.
 fn image_metas(model: &Entity<ProjectModel>, cx: &App) -> Vec<ImageMeta> {
     model.read(cx).project().images().to_vec()
 }
 
-/// Clamp a reported range to a list length (an inverted
-/// range collapses to empty at the clamped start).
+/// Clamp a reported range to a list length (an inverted range collapses to empty at the clamped
+/// start).
 fn clamped_range(range: Range<usize>, len: usize) -> Range<usize> {
     let start = range.start.min(len);
     let end = range.end.min(len).max(start);
     start..end
 }
 
-/// The static page column: observes the project model and
-/// renders its pages from the retained PageCache. See the
-/// module docs for the decode and cancellation contracts.
+/// The static page column: observes the project model and renders its pages from the retained
+/// PageCache. See the module docs for the decode and cancellation contracts.
 pub(crate) struct PageList {
     model: Entity<ProjectModel>,
-    /// The PageCache entity: retained tiers, schedule, and
-    /// decode tasks live there; this list only forwards
-    /// model syncs and visible ranges into it and renders
-    /// what it holds.
+    /// The PageCache entity: retained tiers, schedule, and decode tasks live there; this list only
+    /// forwards model syncs and visible ranges into it and renders what it holds.
     cache: Entity<PageCache>,
-    /// Last range reported to the cache (real range from
-    /// the Phase 5 viewer via report_visible_range; None
-    /// until then, meaning the whole list). Model syncs
-    /// re-report this range clamped to the new length
-    /// instead of resetting the window to the whole list.
+    /// Last range reported to the cache (real range from the Phase 5 viewer via
+    /// report_visible_range; None until then, meaning the whole list). Model syncs re-report this
+    /// range clamped to the new length instead of resetting the window to the whole list.
     visible_range: Option<Range<usize>>,
     _observation: Subscription,
     _cache_observation: Subscription,
 }
 
 impl PageList {
-    /// Open the page list for model: create the cache entity,
-    /// observe the model and the cache, sync the cache from
-    /// the model's current images, and start decoding
-    /// off-thread (the cache's own tasks).
+    /// Open the page list for model: create the cache entity, observe the model and the cache, sync
+    /// the cache from the model's current images, and start decoding off-thread (the cache's own
+    /// tasks).
     pub(crate) fn new(model: Entity<ProjectModel>, cx: &mut Context<Self>) -> Self {
         let cache = cx.new(|_| PageCache::new());
         let cache_observation = cx.observe(&cache, |_this, _cache, cx| {
@@ -113,23 +95,17 @@ impl PageList {
         page_list
     }
 
-    /// The PageCache entity (Phase 5 reads through the same
-    /// handle).
+    /// The PageCache entity (Phase 5 reads through the same handle).
     pub(crate) fn cache(&self) -> &Entity<PageCache> {
         &self.cache
     }
 
-    /// Forward the model's current image list to the
-    /// cache: sync entries by ImageId, then re-report the
-    /// visible range. Until a host reports a real range
-    /// the whole list is visible (the static list's
-    /// behaviour, kept for standalone use); once the
-    /// Phase 5 viewer reports through
-    /// report_visible_range, syncs re-report that range
-    /// clamped to the new list instead of resetting the
-    /// window. Unchanged windows are a no-op in the
-    /// cache (no settle re-arm), so entry edits do not
-    /// churn the debounce.
+    /// Forward the model's current image list to the cache: sync entries by ImageId, then re-report
+    /// the visible range. Until a host reports a real range the whole list is visible (the static
+    /// list's behaviour, kept for standalone use); once the Phase 5 viewer reports through
+    /// report_visible_range, syncs re-report that range clamped to the new list instead of
+    /// resetting the window. Unchanged windows are a no-op in the cache (no settle re-arm), so
+    /// entry edits do not churn the debounce.
     fn forward_sync(&mut self, cx: &mut Context<Self>) {
         let images = image_metas(&self.model, cx);
         let len = self.cache.update(cx, |cache, _cx| {
@@ -145,13 +121,10 @@ impl PageList {
             .update(cx, |cache, cx| cache.set_visible_range(range, cx));
     }
 
-    /// Report the host's real visible range (the Phase 5
-    /// viewer's prepaint measurement, forwarded by the
-    /// Viewer panel from its observer path) and remember
-    /// it for later syncs. Re-reporting the same clamped
-    /// range is a no-op, so observer callbacks can call
-    /// this on every page-list change without churning
-    /// the cache's settle window.
+    /// Report the host's real visible range (the Phase 5 viewer's prepaint measurement, forwarded
+    /// by the Viewer panel from its observer path) and remember it for later syncs. Re-reporting
+    /// the same clamped range is a no-op, so observer callbacks can call this on every page-list
+    /// change without churning the cache's settle window.
     pub(crate) fn report_visible_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         let len = self.cache.read(cx).entries().len();
         let range = clamped_range(range, len);
@@ -163,30 +136,25 @@ impl PageList {
             .update(cx, |cache, cx| cache.set_visible_range(range, cx));
     }
 
-    /// Reconcile with the model after a model change: the
-    /// cache follows the new image order (reorders redraw in
-    /// place) and decode-relevant changes restart decoding
-    /// under a fresh generation inside the cache entity.
+    /// Reconcile with the model after a model change: the cache follows the new image order
+    /// (reorders redraw in place) and decode-relevant changes restart decoding under a fresh
+    /// generation inside the cache entity.
     fn on_model_changed(&mut self, cx: &mut Context<Self>) {
         self.forward_sync(cx);
         cx.notify();
     }
 
-    /// (Re)start decoding from the cache's current plan by
-    /// re-reporting the visible range: after a cancel this
-    /// re-arms the settle (when it never landed) and
-    /// relaunches the decode loop.
+    /// (Re)start decoding from the cache's current plan by re-reporting the visible range: after a
+    /// cancel this re-arms the settle (when it never landed) and relaunches the decode loop.
     #[cfg(test)]
     fn restart_decode(&mut self, cx: &mut Context<Self>) {
         self.forward_sync(cx);
         cx.notify();
     }
 
-    /// Cancel the cache entity's settle timer and decode loop
-    /// and orphan its generation: in-flight results are
-    /// rejected on arrival and the pages keep their current
-    /// tiers (or placeholders). A later model change or an
-    /// explicit restart decodes again from the cache plan.
+    /// Cancel the cache entity's settle timer and decode loop and orphan its generation: in-flight
+    /// results are rejected on arrival and the pages keep their current tiers (or placeholders). A
+    /// later model change or an explicit restart decodes again from the cache plan.
     #[cfg(test)]
     pub(crate) fn cancel_decode(&mut self, cx: &mut Context<Self>) {
         self.cache.update(cx, |cache, cx| cache.cancel_decode(cx));
@@ -316,9 +284,8 @@ mod tests {
         (model, ids)
     }
 
-    /// Acceptance: pages added to the model render in order
-    /// as static images decoded off-thread (thumb then
-    /// full), each reserved by its page aspect ratio.
+    /// Acceptance: pages added to the model render in order as static images decoded off-thread
+    /// (thumb then full), each reserved by its page aspect ratio.
     #[gpui_kit::test]
     fn pages_render_in_order_and_decode_off_thread(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -373,10 +340,9 @@ mod tests {
         }
     }
 
-    /// Cancellation: cancelling between spawn and completion
-    /// orphans the generation, and a later restart decodes
-    /// the same pages cleanly (the pure generation rejection
-    /// itself is pinned in page_cache tests).
+    /// Cancellation: cancelling between spawn and completion orphans the generation, and a later
+    /// restart decodes the same pages cleanly (the pure generation rejection itself is pinned in
+    /// page_cache tests).
     #[gpui_kit::test]
     fn cancel_decode_orphans_in_flight_work_and_restart_recovers(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -411,8 +377,7 @@ mod tests {
         });
     }
 
-    /// Empty project: the list draws its placeholder surface
-    /// and holds an empty cache.
+    /// Empty project: the list draws its placeholder surface and holds an empty cache.
     #[gpui_kit::test]
     fn empty_project_renders_placeholder(cx: &mut TestAppContext) {
         cx.update(init_app);

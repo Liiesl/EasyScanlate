@@ -1,39 +1,27 @@
-//! Velopack update flow: check, download, apply, and their
-//! foreground state machine (issue #158, plan sections 4.1, 6.1,
-//! 6.2; guide: docs/auto-update.md, docs/task.md).
+//! Velopack update flow: check, download, apply, and their foreground state machine (issue #158,
+//! plan sections 4.1, 6.1, 6.2; guide: docs/auto-update.md, docs/task.md).
 //!
-//! Ownership: the shell constructs the one UpdateFlow entity in
-//! AppShell::new (plan section 4.1: updater fields live on the
-//! shell plus an owned download Task) from the shell-owned
-//! UpdaterHandle (#102, shell/services.rs). The flow owns every
-//! transition; shell/update_dialog.rs renders the Root-hosted
-//! popup from this state and the Advanced tab (#116) mirrors it
-//! in its Updates card. Legacy parity is src/updater.rs plus
-//! src/app/update.rs / boot.rs (read-only): a fresh Velopack
-//! manager per call behind the handle, a blocking check gated
-//! on the auto_check_updates setting with a 2 s startup delay,
-//! progress as i16 percents over an mpsc channel, and apply
-//! running apply_updates_and_restart off the UI thread.
+//! Ownership: the shell constructs the one UpdateFlow entity in AppShell::new (plan section 4.1:
+//! updater fields live on the shell plus an owned download Task) from the shell-owned UpdaterHandle
+//! (#102, shell/services.rs). The flow owns every transition; shell/update_dialog.rs renders the
+//! Root-hosted popup from this state and the Advanced tab (#116) mirrors it in its Updates card.
+//! Legacy parity is src/updater.rs plus src/app/update.rs / boot.rs (read-only): a fresh Velopack
+//! manager per call behind the handle, a blocking check gated on the auto_check_updates setting
+//! with a 2 s startup delay, progress as i16 percents over an mpsc channel, and apply running
+//! apply_updates_and_restart off the UI thread.
 //!
-//! The pure machine (UpdateMachine) carries the generation
-//! guards and popup-request rules so every transition is tested
-//! without network access; the entity (UpdateFlow) only runs
-//! the blocking handle calls on background executors / a
-//! producer thread and lands outcomes back on the foreground
-//! (task.md bridge: producer thread -> std mpsc -> cx.spawn
-//! consumer polling on a 100 ms timer, the onboarding downloads
-//! precedent). Dropping the stored Task cancels the consumer;
-//! the generation bump additionally rejects any late outcome.
-//! Velopack has no download-cancel API, so cancelling stops
-//! observation: the producer thread may finish in the
-//! background and its late outcome is discarded (documented in
-//! cancel_download).
+//! The pure machine (UpdateMachine) carries the generation guards and popup-request rules so every
+//! transition is tested without network access; the entity (UpdateFlow) only runs the blocking
+//! handle calls on background executors / a producer thread and lands outcomes back on the
+//! foreground (task.md bridge: producer thread -> std mpsc -> cx.spawn consumer polling on a 100 ms
+//! timer, the onboarding downloads precedent). Dropping the stored Task cancels the consumer; the
+//! generation bump additionally rejects any late outcome. Velopack has no download-cancel API, so
+//! cancelling stops observation: the producer thread may finish in the background and its late
+//! outcome is discarded (documented in cancel_download).
 //!
-//! Stub builds (no Velopack linked: not Windows, or the updates
-//! feature off - exactly the #102 gate): the check is disabled,
-//! views show "Updates are not available in this build.", and
-//! no task ever spawns network work. Linux CI exercises this
-//! path plus the pure machine.
+//! Stub builds (no Velopack linked: not Windows, or the updates feature off - exactly the #102
+//! gate): the check is disabled, views show "Updates are not available in this build.", and no task
+//! ever spawns network work. Linux CI exercises this path plus the pure machine.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -42,42 +30,39 @@ use gpui_kit::*;
 
 use crate::shell::services::{UpdateInfo, UpdaterHandle};
 
-/// Startup auto-check delay (legacy boot.rs parity: the check
-/// runs 2 s after launch so first paint never waits on it).
+/// Startup auto-check delay (legacy boot.rs parity: the check runs 2 s after launch so first paint
+/// never waits on it).
 pub(crate) const STARTUP_CHECK_DELAY: Duration = Duration::from_secs(2);
 
-/// Download progress poll cadence while a download runs
-/// (replaces the legacy 100 ms update poll subscription; plan
-/// section 6.3).
+/// Download progress poll cadence while a download runs (replaces the legacy 100 ms update poll
+/// subscription; plan section 6.3).
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Status line in stub builds (legacy wording, shared with the
 /// #116 Updates card).
 pub(crate) const STATUS_DISABLED: &str = "Updates are not available in this build.";
 
-/// Message stored when a download fails (the handle reports a
-/// plain bool, so the phase wording lives here).
+/// Message stored when a download fails (the handle reports a plain bool, so the phase wording
+/// lives here).
 const DOWNLOAD_FAILED_MESSAGE: &str = "Download failed. Check your connection and try again.";
 
 /// Message stored when apply fails.
 const APPLY_FAILED_MESSAGE: &str = "Could not apply the update. Please try again.";
 
-/// The update a successful check found, in display form: the
-/// target version and the release notes, truncated for display
-/// at extraction time (legacy ui dialog parity).
+/// The update a successful check found, in display form: the target version and the release notes,
+/// truncated for display at extraction time (legacy ui dialog parity).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct UpdateDescriptor {
-    /// Target version text (Velopack Version rendered; empty in
-    /// stub builds, where no update ever exists).
+    /// Target version text (Velopack Version rendered; empty in stub builds, where no update ever
+    /// exists).
     pub(crate) version: String,
-    /// Release notes, truncated to 800 chars by short_notes;
-    /// None when the release carried no notes.
+    /// Release notes, truncated to 800 chars by short_notes; None when the release carried no
+    /// notes.
     pub(crate) notes: Option<String>,
 }
 
-/// Truncate release notes so a card/dialog keeps its size
-/// (ported from legacy ui/src/dialog/update.rs short_notes).
-/// Gate: only the Velopack descriptor path reads it; stub
+/// Truncate release notes so a card/dialog keeps its size (ported from legacy
+/// ui/src/dialog/update.rs short_notes). Gate: only the Velopack descriptor path reads it; stub
 /// builds never produce notes, and the tests assert it (#291).
 #[cfg(any(all(windows, feature = "updates"), test))]
 pub(crate) fn short_notes(notes: &str) -> String {
@@ -93,10 +78,9 @@ pub(crate) fn short_notes(notes: &str) -> String {
     format!("{}\u{2026}", trimmed[..end].trim_end())
 }
 
-/// Display descriptor for a check result. Real builds read the
-/// Velopack fields the legacy state.rs read
-/// (TargetFullRelease.Version / NotesMarkdown); stub builds
-/// never produce an update, so the descriptor stays empty.
+/// Display descriptor for a check result. Real builds read the Velopack fields the legacy state.rs
+/// read (TargetFullRelease.Version / NotesMarkdown); stub builds never produce an update, so the
+/// descriptor stays empty.
 #[cfg(all(windows, feature = "updates"))]
 pub(crate) fn descriptor_from_info(info: &UpdateInfo) -> UpdateDescriptor {
     let notes = info.TargetFullRelease.NotesMarkdown.clone();
@@ -116,17 +100,15 @@ pub(crate) fn descriptor_from_info(_info: &UpdateInfo) -> UpdateDescriptor {
     UpdateDescriptor::default()
 }
 
-/// Clamp one Velopack progress sample (percent, -1..=100 per the
-/// handle contract) to the display range 0..=100 (legacy poll
-/// parity: clamp(0, 100)).
+/// Clamp one Velopack progress sample (percent, -1..=100 per the handle contract) to the display
+/// range 0..=100 (legacy poll parity: clamp(0, 100)).
 pub(crate) fn clamp_progress(raw: i16) -> u8 {
     raw.clamp(0, 100) as u8
 }
 
-/// Which trigger started a check: startup auto-checks may open
-/// the popup; manual checks surface in the Updates card first
-/// and open the popup only on request (legacy parity: the
-/// popup never covers the open Settings window).
+/// Which trigger started a check: startup auto-checks may open the popup; manual checks surface in
+/// the Updates card first and open the popup only on request (legacy parity: the popup never covers
+/// the open Settings window).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum CheckSource {
     /// Startup check gated on auto_check_updates.
@@ -154,17 +136,15 @@ pub(crate) enum CheckOutcome {
     UpToDate,
     /// A newer release exists.
     Available(UpdateDescriptor),
-    /// The check itself failed; payload is the readable error.
-    /// Legacy collapsed this to None, but the GPUI flow must
-    /// show offline/error states truthfully (issue acceptance),
-    /// so the detailed handle result carries it.
+    /// The check itself failed; payload is the readable error. Legacy collapsed this to None, but
+    /// the GPUI flow must show offline/error states truthfully (issue acceptance), so the detailed
+    /// handle result carries it.
     Failed(String),
 }
 
-/// Visible lifecycle of the update flow. Auto-update guide
-/// starting set, narrowed to the legacy states: Idle, Checking,
-/// UpToDate, Available, Downloading, ReadyToRestart, plus
-/// Restarting (apply accepted) and Failed.
+/// Visible lifecycle of the update flow. Auto-update guide starting set, narrowed to the legacy
+/// states: Idle, Checking, UpToDate, Available, Downloading, ReadyToRestart, plus Restarting (apply
+/// accepted) and Failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UpdatePhase {
     /// No check has run yet.
@@ -182,9 +162,8 @@ pub(crate) enum UpdatePhase {
     },
     /// Downloaded; restart applies it.
     ReadyToRestart,
-    /// Apply was accepted; Velopack restarts the process. If
-    /// the call returns, this terminal phase stays (the running
-    /// code is still the old version until the restart lands).
+    /// Apply was accepted; Velopack restarts the process. If the call returns, this terminal phase
+    /// stays (the running code is still the old version until the restart lands).
     Restarting,
     /// The named phase failed; payload is the readable error.
     Failed {
@@ -212,10 +191,9 @@ impl UpdatePhase {
     }
 }
 
-/// The pure update state machine: phase, pending descriptor,
-/// generation, and popup-request flag. Every transition is a
-/// method here so tests pin the rules without GPUI or network;
-/// the entity below only feeds it outcomes.
+/// The pure update state machine: phase, pending descriptor, generation, and popup-request flag.
+/// Every transition is a method here so tests pin the rules without GPUI or network; the entity
+/// below only feeds it outcomes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UpdateMachine {
     phase: UpdatePhase,
@@ -243,8 +221,8 @@ impl UpdateMachine {
         &self.phase
     }
 
-    /// The pending update descriptor, when a check found one
-    /// (retained through download/apply failures so retry works).
+    /// The pending update descriptor, when a check found one (retained through download/apply
+    /// failures so retry works).
     pub(crate) fn descriptor(&self) -> Option<&UpdateDescriptor> {
         self.descriptor.as_ref()
     }
@@ -254,22 +232,20 @@ impl UpdateMachine {
         self.generation
     }
 
-    /// Whether the shell should host the popup for this state.
-    /// The shell additionally gates on close/autosave/onboarding
-    /// precedence (update_dialog.rs).
+    /// Whether the shell should host the popup for this state. The shell additionally gates on
+    /// close/autosave/onboarding precedence (update_dialog.rs).
     pub(crate) fn popup_requested(&self) -> bool {
         self.popup_requested
     }
 
-    /// Status line for the Updates card / popup in a build
-    /// where updates are enabled (enabled) or stubbed out.
-    /// Legacy wording where the legacy UI had it.
+    /// Status line for the Updates card / popup in a build where updates are enabled (enabled) or
+    /// stubbed out. Legacy wording where the legacy UI had it.
     pub(crate) fn status_text(&self, enabled: bool) -> String {
         Self::status_text_for(&self.phase, enabled)
     }
 
-    /// Status line for one phase (the single wording owner for
-    /// the Updates card and the popup snapshot).
+    /// Status line for one phase (the single wording owner for the Updates card and the popup
+    /// snapshot).
     pub(crate) fn status_text_for(phase: &UpdatePhase, enabled: bool) -> String {
         if !enabled {
             return STATUS_DISABLED.to_string();
@@ -294,11 +270,9 @@ impl UpdateMachine {
         }
     }
 
-    /// Begin a check. Returns the generation to tag the outcome
-    /// with, or None when disabled (phase becomes Disabled), a
-    /// download/apply is in flight, a check is already running,
-    /// or an update is already downloaded and ready (legacy:
-    /// a late check never interrupts the ready state).
+    /// Begin a check. Returns the generation to tag the outcome with, or None when disabled (phase
+    /// becomes Disabled), a download/apply is in flight, a check is already running, or an update
+    /// is already downloaded and ready (legacy: a late check never interrupts the ready state).
     pub(crate) fn begin_check(&mut self, source: CheckSource, enabled: bool) -> Option<u64> {
         if !enabled {
             self.phase = UpdatePhase::Disabled;
@@ -320,12 +294,10 @@ impl UpdateMachine {
         Some(self.generation)
     }
 
-    /// Land a finished check if it belongs to the current
-    /// generation's in-flight check. Auto-check successes
-    /// request the popup; manual successes wait for an explicit
-    /// request (the Updates card shows availability first).
-    /// A failed re-check retains any pending descriptor so the
-    /// earlier update stays downloadable.
+    /// Land a finished check if it belongs to the current generation's in-flight check. Auto-check
+    /// successes request the popup; manual successes wait for an explicit request (the Updates card
+    /// shows availability first). A failed re-check retains any pending descriptor so the earlier
+    /// update stays downloadable.
     pub(crate) fn finish_check(&mut self, generation: u64, outcome: CheckOutcome) -> bool {
         if generation != self.generation || self.phase != UpdatePhase::Checking {
             return false;
@@ -352,9 +324,8 @@ impl UpdateMachine {
         true
     }
 
-    /// Begin a download from Available (or retry after a
-    /// download failure). Returns the generation, or None from
-    /// any other phase or without a descriptor.
+    /// Begin a download from Available (or retry after a download failure). Returns the generation,
+    /// or None from any other phase or without a descriptor.
     pub(crate) fn begin_download(&mut self) -> Option<u64> {
         let allowed = matches!(self.phase, UpdatePhase::Available)
             || matches!(
@@ -373,10 +344,9 @@ impl UpdateMachine {
         Some(self.generation)
     }
 
-    /// Apply one progress sample to the current generation's
-    /// download. Progress never completes the phase by itself:
-    /// only the producer outcome does (a 100 sample is followed
-    /// immediately by the outcome in practice).
+    /// Apply one progress sample to the current generation's download. Progress never completes the
+    /// phase by itself: only the producer outcome does (a 100 sample is followed immediately by the
+    /// outcome in practice).
     pub(crate) fn apply_progress(&mut self, generation: u64, raw: i16) -> bool {
         if generation != self.generation {
             return false;
@@ -390,10 +360,9 @@ impl UpdateMachine {
         true
     }
 
-    /// Land a download outcome for the current generation.
-    /// Success requests the popup afresh (a ready-to-restart
-    /// update is worth surfacing even if the user pressed Later
-    /// mid-download); failure keeps the descriptor for retry.
+    /// Land a download outcome for the current generation. Success requests the popup afresh (a
+    /// ready-to-restart update is worth surfacing even if the user pressed Later mid-download);
+    /// failure keeps the descriptor for retry.
     pub(crate) fn finish_download(&mut self, generation: u64, ok: bool) -> bool {
         if generation != self.generation || !matches!(self.phase, UpdatePhase::Downloading { .. }) {
             return false;
@@ -410,8 +379,8 @@ impl UpdateMachine {
         true
     }
 
-    /// Begin apply from ReadyToRestart (or retry after an
-    /// apply failure). Returns the generation, or None else.
+    /// Begin apply from ReadyToRestart (or retry after an apply failure). Returns the generation,
+    /// or None else.
     pub(crate) fn begin_apply(&mut self) -> Option<u64> {
         let allowed = matches!(self.phase, UpdatePhase::ReadyToRestart)
             || matches!(
@@ -430,9 +399,8 @@ impl UpdateMachine {
         Some(self.generation)
     }
 
-    /// Land an apply outcome. Success is terminal Restarting
-    /// (Velopack restarts the process; see UpdatePhase docs);
-    /// failure keeps the descriptor so Restart retries.
+    /// Land an apply outcome. Success is terminal Restarting (Velopack restarts the process; see
+    /// UpdatePhase docs); failure keeps the descriptor so Restart retries.
     pub(crate) fn finish_apply(&mut self, generation: u64, ok: bool) -> bool {
         if generation != self.generation || self.phase != UpdatePhase::Restarting {
             return false;
@@ -447,9 +415,8 @@ impl UpdateMachine {
         true
     }
 
-    /// Cancel the in-flight download: back to Available with
-    /// the descriptor retained, generation bumped so the
-    /// producer's late outcome is stale.
+    /// Cancel the in-flight download: back to Available with the descriptor retained, generation
+    /// bumped so the producer's late outcome is stale.
     pub(crate) fn cancel_download(&mut self) -> bool {
         if !matches!(self.phase, UpdatePhase::Downloading { .. }) {
             return false;
@@ -460,17 +427,16 @@ impl UpdateMachine {
         true
     }
 
-    /// Hide the popup without losing the update (legacy Later:
-    /// the update stays offered in Settings).
+    /// Hide the popup without losing the update (legacy Later: the update stays offered in
+    /// Settings).
     pub(crate) fn dismiss_popup(&mut self) {
         self.popup_requested = false;
     }
 
-    /// Clear the offered update from the Settings card (legacy
-    /// handle_dismiss when no popup is showing): back to Idle
-    /// with no descriptor, so a later Download cannot start
-    /// without a fresh check. Available and ReadyToRestart both
-    /// qualify, matching the legacy card's Dismiss/Later pair.
+    /// Clear the offered update from the Settings card (legacy handle_dismiss when no popup is
+    /// showing): back to Idle with no descriptor, so a later Download cannot start without a fresh
+    /// check. Available and ReadyToRestart both qualify, matching the legacy card's Dismiss/Later
+    /// pair.
     pub(crate) fn dismiss_available(&mut self) -> bool {
         if !matches!(
             self.phase,
@@ -484,8 +450,8 @@ impl UpdateMachine {
         true
     }
 
-    /// Ask the shell to host the popup (Updates card Download
-    /// button). Only phases with something to show qualify.
+    /// Ask the shell to host the popup (Updates card Download button). Only phases with something
+    /// to show qualify.
     pub(crate) fn request_popup(&mut self) -> bool {
         let qualifies = matches!(
             self.phase,
@@ -504,11 +470,10 @@ impl UpdateMachine {
     }
 }
 
-/// Retained update-flow entity (shell-owned, plan section 4.1):
-/// the machine, the pending Velopack descriptor the download /
-/// apply calls need, and the one owned foreground Task for the
-/// in-flight check, download consumer, or apply. Observers (the
-/// shell, the Advanced tab) re-render on every machine change.
+/// Retained update-flow entity (shell-owned, plan section 4.1): the machine, the pending Velopack
+/// descriptor the download / apply calls need, and the one owned foreground Task for the in-flight
+/// check, download consumer, or apply. Observers (the shell, the Advanced tab) re-render on every
+/// machine change.
 pub(crate) struct UpdateFlow {
     updater: UpdaterHandle,
     machine: UpdateMachine,
@@ -518,9 +483,8 @@ pub(crate) struct UpdateFlow {
 }
 
 impl UpdateFlow {
-    /// Create the flow from the shell-owned updater handle.
-    /// The current version is read once here (the handle reads
-    /// it synchronously without network, as the #116 tab did).
+    /// Create the flow from the shell-owned updater handle. The current version is read once here
+    /// (the handle reads it synchronously without network, as the #116 tab did).
     pub(crate) fn new(updater: UpdaterHandle) -> Self {
         let current_version = SharedString::from(updater.current_version());
         Self {
@@ -532,8 +496,7 @@ impl UpdateFlow {
         }
     }
 
-    /// The pure machine behind this flow (read-only snapshot
-    /// source for views).
+    /// The pure machine behind this flow (read-only snapshot source for views).
     pub(crate) fn machine(&self) -> &UpdateMachine {
         &self.machine
     }
@@ -558,24 +521,20 @@ impl UpdateFlow {
         self.updater.is_enabled()
     }
 
-    /// Running app version, as displayed by the legacy popup /
-    /// Updates card.
+    /// Running app version, as displayed by the legacy popup / Updates card.
     pub(crate) fn current_version(&self) -> &SharedString {
         &self.current_version
     }
 
-    /// Startup auto-check (legacy boot parity): after the 2 s
-    /// delay, one blocking check on the background executor.
-    /// The shell calls this once at construction when the
-    /// persisted auto_check_updates setting is on. Returns
-    /// whether a check was scheduled. Failures land as a
+    /// Startup auto-check (legacy boot parity): after the 2 s delay, one blocking check on the
+    /// background executor. The shell calls this once at construction when the persisted
+    /// auto_check_updates setting is on. Returns whether a check was scheduled. Failures land as a
     /// visible Failed state; startup never blocks on them.
     pub(crate) fn start_auto_check(&mut self, cx: &mut Context<Self>) -> bool {
         self.start_check_inner(CheckSource::Auto, Some(STARTUP_CHECK_DELAY), cx)
     }
 
-    /// Manual check (Updates card): no delay, same landing.
-    /// Returns whether a check was started.
+    /// Manual check (Updates card): no delay, same landing. Returns whether a check was started.
     pub(crate) fn start_check(&mut self, cx: &mut Context<Self>) -> bool {
         self.start_check_inner(CheckSource::Manual, None, cx)
     }
@@ -612,9 +571,8 @@ impl UpdateFlow {
         true
     }
 
-    /// Foreground landing for a finished background check:
-    /// retain the Velopack info for download/apply, then feed
-    /// the machine the matching outcome.
+    /// Foreground landing for a finished background check: retain the Velopack info for
+    /// download/apply, then feed the machine the matching outcome.
     fn finish_check_outcome(
         &mut self,
         generation: u64,
@@ -640,11 +598,9 @@ impl UpdateFlow {
         cx.notify();
     }
 
-    /// Start (or retry) the download of the pending update.
-    /// Returns whether a download was started. In tests no
-    /// producer thread spawns (the onboarding precedent): the
-    /// machine still enters Downloading so cancel/progress
-    /// state tests stay deterministic without threads.
+    /// Start (or retry) the download of the pending update. Returns whether a download was started.
+    /// In tests no producer thread spawns (the onboarding precedent): the machine still enters
+    /// Downloading so cancel/progress state tests stay deterministic without threads.
     pub(crate) fn start_download(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(generation) = self.machine.begin_download() else {
             return false;
@@ -719,13 +675,11 @@ impl UpdateFlow {
         cx.notify();
     }
 
-    /// Cancel the in-flight download observation: the consumer
-    /// task drops and the generation bump rejects the producer
-    /// outcome when it lands. Velopack's blocking download has
-    /// no cancel hook, so the detached producer thread may run
-    /// to completion in the background (its progress sends fail
-    /// silently once the receiver drops); the update stays
-    /// Available and a retry starts a fresh download.
+    /// Cancel the in-flight download observation: the consumer task drops and the generation bump
+    /// rejects the producer outcome when it lands. Velopack's blocking download has no cancel hook,
+    /// so the detached producer thread may run to completion in the background (its progress sends
+    /// fail silently once the receiver drops); the update stays Available and a retry starts a
+    /// fresh download.
     pub(crate) fn cancel_download(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.machine.cancel_download() {
             return false;
@@ -735,11 +689,9 @@ impl UpdateFlow {
         true
     }
 
-    /// Apply the downloaded update and restart into it
-    /// (legacy: off-thread so the button never freezes the UI
-    /// while Velopack finalizes). Returns whether apply was
-    /// started. In tests the apply call is skipped (onboarding
-    /// precedent) and the flow stays Restarting.
+    /// Apply the downloaded update and restart into it (legacy: off-thread so the button never
+    /// freezes the UI while Velopack finalizes). Returns whether apply was started. In tests the
+    /// apply call is skipped (onboarding precedent) and the flow stays Restarting.
     pub(crate) fn start_apply(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(generation) = self.machine.begin_apply() else {
             return false;
@@ -777,9 +729,8 @@ impl UpdateFlow {
         cx.notify();
     }
 
-    /// Retry whatever failed, routed by failure phase:
-    /// check failures re-check, download failures re-download,
-    /// apply failures re-apply. Returns whether a retry began.
+    /// Retry whatever failed, routed by failure phase: check failures re-check, download failures
+    /// re-download, apply failures re-apply. Returns whether a retry began.
     pub(crate) fn retry(&mut self, cx: &mut Context<Self>) -> bool {
         match self.machine.phase().failure() {
             Some((FailurePhase::Check, _)) => self.start_check(cx),
@@ -795,10 +746,8 @@ impl UpdateFlow {
         cx.notify();
     }
 
-    /// Settings card Dismiss/Later without a popup showing:
-    /// clear the offer and its Velopack payload (legacy
-    /// handle_dismiss parity). Returns whether anything was
-    /// cleared.
+    /// Settings card Dismiss/Later without a popup showing: clear the offer and its Velopack
+    /// payload (legacy handle_dismiss parity). Returns whether anything was cleared.
     pub(crate) fn dismiss_available(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.machine.dismiss_available() {
             return false;
@@ -817,11 +766,9 @@ impl UpdateFlow {
         requested
     }
 
-    /// Seed an Available state for dialog/flow tests (no
-    /// network, no Velopack info on real builds). The pending
-    /// info exists only where the stub UpdateInfo can be
-    /// constructed; the download then follows the test paths
-    /// above (Downloading with no producer).
+    /// Seed an Available state for dialog/flow tests (no network, no Velopack info on real builds).
+    /// The pending info exists only where the stub UpdateInfo can be constructed; the download then
+    /// follows the test paths above (Downloading with no producer).
     #[cfg(test)]
     pub(crate) fn seed_available_for_test(&mut self, descriptor: UpdateDescriptor) {
         self.machine.generation = self.machine.generation.wrapping_add(1);
@@ -838,8 +785,7 @@ impl UpdateFlow {
         }
     }
 
-    /// Seed the ReadyToRestart state on top of a seeded
-    /// Available (dialog apply-path tests).
+    /// Seed the ReadyToRestart state on top of a seeded Available (dialog apply-path tests).
     #[cfg(test)]
     pub(crate) fn seed_ready_for_test(&mut self) {
         if matches!(self.machine.phase, UpdatePhase::Available) {

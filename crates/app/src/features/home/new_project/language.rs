@@ -1,20 +1,16 @@
 //! Original-language pills for the New Project dialog (NP-05).
 //!
-//! The port replaced Iced's three pill buttons
-//! (ui/src/new_project.rs:22,187-217,390-395) with a free-text
-//! input pre-filled "Korean" plus a validation error for any other
-//! spelling. This module restores the legacy row: three 12px labels
-//! in 7px/14px padding with a 20px radius on the slate INPUT_BG fill,
-//! and the active pill drawn with the 25% purple accent fill, accent
-//! border and accent text. Hover and pressed reuse the Iced panel
-//! fills; the active pill ignores pointer state, exactly like the
-//! legacy button style.
+//! The port replaced Iced's three pill buttons (ui/src/new_project.rs:22,187-217,390-395) with a
+//! free-text input pre-filled "Korean" plus a validation error for any other spelling. This module
+//! restores the legacy row: three 12px labels in 7px/14px padding with a 20px radius on the slate
+//! INPUT_BG fill, and the active pill drawn with the 25% purple accent fill, accent border and
+//! accent text. Hover and pressed reuse the Iced panel fills; the active pill ignores pointer
+//! state, exactly like the legacy button style.
 //!
-//! The dialog owns the selection (`original_language`); the pills are
-//! re-rendered from that value every frame, the same comparison the
-//! Iced buttons made against `np.original_lang`. The kit Button is
-//! deliberately not used: its fixed padding and 6px radius cannot
-//! reproduce the legacy 7/14 padding and 20px radius.
+//! The dialog owns the selection (`original_language`); the pills are re-rendered from that value
+//! every frame, the same comparison the Iced buttons made against `np.original_lang`. The kit
+//! Button is deliberately not used: its fixed padding and 6px radius cannot reproduce the legacy
+//! 7/14 padding and 20px radius.
 
 use gpui_kit::{
     App, ClickEvent, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -32,9 +28,8 @@ pub(crate) const LANGUAGE_LABEL_SELECTOR: &str = "new-project-language-label";
 /// Debug selector of the pill row (NP-05 visual test).
 pub(crate) const LANGUAGE_ROW_SELECTOR: &str = "new-project-language";
 
-/// Debug selector of one pill, keyed by the stable language name.
-/// Returns a 'static selector because the test lookup and the
-/// debug-selector closure both need one stable string.
+/// Debug selector of one pill, keyed by the stable language name. Returns a 'static selector
+/// because the test lookup and the debug-selector closure both need one stable string.
 pub(crate) fn language_pill_selector(language: &str) -> &'static str {
     match language {
         "Korean" => "new-project-language-korean",
@@ -44,10 +39,9 @@ pub(crate) fn language_pill_selector(language: &str) -> &'static str {
     }
 }
 
-/// One Original language pill. `accent` is the live brand accent
-/// (legacy `crate::accent::accent()`); the active pill draws its
-/// border and label from it and its fill from the fixed 25% purple
-/// token, while the other pills keep the slate input surface.
+/// One Original language pill. `accent` is the live brand accent (legacy
+/// `crate::accent::accent()`); the active pill draws its border and label from it and its fill from
+/// the fixed 25% purple token, while the other pills keep the slate input surface.
 pub(crate) fn language_pill(
     language: &'static str,
     active: bool,

@@ -1,25 +1,21 @@
 //! Source summary metadata for the New Project dialog (NP-04).
 //!
-//! Iced dresses the candidate thumbnail strip in a source summary
-//! card (ui/src/new_project.rs:302-388): the first source folder's
-//! name with the page count, a `N pages · size · full path` line,
-//! the strip itself, and a Change control that picks a new folder.
-//! The folder/size values come from refresh_source_meta
-//! (src/app/new_project.rs:243-259), which sums the source files'
-//! metadata and keeps the first file's parent.
+//! Iced dresses the candidate thumbnail strip in a source summary card
+//! (ui/src/new_project.rs:302-388): the first source folder's name with the page count, a `N pages
+//! · size · full path` line, the strip itself, and a Change control that picks a new folder. The
+//! folder/size values come from refresh_source_meta (src/app/new_project.rs:243-259), which sums
+//! the source files' metadata and keeps the first file's parent.
 //!
-//! These helpers are pure apart from the metadata probe, so the
-//! formatting and fallbacks are unit-testable without a window.
+//! These helpers are pure apart from the metadata probe, so the formatting and fallbacks are
+//! unit-testable without a window.
 
 use std::path::{Path, PathBuf};
 
-/// Legacy fallback folder label when the first page has no parent
-/// (ui/src/new_project.rs:311).
+/// Legacy fallback folder label when the first page has no parent (ui/src/new_project.rs:311).
 pub(crate) const FALLBACK_FOLDER_NAME: &str = "images";
 
-/// Parent folder of the first candidate page: the summary card's
-/// source directory. None when there are no pages or the first page
-/// has no non-empty parent.
+/// Parent folder of the first candidate page: the summary card's source directory. None when there
+/// are no pages or the first page has no non-empty parent.
 pub(crate) fn source_dir(paths: &[PathBuf]) -> Option<PathBuf> {
     paths
         .first()
@@ -28,8 +24,8 @@ pub(crate) fn source_dir(paths: &[PathBuf]) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// Sum of the candidate pages' file sizes. Metadata failures count
-/// as zero and the sum saturates (legacy refresh_source_meta).
+/// Sum of the candidate pages' file sizes. Metadata failures count as zero and the sum saturates
+/// (legacy refresh_source_meta).
 pub(crate) fn total_bytes(paths: &[PathBuf]) -> u64 {
     paths.iter().fold(0u64, |total, path| {
         let size = std::fs::metadata(path).map_or(0, |meta| meta.len());
@@ -37,8 +33,8 @@ pub(crate) fn total_bytes(paths: &[PathBuf]) -> u64 {
     })
 }
 
-/// Folder label shown in the summary title. Iced falls back to
-/// `images` for a missing or empty folder name.
+/// Folder label shown in the summary title. Iced falls back to `images` for a missing or empty
+/// folder name.
 pub(crate) fn folder_name(source_dir: Option<&Path>) -> &str {
     source_dir
         .and_then(|dir| dir.file_name())
@@ -47,8 +43,8 @@ pub(crate) fn folder_name(source_dir: Option<&Path>) -> &str {
         .unwrap_or(FALLBACK_FOLDER_NAME)
 }
 
-/// Iced `format_bytes` (ui/src/new_project.rs:43-58): one decimal
-/// for KB/MB/GB, raw bytes below 1 KB.
+/// Iced `format_bytes` (ui/src/new_project.rs:43-58): one decimal for KB/MB/GB, raw bytes below 1
+/// KB.
 pub(crate) fn format_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = 1024.0 * 1024.0;

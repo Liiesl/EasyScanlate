@@ -1,37 +1,24 @@
-//! Viewer pointer input (issue #138, plan 7.2/7.4): the
-//! retained drag/hover/modifier state machine plus the
-//! pure hit-region resolver the element listeners feed.
+//! Viewer pointer input (issue #138, plan 7.2/7.4): the retained drag/hover/modifier state machine
+//! plus the pure hit-region resolver the element listeners feed.
 //!
-//! The machine mirrors the legacy Iced interaction slot
-//! (ui/src/main_area/viewer/interaction.rs): one active
-//! press at a time, an entry press stays pending until
-//! the pointer crosses DRAG_THRESHOLD, a scrollbar press
-//! grabs immediately with the legacy grab offset, and
-//! release ends the gesture exactly once. Drag start/end
-//! and entry clicks are emitted as ViewerEvents from
-//! ViewerState (plan 7.4); consumers that exist today
-//! are the element itself (scrollbar scrolling),
-//! subscribing to ViewerState and applying the same
-//! seams the legacy callbacks used is editor work for
-//! the issues that paint entries/handles (#140/#141).
+//! The machine mirrors the legacy Iced interaction slot (ui/src/main_area/viewer/interaction.rs):
+//! one active press at a time, an entry press stays pending until the pointer crosses
+//! DRAG_THRESHOLD, a scrollbar press grabs immediately with the legacy grab offset, and release
+//! ends the gesture exactly once. Drag start/end and entry clicks are emitted as ViewerEvents from
+//! ViewerState (plan 7.4); consumers that exist today are the element itself (scrollbar scrolling),
+//! subscribing to ViewerState and applying the same seams the legacy callbacks used is editor work
+//! for the issues that paint entries/handles (#140/#141).
 //!
-//! All transitions are pure PointerInput methods over
-//! resolved geometry: no window, no entity. The element
-//! paint listeners convert GPUI mouse events into these
-//! calls with the prepaint hitboxes gating hover/press
-//! positions, apply any scroll target through the
-//! ViewerState scroll seams (#137), emit the returned
-//! event, and notify only on notify=true outcomes
-//! (scroll moves and gesture transitions), never on
-//! hover-only changes.
+//! All transitions are pure PointerInput methods over resolved geometry: no window, no entity. The
+//! element paint listeners convert GPUI mouse events into these calls with the prepaint hitboxes
+//! gating hover/press positions, apply any scroll target through the ViewerState scroll seams
+//! (#137), emit the returned event, and notify only on notify=true outcomes (scroll moves and
+//! gesture transitions), never on hover-only changes.
 //!
-//! Wheel and trackpad scrolling (#257) joins the same
-//! seam: the element's capture-phase scroll listener turns
-//! the GPUI ScrollEvent delta into a content-space offset
-//! delta through wheel_scroll_delta and applies it with
-//! ViewerState::scroll_by, so wheel, scrollbar drag, and
-//! reveal all move the one retained offset and clamp
-//! through the same scroll maths.
+//! Wheel and trackpad scrolling (#257) joins the same seam: the element's capture-phase scroll
+//! listener turns the GPUI ScrollEvent delta into a content-space offset delta through
+//! wheel_scroll_delta and applies it with ViewerState::scroll_by, so wheel, scrollbar drag, and
+//! reveal all move the one retained offset and clamp through the same scroll maths.
 
 use easyscanlate_model::EntryId;
 use gpui_kit::{Bounds, CursorStyle, EventEmitter, Modifiers, Pixels, Point, ScrollDelta, px};
@@ -43,23 +30,17 @@ use super::hit_test::{
 use super::scroll::ScrollbarGeometry;
 use super::state::ViewerState;
 
-/// Pointer travel in window px before a pending entry
-/// press becomes a drag (legacy DRAG_THRESHOLD). The
-/// squared comparison in on_move is the legacy test.
+/// Pointer travel in window px before a pending entry press becomes a drag (legacy DRAG_THRESHOLD).
+/// The squared comparison in on_move is the legacy test.
 pub(crate) const DRAG_THRESHOLD: f32 = 3.0;
 
-/// Semantic events emitted by ViewerState for pointer
-/// gestures (plan 7.4: events replace the legacy
-/// callback closures). DragStarted fires once when a
-/// gesture becomes a drag (immediately for the
-/// scrollbar, at threshold crossing for an entry) and
-/// DragEnded once on release of a started drag; a press
-/// released before starting emits EntryClicked instead
-/// for entry regions and nothing for other regions.
-/// Entry presses normally go to the move/resize machine
-/// (#141), so the element forwards that machine's click
-/// outcome here with its platform click count; the editor
-/// opens the inline editor on a count of 2 (P8 VW-08).
+/// Semantic events emitted by ViewerState for pointer gestures (plan 7.4: events replace the legacy
+/// callback closures). DragStarted fires once when a gesture becomes a drag (immediately for the
+/// scrollbar, at threshold crossing for an entry) and DragEnded once on release of a started drag;
+/// a press released before starting emits EntryClicked instead for entry regions and nothing for
+/// other regions. Entry presses normally go to the move/resize machine (#141), so the element
+/// forwards that machine's click outcome here with its platform click count; the editor opens the
+/// inline editor on a count of 2 (P8 VW-08).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ViewerEvent {
     EntryClicked {
@@ -77,9 +58,8 @@ pub(crate) enum ViewerEvent {
     },
 }
 
-/// Which drag a gesture belongs to. Toolbar/handle/
-/// overlay presses are click actions, not drags, and
-/// never produce these kinds.
+/// Which drag a gesture belongs to. Toolbar/handle/ overlay presses are click actions, not drags,
+/// and never produce these kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ViewerDragKind {
     Scrollbar,
@@ -88,10 +68,8 @@ pub(crate) enum ViewerDragKind {
 
 impl EventEmitter<ViewerEvent> for ViewerState {}
 
-/// One resolved interactive region (hit_test.rs maths,
-/// input.rs precedence). Regions exist in this order of
-/// precedence in resolve_hit; see there for the legacy
-/// cursor-function parity notes.
+/// One resolved interactive region (hit_test.rs maths, input.rs precedence). Regions exist in this
+/// order of precedence in resolve_hit; see there for the legacy cursor-function parity notes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HitRegion {
     OverlayButton(OverlayButton),
@@ -132,10 +110,8 @@ impl HitRegion {
     }
 }
 
-/// The selected entry context handle/toolbar hit-tests
-/// need, in window space (the element builds it from
-/// the selected entry quad at prepaint once entries
-/// paint, #140).
+/// The selected entry context handle/toolbar hit-tests need, in window space (the element builds it
+/// from the selected entry quad at prepaint once entries paint, #140).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct SelectedHit {
     pub(crate) page_index: usize,
@@ -144,13 +120,10 @@ pub(crate) struct SelectedHit {
     pub(crate) quad: [Point<Pixels>; 4],
 }
 
-/// Everything resolve_hit needs for one pointer
-/// position: the viewport, the visible tile rects in
-/// paint order (page index + window rect), resolved
-/// entry regions, the selected-entry context, and the
-/// scrollbar geometry. Entry/handle/toolbar slices are
-/// empty until those layers paint (#139/#140); the
-/// branches resolve in the same precedence either way.
+/// Everything resolve_hit needs for one pointer position: the viewport, the visible tile rects in
+/// paint order (page index + window rect), resolved entry regions, the selected-entry context, and
+/// the scrollbar geometry. Entry/handle/toolbar slices are empty until those layers paint
+/// (#139/#140); the branches resolve in the same precedence either way.
 pub(crate) struct HitContext<'a> {
     pub(crate) viewport: Bounds<Pixels>,
     pub(crate) tiles: &'a [(usize, Bounds<Pixels>)],
@@ -160,16 +133,11 @@ pub(crate) struct HitContext<'a> {
     pub(crate) show_overlay_buttons: bool,
 }
 
-/// Resolve a window-space pointer position to its
-/// interactive region. Precedence follows the legacy
-/// mouse_interaction order with one documented change:
-/// the scrollbar (painted last, front-most) claims its
-/// strip before the toolbar/handle sliver under it.
-/// Overlay buttons first, then scrollbar thumb/track,
-/// then the selected entry toolbar and resize handles,
-/// then entries (exact quad), then page tiles, then the
-/// bare viewport (padding/gaps). Outside the viewport:
-/// None.
+/// Resolve a window-space pointer position to its interactive region. Precedence follows the legacy
+/// mouse_interaction order with one documented change: the scrollbar (painted last, front-most)
+/// claims its strip before the toolbar/handle sliver under it. Overlay buttons first, then
+/// scrollbar thumb/track, then the selected entry toolbar and resize handles, then entries (exact
+/// quad), then page tiles, then the bare viewport (padding/gaps). Outside the viewport: None.
 pub(crate) fn resolve_hit(ctx: &HitContext, position: Point<Pixels>) -> Option<HitRegion> {
     if !ctx.viewport.contains(&position) {
         return None;
@@ -217,15 +185,11 @@ pub(crate) fn resolve_hit(ctx: &HitContext, position: Point<Pixels>) -> Option<H
     Some(HitRegion::Viewport)
 }
 
-/// Hover cursor for a region (legacy mouse_interaction
-/// mapping, #305 parity decision): pointing hand for
-/// buttons and the scrollbar, resize cursors for handles,
-/// the crosshair over page tiles while a manual OCR or
-/// inpaint mode is active (legacy hit_tile), and the
-/// default arrow elsewhere. The legacy viewer has no text
-/// cursor over entries, so Entry keeps the arrow rather
-/// than the resolver's old IBeam. The element applies
-/// this per prepaint hitbox in paint; an active press
+/// Hover cursor for a region (legacy mouse_interaction mapping, #305 parity decision): pointing
+/// hand for buttons and the scrollbar, resize cursors for handles, the crosshair over page tiles
+/// while a manual OCR or inpaint mode is active (legacy hit_tile), and the default arrow elsewhere.
+/// The legacy viewer has no text cursor over entries, so Entry keeps the arrow rather than the
+/// resolver's old IBeam. The element applies this per prepaint hitbox in paint; an active press
 /// overrides with the grabbing cursor (see element paint).
 pub(crate) fn cursor_for_region(region: Option<HitRegion>, manual_tiles: bool) -> CursorStyle {
     match region {
@@ -242,26 +206,20 @@ pub(crate) fn cursor_for_region(region: Option<HitRegion>, manual_tiles: bool) -
     }
 }
 
-/// Content-space vertical delta for one wheel or trackpad
-/// step (#257). GPUI reports deltas in content-motion
-/// direction - positive y scrolls towards the content
-/// start - while the viewer offset grows downwards, so the
-/// sign flips exactly as the legacy `WheelScrolled` arm did
-/// (`-y`). Line deltas scale by the window line height,
-/// the GPUI conversion for non-precise devices (div.rs),
-/// so one OS wheel step keeps the platform's scroll
-/// distance; pixel deltas from trackpads apply 1:1. The
-/// result clamps in ViewerState::scroll_by, not here.
+/// Content-space vertical delta for one wheel or trackpad step (#257). GPUI reports deltas in
+/// content-motion direction - positive y scrolls towards the content start - while the viewer
+/// offset grows downwards, so the sign flips exactly as the legacy `WheelScrolled` arm did (`-y`).
+/// Line deltas scale by the window line height, the GPUI conversion for non-precise devices
+/// (div.rs), so one OS wheel step keeps the platform's scroll distance; pixel deltas from trackpads
+/// apply 1:1. The result clamps in ViewerState::scroll_by, not here.
 pub(crate) fn wheel_scroll_delta(delta: ScrollDelta, line_height: Pixels) -> Pixels {
     let raw = f32::from(delta.pixel_delta(line_height).y);
     px(if raw.is_finite() { -raw } else { 0.0 })
 }
 
-/// Scrollbar geometry snapshot a drag move needs: the
-/// track/thumb at the current offset (rebuilt per move
-/// by the caller from ViewerState, as the legacy
-/// ScrollerGrabbed arm rebuilt thumb_rect per move)
-/// plus the content/viewport heights for the ratio.
+/// Scrollbar geometry snapshot a drag move needs: the track/thumb at the current offset (rebuilt
+/// per move by the caller from ViewerState, as the legacy ScrollerGrabbed arm rebuilt thumb_rect
+/// per move) plus the content/viewport heights for the ratio.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ScrollDragGeometry {
     pub(crate) track: Bounds<Pixels>,
@@ -270,13 +228,10 @@ pub(crate) struct ScrollDragGeometry {
     pub(crate) viewport_height: Pixels,
 }
 
-/// Result of one pointer transition: at most one event
-/// (gestures emit once by construction), an optional
-/// scroll target for scrollbar drags (applied through
-/// ViewerState::set_scroll_offset_y, the #137 seam), and
-/// whether the hosting view should be notified (scroll
-/// moves and started/ended gestures; hover-only and
-/// pending moves stay silent).
+/// Result of one pointer transition: at most one event (gestures emit once by construction), an
+/// optional scroll target for scrollbar drags (applied through ViewerState::set_scroll_offset_y,
+/// the #137 seam), and whether the hosting view should be notified (scroll moves and started/ended
+/// gestures; hover-only and pending moves stay silent).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PointerOutcome {
     pub(crate) event: Option<ViewerEvent>,
@@ -294,10 +249,8 @@ impl PointerOutcome {
     }
 }
 
-/// One in-flight press: the region it started on, where,
-/// with which modifiers/click count, whether it has
-/// become a drag, and (scrollbar only) the grab offset
-/// inside the thumb at press time.
+/// One in-flight press: the region it started on, where, with which modifiers/click count, whether
+/// it has become a drag, and (scrollbar only) the grab offset inside the thumb at press time.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ActivePress {
     region: HitRegion,
@@ -307,13 +260,10 @@ struct ActivePress {
     scrollbar_grab_offset: Pixels,
 }
 
-/// Retained pointer state (one slot, as the legacy
-/// Interaction enum): current hover region, the active
-/// press if any, and the latest modifier keys (updated
-/// on every mouse event, which is how GPUI reports
-/// them; the legacy ModifiersChanged stream folds into
-/// the same field). Stored in ViewerState; mutated only
-/// through the on_* transitions below.
+/// Retained pointer state (one slot, as the legacy Interaction enum): current hover region, the
+/// active press if any, and the latest modifier keys (updated on every mouse event, which is how
+/// GPUI reports them; the legacy ModifiersChanged stream folds into the same field). Stored in
+/// ViewerState; mutated only through the on_* transitions below.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct PointerInput {
     hover: Option<HitRegion>,
@@ -341,22 +291,16 @@ impl PointerInput {
         self.press.map(|press| press.region)
     }
 
-    /// Whether a press is currently held (pending or
-    /// dragging). The element paints the grabbing cursor
-    /// while this holds, per the legacy mapping where
-    /// every non-None interaction grabs.
+    /// Whether a press is currently held (pending or dragging). The element paints the grabbing
+    /// cursor while this holds, per the legacy mapping where every non-None interaction grabs.
     pub(crate) fn is_press_active(&self) -> bool {
         self.press.is_some()
     }
 
-    /// Left press on a resolved region. A scrollbar
-    /// press starts its drag immediately (with the
-    /// legacy grab offset); an entry press stays pending
-    /// until on_move crosses the threshold; other
-    /// regions record a pending press whose release is
-    /// a click handled by future editor seams. A second
-    /// press while one is active is ignored (one gesture
-    /// at a time, as in legacy).
+    /// Left press on a resolved region. A scrollbar press starts its drag immediately (with the
+    /// legacy grab offset); an entry press stays pending until on_move crosses the threshold; other
+    /// regions record a pending press whose release is a click handled by future editor seams. A
+    /// second press while one is active is ignored (one gesture at a time, as in legacy).
     pub(crate) fn on_down(
         &mut self,
         region: Option<HitRegion>,
@@ -405,14 +349,11 @@ impl PointerInput {
         }
     }
 
-    /// Pointer move. During a press: scrollbar drags
-    /// produce a scroll target from the live geometry;
-    /// entry presses cross into DragStarted once at the
-    /// threshold (move application is #141, which reads
-    /// the press point through the DragStarted event and
-    /// subsequent moves via press_region); pending
-    /// non-drag presses ignore travel. Without a press:
-    /// hover follows the resolved region silently.
+    /// Pointer move. During a press: scrollbar drags produce a scroll target from the live
+    /// geometry; entry presses cross into DragStarted once at the threshold (move application is
+    /// #141, which reads the press point through the DragStarted event and subsequent moves via
+    /// press_region); pending non-drag presses ignore travel. Without a press: hover follows the
+    /// resolved region silently.
     pub(crate) fn on_move(
         &mut self,
         hover_region: Option<HitRegion>,
@@ -461,13 +402,10 @@ impl PointerInput {
         }
     }
 
-    /// Left release. Ends the active press exactly once:
-    /// DragEnded for a started drag, EntryClicked for an
-    /// unstarted entry press, nothing otherwise (and
-    /// nothing when no press is active, so repeated
-    /// releases cannot re-emit). The release position
-    /// does not gate the end: drags capture past the
-    /// viewport edge, as in legacy.
+    /// Left release. Ends the active press exactly once: DragEnded for a started drag, EntryClicked
+    /// for an unstarted entry press, nothing otherwise (and nothing when no press is active, so
+    /// repeated releases cannot re-emit). The release position does not gate the end: drags capture
+    /// past the viewport edge, as in legacy.
     pub(crate) fn on_up(&mut self, modifiers: Modifiers) -> PointerOutcome {
         self.modifiers = modifiers;
         let Some(press) = self.press.take() else {
@@ -537,9 +475,8 @@ mod tests {
         }
     }
 
-    /// Acceptance: precedence resolves every region
-    /// kind, scrollbar over entry/handle slivers, apart
-    /// from the outside-viewport miss.
+    /// Acceptance: precedence resolves every region kind, scrollbar over entry/handle slivers,
+    /// apart from the outside-viewport miss.
     #[test]
     fn resolve_hit_precedence() {
         let viewport = bounds(0.0, 0.0, 400.0, 300.0);
@@ -636,12 +573,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (#305): the legacy mapping - pointing
-    /// hand for the scrollbar, entry toolbar, and overlay
-    /// buttons; resize cursors for handles; crosshair for
-    /// tiles in a manual OCR/inpaint mode; default arrow
-    /// over entries (no legacy text cursor), view tiles,
-    /// and the bare viewport.
+    /// Acceptance (#305): the legacy mapping - pointing hand for the scrollbar, entry toolbar, and
+    /// overlay buttons; resize cursors for handles; crosshair for tiles in a manual OCR/inpaint
+    /// mode; default arrow over entries (no legacy text cursor), view tiles, and the bare viewport.
     #[test]
     fn cursor_mapping_matches_legacy() {
         for region in [
@@ -696,11 +630,9 @@ mod tests {
         assert_eq!(cursor_for_region(None, false), CursorStyle::Arrow);
     }
 
-    /// Acceptance: drag start/end fire once per gesture
-    /// (scrollbar). Press at the thumb centre starts;
-    /// a second press is ignored; moves produce scroll
-    /// targets without re-emitting start; release ends
-    /// once and a repeated release emits nothing.
+    /// Acceptance: drag start/end fire once per gesture (scrollbar). Press at the thumb centre
+    /// starts; a second press is ignored; moves produce scroll targets without re-emitting start;
+    /// release ends once and a repeated release emits nothing.
     #[test]
     fn scrollbar_gesture_emits_start_and_end_once() {
         let viewport = bounds(0.0, 0.0, 400.0, 200.0);
@@ -772,9 +704,8 @@ mod tests {
         assert_eq!(up_again.event, None, "release emits end exactly once");
     }
 
-    /// Acceptance: entry drag starts once at the 3px
-    /// threshold and ends once; sub-threshold travel and
-    /// repeated moves emit nothing.
+    /// Acceptance: entry drag starts once at the 3px threshold and ends once; sub-threshold travel
+    /// and repeated moves emit nothing.
     #[test]
     fn entry_drag_crosses_threshold_once() {
         let entry = HitRegion::Entry {
@@ -818,9 +749,8 @@ mod tests {
         assert_eq!(pointer.on_up(Modifiers::default()).event, None);
     }
 
-    /// Entry press released under the threshold is a
-    /// click carrying the platform click count, with no
-    /// drag events.
+    /// Entry press released under the threshold is a click carrying the platform click count, with
+    /// no drag events.
     #[test]
     fn entry_press_release_is_a_click() {
         let mut pointer = PointerInput::new();
@@ -847,8 +777,8 @@ mod tests {
         assert!(up.notify);
     }
 
-    /// Hover follows moves without a press (silently)
-    /// and freezes during one; modifiers update on moves.
+    /// Hover follows moves without a press (silently) and freezes during one; modifiers update on
+    /// moves.
     #[test]
     fn hover_tracks_moves_and_freezes_during_press() {
         let mut pointer = PointerInput::new();
@@ -883,10 +813,8 @@ mod tests {
         pointer.on_up(Modifiers::default());
     }
 
-    /// Acceptance (#257): wheel deltas convert to
-    /// content-space scrolling with the legacy sign
-    /// flip; line deltas scale by the line height and
-    /// pixel deltas pass through 1:1.
+    /// Acceptance (#257): wheel deltas convert to content-space scrolling with the legacy sign
+    /// flip; line deltas scale by the line height and pixel deltas pass through 1:1.
     #[test]
     fn wheel_scroll_delta_flips_sign_and_scales_lines() {
         let line = px(20.0);

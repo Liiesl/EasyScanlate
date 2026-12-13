@@ -1,29 +1,19 @@
-//! Style preset grid for the Styling panel (issue #127):
-//! a horizontally scrollable strip of preset tiles below
-//! the sections, mirroring the legacy panel
-//! (`ui/src/panel/styling.rs` presets grid).
+//! Style preset grid for the Styling panel (issue #127): a horizontally scrollable strip of preset
+//! tiles below the sections, mirroring the legacy panel (`ui/src/panel/styling.rs` presets grid).
 //!
-//! Tiles keep iced's layered look: a filled slot shows the
-//! preset's background over the shared transparency
-//! checkerboard with an "Aa" in its text colour and its
-//! bold/italic face; an empty slot is the checkerboard with
-//! a muted ring; a trailing "+" tile captures the current
-//! working style. Every tile draws iced's 1px border, which
-//! brightens on hover/press (and while its menu is open).
-//! Left click applies a preset to the bound entry (disabled
-//! while nothing is bound); an empty slot is inert to a left
-//! click, as iced's `empty_square` was. Right click on a slot
-//! opens the kit context menu - replacing the style or
-//! removing the preset - as an overlay: it does not move the
-//! grid and dismisses on an outside click, Escape or item
-//! activation (SP-10).
+//! Tiles keep iced's layered look: a filled slot shows the preset's background over the shared
+//! transparency checkerboard with an "Aa" in its text colour and its bold/italic face; an empty
+//! slot is the checkerboard with a muted ring; a trailing "+" tile captures the current working
+//! style. Every tile draws iced's 1px border, which brightens on hover/press (and while its menu is
+//! open). Left click applies a preset to the bound entry (disabled while nothing is bound); an
+//! empty slot is inert to a left click, as iced's `empty_square` was. Right click on a slot opens
+//! the kit context menu - replacing the style or removing the preset - as an overlay: it does not
+//! move the grid and dismisses on an outside click, Escape or item activation (SP-10).
 //!
-//! The slot list itself is the settings store's
-//! `StylePresets` (persisted per user in settings, five
-//! built-in styles plus empty slots on first run); the
-//! panel entity owns add/replace/remove/apply and the
-//! write-through persistence. This module is only the
-//! RenderOnce strip.
+//! The slot list itself is the settings store's `StylePresets` (persisted per user in settings,
+//! five built-in styles plus empty slots on first run); the panel entity owns
+//! add/replace/remove/apply and the write-through persistence. This module is only the RenderOnce
+//! strip.
 
 use easyscanlate_model::EntryStyle;
 // The full Lucide catalog; the component crate's curated `IconName` has no
@@ -42,8 +32,7 @@ use crate::shell::theme::{preset_tile_border, preset_tile_border_hover};
 const TILE_SIDE: f32 = 36.0;
 /// Tile corner radius (legacy `PRESET_RADIUS`).
 const TILE_RADIUS: f32 = 5.0;
-/// "Aa" size as a fraction of the tile side (legacy
-/// `PRESET_SIDE * 0.36`).
+/// "Aa" size as a fraction of the tile side (legacy `PRESET_SIDE * 0.36`).
 const GLYPH_SCALE: f32 = 0.36;
 /// Empty-slot ring size (legacy `Icon::Ellipse` at 30%).
 const EMPTY_GLYPH_SCALE: f32 = 0.3;
@@ -54,14 +43,12 @@ const ADD_GLYPH_SCALE: f32 = 0.5;
 const MENU_REPLACE: &str = "Replace with current style";
 const MENU_REMOVE: &str = "Remove preset";
 
-/// Height reserved under the two tile rows for the horizontal
-/// scrollbar (legacy `presets_grid` reserved
-/// `scale::s(PRESET_SIDE * 2 + 4 + 10)` for iced's embedded bar).
+/// Height reserved under the two tile rows for the horizontal scrollbar (legacy `presets_grid`
+/// reserved `scale::s(PRESET_SIDE * 2 + 4 + 10)` for iced's embedded bar).
 const SCROLLBAR_GUTTER: f32 = 10.0;
 
-/// Debug selector for the strip's horizontal scrollbar overlay
-/// (SP-11: iced wraps the two-row grid in an embedded horizontal
-/// scrollable, so its bar is visible whenever the presets overflow).
+/// Debug selector for the strip's horizontal scrollbar overlay (SP-11: iced wraps the two-row grid
+/// in an embedded horizontal scrollable, so its bar is visible whenever the presets overflow).
 pub(crate) const PRESETS_SCROLLBAR_SELECTOR: &str = "styling-presets-scrollbar";
 
 /// Stable debug selector for one preset tile, by slot index.
@@ -69,20 +56,18 @@ pub(crate) fn preset_tile_selector(index: usize) -> String {
     format!("styling-preset-{index}")
 }
 
-/// Side of one transparency-checkerboard tile, in pixels
-/// (the legacy preset underlay used an 8px bitmap checker).
+/// Side of one transparency-checkerboard tile, in pixels (the legacy preset underlay used an 8px
+/// bitmap checker).
 const CHECKER_TILE: f32 = 8.0;
-/// The legacy checkerboard pair (`CHECKER_LIGHT` /
-/// `CHECKER_DARK` in `ui/src/panel/styling.rs`, named in the
-/// iced picker's style comments as `#E6E6E6` / `#C8C8C8`).
+/// The legacy checkerboard pair (`CHECKER_LIGHT` / `CHECKER_DARK` in `ui/src/panel/styling.rs`,
+/// named in the iced picker's style comments as `#E6E6E6` / `#C8C8C8`).
 const CHECKER_LIGHT: [u8; 4] = [230, 230, 230, 255];
 const CHECKER_DARK: [u8; 4] = [200, 200, 200, 255];
 
-/// Transparency checkerboard behind a semi-transparent color
-/// fill (library/recents swatches, picker previews and preset
-/// tiles). GPUI's `checkerboard` paints only the alternating
-/// cells, so the light tile is a solid base and the dark tile
-/// is the pattern layer on top (legacy even cells were light).
+/// Transparency checkerboard behind a semi-transparent color fill (library/recents swatches, picker
+/// previews and preset tiles). GPUI's `checkerboard` paints only the alternating cells, so the
+/// light tile is a solid base and the dark tile is the pattern layer on top (legacy even cells were
+/// light).
 pub(crate) fn checkerboard_layer(selector: String) -> impl IntoElement {
     div()
         .debug_selector(move || selector.clone())
@@ -97,8 +82,8 @@ pub(crate) fn checkerboard_layer(selector: String) -> impl IntoElement {
         )
 }
 
-/// RGBA bytes to a GPUI color, at the UI boundary (the
-/// domain style stays plain bytes in the model crate).
+/// RGBA bytes to a GPUI color, at the UI boundary (the domain style stays plain bytes in the model
+/// crate).
 pub(crate) fn rgba_to_hsla(rgba: [u8; 4]) -> Hsla {
     Rgba {
         r: f32::from(rgba[0]) / 255.0,
@@ -109,16 +94,14 @@ pub(crate) fn rgba_to_hsla(rgba: [u8; 4]) -> Hsla {
     .into()
 }
 
-/// The preset strip: value-like (RenderOnce), built from
-/// the panel's slot snapshot each frame. Clicks report to
-/// the panel entity, which alone decides what they mean
-/// (apply / add / slot menu), keeping this strip stateless.
+/// The preset strip: value-like (RenderOnce), built from the panel's slot snapshot each frame.
+/// Clicks report to the panel entity, which alone decides what they mean (apply / add / slot menu),
+/// keeping this strip stateless.
 #[derive(IntoElement)]
 pub(crate) struct PresetsGrid {
     presets: Vec<Option<EntryStyle>>,
     can_apply: bool,
-    /// Slot whose context menu is open (legacy pressed look
-    /// and the test's dismissal check).
+    /// Slot whose context menu is open (legacy pressed look and the test's dismissal check).
     menu_index: Option<usize>,
     panel: Entity<super::StylingPanel>,
     scroll_handle: ScrollHandle,
@@ -141,9 +124,9 @@ impl PresetsGrid {
         }
     }
 
-    /// One preset slot: iced's bordered square with the checkerboard
-    /// underlay, the preset fill and its "Aa" (empty slots keep the
-    /// checkerboard and a muted ring). Right click opens the slot menu.
+    /// One preset slot: iced's bordered square with the checkerboard underlay, the preset fill and
+    /// its "Aa" (empty slots keep the checkerboard and a muted ring). Right click opens the slot
+    /// menu.
     fn tile(&self, index: usize, slot: &Option<EntryStyle>, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
         let selector = preset_tile_selector(index);

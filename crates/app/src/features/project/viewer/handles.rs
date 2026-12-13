@@ -1,33 +1,22 @@
-//! Transform handles for the selected viewer entry
-//! (issue #142, plan 7.4): the rotate knob on a stem
-//! above the selected quad and the two gradient-angle
-//! stop squares, ported from the legacy viewer
-//! (motion.rs top_decor_geometry and the gradient_*
-//! family, draw.rs draw_top_decor /
+//! Transform handles for the selected viewer entry (issue #142, plan 7.4): the rotate knob on a
+//! stem above the selected quad and the two gradient-angle stop squares, ported from the legacy
+//! viewer (motion.rs top_decor_geometry and the gradient_* family, draw.rs draw_top_decor /
 //! draw_gradient_handle) to window-space GPUI geometry.
 //!
-//! Everything here is pure Pixels maths over the
-//! prepaint-resolved selected quad and bounds
-//! (hit_test.rs coordinate spaces) plus the paint calls
-//! the element drives; the drag machine consuming these
-//! handles lives in interaction/transform.rs. Handle
-//! sizes are fixed physical px (the legacy HANDLE_SIZE
-//! and GRADIENT_SQUARE through the UI scale, already
-//! logical in GPUI), never tile-zoom scaled, so the knob
-//! and squares stay grabbable at 50% and 200% zoom while
-//! their positions re-derive from the quad each frame.
+//! Everything here is pure Pixels maths over the prepaint-resolved selected quad and bounds
+//! (hit_test.rs coordinate spaces) plus the paint calls the element drives; the drag machine
+//! consuming these handles lives in interaction/transform.rs. Handle sizes are fixed physical px
+//! (the legacy HANDLE_SIZE and GRADIENT_SQUARE through the UI scale, already logical in GPUI),
+//! never tile-zoom scaled, so the knob and squares stay grabbable at 50% and 200% zoom while their
+//! positions re-derive from the quad each frame.
 //!
-//! Gradient visibility (VW-12): legacy showed the squares
-//! only while a gradient picker was open for one style
-//! field, on that picker's Gradient tab, and painted the
-//! working copy live. The Styling panel forwards the open
-//! picker's field and working angle/stops as a
-//! GradientHandleSource; the element paints a handle pair
-//! only for that field, never a pristine pair for every
-//! gradient-styled entry. A started drag keeps its own
-//! source alive from the transform machine because the kit
-//! popover dismisses on the canvas press that begins it.
-//! Geometry and drag maths are unchanged.
+//! Gradient visibility (VW-12): legacy showed the squares only while a gradient picker was open for
+//! one style field, on that picker's Gradient tab, and painted the working copy live. The Styling
+//! panel forwards the open picker's field and working angle/stops as a GradientHandleSource; the
+//! element paints a handle pair only for that field, never a pristine pair for every
+//! gradient-styled entry. A started drag keeps its own source alive from the transform machine
+//! because the kit popover dismisses on the canvas press that begins it. Geometry and drag maths
+//! are unchanged.
 
 use easyscanlate_model::{EntryId, EntryStyle};
 use gpui_kit::{Bounds, Hsla, PathBuilder, Pixels, Point, Window, fill, point, px, size};
@@ -36,27 +25,20 @@ use super::hit_test::{HANDLE_SIZE, handle_rect};
 use super::text::gradient_start_end_angle;
 use crate::shell::theme::hsla;
 
-/// Stem length from the selected quad top edge to the
-/// rotate knob, in px (legacy ROTATE_STEM).
+/// Stem length from the selected quad top edge to the rotate knob, in px (legacy ROTATE_STEM).
 pub(crate) const ROTATE_STEM: f32 = 16.0;
-/// Side of a gradient stop square, in px (legacy
-/// GRADIENT_SQUARE).
+/// Side of a gradient stop square, in px (legacy GRADIENT_SQUARE).
 pub(crate) const GRADIENT_SQUARE: f32 = 14.0;
-/// Extra hit slop around a gradient square, in px
-/// (legacy GRADIENT_HIT_PAD).
+/// Extra hit slop around a gradient square, in px (legacy GRADIENT_HIT_PAD).
 pub(crate) const GRADIENT_HIT_PAD: f32 = 4.0;
-/// Radius of the white dot painted at each gradient
-/// handle centre (legacy draw_gradient_handle).
+/// Radius of the white dot painted at each gradient handle centre (legacy draw_gradient_handle).
 const GRADIENT_DOT_RADIUS: f32 = 3.0;
-/// Segments of the polygon approximating a painted
-/// circle (the rotate knob and gradient dots).
+/// Segments of the polygon approximating a painted circle (the rotate knob and gradient dots).
 const CIRCLE_SEGMENTS: usize = 24;
 
-/// Which entry gradient field a gradient-angle drag
-/// edits (the GPUI twin of the legacy StyleField subset
-/// that carries an angle). Fill and Stroke and
-/// Background each own an angle plus two stop colors in
-/// EntryStyle.
+/// Which entry gradient field a gradient-angle drag edits (the GPUI twin of the legacy StyleField
+/// subset that carries an angle). Fill and Stroke and Background each own an angle plus two stop
+/// colors in EntryStyle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GradientField {
     Fill,
@@ -65,10 +47,8 @@ pub(crate) enum GradientField {
 }
 
 impl GradientField {
-    /// Whether this field paints a gradient in `style`.
-    /// The gradient handles need the field's picker open on
-    /// its Gradient tab (VW-12), which the Styling panel
-    /// mirrors into this flag.
+    /// Whether this field paints a gradient in `style`. The gradient handles need the field's
+    /// picker open on its Gradient tab (VW-12), which the Styling panel mirrors into this flag.
     pub(crate) fn is_enabled(self, style: &EntryStyle) -> bool {
         match self {
             Self::Fill => style.text_gradient,
@@ -86,9 +66,8 @@ impl GradientField {
         }
     }
 
-    /// Store an angle (normalized to 0..360) for this
-    /// field. The drag machine normalizes already; this
-    /// keeps any other caller honest too.
+    /// Store an angle (normalized to 0..360) for this field. The drag machine normalizes already;
+    /// this keeps any other caller honest too.
     pub(crate) fn set_angle(self, style: &mut EntryStyle, angle: f32) {
         let normalized = angle.rem_euclid(360.0);
         match self {
@@ -108,10 +87,8 @@ impl GradientField {
     }
 }
 
-/// The gradient handle the element shows for one
-/// selected entry this frame (legacy
-/// GradientHandleSpec, minus the page index the GPUI
-/// regions resolve separately).
+/// The gradient handle the element shows for one selected entry this frame (legacy
+/// GradientHandleSpec, minus the page index the GPUI regions resolve separately).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct GradientHandleSpec {
     pub(crate) page_index: usize,
@@ -125,11 +102,9 @@ pub(crate) struct GradientHandleSpec {
     pub(crate) color_b: [u8; 4],
 }
 
-/// Picker-gated gradient handle source (VW-12, legacy
-/// GradientHandleSpec fed from the working copy while
-/// `style_picker == field`): the field whose styling picker
-/// is open on its Gradient tab, with the working angle and
-/// stop colors the canvas pair paints.
+/// Picker-gated gradient handle source (VW-12, legacy GradientHandleSpec fed from the working copy
+/// while `style_picker == field`): the field whose styling picker is open on its Gradient tab, with
+/// the working angle and stop colors the canvas pair paints.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct GradientHandleSource {
     pub(crate) id: EntryId,
@@ -140,10 +115,8 @@ pub(crate) struct GradientHandleSource {
 }
 
 impl GradientHandleSource {
-    /// Source for `field` when its gradient is enabled in
-    /// the working copy the picker edits, or None while the
-    /// field is still solid (legacy hid the pair on the Color
-    /// tab).
+    /// Source for `field` when its gradient is enabled in the working copy the picker edits, or
+    /// None while the field is still solid (legacy hid the pair on the Color tab).
     pub(crate) fn from_style(
         id: EntryId,
         field: GradientField,
@@ -155,11 +128,9 @@ impl GradientHandleSource {
         Some(Self::for_style(id, field, style))
     }
 
-    /// Source for a field without the tab gate: an in-flight
-    /// gradient drag outlives the popover that gated it,
-    /// because the canvas press that started the drag
-    /// dismissed the popover. The stops come from `style`
-    /// (the angle rides the drag preview).
+    /// Source for a field without the tab gate: an in-flight gradient drag outlives the popover
+    /// that gated it, because the canvas press that started the drag dismissed the popover. The
+    /// stops come from `style` (the angle rides the drag preview).
     pub(crate) fn for_style(id: EntryId, field: GradientField, style: &EntryStyle) -> Self {
         let (color_a, color_b) = field.colors(style);
         Self {
@@ -171,10 +142,8 @@ impl GradientHandleSource {
         }
     }
 
-    /// This frame's handle spec for the selected entry, or
-    /// None when the source belongs to another entry (the
-    /// panel can still be bound to a previous selection for
-    /// a frame).
+    /// This frame's handle spec for the selected entry, or None when the source belongs to another
+    /// entry (the panel can still be bound to a previous selection for a frame).
     pub(crate) fn spec_for(self, page_index: usize, id: EntryId) -> Option<GradientHandleSpec> {
         if self.id != id {
             return None;
@@ -190,13 +159,10 @@ impl GradientHandleSource {
     }
 }
 
-/// Rotate-knob geometry for the selected entry (legacy
-/// TopDecor minus the revert button, which is toolbar
-/// chrome owned by #146): the stem runs from the quad
-/// edge midpoint outward along its normal, and the knob
-/// anchor rests ROTATE_STEM px out, flipped to the
-/// bottom edge when the top knob would leave the
-/// viewport and clamped inside it.
+/// Rotate-knob geometry for the selected entry (legacy TopDecor minus the revert button, which is
+/// toolbar chrome owned by #146): the stem runs from the quad edge midpoint outward along its
+/// normal, and the knob anchor rests ROTATE_STEM px out, flipped to the bottom edge when the top
+/// knob would leave the viewport and clamped inside it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct RotateHandle {
     /// Edge midpoint the stem leaves from.
@@ -212,11 +178,9 @@ fn midpoint(a: Point<Pixels>, b: Point<Pixels>) -> Point<Pixels> {
     )
 }
 
-/// Rotate-knob geometry for an ordered window-space quad
-/// (legacy top_decor_geometry in window space: quad and
-/// entry bounds are window rects, viewport_top/bottom
-/// are the viewport bounds edges, and the entry origin
-/// test uses the entry bounds top).
+/// Rotate-knob geometry for an ordered window-space quad (legacy top_decor_geometry in window
+/// space: quad and entry bounds are window rects, viewport_top/bottom are the viewport bounds
+/// edges, and the entry origin test uses the entry bounds top).
 pub(crate) fn rotate_handle(
     quad: [Point<Pixels>; 4],
     entry_bounds: Bounds<Pixels>,
@@ -265,9 +229,8 @@ pub(crate) fn rotate_handle(
     RotateHandle { stem_from, anchor }
 }
 
-/// Whether a window-space point grabs the rotate knob
-/// (legacy hit_top_decor Rotate arm: the HANDLE_SIZE
-/// square centred on the anchor).
+/// Whether a window-space point grabs the rotate knob (legacy hit_top_decor Rotate arm: the
+/// HANDLE_SIZE square centred on the anchor).
 pub(crate) fn hit_rotate_handle(handle: RotateHandle, position: Point<Pixels>) -> bool {
     handle_rect(handle.anchor).contains(&position)
 }
@@ -289,8 +252,7 @@ fn box_xywh(box_bounds: Bounds<Pixels>) -> [f32; 4] {
     ]
 }
 
-/// Gradient endpoints in window coords for a box and
-/// angle (legacy gradient_handle_points over the
+/// Gradient endpoints in window coords for a box and angle (legacy gradient_handle_points over the
 /// overlay paint maths in text.rs).
 pub(crate) fn gradient_handle_points(
     box_bounds: Bounds<Pixels>,
@@ -303,9 +265,8 @@ pub(crate) fn gradient_handle_points(
     )
 }
 
-/// Centre to either clamped endpoint distance (legacy
-/// gradient_edge_distance: half the endpoint span,
-/// floored so a degenerate box never divides by zero).
+/// Centre to either clamped endpoint distance (legacy gradient_edge_distance: half the endpoint
+/// span, floored so a degenerate box never divides by zero).
 pub(crate) fn gradient_edge_distance(box_bounds: Bounds<Pixels>, angle: f32) -> f32 {
     let (start, end) = gradient_handle_points(box_bounds, angle);
     let dx = f32::from(end.x) - f32::from(start.x);
@@ -313,10 +274,9 @@ pub(crate) fn gradient_edge_distance(box_bounds: Bounds<Pixels>, angle: f32) -> 
     (dx.hypot(dy) / 2.0).max(f32::EPSILON)
 }
 
-/// Free handle endpoints: centre plus/minus the angle
-/// direction times the edge distance times factor
-/// (legacy gradient_free_points; 1.0 rests the squares
-/// on the entry border, larger floats them outside).
+/// Free handle endpoints: centre plus/minus the angle direction times the edge distance times
+/// factor (legacy gradient_free_points; 1.0 rests the squares on the entry border, larger floats
+/// them outside).
 pub(crate) fn gradient_free_points(
     box_bounds: Bounds<Pixels>,
     angle: f32,
@@ -336,8 +296,7 @@ pub(crate) fn gradient_free_points(
     )
 }
 
-/// Square centred at a handle point (legacy
-/// gradient_square_rect; fixed px at every zoom).
+/// Square centred at a handle point (legacy gradient_square_rect; fixed px at every zoom).
 pub(crate) fn gradient_square_rect(center: Point<Pixels>) -> Bounds<Pixels> {
     let half = GRADIENT_SQUARE / 2.0;
     Bounds {
@@ -346,8 +305,7 @@ pub(crate) fn gradient_square_rect(center: Point<Pixels>) -> Bounds<Pixels> {
     }
 }
 
-/// Hit rect for one square: the square grown by
-/// GRADIENT_HIT_PAD on every side (legacy hit slop).
+/// Hit rect for one square: the square grown by GRADIENT_HIT_PAD on every side (legacy hit slop).
 pub(crate) fn gradient_hit_rect(square: Bounds<Pixels>) -> Bounds<Pixels> {
     Bounds {
         origin: point(
@@ -371,9 +329,8 @@ pub(crate) fn gradient_handle_squares(
     [gradient_square_rect(start), gradient_square_rect(end)]
 }
 
-/// Hit-test the free squares with padding; returns the
-/// endpoint index 0 (start) or 1 (end), in that order
-/// (legacy gradient_handle_hit).
+/// Hit-test the free squares with padding; returns the endpoint index 0 (start) or 1 (end), in that
+/// order (legacy gradient_handle_hit).
 pub(crate) fn gradient_handle_hit(
     box_bounds: Bounds<Pixels>,
     angle: f32,
@@ -385,12 +342,9 @@ pub(crate) fn gradient_handle_hit(
         .position(|square| gradient_hit_rect(square).contains(&position))
 }
 
-/// Raw pointer angle in degrees around the box centre
-/// (-180..180). Unlike gradient_angle_from_point this
-/// has no gradient convention folded in, so differences
-/// between two calls are pure cursor deltas, independent
-/// of which stop square was grabbed (legacy
-/// gradient_pointer_angle).
+/// Raw pointer angle in degrees around the box centre (-180..180). Unlike gradient_angle_from_point
+/// this has no gradient convention folded in, so differences between two calls are pure cursor
+/// deltas, independent of which stop square was grabbed (legacy gradient_pointer_angle).
 pub(crate) fn gradient_pointer_angle(box_bounds: Bounds<Pixels>, position: Point<Pixels>) -> f32 {
     let center = gradient_box_center(box_bounds);
     (f32::from(position.y) - f32::from(center.y))
@@ -398,17 +352,14 @@ pub(crate) fn gradient_pointer_angle(box_bounds: Bounds<Pixels>, position: Point
         .to_degrees()
 }
 
-/// Wrap an angle delta in degrees to -180..180 (legacy
-/// wrap_angle_delta).
+/// Wrap an angle delta in degrees to -180..180 (legacy wrap_angle_delta).
 pub(crate) fn wrap_angle_delta(delta: f32) -> f32 {
     (delta + 540.0).rem_euclid(360.0) - 180.0
 }
 
-/// Angle in degrees (0..360) of a point around the box
-/// centre, inverting the gradient flow convention
-/// (legacy gradient_angle_from_point). The drag machine
-/// uses the relative pointer-angle delta instead; this
-/// absolute form stays as the parity oracle.
+/// Angle in degrees (0..360) of a point around the box centre, inverting the gradient flow
+/// convention (legacy gradient_angle_from_point). The drag machine uses the relative pointer-angle
+/// delta instead; this absolute form stays as the parity oracle.
 // parity oracle; the machine maps relatively
 pub(crate) fn gradient_angle_from_point(
     box_bounds: Bounds<Pixels>,
@@ -422,14 +373,10 @@ pub(crate) fn gradient_angle_from_point(
         .rem_euclid(360.0)
 }
 
-/// Radius factor for a drop at distance radius from the
-/// centre, clamped so the squares stay reachable: at
-/// least 0.2 (no centre collapse) and at most the tile
-/// frame (minus a square margin) along the drop
-/// direction (legacy gradient_release_factor; the
-/// centre is taken relative to the tile origin because
-/// GPUI boxes are window-space while the frame is the
-/// tile rect).
+/// Radius factor for a drop at distance radius from the centre, clamped so the squares stay
+/// reachable: at least 0.2 (no centre collapse) and at most the tile frame (minus a square margin)
+/// along the drop direction (legacy gradient_release_factor; the centre is taken relative to the
+/// tile origin because GPUI boxes are window-space while the frame is the tile rect).
 pub(crate) fn gradient_release_factor(
     box_bounds: Bounds<Pixels>,
     angle: f32,
@@ -467,10 +414,8 @@ pub(crate) fn gradient_release_factor(
     (radius / edge).clamp(0.2, max_factor)
 }
 
-/// Mid-drag paint state for the gradient handles: the
-/// grabbed endpoint index and the live window cursor,
-/// plus whether the drag crossed its threshold
-/// (legacy draw.rs exact-cursor branch).
+/// Mid-drag paint state for the gradient handles: the grabbed endpoint index and the live window
+/// cursor, plus whether the drag crossed its threshold (legacy draw.rs exact-cursor branch).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct GradientDragPaint {
     pub(crate) endpoint: usize,
@@ -478,10 +423,9 @@ pub(crate) struct GradientDragPaint {
     pub(crate) started: bool,
 }
 
-/// Gradient handles resolved for painting and hit
-/// testing this frame (legacy draw_selection_decorations
-/// gradient branch): start/end points, their squares,
-/// and the highlighted endpoint for the stroke.
+/// Gradient handles resolved for painting and hit testing this frame (legacy
+/// draw_selection_decorations gradient branch): start/end points, their squares, and the
+/// highlighted endpoint for the stroke.
 #[derive(Debug, Clone, Copy, PartialEq)]
 // centre/factor rides along for paint parity and tests
 pub(crate) struct ResolvedGradientHandles {
@@ -497,15 +441,13 @@ pub(crate) struct ResolvedGradientHandles {
     pub(crate) squares: [Bounds<Pixels>; 2],
     /// Resting radius factor the free points used.
     pub(crate) factor: f32,
-    /// Highlighted endpoint: the grabbed endpoint
-    /// mid-drag (hover at rest rides the element
+    /// Highlighted endpoint: the grabbed endpoint mid-drag (hover at rest rides the element
     /// hitboxes, as in legacy paint order).
     pub(crate) hover: Option<usize>,
 }
 
 impl ResolvedGradientHandles {
-    /// Endpoint under a window point, testing the
-    /// padded squares in start, end order (the same
+    /// Endpoint under a window point, testing the padded squares in start, end order (the same
     /// areas the element inserts as hitboxes).
     pub(crate) fn hit(&self, position: Point<Pixels>) -> Option<usize> {
         self.squares
@@ -514,13 +456,10 @@ impl ResolvedGradientHandles {
     }
 }
 
-/// Resolve the gradient handles for painting (legacy
-/// draw.rs): while dragging, the grabbed square sticks
-/// exactly to the cursor and the other mirrors across
-/// the centre; otherwise both rest at the cached free
-/// radius, with a pending press highlighting its
-/// endpoint (legacy hover.or(dragging_endpoint), where
-/// the hover half comes from the element hitboxes).
+/// Resolve the gradient handles for painting (legacy draw.rs): while dragging, the grabbed square
+/// sticks exactly to the cursor and the other mirrors across the centre; otherwise both rest at the
+/// cached free radius, with a pending press highlighting its endpoint (legacy
+/// hover.or(dragging_endpoint), where the hover half comes from the element hitboxes).
 pub(crate) fn resolve_gradient_handles(
     spec: GradientHandleSpec,
     box_bounds: Bounds<Pixels>,
@@ -596,13 +535,10 @@ fn paint_circle(
     }
 }
 
-/// Paint the rotate stem and knob (legacy
-/// draw_top_decor): a 1.5px brand-accent stem from the
-/// quad edge to the knob, the knob filled with the
-/// legacy white HANDLE_FILL and stroked in the same
-/// accent, matching the resize-handle squares the
-/// element paints. `accent` is the semantic `primary`
-/// brand role, never `accent` (the row-hover wash).
+/// Paint the rotate stem and knob (legacy draw_top_decor): a 1.5px brand-accent stem from the quad
+/// edge to the knob, the knob filled with the legacy white HANDLE_FILL and stroked in the same
+/// accent, matching the resize-handle squares the element paints. `accent` is the semantic
+/// `primary` brand role, never `accent` (the row-hover wash).
 pub(crate) fn paint_rotate_handle(
     window: &mut Window,
     handle: RotateHandle,
@@ -620,12 +556,9 @@ pub(crate) fn paint_rotate_handle(
     paint_circle(window, handle.anchor, radius, Some(1.5), accent);
 }
 
-/// Paint the gradient handles (legacy
-/// draw_gradient_handle): a white line between the
-/// handle points, white dots at the ends, and the two
-/// stop-color squares stroked white (the brand accent
-/// on the hovered or grabbed endpoint, the legacy
-/// handle_border role).
+/// Paint the gradient handles (legacy draw_gradient_handle): a white line between the handle
+/// points, white dots at the ends, and the two stop-color squares stroked white (the brand accent
+/// on the hovered or grabbed endpoint, the legacy handle_border role).
 pub(crate) fn paint_gradient_handles(
     window: &mut Window,
     resolved: &ResolvedGradientHandles,
@@ -718,8 +651,7 @@ mod tests {
             .expect("gradient spec")
     }
 
-    /// Rotate knob: on an axis-aligned entry the stem
-    /// leaves the top-edge midpoint straight up by
+    /// Rotate knob: on an axis-aligned entry the stem leaves the top-edge midpoint straight up by
     /// ROTATE_STEM, and only the knob square hits.
     #[test]
     fn rotate_handle_sits_above_the_top_edge() {
@@ -746,8 +678,7 @@ mod tests {
         );
     }
 
-    /// Rotate knob flips to the bottom edge, clamped
-    /// inside the viewport, when the top knob would
+    /// Rotate knob flips to the bottom edge, clamped inside the viewport, when the top knob would
     /// leave the viewport (legacy flip + clamp).
     #[test]
     fn rotate_handle_flips_and_clamps_at_the_viewport_top() {
@@ -769,8 +700,7 @@ mod tests {
         );
     }
 
-    /// Rotate knob follows quad rotation: the stem
-    /// normal tracks the rotated top edge (diamond
+    /// Rotate knob follows quad rotation: the stem normal tracks the rotated top edge (diamond
     /// fixture, knob out along the edge normal).
     #[test]
     fn rotate_handle_follows_a_rotated_quad() {
@@ -799,10 +729,9 @@ mod tests {
         );
     }
 
-    /// Gradient geometry oracles (legacy motion.rs):
-    /// angle 180 runs top to bottom, so the free points
-    /// at factor 1.0 rest on the border midpoints and
-    /// factor 2.0 floats them twice as far out.
+    /// Gradient geometry oracles (legacy motion.rs): angle 180 runs top to bottom, so the free
+    /// points at factor 1.0 rest on the border midpoints and factor 2.0 floats them twice as far
+    /// out.
     #[test]
     fn gradient_free_points_rest_on_the_border_at_factor_one() {
         let box_bounds = rect(0.0, 0.0, 100.0, 50.0);
@@ -819,10 +748,8 @@ mod tests {
         assert_eq!(end, pt(100.0, 25.0));
     }
 
-    /// Gradient hit squares keep their fixed physical
-    /// size (and padded hit area) at two tile zooms:
-    /// the endpoint centres scale with the box, the
-    /// square does not.
+    /// Gradient hit squares keep their fixed physical size (and padded hit area) at two tile zooms:
+    /// the endpoint centres scale with the box, the square does not.
     #[test]
     fn gradient_squares_stay_grabbable_at_any_zoom() {
         for (box_bounds, start, end) in [
@@ -856,11 +783,10 @@ mod tests {
         }
     }
 
-    /// Gradient pointer maths (legacy oracles): pointer
-    /// angles are raw atan2 degrees, deltas wrap to
+    /// Gradient pointer maths (legacy oracles): pointer angles are raw atan2 degrees, deltas wrap
+    /// to
     /// -180..180, and the absolute form folds the
-    /// gradient convention back in (below centre is
-    /// angle 180, right of centre is 90).
+    /// gradient convention back in (below centre is angle 180, right of centre is 90).
     #[test]
     fn gradient_pointer_angle_oracles() {
         let box_bounds = rect(0.0, 0.0, 100.0, 50.0);
@@ -888,10 +814,9 @@ mod tests {
         ));
     }
 
-    /// Release factor (legacy oracle): a drop at twice
-    /// the edge distance rests at factor 2.0, a drop at
-    /// the centre clamps to the 0.2 floor, and the tile
-    /// origin offset does not change the result.
+    /// Release factor (legacy oracle): a drop at twice the edge distance rests at factor 2.0, a
+    /// drop at the centre clamps to the 0.2 floor, and the tile origin offset does not change the
+    /// result.
     #[test]
     fn gradient_release_factor_oracles() {
         let box_bounds = rect(0.0, 0.0, 100.0, 50.0);
@@ -912,11 +837,9 @@ mod tests {
         ));
     }
 
-    /// Mid-drag resolution (legacy draw branch): the
-    /// grabbed square sticks to the cursor and the other
-    /// mirrors across the centre; a pending (unstarted)
-    /// press still rests at the free points with its
-    /// endpoint highlighted.
+    /// Mid-drag resolution (legacy draw branch): the grabbed square sticks to the cursor and the
+    /// other mirrors across the centre; a pending (unstarted) press still rests at the free points
+    /// with its endpoint highlighted.
     #[test]
     fn gradient_drag_resolution_sticks_to_the_cursor() {
         let box_bounds = rect(0.0, 0.0, 100.0, 50.0);
@@ -946,13 +869,10 @@ mod tests {
         assert_eq!(resolved.hover, Some(1));
     }
 
-    /// VW-12 source derivation: a solid field yields no
-    /// source, and every enabled gradient field builds its
-    /// own source with its angle and stops (the open picker
-    /// decides which one paints, never a first-enabled
-    /// fallback). A source built for another entry resolves
-    /// no spec, and set_angle still normalizes the field it
-    /// owns.
+    /// VW-12 source derivation: a solid field yields no source, and every enabled gradient field
+    /// builds its own source with its angle and stops (the open picker decides which one paints,
+    /// never a first-enabled fallback). A source built for another entry resolves no spec, and
+    /// set_angle still normalizes the field it owns.
     #[test]
     fn gradient_source_follows_the_open_picker_field() {
         let mut style = EntryStyle::default();

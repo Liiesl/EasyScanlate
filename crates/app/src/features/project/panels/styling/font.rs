@@ -1,16 +1,12 @@
-//! Font picker for the Styling panel (issue #127, plan
-//! section 8.1): a searchable `Combobox` over the text
-//! system's font families, grouped into `Featured`
-//! (bundled families, curated order) and `All fonts`.
+//! Font picker for the Styling panel (issue #127, plan section 8.1): a searchable `Combobox` over
+//! the text system's font families, grouped into `Featured` (bundled families, curated order) and
+//! `All fonts`.
 //!
-//! Enumeration follows the fonts guide: families come from
-//! `cx.text_system().all_font_names()` per render (bundled
-//! faces registered at startup plus system fonts; faces
-//! loaded later join on the next frame). The featured/rest
-//! partition stays pure in the model crate
-//! (`partition_featured_fonts`); this module only maps the
-//! indices to combobox items and keeps a not-yet-listed
-//! current family selectable (the series-picker precedent).
+//! Enumeration follows the fonts guide: families come from `cx.text_system().all_font_names()` per
+//! render (bundled faces registered at startup plus system fonts; faces loaded later join on the
+//! next frame). The featured/rest partition stays pure in the model crate
+//! (`partition_featured_fonts`); this module only maps the indices to combobox items and keeps a
+//! not-yet-listed current family selectable (the series-picker precedent).
 
 use easyscanlate_model::{ALL_FONTS_LABEL, FEATURED_FONTS_LABEL, partition_featured_fonts};
 use gpui_kit::component::ActiveTheme as _;
@@ -20,8 +16,7 @@ use gpui_kit::*;
 
 use crate::shell::theme::design_rems;
 
-/// One font family offered by the picker. The value is the
-/// family name itself, stored verbatim into
+/// One font family offered by the picker. The value is the family name itself, stored verbatim into
 /// `EntryStyle::font_family` on selection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FontOption {
@@ -29,9 +24,8 @@ pub(crate) struct FontOption {
 }
 
 impl FontOption {
-    /// One dropdown row: the family name previewed in its own face.
-    /// The closed field keeps the UI font because the trigger reads
-    /// `title()`; only open rows run through this renderer.
+    /// One dropdown row: the family name previewed in its own face. The closed field keeps the UI
+    /// font because the trigger reads `title()`; only open rows run through this renderer.
     fn row(&self) -> Div {
         let name = self.name.clone();
         div()
@@ -52,11 +46,9 @@ impl SearchableListItem for FontOption {
         &self.name
     }
 
-    /// SP-09: the kit Combobox exposes the searchable-list row hook,
-    /// so every family previews in its own face (legacy Iced
-    /// `advanced_dropdown` per-item font). Defined for both the
-    /// plain and the match-highlighted renderer so search keeps the
-    /// preview.
+    /// SP-09: the kit Combobox exposes the searchable-list row hook, so every family previews in
+    /// its own face (legacy Iced `advanced_dropdown` per-item font). Defined for both the plain and
+    /// the match-highlighted renderer so search keeps the preview.
     fn render(&self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         self.row()
     }
@@ -71,17 +63,14 @@ impl SearchableListItem for FontOption {
     }
 }
 
-/// The font combobox state type: grouped searchable list of
-/// families (Featured first, then All fonts).
+/// The font combobox state type: grouped searchable list of families (Featured first, then All
+/// fonts).
 pub(crate) type FontComboboxState = ComboboxState<SearchableVec<SearchableGroup<FontOption>>>;
 
-/// Split `installed` (sorted, deduped union of system and
-/// bundled families) into `(featured, rest)` family names
-/// for the picker groups, via the pure model partition. A
-/// current family missing from `installed` (not yet loaded,
-/// or removed from the system) is appended to `rest` so it
-/// stays selectable, mirroring the series picker's
-/// preserved-selection rule.
+/// Split `installed` (sorted, deduped union of system and bundled families) into `(featured, rest)`
+/// family names for the picker groups, via the pure model partition. A current family missing from
+/// `installed` (not yet loaded, or removed from the system) is appended to `rest` so it stays
+/// selectable, mirroring the series picker's preserved-selection rule.
 pub(crate) fn partition_font_names(
     installed: &[String],
     current: Option<&str>,
@@ -110,8 +99,8 @@ pub(crate) fn partition_font_names(
     (featured, rest)
 }
 
-/// Combobox items for the picker: the Featured group in
-/// bundled order, then All fonts deduped against it.
+/// Combobox items for the picker: the Featured group in bundled order, then All fonts deduped
+/// against it.
 pub(crate) fn build_font_items(
     installed: &[String],
     current: Option<&str>,
@@ -129,11 +118,9 @@ pub(crate) fn build_font_items(
 /// Test/debug selector for the open-picker interaction test.
 pub(crate) const STYLING_FONT_PICKER_SELECTOR: &str = "styling-font-picker";
 
-/// The font picker field: a caption over the combobox.
-/// Value-like (RenderOnce): the retained combobox state
-/// lives on the panel; this only renders it. The closed field
-/// stays in the UI font; open rows preview each family in its
-/// own face through `FontOption::render` (SP-09).
+/// The font picker field: a caption over the combobox. Value-like (RenderOnce): the retained
+/// combobox state lives on the panel; this only renders it. The closed field stays in the UI font;
+/// open rows preview each family in its own face through `FontOption::render` (SP-09).
 #[derive(IntoElement)]
 pub(crate) struct FontField {
     combobox: Entity<FontComboboxState>,

@@ -1,54 +1,35 @@
-//! Page painting for the viewer element (issue #139,
-//! plan 7.2/7.3): tier selection, tile/viewport clipping,
-//! and inpaint patch compositing for the visible tiles
-//! prepaint resolved. This module owns the paint-phase
-//! decisions only; geometry (tile rects, visible range,
-//! scroll resolution) stays in element.rs/state.rs, cache
-//! policy stays in page_cache.rs, and pointer hit testing
-//! stays with #138. The element calls paint_tile once per
-//! visible tile, in tile order.
+//! Page painting for the viewer element (issue #139, plan 7.2/7.3): tier selection, tile/viewport
+//! clipping, and inpaint patch compositing for the visible tiles prepaint resolved. This module
+//! owns the paint-phase decisions only; geometry (tile rects, visible range, scroll resolution)
+//! stays in element.rs/state.rs, cache policy stays in page_cache.rs, and pointer hit testing stays
+//! with #138. The element calls paint_tile once per visible tile, in tile order.
 //!
-//! Tier swap (flicker-free): each frame paints exactly
-//! one tier image into the tile rect -- the full tier
-//! when decoded, otherwise the thumb tier. The PageCache
-//! retains thumbs for the life of an entry and applies a
-//! full tier by swapping a single Option (page_cache.rs
-//! apply_decode), so once a thumb has painted, every
-//! later frame paints thumb-or-full at the same rect:
-//! the swap frame replaces pixels in place, never
-//! blanking the tile for a frame, never painting both
-//! tiers, and an evicted full tier falls back to the
-//! retained thumb instead of to empty. Before either
-//! tier is decoded the tile paints an opaque muted
-//! surface with the legacy centered 16px label
-//! ("Loading..." / "Failed to load"); a failed thumb
-//! decode tints that surface with the semantic danger
-//! role, the legacy dark-red FAILED_BG, so a broken page
-//! never reads as still loading (draw_placeholder parity,
-//! ui/src/main_area/viewer/draw.rs).
+//! Tier swap (flicker-free): each frame paints exactly one tier image into the tile rect -- the
+//! full tier when decoded, otherwise the thumb tier. The PageCache retains thumbs for the life of
+//! an entry and applies a full tier by swapping a single Option (page_cache.rs apply_decode), so
+//! once a thumb has painted, every later frame paints thumb-or-full at the same rect: the swap
+//! frame replaces pixels in place, never blanking the tile for a frame, never painting both tiers,
+//! and an evicted full tier falls back to the retained thumb instead of to empty. Before either
+//! tier is decoded the tile paints an opaque muted surface with the legacy centered 16px label
+//! ("Loading..." / "Failed to load"); a failed thumb decode tints that surface with the semantic
+//! danger role, the legacy dark-red FAILED_BG, so a broken page never reads as still loading
+//! (draw_placeholder parity, ui/src/main_area/viewer/draw.rs).
 //!
-//! Inpaint layers: painted over the tier image, clipped
-//! to the tile rect intersected with the viewport, in
-//! the retained layer order (oldest first, the order the
-//! legacy viewer and the cache both keep). Each layer
-//! lands at its AABB bounds scaled from source-image
-//! pixels by tile_width / source_width -- the legacy
-//! scale in viewer/mod.rs -- which is also the legacy
-//! choice for rotated patches: the patch image covers
-//! its AABB with transparent pixels outside the quad
-//! (ui/src/loaded.rs InpaintLayer), so painting the AABB
-//! rect already clips rotated patches to their quad and
-//! no quad geometry is carried here (#306). Clipping to
-//! the tile rect (not just the viewport) is what stops a
-//! patch at a viewport-straddling tile from bleeding
-//! into the neighbouring tile below it.
+//! Inpaint layers: painted over the tier image, clipped to the tile rect intersected with the
+//! viewport, in the retained layer order (oldest first, the order the legacy viewer and the cache
+//! both keep). Each layer lands at its AABB bounds scaled from source-image pixels by tile_width /
+//! source_width
+//! -- the legacy scale in viewer/mod.rs -- which is also the legacy choice for
+//! rotated patches: the patch image covers its AABB with transparent pixels outside the quad
+//! (ui/src/loaded.rs InpaintLayer), so painting the AABB rect already clips rotated patches to
+//! their quad and no quad geometry is carried here (#306). Clipping to the tile rect (not just the
+//! viewport) is what stops a patch at a viewport-straddling tile from bleeding into the
+//! neighbouring tile below it.
 //!
-//! No overlay text and no transformed-entry painting
-//! here: those are #140. Placeholder colours derive
-//! from the theme tokens the element passes in (the
-//! muted surface/label and the danger tint/label, never
-//! raw colour literals); plan 7.3 moves the legacy
-//! constants to theme tokens rather than literal ports.
+//! No overlay text and no transformed-entry painting here: those are #140. Placeholder colours
+//! derive from the theme tokens the element passes in (the muted surface/label and the danger
+//! tint/label, never raw colour literals); plan 7.3 moves the legacy constants to theme tokens
+//! rather than literal ports.
 
 use std::sync::Arc;
 
@@ -59,9 +40,8 @@ use gpui_kit::{
 
 use super::super::page_cache::PageInpaintLayer;
 
-/// The image handle a tile paints this frame: the full
-/// handle if present, else the thumb. PageCache owns the
-/// tier-swap rule; this only picks the winning handle.
+/// The image handle a tile paints this frame: the full handle if present, else the thumb. PageCache
+/// owns the tier-swap rule; this only picks the winning handle.
 pub(crate) fn resolve_tier_image<'a>(
     thumb: &'a Option<Arc<RenderImage>>,
     full: &'a Option<Arc<RenderImage>>,
@@ -69,21 +49,19 @@ pub(crate) fn resolve_tier_image<'a>(
     full.as_ref().or_else(|| thumb.as_ref())
 }
 
-/// Legacy placeholder label size (Iced draw_placeholder
-/// shapes `Pixels(16.0)`), in logical pixels.
+/// Legacy placeholder label size (Iced draw_placeholder shapes `Pixels(16.0)`), in logical pixels.
 pub(crate) const PLACEHOLDER_FONT_SIZE: f32 = 16.0;
 
-/// Share of the semantic danger colour mixed into the
-/// placeholder surface when the thumb decode failed:
-/// the legacy FAILED_BG is a dark-red tint of the
-/// loading tile, not the saturated danger fill.
+/// Share of the semantic danger colour mixed into the placeholder surface when the thumb decode
+/// failed: the legacy FAILED_BG is a dark-red tint of the loading tile, not the saturated danger
+/// fill.
 pub(crate) const FAILED_TILE_TINT: f32 = 0.18;
 
 /// Theme tokens the placeholder surface derives from.
 #[derive(Debug, Clone, Copy)]
 pub struct PlaceholderTokens {
-    /// Viewer background: the base the loading surface
-    /// composites over, so the tile is always opaque.
+    /// Viewer background: the base the loading surface composites over, so the tile is always
+    /// opaque.
     pub(crate) background: Hsla,
     /// Muted surface token for a page still loading.
     pub(crate) muted: Hsla,
@@ -95,8 +73,7 @@ pub struct PlaceholderTokens {
     pub(crate) danger_foreground: Hsla,
 }
 
-/// What a placeholder tile paints: opaque surface,
-/// centered label, and label colour (legacy
+/// What a placeholder tile paints: opaque surface, centered label, and label colour (legacy
 /// draw_placeholder: 16px text on an opaque tile).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PlaceholderStyle {
@@ -105,11 +82,9 @@ pub(crate) struct PlaceholderStyle {
     pub(crate) label: &'static str,
 }
 
-/// Placeholder surface + label for a tile with no decoded
-/// tier. Loading: the opaque muted surface with
-/// "Loading...". Failed: that surface tinted with the
-/// danger role (the legacy dark-red FAILED_BG) and
-/// "Failed to load", so the two states cannot read alike.
+/// Placeholder surface + label for a tile with no decoded tier. Loading: the opaque muted surface
+/// with "Loading...". Failed: that surface tinted with the danger role (the legacy dark-red
+/// FAILED_BG) and "Failed to load", so the two states cannot read alike.
 pub(crate) fn placeholder_style(tokens: PlaceholderTokens, thumb_failed: bool) -> PlaceholderStyle {
     let surface = tokens.background.blend(tokens.muted);
     if thumb_failed {
@@ -127,10 +102,8 @@ pub(crate) fn placeholder_style(tokens: PlaceholderTokens, thumb_failed: bool) -
     }
 }
 
-/// Paint the placeholder label centered on the tile at
-/// the legacy 16px size, clipped to the visible tile
-/// slice so a half-scrolled tile cannot bleed its label
-/// into a neighbour.
+/// Paint the placeholder label centered on the tile at the legacy 16px size, clipped to the visible
+/// tile slice so a half-scrolled tile cannot bleed its label into a neighbour.
 fn paint_placeholder_label(
     window: &mut Window,
     cx: &mut App,
@@ -163,10 +136,8 @@ fn paint_placeholder_label(
     });
 }
 
-/// Intersection of two window-space rects, clamped to a
-/// non-negative size (empty when disjoint or touching).
-/// The clipping primitive for tile/viewport masks; a
-/// zero-area result carries no paint.
+/// Intersection of two window-space rects, clamped to a non-negative size (empty when disjoint or
+/// touching). The clipping primitive for tile/viewport masks; a zero-area result carries no paint.
 pub(crate) fn intersect_bounds(a: Bounds<Pixels>, b: Bounds<Pixels>) -> Bounds<Pixels> {
     let left = f32::from(a.origin.x).max(f32::from(b.origin.x));
     let top = f32::from(a.origin.y).max(f32::from(b.origin.y));
@@ -185,14 +156,12 @@ fn has_area(bounds: Bounds<Pixels>) -> bool {
     f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0
 }
 
-/// One inpaint layer placed on a tile: the window-space
-/// AABB rect the patch image paints into (unclipped;
-/// paint masks to tile intersect viewport) and the image.
+/// One inpaint layer placed on a tile: the window-space AABB rect the patch image paints into
+/// (unclipped; paint masks to tile intersect viewport) and the image.
 #[derive(Debug, Clone)]
 pub(crate) struct InpaintPlacement {
-    /// Index of the layer in the page's retained order
-    /// (skipped degenerate layers keep their index gap,
-    /// so a placement always names its source layer).
+    /// Index of the layer in the page's retained order (skipped degenerate layers keep their index
+    /// gap, so a placement always names its source layer).
     pub(crate) layer_index: usize,
     /// Window-space AABB rect, before clipping.
     pub(crate) bounds: Bounds<Pixels>,
@@ -200,15 +169,12 @@ pub(crate) struct InpaintPlacement {
     pub(crate) image: Arc<RenderImage>,
 }
 
-/// Place a page's inpaint layers on its tile, in retained
-/// layer order. Scale is tile_width / source_width (the
-/// legacy viewer scale, with the source width floored at
-/// 1px there; here a non-positive or non-finite source
-/// width or tile width places nothing, since no honest
-/// scale exists). Layers with non-finite or empty bounds
-/// are skipped. Rotated patches paint at their AABB: the
-/// patch pixels outside the quad are transparent, so the
-/// rect lands exactly where the quad would.
+/// Place a page's inpaint layers on its tile, in retained layer order. Scale is tile_width /
+/// source_width (the legacy viewer scale, with the source width floored at 1px there; here a
+/// non-positive or non-finite source width or tile width places nothing, since no honest scale
+/// exists). Layers with non-finite or empty bounds are skipped. Rotated patches paint at their
+/// AABB: the patch pixels outside the quad are transparent, so the rect lands exactly where the
+/// quad would.
 pub(crate) fn inpaint_placements(
     tile_bounds: Bounds<Pixels>,
     source_width: f32,
@@ -243,12 +209,9 @@ pub(crate) fn inpaint_placements(
     placements
 }
 
-/// The content mask an inpaint placement paints under:
-/// its rect intersected with tile intersect viewport, or
-/// None when nothing of the placement lands inside both
-/// (fully past a viewport edge, or wholly outside its
-/// tile -- the bleed into the next tile this clip
-/// exists to prevent).
+/// The content mask an inpaint placement paints under: its rect intersected with tile intersect
+/// viewport, or None when nothing of the placement lands inside both (fully past a viewport edge,
+/// or wholly outside its tile -- the bleed into the next tile this clip exists to prevent).
 pub(crate) fn placement_mask(
     placement_bounds: Bounds<Pixels>,
     tile_bounds: Bounds<Pixels>,
@@ -261,12 +224,9 @@ pub(crate) fn placement_mask(
     has_area(mask).then_some(mask)
 }
 
-/// Paint one visible tile: placeholder tile or the
-/// resolved tier image first, then every inpaint layer
-/// in retained order under the tile/viewport mask.
-/// Placeholder colours and labels derive from the theme
-/// tokens the element passes in. Empty tiles paint
-/// nothing.
+/// Paint one visible tile: placeholder tile or the resolved tier image first, then every inpaint
+/// layer in retained order under the tile/viewport mask. Placeholder colours and labels derive from
+/// the theme tokens the element passes in. Empty tiles paint nothing.
 pub(crate) fn paint_tile(
     window: &mut Window,
     cx: &mut App,
@@ -382,9 +342,8 @@ mod tests {
         }
     }
 
-    /// Acceptance: tier selection picks the full handle
-    /// the frame it lands, the thumb until then, and
-    /// nothing before either decodes.
+    /// Acceptance: tier selection picks the full handle the frame it lands, the thumb until then,
+    /// and nothing before either decodes.
     #[test]
     fn tier_image_prefers_full_then_thumb() {
         let thumb = image(10);
@@ -407,13 +366,10 @@ mod tests {
         );
     }
 
-    /// Acceptance: the swap is flicker-free. Across the
-    /// frame sequence a page actually lives through --
-    /// undecided, thumb landed, full landed, full evicted
-    /// by the cache bound -- every frame after the thumb
-    /// yields an image handle at the same tile: thumb, then
-    /// full, then thumb again. Never a blank frame, never
-    /// a placeholder once a tier exists.
+    /// Acceptance: the swap is flicker-free. Across the frame sequence a page actually lives
+    /// through -- undecided, thumb landed, full landed, full evicted by the cache bound -- every
+    /// frame after the thumb yields an image handle at the same tile: thumb, then full, then thumb
+    /// again. Never a blank frame, never a placeholder once a tier exists.
     #[test]
     fn tier_swap_sequence_never_blanks_after_thumb() {
         let thumb = image(10);
@@ -434,11 +390,9 @@ mod tests {
         assert_eq!(resolved, vec![false, true, true, true, true]);
     }
 
-    /// Acceptance (VW-04): the placeholder is an opaque
-    /// muted tile carrying the legacy 16px label; a failed
-    /// thumb decode swaps to the danger-tinted dark red
-    /// and "Failed to load", so failure never reads as a
-    /// slightly darker loading tile.
+    /// Acceptance (VW-04): the placeholder is an opaque muted tile carrying the legacy 16px label;
+    /// a failed thumb decode swaps to the danger-tinted dark red and "Failed to load", so failure
+    /// never reads as a slightly darker loading tile.
     #[test]
     fn placeholder_style_labels_and_failed_tint() {
         assert_eq!(PLACEHOLDER_FONT_SIZE, 16.0, "legacy draw_placeholder size");
@@ -472,10 +426,8 @@ mod tests {
         );
     }
 
-    /// Acceptance: patches land in correct page
-    /// coordinates. Tile 250px wide over a 1000px source
-    /// scales by 0.25; bounds [100, 200, 400, 800] land
-    /// 25/50px into the tile at 100x200px.
+    /// Acceptance: patches land in correct page coordinates. Tile 250px wide over a 1000px source
+    /// scales by 0.25; bounds [100, 200, 400, 800] land 25/50px into the tile at 100x200px.
     #[test]
     fn inpaint_placements_scale_bounds_into_tile() {
         let tile = rect(10.0, 20.0, 250.0, 500.0);
@@ -488,8 +440,7 @@ mod tests {
         assert!(Arc::ptr_eq(&placement.image, layers[0].image()));
     }
 
-    /// Acceptance: patch order is the retained layer
-    /// order, oldest first, and a skipped degenerate
+    /// Acceptance: patch order is the retained layer order, oldest first, and a skipped degenerate
     /// layer does not renumber the survivors.
     #[test]
     fn inpaint_placements_preserve_layer_order() {
@@ -508,11 +459,9 @@ mod tests {
         assert_eq!(placements[2].bounds, rect(200.0, 0.0, 50.0, 50.0));
     }
 
-    /// A rotated patch places at its AABB, not at its
-    /// quad (#306): the patch pixels outside the quad are
-    /// transparent (ui/src/loaded.rs InpaintLayer), so the
-    /// rect clips the layer to the quad while painting and
-    /// the placement carries no quad geometry of its own.
+    /// A rotated patch places at its AABB, not at its quad (#306): the patch pixels outside the
+    /// quad are transparent (ui/src/loaded.rs InpaintLayer), so the rect clips the layer to the
+    /// quad while painting and the placement carries no quad geometry of its own.
     #[test]
     fn inpaint_placements_place_a_rotated_layer_at_its_aabb() {
         let tile = rect(10.0, 20.0, 250.0, 500.0);
@@ -535,9 +484,8 @@ mod tests {
         assert!(Arc::ptr_eq(&placements[0].image, layers[0].image()));
     }
 
-    /// Degenerate geometry places nothing: no honest
-    /// scale without a positive finite source width, and
-    /// non-finite layer bounds never paint.
+    /// Degenerate geometry places nothing: no honest scale without a positive finite source width,
+    /// and non-finite layer bounds never paint.
     #[test]
     fn inpaint_placements_skip_degenerate_geometry() {
         let tile = rect(0.0, 0.0, 250.0, 500.0);
@@ -554,12 +502,10 @@ mod tests {
         assert!(inpaint_placements(tile, 1000.0, &bad).is_empty());
     }
 
-    /// Acceptance: clipping at the tile and viewport
-    /// edges. The mask is placement intersect tile
-    /// intersect viewport -- a patch hanging past the
-    /// tile's bottom edge (into the next tile's span) or
-    /// past the viewport's bottom is cut at both, and a
-    /// patch wholly outside either paints nothing.
+    /// Acceptance: clipping at the tile and viewport edges. The mask is placement intersect tile
+    /// intersect viewport -- a patch hanging past the tile's bottom edge (into the next tile's
+    /// span) or past the viewport's bottom is cut at both, and a patch wholly outside either paints
+    /// nothing.
     #[test]
     fn placement_mask_clips_to_tile_and_viewport() {
         // Tile straddles the viewport bottom: tile runs
@@ -602,8 +548,7 @@ mod tests {
         );
     }
 
-    /// Intersection clamps disjoint rects to empty and
-    /// never goes negative in size.
+    /// Intersection clamps disjoint rects to empty and never goes negative in size.
     #[test]
     fn intersect_bounds_is_clamped_and_empty_when_disjoint() {
         assert_eq!(

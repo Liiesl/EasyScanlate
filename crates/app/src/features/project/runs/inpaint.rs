@@ -1,71 +1,50 @@
-//! InpaintRun: the owned inpaint-run entity (issue #152,
-//! plan sections 4.2, 6.1 and Phase 6).
+//! InpaintRun: the owned inpaint-run entity (issue #152, plan sections 4.2, 6.1 and Phase 6).
 //!
-//! One inpaint run at a time per editor. A dispatch mints a
-//! run id, snapshots everything the background work needs
-//! (backend, radius, job payloads, neighbor paths - the
-//! submit-time SettingsSnapshot still travels with the queue
-//! job per ADR-0001 D7), and submits ONE EngineDispatch
-//! threaded job per phase (issue #148): the producer thread
-//! acquires the cached-or-fresh engine for the backend from
-//! the shared pool, executes the phase's jobs with the
-//! engine-pool exec helpers, and reports each finished unit
-//! through the dispatch bridge as a UnitFinished outcome.
+//! One inpaint run at a time per editor. A dispatch mints a run id, snapshots everything the
+//! background work needs (backend, radius, job payloads, neighbor paths - the submit-time
+//! SettingsSnapshot still travels with the queue job per ADR-0001 D7), and submits ONE
+//! EngineDispatch threaded job per phase (issue #148): the producer thread acquires the
+//! cached-or-fresh engine for the backend from the shared pool, executes the phase's jobs with the
+//! engine-pool exec helpers, and reports each finished unit through the dispatch bridge as a
+//! UnitFinished outcome.
 //!
-//! The patch payloads themselves cannot ride EngineOutcome
-//! (the pool envelope has no patch variant), so the producer
-//! deposits each unit's patches into a run-owned buffer
-//! BEFORE sending its UnitFinished notification; the owner
-//! sink drains the buffer on delivery, in bridge FIFO order,
-//! and commits each patch to the model (bounds + quad via
-//! ProjectModel::add_inpaint_patch_with_bounds_and_quad) and
-//! to the PageCache layer list (pixels) in one foreground
-//! update per patch. A producer is sequential, so the buffer
-//! only ever holds the units the foreground has not consumed
-//! yet, and a cancelled run drops its buffer together with
-//! the dispatch JobGuard: late pushes land in an orphaned
-//! buffer and late sends fail on the dropped receiver.
+//! The patch payloads themselves cannot ride EngineOutcome (the pool envelope has no patch
+//! variant), so the producer deposits each unit's patches into a run-owned buffer BEFORE sending
+//! its UnitFinished notification; the owner sink drains the buffer on delivery, in bridge FIFO
+//! order, and commits each patch to the model (bounds + quad via
+//! ProjectModel::add_inpaint_patch_with_bounds_and_quad) and to the PageCache layer list (pixels)
+//! in one foreground update per patch. A producer is sequential, so the buffer only ever holds the
+//! units the foreground has not consumed yet, and a cancelled run drops its buffer together with
+//! the dispatch JobGuard: late pushes land in an orphaned buffer and late sends fail on the dropped
+//! receiver.
 //!
-//! Backends and queues: the five legacy per-backend pending
-//! queues (Telea, LaMa, AOT-GAN, ShiftMap, Harmonic) are typed
-//! run state here (BackendQueues), plus the manual-selection
-//! queue and the single background-stitch slot. An auto run
-//! groups its jobs by backend into those queues and executes
-//! the backends sequentially (one dispatch job per backend,
-//! legacy queue weights via JobKind::Inpaint kinds); a manual
-//! run drains the editor's accumulated marquee selections
-//! (the caller consumes ProjectEditor::take_manual_selections
-//! and hands the spans to build_manual_jobs); a background
-//! run is one seam-anchored job across the neighboring pages.
+//! Backends and queues: the five legacy per-backend pending queues (Telea, LaMa, AOT-GAN, ShiftMap,
+//! Harmonic) are typed run state here (BackendQueues), plus the manual-selection queue and the
+//! single background-stitch slot. An auto run groups its jobs by backend into those queues and
+//! executes the backends sequentially (one dispatch job per backend, legacy queue weights via
+//! JobKind::Inpaint kinds); a manual run drains the editor's accumulated marquee selections (the
+//! caller consumes ProjectEditor::take_manual_selections and hands the spans to build_manual_jobs);
+//! a background run is one seam-anchored job across the neighboring pages.
 //!
-//! Stitching: auto and background jobs run through
-//! engine-pool's run_auto_inpaint_job, which supplies seam
-//! context from the neighbor pages and splits its patches
-//! back per target page; the plan builders here own the
-//! global-coordinate split/anchor maths (split_quad_global,
-//! anchor_quad_global ports of the legacy app/inpaint.rs
-//! helpers) so every job starts life in its owning page's
-//! local pixels and its patches land in those coordinates.
+//! Stitching: auto and background jobs run through engine-pool's run_auto_inpaint_job, which
+//! supplies seam context from the neighbor pages and splits its patches back per target page; the
+//! plan builders here own the global-coordinate split/anchor maths (split_quad_global,
+//! anchor_quad_global ports of the legacy app/inpaint.rs helpers) so every job starts life in its
+//! owning page's local pixels and its patches land in those coordinates.
 //!
-//! Failure and cancel semantics (legacy envelope parity):
-//! a per-job failure is counted and recorded, its siblings
-//! still commit, and the page is never touched by a failed
-//! unit. An engine build (or feature-off) failure is
-//! terminal for the run: status Failed, queues cleared, no
-//! patch written. Cancel drops the JobGuard (dispatch flag
-//! set, consumer cancelled, weight freed) and clears every
-//! queue; already-committed patches stay committed, nothing
-//! in flight can commit afterwards. Repaint replaces its
-//! source patch only after the fresh patch commits, so a
-//! cancelled or failed repaint keeps the old patch intact
-//! (a deliberate hardening of the legacy delete-first order).
+//! Failure and cancel semantics (legacy envelope parity): a per-job failure is counted and
+//! recorded, its siblings still commit, and the page is never touched by a failed unit. An engine
+//! build (or feature-off) failure is terminal for the run: status Failed, queues cleared, no patch
+//! written. Cancel drops the JobGuard (dispatch flag set, consumer cancelled, weight freed) and
+//! clears every queue; already-committed patches stay committed, nothing in flight can commit
+//! afterwards. Repaint replaces its source patch only after the fresh patch commits, so a cancelled
+//! or failed repaint keeps the old patch intact (a deliberate hardening of the legacy delete-first
+//! order).
 //!
-//! Feature wiring: with the gpui crate's `inpaint` feature
-//! the producer acquires real engines for all five backends;
-//! without it (lean test-ui builds) the producer reports the
-//! legacy "not available in this build" terminal failure and
-//! the page stays untouched. No pipeline chaining here -
-//! that is issue #154. Legacy Iced untouched.
+//! Feature wiring: with the gpui crate's `inpaint` feature the producer acquires real engines for
+//! all five backends; without it (lean test-ui builds) the producer reports the legacy "not
+//! available in this build" terminal failure and the page stays untouched. No pipeline chaining
+//! here - that is issue #154. Legacy Iced untouched.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -89,9 +68,8 @@ use crate::shell::services::EngineHandle;
 #[cfg(feature = "inpaint")]
 use easyscanlate_engine_pool::{inpaint_pad_for, run_auto_inpaint_job};
 
-/// All five backends, in the settings enum's declaration
-/// order. BackendQueues::take_next scans in this order, and
-/// the auto-backend selection tests pin every entry.
+/// All five backends, in the settings enum's declaration order. BackendQueues::take_next scans in
+/// this order, and the auto-backend selection tests pin every entry.
 pub(crate) const ALL_BACKENDS: [InpaintBackend; 5] = [
     InpaintBackend::Telea,
     InpaintBackend::Lama,
@@ -100,11 +78,9 @@ pub(crate) const ALL_BACKENDS: [InpaintBackend; 5] = [
     InpaintBackend::Harmonic,
 ];
 
-/// The auto-pipeline backend for an AutoInpaintModel setting
-/// (legacy app/inpaint.rs dispatch_auto_solo mapping, kept
-/// verbatim): the explicit models map 1:1 and Mixed routes
-/// the whole run to Harmonic today (per-entry bg routing is
-/// the pipeline issue's seam, #154).
+/// The auto-pipeline backend for an AutoInpaintModel setting (legacy app/inpaint.rs
+/// dispatch_auto_solo mapping, kept verbatim): the explicit models map 1:1 and Mixed routes the
+/// whole run to Harmonic today (per-entry bg routing is the pipeline issue's seam, #154).
 pub(crate) fn auto_backend_for(model: AutoInpaintModel) -> InpaintBackend {
     match model {
         AutoInpaintModel::Telea => InpaintBackend::Telea,
@@ -115,15 +91,13 @@ pub(crate) fn auto_backend_for(model: AutoInpaintModel) -> InpaintBackend {
     }
 }
 
-/// The inpaint context radius from one settings snapshot
-/// (legacy parse: default 5, minimum 1).
+/// The inpaint context radius from one settings snapshot (legacy parse: default 5, minimum 1).
 pub(crate) fn radius_of(settings: &Settings) -> i32 {
     settings.inpaint_radius.parse::<i32>().unwrap_or(5).max(1)
 }
 
-/// Vertical global offsets for a page stack: offsets[i] is
-/// the global y of page i's top edge. Verbatim port of the
-/// legacy helper (src/app/inpaint.rs).
+/// Vertical global offsets for a page stack: offsets[i] is the global y of page i's top edge.
+/// Verbatim port of the legacy helper (src/app/inpaint.rs).
 pub(crate) fn inpaint_global_offsets(page_hs: &[f32]) -> Vec<f32> {
     let mut offsets = Vec::with_capacity(page_hs.len());
     let mut cur = 0.0f32;
@@ -134,11 +108,9 @@ pub(crate) fn inpaint_global_offsets(page_hs: &[f32]) -> Vec<f32> {
     offsets
 }
 
-/// Split one entry quad owned by owner_idx across every page
-/// its global bounds intersect, translating into each page's
-/// local pixel space. Verbatim port of the legacy helper;
-/// engine-pool stitching then supplies cross-seam context
-/// for each resulting per-page job.
+/// Split one entry quad owned by owner_idx across every page its global bounds intersect,
+/// translating into each page's local pixel space. Verbatim port of the legacy helper; engine-pool
+/// stitching then supplies cross-seam context for each resulting per-page job.
 pub(crate) fn split_quad_global(
     quad: Quad,
     owner_idx: usize,
@@ -197,9 +169,8 @@ pub(crate) fn split_quad_global(
     out
 }
 
-/// Single-job anchor variant of split_quad_global: the one
-/// page with the largest global y overlap, translated into
-/// that page's local space (legacy background-stitch flow).
+/// Single-job anchor variant of split_quad_global: the one page with the largest global y overlap,
+/// translated into that page's local space (legacy background-stitch flow).
 pub(crate) fn anchor_quad_global(
     quad: Quad,
     owner_idx: usize,
@@ -230,8 +201,8 @@ pub(crate) fn anchor_quad_global(
     best.map(|(i, q, _)| (i, q))
 }
 
-/// Previous/next page source paths for an auto job index
-/// (seam context for run_auto_inpaint_job), from model order.
+/// Previous/next page source paths for an auto job index (seam context for run_auto_inpaint_job),
+/// from model order.
 fn neighbor_paths(project: &Project, index: usize) -> (Option<String>, Option<String>) {
     let images = project.images();
     let prev = if index > 0 {
@@ -243,12 +214,10 @@ fn neighbor_paths(project: &Project, index: usize) -> (Option<String>, Option<St
     (prev, next)
 }
 
-/// Build the auto-inpaint job list for a whole project:
-/// every visible entry on every page, globally split so a
-/// seam-straddling quad yields one job per intersected page
-/// in that page's local pixels (legacy dispatch_auto_solo
-/// collection, minus its style clearing, which the styling
-/// working copy owns in the GPUI editor).
+/// Build the auto-inpaint job list for a whole project: every visible entry on every page, globally
+/// split so a seam-straddling quad yields one job per intersected page in that page's local pixels
+/// (legacy dispatch_auto_solo collection, minus its style clearing, which the styling working copy
+/// owns in the GPUI editor).
 pub(crate) fn build_auto_jobs(project: &Project) -> Vec<InpaintAutoJob> {
     let images = project.images();
     let page_ws: Vec<f32> = images.iter().map(|m| m.width).collect();
@@ -278,10 +247,9 @@ pub(crate) fn build_auto_jobs(project: &Project) -> Vec<InpaintAutoJob> {
     jobs
 }
 
-/// One manual selection, snapshotted at dispatch: the page
-/// (position + stable id), its source path, the image-space
-/// rect, and the view quads of entries intersecting it
-/// (legacy handle_inpaint_selection data build).
+/// One manual selection, snapshotted at dispatch: the page (position + stable id), its source path,
+/// the image-space rect, and the view quads of entries intersecting it (legacy
+/// handle_inpaint_selection data build).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ManualSelectionJob {
     pub(crate) index: usize,
@@ -291,11 +259,9 @@ pub(crate) struct ManualSelectionJob {
     pub(crate) quads: Vec<Quad>,
 }
 
-/// Build manual jobs from accumulated marquee spans (the
-/// editor's take_manual_selections payload): spans with an
-/// out-of-range page, an empty source path, or a degenerate
-/// rect drop here exactly as at legacy intake; entry quads
-/// are the view quads intersecting the rect.
+/// Build manual jobs from accumulated marquee spans (the editor's take_manual_selections payload):
+/// spans with an out-of-range page, an empty source path, or a degenerate rect drop here exactly as
+/// at legacy intake; entry quads are the view quads intersecting the rect.
 pub(crate) fn build_manual_jobs(
     project: &Project,
     spans: &[ManualSpan],
@@ -328,10 +294,9 @@ pub(crate) fn build_manual_jobs(
     jobs
 }
 
-/// One background-stitch dispatch: a single entry's quad
-/// anchored to its max-overlap page (translated local), with
-/// the neighbor paths the stitched exec pulls seam context
-/// from. The styling panel's Inpaint Background flow.
+/// One background-stitch dispatch: a single entry's quad anchored to its max-overlap page
+/// (translated local), with the neighbor paths the stitched exec pulls seam context from. The
+/// styling panel's Inpaint Background flow.
 #[derive(Debug, Clone)]
 pub(crate) struct BackgroundStitchPlan {
     pub(crate) backend: InpaintBackend,
@@ -340,11 +305,9 @@ pub(crate) struct BackgroundStitchPlan {
     pub(crate) next_path: Option<String>,
 }
 
-/// Anchor one entry for background stitching (legacy
-/// handle_style_inpaint_background reanchor): the entry must
-/// belong to image_id, its view quad must be non-degenerate
-/// and intersect some page, and the anchored page must have
-/// a source path. None = nothing dispatchable.
+/// Anchor one entry for background stitching (legacy handle_style_inpaint_background reanchor): the
+/// entry must belong to image_id, its view quad must be non-degenerate and intersect some page, and
+/// the anchored page must have a source path. None = nothing dispatchable.
 pub(crate) fn build_background_plan(
     project: &Project,
     image_id: ImageId,
@@ -383,11 +346,9 @@ pub(crate) fn build_background_plan(
     })
 }
 
-/// The five typed per-backend pending queues (legacy
-/// pending_auto_*_jobs fields, as run state): one slot per
-/// backend holding its not-yet-dispatched auto jobs. An auto
-/// run stores every backend group up front and takes them
-/// in ALL_BACKENDS order, one dispatch phase each.
+/// The five typed per-backend pending queues (legacy pending_auto_*_jobs fields, as run state): one
+/// slot per backend holding its not-yet-dispatched auto jobs. An auto run stores every backend
+/// group up front and takes them in ALL_BACKENDS order, one dispatch phase each.
 #[derive(Debug, Default)]
 pub(crate) struct BackendQueues {
     telea: Option<Vec<InpaintAutoJob>>,
@@ -408,15 +369,13 @@ impl BackendQueues {
         }
     }
 
-    /// Store one backend group, replacing any undispached
-    /// group for it (a re-dispatch for the same backend
-    /// supersedes the stale slot, legacy assignment parity).
+    /// Store one backend group, replacing any undispached group for it (a re-dispatch for the same
+    /// backend supersedes the stale slot, legacy assignment parity).
     pub(crate) fn store(&mut self, backend: InpaintBackend, jobs: Vec<InpaintAutoJob>) {
         *self.slot(backend) = if jobs.is_empty() { None } else { Some(jobs) };
     }
 
-    /// The next non-empty backend group, in ALL_BACKENDS
-    /// order, taken out of its slot.
+    /// The next non-empty backend group, in ALL_BACKENDS order, taken out of its slot.
     pub(crate) fn take_next(&mut self) -> Option<(InpaintBackend, Vec<InpaintAutoJob>)> {
         for backend in ALL_BACKENDS {
             if let Some(jobs) = self.slot(backend).take() {
@@ -450,8 +409,8 @@ impl BackendQueues {
     }
 }
 
-/// One finished unit's failure, retained after the run for
-/// display and retry (the entry/selection that did not land).
+/// One finished unit's failure, retained after the run for display and retry (the entry/selection
+/// that did not land).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InpaintJobFailure {
     pub(crate) index: Option<usize>,
@@ -468,8 +427,8 @@ pub(crate) enum InpaintRunKind {
     Background,
 }
 
-/// Explicit run state. The previous outcome stays readable
-/// after completion or failure; a new dispatch replaces it.
+/// Explicit run state. The previous outcome stays readable after completion or failure; a new
+/// dispatch replaces it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum InpaintRunStatus {
     Idle,
@@ -504,8 +463,8 @@ impl Default for InpaintRunStatus {
     }
 }
 
-/// Semantic facts emitted by the run for owners that react
-/// beyond redraws (status line, command policy).
+/// Semantic facts emitted by the run for owners that react beyond redraws (status line, command
+/// policy).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum InpaintRunEvent {
     Started {
@@ -531,11 +490,9 @@ pub(crate) enum InpaintRunEvent {
     },
 }
 
-/// One committed patch in flight from producer to foreground:
-/// the pixels plus the model coordinates they land in. The
-/// image_id is resolved producer-side from the plan-time
-/// page order, so a mid-run page reorder cannot misassign a
-/// patch to the wrong page.
+/// One committed patch in flight from producer to foreground: the pixels plus the model coordinates
+/// they land in. The image_id is resolved producer-side from the plan-time page order, so a mid-run
+/// page reorder cannot misassign a patch to the wrong page.
 struct CommittedPatch {
     image_id: ImageId,
     image: RgbaImage,
@@ -543,10 +500,9 @@ struct CommittedPatch {
     quad: Option<Quad>,
 }
 
-/// One producer unit deposited in the run buffer before its
-/// UnitFinished notification. Done is the terminal marker of
-/// a phase: everything before it in the buffer is drained in
-/// the same delivery when the consumer gets there first.
+/// One producer unit deposited in the run buffer before its UnitFinished notification. Done is the
+/// terminal marker of a phase: everything before it in the buffer is drained in the same delivery
+/// when the consumer gets there first.
 enum PatchItem {
     Patches(Vec<CommittedPatch>),
     JobFailed(InpaintJobFailure),
@@ -554,10 +510,8 @@ enum PatchItem {
     Done,
 }
 
-/// The work one dispatch phase executes on its producer
-/// thread. Auto phases carry the page-id table the exec
-/// helper's target indices resolve through, plus each job's
-/// neighbor paths (seam context).
+/// The work one dispatch phase executes on its producer thread. Auto phases carry the page-id table
+/// the exec helper's target indices resolve through, plus each job's neighbor paths (seam context).
 enum PhaseWork {
     Auto {
         jobs: Vec<InpaintAutoJob>,
@@ -569,11 +523,9 @@ enum PhaseWork {
     },
 }
 
-/// Deposit one item, then notify: the foreground consumer
-/// may drain the buffer the moment the notification lands,
-/// so the item must be visible first. Returns false when the
-/// run was cancelled (receiver gone) and the producer must
-/// stop.
+/// Deposit one item, then notify: the foreground consumer may drain the buffer the moment the
+/// notification lands, so the item must be visible first. Returns false when the run was cancelled
+/// (receiver gone) and the producer must stop.
 fn push_item(
     buffer: &Arc<Mutex<Vec<PatchItem>>>,
     tx: &BridgeSender<EngineOutcome>,
@@ -592,11 +544,9 @@ fn push_item(
     .is_ok()
 }
 
-/// Cached-or-built engine for one backend (feature on):
-/// the shared pool slot wins on a radius match, a miss builds
-/// off-lock and caches back into the same slot every backend
-/// shares between its auto and manual runs (legacy
-/// shared_inpaint parity).
+/// Cached-or-built engine for one backend (feature on): the shared pool slot wins on a radius
+/// match, a miss builds off-lock and caches back into the same slot every backend shares between
+/// its auto and manual runs (legacy shared_inpaint parity).
 #[cfg(feature = "inpaint")]
 fn acquire_engine(
     engines: &EngineHandle,
@@ -611,11 +561,9 @@ fn acquire_engine(
     Ok(engine)
 }
 
-/// One dispatch phase on its producer thread: acquire the
-/// engine, run each job (checking the cancel flag between
-/// units), deposit results, and close with Done. A per-job
-/// error becomes JobFailed and the loop continues; an engine
-/// acquire failure is the terminal Failed item.
+/// One dispatch phase on its producer thread: acquire the engine, run each job (checking the cancel
+/// flag between units), deposit results, and close with Done. A per-job error becomes JobFailed and
+/// the loop continues; an engine acquire failure is the terminal Failed item.
 #[cfg(feature = "inpaint")]
 fn produce(
     job: QueuedJob,
@@ -720,9 +668,8 @@ fn produce(
     let _ = push_item(&buffer, &tx, &job, PatchItem::Done);
 }
 
-/// Feature-off producer (lean builds): the legacy terminal
-/// failure, page untouched. The shape matches the feature-on
-/// producer exactly so dispatch/delivery code is shared.
+/// Feature-off producer (lean builds): the legacy terminal failure, page untouched. The shape
+/// matches the feature-on producer exactly so dispatch/delivery code is shared.
 #[cfg(not(feature = "inpaint"))]
 fn produce(
     job: QueuedJob,
@@ -743,13 +690,10 @@ fn produce(
     );
 }
 
-/// The inpaint-run entity owned by the project editor.
-/// Data-only (no Render): the editor observes it for the
-/// command policy and status, and drives it through the
-/// start_* methods. The model and page-cache handles are
-/// fixed at construction (both are the editor's shared
-/// entities); the dispatch service attaches lazily on the
-/// first start so editors built without services still
+/// The inpaint-run entity owned by the project editor. Data-only (no Render): the editor observes
+/// it for the command policy and status, and drives it through the start_* methods. The model and
+/// page-cache handles are fixed at construction (both are the editor's shared entities); the
+/// dispatch service attaches lazily on the first start so editors built without services still
 /// construct and report a clean failure instead of panicking.
 pub(crate) struct InpaintRun {
     model: Entity<ProjectModel>,
@@ -818,8 +762,8 @@ impl InpaintRun {
         self.failed
     }
 
-    /// Per-unit failures of the current/last dispatch.
-    /// Test-only: production reports failures as events.
+    /// Per-unit failures of the current/last dispatch. Test-only: production reports failures as
+    /// events.
     #[cfg(test)]
     pub(crate) fn failures(&self) -> &[InpaintJobFailure] {
         &self.failures
@@ -838,10 +782,9 @@ impl InpaintRun {
         self.run_id
     }
 
-    /// Attach the shell dispatch service and register this
-    /// run as its owner (once): outcomes for the run's jobs
-    /// deliver through on_outcome. Re-attaching swaps the
-    /// service clone but keeps the original registration.
+    /// Attach the shell dispatch service and register this run as its owner (once): outcomes for
+    /// the run's jobs deliver through on_outcome. Re-attaching swaps the service clone but keeps
+    /// the original registration.
     fn ensure_dispatch(&mut self, dispatch: &EngineDispatch, cx: &mut Context<Self>) {
         self.dispatch = Some(dispatch.clone());
         if self.registration.is_none() {
@@ -854,9 +797,8 @@ impl InpaintRun {
         }
     }
 
-    /// Record a dispatch that never started (no jobs, no
-    /// dispatch attached, stale target). While a run is in
-    /// flight this changes nothing.
+    /// Record a dispatch that never started (no jobs, no dispatch attached, stale target). While a
+    /// run is in flight this changes nothing.
     pub(crate) fn record_start_failure(
         &mut self,
         kind: InpaintRunKind,
@@ -915,9 +857,8 @@ impl InpaintRun {
         run_id
     }
 
-    /// Begin an auto run from backend-grouped jobs. Returns
-    /// the new run id, or None when a run is already in
-    /// flight. Empty groups never occupy a queue slot.
+    /// Begin an auto run from backend-grouped jobs. Returns the new run id, or None when a run is
+    /// already in flight. Empty groups never occupy a queue slot.
     pub(crate) fn start_auto(
         &mut self,
         jobs_by_backend: Vec<(InpaintBackend, Vec<InpaintAutoJob>)>,
@@ -954,9 +895,8 @@ impl InpaintRun {
         Some(run_id)
     }
 
-    /// Begin an auto run for the whole project: jobs from
-    /// build_auto_jobs, backend from the snapshot's
-    /// auto_inpaint_model mapping.
+    /// Begin an auto run for the whole project: jobs from build_auto_jobs, backend from the
+    /// snapshot's auto_inpaint_model mapping.
     pub(crate) fn start_auto_from_model(
         &mut self,
         dispatch: &EngineDispatch,
@@ -974,8 +914,7 @@ impl InpaintRun {
         self.start_auto(vec![(backend, jobs)], dispatch, snapshot, cx)
     }
 
-    /// Begin a manual run over snapshotted selection jobs.
-    /// Same busy contract as start_auto.
+    /// Begin a manual run over snapshotted selection jobs. Same busy contract as start_auto.
     pub(crate) fn start_manual(
         &mut self,
         jobs: Vec<ManualSelectionJob>,
@@ -1004,11 +943,9 @@ impl InpaintRun {
         Some(run_id)
     }
 
-    /// Begin a manual run from accumulated marquee spans:
-    /// the caller drains ProjectEditor::take_manual_selections
-    /// and hands the spans here; quads/paths resolve against
-    /// the current model. The backend is the snapshot's
-    /// manual inpaint tool backend.
+    /// Begin a manual run from accumulated marquee spans: the caller drains
+    /// ProjectEditor::take_manual_selections and hands the spans here; quads/paths resolve against
+    /// the current model. The backend is the snapshot's manual inpaint tool backend.
     pub(crate) fn start_manual_from_spans(
         &mut self,
         spans: &[ManualSpan],
@@ -1046,8 +983,8 @@ impl InpaintRun {
         Some(run_id)
     }
 
-    /// Begin a background stitch anchored from a selection:
-    /// resolves the plan against the current model first.
+    /// Begin a background stitch anchored from a selection: resolves the plan against the current
+    /// model first.
     pub(crate) fn start_background_from_entry(
         &mut self,
         image_id: ImageId,
@@ -1076,11 +1013,9 @@ impl InpaintRun {
         self.start_background(plan, dispatch, snapshot, cx)
     }
 
-    /// Cancel the in-flight run, if any: dropping the guard
-    /// cancels the dispatch job (producer flag set, consumer
-    /// dropped, weight freed), the buffer is orphaned, and
-    /// every queue clears so nothing can launch or commit
-    /// after this point. Committed patches stay committed.
+    /// Cancel the in-flight run, if any: dropping the guard cancels the dispatch job (producer flag
+    /// set, consumer dropped, weight freed), the buffer is orphaned, and every queue clears so
+    /// nothing can launch or commit after this point. Committed patches stay committed.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         self.active_guard.take();
         self.active_buffer = None;
@@ -1107,9 +1042,8 @@ impl InpaintRun {
         }
     }
 
-    /// Launch the next phase of the current run, or finish
-    /// it when no phase remains. Auto phases take the next
-    /// backend queue; manual/background runs are single-phase.
+    /// Launch the next phase of the current run, or finish it when no phase remains. Auto phases
+    /// take the next backend queue; manual/background runs are single-phase.
     fn launch_next_phase(&mut self, cx: &mut Context<Self>) {
         let Some((_run_id, kind, backend, _total)) = self.running_parts() else {
             return;
@@ -1178,11 +1112,9 @@ impl InpaintRun {
         }
     }
 
-    /// Submit one phase to the dispatch service: a threaded
-    /// job whose producer deposits patches into a fresh
-    /// buffer and notifies per finished unit. The guard is
-    /// kept in the run's task field - dropping it (cancel)
-    /// cancels the phase.
+    /// Submit one phase to the dispatch service: a threaded job whose producer deposits patches
+    /// into a fresh buffer and notifies per finished unit. The guard is kept in the run's task
+    /// field - dropping it (cancel) cancels the phase.
     fn submit_phase(
         &mut self,
         backend: InpaintBackend,
@@ -1221,9 +1153,8 @@ impl InpaintRun {
         self.active_guard = Some(guard);
     }
 
-    /// Owner-sink delivery: drain the phase buffer for this
-    /// job and commit. Outcomes for a cancelled, finished,
-    /// or superseded job are dropped untouched (staleness).
+    /// Owner-sink delivery: drain the phase buffer for this job and commit. Outcomes for a
+    /// cancelled, finished, or superseded job are dropped untouched (staleness).
     pub(crate) fn on_outcome(&mut self, outcome: EngineOutcome, cx: &mut Context<Self>) {
         let job_id = outcome.job_id();
         let buffer = match &self.active_buffer {
@@ -1285,11 +1216,9 @@ impl InpaintRun {
         }
     }
 
-    /// Commit one patch: pixels into the PageCache layer list
-    /// first, then bounds+quad into the model (legacy commit
-    /// order), one coherent foreground step per patch. A
-    /// repaint's superseded patch is removed only now, after
-    /// its replacement landed.
+    /// Commit one patch: pixels into the PageCache layer list first, then bounds+quad into the
+    /// model (legacy commit order), one coherent foreground step per patch. A repaint's superseded
+    /// patch is removed only now, after its replacement landed.
     fn commit_patch(&mut self, patch: CommittedPatch, cx: &mut Context<Self>) {
         let (width, height) = (patch.image.width(), patch.image.height());
         let buffer = crate::bgra::image_from_rgba(width, height, patch.image.into_raw())
@@ -1322,9 +1251,8 @@ impl InpaintRun {
         }
     }
 
-    /// Terminal failure: queues cleared, guard dropped, no
-    /// patch from the failed unit was or will be written.
-    /// Already-committed sibling patches stay (envelope).
+    /// Terminal failure: queues cleared, guard dropped, no patch from the failed unit was or will
+    /// be written. Already-committed sibling patches stay (envelope).
     fn fail_run(&mut self, message: String, cx: &mut Context<Self>) {
         self.active_guard.take();
         self.active_buffer = None;
@@ -1382,9 +1310,8 @@ impl InpaintRun {
         });
     }
 
-    /// The model patch at per-page ordinal (legacy layers
-    /// panel addressing): nth patch in model order for the
-    /// page. None when the ordinal is out of range.
+    /// The model patch at per-page ordinal (legacy layers panel addressing): nth patch in model
+    /// order for the page. None when the ordinal is out of range.
     fn patch_at(
         &self,
         image_id: ImageId,
@@ -1400,10 +1327,9 @@ impl InpaintRun {
             .map(|p| (p.id, p.bounds))
     }
 
-    /// Repaint the patch at per-page ordinal: capture its
-    /// bounds, build the single manual job over them, and
-    /// replace the patch only when the fresh unit commits
-    /// (cancel/failure keeps the original - see module docs).
+    /// Repaint the patch at per-page ordinal: capture its bounds, build the single manual job over
+    /// them, and replace the patch only when the fresh unit commits (cancel/failure keeps the
+    /// original - see module docs).
     pub(crate) fn repaint_patch(
         &mut self,
         image_id: ImageId,
@@ -1697,9 +1623,8 @@ mod tests {
         )
     }
 
-    /// Model + cache + run with a hand-armed Running manual
-    /// state and buffer, ready for synchronous on_outcome
-    /// drives (no producer thread polling in tests).
+    /// Model + cache + run with a hand-armed Running manual state and buffer, ready for synchronous
+    /// on_outcome drives (no producer thread polling in tests).
     fn armed_run(
         cx: &mut TestAppContext,
     ) -> (
@@ -1887,11 +1812,9 @@ mod tests {
         assert!(run.update(cx, |run, _cx| run.is_running()));
     }
 
-    /// Acceptance (#293): a repaint commit installs the fresh
-    /// patch in the model and PageCache, then drops the
-    /// superseded layer by its captured bounds - one coherent
-    /// foreground step, leaving one patch and one layer with
-    /// the fresh identity/coordinates.
+    /// Acceptance (#293): a repaint commit installs the fresh patch in the model and PageCache,
+    /// then drops the superseded layer by its captured bounds - one coherent foreground step,
+    /// leaving one patch and one layer with the fresh identity/coordinates.
     #[gpui_kit::test]
     fn repaint_commit_replaces_model_and_cache_together(cx: &mut TestAppContext) {
         let (model, cache, run, image_id) = armed_run(cx);
@@ -1932,10 +1855,8 @@ mod tests {
         );
     }
 
-    /// Acceptance (#293): a cancelled or failed repaint keeps the
-    /// original patch and its cached pixels (the module's
-    /// replace-on-commit hardening over the legacy delete-first
-    /// order).
+    /// Acceptance (#293): a cancelled or failed repaint keeps the original patch and its cached
+    /// pixels (the module's replace-on-commit hardening over the legacy delete-first order).
     #[gpui_kit::test]
     fn failed_repaint_keeps_the_original_patch_and_layer(cx: &mut TestAppContext) {
         let (model, cache, run, image_id) = armed_run(cx);
@@ -1969,9 +1890,8 @@ mod tests {
         assert!(run.update(cx, |run, _cx| run.repaint_replaces.is_none()));
     }
 
-    /// Acceptance (#293): the run seam refuses repaint while
-    /// another run owns it and when no patch sits at the
-    /// ordinal, minting no new run either time.
+    /// Acceptance (#293): the run seam refuses repaint while another run owns it and when no patch
+    /// sits at the ordinal, minting no new run either time.
     #[gpui_kit::test]
     fn repaint_requests_refuse_without_a_patch_or_while_busy(cx: &mut TestAppContext) {
         let (model, _cache, run, image_id) = armed_run(cx);
@@ -2057,9 +1977,8 @@ mod tests {
         path
     }
 
-    /// Producer-direct stitch coverage (no GPUI polling): a
-    /// Telea auto job whose quad crosses the page seam must
-    /// deposit patches for BOTH target pages in the buffer.
+    /// Producer-direct stitch coverage (no GPUI polling): a Telea auto job whose quad crosses the
+    /// page seam must deposit patches for BOTH target pages in the buffer.
     #[cfg(feature = "inpaint")]
     #[test]
     fn producer_stitches_auto_job_across_the_seam() {
@@ -2117,9 +2036,8 @@ mod tests {
         assert!(targets.contains(&images[1]), "seam patch lands on page 1");
     }
 
-    /// Producer-direct manual coverage (no GPUI polling): a
-    /// Telea manual run over a real PNG deposits its patch
-    /// under the selection's page id.
+    /// Producer-direct manual coverage (no GPUI polling): a Telea manual run over a real PNG
+    /// deposits its patch under the selection's page id.
     #[cfg(feature = "inpaint")]
     #[test]
     fn producer_runs_a_manual_selection() {
@@ -2166,8 +2084,8 @@ mod tests {
         assert!(patched, "manual patch deposited");
     }
 
-    /// Feature-off producer: terminal failure, nothing in the
-    /// page buffer but the failure (failure-corruption guard).
+    /// Feature-off producer: terminal failure, nothing in the page buffer but the failure
+    /// (failure-corruption guard).
     #[cfg(not(feature = "inpaint"))]
     #[test]
     fn producer_without_feature_reports_unavailable() {

@@ -1,21 +1,15 @@
-//! Onboarding wizard state machine: pure step/preference rules
-//! (issue #118, plan section 8.5).
+//! Onboarding wizard state machine: pure step/preference rules (issue #118, plan section 8.5).
 //!
-//! This module owns no GPUI state. `OnboardingView` (mod.rs)
-//! retains one `OnboardingStep` and delegates every transition
-//! rule here so the machine is testable without a window: step
-//! order and navigation clamps, the models gate, the font-size
-//! clamp (legacy parity), and the automation-preference writes.
-//! Persisting a preference or the completion flag goes through
-//! the shell-owned `Entity<SettingsState>` write-through store
-//! (ADR-0001 D7); the pure mutators here only shape the
-//! `Settings` value that store commits.
+//! This module owns no GPUI state. `OnboardingView` (mod.rs) retains one `OnboardingStep` and
+//! delegates every transition rule here so the machine is testable without a window: step order and
+//! navigation clamps, the models gate, the font-size clamp (legacy parity), and the
+//! automation-preference writes. Persisting a preference or the completion flag goes through the
+//! shell-owned `Entity<SettingsState>` write-through store (ADR-0001 D7); the pure mutators here
+//! only shape the `Settings` value that store commits.
 
-/// One wizard step, in legacy Iced order: welcome, models,
-/// preferences, translation, done (ui/src/onboarding.rs:1119-1124,
-/// src/app/onboarding.rs:191-200). The Stepper in mod.rs renders
-/// these in the same order and drives its selected index from
-/// `index`.
+/// One wizard step, in legacy Iced order: welcome, models, preferences, translation, done
+/// (ui/src/onboarding.rs:1119-1124, src/app/onboarding.rs:191-200). The Stepper in mod.rs renders
+/// these in the same order and drives its selected index from `index`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum OnboardingStep {
     /// Landing copy: what setup will do.
@@ -45,8 +39,8 @@ impl OnboardingStep {
         self as usize
     }
 
-    /// Short Stepper label: the single owner of the step names
-    /// `OnboardingView` renders in its Stepper.
+    /// Short Stepper label: the single owner of the step names `OnboardingView` renders in its
+    /// Stepper.
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Welcome => "Welcome",
@@ -66,8 +60,8 @@ impl OnboardingStep {
         }
     }
 
-    /// The step after this one, clamped at Done (finishing is
-    /// handled by the view, not a step advance).
+    /// The step after this one, clamped at Done (finishing is handled by the view, not a step
+    /// advance).
     pub(crate) fn next(self) -> Self {
         Self::ALL[(self.index() + 1).min(Self::ALL.len() - 1)]
     }
@@ -77,17 +71,15 @@ impl OnboardingStep {
         Self::ALL[self.index().saturating_sub(1)]
     }
 
-    /// Whether Back is offered: every step except the first and
-    /// the terminal Done step (legacy parity).
+    /// Whether Back is offered: every step except the first and the terminal Done step (legacy
+    /// parity).
     pub(crate) fn can_go_back(self) -> bool {
         !matches!(self, Self::Welcome | Self::Done)
     }
 
-    /// Whether advancing past this step is allowed. The models
-    /// step is blocking (legacy parity): it requires every
-    /// mandatory model downloaded. All other steps advance
-    /// freely; the translation step is additionally skippable
-    /// without this gate.
+    /// Whether advancing past this step is allowed. The models step is blocking (legacy parity): it
+    /// requires every mandatory model downloaded. All other steps advance freely; the translation
+    /// step is additionally skippable without this gate.
     pub(crate) fn can_advance(self, models_all_done: bool) -> bool {
         match self {
             Self::Models => models_all_done,
@@ -101,8 +93,8 @@ pub(crate) const MIN_FONT_SIZE: u32 = 8;
 /// Legacy font-size bounds for the preferences step stepper.
 pub(crate) const MAX_FONT_SIZE: u32 = 30;
 
-/// The next font size for the preferences stepper: +/- one
-/// point, clamped to the legacy 8..=30 range.
+/// The next font size for the preferences stepper: +/- one point, clamped to the legacy 8..=30
+/// range.
 pub(crate) fn next_font_size(current: u32, increase: bool) -> u32 {
     let next = if increase {
         current.saturating_add(1)
@@ -112,10 +104,9 @@ pub(crate) fn next_font_size(current: u32, increase: bool) -> u32 {
     next.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
 }
 
-/// One automation preference collected on the preferences step
-/// (legacy onboarding parity: style detection, SFX filter,
-/// auto-inpaint). Pure read/write over the settings value; the
-/// view persists through the settings entity.
+/// One automation preference collected on the preferences step (legacy onboarding parity: style
+/// detection, SFX filter, auto-inpaint). Pure read/write over the settings value; the view persists
+/// through the settings entity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AutoPreference {
     /// Auto-detect entry styles right after OCR.
@@ -182,11 +173,9 @@ impl AutoPreference {
     }
 }
 
-/// Mark the wizard complete in a settings value: the stored
-/// flag plus the current wizard version, the pair the shell
-/// gate reads (shell/mod.rs `is_onboarding_completed`). Only
-/// the view's Finish action calls this, after its validation;
-/// no intermediate step persists completion.
+/// Mark the wizard complete in a settings value: the stored flag plus the current wizard version,
+/// the pair the shell gate reads (shell/mod.rs `is_onboarding_completed`). Only the view's Finish
+/// action calls this, after its validation; no intermediate step persists completion.
 pub(crate) fn mark_completed(settings: &mut easyscanlate_settings::Settings) {
     settings.onboarding_completed = true;
     settings.onboarding_version = easyscanlate_settings::CURRENT_ONBOARDING_VERSION;

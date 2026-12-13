@@ -1,51 +1,39 @@
-//! New Project dialog entity: retained inputs, validation, and
-//! the Root-hosted modal lifecycle (issue #106, plan section 8.4).
+//! New Project dialog entity: retained inputs, validation, and the Root-hosted modal lifecycle
+//! (issue #106, plan section 8.4).
 //!
-//! Ownership: this entity is constructed and retained by the shell
-//! (the Home feature owns the "create a project" workflow; #251),
-//! opened from Home's New Project event and subscribed by the shell
-//! for CreateRequested/ProjectDropped/Cancelled. The reusable Dialog
-//! primitive stays in GPUI Kit; the window's single Root hosts the
-//! dialog layer. This module never creates a second Root and never
-//! renders overlay layers itself -- open() delegates to
-//! window.open_dialog, closed through the same window APIs.
+//! Ownership: this entity is constructed and retained by the shell (the Home feature owns the
+//! "create a project" workflow; #251), opened from Home's New Project event and subscribed by the
+//! shell for CreateRequested/ProjectDropped/Cancelled. The reusable Dialog primitive stays in GPUI
+//! Kit; the window's single Root hosts the dialog layer. This module never creates a second Root
+//! and never renders overlay layers itself
+//! -- open() delegates to window.open_dialog, closed through the same window
+//! APIs.
 //!
 //! Focus contract (guide: focus.md, dialog.md):
 //!
 //! - open() is given the invoking control's FocusHandle (or the
-//!   window's current focus is left as-is). It focuses that
-//!   handle first so the Dialog layer remembers it as the
-//!   pre-dialog focus target, then opens the dialog and moves
-//!   focus to the first visible text field exactly once per
-//!   opening: the path input while the empty drop zone shows
-//!   (NP-03), otherwise the name input (a Cell guard in the
-//!   builder, because open_dialog builders may run again on
-//!   layer rebuilds).
+//! window's current focus is left as-is). It focuses that handle first so the Dialog layer
+//! remembers it as the pre-dialog focus target, then opens the dialog and moves focus to the first
+//! visible text field exactly once per opening: the path input while the empty drop zone shows
+//! (NP-03), otherwise the name input (a Cell guard in the builder, because open_dialog builders may
+//! run again on layer rebuilds).
 //! - The Dialog layer traps focus while open.
 //! - Cancel (button, Escape via on_cancel, or cancel()) closes
-//!   the dialog; the Dialog layer's deferred close restores the
-//!   remembered invoking focus, and cancel() additionally
-//!   re-focuses the stored invoking handle when one was given.
+//! the dialog; the Dialog layer's deferred close restores the remembered invoking focus, and
+//! cancel() additionally re-focuses the stored invoking handle when one was given.
 //!
-//! Submit contract: submit() validates every field, stores
-//! per-field errors, and focuses the first invalid field. It
-//! emits NewProjectDialogEvent::CreateRequested only when the
-//! form is valid; it never creates a project, picks files, or
-//! touches the series index. The shell's create flow
-//! (super::create) owns those steps and subscribes to the event
-//! (guide: entity/event docs: cx.emit for the semantic request,
-//! cx.notify for observers).
+//! Submit contract: submit() validates every field, stores per-field errors, and focuses the first
+//! invalid field. It emits NewProjectDialogEvent::CreateRequested only when the form is valid; it
+//! never creates a project, picks files, or touches the series index. The shell's create flow
+//! (super::create) owns those steps and subscribes to the event (guide: entity/event docs: cx.emit
+//! for the semantic request, cx.notify for observers).
 //!
-//! Intake landed in #107 (intake.rs/thumbnails.rs/drop_zone.rs):
-//! pickers, pasted-path validation, background thumbnails, and
-//! the Explorer drop-zone fill candidate images through
-//! set_image_paths and set path errors through set_field_error.
-//! Series assignment landed in #108 (series.rs): a picker
-//! entity owned by this dialog replaces the plain series
-//! input; its pending selection becomes the create request's
-//! series, and its surfaced errors block submit. Later
-//! modules extend this entity through the setters below
-//! instead of duplicating state.
+//! Intake landed in #107 (intake.rs/thumbnails.rs/drop_zone.rs): pickers, pasted-path validation,
+//! background thumbnails, and the Explorer drop-zone fill candidate images through set_image_paths
+//! and set path errors through set_field_error. Series assignment landed in #108 (series.rs): a
+//! picker entity owned by this dialog replaces the plain series input; its pending selection
+//! becomes the create request's series, and its surfaced errors block submit. Later modules extend
+//! this entity through the setters below instead of duplicating state.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -76,22 +64,17 @@ use super::summary;
 
 use crate::shell::theme::TEXT_LABEL;
 
-/// Semantic events emitted by the dialog entity. Subscribers
-/// retain their Subscription for their own lifetime (guide:
-/// entity.md); payloads are snapshots taken at emit time.
+/// Semantic events emitted by the dialog entity. Subscribers retain their Subscription for their
+/// own lifetime (guide: entity.md); payloads are snapshots taken at emit time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NewProjectDialogEvent {
-    /// The form validated and the user confirmed. Carries the
-    /// normalized request; creating the project is the
-    /// subscriber's job, not this dialog's.
+    /// The form validated and the user confirmed. Carries the normalized request; creating the
+    /// project is the subscriber's job, not this dialog's.
     CreateRequested(NewProjectCreateRequest),
-    /// The user cancelled (Cancel button, Escape, or cancel()).
-    /// No request follows a cancellation.
+    /// The user cancelled (Cancel button, Escape, or cancel()). No request follows a cancellation.
     Cancelled,
-    /// The user dropped an EasyScanlate project file (.mmtl)
-    /// onto the dialog (#107 external drag-open). The
-    /// subscriber owns opening it; this dialog never opens
-    /// projects itself.
+    /// The user dropped an EasyScanlate project file (.mmtl) onto the dialog (#107 external
+    /// drag-open). The subscriber owns opening it; this dialog never opens projects itself.
     ProjectDropped(PathBuf),
 }
 
@@ -120,16 +103,14 @@ pub(crate) const NEW_PROJECT_SUMMARY_SUBTITLE_SELECTOR: &str = "new-project-summ
 /// Debug selector of the Change control that re-picks the source folder (NP-04).
 pub(crate) const NEW_PROJECT_CHANGE_SOURCE_SELECTOR: &str = "new-project-change-source";
 
-/// Requested card width (NP-02): Iced draws the modal at a fixed
-/// 640x520 (ui/src/new_project.rs:19-20,624-626). The Dialog
-/// layer caps the request at the viewport minus margins (dialog
-/// guide), so a small window sees a narrower card rather than
-/// one that runs off the window.
+/// Requested card width (NP-02): Iced draws the modal at a fixed 640x520
+/// (ui/src/new_project.rs:19-20,624-626). The Dialog layer caps the request at the viewport minus
+/// margins (dialog guide), so a small window sees a narrower card rather than one that runs off the
+/// window.
 pub(crate) const NEW_PROJECT_DIALOG_WIDTH: Pixels = px(640.);
 
-/// Requested card height (NP-02). The form keeps its own
-/// scroll region and the action row stays pinned, as in the
-/// legacy scrollable body plus footer.
+/// Requested card height (NP-02). The form keeps its own scroll region and the action row stays
+/// pinned, as in the legacy scrollable body plus footer.
 pub(crate) const NEW_PROJECT_DIALOG_HEIGHT: Pixels = px(520.);
 
 /// Normalized, validated create request emitted on submit.
@@ -137,52 +118,47 @@ pub(crate) const NEW_PROJECT_DIALOG_HEIGHT: Pixels = px(520.);
 pub(crate) struct NewProjectCreateRequest {
     /// Trimmed project name.
     pub(crate) name: String,
-    /// Trimmed typed source path (image or folder). Empty when
-    /// intake supplied candidate images instead (#107).
+    /// Trimmed typed source path (image or folder). Empty when intake supplied candidate images
+    /// instead (#107).
     pub(crate) path: String,
-    /// Series resolved through the unified settings series
-    /// service: None means standalone (blank always does).
+    /// Series resolved through the unified settings series service: None means standalone (blank
+    /// always does).
     pub(crate) series: Option<String>,
     /// Chosen normalized .mmtl save path (NP-01 "Save to").
     pub(crate) destination: PathBuf,
     /// Canonical original language (Korean/Japanese/Chinese).
     pub(crate) language: SharedString,
-    /// Candidate source images supplied by intake (#107);
-    /// empty while only a typed path is present.
+    /// Candidate source images supplied by intake (#107); empty while only a typed path is present.
     pub(crate) images: Vec<PathBuf>,
 }
 
-/// Retained entity for the New Project dialog. Created once by
-/// its owner (Home); inputs are created once in new() and never
-/// recreated by render, so typed text survives re-renders.
+/// Retained entity for the New Project dialog. Created once by its owner (Home); inputs are created
+/// once in new() and never recreated by render, so typed text survives re-renders.
 pub(crate) struct NewProjectDialog {
     inputs: NewProjectInputs,
     series_picker: Entity<SeriesPicker>,
     errors: NewProjectFieldErrors,
-    /// True after the first submit attempt: from then on, input
-    /// changes re-validate live so messages clear as fields are
-    /// fixed. Before the first attempt, edits only clear their
-    /// own field's error (there is normally none yet).
+    /// True after the first submit attempt: from then on, input changes re-validate live so
+    /// messages clear as fields are fixed. Before the first attempt, edits only clear their own
+    /// field's error (there is normally none yet).
     attempted: bool,
     existing_project_names: Vec<SharedString>,
     image_paths: Vec<PathBuf>,
-    /// Source summary metadata (NP-04, legacy refresh_source_meta):
-    /// summed page size and the folder shown in the summary card.
-    /// Recomputed only when the candidate list changes.
+    /// Source summary metadata (NP-04, legacy refresh_source_meta): summed page size and the folder
+    /// shown in the summary card. Recomputed only when the candidate list changes.
     source_total_bytes: u64,
     source_dir: Option<PathBuf>,
-    /// Chosen .mmtl save path (NP-01, legacy project_location).
-    /// None leaves Create gated and fails submit validation.
+    /// Chosen .mmtl save path (NP-01, legacy project_location). None leaves Create gated and fails
+    /// submit validation.
     destination: Option<PathBuf>,
-    /// Focus target of the Change control, used when a blocked
-    /// submit points at the missing destination.
+    /// Focus target of the Change control, used when a blocked submit points at the missing
+    /// destination.
     destination_focus: FocusHandle,
-    /// Selected original language (NP-05, legacy original_lang):
-    /// always one of SUPPORTED_LANGUAGES, set from the pill row
-    /// instead of the port's free-text input.
+    /// Selected original language (NP-05, legacy original_lang): always one of SUPPORTED_LANGUAGES,
+    /// set from the pill row instead of the port's free-text input.
     original_language: &'static str,
-    /// Intake state (#107): drop-zone hover, thumbnail strip,
-    /// generation guard, and retained picker/scan/decode tasks.
+    /// Intake state (#107): drop-zone hover, thumbnail strip, generation guard, and retained
+    /// picker/scan/decode tasks.
     intake: NewProjectIntake,
     invoking_focus: Option<FocusHandle>,
     dialog_id: Option<DialogId>,
@@ -192,13 +168,10 @@ pub(crate) struct NewProjectDialog {
 impl EventEmitter<NewProjectDialogEvent> for NewProjectDialog {}
 
 impl NewProjectDialog {
-    /// Create the dialog entity and its retained inputs
-    /// exactly once. existing_project_names feeds the
-    /// duplicate-name validation; the owner refreshes it with
-    /// set_existing_project_names when the tracked projects
-    /// change. available_series seeds the series picker's
-    /// dropdown (owner-supplied from the settings series
-    /// service); refresh it with set_available_series.
+    /// Create the dialog entity and its retained inputs exactly once. existing_project_names feeds
+    /// the duplicate-name validation; the owner refreshes it with set_existing_project_names when
+    /// the tracked projects change. available_series seeds the series picker's dropdown
+    /// (owner-supplied from the settings series service); refresh it with set_available_series.
     pub(crate) fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -247,28 +220,25 @@ impl NewProjectDialog {
         }
     }
 
-    /// The retained text inputs (intake #107 renders and reads
-    /// these handles; series state lives on the picker below).
+    /// The retained text inputs (intake #107 renders and reads these handles; series state lives on
+    /// the picker below).
     pub(crate) fn inputs(&self) -> &NewProjectInputs {
         &self.inputs
     }
 
-    /// The retained series picker entity (combobox selection
-    /// plus inline create flow, #108).
+    /// The retained series picker entity (combobox selection plus inline create flow, #108).
     #[cfg(test)]
     pub(crate) fn series_picker(&self) -> &Entity<SeriesPicker> {
         &self.series_picker
     }
 
-    /// Current field-specific validation errors (empty until the
-    /// first submit attempt).
+    /// Current field-specific validation errors (empty until the first submit attempt).
     #[cfg(test)]
     pub(crate) fn errors(&self) -> &NewProjectFieldErrors {
         &self.errors
     }
 
-    /// Candidate source images currently held for validation.
-    /// Intake (#107) owns filling this list.
+    /// Candidate source images currently held for validation. Intake (#107) owns filling this list.
     pub(crate) fn image_paths(&self) -> &[PathBuf] {
         &self.image_paths
     }
@@ -278,18 +248,17 @@ impl NewProjectDialog {
         self.destination.as_deref()
     }
 
-    /// The selected original language (NP-05). Always one of the
-    /// legacy pill values; the create request carries it as-is.
+    /// The selected original language (NP-05). Always one of the legacy pill values; the create
+    /// request carries it as-is.
     #[cfg(test)]
     pub(crate) fn original_language(&self) -> &'static str {
         self.original_language
     }
 
-    /// Select one Original language pill (NP-05, legacy
-    /// NewProjectOriginalLang). The selection is retained state:
-    /// the next render draws the active treatment on this pill, and
-    /// the next submit carries the value. The selected pill can
-    /// never be invalid, so any stored language error clears.
+    /// Select one Original language pill (NP-05, legacy NewProjectOriginalLang). The selection is
+    /// retained state: the next render draws the active treatment on this pill, and the next submit
+    /// carries the value. The selected pill can never be invalid, so any stored language error
+    /// clears.
     fn select_language(&mut self, language: &'static str, cx: &mut Context<Self>) {
         if self.original_language == language {
             return;
@@ -299,11 +268,10 @@ impl NewProjectDialog {
         cx.notify();
     }
 
-    /// Set the save location picked by the native dialog (NP-01,
-    /// legacy handle_location_picked): the path is normalized to a
-    /// .mmtl, the destination error clears, and an untouched
-    /// project name is filled from the picked file stem. Notifies
-    /// only when the destination actually changes.
+    /// Set the save location picked by the native dialog (NP-01, legacy handle_location_picked):
+    /// the path is normalized to a .mmtl, the destination error clears, and an untouched project
+    /// name is filled from the picked file stem. Notifies only when the destination actually
+    /// changes.
     pub(crate) fn set_destination(
         &mut self,
         destination: PathBuf,
@@ -332,9 +300,8 @@ impl NewProjectDialog {
         cx.notify();
     }
 
-    /// Retained intake state (#107 pickers, paste, drop-zone,
-    /// thumbnails). Intake modules read/write it through these
-    /// accessors so the dialog stays the single owner.
+    /// Retained intake state (#107 pickers, paste, drop-zone, thumbnails). Intake modules
+    /// read/write it through these accessors so the dialog stays the single owner.
     pub(crate) fn intake(&self) -> &NewProjectIntake {
         &self.intake
     }
@@ -343,10 +310,9 @@ impl NewProjectDialog {
         &mut self.intake
     }
 
-    /// Replace the existing project names used by the
-    /// duplicate-name check. Notifies once when the list changes
-    /// after a submit attempt (errors may change); owners call
-    /// this when tracked projects change.
+    /// Replace the existing project names used by the duplicate-name check. Notifies once when the
+    /// list changes after a submit attempt (errors may change); owners call this when tracked
+    /// projects change.
     pub(crate) fn set_existing_project_names(
         &mut self,
         names: Vec<SharedString>,
@@ -361,10 +327,9 @@ impl NewProjectDialog {
         }
     }
 
-    /// Replace the series picker's known-series list (owner
-    /// refresh from the settings series service when the index
-    /// changes). The picker preserves its current selection
-    /// and notifies once when the list actually changes.
+    /// Replace the series picker's known-series list (owner refresh from the settings series
+    /// service when the index changes). The picker preserves its current selection and notifies
+    /// once when the list actually changes.
     pub(crate) fn set_available_series(
         &mut self,
         available: Vec<String>,
@@ -376,11 +341,9 @@ impl NewProjectDialog {
         });
     }
 
-    /// Supply the candidate source images collected by intake
-    /// (#107 pickers/paste/drop). Clears the images and path
-    /// field errors, starts a fresh dialog-local thumbnail
-    /// decode generation (thumbnails.rs, on the background
-    /// executor), and notifies once when the list changes.
+    /// Supply the candidate source images collected by intake (#107 pickers/paste/drop). Clears the
+    /// images and path field errors, starts a fresh dialog-local thumbnail decode generation
+    /// (thumbnails.rs, on the background executor), and notifies once when the list changes.
     pub(crate) fn set_image_paths(&mut self, images: Vec<PathBuf>, cx: &mut Context<Self>) {
         if images != self.image_paths {
             self.image_paths = images;
@@ -395,10 +358,9 @@ impl NewProjectDialog {
         }
     }
 
-    /// Set (or clear) one field's error. Seam for #107 (invalid
-    /// pasted path) and #108 (series conflicts): those flows own
-    /// the message wording for their dynamic states. Notifies
-    /// only when the stored error actually changes.
+    /// Set (or clear) one field's error. Seam for #107 (invalid pasted path) and #108 (series
+    /// conflicts): those flows own the message wording for their dynamic states. Notifies only when
+    /// the stored error actually changes.
     pub(crate) fn set_field_error(
         &mut self,
         field: NewProjectField,
@@ -412,16 +374,12 @@ impl NewProjectDialog {
 
     /// Open the dialog on the window's Root layer.
     ///
-    /// invoking_focus is the control that invoked the dialog;
-    /// when given, it is focused before opening so the Dialog
-    /// layer remembers it for focus restoration, and it is also
-    /// stored for cancel(). The builder captures the entity
-    /// handle (created before opening, per the open_dialog
-    /// contract) and renders this entity as the dialog content;
-    /// its first invocation moves focus to the first visible text
-    /// field (the path input while the empty drop zone shows,
-    /// otherwise the name input) and later rebuilds leave focus
-    /// alone.
+    /// invoking_focus is the control that invoked the dialog; when given, it is focused before
+    /// opening so the Dialog layer remembers it for focus restoration, and it is also stored for
+    /// cancel(). The builder captures the entity handle (created before opening, per the
+    /// open_dialog contract) and renders this entity as the dialog content; its first invocation
+    /// moves focus to the first visible text field (the path input while the empty drop zone shows,
+    /// otherwise the name input) and later rebuilds leave focus alone.
     pub(crate) fn open(
         dialog: &Entity<Self>,
         invoking_focus: Option<FocusHandle>,
@@ -498,11 +456,9 @@ impl NewProjectDialog {
         id
     }
 
-    /// Cancel programmatically (#108 tests, owners): emits
-    /// Cancelled, closes this dialog when it is open, and
-    /// restores focus to the stored invoking control when one
-    /// was given. Safe to call when no dialog layer is open
-    /// (event + focus restore still happen).
+    /// Cancel programmatically (#108 tests, owners): emits Cancelled, closes this dialog when it is
+    /// open, and restores focus to the stored invoking control when one was given. Safe to call
+    /// when no dialog layer is open (event + focus restore still happen).
     pub(crate) fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.request_cancel(cx);
         self.close_dialog(window, cx);
@@ -511,18 +467,15 @@ impl NewProjectDialog {
         }
     }
 
-    /// Emit Cancelled without closing. The on_cancel dialog
-    /// callback uses this and returns true so the Dialog layer
-    /// performs the close (and its deferred focus restore).
+    /// Emit Cancelled without closing. The on_cancel dialog callback uses this and returns true so
+    /// the Dialog layer performs the close (and its deferred focus restore).
     fn request_cancel(&mut self, cx: &mut Context<Self>) {
         cx.emit(NewProjectDialogEvent::Cancelled);
     }
 
-    /// Validate and, when valid, emit CreateRequested. Returns
-    /// whether the dialog may close: true only on a valid form.
-    /// On failure the per-field errors are stored, observers are
-    /// notified once, and focus moves to the first invalid
-    /// field. Nothing is created here.
+    /// Validate and, when valid, emit CreateRequested. Returns whether the dialog may close: true
+    /// only on a valid form. On failure the per-field errors are stored, observers are notified
+    /// once, and focus moves to the first invalid field. Nothing is created here.
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.attempted = true;
         let mut errors = self.compute_errors(cx);
@@ -544,29 +497,24 @@ impl NewProjectDialog {
         true
     }
 
-    /// Close this dialog from the owner side (#251: a created
-    /// project or a dropped .mmtl consumes the dialog). Same
-    /// close path as the Cancel/Create buttons; safe when the
-    /// dialog already closed itself or was never opened.
+    /// Close this dialog from the owner side (#251: a created project or a dropped .mmtl consumes
+    /// the dialog). Same close path as the Cancel/Create buttons; safe when the dialog already
+    /// closed itself or was never opened.
     pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_dialog(window, cx);
     }
 
-    /// Whether this entity currently has a Root-hosted dialog
-    /// layer open. The shell reads this for the update popup's
-    /// precedence (DL-06) and the dialog's tests assert it.
+    /// Whether this entity currently has a Root-hosted dialog layer open. The shell reads this for
+    /// the update popup's precedence (DL-06) and the dialog's tests assert it.
     pub(crate) fn is_open(&self) -> bool {
         self.dialog_id.is_some()
     }
 
-    /// Close this dialog through the window by the id open()
-    /// stored, even below a nested dialog. Closing an
-    /// already-closed id is a no-op in the Dialog layer. When
-    /// no id is stored this dialog is not open through open()
-    /// (mounted standalone in tests, or already closed), so
-    /// there is nothing to close here -- and window.close_dialog
-    /// would panic on a window without the Root layer, so it
-    /// must not be called speculatively.
+    /// Close this dialog through the window by the id open() stored, even below a nested dialog.
+    /// Closing an already-closed id is a no-op in the Dialog layer. When no id is stored this
+    /// dialog is not open through open() (mounted standalone in tests, or already closed), so there
+    /// is nothing to close here -- and window.close_dialog would panic on a window without the Root
+    /// layer, so it must not be called speculatively.
     fn close_dialog(&mut self, window: &mut Window, cx: &mut App) {
         if let Some(id) = self.dialog_id.take() {
             window.close_dialog_by_id(id, cx);
@@ -586,9 +534,8 @@ impl NewProjectDialog {
         )
     }
 
-    /// Build the normalized request from current input values.
-    /// Only called after validation passed (submit path); the
-    /// language is the retained pill selection, already canonical.
+    /// Build the normalized request from current input values. Only called after validation passed
+    /// (submit path); the language is the retained pill selection, already canonical.
     fn create_request(&self, cx: &App) -> NewProjectCreateRequest {
         NewProjectCreateRequest {
             name: self.inputs.name_value(cx).trim().to_string(),
@@ -674,12 +621,10 @@ impl NewProjectDialog {
         field
     }
 
-    /// Original-language pill field (NP-05): Iced draws a 12px
-    /// "Original language" label 6px above a row of three pills
-    /// (ui/src/new_project.rs:390-395,547-556). The port rendered a
-    /// plain text input instead, so any value outside the three
-    /// legacy languages failed validation. The selected pill is
-    /// dialog state; clicking another one re-renders the row.
+    /// Original-language pill field (NP-05): Iced draws a 12px "Original language" label 6px above
+    /// a row of three pills (ui/src/new_project.rs:390-395,547-556). The port rendered a plain text
+    /// input instead, so any value outside the three legacy languages failed validation. The
+    /// selected pill is dialog state; clicking another one re-renders the row.
     fn render_language_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let accent = cx.theme().primary;
         let mut pills = div()
@@ -723,9 +668,8 @@ impl NewProjectDialog {
         field
     }
 
-    /// "Save to" card (NP-01): the chosen .mmtl path (muted when
-    /// still unchosen), a Change control that opens the native save
-    /// dialog, and the destination validation message under it.
+    /// "Save to" card (NP-01): the chosen .mmtl path (muted when still unchosen), a Change control
+    /// that opens the native save dialog, and the destination validation message under it.
     fn render_destination_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let destination = self
             .destination
@@ -788,13 +732,10 @@ impl NewProjectDialog {
         field
     }
 
-    /// Filled-state source summary card (NP-04): Iced wraps the
-    /// candidate strip in a card with the first folder's name and
-    /// page count, the `N pages · size · full path` line, and a
-    /// Change control that picks a new folder
-    /// (ui/src/new_project.rs:302-388). The port had only the bare
-    /// strip. Legacy card: 12px padding, 8px gap, radius 8, 1px
-    /// border, and the 55% slate fill.
+    /// Filled-state source summary card (NP-04): Iced wraps the candidate strip in a card with the
+    /// first folder's name and page count, the `N pages · size · full path` line, and a Change
+    /// control that picks a new folder (ui/src/new_project.rs:302-388). The port had only the bare
+    /// strip. Legacy card: 12px padding, 8px gap, radius 8, 1px border, and the 55% slate fill.
     fn render_source_summary(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.image_paths.len();
         let folder = summary::folder_name(self.source_dir.as_deref());
@@ -851,14 +792,12 @@ impl NewProjectDialog {
             .child(self.intake.thumbnails.render(cx))
     }
 
-    /// Empty-state drop zone (NP-03): until intake produced candidate
-    /// pages, Iced shows the drop prompt instead of the form -- a
-    /// dashed 1.5px rounded outline (muted, accent while an Explorer
-    /// drag hovers), 36px/16px padding, the 15px prompt, the 12px
-    /// format hint, centered folder/images buttons, and the 11px
-    /// "…or input image / folder path below" row leading the path
-    /// input (ui/src/new_project.rs:96-157,231-301). The card footer
-    /// and its Cancel/Create row stay outside the dashed outline.
+    /// Empty-state drop zone (NP-03): until intake produced candidate pages, Iced shows the drop
+    /// prompt instead of the form -- a dashed 1.5px rounded outline (muted, accent while an
+    /// Explorer drag hovers), 36px/16px padding, the 15px prompt, the 12px format hint, centered
+    /// folder/images buttons, and the 11px "…or input image / folder path below" row leading the
+    /// path input (ui/src/new_project.rs:96-157,231-301). The card footer and its Cancel/Create row
+    /// stay outside the dashed outline.
     fn render_empty_drop_zone(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
@@ -965,11 +904,9 @@ impl NewProjectDialog {
         zone
     }
 
-    /// Filled-state form (NP-03): once intake has candidate pages,
-    /// Iced swaps the drop prompt for the summary, name, language,
-    /// save, and series fields (ui/src/new_project.rs:302-388).
-    /// NP-02 keeps this body in its own scroll region so the
-    /// Cancel/Create row stays pinned below it.
+    /// Filled-state form (NP-03): once intake has candidate pages, Iced swaps the drop prompt for
+    /// the summary, name, language, save, and series fields (ui/src/new_project.rs:302-388). NP-02
+    /// keeps this body in its own scroll region so the Cancel/Create row stays pinned below it.
     fn render_filled_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut fields = div()
             .id("new-project-fields")
@@ -1151,8 +1088,8 @@ mod tests {
     };
     use super::*;
 
-    /// Test subscriber standing in for the future Home owner: it
-    /// retains its subscription and records every dialog event.
+    /// Test subscriber standing in for the future Home owner: it retains its subscription and
+    /// records every dialog event.
     struct Recorder {
         events: Vec<NewProjectDialogEvent>,
         _subscription: Subscription,
@@ -1227,8 +1164,8 @@ mod tests {
         });
     }
 
-    /// Click one Original language pill (NP-05) through the painted
-    /// row and assert it became the dialog's selection.
+    /// Click one Original language pill (NP-05) through the painted row and assert it became the
+    /// dialog's selection.
     fn click_language(
         cx: &mut VisualTestContext,
         dialog: &Entity<NewProjectDialog>,
@@ -1359,9 +1296,8 @@ mod tests {
         assert!(errors.path.is_none());
     }
 
-    /// NP-01 / Iced parity: a valid form without a chosen "Save to"
-    /// location must not create anything, and the destination error
-    /// owns focus.
+    /// NP-01 / Iced parity: a valid form without a chosen "Save to" location must not create
+    /// anything, and the destination error owns focus.
     #[gpui_kit::test]
     fn submit_blocks_until_a_destination_is_chosen(cx: &mut TestAppContext) {
         let (dialog, recorder, cx) = setup(cx);
@@ -1384,9 +1320,8 @@ mod tests {
         );
     }
 
-    /// NP-01 / Iced handle_location_picked: the picked file stem
-    /// fills an untouched name, the path gains .mmtl, and the form
-    /// submits with that exact destination.
+    /// NP-01 / Iced handle_location_picked: the picked file stem fills an untouched name, the path
+    /// gains .mmtl, and the form submits with that exact destination.
     #[gpui_kit::test]
     fn destination_pick_autofills_name_and_unblocks_create(cx: &mut TestAppContext) {
         let (dialog, recorder, cx) = setup(cx);
@@ -1413,8 +1348,8 @@ mod tests {
         );
     }
 
-    /// A name the user already typed is never overwritten by the
-    /// destination pick (Iced only fills an empty name).
+    /// A name the user already typed is never overwritten by the destination pick (Iced only fills
+    /// an empty name).
     #[gpui_kit::test]
     fn destination_pick_keeps_a_typed_name(cx: &mut TestAppContext) {
         let (dialog, _recorder, cx) = setup(cx);
@@ -1424,9 +1359,8 @@ mod tests {
         assert_eq!(name, "Custom name");
     }
 
-    /// The "Save to" card and its Change control are part of the
-    /// rendered filled form (NP-01 visual coverage); the empty state
-    /// shows only the drop zone until intake has candidate pages
+    /// The "Save to" card and its Change control are part of the rendered filled form (NP-01 visual
+    /// coverage); the empty state shows only the drop zone until intake has candidate pages
     /// (NP-03).
     #[gpui_kit::test]
     fn save_to_row_and_change_control_are_drawn(cx: &mut TestAppContext) {
@@ -1642,9 +1576,8 @@ mod tests {
         );
     }
 
-    /// Minimal host for the real Root dialog test: a tracked
-    /// invoking button plus the dialog entity, opened through
-    /// NewProjectDialog::open exactly as Home will.
+    /// Minimal host for the real Root dialog test: a tracked invoking button plus the dialog
+    /// entity, opened through NewProjectDialog::open exactly as Home will.
     struct HostView {
         dialog: Entity<NewProjectDialog>,
         invoking: FocusHandle,
@@ -1683,8 +1616,8 @@ mod tests {
         }
     }
 
-    /// The output of a task the test has already run to
-    /// completion (same helper shape as bootstrap's test).
+    /// The output of a task the test has already run to completion (same helper shape as
+    /// bootstrap's test).
     fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
         use std::future::Future as _;
         let mut task = std::pin::pin!(task);
@@ -1760,15 +1693,12 @@ mod tests {
         assert_eq!(host_events, vec![NewProjectDialogEvent::Cancelled]);
     }
 
-    /// NP-02 parity: Iced centers a fixed 640x520 card
-    /// (ui/src/new_project.rs:19-20,624-626). The port kept the
-    /// kit's 448px top-anchored default, which squeezed the
-    /// eight-cell strip (8x48 + 7x8 = 440px) below the ~390px
-    /// content width and cramped the four intake buttons. Open
-    /// through the real Root layer and assert the painted card
-    /// keeps the legacy geometry, that the strip keeps its full
-    /// cell width, and that the action row stays pinned inside
-    /// the card while the taller form scrolls.
+    /// NP-02 parity: Iced centers a fixed 640x520 card (ui/src/new_project.rs:19-20,624-626). The
+    /// port kept the kit's 448px top-anchored default, which squeezed the eight-cell strip (8x48 +
+    /// 7x8 = 440px) below the ~390px content width and cramped the four intake buttons. Open
+    /// through the real Root layer and assert the painted card keeps the legacy geometry, that the
+    /// strip keeps its full cell width, and that the action row stays pinned inside the card while
+    /// the taller form scrolls.
     #[gpui_kit::test]
     fn root_dialog_keeps_the_legacy_fixed_centered_geometry(cx: &mut TestAppContext) {
         use super::super::thumbnails::{
@@ -1871,13 +1801,12 @@ mod tests {
         );
     }
 
-    /// NP-07 parity: Iced draws a fixed eight-cell thumbnail strip
-    /// (48x64 each, ui/src/new_project.rs:25-26,318-368). The kit
-    /// caps a dialog at viewport - 32px, so a window below 672px
-    /// squeezes the card under the strip's ~458px width. The cells
-    /// and the +N chip must keep their geometry and clip as a unit
-    /// instead of flex-shrinking; at the legacy 640px card the +N
-    /// must still be visible after the eighth cell.
+    /// NP-07 parity: Iced draws a fixed eight-cell thumbnail strip (48x64 each,
+    /// ui/src/new_project.rs:25-26,318-368). The kit caps a dialog at viewport
+    /// - 32px, so a window below 672px squeezes the card under the strip's
+    /// ~458px width. The cells and the +N chip must keep their geometry and clip as a unit instead
+    /// of flex-shrinking; at the legacy 640px card the
+    /// +N must still be visible after the eighth cell.
     #[gpui_kit::test]
     fn thumbnail_strip_keeps_fixed_cells_and_overflow_when_squeezed(cx: &mut TestAppContext) {
         use super::super::thumbnails::{
@@ -1977,12 +1906,11 @@ mod tests {
         );
     }
 
-    /// NP-03 parity: Iced shows a dashed empty-state drop zone -- 36px
-    /// vertical / 16px horizontal padding with the drop prompt, the
-    /// format hint, centered folder/images buttons, and the path row --
-    /// until candidate pages arrive; only then does the full form
-    /// appear (ui/src/new_project.rs:96-157,231-301). Open through the
-    /// real Root layer so the card and its content are painted.
+    /// NP-03 parity: Iced shows a dashed empty-state drop zone -- 36px vertical / 16px horizontal
+    /// padding with the drop prompt, the format hint, centered folder/images buttons, and the path
+    /// row -- until candidate pages arrive; only then does the full form appear
+    /// (ui/src/new_project.rs:96-157,231-301). Open through the real Root layer so the card and its
+    /// content are painted.
     #[gpui_kit::test]
     fn empty_state_draws_the_dashed_drop_zone_until_pages_arrive(cx: &mut TestAppContext) {
         cx.update(|cx| {

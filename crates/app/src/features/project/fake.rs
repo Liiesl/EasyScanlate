@@ -1,30 +1,23 @@
-//! Fake project data for the `test-ui` UI-development path
-//! (issue #94, plan section 6.2).
+//! Fake project data for the `test-ui` UI-development path (issue #94, plan section 6.2).
 //!
-//! Legacy parity: the Iced binary's `test-ui` feature
-//! (`src/app/boot.rs`) opened a white page with fake OCR entries
-//! through the granular model-event path and left the tab clean
-//! with a `test-ui.mmtl` path. This module is the GPUI port of
-//! that fake boot: one 900x1200 page and a small batch of fake
-//! OCR entries, applied exclusively through [`ProjectModel`]
-//! mutators so subscribers see the same `ImageAdded` /
-//! `EntriesAdded` / `EntryTextUpdated` events a real load would
-//! emit. No direct `Project` mutation, no project IO, and no
-//! engine dependency of any kind (only the pure model crate
-//! types `ProjectModel` already wraps).
+//! Legacy parity: the Iced binary's `test-ui` feature (`src/app/boot.rs`) opened a white page with
+//! fake OCR entries through the granular model-event path and left the tab clean with a
+//! `test-ui.mmtl` path. This module is the GPUI port of that fake boot: one 900x1200 page and a
+//! small batch of fake OCR entries, applied exclusively through [`ProjectModel`] mutators so
+//! subscribers see the same `ImageAdded` / `EntriesAdded` / `EntryTextUpdated` events a real load
+//! would emit. No direct `Project` mutation, no project IO, and no engine dependency of any kind
+//! (only the pure model crate types `ProjectModel` already wraps).
 //!
-//! Dev command (documented for UI iteration; verification stays
-//! CI-only per the issue):
+//! Dev command (documented for UI iteration; verification stays CI-only per the issue):
 //!
 //! ```text
 //! cargo run -p easyscanlate-gpui --features test-ui
 //! cargo test -p easyscanlate-gpui --features test-ui
 //! ```
 //!
-//! The feature is empty in `crates/app/Cargo.toml`: it turns on
-//! the shell's fake-tab host at boot (see `shell/test_ui.rs`)
-//! and enables no optional dependency, so the `test-ui` graph
-//! links no OCR/inpaint/styling/translation/engine crates.
+//! The feature is empty in `crates/app/Cargo.toml`: it turns on the shell's fake-tab host at boot
+//! (see `shell/test_ui.rs`) and enables no optional dependency, so the `test-ui` graph links no
+//! OCR/inpaint/styling/translation/engine crates.
 
 use std::path::PathBuf;
 
@@ -36,8 +29,8 @@ use super::model::ProjectModel;
 /// Display name of the fake project tab.
 pub(crate) const FAKE_PROJECT_NAME: &str = "test-ui fake project";
 
-/// Fake `.mmtl` path recorded on the model, mirroring the legacy
-/// `test-ui.mmtl` tab path. Never opened or saved.
+/// Fake `.mmtl` path recorded on the model, mirroring the legacy `test-ui.mmtl` tab path. Never
+/// opened or saved.
 pub(crate) const FAKE_MMTL_PATH: &str = "test-ui.mmtl";
 
 /// Name of the single fake page image.
@@ -49,17 +42,16 @@ pub(crate) const FAKE_PAGE_WIDTH: f32 = 900.0;
 /// Fake page height in page coordinates (legacy fake page size).
 pub(crate) const FAKE_PAGE_HEIGHT: f32 = 1200.0;
 
-/// Status line left on the fake project, byte-identical to the
-/// legacy `test-ui` boot status.
+/// Status line left on the fake project, byte-identical to the legacy `test-ui` boot status.
 pub(crate) const FAKE_STATUS: &str =
     "TEST-UI build: fake white page with fake OCR entries and fake translation loaded.";
 
-/// Fake translation stored on the first fake entry in the selected
-/// profile, so translation display paths render without a provider.
+/// Fake translation stored on the first fake entry in the selected profile, so translation display
+/// paths render without a provider.
 pub(crate) const FAKE_TRANSLATION: &str = "Fake translation line.";
 
-/// What [`populate_fake_project`] created, retained by callers
-/// that need the stable ids (tests, future selection defaults).
+/// What [`populate_fake_project`] created, retained by callers that need the stable ids (tests,
+/// future selection defaults).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FakeProject {
     /// Image id of the single fake page.
@@ -68,9 +60,8 @@ pub(crate) struct FakeProject {
     pub(crate) entry_ids: Vec<EntryId>,
 }
 
-/// Fake OCR entries for the fake page: a small batch spread over
-/// the page-sized canvas, plain-ASCII stand-ins for the legacy
-/// Korean lines (same count, source, score, and layout shape).
+/// Fake OCR entries for the fake page: a small batch spread over the page-sized canvas, plain-ASCII
+/// stand-ins for the legacy Korean lines (same count, source, score, and layout shape).
 pub(crate) fn fake_ocr_entries() -> Vec<NewEntry> {
     let box_at = |cx: f32, cy: f32, bw: f32, bh: f32| Quad {
         points: [
@@ -104,15 +95,12 @@ pub(crate) fn fake_ocr_entries() -> Vec<NewEntry> {
         .collect()
 }
 
-/// Populate `model` with the fake white page and fake OCR
-/// entries through the [`ProjectModel`] event path, then leave
-/// it clean like a freshly loaded project: dirty cleared, fake
-/// `.mmtl` path recorded, fake status set (legacy boot parity).
+/// Populate `model` with the fake white page and fake OCR entries through the [`ProjectModel`]
+/// event path, then leave it clean like a freshly loaded project: dirty cleared, fake `.mmtl` path
+/// recorded, fake status set (legacy boot parity).
 ///
-/// Emits, in order, `ImageAdded`, `EntriesAdded`, and one
-/// `EntryTextUpdated` for the fake translation on the first
-/// entry; subscribers registered before this call observe all
-/// three.
+/// Emits, in order, `ImageAdded`, `EntriesAdded`, and one `EntryTextUpdated` for the fake
+/// translation on the first entry; subscribers registered before this call observe all three.
 pub(crate) fn populate_fake_project(
     model: &mut ProjectModel,
     cx: &mut Context<ProjectModel>,
@@ -143,9 +131,8 @@ mod tests {
     };
     use crate::features::project::model::ProjectModel;
 
-    /// Test observer standing in for a future editor view:
-    /// records every typed event payload delivered after
-    /// subscription.
+    /// Test observer standing in for a future editor view: records every typed event payload
+    /// delivered after subscription.
     struct Recorder {
         events: Vec<ModelEvent>,
         _subscriptions: Vec<Subscription>,
@@ -163,9 +150,8 @@ mod tests {
         }
     }
 
-    /// Pure layer (guide: lowest layer that proves the
-    /// behavior): the fake batch shape is stable, in-page, and
-    /// top-to-bottom.
+    /// Pure layer (guide: lowest layer that proves the behavior): the fake batch shape is stable,
+    /// in-page, and top-to-bottom.
     #[test]
     fn fake_entries_are_a_stable_in_page_batch() {
         let entries = fake_ocr_entries();
@@ -196,10 +182,8 @@ mod tests {
         assert_eq!(FAKE_PROJECT_NAME, "test-ui fake project");
     }
 
-    /// GPUI context layer: populating through the ProjectModel
-    /// event path emits the three model events in order and
-    /// ends clean with the fake path/status, like a loaded
-    /// project.
+    /// GPUI context layer: populating through the ProjectModel event path emits the three model
+    /// events in order and ends clean with the fake path/status, like a loaded project.
     #[gpui_kit::test]
     fn populate_fake_project_emits_events_and_ends_clean(cx: &mut TestAppContext) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));

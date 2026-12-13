@@ -1,49 +1,38 @@
-//! Single-instance IPC consumer bridge (issue #156, plan
-//! sections 6.3/11.1/13 Phase 7).
+//! Single-instance IPC consumer bridge (issue #156, plan sections 6.3/11.1/13 Phase 7).
 //!
 //! Wire protocol is unchanged from the legacy binary and the
 //! #87 preflight port (`crate::preflight`): the primary binds
-//! `127.0.0.1:34763`, a secondary launch connects, sends its
-//! .mmtl path newline-delimited (or a bare newline when it has
-//! none), waits for the `OK` ack, and exits 0. The preflight
-//! `IpcListener::poll` owns the socket work (non-blocking
-//! accept, bounded lossy reads, ack, best-effort Win32
-//! bring-to-front); this module owns everything downstream:
-//! the producer thread that polls it off the UI thread, and
-//! the pure routing of each drained batch into an
+//! `127.0.0.1:34763`, a secondary launch connects, sends its .mmtl path newline-delimited (or a
+//! bare newline when it has none), waits for the `OK` ack, and exits 0. The preflight
+//! `IpcListener::poll` owns the socket work (non-blocking accept, bounded lossy reads, ack,
+//! best-effort Win32 bring-to-front); this module owns everything downstream: the producer thread
+//! that polls it off the UI thread, and the pure routing of each drained batch into an
 //! [`IpcForward`].
 //!
-//! Shape follows the plan section 6.1 bridge and the merged
-//! onboarding-download precedent (features/onboarding/
-//! downloads.rs): producer thread -> `std::sync::mpsc` ->
-//! one foreground `cx.spawn` consumer task owned by the app
-//! shell. The shell feeds each forward into the same
-//! pending-open funnel as `HomeEvent::OpenProject` and the
-//! Explorer drop (#157): dedup-activate in
+//! Shape follows the plan section 6.1 bridge and the merged onboarding-download precedent
+//! (features/onboarding/ downloads.rs): producer thread -> `std::sync::mpsc` -> one foreground
+//! `cx.spawn` consumer task owned by the app shell. The shell feeds each forward into the same
+//! pending-open funnel as `HomeEvent::OpenProject` and the Explorer drop (#157): dedup-activate in
 //! `open_document_path`, `io::open_path` load, Editor view.
 //!
 //! Routing rules (legacy `Message::IpcPoll` parity):
 //! - An empty payload entry is the secondary's "just focus"
-//!   sentinel: focus the existing window, open nothing.
+//! sentinel: focus the existing window, open nothing.
 //! - A non-empty entry naming a .mmtl file (case-insensitive,
-//!   quotes trimmed, directories excluded via the shared
-//!   `platform::file_drop` routing) opens as a project, in
-//!   arrival order. Duplicate paths are kept here; the shell
-//!   funnel dedups against open tabs.
+//! quotes trimmed, directories excluded via the shared `platform::file_drop` routing) opens as a
+//! project, in arrival order. Duplicate paths are kept here; the shell funnel dedups against open
+//! tabs.
 //! - Anything else (non-.mmtl names, junk bytes already
-//!   lossy-decoded by `poll`) is malformed input: dropped,
-//!   never opened, never a panic. Any accepted connection
-//!   still focuses the window, matching `poll`'s
-//!   bring-to-front on every accepted connection.
+//! lossy-decoded by `poll`) is malformed input: dropped, never opened, never a panic. Any accepted
+//! connection still focuses the window, matching `poll`'s bring-to-front on every accepted
+//! connection.
 //! - An empty batch (no connection arrived) forwards nothing.
 //!
-//! Shutdown: [`ListenerBridge`] owns the producer thread.
-//! Dropping it sets the stop flag and joins the thread; the
-//! thread checks the flag between poll slices (10 ms), so
-//! shutdown is prompt and bounded by one in-flight `poll`
-//! (whose reads carry their own protocol timeouts). The
-//! thread also exits on its own when the mpsc receiver is
-//! dropped (consumer gone), so a leaked bridge cannot spin.
+//! Shutdown: [`ListenerBridge`] owns the producer thread. Dropping it sets the stop flag and joins
+//! the thread; the thread checks the flag between poll slices (10 ms), so shutdown is prompt and
+//! bounded by one in-flight `poll` (whose reads carry their own protocol timeouts). The thread also
+//! exits on its own when the mpsc receiver is dropped (consumer gone), so a leaked bridge cannot
+//! spin.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,21 +40,17 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// Producer poll cadence and foreground-consumer drain
-/// cadence: the legacy 250 ms `IpcPoll` subscription,
-/// unchanged (plan section 6.3).
+/// Producer poll cadence and foreground-consumer drain cadence: the legacy 250 ms `IpcPoll`
+/// subscription, unchanged (plan section 6.3).
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Stop-flag check slice inside the producer wait, so bridge
-/// shutdown joins promptly instead of sleeping a full poll
-/// interval first.
+/// Stop-flag check slice inside the producer wait, so bridge shutdown joins promptly instead of
+/// sleeping a full poll interval first.
 const STOP_SLICE: Duration = Duration::from_millis(10);
 
-/// One consumer-bound forward from the listener thread: the
-/// projects to open (arrival order) plus whether the primary
-/// window should be activated. `focus` is set for every
-/// accepted connection (see module docs); an all-default
-/// forward (empty batch) never reaches the consumer.
+/// One consumer-bound forward from the listener thread: the projects to open (arrival order) plus
+/// whether the primary window should be activated. `focus` is set for every accepted connection
+/// (see module docs); an all-default forward (empty batch) never reaches the consumer.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct IpcForward {
     pub projects: Vec<PathBuf>,
@@ -73,18 +58,16 @@ pub(crate) struct IpcForward {
 }
 
 impl IpcForward {
-    /// Whether this forward carries neither a project nor a
-    /// focus request (the consumer treats it as a no-op).
+    /// Whether this forward carries neither a project nor a focus request (the consumer treats it
+    /// as a no-op).
     pub(crate) fn is_empty(&self) -> bool {
         self.projects.is_empty() && !self.focus
     }
 }
 
-/// Route one raw `IpcListener::poll` batch into a forward.
-/// Pure except the shared directory test in
-/// `file_drop::project_paths_in`; entries are re-trimmed and
-/// de-quoted so synthetic/malformed batches route the same
-/// way socket batches do.
+/// Route one raw `IpcListener::poll` batch into a forward. Pure except the shared directory test in
+/// `file_drop::project_paths_in`; entries are re-trimmed and de-quoted so synthetic/malformed
+/// batches route the same way socket batches do.
 pub(crate) fn parse_forwarded(raw: &[String]) -> IpcForward {
     if raw.is_empty() {
         return IpcForward::default();
@@ -108,10 +91,8 @@ pub(crate) fn parse_forwarded(raw: &[String]) -> IpcForward {
     }
 }
 
-/// Producer-thread loop: poll, route, forward; stop-flag and
-/// disconnected-receiver aware. The poll closure is the seam
-/// the shell binds to `IpcListener::poll` and tests bind to
-/// canned batches.
+/// Producer-thread loop: poll, route, forward; stop-flag and disconnected-receiver aware. The poll
+/// closure is the seam the shell binds to `IpcListener::poll` and tests bind to canned batches.
 fn run_listener_loop<F>(mut poll: F, stop: Arc<AtomicBool>, tx: mpsc::Sender<IpcForward>)
 where
     F: FnMut() -> Vec<String>,
@@ -134,20 +115,17 @@ where
     }
 }
 
-/// Handle to the listener producer thread: owns the thread
-/// and its stop flag. Dropping the bridge removes the
-/// single-instance primary (the thread owns the socket
-/// listener inside its poll closure) after joining the
-/// thread, so shutdown at process exit is clean.
+/// Handle to the listener producer thread: owns the thread and its stop flag. Dropping the bridge
+/// removes the single-instance primary (the thread owns the socket listener inside its poll
+/// closure) after joining the thread, so shutdown at process exit is clean.
 pub(crate) struct ListenerBridge {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl ListenerBridge {
-    /// Spawn the producer thread around `poll` and return the
-    /// bridge plus the receiver the shell's foreground
-    /// consumer task drains.
+    /// Spawn the producer thread around `poll` and return the bridge plus the receiver the shell's
+    /// foreground consumer task drains.
     pub(crate) fn spawn<F>(poll: F) -> (Self, mpsc::Receiver<IpcForward>)
     where
         F: FnMut() -> Vec<String> + Send + 'static,

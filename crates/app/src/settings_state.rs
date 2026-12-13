@@ -1,68 +1,56 @@
-//! GPUI-owned settings state (ADR-0001 D7, plan section 10.3 as
-//! amended by ADR-0001; write/notification contract documented in
-//! docs-internal/decisions/settings-notifications.md, issue #119).
+//! GPUI-owned settings state (ADR-0001 D7, plan section 10.3 as amended by ADR-0001;
+//! write/notification contract documented in docs-internal/decisions/settings-notifications.md,
+//! issue #119).
 //!
-//! SettingsState is a data-only GPUI entity holding the app's
-//! persisted settings as an owned in-memory value: the UI source
-//! of truth while the app runs. It is constructed once by the
-//! shell (via ShellServices::new) from the store snapshot at boot;
-//! feature views receive the cloned Entity<SettingsState> handle,
-//! never a global read and never a second construction. The kept
-//! easyscanlate-settings crate stays a plain persisted store with
-//! get/modify: it is the boot snapshot source and the
-//! write-through persistence target of foreground writes, not a
-//! UI read path.
+//! SettingsState is a data-only GPUI entity holding the app's persisted settings as an owned
+//! in-memory value: the UI source of truth while the app runs. It is constructed once by the shell
+//! (via ShellServices::new) from the store snapshot at boot; feature views receive the cloned
+//! Entity<SettingsState> handle, never a global read and never a second construction. The kept
+//! easyscanlate-settings crate stays a plain persisted store with get/modify: it is the boot
+//! snapshot source and the write-through persistence target of foreground writes, not a UI read
+//! path.
 //!
-//! The entity is deliberately an Entity rather than a Global
-//! slot: the app has one window and one shell, so ownership is
-//! exactly the shell's lifetime, and passing the handle keeps
-//! construction single and explicit (issue #102 acceptance:
-//! feature constructors accept handles rather than globals). A
-//! Global holding the same handle would only invite unordered
-//! reads of a slot nothing observes per-window.
+//! The entity is deliberately an Entity rather than a Global slot: the app has one window and one
+//! shell, so ownership is exactly the shell's lifetime, and passing the handle keeps construction
+//! single and explicit (issue #102 acceptance: feature constructors accept handles rather than
+//! globals). A Global holding the same handle would only invite unordered reads of a slot nothing
+//! observes per-window.
 //!
-//! Background jobs never receive this entity, a Global, or the
-//! store: they receive a SettingsSnapshot taken on the foreground
-//! before the job starts -- an owned clone of the settings value
-//! carrying the entity revision it was taken at (ADR-0001 D7).
-//! Workers read only that clone and never touch GPUI state;
-//! results return as owned values and a foreground completion
-//! handler applies them explicitly (replace for swap-only
-//! refreshes, the settings_ui write helper for persisted writes).
-//! Mutating a snapshot mutates only that job's copy.
+//! Background jobs never receive this entity, a Global, or the store: they receive a
+//! SettingsSnapshot taken on the foreground before the job starts -- an owned clone of the settings
+//! value carrying the entity revision it was taken at (ADR-0001 D7). Workers read only that clone
+//! and never touch GPUI state; results return as owned values and a foreground completion handler
+//! applies them explicitly (replace for swap-only refreshes, the settings_ui write helper for
+//! persisted writes). Mutating a snapshot mutates only that job's copy.
 
 use gpui_kit::{Context, EventEmitter};
 
-/// Semantic fact emitted after the in-memory settings value changes.
-/// Views that only redraw can ignore the event and observe the
-/// entity's notify() instead.
+/// Semantic fact emitted after the in-memory settings value changes. Views that only redraw can
+/// ignore the event and observe the entity's notify() instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingsStateEvent {
     /// The settings value was replaced (payload: the new revision).
     Changed {
-        /// Monotonic counter bumped by every replacement, starting
-        /// at 0 for the boot snapshot.
+        /// Monotonic counter bumped by every replacement, starting at 0 for the boot snapshot.
         revision: u64,
     },
 }
 
 /// The GPUI-owned settings value as a data-only entity.
 ///
-/// Construct once (via SettingsState::from_store at boot, inside
-/// ShellServices::new), then clone the Entity<SettingsState>
-/// handle into every feature that reads or mutates settings.
-/// Cloned handles share the one state: mutations through a clone
-/// are visible through every other handle, and the entity is
-/// released only when the last strong handle drops (the shell's
-/// services bundle is the last owner at shutdown).
+/// Construct once (via SettingsState::from_store at boot, inside ShellServices::new), then clone
+/// the Entity<SettingsState> handle into every feature that reads or mutates settings. Cloned
+/// handles share the one state: mutations through a clone are visible through every other handle,
+/// and the entity is released only when the last strong handle drops (the shell's services bundle
+/// is the last owner at shutdown).
 pub(crate) struct SettingsState {
     settings: easyscanlate_settings::Settings,
     revision: u64,
 }
 
 impl SettingsState {
-    /// Build from an explicit settings value. This is the testable
-    /// seam and the boot path's leaf: no store access happens here.
+    /// Build from an explicit settings value. This is the testable seam and the boot path's leaf:
+    /// no store access happens here.
     pub(crate) fn new(settings: easyscanlate_settings::Settings) -> Self {
         Self {
             settings,
@@ -70,9 +58,8 @@ impl SettingsState {
         }
     }
 
-    /// Build from the current persisted store snapshot. Called once
-    /// at boot by ShellServices::new, after bootstrap initialized
-    /// the store.
+    /// Build from the current persisted store snapshot. Called once at boot by ShellServices::new,
+    /// after bootstrap initialized the store.
     pub(crate) fn from_store() -> Self {
         Self::new(easyscanlate_settings::get(|s| s.clone()))
     }
@@ -82,17 +69,15 @@ impl SettingsState {
         &self.settings
     }
 
-    /// How many times the in-memory value has been replaced since
-    /// construction (0 = the boot snapshot is still current).
-    /// Test-only reader; production observes `SettingsStateEvent`.
+    /// How many times the in-memory value has been replaced since construction (0 = the boot
+    /// snapshot is still current). Test-only reader; production observes `SettingsStateEvent`.
     #[cfg(test)]
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
 
-    /// An owned snapshot for a background job: a plain clone of the
-    /// settings value, carrying no entity handle and no store lock
-    /// (ADR-0001 D7 snapshot rule).
+    /// An owned snapshot for a background job: a plain clone of the settings value, carrying no
+    /// entity handle and no store lock (ADR-0001 D7 snapshot rule).
     pub(crate) fn snapshot(&self) -> SettingsSnapshot {
         SettingsSnapshot {
             settings: self.settings.clone(),
@@ -101,17 +86,13 @@ impl SettingsState {
         }
     }
 
-    /// The swap-only tail shared by every in-memory replacement:
-    /// it never touches the settings store. `commit` calls it
-    /// after the store write succeeds, and background completion
-    /// handlers call it directly for values a job already
-    /// persisted (plan section 10.3: the completion handler
-    /// refreshes the affected owners). Callers therefore pass a
-    /// value whose persisted form is already on disk; UI writes
-    /// that must reach disk use update instead.
+    /// The swap-only tail shared by every in-memory replacement: it never touches the settings
+    /// store. `commit` calls it after the store write succeeds, and background completion handlers
+    /// call it directly for values a job already persisted (plan section 10.3: the completion
+    /// handler refreshes the affected owners). Callers therefore pass a value whose persisted form
+    /// is already on disk; UI writes that must reach disk use update instead.
     ///
-    /// Bumps the revision, notifies observers, and emits
-    /// SettingsStateEvent::Changed exactly once.
+    /// Bumps the revision, notifies observers, and emits SettingsStateEvent::Changed exactly once.
     pub(crate) fn replace(
         &mut self,
         settings: easyscanlate_settings::Settings,
@@ -124,14 +105,12 @@ impl SettingsState {
         cx.emit(SettingsStateEvent::Changed { revision });
     }
 
-    /// Mutate the settings through f, persist the result through
-    /// the settings store (write-through, like every foreground UI
-    /// write today), then swap the in-memory value, bump the
-    /// revision, notify, and emit SettingsStateEvent::Changed.
+    /// Mutate the settings through f, persist the result through the settings store (write-through,
+    /// like every foreground UI write today), then swap the in-memory value, bump the revision,
+    /// notify, and emit SettingsStateEvent::Changed.
     ///
-    /// On a persist failure the in-memory value and revision are
-    /// unchanged and the error is returned: the entity never claims
-    /// a change the store did not accept.
+    /// On a persist failure the in-memory value and revision are unchanged and the error is
+    /// returned: the entity never claims a change the store did not accept.
     pub(crate) fn update(
         &mut self,
         f: impl FnOnce(&mut easyscanlate_settings::Settings),
@@ -142,14 +121,11 @@ impl SettingsState {
         self.commit(next, cx).map(|_revision| ())
     }
 
-    /// Like update, but a mutation that leaves the persisted form
-    /// unchanged commits nothing: no store write, no revision
-    /// bump, no notify, no Changed emission. Returns the new
-    /// revision when a change committed, None for a no-op. This
-    /// is the commit behind the settings_ui write helper (the one
-    /// foreground write path, issue #119), so each coherent UI
-    /// change notifies observers -- including the shell's theme
-    /// sync -- exactly once, and redundant writes stay silent.
+    /// Like update, but a mutation that leaves the persisted form unchanged commits nothing: no
+    /// store write, no revision bump, no notify, no Changed emission. Returns the new revision when
+    /// a change committed, None for a no-op. This is the commit behind the settings_ui write helper
+    /// (the one foreground write path, issue #119), so each coherent UI change notifies observers
+    /// -- including the shell's theme sync -- exactly once, and redundant writes stay silent.
     pub(crate) fn update_if_changed(
         &mut self,
         f: impl FnOnce(&mut easyscanlate_settings::Settings),
@@ -163,13 +139,10 @@ impl SettingsState {
         self.commit(next, cx).map(Some)
     }
 
-    /// Single commit tail shared by every persisted write:
-    /// persist through the store, then apply the already-persisted
-    /// value through `replace`, whose one swap tail bumps the
-    /// revision, notifies, and emits Changed exactly once. The
-    /// store is written here and only here; `replace` cannot
-    /// write it again. On a persist failure nothing is swapped and
-    /// no revision is claimed.
+    /// Single commit tail shared by every persisted write: persist through the store, then apply
+    /// the already-persisted value through `replace`, whose one swap tail bumps the revision,
+    /// notifies, and emits Changed exactly once. The store is written here and only here; `replace`
+    /// cannot write it again. On a persist failure nothing is swapped and no revision is claimed.
     fn commit(
         &mut self,
         next: easyscanlate_settings::Settings,
@@ -183,12 +156,10 @@ impl SettingsState {
 
 /// Whether two settings values have the same persisted form.
 ///
-/// The Settings type has no PartialEq, and the persisted form is
-/// the equality that matters for skipping a redundant write:
-/// every map field is a BTreeMap (ordered), so the serialized
-/// forms compare deterministically. A serialization failure (not
-/// expected for this type) reports "changed": never skip a real
-/// write because the comparison itself failed.
+/// The Settings type has no PartialEq, and the persisted form is the equality that matters for
+/// skipping a redundant write: every map field is a BTreeMap (ordered), so the serialized forms
+/// compare deterministically. A serialization failure (not expected for this type) reports
+/// "changed": never skip a real write because the comparison itself failed.
 fn settings_persisted_equal(
     current: &easyscanlate_settings::Settings,
     next: &easyscanlate_settings::Settings,
@@ -201,28 +172,24 @@ fn settings_persisted_equal(
 
 impl EventEmitter<SettingsStateEvent> for SettingsState {}
 
-/// An owned copy of the settings value handed to background jobs
-/// (ADR-0001 D7): no entity, no store lock, no GPUI context needed
-/// to read it on a worker thread.
+/// An owned copy of the settings value handed to background jobs (ADR-0001 D7): no entity, no store
+/// lock, no GPUI context needed to read it on a worker thread.
 ///
-/// A snapshot is a point-in-time clone. Mutating it (for example a
-/// boot prune working on its own copy) does not write back; the
-/// owner persists or replaces explicitly on the foreground.
+/// A snapshot is a point-in-time clone. Mutating it (for example a boot prune working on its own
+/// copy) does not write back; the owner persists or replaces explicitly on the foreground.
 #[derive(Debug, Clone)]
 pub(crate) struct SettingsSnapshot {
     settings: easyscanlate_settings::Settings,
-    /// Entity revision the snapshot was taken at (0 for a detached
-    /// new value): a foreground completion can compare it against
-    /// the entity's current revision to tell whether the job ran
+    /// Entity revision the snapshot was taken at (0 for a detached new value): a foreground
+    /// completion can compare it against the entity's current revision to tell whether the job ran
     /// against the current settings or a stale copy.
     #[cfg(test)]
     revision: u64,
 }
 
 impl SettingsSnapshot {
-    /// Wrap an explicit settings value as a detached job snapshot.
-    /// Prefer SettingsState::snapshot at job start: it stamps the
-    /// entity revision this constructor cannot know. Test-only.
+    /// Wrap an explicit settings value as a detached job snapshot. Prefer SettingsState::snapshot
+    /// at job start: it stamps the entity revision this constructor cannot know. Test-only.
     #[cfg(test)]
     pub(crate) fn new(settings: easyscanlate_settings::Settings) -> Self {
         Self {
@@ -231,8 +198,7 @@ impl SettingsSnapshot {
         }
     }
 
-    /// The entity revision this snapshot was taken at.
-    /// Test-only reader.
+    /// The entity revision this snapshot was taken at. Test-only reader.
     #[cfg(test)]
     pub(crate) fn revision(&self) -> u64 {
         self.revision
@@ -243,15 +209,14 @@ impl SettingsSnapshot {
         &self.settings
     }
 
-    /// Mutable access to this job's own copy. Never writes through
-    /// to the entity or the store. Test-only.
+    /// Mutable access to this job's own copy. Never writes through to the entity or the store.
+    /// Test-only.
     #[cfg(test)]
     pub(crate) fn settings_mut(&mut self) -> &mut easyscanlate_settings::Settings {
         &mut self.settings
     }
 
-    /// Consume the snapshot into its owned settings value.
-    /// Test-only.
+    /// Consume the snapshot into its owned settings value. Test-only.
     #[cfg(test)]
     pub(crate) fn into_settings(self) -> easyscanlate_settings::Settings {
         self.settings
@@ -372,11 +337,9 @@ mod tests {
         let _ = easyscanlate_settings::modify(|s| *s = original);
     }
 
-    /// Issue #300: `replace` is the swap-only tail of every
-    /// persisted commit (and the entry point for already-persisted
-    /// background completions). It applies the new value and
-    /// notifies exactly once without writing the store again:
-    /// `commit` persisted the value before calling it.
+    /// Issue #300: `replace` is the swap-only tail of every persisted commit (and the entry point
+    /// for already-persisted background completions). It applies the new value and notifies exactly
+    /// once without writing the store again: `commit` persisted the value before calling it.
     #[gpui_kit::test]
     fn replace_is_swap_only_and_notifies_once(cx: &mut TestAppContext) {
         // Work from a clone of whatever the process-wide store

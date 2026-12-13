@@ -1,77 +1,55 @@
-//! PipelineRun: the owned pipeline orchestration entity
-//! (issue #154, plan sections 4.2, 6.1 and Phase 6).
+//! PipelineRun: the owned pipeline orchestration entity (issue #154, plan sections 4.2, 6.1 and
+//! Phase 6).
 //!
-//! One pipeline at a time per editor. `start_pipeline`
-//! chains the run entities in legacy order - OCR, SFX segment
-//! filter, style classify, auto-inpaint, raster export -
-//! each stage submitted through the shell `EngineDispatch`
-//! (#148) under the editor's one dispatch owner, with the
-//! submit-time `SettingsSnapshot` travelling with every job
-//! (ADR-0001 D7). Stage completion is event-driven: this
-//! entity subscribes to each run entity once at construction
-//! and advances on its Finished event; no polling anywhere.
+//! One pipeline at a time per editor. `start_pipeline` chains the run entities in legacy order -
+//! OCR, SFX segment filter, style classify, auto-inpaint, raster export - each stage submitted
+//! through the shell `EngineDispatch` (#148) under the editor's one dispatch owner, with the
+//! submit-time `SettingsSnapshot` travelling with every job (ADR-0001 D7). Stage completion is
+//! event-driven: this entity subscribes to each run entity once at construction and advances on its
+//! Finished event; no polling anywhere.
 //!
-//! Stage enablement mirrors the legacy chain
-//! (`src/app/ocr.rs` finalize, `src/app/segment.rs`
-//! `chain_segment_next`, `src/app/pipeline.rs`): segment runs
-//! only with `auto_sfx_filter`, style only with
-//! `auto_style_detect`, auto-inpaint only with
-//! `auto_inpaint` (each also gated on its engine feature in
-//! the effective config below). A stage whose start refuses
-//! for legacy skip reasons (no pages/grids/jobs left, engine
-//! feature off) is skipped and the chain advances. One
-//! deliberate deviation, documented here and in the PR:
-//! segment failure chains forward. Legacy stream failure
-//! also chains once (`handle_stream_failed`), so a failed
-//! segment *build* joining that rule keeps one optional
-//! filtering stage from stalling style/inpaint. Style,
-//! inpaint, and export failures stop the chain as `Failed`
-//! (legacy stops there too). The legacy deferred, bg-aware
-//! style classification (`classify_entry_with_prediction`
-//! routing Solid entries away from inpaint per background
-//! type) cannot ride the StyleRun seam (#151 commits plain
-//! styles only), so this chain runs plain style
-//! classification followed by the solo auto-inpaint job
-//! list - the legacy solo path, reached from one fixed
-//! stage boundary.
+//! Stage enablement mirrors the legacy chain (`src/app/ocr.rs` finalize, `src/app/segment.rs`
+//! `chain_segment_next`, `src/app/pipeline.rs`): segment runs only with `auto_sfx_filter`, style
+//! only with `auto_style_detect`, auto-inpaint only with `auto_inpaint` (each also gated on its
+//! engine feature in the effective config below). A stage whose start refuses for legacy skip
+//! reasons (no pages/grids/jobs left, engine feature off) is skipped and the chain advances. One
+//! deliberate deviation, documented here and in the PR: segment failure chains forward. Legacy
+//! stream failure also chains once (`handle_stream_failed`), so a failed segment *build* joining
+//! that rule keeps one optional filtering stage from stalling style/inpaint. Style, inpaint, and
+//! export failures stop the chain as `Failed` (legacy stops there too). The legacy deferred,
+//! bg-aware style classification (`classify_entry_with_prediction` routing Solid entries away from
+//! inpaint per background type) cannot ride the StyleRun seam (#151 commits plain styles only), so
+//! this chain runs plain style classification followed by the solo auto-inpaint job list - the
+//! legacy solo path, reached from one fixed stage boundary.
 //!
-//! Export is the final stage when the caller supplies a
-//! folder (the legacy pipeline never exported; the goal of
+//! Export is the final stage when the caller supplies a folder (the legacy pipeline never exported;
+//! the goal of
 //! #154 chains it). With no folder the pipeline ends after
-//! inpaint, legacy parity. Export has no legacy progress
-//! weight (progress.rs), so it reads as the completed
-//! weighted stages while it runs.
+//! inpaint, legacy parity. Export has no legacy progress weight (progress.rs), so it reads as the
+//! completed weighted stages while it runs.
 //!
-//! Queued-behind-other-tab is dispatch-owned (#148): a
-//! stage job submitted while the pool weight is held by
-//! another editor simply waits in the shared `EngineQueue`
+//! Queued-behind-other-tab is dispatch-owned (#148): a stage job submitted while the pool weight is
+//! held by another editor simply waits in the shared `EngineQueue`
 //! - its producer thread spawns only when the queue pops
-//! it. The pipeline submits one stage at a time, exactly
-//! like the legacy complete-then-dispatch tail.
+//! it. The pipeline submits one stage at a time, exactly like the legacy complete-then-dispatch
+//! tail.
 //!
-//! Cancellation is pipeline-wide: `cancel_all` flips this
-//! entity to Cancelled first (so late stage events are
-//! ignored), then cancels every run entity, which drops
-//! its dispatch guard/registration and sets its producer
-//! flag. Progress reads None afterwards and the model
-//! status line says so - the cleared-UI acceptance.
-//! Staleness itself lives in the run entities (#149-#153);
-//! the deeper cancellation/feature-off suite is #155.
+//! Cancellation is pipeline-wide: `cancel_all` flips this entity to Cancelled first (so late stage
+//! events are ignored), then cancels every run entity, which drops its dispatch guard/registration
+//! and sets its producer flag. Progress reads None afterwards and the model status line says so -
+//! the cleared-UI acceptance. Staleness itself lives in the run entities (#149-#153); the deeper
+//! cancellation/feature-off suite is #155.
 //!
-//! Producers: OCR and style are injected seams (the #149
-//! caller-closure and #151 classifier contracts). Production
-//! closures are built by `PipelineProducers::real` over the
-//! shell engine handle: the ParallelEngine pump with the
-//! canvas builder ported from `src/app/ocr_canvas.rs` (the
-//! planning/dedup half already landed in runs/ocr.rs), and
-//! the pool-cached styling engine. Both are feature-gated
-//! (`ocr`/`styling` in crates/app/Cargo.toml, this issue);
-//! without the feature the producer is None and the
-//! pipeline reports the stage unavailable instead of
-//! inventing work.
+//! Producers: OCR and style are injected seams (the #149 caller-closure and
+//! #151 classifier contracts). Production closures are built by
+//! `PipelineProducers::real` over the shell engine handle: the ParallelEngine pump with the canvas
+//! builder ported from `src/app/ocr_canvas.rs` (the planning/dedup half already landed in
+//! runs/ocr.rs), and the pool-cached styling engine. Both are feature-gated (`ocr`/`styling` in
+//! crates/app/Cargo.toml, this issue); without the feature the producer is None and the pipeline
+//! reports the stage unavailable instead of inventing work.
 //!
-//! This entity knows nothing about translation (a separate
-//! manual run, legacy parity) and touches no legacy code.
+//! This entity knows nothing about translation (a separate manual run, legacy parity) and touches
+//! no legacy code.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -120,8 +98,8 @@ impl PipelineStage {
     }
 }
 
-/// Legacy dialog title for a failed (blocking) stage - the same
-/// wording the Iced engine-build handlers used.
+/// Legacy dialog title for a failed (blocking) stage - the same wording the Iced engine-build
+/// handlers used.
 fn stage_failure_title(stage: PipelineStage) -> &'static str {
     match stage {
         PipelineStage::Ocr => "OCR couldn't start",
@@ -132,8 +110,8 @@ fn stage_failure_title(stage: PipelineStage) -> &'static str {
     }
 }
 
-/// Explicit pipeline state. Terminal outcomes stay readable
-/// after the chain ends; a new start replaces them.
+/// Explicit pipeline state. Terminal outcomes stay readable after the chain ends; a new start
+/// replaces them.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PipelineStatus {
     Idle,
@@ -154,9 +132,8 @@ pub(crate) enum PipelineStatus {
     },
 }
 
-/// Semantic facts emitted by the pipeline for owners that
-/// react beyond redraws (status line reads, command policy,
-/// tests asserting chain order).
+/// Semantic facts emitted by the pipeline for owners that react beyond redraws (status line reads,
+/// command policy, tests asserting chain order).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PipelineEvent {
     Started {
@@ -170,8 +147,8 @@ pub(crate) enum PipelineEvent {
         pipeline_id: u64,
         stage: PipelineStage,
     },
-    /// A stage concluded with a failure the chain absorbs
-    /// (segment only today; see the module docs).
+    /// A stage concluded with a failure the chain absorbs (segment only today; see the module
+    /// docs).
     StageFailed {
         pipeline_id: u64,
         stage: PipelineStage,
@@ -190,11 +167,9 @@ pub(crate) enum PipelineEvent {
     },
 }
 
-/// The OCR producer seam (#149 caller closure): given the
-/// popped dispatch job, the submit-time snapshot, the owned
-/// run plan, the entity unit channel, and the dispatch
-/// cancel flag, stream one `OcrRunItem` per finished canvas
-/// run from a blocking thread. Runs wholly on the dispatch
+/// The OCR producer seam (#149 caller closure): given the popped dispatch job, the submit-time
+/// snapshot, the owned run plan, the entity unit channel, and the dispatch cancel flag, stream one
+/// `OcrRunItem` per finished canvas run from a blocking thread. Runs wholly on the dispatch
 /// producer thread, never on the foreground executor.
 pub(crate) type PipelineOcrProducer = Arc<
     dyn Fn(QueuedJob, SettingsSnapshot, OcrRunPlan, BridgeSender<OcrRunItem>, Arc<AtomicBool>)
@@ -203,11 +178,9 @@ pub(crate) type PipelineOcrProducer = Arc<
         + 'static,
 >;
 
-/// The injected stage producers for one pipeline start.
-/// Production builds these with [`PipelineProducers::real`];
-/// tests supply fakes (the fake-engine path). A None entry
-/// means that stage has no engine in this build: style is
-/// then skipped, OCR fails the chain (see module docs).
+/// The injected stage producers for one pipeline start. Production builds these with
+/// [`PipelineProducers::real`]; tests supply fakes (the fake-engine path). A None entry means that
+/// stage has no engine in this build: style is then skipped, OCR fails the chain (see module docs).
 #[derive(Clone)]
 pub(crate) struct PipelineProducers {
     pub(crate) ocr: Option<PipelineOcrProducer>,
@@ -215,8 +188,8 @@ pub(crate) struct PipelineProducers {
 }
 
 impl PipelineProducers {
-    /// Explicit producers (tests, and callers that already
-    /// hold closures for their own reasons). Test-only.
+    /// Explicit producers (tests, and callers that already hold closures for their own reasons).
+    /// Test-only.
     #[cfg(test)]
     pub(crate) fn new(
         ocr: Option<PipelineOcrProducer>,
@@ -228,10 +201,9 @@ impl PipelineProducers {
         }
     }
 
-    /// The production producers over the shell engine pool:
-    /// the real ParallelEngine OCR pump and the pool-cached
-    /// styling engine, each present only when its crates/app
-    /// engine feature is built in.
+    /// The production producers over the shell engine pool: the real ParallelEngine OCR pump and
+    /// the pool-cached styling engine, each present only when its crates/app engine feature is
+    /// built in.
     pub(crate) fn real(engines: &EngineHandle) -> Self {
         #[cfg(feature = "ocr")]
         let ocr = Some(real_ocr_producer(engines.clone()));
@@ -248,10 +220,9 @@ impl PipelineProducers {
     }
 }
 
-/// Effective per-start stage switches: the settings snapshot
-/// flags folded with this build's engine features and the
-/// supplied producers, computed once at start so a queued
-/// stage never re-reads live settings (ADR-0001 D7).
+/// Effective per-start stage switches: the settings snapshot flags folded with this build's engine
+/// features and the supplied producers, computed once at start so a queued stage never re-reads
+/// live settings (ADR-0001 D7).
 #[derive(Debug, Clone, Default)]
 struct PipelineConfig {
     do_sfx: bool,
@@ -260,9 +231,8 @@ struct PipelineConfig {
     export_folder: Option<PathBuf>,
 }
 
-/// The run ids of the stages this pipeline started, for
-/// event routing and the progress snapshot. A stage clears
-/// its id when the chain advances past it.
+/// The run ids of the stages this pipeline started, for event routing and the progress snapshot. A
+/// stage clears its id when the chain advances past it.
 #[derive(Debug, Clone, Copy, Default)]
 struct StageRunIds {
     ocr: Option<u64>,
@@ -272,10 +242,8 @@ struct StageRunIds {
     export: Option<u64>,
 }
 
-/// The pipeline orchestration entity owned by the project
-/// editor. Data-only (no Render): the editor observes it
-/// for command policy/chrome and reads its progress through
-/// the editor handle.
+/// The pipeline orchestration entity owned by the project editor. Data-only (no Render): the editor
+/// observes it for command policy/chrome and reads its progress through the editor handle.
 pub(crate) struct PipelineRun {
     model: Entity<ProjectModel>,
     cache: Entity<PageCache>,
@@ -300,10 +268,9 @@ pub(crate) struct PipelineRun {
 impl EventEmitter<PipelineEvent> for PipelineRun {}
 
 impl PipelineRun {
-    /// Wire the pipeline to its run entities. Subscriptions
-    /// live as long as the pipeline entity (the run entities
-    /// are editor-retained and never replaced), so stage
-    /// finishes/chaining need no re-subscription per start.
+    /// Wire the pipeline to its run entities. Subscriptions live as long as the pipeline entity
+    /// (the run entities are editor-retained and never replaced), so stage finishes/chaining need
+    /// no re-subscription per start.
     pub(crate) fn new(
         model: Entity<ProjectModel>,
         cache: Entity<PageCache>,
@@ -353,8 +320,8 @@ impl PipelineRun {
         }
     }
 
-    /// The current (or last) pipeline status. Test-only reader;
-    /// production reads the status field through `is_running`.
+    /// The current (or last) pipeline status. Test-only reader; production reads the status field
+    /// through `is_running`.
     #[cfg(test)]
     pub(crate) fn status(&self) -> &PipelineStatus {
         &self.status
@@ -372,11 +339,9 @@ impl PipelineRun {
         self.pipeline_id
     }
 
-    /// Whether any stage run is in flight, this pipeline's
-    /// or a manual one. The legacy already-busy guard: a
-    /// pipeline start must not overlap any run on this
-    /// editor (dispatch weight would queue it, but legacy
-    /// refused up front with the status line below).
+    /// Whether any stage run is in flight, this pipeline's or a manual one. The legacy already-busy
+    /// guard: a pipeline start must not overlap any run on this editor (dispatch weight would queue
+    /// it, but legacy refused up front with the status line below).
     fn any_stage_busy(&self, cx: &App) -> bool {
         self.ocr_run.read(cx).is_running()
             || self.segment_run.read(cx).is_filtering()
@@ -385,14 +350,11 @@ impl PipelineRun {
             || self.export_run.read(cx).is_running()
     }
 
-    /// Start the chain: OCR first, then each enabled stage
-    /// on the previous stage's finish. Returns the new
-    /// pipeline id, or None when this pipeline is already
-    /// running or any stage run (manual included) is in
-    /// flight - the legacy "Wait for current task to
-    /// finish." refusal, mirrored on the status line.
-    /// `export_folder` Some chains the raster export last;
-    /// None ends the chain after inpaint (legacy parity).
+    /// Start the chain: OCR first, then each enabled stage on the previous stage's finish. Returns
+    /// the new pipeline id, or None when this pipeline is already running or any stage run (manual
+    /// included) is in flight - the legacy "Wait for current task to finish." refusal, mirrored on
+    /// the status line. `export_folder` Some chains the raster export last; None ends the chain
+    /// after inpaint (legacy parity).
     pub(crate) fn start_pipeline(
         &mut self,
         dispatch: &EngineDispatch,
@@ -432,12 +394,10 @@ impl PipelineRun {
         Some(pipeline_id)
     }
 
-    /// Cancel the whole chain: flip to Cancelled first (late
-    /// stage events then route nowhere), then cancel every
-    /// run entity. Each cancel drops its dispatch guard and
-    /// registration (producer flag set, queue weight freed)
-    /// and clears its staged state; the chain starts no
-    /// further stage. Progress reads None afterwards.
+    /// Cancel the whole chain: flip to Cancelled first (late stage events then route nowhere), then
+    /// cancel every run entity. Each cancel drops its dispatch guard and registration (producer
+    /// flag set, queue weight freed) and clears its staged state; the chain starts no further
+    /// stage. Progress reads None afterwards.
     pub(crate) fn cancel_all(&mut self, cx: &mut Context<Self>) {
         if !self.is_running() {
             return;
@@ -465,20 +425,17 @@ impl PipelineRun {
         export_run.update(cx, |run, cx| run.cancel(cx));
     }
 
-    /// The weighted progress reading for this pipeline
-    /// (progress.rs), or None when idle/terminal. Stage
-    /// counters come from this pipeline's tracked runs only,
-    /// so manual runs never move the reading.
+    /// The weighted progress reading for this pipeline (progress.rs), or None when idle/terminal.
+    /// Stage counters come from this pipeline's tracked runs only, so manual runs never move the
+    /// reading.
     pub(crate) fn progress(&self, cx: &App) -> Option<f32> {
         pipeline_progress(&self.progress_snapshot(cx))
     }
 
-    /// The snapshot behind `progress`: pipeline-scoped
-    /// counters (see progress.rs field docs for the legacy
-    /// mapping). A finished stage keeps its retained totals
-    /// (OCR/segment fractional branches stay at 1.0 through
-    /// them), while style/inpaint step fractions read their
-    /// done state once their stage id clears.
+    /// The snapshot behind `progress`: pipeline-scoped counters (see progress.rs field docs for the
+    /// legacy mapping). A finished stage keeps its retained totals (OCR/segment fractional branches
+    /// stay at 1.0 through them), while style/inpaint step fractions read their done state once
+    /// their stage id clears.
     pub(crate) fn progress_snapshot(&self, cx: &App) -> PipelineProgressSnapshot {
         let mut snap = PipelineProgressSnapshot {
             active: self.is_running(),
@@ -556,8 +513,8 @@ impl PipelineRun {
         });
     }
 
-    /// Advance past `stage`: start the next enabled stage,
-    /// or complete the pipeline when the chain is done.
+    /// Advance past `stage`: start the next enabled stage, or complete the pipeline when the chain
+    /// is done.
     fn advance_past(&mut self, stage: PipelineStage, cx: &mut Context<Self>) {
         match stage.next() {
             Some(next) => self.start_stage(next, cx),
@@ -593,21 +550,17 @@ impl PipelineRun {
         }
     }
 
-    /// A stage that was attempted but had nothing to do
-    /// (legacy skip): announce it started and finished, then
-    /// advance. Disabled stages (start_stage routing) are
-    /// silent instead.
+    /// A stage that was attempted but had nothing to do (legacy skip): announce it started and
+    /// finished, then advance. Disabled stages (start_stage routing) are silent instead.
     fn skip_stage(&mut self, stage: PipelineStage, cx: &mut Context<Self>) {
         self.set_stage(stage, cx);
         self.emit_stage_finished(stage, cx);
         self.advance_past(stage, cx);
     }
 
-    /// Terminate the chain as `Failed`. `blocking` failures also
-    /// raise the platform error dialog (engine unavailable, engine
-    /// build failure, export failure); refusals that legacy only
-    /// reported on the status line (busy, empty project, user
-    /// cancellation) pass false.
+    /// Terminate the chain as `Failed`. `blocking` failures also raise the platform error dialog
+    /// (engine unavailable, engine build failure, export failure); refusals that legacy only
+    /// reported on the status line (busy, empty project, user cancellation) pass false.
     fn fail_pipeline(
         &mut self,
         stage: PipelineStage,
@@ -1065,11 +1018,10 @@ impl PipelineRun {
 // Production producers (feature-gated)
 // ---------------------------------------------------------------------
 
-/// The production style classifier (#151 seam filled): the pool-cached styling engine, built lazily on
-/// first use exactly like the legacy build-on-first-detect
-/// path, then `classify_entry` per job on the producer
-/// thread. A build failure surfaces as that job's error and
-/// the next job retries the build.
+/// The production style classifier (#151 seam filled): the pool-cached styling engine, built lazily
+/// on first use exactly like the legacy build-on-first-detect path, then `classify_entry` per job
+/// on the producer thread. A build failure surfaces as that job's error and the next job retries
+/// the build.
 #[cfg(feature = "styling")]
 fn real_style_classifier(engines: EngineHandle) -> StyleClassifier {
     use super::runs::style::StyleJob;
@@ -1089,19 +1041,14 @@ fn real_style_classifier(engines: EngineHandle) -> StyleClassifier {
     })
 }
 
-/// The production OCR producer (#149 seam filled): the
-/// ParallelEngine pump. Engine acquisition mirrors the
-/// legacy queue decision (queue.rs): reuse the pool-cached
-/// pipeline when its config fingerprint matches the
-/// snapshot, else drop it and build exactly one fresh
-/// engine. Canvases are built by the verbatim
-/// `build_canvas_for` port below; `RunSession` merges and
-/// reorders, and each merged canvas becomes one `OcrUnit`.
-/// A build/step failure reports one per-unit `Failed` item
-/// (the run entity tombstones it and still commits later
-/// units that arrived; the stream then closes). The
-/// dispatch cancel flag is bridged to the engine token by
-/// a watcher thread, because `step` blocks in `recv`.
+/// The production OCR producer (#149 seam filled): the ParallelEngine pump. Engine acquisition
+/// mirrors the legacy queue decision (queue.rs): reuse the pool-cached pipeline when its config
+/// fingerprint matches the snapshot, else drop it and build exactly one fresh engine. Canvases are
+/// built by the verbatim `build_canvas_for` port below; `RunSession` merges and reorders, and each
+/// merged canvas becomes one `OcrUnit`. A build/step failure reports one per-unit `Failed` item
+/// (the run entity tombstones it and still commits later units that arrived; the stream then
+/// closes). The dispatch cancel flag is bridged to the engine token by a watcher thread, because
+/// `step` blocks in `recv`.
 #[cfg(feature = "ocr")]
 fn real_ocr_producer(engines: EngineHandle) -> PipelineOcrProducer {
     use super::runs::ocr::{OcrLineData, OcrUnit};
@@ -1237,9 +1184,8 @@ fn real_ocr_producer(engines: EngineHandle) -> PipelineOcrProducer {
     })
 }
 
-/// Everything the canvas builder needs for one run set: the
-/// plan set (runs/ocr.rs port), native dims, and the per-run
-/// image paths plus neighboring paths above/below. Legacy
+/// Everything the canvas builder needs for one run set: the plan set (runs/ocr.rs port), native
+/// dims, and the per-run image paths plus neighboring paths above/below. Legacy
 /// `ocr_canvas::BuildCtx`, verbatim.
 #[cfg(feature = "ocr")]
 struct CanvasBuildCtx {
@@ -1286,11 +1232,9 @@ impl CanvasBuildCtx {
     }
 }
 
-/// Builds the stitched canvas of one run (legacy
-/// `ocr_canvas::build_canvas_for`, verbatim over the ported
-/// plan type): pages stacked at the first page's width with
-/// margin strips of neighboring content above and below.
-/// Returns the canvas plus `(width, margin_top)`.
+/// Builds the stitched canvas of one run (legacy `ocr_canvas::build_canvas_for`, verbatim over the
+/// ported plan type): pages stacked at the first page's width with margin strips of neighboring
+/// content above and below. Returns the canvas plus `(width, margin_top)`.
 #[cfg(feature = "ocr")]
 fn build_canvas_for(ctx: &CanvasBuildCtx, index: usize) -> Result<(RgbImage, u32, u32), String> {
     use super::runs::ocr::STITCH_MARGIN_RATIO;
@@ -1339,8 +1283,7 @@ fn build_canvas_for(ctx: &CanvasBuildCtx, index: usize) -> Result<(RgbImage, u32
     Ok((canvas, width, margin_top))
 }
 
-/// Crops `margin` rows starting at `y` and scales the strip
-/// to `width` (legacy `strip`, verbatim).
+/// Crops `margin` rows starting at `y` and scales the strip to `width` (legacy `strip`, verbatim).
 #[cfg(feature = "ocr")]
 fn strip(image: &RgbImage, margin: u32, y: u32, width: u32) -> Option<RgbImage> {
     if margin == 0 || image.height() < margin || width == 0 {
@@ -1358,8 +1301,8 @@ fn strip(image: &RgbImage, margin: u32, y: u32, width: u32) -> Option<RgbImage> 
     ))
 }
 
-/// Crops `margin` rows at the bottom (`bottom`) or top edge
-/// of `band` and scales to `width` (legacy `band_strip`).
+/// Crops `margin` rows at the bottom (`bottom`) or top edge of `band` and scales to `width` (legacy
+/// `band_strip`).
 #[cfg(feature = "ocr")]
 fn band_strip(
     image: &RgbImage,
@@ -1404,8 +1347,7 @@ fn bottom_margin_strip(
     band_strip(image, band, margin, width, false)
 }
 
-/// The part of `image` covered by `band`, scaled to `width`
-/// (legacy `band_body`, verbatim).
+/// The part of `image` covered by `band`, scaled to `width` (legacy `band_body`, verbatim).
 #[cfg(feature = "ocr")]
 fn band_body(image: &RgbImage, band: (f32, f32), width: u32) -> RgbImage {
     let height = image.height();
@@ -1442,8 +1384,8 @@ fn body_height(pages: &[(u32, u32)], width: u32, band: (f32, f32)) -> u32 {
     (stacked * (band.1 - band.0)).round() as u32
 }
 
-/// Stacks the run's canvas: top margin strip, band body,
-/// bottom margin strip (legacy `stack_run`, verbatim).
+/// Stacks the run's canvas: top margin strip, band body, bottom margin strip (legacy `stack_run`,
+/// verbatim).
 #[cfg(feature = "ocr")]
 fn stack_run(
     top: Option<RgbImage>,
@@ -1537,8 +1479,8 @@ mod tests {
         })
     }
 
-    /// One real 120x160 PNG on disk (segment/inpaint/export
-    /// producers decode it for real; OCR is fake-driven).
+    /// One real 120x160 PNG on disk (segment/inpaint/export producers decode it for real; OCR is
+    /// fake-driven).
     fn setup(cx: &mut TestAppContext, name: &str) -> Setup {
         let dir = std::env::temp_dir().join(format!(
             "easyscanlate-pipeline-test-{}-{name}",
@@ -1645,9 +1587,8 @@ mod tests {
         })
     }
 
-    /// Fake OCR producer that sends nothing and parks until
-    /// released or cancelled (the test drives `on_item`
-    /// synchronously, the repo's deterministic pattern).
+    /// Fake OCR producer that sends nothing and parks until released or cancelled (the test drives
+    /// `on_item` synchronously, the repo's deterministic pattern).
     fn parked_ocr_producer(release: Arc<AtomicBool>) -> PipelineOcrProducer {
         Arc::new(move |_job, _snap, _plan, _tx, cancel| {
             while !release.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
@@ -1656,8 +1597,8 @@ mod tests {
         })
     }
 
-    /// Gated fake classifier: records calls, parks on the
-    /// gate before returning a default style per job.
+    /// Gated fake classifier: records calls, parks on the gate before returning a default style per
+    /// job.
     fn gated_classifier(
         gate: Arc<AtomicBool>,
         calls: Arc<std::sync::Mutex<Vec<easyscanlate_model::EntryId>>>,
@@ -1677,8 +1618,8 @@ mod tests {
         })
     }
 
-    /// Drive the single-unit OCR run to completion
-    /// synchronously (one 120x160 page plans exactly one run).
+    /// Drive the single-unit OCR run to completion synchronously (one 120x160 page plans exactly
+    /// one run).
     fn drive_ocr(cx: &mut TestAppContext, setup: &Setup) {
         let ocr_id = setup.ocr_run.read_with(cx, |run, _cx| run.run_id());
         let accepted = setup.ocr_run.update(cx, |run, cx| {
@@ -2170,8 +2111,7 @@ mod tests {
         ocr_release.store(true, Ordering::SeqCst);
     }
 
-    /// Legacy stage titles map from the pipeline stage (the Iced
-    /// engine-build handlers' wording).
+    /// Legacy stage titles map from the pipeline stage (the Iced engine-build handlers' wording).
     #[test]
     fn stage_failure_titles_match_the_legacy_handlers() {
         assert_eq!(
@@ -2196,10 +2136,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (#260): an engine-unavailable pipeline start
-    /// (the legacy "OCR is not available in this build." engine
-    /// build failure) raises the platform error dialog; OK
-    /// dismisses it and the pipeline stays Failed on the status.
+    /// Acceptance (#260): an engine-unavailable pipeline start (the legacy "OCR is not available in
+    /// this build." engine build failure) raises the platform error dialog; OK dismisses it and the
+    /// pipeline stays Failed on the status.
     #[gpui_kit::test]
     fn engine_unavailable_start_opens_error_dialog(cx: &mut TestAppContext) {
         let mut vcx = open_host(cx);

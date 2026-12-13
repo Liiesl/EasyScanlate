@@ -1,28 +1,22 @@
-//! Raster-export progress overlay (SH-02, #324; Iced
-//! `export_overlay` parity, `src/app/view.rs:65-75,273-370`).
+//! Raster-export progress overlay (SH-02, #324; Iced `export_overlay` parity,
+//! `src/app/view.rs:65-75,273-370`).
 //!
-//! Iced blocked the active editor with a 520x280 card while the export
-//! stream ran: 45% dim over the content and title strip, an 11px status
-//! line ("Exporting {done} of {total} image(s)… (N failed)"), a 22px
-//! centered "Exporting images…" headline, an 8px aurora progress bar
-//! with a percent label, the destination folder in slate, and a Cancel
-//! button (`UiEvent::ExportCancel`). The GPUI port only wrote the same
-//! counters to the status line and left `ExportRun::cancel` without a
-//! UI caller, so a long export looked like a frozen editor and could
-//! not be stopped.
+//! Iced blocked the active editor with a 520x280 card while the export stream ran: 45% dim over the
+//! content and title strip, an 11px status line ("Exporting {done} of {total} image(s)… (N
+//! failed)"), a 22px centered "Exporting images…" headline, an 8px aurora progress bar with a
+//! percent label, the destination folder in slate, and a Cancel button (`UiEvent::ExportCancel`).
+//! The GPUI port only wrote the same counters to the status line and left `ExportRun::cancel`
+//! without a UI caller, so a long export looked like a frozen editor and could not be stopped.
 //!
-//! This module renders the missing surface from the active editor's
-//! manual export run (`features/project/runs/export.rs`
-//! `overlay_state`). The shell layers it over the content area; the
-//! title strip is dimmed but stays interactive, matching the Iced
-//! split. The scrim uses `.occlude()` so pointer input cannot reach
-//! the editor underneath, while the card's own Cancel button still
-//! receives clicks. Loading takes precedence over exporting, exactly
-//! as the Iced view gated `is_exporting` on `!is_loading`.
+//! This module renders the missing surface from the active editor's manual export run
+//! (`features/project/runs/export.rs` `overlay_state`). The shell layers it over the content area;
+//! the title strip is dimmed but stays interactive, matching the Iced split. The scrim uses
+//! `.occlude()` so pointer input cannot reach the editor underneath, while the card's own Cancel
+//! button still receives clicks. Loading takes precedence over exporting, exactly as the Iced view
+//! gated `is_exporting` on `!is_loading`.
 //!
-//! The screenshot blur behind the Iced card is the recorded
-//! ADR-0001 D1 residual (audit section 4), so this port keeps the
-//! plain 45% scrim, same as the project-open splash (SH-01).
+//! The screenshot blur behind the Iced card is the recorded ADR-0001 D1 residual (audit section 4),
+//! so this port keeps the plain 45% scrim, same as the project-open splash (SH-01).
 
 use std::rc::Rc;
 
@@ -55,8 +49,8 @@ pub(crate) const EXPORT_PROGRESS_SELECTOR: &str = "shell-export-progress";
 pub(crate) const EXPORT_CANCEL_SELECTOR: &str = "shell-export-cancel";
 
 const HEADLINE: &str = "Exporting images\u{2026}";
-/// Legacy `scale::s` base font size; card geometry scales with the
-/// app zoom through `window.rem_size()`.
+/// Legacy `scale::s` base font size; card geometry scales with the app zoom through
+/// `window.rem_size()`.
 const BASE_FONT_SIZE: f32 = 12.0;
 
 /// Legacy `scale::s(base)` at the window's current rem size.
@@ -64,8 +58,8 @@ fn scaled(rem: Pixels, base: f32) -> Pixels {
     rem * (base / BASE_FONT_SIZE)
 }
 
-/// Legacy progress fraction: `done.min(total) / total.max(1)`, as a
-/// percentage for the kit `Progress` value (0..=100).
+/// Legacy progress fraction: `done.min(total) / total.max(1)`, as a percentage for the kit
+/// `Progress` value (0..=100).
 pub(crate) fn export_percent_value(done: usize, total: usize) -> f32 {
     let total = total.max(1);
     let done = done.min(total);
@@ -77,8 +71,8 @@ pub(crate) fn export_percent_label(done: usize, total: usize) -> String {
     format!("{:.0}%", export_percent_value(done, total))
 }
 
-/// Legacy status line (`Exporting {done} of {total} image(s)…`,
-/// with the failed suffix only when pages have failed).
+/// Legacy status line (`Exporting {done} of {total} image(s)…`, with the failed suffix only when
+/// pages have failed).
 pub(crate) fn export_status_line(done: usize, total: usize, failed: usize) -> String {
     let total = total.max(1);
     let done = done.min(total);
@@ -89,9 +83,9 @@ pub(crate) fn export_status_line(done: usize, total: usize, failed: usize) -> St
     }
 }
 
-/// The blocking raster-export progress card. Value-like: the shell
-/// builds it from the active editor's in-flight run each frame and
-/// supplies the Cancel handler (`ProjectEditor::cancel_export`).
+/// The blocking raster-export progress card. Value-like: the shell builds it from the active
+/// editor's in-flight run each frame and supplies the Cancel handler
+/// (`ProjectEditor::cancel_export`).
 #[derive(IntoElement)]
 pub(crate) struct ExportOverlay {
     done: usize,

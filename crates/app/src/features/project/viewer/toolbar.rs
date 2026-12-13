@@ -1,42 +1,27 @@
-//! The selected-entry toolbar (issue #146, plan 7.4):
-//! the floating Rename/Delete bar over the selected
-//! entry, as a value-like RenderOnce of real kit
-//! Buttons hosted by the ViewerPanel (the mode-pill
-//! pattern, #144). A third Revert button appears only
-//! when the entry carries a view-quad override: Iced drew
-//! that action as a canvas chip beside the rotate knob
-//! (VW-06); the kit bar keeps it on the canvas with an
-//! accessible name instead of leaving only the context
-//! menu.
+//! The selected-entry toolbar (issue #146, plan 7.4): the floating Rename/Delete bar over the
+//! selected entry, as a value-like RenderOnce of real kit Buttons hosted by the ViewerPanel (the
+//! mode-pill pattern, #144). A third Revert button appears only when the entry carries a view-quad
+//! override: Iced drew that action as a canvas chip beside the rotate knob (VW-06); the kit bar
+//! keeps it on the canvas with an accessible name instead of leaving only the context menu.
 //!
-//! Why real buttons over painted quads: the kit
-//! Button owns its accessible name, tooltip, focus,
-//! and activation contract (accessibility.md); the
-//! painted element hit region (hit_test toolbar_rect,
+//! Why real buttons over painted quads: the kit Button owns its accessible name, tooltip, focus,
+//! and activation contract (accessibility.md); the painted element hit region (hit_test
+//! toolbar_rect,
 //! #138) cannot announce or focus anything. The
-//! panel positions this bar from the last prepaint's
-//! published selected-entry bounds (ViewerState,
-//! panel-relative) - the one-frame-lag rect plan 7.4
-//! accepts for render-computed overlays.
+//! panel positions this bar from the last prepaint's published selected-entry bounds (ViewerState,
+//! panel-relative) - the one-frame-lag rect plan 7.4 accepts for render-computed overlays.
 //!
-//! Visual parity (VW-13, issue #420): Iced draws the bar
-//! as a 56x22 strip of two flush 28x22 chips - dark 70%
-//! translucent fill, 4px radii, 12px Pencil/Trash2
-//! glyphs, 5px below the entry - not text labels.
-//! bootstrap registers AllAssets (the complete Lucide
-//! catalog), so the chips carry the real icons; the
-//! labels remain the accessible names and tooltips.
-//! Revert (VW-06) appends a third flush chip.
+//! Visual parity (VW-13, issue #420): Iced draws the bar as a 56x22 strip of two flush 28x22 chips
+//! - dark 70% translucent fill, 4px radii, 12px Pencil/Trash2 glyphs, 5px below the entry - not
+//! text labels. bootstrap registers AllAssets (the complete Lucide catalog), so the chips carry the
+//! real icons; the labels remain the accessible names and tooltips. Revert (VW-06) appends a third
+//! flush chip.
 //!
-//! Focus contract: a button press focuses the
-//! button; the panel handler restores the viewer
-//! focus handle before returning (toolbar.rs
-//! handler contract, wired in editor_view.rs), so
-//! arrow/delete keys keep working after a click or
-//! a keyboard activation. Delete applies through
-//! the editor (ViewerPanelEvent); Rename opens the
-//! inline editor (#145) on the panel directly, and
-//! that session restores focus on close.
+//! Focus contract: a button press focuses the button; the panel handler restores the viewer focus
+//! handle before returning (toolbar.rs handler contract, wired in editor_view.rs), so arrow/delete
+//! keys keep working after a click or a keyboard activation. Delete applies through the editor
+//! (ViewerPanelEvent); Rename opens the inline editor (#145) on the panel directly, and that
+//! session restores focus on close.
 
 use std::rc::Rc;
 
@@ -62,35 +47,29 @@ pub(crate) const ENTRY_TOOLBAR_DELETE_SELECTOR: &str = "viewer-entry-toolbar-del
 /// Debug selector wrapping the Revert button.
 pub(crate) const ENTRY_TOOLBAR_REVERT_SELECTOR: &str = "viewer-entry-toolbar-revert";
 
-/// Width of one icon chip (legacy button_width: the 22px
-/// toolbar height plus 6px of padding). The panel derives
-/// the px size from the window rem, so the strip tracks
-/// app zoom like the legacy scale.
+/// Width of one icon chip (legacy button_width: the 22px toolbar height plus 6px of padding). The
+/// panel derives the px size from the window rem, so the strip tracks app zoom like the legacy
+/// scale.
 pub(crate) const ENTRY_TOOLBAR_BUTTON_WIDTH: Rems = design_rems(28.0);
-/// Entry toolbar height (legacy TOOLBAR_HEIGHT), shared by
-/// the chips and the placement derivation.
+/// Entry toolbar height (legacy TOOLBAR_HEIGHT), shared by the chips and the placement derivation.
 pub(crate) const ENTRY_TOOLBAR_HEIGHT: Rems = design_rems(22.0);
 /// Chip corner radius (legacy 4px rounded rectangle).
 const ENTRY_TOOLBAR_RADIUS: Rems = design_rems(4.0);
 /// Icon size inside a chip (legacy 12px glyph).
 const ENTRY_TOOLBAR_ICON: Rems = design_rems(12.0);
 
-/// The bar's footprint: one flush chip per visible button
-/// (Revert only for a view-quad override), the legacy 56px
-/// Rename/Delete strip or its 84px three-chip form.
+/// The bar's footprint: one flush chip per visible button (Revert only for a view-quad override),
+/// the legacy 56px Rename/Delete strip or its 84px three-chip form.
 pub(crate) fn entry_toolbar_width(show_revert: bool) -> Rems {
     let count = if show_revert { 3.0 } else { 2.0 };
     rems(ENTRY_TOOLBAR_BUTTON_WIDTH.0 * count)
 }
 
-/// One entry-toolbar command. Declaration order is
-/// the legacy toolbar_buttons() order (Rename,
-/// Delete - motion.rs), followed by the canvas Revert
-/// action Iced drew beside the rotate knob (VW-06).
-/// The painted 56px hit region (#138) still sequences
-/// only Rename/Delete (index 0/1); Revert is a real kit
-/// button whose clicks report through its own handler,
-/// never through that strip.
+/// One entry-toolbar command. Declaration order is the legacy toolbar_buttons() order (Rename,
+/// Delete - motion.rs), followed by the canvas Revert action Iced drew beside the rotate knob
+/// (VW-06). The painted 56px hit region (#138) still sequences only Rename/Delete (index 0/1);
+/// Revert is a real kit button whose clicks report through its own handler, never through that
+/// strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EntryToolbarButton {
     Rename,
@@ -102,8 +81,7 @@ impl EntryToolbarButton {
     /// Every button, left to right.
     pub(crate) const ALL: [Self; 3] = [Self::Rename, Self::Delete, Self::Revert];
 
-    /// The button at a painted hit-region index
-    /// (#138 toolbar sequencing), if valid.
+    /// The button at a painted hit-region index (#138 toolbar sequencing), if valid.
     pub(crate) fn from_index(index: usize) -> Option<Self> {
         Self::ALL.get(index).copied()
     }
@@ -117,8 +95,8 @@ impl EntryToolbarButton {
         }
     }
 
-    /// Accessible name and tooltip: the chip is icon-only,
-    /// but the control must still announce its action.
+    /// Accessible name and tooltip: the chip is icon-only, but the control must still announce its
+    /// action.
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Rename => "Rename",
@@ -127,9 +105,8 @@ impl EntryToolbarButton {
         }
     }
 
-    /// Chip glyph (legacy toolbar_buttons Pencil/Trash2, and
-    /// the VW-06 canvas Revert Undo2). The shared Lucide
-    /// catalog ships Trash rather than the legacy Trash2 name.
+    /// Chip glyph (legacy toolbar_buttons Pencil/Trash2, and the VW-06 canvas Revert Undo2). The
+    /// shared Lucide catalog ships Trash rather than the legacy Trash2 name.
     pub(crate) fn icon(self) -> IconName {
         match self {
             Self::Rename => IconName::Pencil,
@@ -148,15 +125,11 @@ impl EntryToolbarButton {
     }
 }
 
-/// Panel-relative origin for the toolbar bar: centred
-/// on the entry horizontally (clamped inside the
-/// viewport width), below the entry when the bar
-/// fits there, above it otherwise (the legacy
-/// toolbar_rect placement, generalised from the
-/// 56px icon strip to the bar size the panel
-/// actually renders). Entry bounds and viewport are
-/// panel-relative; the result is the absolute
-/// positioning origin inside the panel.
+/// Panel-relative origin for the toolbar bar: centred on the entry horizontally (clamped inside the
+/// viewport width), below the entry when the bar fits there, above it otherwise (the legacy
+/// toolbar_rect placement, generalised from the 56px icon strip to the bar size the panel actually
+/// renders). Entry bounds and viewport are panel-relative; the result is the absolute positioning
+/// origin inside the panel.
 pub(crate) fn placement(
     entry_bounds: Bounds<Pixels>,
     viewport_size: Size<Pixels>,
@@ -177,12 +150,9 @@ pub(crate) fn placement(
     point(px(x), px(y))
 }
 
-/// The floating entry toolbar: a value-like
-/// RenderOnce built per frame by the hosting panel
-/// when an entry is selected and its published
-/// bounds are known. Clicks report the button to
-/// the panel handler, which owns the model effect
-/// and the focus restore.
+/// The floating entry toolbar: a value-like RenderOnce built per frame by the hosting panel when an
+/// entry is selected and its published bounds are known. Clicks report the button to the panel
+/// handler, which owns the model effect and the focus restore.
 #[derive(IntoElement)]
 pub(crate) struct EntryToolbar {
     entry: EntryId,
@@ -199,16 +169,14 @@ impl EntryToolbar {
         }
     }
 
-    /// Show the Revert button. The host sets this from the
-    /// entry's view-quad override: Iced drew the chip only
-    /// while a transform could be reverted (VW-06).
+    /// Show the Revert button. The host sets this from the entry's view-quad override: Iced drew
+    /// the chip only while a transform could be reverted (VW-06).
     pub(crate) fn show_revert(mut self, show: bool) -> Self {
         self.show_revert = show;
         self
     }
 
-    /// Intent handler for either button. The handler
-    /// must restore viewer focus before returning
+    /// Intent handler for either button. The handler must restore viewer focus before returning
     /// (the toolbar focus contract above).
     pub(crate) fn on_action<F>(mut self, handler: F) -> Self
     where
@@ -259,9 +227,8 @@ impl EntryToolbar {
     }
 }
 
-/// The kit custom variant carries the legacy chip fills: the
-/// ghost variant's own hover is the 8% row wash, which would
-/// wash the dark chip out instead of lightening it.
+/// The kit custom variant carries the legacy chip fills: the ghost variant's own hover is the 8%
+/// row wash, which would wash the dark chip out instead of lightening it.
 fn chip_variant(cx: &App) -> ButtonCustomVariant {
     ButtonCustomVariant::new(cx)
         .foreground(viewer_chip_text())
@@ -294,17 +261,15 @@ pub(crate) const PATCH_TOOLBAR_DELETE_SELECTOR: &str = "viewer-patch-toolbar-del
 /// Debug selector wrapping the patch toolbar's Repaint button.
 pub(crate) const PATCH_TOOLBAR_REPAINT_SELECTOR: &str = "viewer-patch-toolbar-repaint";
 
-/// Selected-patch toolbar width in rem (two labelled small
-/// buttons; the panel derives the px width from the window rem
-/// size so placement tracks app zoom).
+/// Selected-patch toolbar width in rem (two labelled small buttons; the panel derives the px width
+/// from the window rem size so placement tracks app zoom).
 pub(crate) const PATCH_TOOLBAR_WIDTH_REM: f32 = 10.0;
-/// Selected-patch toolbar height in rem (the small button
-/// height; placement reads the same derivation).
+/// Selected-patch toolbar height in rem (the small button height; placement reads the same
+/// derivation).
 pub(crate) const PATCH_TOOLBAR_HEIGHT_REM: f32 = 2.0;
 
-/// One selected-patch command. Declaration order is the legacy
-/// inpaint_toolbar_buttons() order (Delete, Repaint - motion.rs
-/// and event.rs InpaintToolbarAction).
+/// One selected-patch command. Declaration order is the legacy inpaint_toolbar_buttons() order
+/// (Delete, Repaint - motion.rs and event.rs InpaintToolbarAction).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PatchToolbarButton {
     Delete,
@@ -332,11 +297,10 @@ impl PatchToolbarButton {
     }
 }
 
-/// The floating selected-patch toolbar (LY-02): the legacy
-/// Delete/Repaint pair (ui/src/main_area/viewer/draw.rs
-/// draw_inpaint_decorations) as real kit buttons, positioned by
-/// the hosting panel from the current render's patch rect. The
-/// panel handler owns the model effect and restores viewer focus.
+/// The floating selected-patch toolbar (LY-02): the legacy Delete/Repaint pair
+/// (ui/src/main_area/viewer/draw.rs draw_inpaint_decorations) as real kit buttons, positioned by
+/// the hosting panel from the current render's patch rect. The panel handler owns the model effect
+/// and restores viewer focus.
 #[derive(IntoElement)]
 pub(crate) struct PatchToolbar {
     patch: InpaintId,
@@ -351,9 +315,8 @@ impl PatchToolbar {
         }
     }
 
-    /// Intent handler for either button. The handler must
-    /// restore viewer focus before returning (the toolbar focus
-    /// contract above).
+    /// Intent handler for either button. The handler must restore viewer focus before returning
+    /// (the toolbar focus contract above).
     pub(crate) fn on_action<F>(mut self, handler: F) -> Self
     where
         F: Fn(PatchToolbarButton, &mut Window, &mut App) + 'static,
@@ -518,9 +481,8 @@ mod tests {
         cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
     }
 
-    /// Acceptance (LY-02 visual): the patch toolbar draws
-    /// its Delete/Repaint pair and both report through real
-    /// pointer clicks in legacy order.
+    /// Acceptance (LY-02 visual): the patch toolbar draws its Delete/Repaint pair and both report
+    /// through real pointer clicks in legacy order.
     #[gpui_kit::test]
     fn patch_toolbar_reports_delete_and_repaint(cx: &mut TestAppContext) {
         struct PatchHost {
@@ -563,9 +525,8 @@ mod tests {
         );
     }
 
-    /// Acceptance (visual): both icon chips activate
-    /// through real pointer clicks and report in legacy
-    /// order.
+    /// Acceptance (visual): both icon chips activate through real pointer clicks and report in
+    /// legacy order.
     #[gpui_kit::test]
     fn toolbar_buttons_report_rename_and_delete(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -591,10 +552,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (VW-13 visual): the entry bar is Iced's
-    /// 56x22 icon strip - two flush 28x22 dark chips - not a
-    /// text bar, and its footprint is exactly the legacy
-    /// painted hit strip, so no invisible rect remains.
+    /// Acceptance (VW-13 visual): the entry bar is Iced's 56x22 icon strip - two flush 28x22 dark
+    /// chips - not a text bar, and its footprint is exactly the legacy painted hit strip, so no
+    /// invisible rect remains.
     #[gpui_kit::test]
     fn entry_toolbar_matches_the_legacy_icon_strip(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -697,10 +657,9 @@ mod tests {
         ));
     }
 
-    /// Acceptance (VW-06): with a view-quad override the
-    /// selected-entry bar carries a real Revert button (the
-    /// on-canvas access Iced drew beside the rotate knob), and
-    /// a pointer click reports it like the other actions.
+    /// Acceptance (VW-06): with a view-quad override the selected-entry bar carries a real Revert
+    /// button (the on-canvas access Iced drew beside the rotate knob), and a pointer click reports
+    /// it like the other actions.
     #[gpui_kit::test]
     fn toolbar_shows_and_reports_revert_for_a_transformed_entry(cx: &mut TestAppContext) {
         cx.update(init_app);

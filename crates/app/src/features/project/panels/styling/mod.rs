@@ -1,59 +1,40 @@
-//! StylingPanel: the retained entity behind the Styling
-//! Dock panel (issue #127, plan sections 4.2/8.1;
-//! ADR-0001 D4). This replaces the #120 placeholder body
-//! in place: same entity role and stable persisted panel
-//! name ("StylingPanel"), so layouts saved by the skeleton
-//! restore into this real panel.
+//! StylingPanel: the retained entity behind the Styling Dock panel (issue #127, plan sections
+//! 4.2/8.1; ADR-0001 D4). This replaces the #120 placeholder body in place: same entity role and
+//! stable persisted panel name ("StylingPanel"), so layouts saved by the skeleton restore into this
+//! real panel.
 //!
-//! Ownership (plan 4.2 anti-god-entity guardrail): the
-//! panel owns the style working copy (`working` over the
-//! bound entry), the last committed snapshot, the bound
-//! entry id, every per-control retained state (one
-//! `InputState` per number/hex field, one combobox for
-//! fonts, scroll handles), and the preset slot list. The
-//! editor keeps only the handle and forwards selection
-//! changes; a later viewer reads the working copy through
-//! the handle. Nothing here touches the legacy Iced tree.
+//! Ownership (plan 4.2 anti-god-entity guardrail): the panel owns the style working copy (`working`
+//! over the bound entry), the last committed snapshot, the bound entry id, every per-control
+//! retained state (one `InputState` per number/hex field, one combobox for fonts, scroll handles),
+//! and the preset slot list. The editor keeps only the handle and forwards selection changes; a
+//! later viewer reads the working copy through the handle. Nothing here touches the legacy Iced
+//! tree.
 //!
-//! Commit contract (issue #127 scope): control edits
-//! mutate only the working copy. The copy commits to the
-//! bound entry — one `EntryStyleUpdated` model event via
-//! `ProjectModel::set_entry_style` — when the selection
-//! changes (the previous entry receives the edits, the
-//! new entry's style loads into the working copy) or on an
-//! explicit `commit` / preset apply. The panel notifies
-//! its observers once per selection change. A commit
-//! whose working copy equals the committed snapshot is a
-//! silent no-op (no event, no dirty change). With no
-//! entry bound the controls are inert, as in legacy.
+//! Commit contract (issue #127 scope): control edits mutate only the working copy. The copy commits
+//! to the bound entry — one `EntryStyleUpdated` model event via `ProjectModel::set_entry_style` —
+//! when the selection changes (the previous entry receives the edits, the new entry's style loads
+//! into the working copy) or on an explicit `commit` / preset apply. The panel notifies its
+//! observers once per selection change. A commit whose working copy equals the committed snapshot
+//! is a silent no-op (no event, no dirty change). With no entry bound the controls are inert, as in
+//! legacy.
 //!
-//! Save and close (issue #309): the editor commits this
-//! working copy before every save, save-all, autosave and
-//! close decision, and its dirty flag includes
-//! `has_uncommitted_edits` until that commit lands, so an
-//! edit made without a selection change can neither be left
-//! out of the written `.mmtl` nor dropped by a clean-looking
-//! close.
+//! Save and close (issue #309): the editor commits this working copy before every save, save-all,
+//! autosave and close decision, and its dirty flag includes `has_uncommitted_edits` until that
+//! commit lands, so an edit made without a selection change can neither be left out of the written
+//! `.mmtl` nor dropped by a clean-looking close.
 //!
-//! External style changes to the bound entry (engine runs,
-//! undo) are adopted on model observation: the committed
-//! snapshot refreshes and the control states re-sync on
-//! the next render (the render-time drift guard the
-//! settings dialog uses). Our own commit echo compares
-//! equal to the snapshot and is ignored.
+//! External style changes to the bound entry (engine runs, undo) are adopted on model observation:
+//! the committed snapshot refreshes and the control states re-sync on the next render (the
+//! render-time drift guard the settings dialog uses). Our own commit echo compares equal to the
+//! snapshot and is ignored.
 //!
-//! Rendering splits into `RenderOnce` sections
-//! (`sections.rs`), the font picker (`font.rs`), the
-//! preset strip (`presets.rs`), and the custom color
-//! picker (`color_field.rs`, issue #128): each color
-//! row is a `StyleColorField` whose closed pill edits
-//! inline hex/alpha/angle and whose popover edits the
-//! retained hex/angle states below through the same
-//! setters, backed by the shared `ColorLibrary`. The
-//! Background section also hosts the "Inpaint Background"
-//! split control (issue #263): its action half reports a
-//! start intent to the editor, and its backend menu
-//! persists the default through the shell settings entity.
+//! Rendering splits into `RenderOnce` sections (`sections.rs`), the font picker (`font.rs`), the
+//! preset strip (`presets.rs`), and the custom color picker (`color_field.rs`, issue #128): each
+//! color row is a `StyleColorField` whose closed pill edits inline hex/alpha/angle and whose
+//! popover edits the retained hex/angle states below through the same setters, backed by the shared
+//! `ColorLibrary`. The Background section also hosts the "Inpaint Background" split control (issue
+//! #263): its action half reports a start intent to the editor, and its backend menu persists the
+//! default through the shell settings entity.
 
 use easyscanlate_model::{
     CapsMode, EntryId, EntryStyle, TextAlign, format_hex_rgba, parse_hex_rgba,
@@ -90,31 +71,26 @@ use sections::{
     TypographySection,
 };
 
-/// Stable persisted name of the Styling panel. Once
-/// chosen, never change it: saved Dock layouts key on it
-/// (owned by the panel now; editor_view re-exports it for
-/// its seam).
+/// Stable persisted name of the Styling panel. Once chosen, never change it: saved Dock layouts key
+/// on it (owned by the panel now; editor_view re-exports it for its seam).
 pub(crate) const STYLING_PANEL_NAME: &str = "StylingPanel";
 /// Debug selector for the Styling panel body.
 pub(crate) const STYLING_PANEL_SELECTOR: &str = "project-editor-styling-panel";
-/// Debug selector for the Styling page card (the rounded PANEL_BG box
-/// inside the panel's 6px dock margin; ED-01 pins that it starts at the
-/// card row, with no actions-row inset above it).
+/// Debug selector for the Styling page card (the rounded PANEL_BG box inside the panel's 6px dock
+/// margin; ED-01 pins that it starts at the card row, with no actions-row inset above it).
 pub(crate) const STYLING_CARD_SELECTOR: &str = "project-editor-styling-card";
 /// Debug selector for the Auto Detect button (issue #292).
 pub(crate) const STYLING_AUTO_DETECT_SELECTOR: &str = "project-editor-styling-auto-detect";
 /// Debug selector for the header Reset action (SP-11).
 pub(crate) const STYLING_RESET_SELECTOR: &str = "project-editor-styling-reset";
-/// Debug selector for the legacy footer hint (SP-11: iced draws it
-/// under the preset strip whether or not an entry is selected).
+/// Debug selector for the legacy footer hint (SP-11: iced draws it under the preset strip whether
+/// or not an entry is selected).
 pub(crate) const STYLING_HINT_SELECTOR: &str = "project-editor-styling-hint";
 /// Empty-selection hint (legacy panel copy).
 const NO_SELECTION_HINT: &str = "Select a text entry in the image to style it.";
 
-/// Which gradient-capable color field a picker-gated
-/// gradient handle source edits (the legacy StyleField
-/// subset without Shadow). The editor maps it to the
-/// viewer's GradientField.
+/// Which gradient-capable color field a picker-gated gradient handle source edits (the legacy
+/// StyleField subset without Shadow). The editor maps it to the viewer's GradientField.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GradientPickerField {
     Fill,
@@ -122,11 +98,9 @@ pub(crate) enum GradientPickerField {
     Background,
 }
 
-/// Picker-gated gradient handle snapshot (VW-12): the open
-/// picker's field and the working angle/stops the viewer
-/// paints. The event carries this snapshot so the editor
-/// never reads the Styling panel from inside its own update
-/// (a re-entrant entity borrow would panic).
+/// Picker-gated gradient handle snapshot (VW-12): the open picker's field and the working
+/// angle/stops the viewer paints. The event carries this snapshot so the editor never reads the
+/// Styling panel from inside its own update (a re-entrant entity borrow would panic).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct GradientPickerSnapshot {
     pub(crate) entry: EntryId,
@@ -136,27 +110,23 @@ pub(crate) struct GradientPickerSnapshot {
     pub(crate) color_b: [u8; 4],
 }
 
-/// Semantic events the panel reports to its owner (the
-/// editor), which owns the engine wiring and run entities.
+/// Semantic events the panel reports to its owner (the editor), which owns the engine wiring and
+/// run entities.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum StylingPanelEvent {
-    /// The Inpaint Background action half was pressed with a
-    /// bound entry and no busy run (issue #263).
+    /// The Inpaint Background action half was pressed with a bound entry and no busy run (issue
+    /// #263).
     InpaintBackgroundRequested,
-    /// The Auto Detect action was pressed with a bound entry
-    /// and no busy run (issue #292). The editor owns the
-    /// engine wiring and the StyleRun entity.
+    /// The Auto Detect action was pressed with a bound entry and no busy run (issue #292). The
+    /// editor owns the engine wiring and the StyleRun entity.
     AutoDetectRequested,
-    /// A color picker opened/closed, or the open picker's
-    /// working value changed (VW-12): the editor re-forwards
-    /// this gated source to the viewer.
+    /// A color picker opened/closed, or the open picker's working value changed (VW-12): the editor
+    /// re-forwards this gated source to the viewer.
     PickerChanged(Option<GradientPickerSnapshot>),
 }
 
-/// Retained per-control states, created once in
-/// `StylingPanel::new` and rendered by the sections.
-/// Numbers are `NumberInput`s over these states; hex
-/// colors are plain inputs over the same states.
+/// Retained per-control states, created once in `StylingPanel::new` and rendered by the sections.
+/// Numbers are `NumberInput`s over these states; hex colors are plain inputs over the same states.
 #[derive(Clone)]
 pub(crate) struct StyleControls {
     pub(crate) font_size: Entity<InputState>,
@@ -180,9 +150,8 @@ pub(crate) struct StyleControls {
     pub(crate) bg_gradient_a: Entity<InputState>,
     pub(crate) bg_gradient_b: Entity<InputState>,
     pub(crate) shadow_color: Entity<InputState>,
-    /// Closed-field inline editors: RGB hex (alpha kept in the
-    /// separate percent field), alpha percent, and separate
-    /// gradient-angle states (the popover keeps its own).
+    /// Closed-field inline editors: RGB hex (alpha kept in the separate percent field), alpha
+    /// percent, and separate gradient-angle states (the popover keeps its own).
     pub(crate) text_hex_inline: Entity<InputState>,
     pub(crate) stroke_hex_inline: Entity<InputState>,
     pub(crate) bg_hex_inline: Entity<InputState>,
@@ -191,9 +160,8 @@ pub(crate) struct StyleControls {
     pub(crate) stroke_alpha: Entity<InputState>,
     pub(crate) bg_alpha: Entity<InputState>,
     pub(crate) shadow_alpha: Entity<InputState>,
-    /// Closed-field angle editors (separate from the popover's
-    /// retained angle states so one state never backs two
-    /// rendered number inputs).
+    /// Closed-field angle editors (separate from the popover's retained angle states so one state
+    /// never backs two rendered number inputs).
     pub(crate) text_angle_inline: Entity<InputState>,
     pub(crate) stroke_angle_inline: Entity<InputState>,
     pub(crate) bg_angle_inline: Entity<InputState>,
@@ -235,10 +203,8 @@ pub(crate) enum HexField {
     ShadowColor,
 }
 
-/// Format an f32 for a retained number state: integral
-/// values without a fraction (`14`, not `14.0`), others
-/// trimmed to at most three decimals. Matches the legacy
-/// number inputs' display.
+/// Format an f32 for a retained number state: integral values without a fraction (`14`, not
+/// `14.0`), others trimmed to at most three decimals. Matches the legacy number inputs' display.
 fn fmt_num(value: f32) -> String {
     if !value.is_finite() {
         return "0".to_string();
@@ -251,22 +217,20 @@ fn fmt_num(value: f32) -> String {
     }
 }
 
-/// Normalize a degree angle into `0..360` (legacy
-/// `normalize_angle` parity for shadow/gradient angles).
+/// Normalize a degree angle into `0..360` (legacy `normalize_angle` parity for shadow/gradient
+/// angles).
 fn normalize_angle(angle: f32) -> f32 {
     angle.rem_euclid(360.0)
 }
 
-/// Alpha byte -> displayed percent (legacy `alpha_pct`:
-/// rounded to a whole point). The separate inline percent
-/// field owns alpha, so the inline hex shows RGB only.
+/// Alpha byte -> displayed percent (legacy `alpha_pct`: rounded to a whole point). The separate
+/// inline percent field owns alpha, so the inline hex shows RGB only.
 fn alpha_pct(alpha: u8) -> u8 {
     (f32::from(alpha) / 2.55).round().clamp(0.0, 100.0) as u8
 }
 
-/// Inline closed-field hex text: `RRGGBB` without `#` and
-/// without alpha, matching the legacy pill. Alpha lives in
-/// the separate percent field.
+/// Inline closed-field hex text: `RRGGBB` without `#` and without alpha, matching the legacy pill.
+/// Alpha lives in the separate percent field.
 fn inline_hex_text(rgba: [u8; 4]) -> String {
     format!("{:02X}{:02X}{:02X}", rgba[0], rgba[1], rgba[2])
 }
@@ -276,9 +240,8 @@ fn color_alpha(kind: ColorKind, style: &EntryStyle) -> u8 {
     StylingPanel::solid_color(kind, style)[3]
 }
 
-/// Current bytes of one retained hex field (the inline
-/// RGB field only reads its solid variants, but the
-/// helper stays exhaustive for the shared field enum).
+/// Current bytes of one retained hex field (the inline RGB field only reads its solid variants, but
+/// the helper stays exhaustive for the shared field enum).
 fn hex_field_color(style: &EntryStyle, field: HexField) -> [u8; 4] {
     match field {
         HexField::TextColor => style.text_color,
@@ -333,74 +296,58 @@ fn set_input_text(state: &Entity<InputState>, text: String, window: &mut Window,
     });
 }
 
-/// The Styling panel entity: retained inspector state
-/// over the shared ProjectModel.
+/// The Styling panel entity: retained inspector state over the shared ProjectModel.
 pub(crate) struct StylingPanel {
     model: Entity<ProjectModel>,
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
     preset_scroll_handle: ScrollHandle,
     controls: StyleControls,
-    /// Working copy of the bound entry's style (or the
-    /// default style while nothing is bound). Control
-    /// edits land here only; see the module commit contract.
+    /// Working copy of the bound entry's style (or the default style while nothing is bound).
+    /// Control edits land here only; see the module commit contract.
     working: EntryStyle,
-    /// Last committed snapshot for the bound entry: the
-    /// style the model held when the binding loaded (or
-    /// the last commit wrote). `working != committed` is
-    /// the uncommitted-edits flag.
+    /// Last committed snapshot for the bound entry: the style the model held when the binding
+    /// loaded (or the last commit wrote). `working != committed` is the uncommitted-edits flag.
     committed: EntryStyle,
-    /// Bound entry by stable id (selection is reported by
-    /// the Results panel through the editor).
+    /// Bound entry by stable id (selection is reported by the Results panel through the editor).
     bound_entry: Option<EntryId>,
-    /// Color field whose picker popover is open (legacy
-    /// `style_picker`), None when all are closed (VW-12).
-    /// The viewer paints that field's gradient-angle pair
-    /// only while this is Some and the field is a gradient.
+    /// Color field whose picker popover is open (legacy `style_picker`), None when all are closed
+    /// (VW-12). The viewer paints that field's gradient-angle pair only while this is Some and the
+    /// field is a gradient.
     open_picker: Option<ColorKind>,
-    /// Render-time sync request: control states are stale
-    /// relative to `working` (selection load, preset
-    /// apply, external change) and re-sync on next render.
+    /// Render-time sync request: control states are stale relative to `working` (selection load,
+    /// preset apply, external change) and re-sync on next render.
     needs_sync: bool,
-    /// Sorted/deduped font families the combobox currently
-    /// lists; the render drift guard rebuilds the items
-    /// when the text system list changes (fonts loaded
-    /// after construction).
+    /// Sorted/deduped font families the combobox currently lists; the render drift guard rebuilds
+    /// the items when the text system list changes (fonts loaded after construction).
     fonts_cache: Vec<String>,
-    /// Preset slots, loaded from and persisted to the
-    /// settings store's `style_presets`.
+    /// Preset slots, loaded from and persisted to the settings store's `style_presets`.
     presets: StylePresets,
-    /// Slot whose context menu is open; the tile keeps iced's
-    /// pressed border while the kit popup overlay is up (SP-10).
+    /// Slot whose context menu is open; the tile keeps iced's pressed border while the kit popup
+    /// overlay is up (SP-10).
     preset_menu_index: Option<usize>,
-    /// Dismiss subscription for the open slot context menu: an
-    /// outside click, Escape or item activation clears the slot.
-    /// Held only to keep the observer alive (the next menu replaces
-    /// it and the entity release drops it).
+    /// Dismiss subscription for the open slot context menu: an outside click, Escape or item
+    /// activation clears the slot. Held only to keep the observer alive (the next menu replaces it
+    /// and the entity release drops it).
     _preset_menu_subscription: Option<Subscription>,
-    /// Inpaint Background control state (issue #263), pushed
-    /// by the editor before it renders the dock: the default
-    /// backend and whether a bulk run gates the action. The
-    /// same bulk flag gates Auto Detect (#292).
+    /// Inpaint Background control state (issue #263), pushed by the editor before it renders the
+    /// dock: the default backend and whether a bulk run gates the action. The same bulk flag gates
+    /// Auto Detect (#292).
     inpaint_backend: InpaintBackend,
     inpaint_busy: bool,
-    /// Shell settings entity for persisting the backend menu
-    /// selection (None on standalone panels, which fall back
-    /// to the process-wide settings store).
+    /// Shell settings entity for persisting the backend menu selection (None on standalone panels,
+    /// which fall back to the process-wide settings store).
     settings: Option<Entity<SettingsState>>,
-    /// One retained custom color picker per color field
-    /// (Fill/Stroke/Background/Shadow by ColorKind::ix),
-    /// created once in new over the shared library.
-    /// The pickers hold weak back-references to this
-    /// panel, so this strong ownership cannot cycle.
+    /// One retained custom color picker per color field (Fill/Stroke/Background/Shadow by
+    /// ColorKind::ix), created once in new over the shared library. The pickers hold weak
+    /// back-references to this panel, so this strong ownership cannot cycle.
     color_pickers: [Entity<ColorPickerView>; 4],
     _subscriptions: Vec<Subscription>,
 }
 
 impl StylingPanel {
-    /// Create the panel once: retained control states
-    /// from the default style, subscriptions wired to the
-    /// working-copy setters, presets loaded from settings.
+    /// Create the panel once: retained control states from the default style, subscriptions wired
+    /// to the working-copy setters, presets loaded from settings.
     pub(crate) fn new(
         window: &mut Window,
         model: Entity<ProjectModel>,
@@ -707,19 +654,15 @@ impl StylingPanel {
         self.bound_entry
     }
 
-    /// The color field whose picker popover is open, if any
-    /// (legacy `style_picker`). The editor builds the
-    /// viewer's gradient handle source from this field and
-    /// the working copy (VW-12).
+    /// The color field whose picker popover is open, if any (legacy `style_picker`). The editor
+    /// builds the viewer's gradient handle source from this field and the working copy (VW-12).
     pub(crate) fn open_picker(&self) -> Option<ColorKind> {
         self.open_picker
     }
 
-    /// Record a picker popover open/close (VW-12, legacy
-    /// `style_picker`). Opening a field makes it the one
-    /// gradient handle source; closing it clears the source
-    /// only while it is still the tracked field, so closing
-    /// an older popover cannot hide the newer one's handles.
+    /// Record a picker popover open/close (VW-12, legacy `style_picker`). Opening a field makes it
+    /// the one gradient handle source; closing it clears the source only while it is still the
+    /// tracked field, so closing an older popover cannot hide the newer one's handles.
     pub(crate) fn set_picker_open(&mut self, kind: ColorKind, open: bool, cx: &mut Context<Self>) {
         let next = if open {
             Some(kind)
@@ -736,10 +679,8 @@ impl StylingPanel {
         }
     }
 
-    /// The viewer's gated source for the open picker, if the
-    /// field is a gradient in the working copy (None on the
-    /// Color tab, on Shadow, with no bound entry, or with no
-    /// picker open).
+    /// The viewer's gated source for the open picker, if the field is a gradient in the working
+    /// copy (None on the Color tab, on Shadow, with no bound entry, or with no picker open).
     fn picker_snapshot(&self) -> Option<GradientPickerSnapshot> {
         let kind = self.open_picker?;
         let field = match kind {
@@ -776,10 +717,9 @@ impl StylingPanel {
         })
     }
 
-    /// Replace the Inpaint Background control's pushed state.
-    /// Called at the top of the editor render with the
-    /// current backend and bulk-busy flag; never notifies
-    /// because that render is already building this frame.
+    /// Replace the Inpaint Background control's pushed state. Called at the top of the editor
+    /// render with the current backend and bulk-busy flag; never notifies because that render is
+    /// already building this frame.
     pub(crate) fn set_inpaint_state(
         &mut self,
         backend: InpaintBackend,
@@ -796,21 +736,19 @@ impl StylingPanel {
         self.inpaint_backend
     }
 
-    /// Whether a bulk run currently gates the Inpaint
-    /// Background control (pushed by the editor).
+    /// Whether a bulk run currently gates the Inpaint Background control (pushed by the editor).
     pub(crate) fn inpaint_busy(&self) -> bool {
         self.inpaint_busy
     }
 
-    /// Whether the Inpaint Background action half can start:
-    /// an entry must be bound and no bulk run may be in flight.
+    /// Whether the Inpaint Background action half can start: an entry must be bound and no bulk run
+    /// may be in flight.
     pub(crate) fn can_inpaint_background(&self) -> bool {
         self.bound_entry.is_some() && !self.inpaint_busy
     }
 
-    /// Inpaint Background press handler: gate on the bound
-    /// entry and busy state, then report the intent to the
-    /// editor, which owns the engine wiring and the run entity.
+    /// Inpaint Background press handler: gate on the bound entry and busy state, then report the
+    /// intent to the editor, which owns the engine wiring and the run entity.
     pub(crate) fn request_inpaint_background(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.can_inpaint_background() {
             return false;
@@ -819,16 +757,14 @@ impl StylingPanel {
         true
     }
 
-    /// Whether Auto Detect can start: an entry must be bound
-    /// and no bulk run may be in flight (legacy header_row's
-    /// can_auto = selected && !is_bulk_busy).
+    /// Whether Auto Detect can start: an entry must be bound and no bulk run may be in flight
+    /// (legacy header_row's can_auto = selected && !is_bulk_busy).
     pub(crate) fn can_auto_detect(&self) -> bool {
         self.bound_entry.is_some() && !self.inpaint_busy
     }
 
-    /// Auto Detect press handler: gate on the bound entry and
-    /// bulk-busy state, then report the intent to the editor,
-    /// which owns the EngineWiring and the StyleRun entity.
+    /// Auto Detect press handler: gate on the bound entry and bulk-busy state, then report the
+    /// intent to the editor, which owns the EngineWiring and the StyleRun entity.
     pub(crate) fn request_auto_detect(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.can_auto_detect() {
             return false;
@@ -837,11 +773,9 @@ impl StylingPanel {
         true
     }
 
-    /// Backend menu selection (legacy select-only): remember
-    /// the backend and persist it, so the editor's next submit
-    /// snapshot starts the chosen backend. Writes through the
-    /// shell settings entity when bound; standalone panels
-    /// fall back to the process-wide store.
+    /// Backend menu selection (legacy select-only): remember the backend and persist it, so the
+    /// editor's next submit snapshot starts the chosen backend. Writes through the shell settings
+    /// entity when bound; standalone panels fall back to the process-wide store.
     pub(crate) fn select_inpaint_backend(
         &mut self,
         backend: InpaintBackend,
@@ -863,17 +797,14 @@ impl StylingPanel {
         }
     }
 
-    /// The retained custom picker for one color field
-    /// (created once in new; the sections render it
+    /// The retained custom picker for one color field (created once in new; the sections render it
     /// inside the field's popover).
     pub(crate) fn color_picker(&self, kind: ColorKind) -> Entity<ColorPickerView> {
         self.color_pickers[kind.ix()].clone()
     }
 
-    /// The retained closed-field editors for `kind`:
-    /// inline RGB hex, alpha percent, and the gradient
-    /// angle (separate from the picker's states; None for
-    /// shadows).
+    /// The retained closed-field editors for `kind`: inline RGB hex, alpha percent, and the
+    /// gradient angle (separate from the picker's states; None for shadows).
     pub(crate) fn color_field_states(&self, kind: ColorKind) -> ColorFieldStates {
         match kind {
             ColorKind::Fill => ColorFieldStates {
@@ -899,11 +830,9 @@ impl StylingPanel {
         }
     }
 
-    /// Request a control re-sync on the next render
-    /// (the picker calls this after discrete applies so
-    /// retained hex/angle texts follow the working copy;
-    /// the sync's Change echoes are absorbed by the
-    /// setters' equality guards).
+    /// Request a control re-sync on the next render (the picker calls this after discrete applies
+    /// so retained hex/angle texts follow the working copy; the sync's Change echoes are absorbed
+    /// by the setters' equality guards).
     pub(crate) fn request_control_sync(&mut self) {
         self.needs_sync = true;
     }
@@ -913,16 +842,14 @@ impl StylingPanel {
         &self.working
     }
 
-    /// Whether the working copy differs from the bound
-    /// entry's committed style. The editor routes this into
-    /// its dirty/close-guard input and commits it before every
-    /// save snapshot (issue #309).
+    /// Whether the working copy differs from the bound entry's committed style. The editor routes
+    /// this into its dirty/close-guard input and commits it before every save snapshot (issue
+    /// #309).
     pub(crate) fn has_uncommitted_edits(&self) -> bool {
         self.bound_entry.is_some() && self.working != self.committed
     }
 
-    /// Font families the text system currently sees,
-    /// sorted and deduped for the pure partition.
+    /// Font families the text system currently sees, sorted and deduped for the pure partition.
     fn installed_fonts(cx: &App) -> Vec<String> {
         let mut names: Vec<String> = cx
             .text_system()
@@ -935,10 +862,9 @@ impl StylingPanel {
         names
     }
 
-    /// Adopt an external style change to the bound entry
-    /// (engine/undo): refresh the committed snapshot and
-    /// the working copy, and request a control re-sync.
-    /// Our own commit echo compares equal and is ignored.
+    /// Adopt an external style change to the bound entry (engine/undo): refresh the committed
+    /// snapshot and the working copy, and request a control re-sync. Our own commit echo compares
+    /// equal and is ignored.
     fn on_model_changed(&mut self, model: &Entity<ProjectModel>, cx: &mut Context<Self>) {
         let Some(entry) = self.bound_entry else {
             return;
@@ -954,10 +880,9 @@ impl StylingPanel {
         }
     }
 
-    /// Write the working copy to the bound entry when it
-    /// has uncommitted edits: one model event (through
-    /// `set_entry_style`), no panel notification of its
-    /// own. Returns whether a commit landed.
+    /// Write the working copy to the bound entry when it has uncommitted edits: one model event
+    /// (through `set_entry_style`), no panel notification of its own. Returns whether a commit
+    /// landed.
     pub(crate) fn commit(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(entry) = self.bound_entry else {
             return false;
@@ -972,12 +897,9 @@ impl StylingPanel {
         true
     }
 
-    /// Selection-change entry point (the editor forwards
-    /// the Results panel's `SelectionChanged` here):
-    /// commit the working copy to the previous entry,
-    /// bind the new entry, load its style, and notify
-    /// observers once. Re-selecting the bound entry is a
-    /// silent no-op.
+    /// Selection-change entry point (the editor forwards the Results panel's `SelectionChanged`
+    /// here): commit the working copy to the previous entry, bind the new entry, load its style,
+    /// and notify observers once. Re-selecting the bound entry is a silent no-op.
     pub(crate) fn on_selection_changed(
         &mut self,
         next: Option<EntryId>,
@@ -1002,11 +924,9 @@ impl StylingPanel {
         true
     }
 
-    /// Apply one working-copy mutation: inert while no
-    /// entry is bound (legacy parity), and notifies only
-    /// when the copy actually changes. Equality guards
-    /// also absorb the Change events the programmatic
-    /// control sync emits.
+    /// Apply one working-copy mutation: inert while no entry is bound (legacy parity), and notifies
+    /// only when the copy actually changes. Equality guards also absorb the Change events the
+    /// programmatic control sync emits.
     fn mutate_working(&mut self, apply: impl FnOnce(&mut EntryStyle), cx: &mut Context<Self>) {
         if self.bound_entry.is_none() {
             return;
@@ -1027,10 +947,8 @@ impl StylingPanel {
         }
     }
 
-    /// Number-input change: parse, then route to the
-    /// field setter (which clamps, legacy parity).
-    /// Unparseable in-progress text (`""`, `"-"`) leaves
-    /// the working copy untouched.
+    /// Number-input change: parse, then route to the field setter (which clamps, legacy parity).
+    /// Unparseable in-progress text (`""`, `"-"`) leaves the working copy untouched.
     fn on_number_input(&mut self, field: NumberField, text: &str, cx: &mut Context<Self>) {
         let Ok(value) = text.trim().parse::<f32>() else {
             return;
@@ -1054,10 +972,9 @@ impl StylingPanel {
         }
     }
 
-    /// Hex-input change: parse through the pure model
-    /// helper (short/long forms, `"None"` sentinel) and
-    /// store the bytes. Returns whether the text parsed;
-    /// invalid text leaves the working copy untouched.
+    /// Hex-input change: parse through the pure model helper (short/long forms, `"None"` sentinel)
+    /// and store the bytes. Returns whether the text parsed; invalid text leaves the working copy
+    /// untouched.
     pub(crate) fn apply_hex_input(
         &mut self,
         field: HexField,
@@ -1085,8 +1002,7 @@ impl StylingPanel {
         true
     }
 
-    /// The solid color the closed field shows for `kind`
-    /// (gradient stops live in the picker).
+    /// The solid color the closed field shows for `kind` (gradient stops live in the picker).
     fn solid_color(kind: ColorKind, style: &EntryStyle) -> [u8; 4] {
         match kind {
             ColorKind::Fill => style.text_color,
@@ -1096,13 +1012,10 @@ impl StylingPanel {
         }
     }
 
-    /// Closed-field hex change: accept the legacy pill's
-    /// RGB forms (3/6 digits, or `"None"`) and keep the
-    /// field's current alpha, because the pill owns alpha
-    /// in its separate percent field. Four/eight-digit
-    /// input is an in-progress RGB entry, not an alpha
-    /// edit, so it is ignored until a valid length is
-    /// typed (Iced's parser accepts 3 or 6 only).
+    /// Closed-field hex change: accept the legacy pill's RGB forms (3/6 digits, or `"None"`) and
+    /// keep the field's current alpha, because the pill owns alpha in its separate percent field.
+    /// Four/eight-digit input is an in-progress RGB entry, not an alpha edit, so it is ignored
+    /// until a valid length is typed (Iced's parser accepts 3 or 6 only).
     pub(crate) fn apply_inline_hex_input(
         &mut self,
         field: HexField,
@@ -1139,11 +1052,9 @@ impl StylingPanel {
         true
     }
 
-    /// Closed-field alpha percent: quantize to whole
-    /// points (legacy `alpha_pct`) and store the matching
-    /// byte. Programmatic control syncs use `set_value`,
-    /// which emits no change event, so this only runs for
-    /// a real edit.
+    /// Closed-field alpha percent: quantize to whole points (legacy `alpha_pct`) and store the
+    /// matching byte. Programmatic control syncs use `set_value`, which emits no change event, so
+    /// this only runs for a real edit.
     pub(crate) fn set_color_alpha(&mut self, kind: ColorKind, pct: f32, cx: &mut Context<Self>) {
         let pct = pct.round().clamp(0.0, 100.0) as u8;
         let alpha = (f32::from(pct) * 2.55).round().clamp(0.0, 255.0) as u8;
@@ -1162,12 +1073,10 @@ impl StylingPanel {
         self.mutate_working(|s| s.font_family = Some(name), cx);
     }
 
-    /// Bold toggle (legacy `handle_bold`): enabling needs a Bold
-    /// face; families with Bold + Italic but no combined BoldItalic
-    /// face act as an exclusive switcher (enabling Bold clears
-    /// Italic). Clearing is always allowed, and the stored flag is
-    /// kept on unsupported families (the disabled segment stays
-    /// selected, matching Iced's auto-detected value).
+    /// Bold toggle (legacy `handle_bold`): enabling needs a Bold face; families with Bold + Italic
+    /// but no combined BoldItalic face act as an exclusive switcher (enabling Bold clears Italic).
+    /// Clearing is always allowed, and the stored flag is kept on unsupported families (the
+    /// disabled segment stays selected, matching Iced's auto-detected value).
     pub(crate) fn toggle_bold(&mut self, cx: &mut Context<Self>) {
         let next = !self.working.bold;
         let support =
@@ -1211,9 +1120,8 @@ impl StylingPanel {
         self.mutate_working(|s| s.text_align = align, cx);
     }
 
-    /// Caps toggle: selecting the active mode clears it
-    /// to `None`; the two offered modes are mutually
-    /// exclusive (legacy AA/Aa segments).
+    /// Caps toggle: selecting the active mode clears it to `None`; the two offered modes are
+    /// mutually exclusive (legacy AA/Aa segments).
     pub(crate) fn toggle_caps(&mut self, mode: CapsMode, cx: &mut Context<Self>) {
         let next = if self.working.caps == mode {
             CapsMode::None
@@ -1286,15 +1194,11 @@ impl StylingPanel {
         self.mutate_working(|s| s.bg_gradient_angle = value, cx);
     }
 
-    /// Live angle commit from the viewer's gradient handle
-    /// (VW-12, legacy `handle_gradient_angle`): only the
-    /// bound entry's gradient-enabled field accepts it, and
-    /// the whole working copy commits so the picker's other
-    /// live edits and the new angle land in one model event.
-    /// The kit popover that gated the handle already closed
-    /// on the canvas press that started the drag, so the
-    /// gate here is the bound entry and its gradient field,
-    /// not `open_picker`.
+    /// Live angle commit from the viewer's gradient handle (VW-12, legacy `handle_gradient_angle`):
+    /// only the bound entry's gradient-enabled field accepts it, and the whole working copy commits
+    /// so the picker's other live edits and the new angle land in one model event. The kit popover
+    /// that gated the handle already closed on the canvas press that started the drag, so the gate
+    /// here is the bound entry and its gradient field, not `open_picker`.
     pub(crate) fn apply_gradient_angle(
         &mut self,
         id: EntryId,
@@ -1333,8 +1237,7 @@ impl StylingPanel {
         true
     }
 
-    /// Fill gradient toggle: enabling seeds both stops
-    /// from the solid text color when not already a
+    /// Fill gradient toggle: enabling seeds both stops from the solid text color when not already a
     /// gradient (legacy picker tab-change parity).
     pub(crate) fn set_fill_gradient(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.mutate_working(
@@ -1375,10 +1278,9 @@ impl StylingPanel {
         );
     }
 
-    /// Every retained control text/selection mirrors the
-    /// working copy. Called on the render-time drift
-    /// guard; the Change events `set_value` emits are
-    /// absorbed by the setters' equality guards.
+    /// Every retained control text/selection mirrors the working copy. Called on the render-time
+    /// drift guard; the Change events `set_value` emits are absorbed by the setters' equality
+    /// guards.
     fn sync_controls(&self, window: &mut Window, cx: &mut App) {
         let style = &self.working;
         set_input_text(
@@ -1580,9 +1482,8 @@ impl StylingPanel {
         }
     }
 
-    /// Font-list drift guard: rebuild the combobox items
-    /// (and re-select the working family) when the text
-    /// system sees new families since construction.
+    /// Font-list drift guard: rebuild the combobox items (and re-select the working family) when
+    /// the text system sees new families since construction.
     fn refresh_fonts(&mut self, window: &mut Window, cx: &mut App) {
         let installed = Self::installed_fonts(cx);
         if installed == self.fonts_cache {
@@ -1599,23 +1500,18 @@ impl StylingPanel {
         self.fonts_cache = installed;
     }
 
-    /// Persist the preset slots to the settings store
-    /// (write-through, legacy handler parity). Best-effort:
-    /// a failed write keeps the in-memory slots and prints
-    /// from inside the store.
+    /// Persist the preset slots to the settings store (write-through, legacy handler parity).
+    /// Best-effort: a failed write keeps the in-memory slots and prints from inside the store.
     fn persist_presets(&self) {
         let presets = self.presets.clone();
         let _ = easyscanlate_settings::modify(|s| s.style_presets = presets);
     }
 
-    /// Reset the bound entry's style to the default preset
-    /// (the header Reset action): slot 0 is the settings
-    /// store's default style, falling back to
-    /// `EntryStyle::default()` when that slot is empty.
-    /// Iced's header reset was a visual-only placeholder
-    /// (`on_press_maybe(None)` rendered the button disabled);
-    /// the port wires the same control and commits it like a
-    /// preset apply (SP-11).
+    /// Reset the bound entry's style to the default preset (the header Reset action): slot 0 is the
+    /// settings store's default style, falling back to `EntryStyle::default()` when that slot is
+    /// empty. Iced's header reset was a visual-only placeholder (`on_press_maybe(None)` rendered
+    /// the button disabled); the port wires the same control and commits it like a preset apply
+    /// (SP-11).
     pub(crate) fn reset_style(&mut self, cx: &mut Context<Self>) {
         if self.bound_entry.is_none() {
             return;
@@ -1629,10 +1525,8 @@ impl StylingPanel {
         cx.notify();
     }
 
-    /// Apply preset `index` to the bound entry: load it
-    /// into the working copy and commit immediately
-    /// (legacy apply parity). Inert with no bound entry
-    /// or an empty slot.
+    /// Apply preset `index` to the bound entry: load it into the working copy and commit
+    /// immediately (legacy apply parity). Inert with no bound entry or an empty slot.
     pub(crate) fn apply_preset(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.bound_entry.is_none() {
             return;
@@ -1648,9 +1542,8 @@ impl StylingPanel {
         cx.notify();
     }
 
-    /// Capture the working style into the first empty
-    /// preset slot, or append a new slot when none is
-    /// empty (legacy add parity). Persists.
+    /// Capture the working style into the first empty preset slot, or append a new slot when none
+    /// is empty (legacy add parity). Persists.
     pub(crate) fn add_preset_from_working(&mut self, cx: &mut Context<Self>) {
         self.presets.add(self.working.clone());
         self.persist_presets();
@@ -1675,10 +1568,9 @@ impl StylingPanel {
         cx.notify();
     }
 
-    /// A slot's context menu opened (SP-10): keep iced's pressed
-    /// border on that tile and subscribe to the popup's dismissal,
-    /// which is how an outside click, Escape or item activation
-    /// clears the slot (the menu is an overlay, not an inline row).
+    /// A slot's context menu opened (SP-10): keep iced's pressed border on that tile and subscribe
+    /// to the popup's dismissal, which is how an outside click, Escape or item activation clears
+    /// the slot (the menu is an overlay, not an inline row).
     pub(crate) fn on_preset_menu_opened(
         &mut self,
         index: usize,
@@ -1724,8 +1616,8 @@ impl Panel for StylingPanel {
         div().child("Styling")
     }
 
-    /// The card itself carries the Typography header (with Auto
-    /// Detect/reset), so no dock title row is drawn.
+    /// The card itself carries the Typography header (with Auto Detect/reset), so no dock title row
+    /// is drawn.
     fn title_bar(&self, _cx: &App) -> bool {
         false
     }
@@ -1937,8 +1829,7 @@ mod tests {
     use crate::features::project::model::ProjectModel;
     use crate::settings_state::SettingsState;
 
-    /// Model-event recorder: counts `EntryStyleUpdated`
-    /// deliveries per entry id.
+    /// Model-event recorder: counts `EntryStyleUpdated` deliveries per entry id.
     struct StyleRecorder {
         style_updates: Vec<easyscanlate_model::EntryId>,
         _subscriptions: Vec<Subscription>,
@@ -2031,8 +1922,7 @@ mod tests {
         model.update(cx, |model, _cx| model.project().entry_style(id))
     }
 
-    /// Styling-panel event recorder: every semantic event the
-    /// panel reports to its owner.
+    /// Styling-panel event recorder: every semantic event the panel reports to its owner.
     struct StylingEventRecorder {
         events: Vec<super::StylingPanelEvent>,
         _subscription: Subscription,
@@ -2060,9 +1950,8 @@ mod tests {
         recorder.update(cx, |recorder, _cx| recorder.events.clone())
     }
 
-    /// TH-04: the styling toggles sit in Iced's bordered segmented
-    /// wells (bold/italic 1 portion, alignment 2 portions, caps under
-    /// the Case caption) instead of floating button rows.
+    /// TH-04: the styling toggles sit in Iced's bordered segmented wells (bold/italic 1 portion,
+    /// alignment 2 portions, caps under the Case caption) instead of floating button rows.
     #[gpui_kit::test]
     fn styling_toggles_use_the_bordered_segment_groups(cx: &mut TestAppContext) {
         let (model, _image, _ids) = model_with_two_entries(cx);
@@ -2092,9 +1981,8 @@ mod tests {
         );
     }
 
-    /// SP-11: iced draws the empty-selection hint under the preset
-    /// strip even while an entry is selected; only the controls gate
-    /// on the binding.
+    /// SP-11: iced draws the empty-selection hint under the preset strip even while an entry is
+    /// selected; only the controls gate on the binding.
     #[gpui_kit::test]
     fn styling_hint_stays_visible_with_a_selection(cx: &mut TestAppContext) {
         let (model, _image, ids) = model_with_two_entries(cx);
@@ -2112,10 +2000,9 @@ mod tests {
         );
     }
 
-    /// SP-11: the header Reset applies the default preset (slot 0,
-    /// factory `EntryStyle::default()`). Iced's header reset was a
-    /// visual-only placeholder; the port wires the same control and
-    /// commits it like a preset apply.
+    /// SP-11: the header Reset applies the default preset (slot 0, factory
+    /// `EntryStyle::default()`). Iced's header reset was a visual-only placeholder; the port wires
+    /// the same control and commits it like a preset apply.
     #[gpui_kit::test]
     fn styling_reset_applies_the_default_preset(cx: &mut TestAppContext) {
         let (model, _image, ids) = model_with_two_entries(cx);
@@ -2156,9 +2043,8 @@ mod tests {
         );
     }
 
-    /// SP-11: iced wraps the two-row preset grid in an embedded
-    /// horizontal scrollable, so an overflowing strip keeps a visible
-    /// horizontal scrollbar and scrolls.
+    /// SP-11: iced wraps the two-row preset grid in an embedded horizontal scrollable, so an
+    /// overflowing strip keeps a visible horizontal scrollbar and scrolls.
     #[gpui_kit::test]
     fn preset_strip_keeps_a_horizontal_scrollbar(cx: &mut TestAppContext) {
         let (model, _image, _ids) = model_with_two_entries(cx);
@@ -2192,9 +2078,8 @@ mod tests {
         panel.update(cx, |panel, _cx| panel.presets = original);
     }
 
-    /// Acceptance: edits accumulate in the working copy
-    /// and commit to the previous entry exactly once when
-    /// the selection changes; the new entry's style loads.
+    /// Acceptance: edits accumulate in the working copy and commit to the previous entry exactly
+    /// once when the selection changes; the new entry's style loads.
     #[gpui_kit::test]
     fn selection_change_commits_working_copy_once_and_loads_next(cx: &mut TestAppContext) {
         let (model, _image, ids) = model_with_two_entries(cx);
@@ -2262,8 +2147,8 @@ mod tests {
         assert_eq!(style_updates(cx, &recorder), vec![ids[0]]);
     }
 
-    /// Deselecting (None) commits the working copy to the
-    /// last bound entry and resets to the default style.
+    /// Deselecting (None) commits the working copy to the last bound entry and resets to the
+    /// default style.
     #[gpui_kit::test]
     fn deselection_commits_and_resets_to_default(cx: &mut TestAppContext) {
         let (model, _image, ids) = model_with_two_entries(cx);
@@ -2326,11 +2211,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (VW-12): a finished canvas gradient drag
-    /// applies only to the bound entry's gradient-enabled
-    /// field, normalizes the angle, and commits the whole
-    /// working copy once (legacy handle_gradient_angle), so
-    /// the picker's live edits and the angle land together.
+    /// Acceptance (VW-12): a finished canvas gradient drag applies only to the bound entry's
+    /// gradient-enabled field, normalizes the angle, and commits the whole working copy once
+    /// (legacy handle_gradient_angle), so the picker's live edits and the angle land together.
     #[gpui_kit::test]
     fn gradient_angle_drag_commits_the_working_copy(cx: &mut TestAppContext) {
         let (model, _image, ids) = model_with_two_entries(cx);
@@ -2375,8 +2258,7 @@ mod tests {
         assert_eq!(style_updates(cx, &recorder), vec![ids[0]]);
     }
 
-    /// Number parsing clamps to the legacy ranges; invalid
-    /// in-progress text is ignored.
+    /// Number parsing clamps to the legacy ranges; invalid in-progress text is ignored.
     #[gpui_kit::test]
     fn number_inputs_clamp_and_ignore_invalid_text(cx: &mut TestAppContext) {
         let (model, _image, ids) = model_with_two_entries(cx);
@@ -2405,8 +2287,8 @@ mod tests {
         assert_eq!(working.shadow_angle, 90.0);
     }
 
-    /// Hex inputs parse through the model helpers: valid
-    /// forms (and "None") land, invalid text is ignored.
+    /// Hex inputs parse through the model helpers: valid forms (and "None") land, invalid text is
+    /// ignored.
     #[gpui_kit::test]
     fn hex_inputs_parse_valid_and_ignore_invalid(cx: &mut TestAppContext) {
         let (model, _image, ids) = model_with_two_entries(cx);
@@ -2429,8 +2311,8 @@ mod tests {
         assert_eq!(working.bg_color, [0, 0, 0, 0]);
     }
 
-    /// Presets: apply loads + commits immediately; add
-    /// fills the first empty slot; remove empties a slot.
+    /// Presets: apply loads + commits immediately; add fills the first empty slot; remove empties a
+    /// slot.
     #[gpui_kit::test]
     fn presets_apply_add_replace_remove(cx: &mut TestAppContext) {
         let (model, _image, ids) = model_with_two_entries(cx);
@@ -2488,9 +2370,8 @@ mod tests {
         );
     }
 
-    /// Acceptance (SP-10): a preset slot opens iced's right-click
-    /// context menu as a kit overlay - the strip does not move, an
-    /// empty slot stays inert to a left click, and an outside click
+    /// Acceptance (SP-10): a preset slot opens iced's right-click context menu as a kit overlay -
+    /// the strip does not move, an empty slot stays inert to a left click, and an outside click
     /// dismisses the menu (the old inline action row never did).
     #[gpui_kit::test]
     fn preset_slot_menu_opens_as_an_overlay_and_dismisses_on_outside_click(
@@ -2609,9 +2490,8 @@ mod tests {
         });
     }
 
-    /// Acceptance (#263): the Inpaint Background action half
-    /// only reports a start intent with a bound entry, and the
-    /// pushed busy state gates it until the run finishes.
+    /// Acceptance (#263): the Inpaint Background action half only reports a start intent with a
+    /// bound entry, and the pushed busy state gates it until the run finishes.
     #[gpui_kit::test]
     fn inpaint_background_press_requires_selection_and_idle(cx: &mut TestAppContext) {
         let (model, _image, ids) = model_with_two_entries(cx);
@@ -2648,9 +2528,8 @@ mod tests {
         assert_eq!(styling_events(cx, &recorder).len(), 2);
     }
 
-    /// Acceptance (#292): Auto Detect only reports a start
-    /// intent with a bound entry, and the pushed bulk-busy
-    /// state gates it until the run finishes.
+    /// Acceptance (#292): Auto Detect only reports a start intent with a bound entry, and the
+    /// pushed bulk-busy state gates it until the run finishes.
     #[gpui_kit::test]
     fn auto_detect_press_requires_selection_and_idle(cx: &mut TestAppContext) {
         let (model, _image, ids) = model_with_two_entries(cx);
@@ -2687,10 +2566,9 @@ mod tests {
         assert_eq!(styling_events(cx, &recorder).len(), 2);
     }
 
-    /// Acceptance (#263): the backend menu is select-only and
-    /// persists the chosen default through the shell settings
-    /// entity; the face names the selected backend and the
-    /// selection survives later renders.
+    /// Acceptance (#263): the backend menu is select-only and persists the chosen default through
+    /// the shell settings entity; the face names the selected backend and the selection survives
+    /// later renders.
     #[gpui_kit::test]
     fn inpaint_backend_menu_persists_selection(cx: &mut TestAppContext) {
         let original = easyscanlate_settings::get(|s| s.clone());
@@ -2747,8 +2625,7 @@ mod tests {
         let _ = easyscanlate_settings::modify(|s| *s = original);
     }
 
-    /// The split control's face spells every backend the way
-    /// the legacy PanelBackend display did.
+    /// The split control's face spells every backend the way the legacy PanelBackend display did.
     #[test]
     fn inpaint_face_labels_match_legacy_backends() {
         use super::sections::inpaint_face_label;
@@ -2786,8 +2663,8 @@ mod tests {
         assert_eq!(normalize_angle(360.0), 0.0);
     }
 
-    /// SP-09: the disabled segment explains the missing face with the
-    /// legacy wording, including the stored auto-detected value.
+    /// SP-09: the disabled segment explains the missing face with the legacy wording, including the
+    /// stored auto-detected value.
     #[test]
     fn face_tooltips_match_the_legacy_wording() {
         assert_eq!(
@@ -2800,11 +2677,10 @@ mod tests {
         );
     }
 
-    /// SP-09 interaction: bundled faces gate the Bold/Italic segments.
-    /// Anime Ace has both faces but no BoldItalic, so it acts as an
-    /// exclusive switcher; augie ships only a regular face, so its
-    /// stored flags stay selected while the disabled segments ignore
-    /// clicks (legacy `handle_bold`/`handle_italic`).
+    /// SP-09 interaction: bundled faces gate the Bold/Italic segments. Anime Ace has both faces but
+    /// no BoldItalic, so it acts as an exclusive switcher; augie ships only a regular face, so its
+    /// stored flags stay selected while the disabled segments ignore clicks (legacy
+    /// `handle_bold`/`handle_italic`).
     #[gpui_kit::test]
     fn bold_italic_segments_gate_on_the_family_faces(cx: &mut TestAppContext) {
         let (model, _image, ids) = model_with_two_entries(cx);
@@ -2859,11 +2735,10 @@ mod tests {
         );
     }
 
-    /// SP-09 visual: each open picker row shapes its family name in
-    /// that family's own face (the closed field keeps the UI font).
-    /// The kit's searchable row hook makes this measurable: a preview
-    /// row is as wide as the family-shaped title, which the bundled
-    /// comic faces do not share with the UI font.
+    /// SP-09 visual: each open picker row shapes its family name in that family's own face (the
+    /// closed field keeps the UI font). The kit's searchable row hook makes this measurable: a
+    /// preview row is as wide as the family-shaped title, which the bundled comic faces do not
+    /// share with the UI font.
     #[gpui_kit::test]
     fn font_picker_rows_preview_each_family_in_its_own_face(cx: &mut TestAppContext) {
         let (model, _image, ids) = model_with_two_entries(cx);

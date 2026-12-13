@@ -1,31 +1,24 @@
-//! Window/tab close guard state machine and its dialogs
-//! (issue #123, plan section 3.3).
+//! Window/tab close guard state machine and its dialogs (issue #123, plan section 3.3).
 //!
-//! The shell owns one 'close_pending' (here: 'ClosePending').
-//! The platform close guard registered in 'AppShell::new'
-//! ('window.on_window_should_close') returns false whenever any
-//! tab is dirty and records a 'CloseRequest::Window'; per-tab
-//! closes (tab-bar X, Ctrl+W, Close Others, Close All) record
-//! the matching request instead of dropping work silently.
-//! One Root-hosted dialog (the Dialog primitive AlertDialog
-//! builds on, via 'window.open_dialog' - the settings-dialog
+//! The shell owns one 'close_pending' (here: 'ClosePending'). The platform close guard registered
+//! in 'AppShell::new' ('window.on_window_should_close') returns false whenever any tab is dirty and
+//! records a 'CloseRequest::Window'; per-tab closes (tab-bar X, Ctrl+W, Close Others, Close All)
+//! record the matching request instead of dropping work silently. One Root-hosted dialog (the
+//! Dialog primitive AlertDialog builds on, via 'window.open_dialog' - the settings-dialog
 //! precedent) names the dirty tabs and offers:
 //! - Save All: save every dirty target; only when all complete
-//!   clean does the close execute (window removal for Window,
-//!   tab removal otherwise). Any failure keeps the dialog open
-//!   with the error inline ('ClosePhase::Failed').
+//! clean does the close execute (window removal for Window, tab removal otherwise). Any failure
+//! keeps the dialog open with the error inline ('ClosePhase::Failed').
 //! - Close Without Saving: execute immediately;
-//!   'window.remove_window()' bypasses the guard by design
-//!   (guide window.md) once the user explicitly chose it.
+//! 'window.remove_window()' bypasses the guard by design (guide window.md) once the user explicitly
+//! chose it.
 //! - Cancel: clear the pending request; the guard's false
-//!   already cancelled the platform close.
+//! already cancelled the platform close.
 //!
-//! This module owns the pure state ('CloseRequest',
-//! 'ClosePhase', 'ClosePending', 'AutosavePrompt') and the two
-//! dialog builders; 'AppShell' (shell/mod.rs) owns the
-//! transitions, the save task, and the autosave lifecycle.
-//! Builders stay cheap/idempotent (dialog guide): they read
-//! current shell state on every rebuild and never spawn work.
+//! This module owns the pure state ('CloseRequest', 'ClosePhase', 'ClosePending', 'AutosavePrompt')
+//! and the two dialog builders; 'AppShell' (shell/mod.rs) owns the transitions, the save task, and
+//! the autosave lifecycle. Builders stay cheap/idempotent (dialog guide): they read current shell
+//! state on every rebuild and never spawn work.
 
 use std::path::PathBuf;
 
@@ -65,23 +58,20 @@ pub(crate) const AUTOSAVE_TIMESTAMP_SELECTOR: &str = "shell-autosave-timestamp";
 /// Debug selector wrapping the autosave prompt's consequence line.
 pub(crate) const AUTOSAVE_CONSEQUENCE_SELECTOR: &str = "shell-autosave-consequence";
 
-/// One blocked close: which dirty tabs block it, and what
-/// executes once they are saved or discarded.
+/// One blocked close: which dirty tabs block it, and what executes once they are saved or
+/// discarded.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CloseRequest {
-    /// Platform window close: every dirty tab blocks; on
-    /// confirm the window is removed.
+    /// Platform window close: every dirty tab blocks; on confirm the window is removed.
     Window { dirty: Vec<DocumentTabId> },
     /// One tab-bar/Ctrl+W close.
     Tab(DocumentTabId),
-    /// Close Others: every dirty tab except 'keep' blocks;
-    /// on confirm only 'keep' remains.
+    /// Close Others: every dirty tab except 'keep' blocks; on confirm only 'keep' remains.
     Others {
         keep: DocumentTabId,
         dirty: Vec<DocumentTabId>,
     },
-    /// Close All: every dirty tab blocks; on confirm all
-    /// tabs close and Home hosts.
+    /// Close All: every dirty tab blocks; on confirm all tabs close and Home hosts.
     All { dirty: Vec<DocumentTabId> },
 }
 
@@ -107,8 +97,8 @@ impl CloseRequest {
         matches!(self, CloseRequest::Window { .. })
     }
 
-    /// Drop targets that no longer exist; returns false when
-    /// nothing meaningful remains (the pending close clears).
+    /// Drop targets that no longer exist; returns false when nothing meaningful remains (the
+    /// pending close clears).
     pub(crate) fn retain_existing(&mut self, existing: &[DocumentTabId]) -> bool {
         match self {
             CloseRequest::Window { dirty } | CloseRequest::All { dirty } => {
@@ -138,15 +128,13 @@ pub(crate) enum ClosePhase {
     Failed(SharedString),
 }
 
-/// Shell-owned blocked-close state (plan section 3.3's
-/// 'close_pending: Option<CloseRequest>' plus the snapshot the
-/// dialog names and the phase it renders).
+/// Shell-owned blocked-close state (plan section 3.3's 'close_pending: Option<CloseRequest>' plus
+/// the snapshot the dialog names and the phase it renders).
 #[derive(Debug, Clone)]
 pub(crate) struct ClosePending {
     pub(crate) request: CloseRequest,
-    /// (tab id, display title) per dirty target, captured when
-    /// the close blocked - the dialog names these, and save
-    /// failures report against them.
+    /// (tab id, display title) per dirty target, captured when the close blocked - the dialog names
+    /// these, and save failures report against them.
     pub(crate) targets: Vec<(DocumentTabId, SharedString)>,
     pub(crate) phase: ClosePhase,
 }
@@ -165,8 +153,8 @@ impl ClosePending {
     }
 }
 
-/// First save failure formatted for the dialog's inline error
-/// ('{title}: {error}'), or None when every save succeeded.
+/// First save failure formatted for the dialog's inline error ('{title}: {error}'), or None when
+/// every save succeeded.
 pub(crate) fn first_save_error(failures: &[(SharedString, String)]) -> Option<String> {
     failures.first().map(|(title, error)| {
         if failures.len() > 1 {
@@ -177,18 +165,18 @@ pub(crate) fn first_save_error(failures: &[(SharedString, String)]) -> Option<St
     })
 }
 
-/// Pending autosave-recovery prompt (shell shows the dialog
-/// when a check finds a fresher backup - plan section 4.1).
+/// Pending autosave-recovery prompt (shell shows the dialog when a check finds a fresher backup -
+/// plan section 4.1).
 #[derive(Debug, Clone)]
 pub(crate) struct AutosavePrompt {
     pub(crate) tab_id: DocumentTabId,
-    /// Display title of the tab the backup belongs to; the prompt
-    /// asks 'Load autosave for "{title}"?' (legacy autosave.rs:73-75).
+    /// Display title of the tab the backup belongs to; the prompt asks 'Load autosave for
+    /// "{title}"?' (legacy autosave.rs:73-75).
     pub(crate) title: SharedString,
     pub(crate) dir: PathBuf,
     pub(crate) saved_at_display: SharedString,
-    /// Inline load-failure message; files are kept on failure
-    /// (legacy parity) so the user can retry or discard.
+    /// Inline load-failure message; files are kept on failure (legacy parity) so the user can retry
+    /// or discard.
     pub(crate) error: Option<SharedString>,
     /// A Load read is in flight; choices are inert meanwhile.
     pub(crate) loading: bool,
@@ -207,15 +195,13 @@ impl AutosavePrompt {
     }
 }
 
-/// Consequence line under the autosave timestamp (legacy
-/// autosave.rs:79-81, verbatim).
+/// Consequence line under the autosave timestamp (legacy autosave.rs:79-81, verbatim).
 pub(crate) const AUTOSAVE_CONSEQUENCE: &str =
     "Load restores the autosaved text and inpaint layers. Discard deletes the backup.";
 
-/// Question and found line for the autosave prompt (legacy
-/// autosave.rs:73-81): the question names the tab the backup
-/// belongs to, followed by the found timestamp; the load/discard
-/// consequence line follows in the body.
+/// Question and found line for the autosave prompt (legacy autosave.rs:73-81): the question names
+/// the tab the backup belongs to, followed by the found timestamp; the load/discard consequence
+/// line follows in the body.
 pub(crate) fn autosave_dialog_copy(prompt: &AutosavePrompt) -> (String, String) {
     (
         format!("Load autosave for \"{}\"?", prompt.title),
@@ -226,8 +212,7 @@ pub(crate) fn autosave_dialog_copy(prompt: &AutosavePrompt) -> (String, String) 
     )
 }
 
-/// Consequence line under the dirty-close question (legacy
-/// confirm_close.rs:77-79, verbatim).
+/// Consequence line under the dirty-close question (legacy confirm_close.rs:77-79, verbatim).
 pub(crate) const CLOSE_CONSEQUENCE: &str = "Your changes will be lost if you don't save them.";
 
 /// Debug selector for the Nth per-tab row in the close dialog's listing.
@@ -235,9 +220,8 @@ pub(crate) fn close_tab_row_selector(index: usize) -> String {
     format!("{CLOSE_TAB_ROW_SELECTOR_PREFIX}-{index}")
 }
 
-/// Title and per-tab rows for the dirty-close dialog (legacy
-/// confirm_close.rs:74-79): one quoted tab name in the question when
-/// exactly one target blocks the close, a count plus one quoted row
+/// Title and per-tab rows for the dirty-close dialog (legacy confirm_close.rs:74-79): one quoted
+/// tab name in the question when exactly one target blocks the close, a count plus one quoted row
 /// per tab when several do. The consequence line goes under both.
 pub(crate) fn close_dialog_copy(pending: &ClosePending) -> (String, Vec<String>) {
     if pending.targets.len() == 1 {
@@ -264,11 +248,9 @@ fn pending_of(shell: &Entity<AppShell>, cx: &App) -> Option<ClosePending> {
     shell.read(cx).close_pending().cloned()
 }
 
-/// Open the dirty-close confirm dialog on the window's Root
-/// layer. The builder re-reads shell state on every rebuild
-/// (titles, phase, inline error) so a failed Save All updates
-/// the copy in place; buttons dispatch back to the shell
-/// entity, which owns every transition.
+/// Open the dirty-close confirm dialog on the window's Root layer. The builder re-reads shell state
+/// on every rebuild (titles, phase, inline error) so a failed Save All updates the copy in place;
+/// buttons dispatch back to the shell entity, which owns every transition.
 pub(crate) fn show_close_dialog(
     window: &mut Window,
     cx: &mut App,
@@ -386,10 +368,9 @@ pub(crate) fn show_close_dialog(
     })
 }
 
-/// Open the autosave-recovery prompt on the window's Root
-/// layer. Load merges the backup (dirty, files kept until the
-/// next manual save); Discard deletes it; Later/Escape/overlay
-/// dismisses without deleting (legacy parity).
+/// Open the autosave-recovery prompt on the window's Root layer. Load merges the backup (dirty,
+/// files kept until the next manual save); Discard deletes it; Later/Escape/overlay dismisses
+/// without deleting (legacy parity).
 pub(crate) fn show_autosave_dialog(
     window: &mut Window,
     cx: &mut App,

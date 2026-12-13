@@ -1,94 +1,65 @@
-//! Styling defaults and preset settings (issue #114, plan
-//! section 8.5; legacy parity: the editor styling panel's
-//! fields in ui/src/panel/styling.rs and its preset grid,
-//! plus the settings crate's persisted preset store).
+//! Styling defaults and preset settings (issue #114, plan section 8.5; legacy parity: the editor
+//! styling panel's fields in ui/src/panel/styling.rs and its preset grid, plus the settings crate's
+//! persisted preset store).
 //!
-//! What "styling defaults" are in current code (verified
-//! against settings/src/lib.rs and model/src/style.rs):
-//! there is no standalone persisted default-style field in
-//! 'Settings'. A style is persisted only as the preset
-//! slots in 'Settings::style_presets'
-//! ('StylePresets': a 'Vec<Option<EntryStyle>>', five
-//! filled built-ins plus three empty slots at factory
-//! defaults), while entries with no stored override fall
-//! back to 'EntryStyle::default()' in the model. Slot 0 of
-//! the factory preset list is exactly that default style.
-//! ('Settings::auto_style_detect' is styling-adjacent but
-//! is the General tab's switch, #111; it is not duplicated
-//! here.)
+//! What "styling defaults" are in current code (verified against settings/src/lib.rs and
+//! model/src/style.rs): there is no standalone persisted default-style field in 'Settings'. A style
+//! is persisted only as the preset slots in 'Settings::style_presets' ('StylePresets': a
+//! 'Vec<Option<EntryStyle>>', five filled built-ins plus three empty slots at factory defaults),
+//! while entries with no stored override fall back to 'EntryStyle::default()' in the model. Slot 0
+//! of the factory preset list is exactly that default style. ('Settings::auto_style_detect' is
+//! styling-adjacent but is the General tab's switch, #111; it is not duplicated here.)
 //!
-//! This tab therefore edits the selected preset slot: the
-//! retained entity holds a tab-local working copy of the
-//! slot's 'EntryStyle' (or 'EntryStyle::default()' for an
-//! empty slot), every control commits one field of that
-//! copy, and the copy is written back to the same slot
-//! through the one foreground write helper
-//! ('write_settings', #119/P3-16: persist,
-//! revision bump, notify/emit exactly once). Editing an
-//! empty slot fills it. Only the edited field mutates, so
-//! untouched fields of the stored preset -- including the
-//! gradient fields below -- round-trip verbatim. The
-//! registry descriptors are static search metadata only
-//! (#302); the entity's controls render and edit the default
-//! preset (slot 0, falling back to 'EntryStyle::default()'
-//! when slot 0 is empty), the slot the factory ships as the
-//! default style.
+//! This tab therefore edits the selected preset slot: the retained entity holds a tab-local working
+//! copy of the slot's 'EntryStyle' (or 'EntryStyle::default()' for an empty slot), every control
+//! commits one field of that copy, and the copy is written back to the same slot through the one
+//! foreground write helper ('write_settings', #119/P3-16: persist, revision bump, notify/emit
+//! exactly once). Editing an empty slot fills it. Only the edited field mutates, so untouched
+//! fields of the stored preset -- including the gradient fields below -- round-trip verbatim. The
+//! registry descriptors are static search metadata only (#302); the entity's controls render and
+//! edit the default preset (slot 0, falling back to 'EntryStyle::default()' when slot 0 is empty),
+//! the slot the factory ships as the default style.
 //!
-//! Fields ported (legacy panel sections): font, alignment,
-//! case, auto-size, bold/italic, size, line height, letter
-//! spacing, fill (text) color or gradient, stroke color or
-//! gradient + width, background color or gradient + corner
-//! radius, and shadow enabled/color/direction/distance/
-//! feather. Commit clamps match the legacy handlers in
-//! src/app/styling.rs and the legacy panel ranges.
+//! Fields ported (legacy panel sections): font, alignment, case, auto-size, bold/italic, size, line
+//! height, letter spacing, fill (text) color or gradient, stroke color or gradient + width,
+//! background color or gradient + corner radius, and shadow enabled/color/direction/distance/
+//! feather. Commit clamps match the legacy handlers in src/app/styling.rs and the legacy panel
+//! ranges.
 //!
 //! Control parity with the Iced editor panel (ST-18):
 //! - Every color is a swatch + full picker (kit ColorPicker
-//!   popover) plus the validated hex entry.
+//! popover) plus the validated hex entry.
 //! - Fill, stroke and background have a Gradient switch and
-//!   start/end picker fields with the angle, so a gradient
-//!   preset edits and displays its gradient instead of the
-//!   unused solid colour. Solid values round-trip untouched
-//!   while the gradient is on, and the Shadow stays
-//!   solid-only (legacy parity).
+//! start/end picker fields with the angle, so a gradient preset edits and displays its gradient
+//! instead of the unused solid colour. Solid values round-trip untouched while the gradient is on,
+//! and the Shadow stays solid-only (legacy parity).
 //! - The font picker lists Featured bundled families and all
-//!   installed system families, previewing every family row
-//!   in its own face; a stored family missing from the live
-//!   list stays selectable.
+//! installed system families, previewing every family row in its own face; a stored family missing
+//! from the live list stays selectable.
 //! - Bold/Italic are gated on the bundled family's faces
-//!   (cosmic-text's database, the face inventory the
-//!   renderer uses) and act as an exclusive switcher when
-//!   the family has Bold + Italic but no BoldItalic face.
-//!   System families report full support optimistically:
-//!   GPUI's text system exposes family names but no face
-//!   inventory, so their missing faces cannot be detected
-//!   (recorded as an accepted deviation in the P8 audit).
+//! (cosmic-text's database, the face inventory the renderer uses) and act as an exclusive switcher
+//! when the family has Bold + Italic but no BoldItalic face. System families report full support
+//! optimistically: GPUI's text system exposes family names but no face inventory, so their missing
+//! faces cannot be detected (recorded as an accepted deviation in the P8 audit).
 //! - Alignment and case are four- and two-way segmented
-//!   buttons; presets render as swatch tiles (solid or
-//!   gradient bubble with the preset's "Aa") instead of a
-//!   dropdown.
+//! buttons; presets render as swatch tiles (solid or gradient bubble with the preset's "Aa")
+//! instead of a dropdown.
 //!
 //! Boundaries (not this tab):
 //! - Per-entry styling (applying a style to a selected
-//!   entry) is the editor panel, out of scope here.
+//! entry) is the editor panel, out of scope here.
 //! - Presets have no name in the domain type ('EntryStyle'
-//!   has no name field and 'StylePresets' stores unnamed
-//!   slots), so the legacy rename-less slot model ports
-//!   as-is: slots are labelled "Preset N" (derived), and
-//!   editing a slot is its replace operation. "Rename"
-//!   has no persisted backing to port.
+//! has no name field and 'StylePresets' stores unnamed slots), so the legacy rename-less slot model
+//! ports as-is: slots are labelled "Preset N" (derived), and editing a slot is its replace
+//! operation. "Rename" has no persisted backing to port.
 //!
-//! Navigation mapping (the decision #110 left to #114):
-//! the legacy settings sidebar has no Styling entry and
-//! Appearance is owned by the General module (#111), so
-//! this module stays registered by id with no navigation
-//! tab of its own ('navigation_tabs' remains empty; the
-//! registry's first-wins dispatch is unchanged). Because
-//! the fields still need a reachable home, 'SettingsView'
-//! renders this entity as a section on the Appearance page
-//! below the General entity, and descriptor home tab is
-//! therefore 'SettingsTab::Appearance'. No sidebar entry
-//! is invented and no Appearance field is duplicated.
+//! Navigation mapping (the decision #110 left to #114): the legacy settings sidebar has no Styling
+//! entry and Appearance is owned by the General module (#111), so this module stays registered by
+//! id with no navigation tab of its own ('navigation_tabs' remains empty; the registry's first-wins
+//! dispatch is unchanged). Because the fields still need a reachable home, 'SettingsView' renders
+//! this entity as a section on the Appearance page below the General entity, and descriptor home
+//! tab is therefore 'SettingsTab::Appearance'. No sidebar entry is invented and no Appearance field
+//! is duplicated.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
@@ -130,15 +101,12 @@ pub(crate) const TAB_TITLE: &str = "Styling";
 /// Section subtitle.
 pub(crate) const TAB_SUBTITLE: &str = "Defaults for new text entries and your style presets";
 
-/// Width of the select/number/color controls (OCR tab
-/// precedent: a named constant, not a raw layout value
-/// scattered through render).
+/// Width of the select/number/color controls (OCR tab precedent: a named constant, not a raw layout
+/// value scattered through render).
 const CONTROL_WIDTH: Pixels = px(176.);
 
-/// The eight numeric style fields. The persisted
-/// representation is the preset slot's 'EntryStyle'; this
-/// enum is only the tab-local dispatch for reading,
-/// writing, stepping, and bounds.
+/// The eight numeric style fields. The persisted representation is the preset slot's 'EntryStyle';
+/// this enum is only the tab-local dispatch for reading, writing, stepping, and bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NumberField {
     FontSize,
@@ -170,8 +138,7 @@ impl NumberField {
         Self::ShadowBlur,
     ];
 
-    /// Legacy panel step (src/app/styling.rs handlers and
-    /// ui/src/panel/styling.rs ranges).
+    /// Legacy panel step (src/app/styling.rs handlers and ui/src/panel/styling.rs ranges).
     fn step(self) -> f64 {
         match self {
             Self::FontSize
@@ -187,11 +154,9 @@ impl NumberField {
         }
     }
 
-    /// Legacy commit bounds: panel ranges clamped by the
-    /// handlers ('font_size.max(1.0)', line-height clamp,
-    /// letter-spacing clamp, stroke/radius '.max(0.0)'
-    /// with the panel's 50/100 maxima, shadow distance
-    /// 0..=50, shadow blur 0..=20, angle normalized).
+    /// Legacy commit bounds: panel ranges clamped by the handlers ('font_size.max(1.0)',
+    /// line-height clamp, letter-spacing clamp, stroke/radius '.max(0.0)' with the panel's 50/100
+    /// maxima, shadow distance 0..=50, shadow blur 0..=20, angle normalized).
     fn bounds(self) -> (f32, f32) {
         match self {
             Self::FontSize => (1.0, 500.0),
@@ -242,15 +207,15 @@ impl NumberField {
         }
     }
 
-    /// Placeholder text: the 'EntryStyle::default()' value
-    /// (pinned against the model default by tests).
+    /// Placeholder text: the 'EntryStyle::default()' value (pinned against the model default by
+    /// tests).
     fn placeholder(self) -> String {
         format_number_value(self.value(&EntryStyle::default()))
     }
 }
 
-/// The four color fields. Text, stroke and background carry a
-/// two-stop gradient mode; shadows are solid-only.
+/// The four color fields. Text, stroke and background carry a two-stop gradient mode; shadows are
+/// solid-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ColorField {
     Text,
@@ -263,8 +228,7 @@ impl ColorField {
     /// Every color field, in render order.
     const ALL: [Self; 4] = [Self::Text, Self::Stroke, Self::Bg, Self::Shadow];
 
-    /// The gradient-capable fields, in render order
-    /// (shadows are solid-only, legacy parity).
+    /// The gradient-capable fields, in render order (shadows are solid-only, legacy parity).
     const GRADIENT: [Self; 3] = [Self::Text, Self::Stroke, Self::Bg];
 
     /// Stable id fragment for debug selectors and control ids.
@@ -380,8 +344,8 @@ impl GradientStop {
     const ALL: [Self; 2] = [Self::Start, Self::End];
 }
 
-/// The value a retained color picker edits: a solid field
-/// or one gradient stop of a gradient-capable field.
+/// The value a retained color picker edits: a solid field or one gradient stop of a
+/// gradient-capable field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PickerTarget {
     Solid(ColorField),
@@ -427,9 +391,8 @@ fn hsla_to_rgba(color: Hsla) -> [u8; 4] {
     ]
 }
 
-/// Canonical display text for a style number: integers
-/// without a fraction, everything else via the f32
-/// shortest form the legacy handlers persisted.
+/// Canonical display text for a style number: integers without a fraction, everything else via the
+/// f32 shortest form the legacy handlers persisted.
 fn format_number_value(value: f32) -> String {
     if value.fract() == 0.0 && value.is_finite() && value.abs() < 1_000_000_000.0 {
         format!("{}", value as i64)
@@ -438,9 +401,8 @@ fn format_number_value(value: f32) -> String {
     }
 }
 
-/// Parse-on-commit for one numeric field: trimmed finite
-/// f32, clamped (angle normalized) to the legacy bounds.
-/// 'None' means unparseable: write nothing, revert.
+/// Parse-on-commit for one numeric field: trimmed finite f32, clamped (angle normalized) to the
+/// legacy bounds. 'None' means unparseable: write nothing, revert.
 fn canonical_number(field: NumberField, raw: &str) -> Option<f32> {
     let parsed: f32 = raw.trim().parse().ok()?;
     if !parsed.is_finite() {
@@ -459,17 +421,14 @@ fn canonical_number(field: NumberField, raw: &str) -> Option<f32> {
     Some(parsed.clamp(min, max))
 }
 
-/// Parse-on-commit for a color field through the domain
-/// hex parser: any accepted spelling (short/long hex,
-/// optional '#', or the "None" transparent sentinel)
-/// becomes canonical RGBA bytes.
+/// Parse-on-commit for a color field through the domain hex parser: any accepted spelling
+/// (short/long hex, optional '#', or the "None" transparent sentinel) becomes canonical RGBA bytes.
 fn canonical_color(raw: &str) -> Option<[u8; 4]> {
     parse_hex_rgba(raw)
 }
 
-/// The stored caps mode as offered by the picker: the
-/// legacy 'SmallCaps' value renders as uppercase, so it
-/// displays (and re-commits) as 'AllCaps' (model parity).
+/// The stored caps mode as offered by the picker: the legacy 'SmallCaps' value renders as
+/// uppercase, so it displays (and re-commits) as 'AllCaps' (model parity).
 fn effective_caps(caps: easyscanlate_model::CapsMode) -> easyscanlate_model::CapsMode {
     match caps {
         easyscanlate_model::CapsMode::SmallCaps => easyscanlate_model::CapsMode::AllCaps,
@@ -477,9 +436,8 @@ fn effective_caps(caps: easyscanlate_model::CapsMode) -> easyscanlate_model::Cap
     }
 }
 
-/// All font families the text system can resolve, with the
-/// bundled families guaranteed present (they are registered
-/// before the first window).
+/// All font families the text system can resolve, with the bundled families guaranteed present
+/// (they are registered before the first window).
 fn installed_font_families(cx: &App) -> Vec<String> {
     let mut families = cx.text_system().all_font_names();
     for bundled in BUNDLED_FONTS {
@@ -495,12 +453,10 @@ fn installed_font_families(cx: &App) -> Vec<String> {
     families
 }
 
-/// Picker items: the Featured group in bundled order, then
-/// All fonts deduped against it. A stored family missing
-/// from the live list (not yet loaded, or removed from the
-/// system) stays selectable in All fonts. Group headers are
-/// non-interactive rows; every family row previews in its
-/// own face through the item trait's row renderer.
+/// Picker items: the Featured group in bundled order, then All fonts deduped against it. A stored
+/// family missing from the live list (not yet loaded, or removed from the system) stays selectable
+/// in All fonts. Group headers are non-interactive rows; every family row previews in its own face
+/// through the item trait's row renderer.
 fn font_items(installed: &[String], current: Option<&str>) -> Vec<FontOption> {
     let (featured_ix, rest_ix) = partition_featured_fonts(installed);
     let mut featured: Vec<String> = featured_ix
@@ -535,9 +491,8 @@ fn font_items(installed: &[String], current: Option<&str>) -> Vec<FontOption> {
     items
 }
 
-/// The family the picker displays for a style: the stored
-/// family, or the model default when unset (the model's
-/// 'None' means "app default overlay font").
+/// The family the picker displays for a style: the stored family, or the model default when unset
+/// (the model's 'None' means "app default overlay font").
 fn display_font_family(style: &EntryStyle) -> String {
     match style.font_family.as_deref().map(str::trim) {
         Some(family) if !family.is_empty() => family.to_string(),
@@ -545,15 +500,14 @@ fn display_font_family(style: &EntryStyle) -> String {
     }
 }
 
-/// Face availability for the family the style actually renders in
-/// (an unset family resolves to the model default).
+/// Face availability for the family the style actually renders in (an unset family resolves to the
+/// model default).
 fn style_font_support(style: &EntryStyle) -> FontSupport {
     let family = display_font_family(style);
     font_support(Some(family.as_str()))
 }
 
-/// Derived slot label. Presets are unnamed in the domain
-/// type, so the slot number is the name.
+/// Derived slot label. Presets are unnamed in the domain type, so the slot number is the name.
 fn preset_label(index: usize, filled: bool) -> String {
     if filled {
         format!("Preset {}", index + 1)
@@ -562,8 +516,8 @@ fn preset_label(index: usize, filled: bool) -> String {
     }
 }
 
-/// One font dropdown row: a non-selectable group header or
-/// a family whose row previews in its own face.
+/// One font dropdown row: a non-selectable group header or a family whose row previews in its own
+/// face.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FontOption {
     family: String,
@@ -585,8 +539,7 @@ impl FontOption {
         }
     }
 
-    /// The dropdown row: a muted group header, or the family name
-    /// previewed in its own face.
+    /// The dropdown row: a muted group header, or the family name previewed in its own face.
     fn row(&self, cx: &App) -> gpui_kit::Div {
         if self.header {
             div()
@@ -638,10 +591,9 @@ impl SearchableListItem for FontOption {
     }
 }
 
-/// Field descriptors owned by this tab, in render order
-/// (typography, fill/stroke, background, shadow, presets).
-/// Home tab is Appearance: 'SettingsView' hosts this
-/// section on the Appearance page (see module docs).
+/// Field descriptors owned by this tab, in render order (typography, fill/stroke, background,
+/// shadow, presets). Home tab is Appearance: 'SettingsView' hosts this section on the Appearance
+/// page (see module docs).
 pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
     FieldDescriptor {
         id: "style_font_family",
@@ -1059,9 +1011,8 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
     },
 ];
 
-/// Create one numeric field's retained InputState,
-/// seeded with its working value and configured with the
-/// field stepper/bounds.
+/// Create one numeric field's retained InputState, seeded with its working value and configured
+/// with the field stepper/bounds.
 fn number_input(
     window: &mut Window,
     cx: &mut Context<StylingTab>,
@@ -1079,8 +1030,8 @@ fn number_input(
     })
 }
 
-/// Create one color field's retained InputState, seeded
-/// with the canonical hex text for its RGBA bytes.
+/// Create one color field's retained InputState, seeded with the canonical hex text for its RGBA
+/// bytes.
 fn color_input(
     window: &mut Window,
     cx: &mut Context<StylingTab>,
@@ -1094,8 +1045,8 @@ fn color_input(
     })
 }
 
-/// Create one retained color picker for a solid field or gradient
-/// stop, seeded with the working copy's current bytes.
+/// Create one retained color picker for a solid field or gradient stop, seeded with the working
+/// copy's current bytes.
 fn color_picker(
     window: &mut Window,
     cx: &mut Context<StylingTab>,
@@ -1110,21 +1061,18 @@ fn input_is_focused(input: &Entity<InputState>, window: &mut Window, cx: &App) -
     input.read(cx).focus_handle(cx).is_focused(window)
 }
 
-/// Retained Styling section entity: the preset/font/
-/// alignment/case selects, eight number inputs, four hex
-/// color inputs, and the working style copy they edit.
-/// Created once by 'SettingsView'; rendering only reads
-/// the handles and the working copy.
+/// Retained Styling section entity: the preset/font/ alignment/case selects, eight number inputs,
+/// four hex color inputs, and the working style copy they edit. Created once by 'SettingsView';
+/// rendering only reads the handles and the working copy.
 pub(crate) struct StylingTab {
     settings: Entity<SettingsState>,
-    /// Tab-local working copy of the selected slot's
-    /// style (or the model default for an empty slot).
+    /// Tab-local working copy of the selected slot's style (or the model default for an empty
+    /// slot).
     working: EntryStyle,
-    /// Selected preset slot index (tab-local; the stored
-    /// format persists no selection).
+    /// Selected preset slot index (tab-local; the stored format persists no selection).
     selected_preset: usize,
-    /// Global-search filter (#355); `None` renders the full
-    /// section, `Some(query)` only the matching cards.
+    /// Global-search filter (#355); `None` renders the full section, `Some(query)` only the
+    /// matching cards.
     search_filter: Option<String>,
     font_select: Entity<SelectState<SearchableVec<FontOption>>>,
     /// Retained pickers for every solid color and gradient stop.
@@ -1144,17 +1092,15 @@ pub(crate) struct StylingTab {
     stroke_color_input: Entity<InputState>,
     bg_color_input: Entity<InputState>,
     shadow_color_input: Entity<InputState>,
-    /// Font families currently loaded into the select
-    /// (rebuilt when a custom family appears).
+    /// Font families currently loaded into the select (rebuilt when a custom family appears).
     installed_fonts: Vec<String>,
     write_error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl StylingTab {
-    /// Create the section once, seeding every control
-    /// from preset slot 0 (the default preset) of the
-    /// shell-owned settings snapshot.
+    /// Create the section once, seeding every control from preset slot 0 (the default preset) of
+    /// the shell-owned settings snapshot.
     pub(crate) fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1340,22 +1286,20 @@ impl StylingTab {
         }
     }
 
-    /// The shell-owned settings entity this section
-    /// commits through.
+    /// The shell-owned settings entity this section commits through.
     #[cfg(test)]
     pub(crate) fn settings(&self) -> &Entity<SettingsState> {
         &self.settings
     }
 
-    /// Apply the global-search filter (#355) before a render.
-    /// Notify-free by design: the owning SettingsView renders
-    /// this entity in the same frame.
+    /// Apply the global-search filter (#355) before a render. Notify-free by design: the owning
+    /// SettingsView renders this entity in the same frame.
     pub(crate) fn set_search_filter(&mut self, query: Option<String>) {
         self.search_filter = query;
     }
 
-    /// Whether at least one of `ids` survives the active
-    /// search filter; without one every card stays visible.
+    /// Whether at least one of `ids` survives the active search filter; without one every card
+    /// stays visible.
     fn search_matches(&self, ids: &[&str]) -> bool {
         match &self.search_filter {
             Some(query) => any_field_matches(ids, query),
@@ -1408,12 +1352,9 @@ impl StylingTab {
         }
     }
 
-    /// Persist the working copy into the selected slot
-    /// through the settings write helper (#119): one call
-    /// persists once and notifies/emits once. Returns
-    /// whether the write persisted (an unchanged persisted
-    /// form counts as persisted: the copy already matches
-    /// the store).
+    /// Persist the working copy into the selected slot through the settings write helper (#119):
+    /// one call persists once and notifies/emits once. Returns whether the write persisted (an
+    /// unchanged persisted form counts as persisted: the copy already matches the store).
     fn persist_working(&mut self, cx: &mut Context<Self>) -> bool {
         let index = self.selected_preset;
         let style = self.working.clone();
@@ -1432,11 +1373,9 @@ impl StylingTab {
         }
     }
 
-    /// Mutate the working copy and persist it to the
-    /// selected slot, restoring the previous copy when
-    /// the write fails (the entity never claims a change
-    /// the store did not accept). A mutation that leaves
-    /// the copy unchanged writes nothing.
+    /// Mutate the working copy and persist it to the selected slot, restoring the previous copy
+    /// when the write fails (the entity never claims a change the store did not accept). A mutation
+    /// that leaves the copy unchanged writes nothing.
     fn apply_working(
         &mut self,
         cx: &mut Context<Self>,
@@ -1456,8 +1395,7 @@ impl StylingTab {
         }
     }
 
-    /// Set an input's text without committing (the
-    /// resulting Change event is ignored by the commit
+    /// Set an input's text without committing (the resulting Change event is ignored by the commit
     /// subscriptions, so this cannot loop).
     fn set_input_text(
         &self,
@@ -1469,9 +1407,8 @@ impl StylingTab {
         input.update(cx, |state, cx| state.set_value(text, window, cx));
     }
 
-    /// Rebuild the font select items when 'family' is not
-    /// among them (a custom family from a stored preset),
-    /// so the selection can always be shown truthfully.
+    /// Rebuild the font select items when 'family' is not among them (a custom family from a stored
+    /// preset), so the selection can always be shown truthfully.
     fn ensure_font_options(&mut self, window: &mut Window, cx: &mut Context<Self>, family: &str) {
         if self
             .installed_fonts
@@ -1512,11 +1449,9 @@ impl StylingTab {
         }
     }
 
-    /// Reseed every retained control from the working
-    /// copy. With 'force', every text is overwritten
-    /// (preset switches); without it, a focused text
-    /// input keeps its in-progress draft (the settings
-    /// sync path; blur commits the draft afterwards).
+    /// Reseed every retained control from the working copy. With 'force', every text is overwritten
+    /// (preset switches); without it, a focused text input keeps its in-progress draft (the
+    /// settings sync path; blur commits the draft afterwards).
     fn seed_controls(&mut self, window: &mut Window, cx: &mut Context<Self>, force: bool) {
         let display_family = display_font_family(&self.working);
         self.ensure_font_options(window, cx, &display_family);
@@ -1557,12 +1492,9 @@ impl StylingTab {
         self.seed_pickers(window, cx);
     }
 
-    /// Reload the working copy and controls from the
-    /// stored presets after an external 'Changed' (the
-    /// editor panel writes presets too). Programmatic
-    /// sets emit no Confirm/commit events, so this
-    /// cannot loop into writes; focused inputs keep
-    /// their draft text.
+    /// Reload the working copy and controls from the stored presets after an external 'Changed'
+    /// (the editor panel writes presets too). Programmatic sets emit no Confirm/commit events, so
+    /// this cannot loop into writes; focused inputs keep their draft text.
     fn sync_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let slots: Vec<Option<EntryStyle>> = self
             .settings
@@ -1588,10 +1520,9 @@ impl StylingTab {
         cx.notify();
     }
 
-    /// Select a preset slot (Confirm handler and test
-    /// seam): load its style (or the model default for an
-    /// empty slot) and reseed every control. Selection is
-    /// tab-local state; nothing is persisted.
+    /// Select a preset slot (Confirm handler and test seam): load its style (or the model default
+    /// for an empty slot) and reseed every control. Selection is tab-local state; nothing is
+    /// persisted.
     pub(crate) fn select_preset(
         &mut self,
         index: usize,
@@ -1613,10 +1544,8 @@ impl StylingTab {
         cx.notify();
     }
 
-    /// Add the working style as a new preset (button
-    /// handler and test seam): fills the first empty
-    /// slot or appends, then selects the new slot. One
-    /// persisted write.
+    /// Add the working style as a new preset (button handler and test seam): fills the first empty
+    /// slot or appends, then selects the new slot. One persisted write.
     pub(crate) fn add_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let target = {
             let slots = self.settings.read(cx).settings().style_presets.as_slice();
@@ -1643,11 +1572,9 @@ impl StylingTab {
         }
     }
 
-    /// Remove the selected preset (button handler and
-    /// test seam): empties the slot and resets the
-    /// working copy to the model default. Removing an
-    /// already-empty slot writes nothing. One persisted
-    /// write when a preset was present.
+    /// Remove the selected preset (button handler and test seam): empties the slot and resets the
+    /// working copy to the model default. Removing an already-empty slot writes nothing. One
+    /// persisted write when a preset was present.
     pub(crate) fn remove_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let filled = {
             let slots = self.settings.read(cx).settings().style_presets.as_slice();
@@ -1677,9 +1604,8 @@ impl StylingTab {
         }
     }
 
-    /// Font select handler: persist the chosen family
-    /// into the selected slot; on failure the select is
-    /// put back on the stored family.
+    /// Font select handler: persist the chosen family into the selected slot; on failure the select
+    /// is put back on the stored family.
     pub(crate) fn select_font(
         &mut self,
         family: String,
@@ -1709,9 +1635,8 @@ impl StylingTab {
         self.apply_working(cx, |style| style.text_align = align)
     }
 
-    /// Case segmented handler (see 'select_font'). The
-    /// legacy stored 'SmallCaps' re-commits as 'AllCaps'
-    /// when the user picks a case (see 'effective_caps').
+    /// Case segmented handler (see 'select_font'). The legacy stored 'SmallCaps' re-commits as
+    /// 'AllCaps' when the user picks a case (see 'effective_caps').
     pub(crate) fn select_caps(
         &mut self,
         caps: CapsMode,
@@ -1726,8 +1651,8 @@ impl StylingTab {
         self.apply_working(cx, |style| style.auto_size = value)
     }
 
-    /// Bold switch handler. Families with Bold + Italic but no
-    /// combined BoldItalic face act as an exclusive switcher.
+    /// Bold switch handler. Families with Bold + Italic but no combined BoldItalic face act as an
+    /// exclusive switcher.
     pub(crate) fn set_bold(&mut self, value: bool, cx: &mut Context<Self>) -> bool {
         let clear_italic = value && style_font_support(&self.working).is_exclusive();
         self.apply_working(cx, |style| {
@@ -1759,9 +1684,8 @@ impl StylingTab {
         self.apply_working(cx, |style| field.set_gradient(style, enabled))
     }
 
-    /// Apply a picked color to a solid field or gradient stop and
-    /// persist it once. A failed write resets the picker to the
-    /// stored value so the control never claims the change.
+    /// Apply a picked color to a solid field or gradient stop and persist it once. A failed write
+    /// resets the picker to the stored value so the control never claims the change.
     fn apply_picker_color(
         &mut self,
         target: PickerTarget,
@@ -1790,11 +1714,9 @@ impl StylingTab {
         self.apply_working(cx, |style| style.shadow_enabled = value)
     }
 
-    /// Commit one numeric field (Blur/Enter handler and
-    /// test seam): parse and clamp the in-progress text,
-    /// persist a changed value exactly once, and normalize
-    /// the display to the canonical (or, when
-    /// unparseable, reverted working) string.
+    /// Commit one numeric field (Blur/Enter handler and test seam): parse and clamp the in-progress
+    /// text, persist a changed value exactly once, and normalize the display to the canonical (or,
+    /// when unparseable, reverted working) string.
     pub(crate) fn commit_number(
         &mut self,
         field: NumberField,
@@ -1830,11 +1752,9 @@ impl StylingTab {
         }
     }
 
-    /// Commit one color field (Blur/Enter handler and
-    /// test seam): parse through the domain hex parser,
-    /// persist changed bytes exactly once, normalize the
-    /// display to the canonical hex (or revert when
-    /// unparseable).
+    /// Commit one color field (Blur/Enter handler and test seam): parse through the domain hex
+    /// parser, persist changed bytes exactly once, normalize the display to the canonical hex (or
+    /// revert when unparseable).
     pub(crate) fn commit_color(
         &mut self,
         field: ColorField,
@@ -1993,8 +1913,7 @@ impl StylingTab {
             }))
     }
 
-    /// One select row: label + helper with the select on
-    /// the right (OCR-tab precedent).
+    /// One select row: label + helper with the select on the right (OCR-tab precedent).
     fn select_row(
         &self,
         cx: &mut Context<Self>,
@@ -2022,8 +1941,7 @@ impl StylingTab {
             )
     }
 
-    /// One numeric row: label + helper with the
-    /// NumberInput on the right.
+    /// One numeric row: label + helper with the NumberInput on the right.
     fn number_row(&self, field: NumberField, cx: &mut Context<Self>) -> impl IntoElement {
         let (label, helper) = match field {
             NumberField::FontSize => (
@@ -2092,12 +2010,10 @@ impl StylingTab {
             )
     }
 
-    /// One color row: label + helper, a swatch picker with the
-    /// editable hex field (or the gradient preview while a gradient
-    /// is on), and, for gradient-capable fields, the Gradient switch
-    /// plus the stop/angle editor. The solid value is preserved and
-    /// hidden while the gradient is active, so a gradient preset no
-    /// longer displays its unused solid colour.
+    /// One color row: label + helper, a swatch picker with the editable hex field (or the gradient
+    /// preview while a gradient is on), and, for gradient-capable fields, the Gradient switch plus
+    /// the stop/angle editor. The solid value is preserved and hidden while the gradient is active,
+    /// so a gradient preset no longer displays its unused solid colour.
     fn color_row(&self, field: ColorField, cx: &mut Context<Self>) -> impl IntoElement {
         let (label, helper) = match field {
             ColorField::Text => (
@@ -2199,8 +2115,7 @@ impl StylingTab {
         root
     }
 
-    /// The two-stop gradient preview strip (start -> end at the
-    /// stored angle).
+    /// The two-stop gradient preview strip (start -> end at the stored angle).
     fn gradient_swatch(&self, field: ColorField, cx: &App) -> impl IntoElement {
         let start = field.gradient_stop(&self.working, GradientStop::Start);
         let end = field.gradient_stop(&self.working, GradientStop::End);
@@ -2281,9 +2196,9 @@ impl StylingTab {
             )
     }
 
-    /// One preset swatch: the slot's bubble (solid or gradient) with
-    /// "Aa" in its text colour, outlined when selected. Clicking
-    /// selects the slot for editing (it does not apply it to entries).
+    /// One preset swatch: the slot's bubble (solid or gradient) with "Aa" in its text colour,
+    /// outlined when selected. Clicking selects the slot for editing (it does not apply it to
+    /// entries).
     fn preset_tile(
         &self,
         index: usize,

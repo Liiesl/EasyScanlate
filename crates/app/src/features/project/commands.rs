@@ -1,46 +1,31 @@
-//! ProjectEditor commands: the GPUI Actions owned by the project
-//! feature (issue #124, plan section 5.2; guide: action.md,
-//! keybinding.md).
+//! ProjectEditor commands: the GPUI Actions owned by the project feature (issue
+//! #124, plan section 5.2; guide: action.md, keybinding.md).
 //!
-//! One logical command is modelled once as a typed Action. The
-//! same value is dispatched by a key binding (registered in
-//! bind_keys under the ProjectEditor key context, before any
-//! menu is built), by a menu item (shell/menus.rs), and by
-//! toolbar/panel buttons (P4-11); the button/menu callbacks
-//! dispatch through the editor retained focus handle so they
-//! reach exactly this handler. Legacy parity: only the chords
-//! the Iced subscription actually had (Ctrl+S save, Ctrl+O open)
-//! are bound here; the remaining commands had toolbar/menu entry
-//! points only and stay unbound rather than inventing
-//! accelerators (keybinding.md: an unbound Action shows no
-//! shortcut hint).
+//! One logical command is modelled once as a typed Action. The same value is dispatched by a key
+//! binding (registered in bind_keys under the ProjectEditor key context, before any menu is built),
+//! by a menu item (shell/menus.rs), and by toolbar/panel buttons (P4-11); the button/menu callbacks
+//! dispatch through the editor retained focus handle so they reach exactly this handler. Legacy
+//! parity: only the chords the Iced subscription actually had (Ctrl+S save, Ctrl+O open) are bound
+//! here; the remaining commands had toolbar/menu entry points only and stay unbound rather than
+//! inventing accelerators (keybinding.md: an unbound Action shows no shortcut hint).
 //!
-//! Handlers live close to the command owner: on ProjectEditor
-//! itself, in this module's inherent impl. Editor-local commands
-//! (view toggles/modes, manual-mode entry/exit, entry
-//! delete/revert/reorder against the model) mutate editor or
-//! model state here. Save binds directly to the P4-02 io seam
-//! on the editor (save_project, which P4-02 left for this
-//! issue's action), behind the same policy gate; Open picks a
-//! path and emits OpenProjectRequested so the shell opens it as
-//! a document tab (#253). The remaining commands, whose consumers are
-//! later siblings (engine/translation runs, export), emit a
-//! ProjectCommandEvent instead of growing a parallel design in
-//! this module; the shell subscribes and routes each request to
-//! its owning consumer (an Open request enters the pending-open
-//! funnel). No panel bodies and no run engines land here.
+//! Handlers live close to the command owner: on ProjectEditor itself, in this module's inherent
+//! impl. Editor-local commands (view toggles/modes, manual-mode entry/exit, entry
+//! delete/revert/reorder against the model) mutate editor or model state here. Save binds directly
+//! to the P4-02 io seam on the editor (save_project, which P4-02 left for this issue's action),
+//! behind the same policy gate; Open picks a path and emits OpenProjectRequested so the shell opens
+//! it as a document tab (#253). The remaining commands, whose consumers are later siblings
+//! (engine/translation runs, export), emit a ProjectCommandEvent instead of growing a parallel
+//! design in this module; the shell subscribes and routes each request to its owning consumer (an
+//! Open request enters the pending-open funnel). No panel bodies and no run engines land here.
 //!
-//! Enabled state is derived once, in ProjectCommandPolicy: the
-//! same snapshot drives shortcut handling (a declined command
-//! propagates instead of acting), the native menus, and the
-//! future toolbar rail, so the entry points cannot disagree.
-//! The run-state fields of the snapshot are false today because
-//! no run entity exists yet; when runs land they gain exactly
-//! one new input here, not a second policy. The snapshot also
-//! carries the build's FeatureSet (#267): a build without a run
-//! command's subsystem disables that command and reports the
-//! legacy "not available in this build" sentence instead of
-//! silently declining.
+//! Enabled state is derived once, in ProjectCommandPolicy: the same snapshot drives shortcut
+//! handling (a declined command propagates instead of acting), the native menus, and the future
+//! toolbar rail, so the entry points cannot disagree. The run-state fields of the snapshot are
+//! false today because no run entity exists yet; when runs land they gain exactly one new input
+//! here, not a second policy. The snapshot also carries the build's FeatureSet (#267): a build
+//! without a run command's subsystem disables that command and reports the legacy "not available in
+//! this build" sentence instead of silently declining.
 
 use std::path::PathBuf;
 
@@ -56,10 +41,9 @@ use super::viewer::focus::{
 };
 use crate::features::settings_ui::navigation::SettingsTab;
 
-/// Key context carried by the focused editor region. Bindings
-/// registered for this context are eligible only while focus is
-/// inside the editor element tree; handlers are attached to the
-/// same region (editor_view.rs render), per action.md.
+/// Key context carried by the focused editor region. Bindings registered for this context are
+/// eligible only while focus is inside the editor element tree; handlers are attached to the same
+/// region (editor_view.rs render), per action.md.
 pub(crate) const PROJECT_EDITOR_KEY_CONTEXT: &str = "ProjectEditor";
 
 /// Ctrl+S (legacy SaveProject subscription parity).
@@ -89,8 +73,8 @@ actions!(
     ]
 );
 
-/// Main-area presentation mode (legacy MainAreaMode): single
-/// column with overlays, or original-vs-current compare.
+/// Main-area presentation mode (legacy MainAreaMode): single column with overlays, or
+/// original-vs-current compare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EditorViewMode {
     #[default]
@@ -98,52 +82,44 @@ pub enum EditorViewMode {
     Compare,
 }
 
-/// Set the main-area presentation mode. Data-carrying Action:
-/// the caller supplies the target mode, the editor owns the
-/// current one. Not JSON-constructible: no user keymap payload
-/// names a mode, and the mode is typed UI state, not input.
+/// Set the main-area presentation mode. Data-carrying Action: the caller supplies the target mode,
+/// the editor owns the current one. Not JSON-constructible: no user keymap payload names a mode,
+/// and the mode is typed UI state, not input.
 #[derive(Action, Clone, PartialEq, Debug)]
 #[action(namespace = project_editor, no_json)]
 pub(crate) struct SetViewMode {
     pub(crate) mode: EditorViewMode,
 }
 
-/// A project command whose handling this editor cannot finish
-/// itself, reported to subscribers (the shell) as an event.
-/// Editor-local commands do not appear here: their handlers
-/// already changed the state their consumers read.
+/// A project command whose handling this editor cannot finish itself, reported to subscribers (the
+/// shell) as an event. Editor-local commands do not appear here: their handlers already changed the
+/// state their consumers read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProjectCommandEvent {
     /// Translate visible entries (translation run consumes).
     TranslateRequested,
-    /// Retranslate the selected entry (translation run
-    /// consumes; carries the resolved selection).
+    /// Retranslate the selected entry (translation run consumes; carries the resolved selection).
     RetranslateEntryRequested { entry: (ImageId, EntryId) },
-    /// Open the shell-owned Settings dialog. The editor cannot reach
-    /// the Root dialog layer itself, so the rail and actions-bar
-    /// Settings buttons emit this and the shell opens the dialog at
-    /// its next render-top pass (#264). A named tab opens the dialog
-    /// there instead of leaving the retained selection (RES-03: the
-    /// not-connected translate bar jumps to Translation).
+    /// Open the shell-owned Settings dialog. The editor cannot reach the Root dialog layer itself,
+    /// so the rail and actions-bar Settings buttons emit this and the shell opens the dialog at its
+    /// next render-top pass (#264). A named tab opens the dialog there instead of leaving the
+    /// retained selection (RES-03: the not-connected translate bar jumps to Translation).
     OpenSettingsRequested { tab: Option<SettingsTab> },
-    /// Open the shell-owned Manage Models dialog above Settings
-    /// (RES-04, #449): the translate bar's model-dropdown
-    /// footer reports the legacy `ManageModelsOpen` intent here
-    /// because the editor cannot reach the Root dialog layer.
+    /// Open the shell-owned Manage Models dialog above Settings (RES-04, #449): the translate bar's
+    /// model-dropdown footer reports the legacy `ManageModelsOpen` intent here because the editor
+    /// cannot reach the Root dialog layer.
     ManageModelsRequested,
-    /// Open the picked `.mmtl` path as its own document tab. The
-    /// editor only picks the file; the shell owns tab placement
-    /// (dedup plus the P4-02 loader), so OpenProject never replaces
-    /// the requesting tab or its unsaved work (#253).
+    /// Open the picked `.mmtl` path as its own document tab. The editor only picks the file; the
+    /// shell owns tab placement (dedup plus the P4-02 loader), so OpenProject never replaces the
+    /// requesting tab or its unsaved work (#253).
     OpenProjectRequested { path: PathBuf },
 }
 
 impl EventEmitter<ProjectCommandEvent> for ProjectEditor {}
 
-/// Every editor command, as a policy key. The Action list above
-/// is the dispatch surface; this enum is the single vocabulary
-/// the enabled-state derivation and the menus share, so a
-/// command cannot be dispatchable but have no policy entry.
+/// Every editor command, as a policy key. The Action list above is the dispatch surface; this enum
+/// is the single vocabulary the enabled-state derivation and the menus share, so a command cannot
+/// be dispatchable but have no policy entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProjectCommand {
     SaveProject,
@@ -162,18 +138,15 @@ pub(crate) enum ProjectCommand {
     ReorderEntries,
     DeleteEntry,
     RevertTransform,
-    /// Arrow nudge of the selected entry (#146): the
-    /// viewer-local command whose Action lives in
-    /// viewer/focus.rs; the policy vocabulary gains
-    /// the matching entry so enabled state derives
+    /// Arrow nudge of the selected entry (#146): the viewer-local command whose Action lives in
+    /// viewer/focus.rs; the policy vocabulary gains the matching entry so enabled state derives
     /// from the same snapshot as every other command.
     NudgeSelection,
     ExportProject,
 }
 
-/// Plain-data snapshot of everything the command policy reads.
-/// Built from the editor (and its model) in
-/// ProjectEditor::command_policy; supplied directly in tests.
+/// Plain-data snapshot of everything the command policy reads. Built from the editor (and its
+/// model) in ProjectEditor::command_policy; supplied directly in tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ProjectCommandSnapshot {
     pub has_images: bool,
@@ -181,15 +154,13 @@ pub(crate) struct ProjectCommandSnapshot {
     pub has_selection: bool,
     pub selection_has_transform: bool,
     pub manual_mode: ManualToolMode,
-    /// Run-state inputs, derived from the editor-owned run
-    /// entities (translation #133, OCR/export via the
-    /// pipeline entities #149/#153/#154).
+    /// Run-state inputs, derived from the editor-owned run entities (translation #133, OCR/export
+    /// via the pipeline entities #149/#153/#154).
     pub ocr_running: bool,
     pub translate_running: bool,
     pub export_running: bool,
-    /// The build switches run commands are gated on (#267):
-    /// FeatureSet::current() in production, an explicit matrix
-    /// in tests.
+    /// The build switches run commands are gated on (#267): FeatureSet::current() in production, an
+    /// explicit matrix in tests.
     pub features: FeatureSet,
     pub show_overlay_text: bool,
     pub show_inpaint_layer: bool,
@@ -215,13 +186,11 @@ impl Default for ProjectCommandSnapshot {
     }
 }
 
-/// The one enabled-state derivation for every project command,
-/// used identically by shortcut handling, native menus, and
-/// (from P4-11) the toolbar rail. Rules mirror the legacy
-/// guards: manual mode blocks view-mode switches and new runs,
-/// entry commands need a live selection, revert needs a
-/// transform override to revert, and run commands need their
-/// subsystem in this build (#267).
+/// The one enabled-state derivation for every project command, used identically by shortcut
+/// handling, native menus, and (from P4-11) the toolbar rail. Rules mirror the legacy guards:
+/// manual mode blocks view-mode switches and new runs, entry commands need a live selection, revert
+/// needs a transform override to revert, and run commands need their subsystem in this build
+/// (#267).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ProjectCommandPolicy {
     snapshot: ProjectCommandSnapshot,
@@ -292,11 +261,9 @@ impl ProjectCommandPolicy {
         }
     }
 
-    /// Whether this build includes the subsystem `command`
-    /// starts. Only commands whose own stage is required are
-    /// gated: the pipeline skips optional stages (segment,
-    /// style, auto-inpaint) this build leaves out, and export
-    /// has no engine switch.
+    /// Whether this build includes the subsystem `command` starts. Only commands whose own stage is
+    /// required are gated: the pipeline skips optional stages (segment, style, auto-inpaint) this
+    /// build leaves out, and export has no engine switch.
     fn command_is_available(&self, command: ProjectCommand) -> bool {
         match subsystem_for_command(command, self.snapshot.manual_mode) {
             Some(subsystem) => availability(self.snapshot.features, subsystem).is_available(),
@@ -304,11 +271,9 @@ impl ProjectCommandPolicy {
         }
     }
 
-    /// The legacy "not available in this build" sentence when
-    /// `command` is refused solely because this build disabled
-    /// its subsystem, None otherwise. Handlers write it to the
-    /// status line so a key or menu dispatch explains the build
-    /// limitation instead of declining silently (#267).
+    /// The legacy "not available in this build" sentence when `command` is refused solely because
+    /// this build disabled its subsystem, None otherwise. Handlers write it to the status line so a
+    /// key or menu dispatch explains the build limitation instead of declining silently (#267).
     pub(crate) fn unavailable_message(&self, command: ProjectCommand) -> Option<&'static str> {
         let subsystem = subsystem_for_command(command, self.snapshot.manual_mode)?;
         let message = availability(self.snapshot.features, subsystem).message()?;
@@ -320,11 +285,9 @@ impl ProjectCommandPolicy {
     }
 }
 
-/// The build subsystem a project command starts, if any.
-/// ManualStart follows the active manual mode; the run/entry
-/// commands name their one required stage. Translation has no
-/// cargo switch in the GPUI binary but the matrix still answers
-/// deliberately if one ever lands.
+/// The build subsystem a project command starts, if any. ManualStart follows the active manual
+/// mode; the run/entry commands name their one required stage. Translation has no cargo switch in
+/// the GPUI binary but the matrix still answers deliberately if one ever lands.
 fn subsystem_for_command(
     command: ProjectCommand,
     manual_mode: ManualToolMode,
@@ -344,18 +307,16 @@ fn subsystem_for_command(
 }
 
 impl Default for ProjectCommandPolicy {
-    /// Baseline before any editor exists (bootstrap-time menu
-    /// install): an empty project - only OpenProject enabled.
+    /// Baseline before any editor exists (bootstrap-time menu install): an empty project - only
+    /// OpenProject enabled.
     fn default() -> Self {
         Self::from_snapshot(ProjectCommandSnapshot::default())
     }
 }
 
-/// Register the editor key bindings. Call during application
-/// setup, before any set_menus (menus bake the keymap
-/// shortcuts into their items at build time; keybinding.md).
-/// Production calls this once from AppShell::new, next to the
-/// pre-existing tab-bar bindings.
+/// Register the editor key bindings. Call during application setup, before any set_menus (menus
+/// bake the keymap shortcuts into their items at build time; keybinding.md). Production calls this
+/// once from AppShell::new, next to the pre-existing tab-bar bindings.
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(
@@ -454,10 +415,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
 }
 
 impl ProjectEditor {
-    /// The current command policy, derived once from this
-    /// editor and its model. Every entry point (shortcut
-    /// handler below, menus, future toolbar) reads enabled
-    /// state through this snapshot.
+    /// The current command policy, derived once from this editor and its model. Every entry point
+    /// (shortcut handler below, menus, future toolbar) reads enabled state through this snapshot.
     pub(crate) fn command_policy(&self, cx: &App) -> ProjectCommandPolicy {
         let snapshot = {
             let model = self.model().read(cx);
@@ -487,20 +446,17 @@ impl ProjectEditor {
         ProjectCommandPolicy::from_snapshot(snapshot)
     }
 
-    /// Policy gate shared by the handlers below: a disabled
-    /// command declines the Action (propagates, per action.md)
-    /// so an ancestor/global handler may still claim it, and
-    /// nothing in this editor acts.
+    /// Policy gate shared by the handlers below: a disabled command declines the Action
+    /// (propagates, per action.md) so an ancestor/global handler may still claim it, and nothing in
+    /// this editor acts.
     fn is_enabled(&self, command: ProjectCommand, cx: &App) -> bool {
         self.command_policy(cx).is_enabled(command)
     }
 
-    /// Report a build limitation on the status line (#267):
-    /// when the command is refused solely because this build
-    /// disabled its subsystem, write the legacy "not available
-    /// in this build" sentence and return true. Returns false
-    /// when the command is not gated by a build switch, so the
-    /// caller keeps its normal policy path.
+    /// Report a build limitation on the status line (#267): when the command is refused solely
+    /// because this build disabled its subsystem, write the legacy "not available in this build"
+    /// sentence and return true. Returns false when the command is not gated by a build switch, so
+    /// the caller keeps its normal policy path.
     fn report_unavailable(&mut self, command: ProjectCommand, cx: &mut Context<Self>) -> bool {
         let Some(message) = self.command_policy(cx).unavailable_message(command) else {
             return false;
@@ -696,12 +652,10 @@ impl ProjectEditor {
         }
     }
 
-    /// Run Manual Start after its command gates: the
-    /// ManualStart Action and the manual banner's Start button
-    /// (#407) share this path, so the menu and the banner
-    /// cannot disagree about availability or the build switch.
-    /// Returns whether the start ran (the Action declines when
-    /// it did not).
+    /// Run Manual Start after its command gates: the ManualStart Action and the manual banner's
+    /// Start button (#407) share this path, so the menu and the banner cannot disagree about
+    /// availability or the build switch. Returns whether the start ran (the Action declines when it
+    /// did not).
     pub(crate) fn run_manual_start(&mut self, cx: &mut Context<Self>) -> bool {
         if self.report_unavailable(ProjectCommand::ManualStart, cx) {
             return false;
@@ -812,11 +766,9 @@ impl ProjectEditor {
             .update(cx, |model, cx| model.revert_transform(entry_id, cx));
     }
 
-    /// Arrow nudge (#146): shift the selected
-    /// entry's committed view quad by the Action's
-    /// image-px delta (focus.rs nudged_quad) through
-    /// ProjectModel::set_view_quad - one model commit
-    /// per keystroke, the keyboard analogue of the
+    /// Arrow nudge (#146): shift the selected entry's committed view quad by the Action's image-px
+    /// delta (focus.rs nudged_quad) through ProjectModel::set_view_quad - one model commit per
+    /// keystroke, the keyboard analogue of the
     /// #141 drag-end commit. Declines (propagates)
     /// with no live selection, per the shared policy.
     pub(crate) fn on_action_nudge_selection(
@@ -1018,11 +970,9 @@ mod tests {
     }
 
     /// #267 acceptance: every run-command gate follows an
-    /// explicit feature set. With every switch on the command
-    /// runs and reports no build limitation; flipping exactly
-    /// its subsystem off disables it and yields the pinned
-    /// "not available in this build" sentence for the status
-    /// line and the disabled button tooltip.
+    /// explicit feature set. With every switch on the command runs and reports no build limitation;
+    /// flipping exactly its subsystem off disables it and yields the pinned "not available in this
+    /// build" sentence for the status line and the disabled button tooltip.
     #[test]
     fn run_commands_follow_explicit_feature_sets() {
         let base = ProjectCommandSnapshot {
@@ -1088,9 +1038,8 @@ mod tests {
     }
 
     /// #267 acceptance: each subsystem gets an explicit feature
-    /// set in CI, and only commands whose own stage is required
-    /// are gated - optional pipeline stages and editor/export
-    /// commands stay available in a lean build.
+    /// set in CI, and only commands whose own stage is required are gated - optional pipeline
+    /// stages and editor/export commands stay available in a lean build.
     #[test]
     fn every_subsystem_has_an_explicit_feature_set_and_only_required_stages_gate() {
         let base = ProjectCommandSnapshot {
@@ -1154,11 +1103,10 @@ mod tests {
         );
     }
 
-    /// Acceptance: shortcuts work from the focused editor, through
-    /// the real focus path - Ctrl+S simulated as a keystroke with
-    /// the editor region focused reaches the SaveProject handler,
-    /// which binds to the P4-02 io seam and saves to the recorded
-    /// path (file written, dirty cleared by the save completion).
+    /// Acceptance: shortcuts work from the focused editor, through the real focus path - Ctrl+S
+    /// simulated as a keystroke with the editor region focused reaches the SaveProject handler,
+    /// which binds to the P4-02 io seam and saves to the recorded path (file written, dirty cleared
+    /// by the save completion).
     #[gpui_kit::test]
     fn ctrl_s_from_focused_editor_saves_to_the_recorded_path(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -1201,9 +1149,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The same shortcut on an empty project is declined by the
-    /// shared policy: the handler propagates and no save runs
-    /// (menus show Save disabled for the same snapshot).
+    /// The same shortcut on an empty project is declined by the shared policy: the handler
+    /// propagates and no save runs (menus show Save disabled for the same snapshot).
     #[gpui_kit::test]
     fn ctrl_s_on_empty_project_is_declined(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -1223,11 +1170,9 @@ mod tests {
 
         assert!(!dest.exists(), "disabled Save must not write a file");
     }
-    /// Unbound commands dispatch identically through the editor
-    /// focus handle (the toolbar/menu route): overlay toggle
-    /// flips editor state, manual entry stashes and forces the
-    /// View mode, and cancel restores it - the legacy
-    /// enter/cancel semantics, editor state only.
+    /// Unbound commands dispatch identically through the editor focus handle (the toolbar/menu
+    /// route): overlay toggle flips editor state, manual entry stashes and forces the View mode,
+    /// and cancel restores it - the legacy enter/cancel semantics, editor state only.
     #[gpui_kit::test]
     fn toggles_and_manual_modes_dispatch_through_the_editor_focus(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -1287,9 +1232,8 @@ mod tests {
         );
     }
 
-    /// DeleteEntry is a real editor-local handler: dispatched
-    /// against the selected entry it soft-deletes through the
-    /// model and clears the editor selection.
+    /// DeleteEntry is a real editor-local handler: dispatched against the selected entry it
+    /// soft-deletes through the model and clears the editor selection.
     #[gpui_kit::test]
     fn delete_entry_dispatch_deletes_the_selected_entry(cx: &mut TestAppContext) {
         cx.update(init_app);

@@ -1,36 +1,23 @@
-//! Project translation glue (issue #133): planning batch
-//! and single-entry retranslate dispatches from the pure
-//! project plus the results-panel payload snapshot,
-//! resolving the provider snapshot from the shared
-//! translation session, applying completions back through
-//! the ProjectModel entity, and the offline provider-listing
-//! cache (load at editor boot, save on refresh).
+//! Project translation glue (issue #133): planning batch and single-entry retranslate dispatches
+//! from the pure project plus the results-panel payload snapshot, resolving the provider snapshot
+//! from the shared translation session, applying completions back through the ProjectModel entity,
+//! and the offline provider-listing cache (load at editor boot, save on refresh).
 //!
-//! Dispatch flow: the results panel emits its payload
-//! events (#126) and the editor's Translate /
-//! RetranslateEntry actions (#124) converge here. Both
-//! build one owned plan (target snapshot, entry jobs with
-//! base-profile source text, provider snapshot) and hand
-//! it to the editor-owned TranslateRun entity, which owns
-//! the task and the run id. Nothing here reads a live
-//! settings entity inside background work (ADR-0001 D7):
-//! the session is read synchronously at dispatch on the
-//! foreground thread, and only owned snapshots cross into
-//! the run's async work.
+//! Dispatch flow: the results panel emits its payload events (#126) and the editor's Translate /
+//! RetranslateEntry actions (#124) converge here. Both build one owned plan (target snapshot, entry
+//! jobs with base-profile source text, provider snapshot) and hand it to the editor-owned
+//! TranslateRun entity, which owns the task and the run id. Nothing here reads a live settings
+//! entity inside background work (ADR-0001 D7): the session is read synchronously at dispatch on
+//! the foreground thread, and only owned snapshots cross into the run's async work.
 //!
-//! Offline boot: provider model listings are cached on
-//! disk per cloud provider by the pure translation
-//! service. The editor spawns a load task at build time
-//! (disk reads on the background executor, no network)
-//! and merges a still-current result into the shared
-//! session, so the model picker paints from cache while
-//! offline; a later refresh completion persists the
-//! selected provider's fresh listing back through the
-//! same cache. The session entity does not expose its
-//! full fetched-listing map, so the save seam persists
-//! the selected provider (the listing translation runs
-//! actually use); other providers' files refresh when
-//! they are selected and a refresh completes.
+//! Offline boot: provider model listings are cached on disk per cloud provider by the pure
+//! translation service. The editor spawns a load task at build time (disk reads on the background
+//! executor, no network) and merges a still-current result into the shared session, so the model
+//! picker paints from cache while offline; a later refresh completion persists the selected
+//! provider's fresh listing back through the same cache. The session entity does not expose its
+//! full fetched-listing map, so the save seam persists the selected provider (the listing
+//! translation runs actually use); other providers' files refresh when they are selected and a
+//! refresh completes.
 
 use std::collections::HashMap;
 
@@ -46,10 +33,9 @@ use super::runs::translate::{
     TranslateTargetSnapshot,
 };
 
-/// Outcome of applying one batch completion to the model:
-/// how many entries were stored, and the per-entry failures
-/// (empty/missing translations and stale jobs) retained for
-/// display and retry. Successful entries stay stored.
+/// Outcome of applying one batch completion to the model: how many entries were stored, and the
+/// per-entry failures (empty/missing translations and stale jobs) retained for display and retry.
+/// Successful entries stay stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BatchOutcome {
     pub(crate) saved: usize,
@@ -63,21 +49,18 @@ pub(crate) struct RetranslateOutcome {
     pub(crate) failure: Option<EntryFailure>,
 }
 
-/// Source text for one entry under an optional base
-/// profile: the base profile's translation when set, else
-/// the OCR text (legacy translate/retranslate parity).
+/// Source text for one entry under an optional base profile: the base profile's translation when
+/// set, else the OCR text (legacy translate/retranslate parity).
 fn source_text(project: &Project, base: Option<ProfileId>, entry: &OcrEntry) -> String {
     base.and_then(|profile_id| project.resolved_text_for(profile_id, entry.id))
         .map(str::to_string)
         .unwrap_or_else(|| entry.text.clone())
 }
 
-/// Resolve the profile name results land in from the
-/// payload selection. An existing selection that is the
-/// base profile falls back to the language placeholder, and
-/// a placeholder naming the base profile is refused: writing
-/// translations into the base profile would overwrite the
-/// source text they were translated from.
+/// Resolve the profile name results land in from the payload selection. An existing selection that
+/// is the base profile falls back to the language placeholder, and a placeholder naming the base
+/// profile is refused: writing translations into the base profile would overwrite the source text
+/// they were translated from.
 fn target_profile_name(project: &Project, payload: &TranslatePayload) -> Result<String, String> {
     let placeholder = format!("{}(auto)", payload.lang.as_str());
     let name = match &payload.target {
@@ -134,10 +117,9 @@ fn job_for(
     }
 }
 
-/// Plan a batch dispatch: every visible entry of every
-/// image, in model order, with source text resolved
-/// through the payload's base profile. An empty project
-/// is the legacy "Run OCR first." refusal.
+/// Plan a batch dispatch: every visible entry of every image, in model order, with source text
+/// resolved through the payload's base profile. An empty project is the legacy "Run OCR first."
+/// refusal.
 pub(crate) fn plan_batch(
     project: &Project,
     payload: &TranslatePayload,
@@ -155,11 +137,9 @@ pub(crate) fn plan_batch(
     Ok(BatchPlan { target, jobs })
 }
 
-/// Plan a single-entry retranslate for (ImageId, EntryId):
-/// the entry must still be visible under that image, and
-/// the same-image visible window (base-resolved) travels
-/// as prompt context. The job's ImageId is part of the
-/// plan so completion can re-check the pair.
+/// Plan a single-entry retranslate for (ImageId, EntryId): the entry must still be visible under
+/// that image, and the same-image visible window (base-resolved) travels as prompt context. The
+/// job's ImageId is part of the plan so completion can re-check the pair.
 pub(crate) fn plan_retranslate(
     project: &Project,
     payload: &TranslatePayload,
@@ -189,11 +169,9 @@ pub(crate) fn plan_retranslate(
     })
 }
 
-/// Plan a retry dispatch over exactly the retained
-/// failures, under the failed run's target snapshot.
-/// Entries that no longer exist (or moved images) drop
-/// out; successful siblings are never re-translated, so
-/// their stored results stay untouched.
+/// Plan a retry dispatch over exactly the retained failures, under the failed run's target
+/// snapshot. Entries that no longer exist (or moved images) drop out; successful siblings are never
+/// re-translated, so their stored results stay untouched.
 pub(crate) fn plan_retry(
     project: &Project,
     target: &TranslateTargetSnapshot,
@@ -218,8 +196,8 @@ pub(crate) fn plan_retry(
     })
 }
 
-/// Resolve the (ImageId, EntryId) pair for a visible entry
-/// (the results panel reports the EntryId alone).
+/// Resolve the (ImageId, EntryId) pair for a visible entry (the results panel reports the EntryId
+/// alone).
 pub(crate) fn resolve_entry_image(
     project: &Project,
     entry_id: EntryId,
@@ -229,11 +207,9 @@ pub(crate) fn resolve_entry_image(
         .map(|entry| (entry.image_id, entry_id))
 }
 
-/// Provider snapshot for a payload dispatch. The payload
-/// was built from the session selection at click time; if
-/// the selection has since moved, the dispatch is stale
-/// and refused instead of silently translating through a
-/// different provider/model than the user picked.
+/// Provider snapshot for a payload dispatch. The payload was built from the session selection at
+/// click time; if the selection has since moved, the dispatch is stale and refused instead of
+/// silently translating through a different provider/model than the user picked.
 pub(crate) fn provider_snapshot_for_payload(
     session: &TranslationSession,
     payload: &TranslatePayload,
@@ -270,9 +246,8 @@ fn provider_snapshot_for_target(
     provider_snapshot_for_payload(session, &payload)
 }
 
-/// Legacy retranslate cleanup: one layer of matching
-/// surrounding quotes is stripped from a single-line
-/// result.
+/// Legacy retranslate cleanup: one layer of matching surrounding quotes is stripped from a
+/// single-line result.
 pub(crate) fn strip_surrounding_quotes(mut text: String) -> String {
     if text.len() >= 2 {
         let quoted = (text.starts_with('"') && text.ends_with('"'))
@@ -284,10 +259,9 @@ pub(crate) fn strip_surrounding_quotes(mut text: String) -> String {
     text
 }
 
-/// Why one snapshotted job can no longer be written, if it
-/// is stale against the current project: the entry is gone
-/// (or soft-deleted), it moved to another image, or its
-/// base-resolved source text changed since dispatch.
+/// Why one snapshotted job can no longer be written, if it is stale against the current project:
+/// the entry is gone (or soft-deleted), it moved to another image, or its base-resolved source text
+/// changed since dispatch.
 fn stale_or_missing_reason(
     project: &Project,
     base: Option<ProfileId>,
@@ -303,11 +277,9 @@ fn stale_or_missing_reason(
     None
 }
 
-/// Apply a batch completion to the model in one coherent
-/// update: every still-current, non-empty result is stored
-/// through the single multi-entry store (one observer
-/// notification for the whole batch); empty, missing-count,
-/// and stale jobs become retained per-entry failures.
+/// Apply a batch completion to the model in one coherent update: every still-current, non-empty
+/// result is stored through the single multi-entry store (one observer notification for the whole
+/// batch); empty, missing-count, and stale jobs become retained per-entry failures.
 pub(crate) fn apply_batch_results(
     model: &mut ProjectModel,
     plan: &BatchPlan,
@@ -351,8 +323,8 @@ pub(crate) fn apply_batch_results(
     BatchOutcome { saved, failures }
 }
 
-/// Status line for a batch outcome (legacy wording, plus
-/// the retry hint while failures are retained).
+/// Status line for a batch outcome (legacy wording, plus the retry hint while failures are
+/// retained).
 pub(crate) fn batch_status(plan: &BatchPlan, outcome: &BatchOutcome) -> String {
     if outcome.failures.is_empty() {
         format!(
@@ -370,11 +342,9 @@ pub(crate) fn batch_status(plan: &BatchPlan, outcome: &BatchOutcome) -> String {
     }
 }
 
-/// Apply a retranslate completion. The text arrives with
-/// surrounding quotes already stripped by the run. A
-/// result equal to the OCR text stores None (the target
-/// profile falls back to OCR, legacy parity); anything
-/// else stores the text in the target profile.
+/// Apply a retranslate completion. The text arrives with surrounding quotes already stripped by the
+/// run. A result equal to the OCR text stores None (the target profile falls back to OCR, legacy
+/// parity); anything else stores the text in the target profile.
 pub(crate) fn apply_retranslate_result(
     model: &mut ProjectModel,
     plan: &RetranslatePlan,
@@ -432,10 +402,9 @@ pub(crate) fn retranslate_status(plan: &RetranslatePlan, outcome: &RetranslateOu
     }
 }
 
-/// Report a dispatch refusal with an explicit message:
-/// visible in the model status line and recorded on the
-/// run. Used by editor wiring for refusals decided before
-/// a payload exists (no selection possible, stale entry).
+/// Report a dispatch refusal with an explicit message: visible in the model status line and
+/// recorded on the run. Used by editor wiring for refusals decided before a payload exists (no
+/// selection possible, stale entry).
 pub(crate) fn fail_dispatch(
     model: &Entity<ProjectModel>,
     run: &Entity<TranslateRun>,
@@ -445,15 +414,14 @@ pub(crate) fn fail_dispatch(
     fail_start(model, run, message, cx);
 }
 
-/// Set the model status line only (separate from recording
-/// a run failure, for notices that must not overwrite the
-/// last run's outcome).
+/// Set the model status line only (separate from recording a run failure, for notices that must not
+/// overwrite the last run's outcome).
 fn set_model_status(model: &Entity<ProjectModel>, message: &str, cx: &mut App) {
     model.update(cx, |model, cx| model.set_status(message.to_string(), cx));
 }
 
-/// Report a dispatch refusal: visible in the model status
-/// line, and recorded on the run as its failed state.
+/// Report a dispatch refusal: visible in the model status line, and recorded on the run as its
+/// failed state.
 fn fail_start(
     model: &Entity<ProjectModel>,
     run: &Entity<TranslateRun>,
@@ -466,10 +434,9 @@ fn fail_start(
 
 const BUSY_MESSAGE: &str = "Wait for current task to finish.";
 
-/// Start a batch run from a results-panel payload. Every
-/// refusal (busy, not connected, selection moved, nothing
-/// to translate) is surfaced on the model status line and
-/// recorded on the run; no task is spawned for a refusal.
+/// Start a batch run from a results-panel payload. Every refusal (busy, not connected, selection
+/// moved, nothing to translate) is surfaced on the model status line and recorded on the run; no
+/// task is spawned for a refusal.
 pub(crate) fn start_batch_from_payload(
     model: &Entity<ProjectModel>,
     session: &Option<Entity<TranslationSession>>,
@@ -512,8 +479,8 @@ pub(crate) fn start_batch_from_payload(
     }
 }
 
-/// Start a single-entry retranslate run from a results
-/// panel payload for the resolved (ImageId, EntryId).
+/// Start a single-entry retranslate run from a results panel payload for the resolved (ImageId,
+/// EntryId).
 pub(crate) fn start_retranslate_from_payload(
     model: &Entity<ProjectModel>,
     session: &Option<Entity<TranslationSession>>,
@@ -558,9 +525,8 @@ pub(crate) fn start_retranslate_from_payload(
     }
 }
 
-/// Retry exactly the retained per-entry failures under the
-/// failed run's target snapshot. Successful entries are not
-/// part of the new plan and keep their stored results.
+/// Retry exactly the retained per-entry failures under the failed run's target snapshot. Successful
+/// entries are not part of the new plan and keep their stored results.
 pub(crate) fn retry_failed_from_run(
     model: &Entity<ProjectModel>,
     session: &Option<Entity<TranslationSession>>,
@@ -611,9 +577,8 @@ pub(crate) fn retry_failed_from_run(
     }
 }
 
-/// Connected ids that have an on-disk listing cache (cloud
-/// gateways only; custom slots and locals are
-/// endpoint-dependent and never cached).
+/// Connected ids that have an on-disk listing cache (cloud gateways only; custom slots and locals
+/// are endpoint-dependent and never cached).
 pub(crate) fn cacheable_ids(connected_ids: &[String]) -> Vec<String> {
     connected_ids
         .iter()
@@ -625,25 +590,21 @@ pub(crate) fn cacheable_ids(connected_ids: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Load cached provider listings for ids from disk.
-/// Blocking disk reads only; callers run it on the
+/// Load cached provider listings for ids from disk. Blocking disk reads only; callers run it on the
 /// background executor.
 pub(crate) fn load_cached_providers(ids: &[String]) -> HashMap<String, Provider> {
     easyscanlate_translation::cache::load_cached_providers(ids)
 }
 
-/// Persist provider listings through the pure cache
-/// (per-provider delta writes). Blocking disk writes;
-/// callers run it on the background executor.
+/// Persist provider listings through the pure cache (per-provider delta writes). Blocking disk
+/// writes; callers run it on the background executor.
 pub(crate) fn save_provider_listings(providers: &HashMap<String, Provider>) {
     easyscanlate_translation::cache::save_providers(providers);
 }
 
-/// Merge offline-cached listings into the session iff the
-/// session generation is still the one captured when the
-/// load started. A changed generation (a refresh began, or
-/// a connect/disconnect landed) means fresher state owns
-/// the catalog and the cached listings are dropped.
+/// Merge offline-cached listings into the session iff the session generation is still the one
+/// captured when the load started. A changed generation (a refresh began, or a connect/disconnect
+/// landed) means fresher state owns the catalog and the cached listings are dropped.
 pub(crate) fn apply_offline_cache<C: gpui_kit::AppContext>(
     session: &Entity<TranslationSession>,
     providers: HashMap<String, Provider>,
@@ -663,11 +624,9 @@ pub(crate) fn apply_offline_cache<C: gpui_kit::AppContext>(
     true
 }
 
-/// Spawn the offline-boot cache load for session: read
-/// the connected cloud listings from disk off-thread (no
-/// network), then merge them generation-guarded. The
-/// returned task handle is the load's lifetime; the editor
-/// retains it.
+/// Spawn the offline-boot cache load for session: read the connected cloud listings from disk
+/// off-thread (no network), then merge them generation-guarded. The returned task handle is the
+/// load's lifetime; the editor retains it.
 pub(crate) fn spawn_offline_cache_load(
     session: Entity<TranslationSession>,
     cx: &mut App,
@@ -712,10 +671,9 @@ mod tests {
         }
     }
 
-    /// A project with two images (one entry, then two) so
-    /// planning order across images is observable. Entry
-    /// ids are read back from the visible entries because
-    /// the pure append returns only a count.
+    /// A project with two images (one entry, then two) so planning order across images is
+    /// observable. Entry ids are read back from the visible entries because the pure append returns
+    /// only a count.
     fn project() -> (Project, ImageId, ImageId, Vec<EntryId>) {
         let mut project = Project::new();
         let first = project.add_image("pages/p1.png", 100.0, 200.0);
@@ -835,9 +793,8 @@ mod tests {
         );
     }
 
-    /// A session whose selected provider has no base URL
-    /// (custom slot without one), so a parked run fails
-    /// fast locally with no network.
+    /// A session whose selected provider has no base URL (custom slot without one), so a parked run
+    /// fails fast locally with no network.
     fn custom_session(cx: &mut TestAppContext) -> Entity<SessionEntity> {
         cx.update(|cx| {
             let mut settings = easyscanlate_settings::Settings::default();
@@ -863,8 +820,8 @@ mod tests {
         (model, image_id, entry_id)
     }
 
-    /// Two entries on one image, so a partial batch failure can
-    /// retain exactly one failure and leave one success.
+    /// Two entries on one image, so a partial batch failure can retain exactly one failure and
+    /// leave one success.
     fn model_with_two_entries(
         cx: &mut TestAppContext,
     ) -> (Entity<ProjectModel>, ImageId, Vec<EntryId>) {
@@ -989,11 +946,9 @@ mod tests {
         );
     }
 
-    /// End-to-end through the editor seam: the panel's
-    /// TranslateRequested payload (via request_translate)
-    /// starts a run against the empty-base-URL custom
-    /// provider, which fails fast offline; the failure is
-    /// recorded per entry and the model keeps its text.
+    /// End-to-end through the editor seam: the panel's TranslateRequested payload (via
+    /// request_translate) starts a run against the empty-base-URL custom provider, which fails fast
+    /// offline; the failure is recorded per entry and the model keeps its text.
     #[gpui_kit::test]
     fn editor_panel_translate_dispatch_fails_offline_and_records_entries(cx: &mut TestAppContext) {
         let (model, _image_id, entry_id) = model_with_entries(cx);
@@ -1047,13 +1002,10 @@ mod tests {
         assert!(failures[0].reason.contains("base URL"));
     }
 
-    /// Acceptance (#297): a partial batch failure retains one
-    /// entry failure; the panel's Retry failed action
-    /// re-dispatches exactly that entry under the run's
-    /// retained target. The busy gate clears when the retry
-    /// completes, even though the retry failed again, so a
-    /// second retry stays available and the successful sibling
-    /// is never re-translated.
+    /// Acceptance (#297): a partial batch failure retains one entry failure; the panel's Retry
+    /// failed action re-dispatches exactly that entry under the run's retained target. The busy
+    /// gate clears when the retry completes, even though the retry failed again, so a second retry
+    /// stays available and the successful sibling is never re-translated.
     #[gpui_kit::test]
     fn editor_panel_retry_failed_redispatches_only_failures_and_clears_busy(
         cx: &mut TestAppContext,

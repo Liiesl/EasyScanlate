@@ -1,72 +1,48 @@
-//! Results panel wiring for the shared panel edit session
-//! (issue #131, plan section 8.3): opening, rendering,
-//! commit/cancel keys, blur semantics, and focus return
-//! for in-place entry text editing.
+//! Results panel wiring for the shared panel edit session (issue #131, plan section 8.3): opening,
+//! rendering, commit/cancel keys, blur semantics, and focus return for in-place entry text editing.
 //!
-//! The session contract itself lives in
-//! crate::features::project::edit_session; this module is
-//! the Results-specific owner side. The panel holds at
-//! most one session (PanelEditSession in an Option field),
-//! created by start_panel_edit when editing starts -
-//! never in render - and taken out again on every close
-//! path, so late blur/enter events after close are no-ops.
+//! The session contract itself lives in crate::features::project::edit_session; this module is the
+//! Results-specific owner side. The panel holds at most one session (PanelEditSession in an Option
+//! field), created by start_panel_edit when editing starts - never in render - and taken out again
+//! on every close path, so late blur/enter events after close are no-ops.
 //!
 //! Open gestures (transitional seam, #125/#131):
 //! - Double-clicking a row selects it and emits the #125
-//!   EntryActivated event (unchanged; the editor does not
-//!   consume it yet, and the future overlay editor owns
-//!   the double-click in the viewer). It no longer opens the
-//!   panel session: Iced's results row only selected, and
-//!   the panel editor opens from the current box instead
-//!   (RES-07, #384).
+//! EntryActivated event (unchanged; the editor does not consume it yet, and the future overlay
+//! editor owns the double-click in the viewer). It no longer opens the panel session: Iced's
+//! results row only selected, and the panel editor opens from the current box instead (RES-07,
+//! #384).
 //! - A single left press on the Edit-mode current box opens
-//!   the panel session for that entry, matching the Iced
-//!   `PanelEntryEdit` press (RES-07, #384); the same press
-//!   selects the entry and stops before the row handler.
+//! the panel session for that entry, matching the Iced `PanelEntryEdit` press (RES-07, #384); the
+//! same press selects the entry and stops before the row handler.
 //! - Programmatic start_panel_edit is the seam the per-row
-//!   edit button (#130) and editor rename affordances will
-//!   use; it selects the entry first (legacy panel-edit
-//!   parity) and is a no-op outside Edit mode (legacy:
-//!   Translate mode forbids panel editing) or for entries
-//!   outside the visible snapshot.
+//! edit button (#130) and editor rename affordances will use; it selects the entry first (legacy
+//! panel-edit parity) and is a no-op outside Edit mode (legacy: Translate mode forbids panel
+//! editing) or for entries outside the visible snapshot.
 //!
-//! Close semantics (single writer: only the session writes
-//! entry text, and only on commit):
+//! Close semantics (single writer: only the session writes entry text, and only on commit):
 //! - Ctrl+Enter commits: the textarea's secondary
-//!   PressEnter routes here. Enter inserts a newline
-//!   (submit_on_enter is off, matching Iced
-//!   ui/src/panel/results.rs:78-97) and Escape commits
-//!   through the wrapper keydown, like Ctrl+Enter.
-//!   Focus returns to the panel handle (rows are not
-//!   focus targets; the panel is - see #125).
+//! PressEnter routes here. Enter inserts a newline (submit_on_enter is off, matching Iced
+//! ui/src/panel/results.rs:78-97) and Escape commits through the wrapper keydown, like Ctrl+Enter.
+//! Focus returns to the panel handle (rows are not focus targets; the panel is - see #125).
 //! - Blur commits: focus leaving the textarea commits
-//!   like Enter (settings-input precedent, legacy parity
-//!   where clicked-away edits were already in the model).
-//!   GPUI blur callbacks (the kit InputEvent::Blur and a
-//!   direct on_blur guard, both retained take()-deduped)
-//!   do not deliver for a textarea inside the virtual
-//!   list, so the deterministic paths are interaction
-//!   commits owned by this panel: picker applies, row
-//!   presses, mode switches, and panel-root mouse-down
-//!   (row presses stop propagation in their handler and
-//!   the editor wrapper stops presses inside the editor
-//!   before they bubble to the root). Focusing the panel
-//!   root itself (clicked panel chrome) likewise delivers
-//!   no blur callbacks,
-//!   so Enter/Escape at panel level commit the deferred
-//!   draft instead (see the guard in mod.rs).
-//!   Selecting or opening a different entry
-//!   commits the open session first (windowless path: the
-//!   triggering interaction owns focus after that point).
+//! like Enter (settings-input precedent, legacy parity where clicked-away edits were already in the
+//! model). GPUI blur callbacks (the kit InputEvent::Blur and a direct on_blur guard, both retained
+//! take()-deduped) do not deliver for a textarea inside the virtual list, so the deterministic
+//! paths are interaction commits owned by this panel: picker applies, row presses, mode switches,
+//! and panel-root mouse-down (row presses stop propagation in their handler and the editor wrapper
+//! stops presses inside the editor before they bubble to the root). Focusing the panel root itself
+//! (clicked panel chrome) likewise delivers no blur callbacks, so Enter/Escape at panel level
+//! commit the deferred draft instead (see the guard in mod.rs). Selecting or opening a different
+//! entry commits the open session first (windowless path: the triggering interaction owns focus
+//! after that point).
 //! - Switching to Translate mode commits the open session
-//!   (editing is forbidden there); deleting the edited
-//!   entry drops the session uncommitted in rebuild.
+//! (editing is forbidden there); deleting the edited entry drops the session uncommitted in
+//! rebuild.
 //!
-//! While a session is open the panel's own keyboard
-//! contract (arrows/Enter activation in mod.rs) stands
-//! down: the wrapper stops key propagation and the panel
-//! handler early-returns, so caret keys never move the
-//! selection mid-edit.
+//! While a session is open the panel's own keyboard contract (arrows/Enter activation in mod.rs)
+//! stands down: the wrapper stops key propagation and the panel handler early-returns, so caret
+//! keys never move the selection mid-edit.
 
 use easyscanlate_model::EntryId;
 use gpui_kit::component::ActiveTheme as _;
@@ -79,23 +55,20 @@ use super::row::{text_line_height, wrapped_line_count};
 use crate::features::project::edit_session::PanelEditSession;
 use crate::shell::theme::TEXT_SMALL;
 
-/// Stable debug selector for the in-place editor of an
-/// entry, derived from its EntryId like the row selector:
-/// the same entry keeps the same selector across frames.
+/// Stable debug selector for the in-place editor of an entry, derived from its EntryId like the row
+/// selector: the same entry keeps the same selector across frames.
 pub(crate) fn panel_edit_selector(id: EntryId) -> String {
     format!("panel-edit-{}", id.0)
 }
 
 impl super::ResultsPanel {
-    /// The entry currently being edited, if a session is
-    /// open.
+    /// The entry currently being edited, if a session is open.
     pub(crate) fn editing_entry(&self) -> Option<EntryId> {
         self.edit_session.as_ref().map(|session| session.entry())
     }
 
-    /// The retained editor state of the open session (the
-    /// row render and tests read it; production callers
-    /// drive it only through the session).
+    /// The retained editor state of the open session (the row render and tests read it; production
+    /// callers drive it only through the session).
     #[cfg(test)]
     pub(crate) fn edit_state(&self) -> Option<Entity<TextareaState>> {
         self.edit_session
@@ -103,13 +76,10 @@ impl super::ResultsPanel {
             .map(|session| session.state().clone())
     }
 
-    /// Open a panel edit session for a visible entry:
-    /// commit any session open for another entry, select
-    /// this entry, seed a fresh session from its snapshot
-    /// display text, subscribe its commit signals, and
-    /// move focus into the editor. No-op outside Edit
-    /// mode, for invisible entries, or when this entry is
-    /// already being edited (the draft is preserved).
+    /// Open a panel edit session for a visible entry: commit any session open for another entry,
+    /// select this entry, seed a fresh session from its snapshot display text, subscribe its commit
+    /// signals, and move focus into the editor. No-op outside Edit mode, for invisible entries, or
+    /// when this entry is already being edited (the draft is preserved).
     pub(crate) fn start_panel_edit(
         &mut self,
         entry: EntryId,
@@ -175,36 +145,30 @@ impl super::ResultsPanel {
         cx.notify();
     }
 
-    /// Commit the open session (Ctrl+Enter / secondary
-    /// PressEnter / Escape / blur): restore focus to the
-    /// panel handle, write the draft through the ProjectModel
-    /// once, close the session. No-op when no session is open
-    /// (late signals after a close land here harmlessly).
+    /// Commit the open session (Ctrl+Enter / secondary PressEnter / Escape / blur): restore focus
+    /// to the panel handle, write the draft through the ProjectModel once, close the session. No-op
+    /// when no session is open (late signals after a close land here harmlessly).
     pub(crate) fn commit_edit_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_edit_session(Some(window), cx, true);
     }
 
-    /// Close the open session without writing it, restoring
-    /// focus to the panel handle. This is a test seam: the
-    /// Iced key contract has no cancel gesture (Escape
-    /// commits); production drops an invalidated session in
-    /// rebuild, where focus restore is not wanted.
+    /// Close the open session without writing it, restoring focus to the panel handle. This is a
+    /// test seam: the Iced key contract has no cancel gesture (Escape commits); production drops an
+    /// invalidated session in rebuild, where focus restore is not wanted.
     #[cfg(test)]
     pub(crate) fn cancel_edit_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_edit_session(Some(window), cx, false);
     }
 
-    /// Windowless commit for interactions that own focus
-    /// themselves (row presses, mode switches): the draft
-    /// lands in the model, focus is left to the trigger
-    /// (or to GPUI focus-lost restore on the panel root).
+    /// Windowless commit for interactions that own focus themselves (row presses, mode switches):
+    /// the draft lands in the model, focus is left to the trigger (or to GPUI focus-lost restore on
+    /// the panel root).
     pub(crate) fn commit_edit_session_deferred(&mut self, cx: &mut Context<Self>) {
         self.close_edit_session(None, cx, true);
     }
 
-    /// The one close path: take the session out first (so
-    /// every later signal is a no-op), optionally restore
-    /// focus, then commit or drop.
+    /// The one close path: take the session out first (so every later signal is a no-op),
+    /// optionally restore focus, then commit or drop.
     fn close_edit_session(
         &mut self,
         window: Option<&mut Window>,
@@ -224,15 +188,11 @@ impl super::ResultsPanel {
         cx.notify();
     }
 
-    /// Editor wrapper keys: Escape commits, matching the
-    /// Iced binding (ui/src/panel/results.rs:90-96). Enter
-    /// belongs to the textarea and inserts a newline;
-    /// Ctrl+Enter commits through the secondary
-    /// InputEvent::PressEnter subscription. All other keys
-    /// (caret movement, typing) belong to the textarea. The
-    /// wrapper stops propagation for every key while editing
-    /// (see render_edit_row), so the panel keyboard contract
-    /// never sees these.
+    /// Editor wrapper keys: Escape commits, matching the Iced binding
+    /// (ui/src/panel/results.rs:90-96). Enter belongs to the textarea and inserts a newline;
+    /// Ctrl+Enter commits through the secondary InputEvent::PressEnter subscription. All other keys
+    /// (caret movement, typing) belong to the textarea. The wrapper stops propagation for every key
+    /// while editing (see render_edit_row), so the panel keyboard contract never sees these.
     pub(crate) fn on_edit_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -263,11 +223,9 @@ const EDIT_ROW_PAD_X_REM: f32 = 0.75;
 const EDIT_ROW_PAD_Y_REM: f32 = 0.5;
 const EDIT_ROW_GAP_REM: f32 = 0.25;
 
-/// Exact height of the in-place editor row for `draft` at the
-/// list's width: the row's chrome around a textarea that
-/// wraps the draft exactly like the retained editor does, so
-/// the row grows with the typed lines instead of scrolling
-/// inside a fixed slot (issue #377).
+/// Exact height of the in-place editor row for `draft` at the list's width: the row's chrome around
+/// a textarea that wraps the draft exactly like the retained editor does, so the row grows with the
+/// typed lines instead of scrolling inside a fixed slot (issue #377).
 pub(super) fn edit_row_height(window: &mut Window, draft: &str, list_width: Pixels) -> Pixels {
     let rem = window.rem_size();
     let style = window.text_style();
@@ -288,13 +246,10 @@ pub(super) fn edit_row_height(window: &mut Window, draft: &str, list_width: Pixe
         + px(EDITOR_PAD_Y * 2.0 + EDITOR_BORDER * 2.0)
 }
 
-/// The editor shown in place of an editing row inside the
-/// virtual list: profile label over the retained
-/// TextareaState, at the row's declared height (the panel's
-/// size table patches this row with [`edit_row_height`], so
-/// the slot follows the draft). Keydowns route to the panel
-/// session and stop propagation so caret keys stay in the
-/// editor.
+/// The editor shown in place of an editing row inside the virtual list: profile label over the
+/// retained TextareaState, at the row's declared height (the panel's size table patches this row
+/// with [`edit_row_height`], so the slot follows the draft). Keydowns route to the panel session
+/// and stop propagation so caret keys stay in the editor.
 pub(super) fn render_edit_row(
     panel: Entity<super::ResultsPanel>,
     state: Entity<TextareaState>,
@@ -461,18 +416,16 @@ mod tests {
         panel.update(cx, |panel, _cx| panel.editing_entry())
     }
 
-    /// `debug_bounds` needs a `'static` selector; row selectors are
-    /// runtime strings, so tests leak one per assertion.
+    /// `debug_bounds` needs a `'static` selector; row selectors are runtime strings, so tests leak
+    /// one per assertion.
     fn debug_selector_static(selector: String) -> &'static str {
         Box::leak(selector.into_boxed_str())
     }
 
-    /// Acceptance: panel edit opens with the current text
-    /// selected all and focus in the editor; plain Enter
-    /// inserts a newline (Iced results binding), Ctrl+Enter
-    /// commits through the model (forking off the original
-    /// profile, OCR text untouched), closes the session, and
-    /// focus returns to the panel (the row owner).
+    /// Acceptance: panel edit opens with the current text selected all and focus in the editor;
+    /// plain Enter inserts a newline (Iced results binding), Ctrl+Enter commits through the model
+    /// (forking off the original profile, OCR text untouched), closes the session, and focus
+    /// returns to the panel (the row owner).
     #[gpui_kit::test]
     fn open_seeds_selection_focus_then_ctrl_enter_commits_with_fork(cx: &mut TestAppContext) {
         let (model, ids) = model_with_entries(cx, &[("alpha", 0.0), ("beta", 20.0)]);
@@ -536,9 +489,8 @@ mod tests {
         assert_eq!(ocr, "alpha", "OCR source text stays untouched");
     }
 
-    /// Acceptance: Escape commits, matching the Iced
-    /// binding - the draft lands in the model and focus
-    /// returns to the panel.
+    /// Acceptance: Escape commits, matching the Iced binding - the draft lands in the model and
+    /// focus returns to the panel.
     #[gpui_kit::test]
     fn escape_commits_the_draft(cx: &mut TestAppContext) {
         let (model, ids) = model_with_entries(cx, &[("alpha", 0.0)]);
@@ -561,10 +513,8 @@ mod tests {
         );
     }
 
-    /// Click-away commits (the settings-input blur
-    /// precedent, delivered by interaction): applying a
-    /// picker pick commits the open draft first, then
-    /// applies the pick.
+    /// Click-away commits (the settings-input blur precedent, delivered by interaction): applying a
+    /// picker pick commits the open draft first, then applies the pick.
     #[gpui_kit::test]
     fn picker_pick_commits_the_draft_first(cx: &mut TestAppContext) {
         let (model, ids) = model_with_entries(cx, &[("alpha", 0.0)]);
@@ -588,10 +538,9 @@ mod tests {
         assert_eq!(editing(cx, &panel), None, "session closed by the pick");
     }
 
-    /// Clicking inside the editor itself does not commit:
-    /// the panel-root click-away handler never sees the
-    /// press (the editor wrapper stops propagation), so
-    /// caret placement keeps the session and draft alive.
+    /// Clicking inside the editor itself does not commit: the panel-root click-away handler never
+    /// sees the press (the editor wrapper stops propagation), so caret placement keeps the session
+    /// and draft alive.
     #[gpui_kit::test]
     fn clicking_the_editor_keeps_editing(cx: &mut TestAppContext) {
         let (model, ids) = model_with_entries(cx, &[("alpha", 0.0)]);
@@ -618,11 +567,10 @@ mod tests {
         assert_eq!(value, "still editing", "draft survives editor clicks");
     }
 
-    /// RES-07 (#384): the Iced Edit-mode current box opened the
-    /// editor on a single press (`UiEvent::PanelEntryEdit`).
-    /// The GPUI row keeps that gesture: one left press on the
-    /// text box starts the panel session and selects the entry,
-    /// while a press on the rest of the row only selects.
+    /// RES-07 (#384): the Iced Edit-mode current box opened the editor on a single press
+    /// (`UiEvent::PanelEntryEdit`). The GPUI row keeps that gesture: one left press on the text box
+    /// starts the panel session and selects the entry, while a press on the rest of the row only
+    /// selects.
     #[gpui_kit::test]
     fn single_press_on_the_edit_text_box_opens_the_editor(cx: &mut TestAppContext) {
         let (model, ids) = model_with_entries(cx, &[("alpha", 0.0), ("beta", 20.0)]);
@@ -679,9 +627,8 @@ mod tests {
         );
     }
 
-    /// RES-07 (#384): Translate mode forbids editing (Iced only
-    /// selects there), so its read-only base/target boxes carry
-    /// no edit press.
+    /// RES-07 (#384): Translate mode forbids editing (Iced only selects there), so its read-only
+    /// base/target boxes carry no edit press.
     #[gpui_kit::test]
     fn translate_text_boxes_only_select(cx: &mut TestAppContext) {
         let (model, ids) = model_with_entries(cx, &[("alpha", 0.0)]);
@@ -709,8 +656,8 @@ mod tests {
         );
     }
 
-    /// An unchanged draft commits silently: no model write
-    /// (dirty stays clear), session still closes.
+    /// An unchanged draft commits silently: no model write (dirty stays clear), session still
+    /// closes.
     #[gpui_kit::test]
     fn unchanged_ctrl_enter_writes_nothing(cx: &mut TestAppContext) {
         let (model, ids) = model_with_entries(cx, &[("alpha", 0.0)]);
@@ -730,9 +677,8 @@ mod tests {
         assert_eq!(display_text(cx, &model, ids[0]), "alpha");
     }
 
-    /// Opening a different entry commits the previous
-    /// draft first and seeds the new session from its own
-    /// text; Translate mode refuses to open a session.
+    /// Opening a different entry commits the previous draft first and seeds the new session from
+    /// its own text; Translate mode refuses to open a session.
     #[gpui_kit::test]
     fn opening_another_entry_commits_previous_and_translate_refuses(cx: &mut TestAppContext) {
         let (model, ids) = model_with_entries(cx, &[("alpha", 0.0), ("beta", 20.0)]);
@@ -765,8 +711,7 @@ mod tests {
         );
     }
 
-    /// Deleting the edited entry drops the session without
-    /// committing (external invalidation wins).
+    /// Deleting the edited entry drops the session without committing (external invalidation wins).
     #[gpui_kit::test]
     fn deleting_the_edited_entry_drops_the_session(cx: &mut TestAppContext) {
         let (model, ids) = model_with_entries(cx, &[("alpha", 0.0), ("beta", 20.0)]);

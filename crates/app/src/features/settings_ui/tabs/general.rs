@@ -1,50 +1,38 @@
-//! General + Appearance settings tab (issue #111, plan section
-//! 8.5; legacy parity: the General and Appearance sections of
-//! ui/src/settings.rs).
+//! General + Appearance settings tab (issue #111, plan section 8.5; legacy parity: the General and
+//! Appearance sections of ui/src/settings.rs).
 //!
-//! This module serves two navigation tabs in one retained
-//! entity (\`GeneralTab\`): General (automation toggles,
-//! autosave) and Appearance (theme mode, UI font size, aurora
-//! color/blob count/schema). It replaces the #110 RenderOnce
-//! stub wholesale: the fields need retained component state
-//! (a NumberInput \`InputState\` for font size, \`InputState\`s for
-//! the aurora hex color and the autosave interval) and
-//! subscriptions, so per the coding guides this is an
-//! entity-backed \`Render\` view created once by \`SettingsView\`
-//! and told which section to show on tab switches -- never
-//! recreated by render.
+//! This module serves two navigation tabs in one retained entity (\`GeneralTab\`): General
+//! (automation toggles, autosave) and Appearance (theme mode, UI font size, aurora color/blob
+//! count/schema). It replaces the
+//! #110 RenderOnce stub wholesale: the fields need retained component state (a
+//! NumberInput \`InputState\` for font size, \`InputState\`s for the aurora hex color and the
+//! autosave interval) and subscriptions, so per the coding guides this is an entity-backed
+//! \`Render\` view created once by \`SettingsView\` and told which section to show on tab switches
+//! -- never recreated by render.
 //!
-//! Write path (single, per ADR-0001 D7 / #102 / #119): every
-//! control commits through \`write_settings\`
-//! (features/settings_ui/write.rs) on the shell-owned
-//! \`Entity<SettingsState>\` handle -- persist to the settings
-//! store, swap the in-memory value, bump the revision, notify
-//! and emit \`Changed\` exactly once per coherent edit, and
-//! write nothing for a no-op edit. The local \`apply\` funnel
-//! below only adapts that outcome to this tab's error field.
-//! Theme/zoom application is deliberately
-//! NOT done here: the shell already observes the settings
-//! entity (and polls the store each render), and its
-//! settings observer is the single theme-sync path (#91,
-//! shell/settings_observer.rs + shell/theme.rs). Because
-//! \`update\` persists through the store first, appearance
-//! edits apply live through that path with no direct
-//! \`Theme::update\` from this tab and no restart.
+//! Write path (single, per ADR-0001 D7 / #102 / #119): every control commits through
+//! \`write_settings\` (features/settings_ui/write.rs) on the shell-owned \`Entity<SettingsState>\`
+//! handle -- persist to the settings store, swap the in-memory value, bump the revision, notify and
+//! emit \`Changed\` exactly once per coherent edit, and write nothing for a no-op edit. The local
+//! \`apply\` funnel below only adapts that outcome to this tab's error field. Theme/zoom
+//! application is deliberately NOT done here: the shell already observes the settings entity (and
+//! polls the store each render), and its settings observer is the single theme-sync path (#91,
+//! shell/settings_observer.rs + shell/theme.rs). Because \`update\` persists through the store
+//! first, appearance edits apply live through that path with no direct \`Theme::update\` from this
+//! tab and no restart.
 //!
 //! Boundaries (not this tab, by sibling ownership):
 //! - \`ocr_language\` is the OCR tab (#112).
 //! - \`auto_check_updates\` is the Updates tab (#116, served
-//!   by advanced.rs); legacy also places it there.
+//! by advanced.rs); legacy also places it there.
 //! - The Setup Wizard replay card (ST-13) resets the stored
-//!   completion flag through the same write funnel and emits
-//!   `GeneralTabEvent::OnboardingReplay`; SettingsView closes
-//!   itself and the shell restarts the retained wizard.
+//! completion flag through the same write funnel and emits `GeneralTabEvent::OnboardingReplay`;
+//! SettingsView closes itself and the shell restarts the retained wizard.
 //! - The aurora color is edited as validated hex text (the
-//!   legacy hex row) plus the legacy 180x180 hue wheel
-//!   (aurora_wheel.rs), which writes the same setting on
-//!   press and drag.
+//! legacy hex row) plus the legacy 180x180 hue wheel (aurora_wheel.rs), which writes the same
+//! setting on press and drag.
 //! - Styling defaults/presets are #114; this module does not
-//!   claim the styling navigation mapping.
+//! claim the styling navigation mapping.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -77,59 +65,52 @@ use super::super::write::{SettingsWriteOutcome, write_settings};
 use super::aurora_wheel::{AuroraWheel, wheel_size};
 use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
-/// Autosave interval bounds (legacy \`autosave_interval_number\`:
-/// 15..=600 seconds, stepping 15).
+/// Autosave interval bounds (legacy \`autosave_interval_number\`: 15..=600 seconds, stepping 15).
 pub(crate) const AUTOSAVE_MIN_SECS: u64 = 15;
 /// See \`AUTOSAVE_MIN_SECS\`.
 pub(crate) const AUTOSAVE_MAX_SECS: u64 = 600;
 
-/// Aurora schema labels in persisted-index order (legacy
-/// \`AuroraSchema\` 0=Vibrant, 1=Analogous, 2=Contrast, 3=Neon).
+/// Aurora schema labels in persisted-index order (legacy \`AuroraSchema\` 0=Vibrant, 1=Analogous,
+/// 2=Contrast, 3=Neon).
 pub(crate) const AURORA_SCHEMA_LABELS: [&str; 4] = ["Vibrant", "Analogous", "Contrast", "Neon"];
 
-/// Help & Support destinations (legacy ui/src/settings.rs
-/// constants, verbatim).
+/// Help & Support destinations (legacy ui/src/settings.rs constants, verbatim).
 const DOCS_URL: &str = "https://docs.easyscanlate.site/workflow/your-first-project/";
 const FEATURE_URL: &str =
     "https://github.com/Liiesl/EasyScanlate/issues/new?template=feature_request.yml";
 const BUG_URL: &str = "https://github.com/Liiesl/EasyScanlate/issues/new?template=bug_report.yml";
 
-/// Debug selectors of the General/Appearance cards (visual
-/// parity ST-07: every legacy card is one measured surface).
+/// Debug selectors of the General/Appearance cards (visual parity ST-07: every legacy card is one
+/// measured surface).
 const AUTOMATION_CARD_SELECTOR: &str = "general-automation-card";
 const AUTOSAVE_CARD_SELECTOR: &str = "general-autosave-card";
 const HELP_CARD_SELECTOR: &str = "general-help-card";
 const FONT_CARD_SELECTOR: &str = "general-font-card";
 const AURORA_CARD_SELECTOR: &str = "general-aurora-card";
 
-/// Debug selector of the Setup Wizard replay card (ST-13;
-/// legacy `ui/src/settings.rs:1019-1035`).
+/// Debug selector of the Setup Wizard replay card (ST-13; legacy `ui/src/settings.rs:1019-1035`).
 pub(crate) const SETUP_WIZARD_CARD_SELECTOR: &str = "general-setup-wizard";
-/// Debug selector / element id of its "Start setup again…"
-/// button (legacy `UiEvent::OnboardingReplay`).
+/// Debug selector / element id of its "Start setup again…" button (legacy
+/// `UiEvent::OnboardingReplay`).
 pub(crate) const SETUP_WIZARD_BUTTON_SELECTOR: &str = "general-setup-replay";
 
-/// Global-search terms of the Setup Wizard card, joined the way
-/// Iced's `matches_any` did (the card is chrome, so no field
-/// descriptor carries them).
+/// Global-search terms of the Setup Wizard card, joined the way Iced's `matches_any` did (the card
+/// is chrome, so no field descriptor carries them).
 const SETUP_WIZARD_SEARCH_TERMS: &str = "onboarding setup wizard replay general";
 
-/// Whether the Setup Wizard card survives a global query
-/// (legacy `matches_any(query, &["onboarding", "setup", "wizard",
-/// "replay", "general"])`): the module-level matcher
+/// Whether the Setup Wizard card survives a global query (legacy `matches_any(query,
+/// &["onboarding", "setup", "wizard", "replay", "general"])`): the module-level matcher
 /// `tabs::REGISTERED_TABS` consults when no descriptor matches.
 pub(crate) fn extra_search_matches(query: &str) -> bool {
     matches_query(query, SETUP_WIZARD_SEARCH_TERMS)
 }
 
-/// Clamp a persisted aurora schema index to a label (legacy
-/// \`from_index\` wraps modulo 4).
+/// Clamp a persisted aurora schema index to a label (legacy \`from_index\` wraps modulo 4).
 pub(crate) fn aurora_schema_label(index: u8) -> &'static str {
     AURORA_SCHEMA_LABELS[(index % 4) as usize]
 }
 
-/// Legacy blob-count caption: 1 is a solid color, otherwise
-/// "N · {schema}".
+/// Legacy blob-count caption: 1 is a solid color, otherwise "N · {schema}".
 pub(crate) fn aurora_blob_label(count: u8, schema: u8) -> String {
     let count = count.clamp(1, 5);
     if count == 1 {
@@ -139,10 +120,9 @@ pub(crate) fn aurora_blob_label(count: u8, schema: u8) -> String {
     }
 }
 
-/// Parse a UI-font-size edit the way the legacy NumberInput
-/// did: trim, parse a number, round to the integer step and
-/// clamp to the 8..=30 range. \`None\` for non-numeric text (the
-/// caller keeps the stored value).
+/// Parse a UI-font-size edit the way the legacy NumberInput did: trim, parse a number, round to the
+/// integer step and clamp to the 8..=30 range. \`None\` for non-numeric text (the caller keeps the
+/// stored value).
 pub(crate) fn parse_font_size(text: &str) -> Option<u32> {
     let parsed: f64 = text.trim().parse().ok()?;
     if !parsed.is_finite() {
@@ -151,27 +131,23 @@ pub(crate) fn parse_font_size(text: &str) -> Option<u32> {
     Some(clamped_font_size(parsed.round() as u32))
 }
 
-/// Parse an autosave-interval edit: trim, parse as u64, clamp
-/// to the legacy 15..=600 range. \`None\` for non-numeric text
-/// (the caller keeps the stored value and shows an error).
+/// Parse an autosave-interval edit: trim, parse as u64, clamp to the legacy 15..=600 range.
+/// \`None\` for non-numeric text (the caller keeps the stored value and shows an error).
 pub(crate) fn parse_autosave_interval_secs(text: &str) -> Option<u64> {
     let parsed: u64 = text.trim().parse().ok()?;
     Some(parsed.clamp(AUTOSAVE_MIN_SECS, AUTOSAVE_MAX_SECS))
 }
 
-/// Validate an aurora hex-color edit the way the legacy hex
-/// row did (commit only when \`AuroraConfig::from_hex\` parses):
-/// returns the trimmed text to persist when valid.
+/// Validate an aurora hex-color edit the way the legacy hex row did (commit only when
+/// \`AuroraConfig::from_hex\` parses): returns the trimmed text to persist when valid.
 pub(crate) fn normalized_aurora_color(text: &str) -> Option<String> {
     let trimmed = text.trim();
     parse_hex_color(trimmed).map(|_| trimmed.to_string())
 }
 
-/// Field descriptors owned by this tab (General first, then
-/// Appearance, each in legacy card order). Static search/render
-/// metadata only (#302); the entity below reads the shell
-/// settings snapshot and renders the matching controlled
-/// components.
+/// Field descriptors owned by this tab (General first, then Appearance, each in legacy card order).
+/// Static search/render metadata only (#302); the entity below reads the shell settings snapshot
+/// and renders the matching controlled components.
 pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
     FieldDescriptor {
         id: "auto_style_detect",
@@ -313,36 +289,30 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
 /// Semantic events emitted by the General/Appearance tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GeneralTabEvent {
-    /// The Setup Wizard card asked to replay onboarding (ST-13,
-    /// legacy \`UiEvent::OnboardingReplay\`). The completion flag
-    /// is already reset through the settings entity; the owner
-    /// closes Settings and restarts the retained wizard.
+    /// The Setup Wizard card asked to replay onboarding (ST-13, legacy
+    /// \`UiEvent::OnboardingReplay\`). The completion flag is already reset through the settings
+    /// entity; the owner closes Settings and restarts the retained wizard.
     OnboardingReplay,
 }
 
 impl EventEmitter<GeneralTabEvent> for GeneralTab {}
 
-/// Retained General/Appearance tab entity. Created once by
-/// \`SettingsView\` with the shell-owned settings handle; owns
-/// the font-size, hex-color and autosave \`InputState\`s plus
-/// their subscriptions for its whole lifetime (dialog
-/// close/reopen included).
+/// Retained General/Appearance tab entity. Created once by \`SettingsView\` with the shell-owned
+/// settings handle; owns the font-size, hex-color and autosave \`InputState\`s plus their
+/// subscriptions for its whole lifetime (dialog close/reopen included).
 pub(crate) struct GeneralTab {
     settings: Entity<SettingsState>,
-    /// Section currently shown (General or Appearance); the
-    /// view sets it on tab switches via \`show\`.
+    /// Section currently shown (General or Appearance); the view sets it on tab switches via
+    /// \`show\`.
     section: SettingsTab,
-    /// Active global-search filter (#355). The view sets it
-    /// before rendering search results; \`None\` is the normal
-    /// tab body. A \`Some\` query renders both sections with
-    /// only the cards whose descriptors match, so search
-    /// results are the real controls rather than an index.
+    /// Active global-search filter (#355). The view sets it before rendering search results;
+    /// \`None\` is the normal tab body. A \`Some\` query renders both sections with only the cards
+    /// whose descriptors match, so search results are the real controls rather than an index.
     search_filter: Option<String>,
     font_input: Entity<InputState>,
     aurora_color_input: Entity<InputState>,
     autosave_input: Entity<InputState>,
-    /// Shared with the frame's wheel element so a drag
-    /// started on the wheel keeps picking across
+    /// Shared with the frame's wheel element so a drag started on the wheel keeps picking across
     /// re-renders (the element itself is frame-local).
     wheel_dragging: Rc<Cell<bool>>,
     hex_error: Option<SharedString>,
@@ -352,8 +322,7 @@ pub(crate) struct GeneralTab {
 }
 
 impl GeneralTab {
-    /// Create the tab entity once, seeding every retained
-    /// control from the current settings value.
+    /// Create the tab entity once, seeding every retained control from the current settings value.
     pub(crate) fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -468,16 +437,15 @@ impl GeneralTab {
         self.section
     }
 
-    /// Apply the global-search filter (#355) before a render.
-    /// Deliberately notify-free: the owning SettingsView is
-    /// already rendering this entity in the same frame, and
-    /// notifying from render would schedule a feedback loop.
+    /// Apply the global-search filter (#355) before a render. Deliberately notify-free: the owning
+    /// SettingsView is already rendering this entity in the same frame, and notifying from render
+    /// would schedule a feedback loop.
     pub(crate) fn set_search_filter(&mut self, query: Option<String>) {
         self.search_filter = query;
     }
 
-    /// Whether at least one of 'ids' survives the active
-    /// search filter; every card stays visible without one.
+    /// Whether at least one of 'ids' survives the active search filter; every card stays visible
+    /// without one.
     fn search_matches(&self, ids: &[&str]) -> bool {
         match &self.search_filter {
             Some(query) => any_field_matches(ids, query),
@@ -485,8 +453,8 @@ impl GeneralTab {
         }
     }
 
-    /// Card-level keyword match for chrome that has no field
-    /// descriptor (the Help & Support card; legacy parity).
+    /// Card-level keyword match for chrome that has no field descriptor (the Help & Support card;
+    /// legacy parity).
     fn search_text_matches(&self, haystack: &str) -> bool {
         match &self.search_filter {
             Some(query) => matches_query(query, haystack),
@@ -512,9 +480,8 @@ impl GeneralTab {
         &self.font_input
     }
 
-    /// Show the General or Appearance section. Other tabs are
-    /// ignored (the view renders this entity only for those
-    /// two); a real change notifies exactly once.
+    /// Show the General or Appearance section. Other tabs are ignored (the view renders this entity
+    /// only for those two); a real change notifies exactly once.
     pub(crate) fn show(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         if matches!(tab, SettingsTab::General | SettingsTab::Appearance) && tab != self.section {
             self.section = tab;
@@ -522,13 +489,10 @@ impl GeneralTab {
         }
     }
 
-    /// The tab's one write funnel: delegate to the shared
-    /// \`write_settings\` helper (#119: persist, swap, notify and
-    /// emit once per coherent change; nothing for a no-op) and
-    /// adapt its outcome to this tab's error field. Failures
-    /// surface in the tab and leave the stored value untouched
-    /// (the entity never claims a change the store did not
-    /// accept).
+    /// The tab's one write funnel: delegate to the shared \`write_settings\` helper (#119: persist,
+    /// swap, notify and emit once per coherent change; nothing for a no-op) and adapt its outcome
+    /// to this tab's error field. Failures surface in the tab and leave the stored value untouched
+    /// (the entity never claims a change the store did not accept).
     fn apply(
         &mut self,
         cx: &mut Context<Self>,
@@ -547,13 +511,11 @@ impl GeneralTab {
         }
     }
 
-    /// Replay onboarding from the Setup Wizard card (ST-13):
-    /// reset the persisted completion flag through the one write
-    /// funnel (legacy \`reset_onboarding\`: flag false, version 0,
-    /// so the next boot re-gates too), then ask the owner to
-    /// close Settings and restart the wizard. A failed write
-    /// changes nothing and shows the usual inline error; the
-    /// owner is never asked to replay a flag the store rejected.
+    /// Replay onboarding from the Setup Wizard card (ST-13): reset the persisted completion flag
+    /// through the one write funnel (legacy \`reset_onboarding\`: flag false, version 0, so the
+    /// next boot re-gates too), then ask the owner to close Settings and restart the wizard. A
+    /// failed write changes nothing and shows the usual inline error; the owner is never asked to
+    /// replay a flag the store rejected.
     pub(crate) fn replay_onboarding(&mut self, cx: &mut Context<Self>) -> bool {
         let written = self.apply(cx, |s| {
             s.onboarding_completed = false;
@@ -581,9 +543,8 @@ impl GeneralTab {
         self.apply(cx, |s| s.autosave_enabled = value)
     }
 
-    /// Theme mode (aurora dark/light). The theme itself is
-    /// applied by the shell observer on the resulting settings
-    /// change -- this tab never touches the theme.
+    /// Theme mode (aurora dark/light). The theme itself is applied by the shell observer on the
+    /// resulting settings change -- this tab never touches the theme.
     pub(crate) fn set_theme_dark(&mut self, value: bool, cx: &mut Context<Self>) -> bool {
         if self.settings.read(cx).settings().aurora_is_dark == value {
             return true;
@@ -591,9 +552,8 @@ impl GeneralTab {
         self.apply(cx, |s| s.aurora_is_dark = value)
     }
 
-    /// UI font size / zoom, clamped to the legacy 8..=30 range
-    /// (the shell observer turns the persisted value into the
-    /// theme base font, which re-scales every rem helper).
+    /// UI font size / zoom, clamped to the legacy 8..=30 range (the shell observer turns the
+    /// persisted value into the theme base font, which re-scales every rem helper).
     pub(crate) fn set_font_size(&mut self, value: u32, cx: &mut Context<Self>) -> bool {
         let value = clamped_font_size(value);
         if self.settings.read(cx).settings().ui_font_size == value {
@@ -602,9 +562,8 @@ impl GeneralTab {
         self.apply(cx, |s| s.ui_font_size = value)
     }
 
-    /// Commit the font-size NumberInput from its current text
-    /// (Change/Enter handler): parse, round and clamp through
-    /// the legacy range, then persist a changed value once.
+    /// Commit the font-size NumberInput from its current text (Change/Enter handler): parse, round
+    /// and clamp through the legacy range, then persist a changed value once.
     pub(crate) fn commit_font_size_if_valid(&mut self, cx: &mut Context<Self>) -> bool {
         let text = self.font_input.read(cx).value();
         match parse_font_size(&text) {
@@ -613,8 +572,7 @@ impl GeneralTab {
         }
     }
 
-    /// Aurora blob count, clamped to the legacy 1..=5 range
-    /// (1 = solid).
+    /// Aurora blob count, clamped to the legacy 1..=5 range (1 = solid).
     pub(crate) fn set_aurora_blob_count(&mut self, value: u8, cx: &mut Context<Self>) -> bool {
         let value = value.clamp(1, 5);
         if self.settings.read(cx).settings().aurora_blob_count == value {
@@ -623,8 +581,7 @@ impl GeneralTab {
         self.apply(cx, |s| s.aurora_blob_count = value)
     }
 
-    /// Aurora color-theory schema, stored modulo 4 like the
-    /// legacy \`from_index\` wrap.
+    /// Aurora color-theory schema, stored modulo 4 like the legacy \`from_index\` wrap.
     pub(crate) fn set_aurora_schema(&mut self, value: u8, cx: &mut Context<Self>) -> bool {
         let value = value % 4;
         if self.settings.read(cx).settings().aurora_schema == value {
@@ -633,9 +590,8 @@ impl GeneralTab {
         self.apply(cx, |s| s.aurora_schema = value)
     }
 
-    /// Commit the hex input if it currently parses (the
-    /// per-keystroke path); clears a stale error. Invalid
-    /// in-progress text writes nothing and shows no error.
+    /// Commit the hex input if it currently parses (the per-keystroke path); clears a stale error.
+    /// Invalid in-progress text writes nothing and shows no error.
     pub(crate) fn commit_aurora_color_if_valid(&mut self, cx: &mut Context<Self>) -> bool {
         let text = self.aurora_color_input.read(cx).value();
         match normalized_aurora_color(&text) {
@@ -657,8 +613,7 @@ impl GeneralTab {
         }
     }
 
-    /// Commit the hex input, surfacing an error when the text
-    /// does not parse (the Enter path).
+    /// Commit the hex input, surfacing an error when the text does not parse (the Enter path).
     pub(crate) fn commit_aurora_color(&mut self, cx: &mut Context<Self>) -> bool {
         let text = self.aurora_color_input.read(cx).value();
         match normalized_aurora_color(&text) {
@@ -678,12 +633,9 @@ impl GeneralTab {
         }
     }
 
-    /// Apply a color picked on the Appearance hue wheel
-    /// (legacy color_at_position wrote the store from the
-    /// canvas): persist through the tab's one write
-    /// funnel, then mirror the value into the retained
-    /// hex input so the text field and wheel never
-    /// disagree.
+    /// Apply a color picked on the Appearance hue wheel (legacy color_at_position wrote the store
+    /// from the canvas): persist through the tab's one write funnel, then mirror the value into the
+    /// retained hex input so the text field and wheel never disagree.
     pub(crate) fn pick_aurora_wheel_color(
         &mut self,
         rgba: [u8; 4],
@@ -706,8 +658,8 @@ impl GeneralTab {
         true
     }
 
-    /// Commit the autosave input if it currently parses
-    /// (stepper / typed path), writing the clamped value.
+    /// Commit the autosave input if it currently parses (stepper / typed path), writing the clamped
+    /// value.
     pub(crate) fn commit_autosave_if_valid(&mut self, cx: &mut Context<Self>) -> bool {
         let text = self.autosave_input.read(cx).value();
         match parse_autosave_interval_secs(&text) {
@@ -729,8 +681,7 @@ impl GeneralTab {
         }
     }
 
-    /// Commit the autosave input, surfacing an error when the
-    /// text is not numeric (the Enter path).
+    /// Commit the autosave input, surfacing an error when the text is not numeric (the Enter path).
     pub(crate) fn commit_autosave_interval(&mut self, cx: &mut Context<Self>) -> bool {
         let text = self.autosave_input.read(cx).value();
         match parse_autosave_interval_secs(&text) {
@@ -790,10 +741,9 @@ impl GeneralTab {
             )
     }
 
-    /// One independent boolean row: the legacy General card
-    /// drew these with Iced \`checkbox\`, so they stay on
-    /// \`Checkbox\` here (plan section 8.5 control vocabulary)
-    /// while immediate-effect toggles keep \`Switch\`.
+    /// One independent boolean row: the legacy General card drew these with Iced \`checkbox\`, so
+    /// they stay on \`Checkbox\` here (plan section 8.5 control vocabulary) while immediate-effect
+    /// toggles keep \`Switch\`.
     fn checkbox_row<F>(
         &self,
         cx: &mut Context<Self>,
@@ -982,9 +932,9 @@ impl GeneralTab {
             )))
     }
 
-    /// Setup Wizard replay card (ST-13; legacy \`ui/src/settings.rs:1019-1035\`):
-    /// the walkthrough copy plus the \`Start setup again…\` button
-    /// that resets the completion flag (\`replay_onboarding\`).
+    /// Setup Wizard replay card (ST-13; legacy \`ui/src/settings.rs:1019-1035\`): the walkthrough
+    /// copy plus the \`Start setup again…\` button that resets the completion flag
+    /// (\`replay_onboarding\`).
     fn render_setup_wizard_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         card(
             SETUP_WIZARD_CARD_SELECTOR,
@@ -1326,8 +1276,8 @@ mod tests {
         }
     }
 
-    /// Build the tab over a fresh entity seeded with \`sample\`.
-    /// Returns the settings handle (for assertions) and the tab.
+    /// Build the tab over a fresh entity seeded with \`sample\`. Returns the settings handle (for
+    /// assertions) and the tab.
     fn setup<'a>(
         cx: &'a mut TestAppContext,
         sample: easyscanlate_settings::Settings,
@@ -1344,9 +1294,8 @@ mod tests {
         (settings, tab, vcx)
     }
 
-    /// Restore the process-wide store the entity writes touched
-    /// (SettingsState::update persists through it), so other
-    /// tests in the binary see undisturbed settings.
+    /// Restore the process-wide store the entity writes touched (SettingsState::update persists
+    /// through it), so other tests in the binary see undisturbed settings.
     fn restore_store(
         cx: &mut VisualTestContext,
         settings: &Entity<SettingsState>,
@@ -1565,8 +1514,8 @@ mod tests {
         restore_store(vcx, &settings, original);
     }
 
-    /// Appearance edits persist through the store and the
-    /// shell's settings observer (the single theme-sync path,
+    /// Appearance edits persist through the store and the shell's settings observer (the single
+    /// theme-sync path,
     /// #91) applies them live -- no tab-side theme code.
     #[gpui_kit::test]
     fn appearance_edits_sync_theme_through_the_shell_observer(cx: &mut TestAppContext) {
@@ -1622,10 +1571,8 @@ mod tests {
         });
     }
 
-    /// End-to-end wiring smoke: clicking the autosave checkbox
-    /// (rendered through the real listener) flips the
-    /// persisted value; section switching only shows the two
-    /// owned sections.
+    /// End-to-end wiring smoke: clicking the autosave checkbox (rendered through the real listener)
+    /// flips the persisted value; section switching only shows the two owned sections.
     #[gpui_kit::test]
     fn autosave_checkbox_click_and_section_switch(cx: &mut TestAppContext) {
         let original = easyscanlate_settings::get(|s| s.clone());
@@ -1665,10 +1612,9 @@ mod tests {
         restore_store(vcx, &settings, original);
     }
 
-    /// ST-14: the Appearance controls use the legacy control
-    /// language -- an equal-width segmented Light/Dark pill
-    /// instead of a radio pair, and a typed/stepped UI-font-size
-    /// NumberInput over 8..=30 instead of a slider.
+    /// ST-14: the Appearance controls use the legacy control language -- an equal-width segmented
+    /// Light/Dark pill instead of a radio pair, and a typed/stepped UI-font-size NumberInput over
+    /// 8..=30 instead of a slider.
     #[gpui_kit::test]
     fn appearance_uses_segmented_theme_pill_and_font_size_number_input(cx: &mut TestAppContext) {
         let original = easyscanlate_settings::get(|s| s.clone());
@@ -1755,10 +1701,8 @@ mod tests {
         restore_store(vcx, &settings, original);
     }
 
-    /// ST-11: the Appearance wheel is a live picker. A press
-    /// and drag write the color under the pointer through the
-    /// tab's settings funnel, and the retained hex field
-    /// follows every pick.
+    /// ST-11: the Appearance wheel is a live picker. A press and drag write the color under the
+    /// pointer through the tab's settings funnel, and the retained hex field follows every pick.
     #[gpui_kit::test]
     fn aurora_wheel_press_and_drag_pick_visible_colors(cx: &mut TestAppContext) {
         let original = easyscanlate_settings::get(|s| s.clone());
@@ -1837,9 +1781,8 @@ mod tests {
         restore_store(vcx, &settings, original);
     }
 
-    /// ST-13: the Setup Wizard card's module-level search hook
-    /// covers Iced's `matches_any` keywords, so the card stays
-    /// reachable from global search.
+    /// ST-13: the Setup Wizard card's module-level search hook covers Iced's `matches_any`
+    /// keywords, so the card stays reachable from global search.
     #[test]
     fn setup_wizard_extra_search_covers_legacy_keywords() {
         for query in [
@@ -1859,9 +1802,8 @@ mod tests {
         assert!(!extra_search_matches("ocr"));
     }
 
-    /// ST-13: the Setup Wizard card returns to General, follows
-    /// the legacy search keywords, and its button resets the
-    /// stored completion flag and asks the owner to replay.
+    /// ST-13: the Setup Wizard card returns to General, follows the legacy search keywords, and its
+    /// button resets the stored completion flag and asks the owner to replay.
     #[gpui_kit::test]
     fn setup_wizard_card_resets_completion_and_requests_replay(cx: &mut TestAppContext) {
         use std::cell::Cell;

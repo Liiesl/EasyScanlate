@@ -1,38 +1,29 @@
 //! Window size/position persistence (P7-05, issue #160).
 //!
-//! The one GPUI window remembers its last bounds across sessions:
-//! bootstrap loads the stored bounds before `open_window` and
-//! passes them (clamped) through `WindowOptions.window_bounds`, and
-//! the shell captures `window.window_bounds()` immediately before
-//! an allowed platform close and before a confirmed
-//! `remove_window()` (the window is inaccessible afterwards, so
-//! capture must precede removal either way).
+//! The one GPUI window remembers its last bounds across sessions: bootstrap loads the stored bounds
+//! before `open_window` and passes them (clamped) through `WindowOptions.window_bounds`, and the
+//! shell captures `window.window_bounds()` immediately before an allowed platform close and before
+//! a confirmed `remove_window()` (the window is inaccessible afterwards, so capture must precede
+//! removal either way).
 //!
-//! Persistence lives in a sibling `window-state.toml` next to the
-//! settings config file (the `series.toml` / `color_library.json`
-//! precedent in the settings crate): window placement is shell
-//! state, not a user setting, and the settings entity is only
-//! constructed inside the window builder - after restore has
-//! already happened. The pure settings store is consumed read-only
-//! here (`config_dir()` only); its schema and the legacy Iced
-//! binary that shares it stay untouched (legacy has no window
-//! persistence - a fixed 1024x600 size - so there is no legacy
-//! format to stay byte-compatible with).
+//! Persistence lives in a sibling `window-state.toml` next to the settings config file (the
+//! `series.toml` / `color_library.json` precedent in the settings crate): window placement is shell
+//! state, not a user setting, and the settings entity is only constructed inside the window builder
+//! - after restore has already happened. The pure settings store is consumed read-only here
+//! (`config_dir()` only); its schema and the legacy Iced binary that shares it stay untouched
+//! (legacy has no window persistence - a fixed 1024x600 size - so there is no legacy format to stay
+//! byte-compatible with).
 //!
-//! Maximized/fullscreen state is stored as a flag beside the inner
-//! bounds: in GPUI that inner rect is the *restore* size, so a
-//! maximized close neither loses the restore rect nor mistakes the
-//! maximized rect for it. Restore re-applies the same variant with
-//! the clamped inner rect.
+//! Maximized/fullscreen state is stored as a flag beside the inner bounds: in GPUI that inner rect
+//! is the *restore* size, so a maximized close neither loses the restore rect nor mistakes the
+//! maximized rect for it. Restore re-applies the same variant with the clamped inner rect.
 //!
-//! Restore clamping (pure, in `clamp_rect`): the stored rect is
-//! pulled fully inside the visible rect (`visible_bounds()`,
-//! taskbar/dock excluded) of the monitor it overlaps most; a rect
-//! overlapping no monitor (disconnected/off-screen) falls back to
-//! centered on the primary visible rect (listed first). No visible
-//! rects or an invalid stored rect yields `None`; the window then
-//! opens at the legacy Iced first-run size (SH-07, #328): 1024x600
-//! centered on the primary display, not GPUI's 1536x1095 default.
+//! Restore clamping (pure, in `clamp_rect`): the stored rect is pulled fully inside the visible
+//! rect (`visible_bounds()`, taskbar/dock excluded) of the monitor it overlaps most; a rect
+//! overlapping no monitor (disconnected/off-screen) falls back to centered on the primary visible
+//! rect (listed first). No visible rects or an invalid stored rect yields `None`; the window then
+//! opens at the legacy Iced first-run size (SH-07, #328): 1024x600 centered on the primary display,
+//! not GPUI's 1536x1095 default.
 
 use std::path::{Path, PathBuf};
 
@@ -42,31 +33,29 @@ use serde::{Deserialize, Serialize};
 /// File name inside the config dir, sibling of the settings file.
 pub(crate) const FILE_NAME: &str = "window-state.toml";
 
-/// The persisted window bounds: one logical-pixel rect in global
-/// display coordinates plus the maximized/fullscreen flag. Plain
-/// `f32` DTO (the color-library precedent): no GPUI types cross
-/// the file boundary, so a corrupt or hand-edited file can only
-/// ever sanitize away to `None`, never mis-convert.
+/// The persisted window bounds: one logical-pixel rect in global display coordinates plus the
+/// maximized/fullscreen flag. Plain `f32` DTO (the color-library precedent): no GPUI types cross
+/// the file boundary, so a corrupt or hand-edited file can only ever sanitize away to `None`, never
+/// mis-convert.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct StoredWindowBounds {
     pub(crate) x: f32,
     pub(crate) y: f32,
     pub(crate) width: f32,
     pub(crate) height: f32,
-    /// The window closed maximized; the rect above is the restore
-    /// (un-maximized) rect, per the `WindowBounds` contract.
+    /// The window closed maximized; the rect above is the restore (un-maximized) rect, per the
+    /// `WindowBounds` contract.
     #[serde(default)]
     pub(crate) maximized: bool,
-    /// The window closed fullscreen; the rect is the restore rect.
-    /// Wins over `maximized` when a corrupt file sets both.
+    /// The window closed fullscreen; the rect is the restore rect. Wins over `maximized` when a
+    /// corrupt file sets both.
     #[serde(default)]
     pub(crate) fullscreen: bool,
 }
 
 impl StoredWindowBounds {
-    /// The stored value if it can describe a real window: every
-    /// coordinate finite and the size strictly positive. A file
-    /// with both state flags set keeps fullscreen only.
+    /// The stored value if it can describe a real window: every coordinate finite and the size
+    /// strictly positive. A file with both state flags set keeps fullscreen only.
     pub(crate) fn sanitized(&self) -> Option<Self> {
         let rect = Rect {
             x: self.x,
@@ -85,8 +74,8 @@ impl StoredWindowBounds {
     }
 }
 
-/// A plain logical-pixel rect in global display coordinates: the
-/// clamp core works on this so its tests need no GPUI window.
+/// A plain logical-pixel rect in global display coordinates: the clamp core works on this so its
+/// tests need no GPUI window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Rect {
     x: f32,
@@ -114,8 +103,7 @@ impl Rect {
         }
     }
 
-    /// Overlap area with `other` (0 when disjoint or merely
-    /// touching at an edge).
+    /// Overlap area with `other` (0 when disjoint or merely touching at an edge).
     fn intersection_area(&self, other: &Rect) -> f32 {
         let width = (self.x + self.width).min(other.x + other.width) - self.x.max(other.x);
         let height = (self.y + self.height).min(other.y + other.height) - self.y.max(other.y);
@@ -127,11 +115,9 @@ impl Rect {
     }
 }
 
-/// Pull `rect` fully inside the visible rect it overlaps most
-/// (largest intersection; first wins ties), shrinking it to that
-/// rect when oversized. A rect overlapping none centers on
-/// `visible[0]` - the caller lists the primary display first.
-/// `None` when no usable visible rect exists.
+/// Pull `rect` fully inside the visible rect it overlaps most (largest intersection; first wins
+/// ties), shrinking it to that rect when oversized. A rect overlapping none centers on `visible[0]`
+/// - the caller lists the primary display first. `None` when no usable visible rect exists.
 fn clamp_rect(rect: Rect, visible: &[Rect]) -> Option<Rect> {
     let visible: Vec<Rect> = visible.iter().copied().filter(|r| r.is_valid()).collect();
     let primary = *visible.first()?;
@@ -168,11 +154,10 @@ fn clamp_rect(rect: Rect, visible: &[Rect]) -> Option<Rect> {
     })
 }
 
-/// Capture a live `WindowBounds` for storage. The maximized/
-/// fullscreen variants carry their restore rect, stored verbatim
-/// beside the flag. Degenerate rects (zero/negative/non-finite
-/// size, e.g. a minimized platform rect) capture nothing, so a
-/// bad close can never overwrite a good stored placement.
+/// Capture a live `WindowBounds` for storage. The maximized/ fullscreen variants carry their
+/// restore rect, stored verbatim beside the flag. Degenerate rects (zero/negative/non-finite size,
+/// e.g. a minimized platform rect) capture nothing, so a bad close can never overwrite a good
+/// stored placement.
 pub(crate) fn capture(bounds: WindowBounds) -> Option<StoredWindowBounds> {
     let (inner, maximized, fullscreen) = match bounds {
         WindowBounds::Windowed(inner) => (inner, false, false),
@@ -190,10 +175,9 @@ pub(crate) fn capture(bounds: WindowBounds) -> Option<StoredWindowBounds> {
     .sanitized()
 }
 
-/// The `WindowBounds` to open with: the stored variant with its
-/// rect clamped to `visible` (primary first - see `clamp_rect`).
-/// `None` (invalid store, or no visible rects) leaves the
-/// platform's centered default to apply.
+/// The `WindowBounds` to open with: the stored variant with its rect clamped to `visible` (primary
+/// first - see `clamp_rect`). `None` (invalid store, or no visible rects) leaves the platform's
+/// centered default to apply.
 pub(crate) fn restore_bounds(
     stored: &StoredWindowBounds,
     visible: &[Bounds<Pixels>],
@@ -220,14 +204,12 @@ pub(crate) fn restore_bounds(
     })
 }
 
-/// The legacy Iced first-run window size (`src/main.rs:284-286`),
-/// in logical pixels.
+/// The legacy Iced first-run window size (`src/main.rs:284-286`), in logical pixels.
 const FIRST_RUN_SIZE: Size<Pixels> = size(px(1024.0), px(600.0));
 
-/// First-run placement (SH-07, #328): the legacy 1024x600 size
-/// centered on the primary display (`visible[0]`, the
-/// `visible_bounds` contract), shrunk to fit a smaller display.
-/// With no usable display the size is kept at the origin.
+/// First-run placement (SH-07, #328): the legacy 1024x600 size centered on the primary display
+/// (`visible[0]`, the `visible_bounds` contract), shrunk to fit a smaller display. With no usable
+/// display the size is kept at the origin.
 pub(crate) fn first_run_bounds(visible: &[Bounds<Pixels>]) -> WindowBounds {
     WindowBounds::Windowed(match visible.first() {
         Some(display) => Bounds::centered_at(display.center(), FIRST_RUN_SIZE.min(&display.size)),
@@ -235,9 +217,8 @@ pub(crate) fn first_run_bounds(visible: &[Bounds<Pixels>]) -> WindowBounds {
     })
 }
 
-/// Every display's visible bounds (taskbar/dock excluded), primary
-/// first and deduplicated: the `visible[0]` fallback contract of
-/// `restore_bounds` and `first_run_bounds` relies on that order.
+/// Every display's visible bounds (taskbar/dock excluded), primary first and deduplicated: the
+/// `visible[0]` fallback contract of `restore_bounds` and `first_run_bounds` relies on that order.
 pub(crate) fn visible_bounds(cx: &App) -> Vec<Bounds<Pixels>> {
     let mut visible: Vec<Bounds<Pixels>> = Vec::new();
     if let Some(primary) = cx.primary_display() {
@@ -265,8 +246,8 @@ pub(crate) fn window_state_path_for_config_path(config_path: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(FILE_NAME))
 }
 
-/// Load the stored bounds from an explicit path; missing, corrupt
-/// or invalid yields `None` (restore then falls back).
+/// Load the stored bounds from an explicit path; missing, corrupt or invalid yields `None` (restore
+/// then falls back).
 pub(crate) fn load_from_path(path: &Path) -> Option<StoredWindowBounds> {
     let text = std::fs::read_to_string(path).ok()?;
     let stored: StoredWindowBounds = toml::from_str(&text).ok()?;
@@ -290,12 +271,10 @@ pub(crate) fn save_to_path(path: &Path, stored: &StoredWindowBounds) -> Result<(
     std::fs::write(path, text).map_err(|e| e.to_string())
 }
 
-/// Capture the window's restorable bounds and persist them to the
-/// default path. Callers invoke this immediately before the window
-/// actually closes (an allowed platform close, or the confirmed
-/// `remove_window()`): afterwards the window is inaccessible.
-/// Failures are logged and swallowed - losing placement must never
-/// block or break a close in progress.
+/// Capture the window's restorable bounds and persist them to the default path. Callers invoke this
+/// immediately before the window actually closes (an allowed platform close, or the confirmed
+/// `remove_window()`): afterwards the window is inaccessible. Failures are logged and swallowed -
+/// losing placement must never block or break a close in progress.
 pub(crate) fn persist_window_bounds(window: &Window) {
     let Some(stored) = capture(window.window_bounds()) else {
         return;
@@ -305,17 +284,15 @@ pub(crate) fn persist_window_bounds(window: &Window) {
     }
 }
 
-/// Stored bounds restored against current displays. `None` when
-/// the store has no usable placement; `initial_window_bounds`
-/// then falls back to the legacy first-run size.
+/// Stored bounds restored against current displays. `None` when the store has no usable placement;
+/// `initial_window_bounds` then falls back to the legacy first-run size.
 pub(crate) fn restored_window_bounds(cx: &App) -> Option<WindowBounds> {
     let stored = load()?;
     restore_bounds(&stored, &visible_bounds(cx))
 }
 
-/// The `WindowOptions.window_bounds` bootstrap assigns before
-/// opening the one window: a restored placement when the store has
-/// one, otherwise the legacy 1024x600 first-run bounds (SH-07,
+/// The `WindowOptions.window_bounds` bootstrap assigns before opening the one window: a restored
+/// placement when the store has one, otherwise the legacy 1024x600 first-run bounds (SH-07,
 /// #328).
 pub(crate) fn initial_window_bounds(cx: &App) -> WindowBounds {
     restored_window_bounds(cx).unwrap_or_else(|| first_run_bounds(&visible_bounds(cx)))

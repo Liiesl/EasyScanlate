@@ -1,70 +1,45 @@
-//! OcrRun: the owned OCR-run entity (issue #149, plan sections
-//! 4.2 and 6.1).
+//! OcrRun: the owned OCR-run entity (issue #149, plan sections 4.2 and 6.1).
 //!
-//! One run at a time per editor. A dispatch snapshots the
-//! canvas plans, page dims, image ids, and page paths into an
-//! owned OcrRunPlan, mints a run id, and streams per-unit
-//! results in over a bridge channel: a producer thread (the
-//! real ParallelEngine pump once the engine-pool ocr feature
-//! is enabled by its integration owner, a fake in tests)
-//! sends one OcrRunItem per finished canvas run, and a
-//! foreground consumer task owned by this entity applies each
-//! item as it arrives. Dropping the task handle cancels the
-//! consumer; dropping the dispatch JobGuard (dispatched path)
-//! also sets the producer cancel flag and frees the queue
-//! weight. A result carrying a run id that is no longer
-//! current (cancelled or superseded) is rejected instead of
-//! overwriting newer state.
+//! One run at a time per editor. A dispatch snapshots the canvas plans, page dims, image ids, and
+//! page paths into an owned OcrRunPlan, mints a run id, and streams per-unit results in over a
+//! bridge channel: a producer thread (the real ParallelEngine pump once the engine-pool ocr feature
+//! is enabled by its integration owner, a fake in tests) sends one OcrRunItem per finished canvas
+//! run, and a foreground consumer task owned by this entity applies each item as it arrives.
+//! Dropping the task handle cancels the consumer; dropping the dispatch JobGuard (dispatched path)
+//! also sets the producer cancel flag and frees the queue weight. A result carrying a run id that
+//! is no longer current (cancelled or superseded) is rejected instead of overwriting newer state.
 //!
-//! Ordering and dedup are the legacy app-owned rules ported
-//! verbatim from src/app/ocr.rs (ocr_staged inbox,
-//! ocr_next_commit cursor, dedup_and_commit_current) and
-//! src/app/ocr_canvas.rs (plan_runs, distribute,
-//! dedup_with_previous, dedup_target_for): a finished unit is
-//! staged in a BTreeMap inbox, and the unit at the commit
-//! cursor is deduped against committed model state and
-//! committed only once the next unit has also arrived (or at
-//! stream end), so a late current unit never dedups against
-//! incomplete state. Each unit commits as it drains - one
-//! unit failure never drops the rest. The one deliberate
-//! deviation from the legacy handlers: a failed unit stages a
-//! failure tombstone instead of aborting the drain, because
-//! the legacy engine pump aborted its whole stream on the
-//! first step error while GPUI producers report per-unit
-//! failures as items; the tombstone advances the cursor past
-//! the gap so later successes still commit in order.
+//! Ordering and dedup are the legacy app-owned rules ported verbatim from src/app/ocr.rs
+//! (ocr_staged inbox, ocr_next_commit cursor, dedup_and_commit_current) and src/app/ocr_canvas.rs
+//! (plan_runs, distribute, dedup_with_previous, dedup_target_for): a finished unit is staged in a
+//! BTreeMap inbox, and the unit at the commit cursor is deduped against committed model state and
+//! committed only once the next unit has also arrived (or at stream end), so a late current unit
+//! never dedups against incomplete state. Each unit commits as it drains - one unit failure never
+//! drops the rest. The one deliberate deviation from the legacy handlers: a failed unit stages a
+//! failure tombstone instead of aborting the drain, because the legacy engine pump aborted its
+//! whole stream on the first step error while GPUI producers report per-unit failures as items; the
+//! tombstone advances the cursor past the gap so later successes still commit in order.
 //!
-//! Dispatch (issue #148): start_dispatched submits the OCR
-//! job through the shell EngineDispatch (weight 4,
-//! JobKind::Ocr(Auto)) and registers this entity as owner.
-//! Per-unit payloads cannot travel in EngineOutcome (it
-//! carries only job ids and engine-ready results), so the
-//! producer closure additionally receives the entity-owned
-//! unit channel and streams OcrRunItems over it; the dispatch
-//! outcome sink is intentionally a no-op and the registration
-//! exists so dropping the run cancels its queued/running job
-//! (closed-tab parity). The submit-time SettingsSnapshot is
-//! handed to the producer by the dispatch service (ADR-0001
-//! D7): background work never receives an entity, the
-//! settings store, or a GPUI context.
+//! Dispatch (issue #148): start_dispatched submits the OCR job through the shell EngineDispatch
+//! (weight 4, JobKind::Ocr(Auto)) and registers this entity as owner. Per-unit payloads cannot
+//! travel in EngineOutcome (it carries only job ids and engine-ready results), so the producer
+//! closure additionally receives the entity-owned unit channel and streams OcrRunItems over it; the
+//! dispatch outcome sink is intentionally a no-op and the registration exists so dropping the run
+//! cancels its queued/running job (closed-tab parity). The submit-time SettingsSnapshot is handed
+//! to the producer by the dispatch service (ADR-0001 D7): background work never receives an entity,
+//! the settings store, or a GPUI context.
 //!
-//! Feature boundary: this file is engine-feature agnostic.
-//! The crates/app package does not enable the engine-pool
-//! ocr feature yet (that wiring is owned by the pipeline
-//! integration, issue #154), so the real ParallelEngine
-//! producer - canvas building via the ocr_canvas builder,
-//! RunSession pumping, OcrLine conversion into OcrLineData -
-//! is supplied by the caller as the producer closure. The
-//! entity never names easyscanlate-ocr types; conversions at
-//! that boundary map text into OcrLineData.text, score into
-//! OcrLineData.score, and the detector quad points into
+//! Feature boundary: this file is engine-feature agnostic. The crates/app package does not enable
+//! the engine-pool ocr feature yet (that wiring is owned by the pipeline integration, issue #154),
+//! so the real ParallelEngine producer - canvas building via the ocr_canvas builder, RunSession
+//! pumping, OcrLine conversion into OcrLineData - is supplied by the caller as the producer
+//! closure. The entity never names easyscanlate-ocr types; conversions at that boundary map text
+//! into OcrLineData.text, score into OcrLineData.score, and the detector quad points into
 //! OcrLineData.bbox.
 //!
-//! This entity never touches the legacy tree and knows
-//! nothing about pipeline chaining (issue #154): it emits
-//! Started/UnitCommitted/UnitFailed/Finished events with
-//! counters the pipeline progress weighting reads as a
-//! snapshot.
+//! This entity never touches the legacy tree and knows nothing about pipeline chaining (issue
+//! #154): it emits Started/UnitCommitted/UnitFailed/Finished events with counters the pipeline
+//! progress weighting reads as a snapshot.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -81,31 +56,26 @@ use crate::services::bridge::{BridgeReceiver, BridgeSender, channel};
 use crate::services::engine_dispatch::{EngineDispatch, JobGuard, OwnerRegistration};
 use crate::settings_state::SettingsSnapshot;
 
-/// Cover margin added around every auto-OCR quad, in image px
-/// per side. Mirrors easyscanlate_ocr::OCR_QUAD_PAD (the
-/// engine crate is not a dependency of this package yet; the
+/// Cover margin added around every auto-OCR quad, in image px per side. Mirrors
+/// easyscanlate_ocr::OCR_QUAD_PAD (the engine crate is not a dependency of this package yet; the
 /// value must stay in sync when feature wiring lands).
 pub(crate) const OCR_QUAD_PAD: f32 = 3.0;
 
-/// Fraction of an OCR run body height stitched above and below
-/// (legacy STITCH_MARGIN_RATIO). Recorded on the plan builder
-/// side; kept here so plan snapshots carry the same constants
-/// the canvas builder will consume.
+/// Fraction of an OCR run body height stitched above and below (legacy STITCH_MARGIN_RATIO).
+/// Recorded on the plan builder side; kept here so plan snapshots carry the same constants the
+/// canvas builder will consume.
 pub(crate) const STITCH_MARGIN_RATIO: f32 = 0.2;
 
-/// Runs whose height/width ratio is below this are stitched
-/// with the next pages until the combined ratio reaches it
-/// (vertical 2:1). Legacy MIN_ASPECT_RATIO.
+/// Runs whose height/width ratio is below this are stitched with the next pages until the combined
+/// ratio reaches it (vertical 2:1). Legacy MIN_ASPECT_RATIO.
 pub(crate) const MIN_ASPECT_RATIO: f32 = 2.0;
 
-/// Runs whose height/width ratio is above this are split into
-/// equal chunks of at most this ratio (vertical 6:1). Legacy
-/// MAX_ASPECT_RATIO.
+/// Runs whose height/width ratio is above this are split into equal chunks of at most this ratio
+/// (vertical 6:1). Legacy MAX_ASPECT_RATIO.
 pub(crate) const MAX_ASPECT_RATIO: f32 = 6.0;
 
-/// One merged OCR line in canvas pixel space: the owned,
-/// engine-free mirror of the detector output type. The
-/// producer maps the engine line onto this shape by value.
+/// One merged OCR line in canvas pixel space: the owned, engine-free mirror of the detector output
+/// type. The producer maps the engine line onto this shape by value.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct OcrLineData {
     pub(crate) text: String,
@@ -129,8 +99,8 @@ impl OcrLineData {
     }
 }
 
-/// One finished canvas run as streamed by the producer: the
-/// merged lines plus the canvas metrics assembly needs.
+/// One finished canvas run as streamed by the producer: the merged lines plus the canvas metrics
+/// assembly needs.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct OcrUnit {
     pub(crate) index: usize,
@@ -139,17 +109,16 @@ pub(crate) struct OcrUnit {
     pub(crate) lines: Vec<OcrLineData>,
 }
 
-/// One item on the producer-to-entity stream. A failure is
-/// per-unit: it stages a tombstone for its index and never
-/// discards sibling successes.
+/// One item on the producer-to-entity stream. A failure is per-unit: it stages a tombstone for its
+/// index and never discards sibling successes.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum OcrRunItem {
     Canvas(OcrUnit),
     Failed { index: usize, message: String },
 }
 
-/// One OCR canvas plan: a contiguous span of page content
-/// (legacy ocr_canvas::RunPlan, ported verbatim).
+/// One OCR canvas plan: a contiguous span of page content (legacy ocr_canvas::RunPlan, ported
+/// verbatim).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct OcrCanvasPlan {
     /// First page index covered (inclusive).
@@ -158,15 +127,14 @@ pub(crate) struct OcrCanvasPlan {
     pub(crate) page_end: usize,
     /// Fraction [0, 1] of the stacked body this run covers.
     pub(crate) band: (f32, f32),
-    /// Page whose content sits directly above the band, and
-    /// that band as fractions of the page height.
+    /// Page whose content sits directly above the band, and that band as fractions of the page
+    /// height.
     pub(crate) above: Option<(usize, (f32, f32))>,
     /// Same for the content directly below the band.
     pub(crate) below: Option<(usize, (f32, f32))>,
 }
 
-/// Splits a book into OCR runs by aspect ratio
-/// (height/width). Ported verbatim from
+/// Splits a book into OCR runs by aspect ratio (height/width). Ported verbatim from
 /// ocr_canvas::plan_runs.
 pub(crate) fn plan_runs(dims: &[(u32, u32)]) -> Vec<OcrCanvasPlan> {
     let ratio = |i: usize| dims[i].1 as f32 / dims[i].0.max(1) as f32;
@@ -239,11 +207,9 @@ pub(crate) struct OcrPageInput {
     pub(crate) height: u32,
 }
 
-/// The owned dispatch snapshot for one OCR run: canvas plans,
-/// native page dims, and the per-page image ids and paths
-/// (page index aligned). The producer captures its own clone
-/// for canvas building; the entity keeps one for dedup and
-/// commit routing.
+/// The owned dispatch snapshot for one OCR run: canvas plans, native page dims, and the per-page
+/// image ids and paths (page index aligned). The producer captures its own clone for canvas
+/// building; the entity keeps one for dedup and commit routing.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct OcrRunPlan {
     pub(crate) plans: Vec<OcrCanvasPlan>,
@@ -253,9 +219,8 @@ pub(crate) struct OcrRunPlan {
 }
 
 impl OcrRunPlan {
-    /// Build the snapshot (plans included) from the ordered
-    /// page inputs, the same collection order the legacy
-    /// handle_start_ocr used for dims and paths.
+    /// Build the snapshot (plans included) from the ordered page inputs, the same collection order
+    /// the legacy handle_start_ocr used for dims and paths.
     pub(crate) fn for_pages(pages: &[OcrPageInput]) -> Self {
         let dims: Vec<(u32, u32)> = pages.iter().map(|p| (p.width, p.height)).collect();
         let plans = plan_runs(&dims);
@@ -273,9 +238,8 @@ impl OcrRunPlan {
     }
 }
 
-/// One unit failure, retained after the run so the editor can
-/// surface it per page. Test-only: production reports failures
-/// through `OcrRunEvent::UnitFailed`.
+/// One unit failure, retained after the run so the editor can surface it per page. Test-only:
+/// production reports failures through `OcrRunEvent::UnitFailed`.
 #[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OcrUnitFailure {
@@ -283,8 +247,8 @@ pub(crate) struct OcrUnitFailure {
     pub(crate) message: String,
 }
 
-/// Counter snapshot of the current/last run. The pipeline
-/// progress weighting (issue #154) reads this shape.
+/// Counter snapshot of the current/last run. The pipeline progress weighting (issue #154) reads
+/// this shape.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct OcrRunSummary {
     pub(crate) run_id: u64,
@@ -297,8 +261,8 @@ pub(crate) struct OcrRunSummary {
     pub(crate) staged: usize,
 }
 
-/// Explicit run state. The previous outcome stays readable
-/// after completion or failure; a new dispatch replaces it.
+/// Explicit run state. The previous outcome stays readable after completion or failure; a new
+/// dispatch replaces it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OcrRunStatus {
     Idle,
@@ -331,8 +295,8 @@ impl Default for OcrRunStatus {
     }
 }
 
-/// Semantic facts emitted by the run for owners that react
-/// beyond redraws (status line, pipeline stages).
+/// Semantic facts emitted by the run for owners that react beyond redraws (status line, pipeline
+/// stages).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OcrRunEvent {
     Started {
@@ -365,9 +329,8 @@ pub(crate) enum OcrRunEvent {
     },
 }
 
-/// One staged inbox entry: a finished unit awaiting its
-/// commit turn, or a failure tombstone advancing the cursor
-/// past a gap (see module docs).
+/// One staged inbox entry: a finished unit awaiting its commit turn, or a failure tombstone
+/// advancing the cursor past a gap (see module docs).
 #[derive(Debug, Clone)]
 enum StagedUnit {
     Canvas {
@@ -378,17 +341,15 @@ enum StagedUnit {
     Failed(String),
 }
 
-/// The OCR-run entity owned by the project editor. Data-only
-/// (no Render): the editor observes it for command policy and
-/// reads its status/counters through the editor handle.
+/// The OCR-run entity owned by the project editor. Data-only (no Render): the editor observes it
+/// for command policy and reads its status/counters through the editor handle.
 pub(crate) struct OcrRun {
     run_id: u64,
     status: OcrRunStatus,
     plan: Option<OcrRunPlan>,
     #[cfg(test)]
     failures: Vec<OcrUnitFailure>,
-    /// Legacy ocr_staged: out-of-order arrivals waiting for
-    /// their commit turn.
+    /// Legacy ocr_staged: out-of-order arrivals waiting for their commit turn.
     staged: BTreeMap<usize, StagedUnit>,
     /// Legacy ocr_next_commit: the next run index to commit.
     next_commit: usize,
@@ -396,14 +357,14 @@ pub(crate) struct OcrRun {
     committed_runs: usize,
     committed_entries: usize,
     failed_runs: usize,
-    /// Foreground consumer task handle. Dropping it cancels
-    /// the consumer and drops the unit receiver.
+    /// Foreground consumer task handle. Dropping it cancels the consumer and drops the unit
+    /// receiver.
     task: Option<Task<()>>,
-    /// Producer cancel flag for the direct bridge path (the
-    /// dispatched path shares the JobGuard flag instead).
+    /// Producer cancel flag for the direct bridge path (the dispatched path shares the JobGuard
+    /// flag instead).
     cancel_flag: Option<Arc<AtomicBool>>,
-    /// Dispatch custody (dispatched path only): dropping
-    /// either handle cancels the job in the dispatch service.
+    /// Dispatch custody (dispatched path only): dropping either handle cancels the job in the
+    /// dispatch service.
     job_guard: Option<JobGuard>,
     owner_registration: Option<OwnerRegistration>,
 }
@@ -435,9 +396,8 @@ impl OcrRun {
         }
     }
 
-    /// The current (or last) run id. Zero before the first
-    /// dispatch; a result is current only while the run is
-    /// Running under this id. Test-only reader.
+    /// The current (or last) run id. Zero before the first dispatch; a result is current only while
+    /// the run is Running under this id. Test-only reader.
     #[cfg(test)]
     pub(crate) fn run_id(&self) -> u64 {
         self.run_id
@@ -448,8 +408,8 @@ impl OcrRun {
         &self.status
     }
 
-    /// Per-unit failures of the current/last dispatch.
-    /// Test-only: production reports each failure as an event.
+    /// Per-unit failures of the current/last dispatch. Test-only: production reports each failure
+    /// as an event.
     #[cfg(test)]
     pub(crate) fn failures(&self) -> &[OcrUnitFailure] {
         &self.failures
@@ -489,11 +449,9 @@ impl OcrRun {
         self.plan.as_ref().map_or(0, |p| p.plans.len())
     }
 
-    /// Reset run state for a new dispatch and mint its id.
-    /// Returns None when a run is already in flight (the
-    /// caller reports the busy state) or the plan covers no
-    /// runs (recorded as a Failed status, mirroring the
-    /// legacy "Open images first" refusal).
+    /// Reset run state for a new dispatch and mint its id. Returns None when a run is already in
+    /// flight (the caller reports the busy state) or the plan covers no runs (recorded as a Failed
+    /// status, mirroring the legacy "Open images first" refusal).
     fn begin(&mut self, plan: OcrRunPlan, cx: &mut Context<Self>) -> Option<u64> {
         if self.is_running() {
             return None;
@@ -548,13 +506,11 @@ impl OcrRun {
         Some(run_id)
     }
 
-    /// Begin a run driven by a dedicated producer thread
-    /// feeding the entity over a bridge channel. The producer
-    /// owns the sender and the cancel flag: it should stop
-    /// sending when the flag is set (cancel) and its sends
-    /// fail once the consumer is dropped. Returns the new run
-    /// id, or None when busy or the plan is empty. Test-only
-    /// direct-bridge path; production uses `start_dispatched`.
+    /// Begin a run driven by a dedicated producer thread feeding the entity over a bridge channel.
+    /// The producer owns the sender and the cancel flag: it should stop sending when the flag is
+    /// set (cancel) and its sends fail once the consumer is dropped. Returns the new run id, or
+    /// None when busy or the plan is empty. Test-only direct-bridge path; production uses
+    /// `start_dispatched`.
     #[cfg(test)]
     pub(crate) fn start(
         &mut self,
@@ -571,14 +527,11 @@ impl OcrRun {
         Some(run_id)
     }
 
-    /// Begin a run submitted through the shell EngineDispatch
-    /// (issue #148): the job takes queue weight/priority from
-    /// the shared EngineQueue, the producer factory receives
-    /// the popped job, the submit-time snapshot, the entity
-    /// unit channel, and the dispatch cancel flag, and runs
-    /// the blocking engine loop on a bridge thread. Returns
-    /// the new run id, or None when busy or the plan is empty
-    /// (in which case nothing is submitted).
+    /// Begin a run submitted through the shell EngineDispatch (issue #148): the job takes queue
+    /// weight/priority from the shared EngineQueue, the producer factory receives the popped job,
+    /// the submit-time snapshot, the entity unit channel, and the dispatch cancel flag, and runs
+    /// the blocking engine loop on a bridge thread. Returns the new run id, or None when busy or
+    /// the plan is empty (in which case nothing is submitted).
     pub(crate) fn start_dispatched(
         &mut self,
         plan: OcrRunPlan,
@@ -616,11 +569,10 @@ impl OcrRun {
         Some(run_id)
     }
 
-    /// Spawn the foreground consumer draining one run stream.
-    /// The loop ends when the producer channel closes, when a
-    /// result is stale (this run was cancelled/superseded or
-    /// already finalized), or when the entity is gone; channel
-    /// close finalizes the run through on_stream_closed.
+    /// Spawn the foreground consumer draining one run stream. The loop ends when the producer
+    /// channel closes, when a result is stale (this run was cancelled/superseded or already
+    /// finalized), or when the entity is gone; channel close finalizes the run through
+    /// on_stream_closed.
     fn spawn_consumer(
         &mut self,
         run_id: u64,
@@ -644,10 +596,9 @@ impl OcrRun {
         }));
     }
 
-    /// Cancel the in-flight run, if any: set the producer
-    /// flag, drop the consumer task and any dispatch custody
-    /// (which cancels the queued/running job), and clear the
-    /// staged inbox so any late result is stale.
+    /// Cancel the in-flight run, if any: set the producer flag, drop the consumer task and any
+    /// dispatch custody (which cancels the queued/running job), and clear the staged inbox so any
+    /// late result is stale.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(flag) = &self.cancel_flag {
             flag.store(true, Ordering::SeqCst);
@@ -681,11 +632,9 @@ impl OcrRun {
         }
     }
 
-    /// Apply one streamed item iff it belongs to the current
-    /// run. Returns false for stale items (cancelled,
-    /// superseded, or already finalized): nothing is touched.
-    /// Accepted items stage, drain in order, and finalize the
-    /// run once every unit has arrived.
+    /// Apply one streamed item iff it belongs to the current run. Returns false for stale items
+    /// (cancelled, superseded, or already finalized): nothing is touched. Accepted items stage,
+    /// drain in order, and finalize the run once every unit has arrived.
     pub(crate) fn on_item(
         &mut self,
         run_id: u64,
@@ -778,10 +727,9 @@ impl OcrRun {
         true
     }
 
-    /// Finalize on producer channel close. Units that never
-    /// arrived become failure tombstones so staged successes
-    /// after the gap still commit in order. A no-op (false)
-    /// when the run is no longer current.
+    /// Finalize on producer channel close. Units that never arrived become failure tombstones so
+    /// staged successes after the gap still commit in order. A no-op (false) when the run is no
+    /// longer current.
     pub(crate) fn on_stream_closed(
         &mut self,
         run_id: u64,
@@ -836,10 +784,9 @@ impl OcrRun {
         });
     }
 
-    /// Drain the staged inbox (legacy drain_ocr_inbox): commit
-    /// the cursor unit only once the next unit has arrived,
-    /// unless flush (stream end). Failure tombstones advance
-    /// the cursor without committing.
+    /// Drain the staged inbox (legacy drain_ocr_inbox): commit the cursor unit only once the next
+    /// unit has arrived, unless flush (stream end). Failure tombstones advance the cursor without
+    /// committing.
     fn drain_inbox(&mut self, model: &Entity<ProjectModel>, cx: &mut Context<Self>, flush: bool) {
         loop {
             let total = self.total_runs();
@@ -907,12 +854,10 @@ impl OcrRun {
         }
     }
 
-    /// Dedup and commit one canvas unit (legacy
-    /// dedup_and_commit_current): dedup the unit lines against
-    /// the committed entries of the page above, delete the
-    /// committed copies a fuller re-detection evicted, then
-    /// distribute and append per page in one model update.
-    /// Returns the number of entries committed.
+    /// Dedup and commit one canvas unit (legacy dedup_and_commit_current): dedup the unit lines
+    /// against the committed entries of the page above, delete the committed copies a fuller
+    /// re-detection evicted, then distribute and append per page in one model update. Returns the
+    /// number of entries committed.
     fn dedup_and_commit_current(
         &mut self,
         index: usize,
@@ -1021,11 +966,9 @@ fn merge_texts(winner: &str, loser: &str) -> String {
     }
 }
 
-/// App-side dedup target for one run (legacy
-/// dedup_target_for): chunk splits of one tall page dedup
-/// against the same page at the band top edge; whole-page
-/// runs dedup against the previous page full height. None
-/// for the very first run.
+/// App-side dedup target for one run (legacy dedup_target_for): chunk splits of one tall page dedup
+/// against the same page at the band top edge; whole-page runs dedup against the previous page full
+/// height. None for the very first run.
 pub(crate) fn dedup_target_for(
     index: usize,
     plans: &[OcrCanvasPlan],
@@ -1049,12 +992,10 @@ pub(crate) struct DedupOutcome {
     pub(crate) drop_prev: Vec<EntryId>,
 }
 
-/// Deduplicates one run lines against the committed entries
-/// of the content directly above the run (legacy
-/// dedup_with_previous, ported verbatim onto OcrLineData):
-/// each overlapping line is compared by captured area, the
-/// fuller capture wins, ties within 10 percent favor the
-/// committed copy.
+/// Deduplicates one run lines against the committed entries of the content directly above the run
+/// (legacy dedup_with_previous, ported verbatim onto OcrLineData): each overlapping line is
+/// compared by captured area, the fuller capture wins, ties within 10 percent favor the committed
+/// copy.
 pub(crate) fn dedup_with_previous(
     lines: Vec<OcrLineData>,
     prev: &[(EntryId, String, Quad)],
@@ -1128,12 +1069,10 @@ pub(crate) fn dedup_with_previous(
     DedupOutcome { kept, drop_prev }
 }
 
-/// Maps merged OCR lines over the stitched canvas back to
-/// per-page entries in each page native pixel space (legacy
-/// ocr_canvas::distribute, ported verbatim onto
-/// OcrLineData). Entries above the body belong to the band
-/// above; entries past the run bottom edge are dropped for
-/// the next run to own.
+/// Maps merged OCR lines over the stitched canvas back to per-page entries in each page native
+/// pixel space (legacy ocr_canvas::distribute, ported verbatim onto OcrLineData). Entries above the
+/// body belong to the band above; entries past the run bottom edge are dropped for the next run to
+/// own.
 pub(crate) fn distribute(
     lines: Vec<OcrLineData>,
     pages: &[(usize, u32, u32)],
@@ -1230,8 +1169,8 @@ mod tests {
         })
     }
 
-    /// Model with one image per (width, height); returns the
-    /// model, the run entity, image ids, and plan inputs.
+    /// Model with one image per (width, height); returns the model, the run entity, image ids, and
+    /// plan inputs.
     fn setup(
         cx: &mut TestAppContext,
         dims: &[(u32, u32)],
@@ -1415,8 +1354,8 @@ mod tests {
         assert_eq!(texts(cx, &model, images[1]), vec!["tail".to_string()]);
     }
 
-    /// One tall page split into two chunk runs, with a
-    /// committed entry straddling the band boundary.
+    /// One tall page split into two chunk runs, with a committed entry straddling the band
+    /// boundary.
     fn chunk_setup(
         cx: &mut TestAppContext,
     ) -> (Entity<ProjectModel>, Entity<OcrRun>, ImageId, OcrRunPlan) {

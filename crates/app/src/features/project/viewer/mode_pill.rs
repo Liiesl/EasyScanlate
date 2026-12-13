@@ -1,43 +1,29 @@
-//! The View|Compare mode pill (issue #144, plan 8):
-//! the GPUI port of the legacy floating mode switcher
-//! (ui/src/main_area/mode.rs view_compare_pill), pinned
-//! to the centre-top of the viewer by the hosting panel.
+//! The View|Compare mode pill (issue #144, plan 8): the GPUI port of the legacy floating mode
+//! switcher (ui/src/main_area/mode.rs view_compare_pill), pinned to the centre-top of the viewer by
+//! the hosting panel.
 //!
-//! A value-like RenderOnce (coding-guides: controlled
-//! values, RenderOnce for value-like elements): the
-//! caller supplies the current CompareConfig, the pill
-//! reports the requested mode, and the owner (the
-//! ProjectEditor, reached through the ViewerPanel event)
-//! alone decides what a switch means. No mode state is
-//! duplicated here -- the selected tab is derived from
-//! the config every frame, so a mode change from the
-//! menu or a command re-renders the pill selected
-//! without any pill-side bookkeeping.
+//! A value-like RenderOnce (coding-guides: controlled values, RenderOnce for value-like elements):
+//! the caller supplies the current CompareConfig, the pill reports the requested mode, and the
+//! owner (the ProjectEditor, reached through the ViewerPanel event) alone decides what a switch
+//! means. No mode state is duplicated here -- the selected tab is derived from the config every
+//! frame, so a mode change from the menu or a command re-renders the pill selected without any
+//! pill-side bookkeeping.
 //!
-//! Legacy geometry: a fixed 180px-wide segmented pill
-//! with 6px padding (mode.rs scale::s(180) / padding 6),
-//! centred over the main area. The segmented TabBar is
-//! the kit pattern the results panel mode switch already
-//! uses (panels/results/modes.rs).
+//! Legacy geometry: a fixed 180px-wide segmented pill with 6px padding (mode.rs scale::s(180) /
+//! padding 6), centred over the main area. The segmented TabBar is the kit pattern the results
+//! panel mode switch already uses (panels/results/modes.rs).
 //!
-//! Manual modes hide the tabs entirely (legacy: the
-//! pill is replaced by the manual banner -- ManualBanner
-//! owns that surface since #407, and the editor swaps the
-//! two before this pill is built. The pill keeps an inert
-//! empty slot for direct hosts, and CompareConfig::
-//! effective_mode forces View, so there is nothing to
-//! switch).
+//! Manual modes hide the tabs entirely (legacy: the pill is replaced by the manual banner --
+//! ManualBanner owns that surface since #407, and the editor swaps the two before this pill is
+//! built. The pill keeps an inert empty slot for direct hosts, and CompareConfig:: effective_mode
+//! forces View, so there is nothing to switch).
 //!
-//! Reduced motion: the pill owns no clock. The segmented
-//! indicator is kit/Base motion, which snaps to its
-//! target with no animated frames when the App
-//! reduce-motion preference is set (gpui-guide
-//! animation.md), and the mode transition itself is an
-//! instant layout change (the legacy row appears on the
-//! next frame, unanimated) -- so a switch lands at its
-//! final geometry with or without motion. The visual
-//! test sets the preference and asserts the switch
-//! still reports immediately.
+//! Reduced motion: the pill owns no clock. The segmented indicator is kit/Base motion, which snaps
+//! to its target with no animated frames when the App reduce-motion preference is set (gpui-guide
+//! animation.md), and the mode transition itself is an instant layout change (the legacy row
+//! appears on the next frame, unanimated) -- so a switch lands at its final geometry with or
+//! without motion. The visual test sets the preference and asserts the switch still reports
+//! immediately.
 
 use std::rc::Rc;
 
@@ -77,9 +63,8 @@ pub fn mode_for_index(ix: usize) -> Option<EditorViewMode> {
     }
 }
 
-/// The floating View|Compare pill: a value-like
-/// RenderOnce built from the current config each frame.
-/// Clicks report the requested mode to the owner.
+/// The floating View|Compare pill: a value-like RenderOnce built from the current config each
+/// frame. Clicks report the requested mode to the owner.
 #[derive(IntoElement)]
 pub struct ModePill {
     config: CompareConfig,
@@ -243,9 +228,8 @@ mod tests {
         assert_eq!(mode_for_index(2), None);
     }
 
-    /// Acceptance (visual): the mounted pill reports
-    /// Compare from its right segment and View from its
-    /// left, over a drawn positive-size surface.
+    /// Acceptance (visual): the mounted pill reports Compare from its right segment and View from
+    /// its left, over a drawn positive-size surface.
     #[gpui_kit::test]
     fn mode_pill_reports_view_and_compare(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -277,11 +261,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (visual, reduced motion): with the App
-    /// reduce-motion preference set, the pill owns no
-    /// animated transition -- clicking still reports the
-    /// mode immediately and the switch lands at its
-    /// final state with no motion frames required.
+    /// Acceptance (visual, reduced motion): with the App reduce-motion preference set, the pill
+    /// owns no animated transition -- clicking still reports the mode immediately and the switch
+    /// lands at its final state with no motion frames required.
     #[gpui_kit::test]
     fn mode_pill_switches_without_motion_when_reduced(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -298,10 +280,8 @@ mod tests {
         );
     }
 
-    /// Manual mode hides the tabs: clicking where the
-    /// Compare segment would be reports nothing (the
-    /// banner surface is #143; the effective mode is
-    /// forced View in compare.rs).
+    /// Manual mode hides the tabs: clicking where the Compare segment would be reports nothing (the
+    /// banner surface is #143; the effective mode is forced View in compare.rs).
     #[gpui_kit::test]
     fn mode_pill_is_inert_while_manual_active(cx: &mut TestAppContext) {
         cx.update(init_app);

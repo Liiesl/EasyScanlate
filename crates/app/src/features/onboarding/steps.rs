@@ -1,20 +1,15 @@
-//! Onboarding step bodies (issue #118, plan section 8.5):
-//! welcome, models, preferences, translation, and done,
-//! rendered as helpers on `OnboardingView` (shell/commands.rs
-//! precedent for splitting an entity's impl across files).
+//! Onboarding step bodies (issue #118, plan section 8.5): welcome, models, preferences,
+//! translation, and done, rendered as helpers on `OnboardingView` (shell/commands.rs precedent for
+//! splitting an entity's impl across files).
 //!
-//! The translation step reuses the Settings Connect dialog's
-//! field body (`ConnectDialogContent`) over the wizard's own
-//! retained inputs, and its pure `build_connection` payload
-//! builder for submit (mod.rs) - the #115 reuse seam. Row
-//! partitioning and status wording mirror the legacy wizard
-//! and the Translation settings tab: Connected, Recommended
-//! (deduped against connections), then Available. Status text
-//! never shows a full API key (the tab's masked-key helper).
+//! The translation step reuses the Settings Connect dialog's field body (`ConnectDialogContent`)
+//! over the wizard's own retained inputs, and its pure `build_connection` payload builder for
+//! submit (mod.rs) - the #115 reuse seam. Row partitioning and status wording mirror the legacy
+//! wizard and the Translation settings tab: Connected, Recommended (deduped against connections),
+//! then Available. Status text never shows a full API key (the tab's masked-key helper).
 //!
-//! Every dynamic control carries a stable debug selector
-//! derived from the provider/model id, and row buttons track
-//! the focus handles created once in `OnboardingView::new`.
+//! Every dynamic control carries a stable debug selector derived from the provider/model id, and
+//! row buttons track the focus handles created once in `OnboardingView::new`.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
@@ -78,8 +73,7 @@ pub(crate) fn provider_disconnect_selector(id: &str) -> String {
     format!("onboarding-disconnect:{id}")
 }
 
-/// Stable selector for a row's Close button while its inline form
-/// is expanded.
+/// Stable selector for a row's Close button while its inline form is expanded.
 pub(crate) fn provider_close_selector(id: &str) -> String {
     format!("onboarding-provider-close:{id}")
 }
@@ -140,8 +134,8 @@ pub(crate) fn model_card_selector(id: &str) -> String {
     format!("onboarding-model-card:{id}")
 }
 
-/// Stable selector for one model row's progress bar (also the kit
-/// Progress element id, so the painted tint is measurable).
+/// Stable selector for one model row's progress bar (also the kit Progress element id, so the
+/// painted tint is measurable).
 pub(crate) fn download_progress_selector(id: &str) -> String {
     format!("onboarding-model-progress:{id}")
 }
@@ -161,11 +155,9 @@ pub(crate) fn section_rule_selector(title: &str) -> String {
     format!("onboarding-section-rule:{title}")
 }
 
-/// Legacy inner card surface (ui/src/onboarding.rs:22-33): 6% white
-/// fill, 8% white 1px border, radius 8 at the 12pt design size.
-/// Callers add the legacy padding (12 for welcome benefits, 8 for
-/// model rows, 10 for the preference/translation cards) and their
-/// internal gap.
+/// Legacy inner card surface (ui/src/onboarding.rs:22-33): 6% white fill, 8% white 1px border,
+/// radius 8 at the 12pt design size. Callers add the legacy padding (12 for welcome benefits, 8 for
+/// model rows, 10 for the preference/translation cards) and their internal gap.
 fn inner_card() -> gpui_kit::Div {
     div()
         .flex()
@@ -176,48 +168,45 @@ fn inner_card() -> gpui_kit::Div {
         .bg(inner_card_bg())
 }
 
-/// Legacy section heading rule (ui/src/onboarding.rs:44-54): a 1px
-/// 8%-white full-width rule, not the kit's default separator tone.
-/// Fixed at 1px like the card border so the hairline stays crisp
+/// Legacy section heading rule (ui/src/onboarding.rs:44-54): a 1px 8%-white full-width rule, not
+/// the kit's default separator tone. Fixed at 1px like the card border so the hairline stays crisp
 /// instead of snapping to a fractional device pixel at other zooms.
 fn section_rule() -> gpui_kit::Div {
     div().h(px(1.)).w_full().bg(inner_card_border())
 }
 
-/// Legacy 28px accent illustration at the top of the welcome and
-/// done steps (ui/src/onboarding.rs:549,1101). The size rides the
-/// same design rem as every other onboarding length.
+/// Legacy 28px accent illustration at the top of the welcome and done steps
+/// (ui/src/onboarding.rs:549,1101). The size rides the same design rem as every other onboarding
+/// length.
 fn hero_sparkles(cx: &mut App) -> Icon {
     Icon::new(IconName::Sparkles)
         .size(design_rems(28.0))
         .text_color(cx.theme().primary)
 }
 
-/// Legacy 14px accent bullet/heading icon (ui/src/onboarding.rs:557-565,
-/// 734,784,830,962,1010).
+/// Legacy 14px accent bullet/heading icon (ui/src/onboarding.rs:557-565, 734,784,830,962,1010).
 fn accent_icon(icon: IconName, design_px: f32, cx: &mut App) -> Icon {
     Icon::new(icon)
         .size(design_rems(design_px))
         .text_color(cx.theme().primary)
 }
 
-/// Legacy muted icon (Available heading, Info status;
-/// ui/src/onboarding.rs:474,1046).
+/// Legacy muted icon (Available heading, Info status; ui/src/onboarding.rs:474,1046).
 fn muted_icon(icon: IconName, design_px: f32, cx: &mut App) -> Icon {
     Icon::new(icon)
         .size(design_rems(design_px))
         .text_color(cx.theme().muted_foreground)
 }
 
-/// An icon plus its own debug selector, so the visual test can
-/// measure the drawn SVG instead of guessing from its container.
+/// An icon plus its own debug selector, so the visual test can measure the drawn SVG instead of
+/// guessing from its container.
 fn debug_icon(selector: impl Into<String>, icon: Icon) -> gpui_kit::Div {
     let selector = selector.into();
     div().debug_selector(move || selector.clone()).child(icon)
 }
 
-/// One welcome benefit row: the legacy 14px accent icon plus a
-/// 12pt label (ui/src/onboarding.rs:557-565).
+/// One welcome benefit row: the legacy 14px accent icon plus a 12pt label
+/// (ui/src/onboarding.rs:557-565).
 fn welcome_benefit(
     selector: &'static str,
     icon: IconName,
@@ -235,11 +224,9 @@ fn welcome_benefit(
         .child(div().text_size(TEXT_LABEL).child(text))
 }
 
-/// Provider ids partitioned for the translation step, in
-/// legacy order. Pure: connected ids are tested against the
-/// catalog order (SUPPORTED_PROVIDERS, then the custom slots),
-/// recommended ids (RECOMMENDED order) exclude connected
-/// providers, and available ids are the rest.
+/// Provider ids partitioned for the translation step, in legacy order. Pure: connected ids are
+/// tested against the catalog order (SUPPORTED_PROVIDERS, then the custom slots), recommended ids
+/// (RECOMMENDED order) exclude connected providers, and available ids are the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProviderPartition {
     /// Connected provider ids.
@@ -371,10 +358,9 @@ impl OnboardingView {
             )
     }
 
-    /// Preferences step: appearance card plus automation
-    /// switches, writing live through the settings entity
-    /// (legacy onboarding parity; every value re-reads from
-    /// the entity per render, no local copies).
+    /// Preferences step: appearance card plus automation switches, writing live through the
+    /// settings entity (legacy onboarding parity; every value re-reads from the entity per render,
+    /// no local copies).
     fn render_preferences_step(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let (is_dark, font_size, auto_style, auto_sfx, auto_inpaint) = {
@@ -533,8 +519,8 @@ impl OnboardingView {
             .child(automation)
     }
 
-    /// Models step: overall progress, one Progress row per
-    /// mandatory model with retry/cancel, and Download all.
+    /// Models step: overall progress, one Progress row per mandatory model with retry/cancel, and
+    /// Download all.
     fn render_models_step(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
@@ -736,9 +722,8 @@ impl OnboardingView {
         body.child(footer)
     }
 
-    /// The inline connect form for the currently selected
-    /// provider: the shared ConnectDialogContent over the
-    /// wizard's retained inputs, plus Cancel/Connect buttons.
+    /// The inline connect form for the currently selected provider: the shared ConnectDialogContent
+    /// over the wizard's retained inputs, plus Cancel/Connect buttons.
     fn render_connect_form(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let provider_id = self.connect_provider.clone()?;
         let form = div()
@@ -786,12 +771,11 @@ impl OnboardingView {
         Some(form.into_any_element())
     }
 
-    /// One provider row (connected/available sections) with the
-    /// legacy controls (ui/src/onboarding.rs:252-292): a 6px
-    /// accent/muted status dot, the name + masked status, and one
-    /// action that follows the row state - Disconnect when
-    /// connected, Connect when not, and Close (collapse) in place
-    /// of both while the inline form is expanded.
+    /// One provider row (connected/available sections) with the legacy controls
+    /// (ui/src/onboarding.rs:252-292): a 6px accent/muted status dot, the name
+    /// + masked status, and one action that follows the row state - Disconnect
+    /// when connected, Connect when not, and Close (collapse) in place of both while the inline
+    /// form is expanded.
     fn render_provider_row(&self, row: &ProviderRow, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let expanded = self.connect_provider.as_deref() == Some(row.id.as_str());
@@ -868,9 +852,8 @@ impl OnboardingView {
         column
     }
 
-    /// Translation step: Connected / Recommended / Available
-    /// sections with the inline connect form (legacy wizard
-    /// parity; the step itself is skippable via the nav row).
+    /// Translation step: Connected / Recommended / Available sections with the inline connect form
+    /// (legacy wizard parity; the step itself is skippable via the nav row).
     fn render_translation_step(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let (partition, connections) = {
@@ -1117,8 +1100,7 @@ impl OnboardingView {
         )
     }
 
-    /// Done step: completion summary before Finish persists
-    /// the flag (mod.rs).
+    /// Done step: completion summary before Finish persists the flag (mod.rs).
     fn render_done_step(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         div()
@@ -1170,10 +1152,9 @@ impl OnboardingView {
     }
 }
 
-/// Section heading for the translation step (title plus a muted
-/// count, Translation tab precedent), optionally followed by the
-/// section's description, and closed by the legacy full-width
-/// 8%-white rule (ui/src/onboarding.rs:44-54,985-1113).
+/// Section heading for the translation step (title plus a muted count, Translation tab precedent),
+/// optionally followed by the section's description, and closed by the legacy full-width 8%-white
+/// rule (ui/src/onboarding.rs:44-54,985-1113).
 fn section_heading(
     title: &'static str,
     count: String,

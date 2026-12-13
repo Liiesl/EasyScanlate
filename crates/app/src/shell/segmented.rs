@@ -1,17 +1,14 @@
 //! Shared segmented "pill" primitive (P8 visual TH-04).
 //!
-//! Legacy Iced's `segmented_group` (`ui/src/segmented.rs:215-227`)
-//! is a bordered well: `INPUT_BG` fill, a 1px `BORDER` edge, 4px
-//! radius, 2px inner padding and 2px between segments. The GPUI
-//! port wrapped bare kit TabBars/buttons in the page row, so the
-//! surface disappeared. [`SegmentedGroup`] restores that well;
-//! [`segment_button`] paints one Iced-style segment inside it
-//! (accent text on the panel fill while active, transparent over
-//! the well while idle, panel hover/pressed feedback).
+//! Legacy Iced's `segmented_group` (`ui/src/segmented.rs:215-227`) is a bordered well: `INPUT_BG`
+//! fill, a 1px `BORDER` edge, 4px radius, 2px inner padding and 2px between segments. The GPUI port
+//! wrapped bare kit TabBars/buttons in the page row, so the surface disappeared. [`SegmentedGroup`]
+//! restores that well; [`segment_button`] paints one Iced-style segment inside it (accent text on
+//! the panel fill while active, transparent over the well while idle, panel hover/pressed
+//! feedback).
 //!
-//! Every value is a design rem (`theme::design_rems`), not kit px,
-//! so the pill follows the `ui_font_size` zoom exactly like the
-//! legacy `scale::s` calls (TH-01).
+//! Every value is a design rem (`theme::design_rems`), not kit px, so the pill follows the
+//! `ui_font_size` zoom exactly like the legacy `scale::s` calls (TH-01).
 
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _};
@@ -76,9 +73,8 @@ impl RenderOnce for SegmentedGroup {
     }
 }
 
-/// One Iced-style segment cell: the caller adds the label/icon,
-/// tooltip and click handler. Active cells use the accent over the
-/// panel fill (the legacy selected segment); idle cells stay
+/// One Iced-style segment cell: the caller adds the label/icon, tooltip and click handler. Active
+/// cells use the accent over the panel fill (the legacy selected segment); idle cells stay
 /// transparent so the group's `INPUT_BG` well shows through.
 pub(crate) fn segment_button(id: &'static str, active: bool, enabled: bool, cx: &App) -> Button {
     let foreground = if active {
@@ -170,9 +166,8 @@ mod tests {
         }
     }
 
-    /// Acceptance (TH-04): the group draws the Iced well around
-    /// equal-width, 2px-spaced segments, and the segments stay
-    /// interactive.
+    /// Acceptance (TH-04): the group draws the Iced well around equal-width, 2px-spaced segments,
+    /// and the segments stay interactive.
     #[gpui_kit::test]
     fn group_paints_iced_well_and_reports_clicks(cx: &mut TestAppContext) {
         cx.update(init_app);

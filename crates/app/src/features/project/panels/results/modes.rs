@@ -1,27 +1,19 @@
-//! Results panel modes and base/target selection state
-//! (issue #126, plan sections 4.2 and 8.1).
+//! Results panel modes and base/target selection state (issue #126, plan sections 4.2 and 8.1).
 //!
-//! The translation panel slice lives on `Entity<ResultsPanel>`
-//! (plan section 4.2 anti-god-entity guardrail): the panel
-//! mode, `translate_lang`, and the base/target profile
-//! selection are retained panel fields, never editor fields.
-//! This module owns the mode type, the target-selection type
-//! (mirroring the legacy `ui` types in `ui/src/event.rs`), the
-//! segmented Edit/Translate switch, and the pure resolution
-//! rules the legacy app applies when reading them
-//! (`src/app/state.rs` getters, `src/app/translation.rs`
-//! `handle_panel_mode`):
+//! The translation panel slice lives on `Entity<ResultsPanel>` (plan section 4.2 anti-god-entity
+//! guardrail): the panel mode, `translate_lang`, and the base/target profile selection are retained
+//! panel fields, never editor fields. This module owns the mode type, the target-selection type
+//! (mirroring the legacy `ui` types in `ui/src/event.rs`), the segmented Edit/Translate switch, and
+//! the pure resolution rules the legacy app applies when reading them (`src/app/state.rs` getters,
+//! `src/app/translation.rs` `handle_panel_mode`):
 //!
 //! - Base: the stored choice while it still exists, else the
-//!   project's selected profile.
+//! project's selected profile.
 //! - Target: an `AutoPlaceholder("{Lang}(auto)")` resolves to
-//!   the real profile of that name once one exists, as long
-//!   as it is not the base profile.
+//! the real profile of that name once one exists, as long as it is not the base profile.
 //!
-//! Switching modes never recreates the retained fields or
-//! the picker states built from them, so per-mode state
-//! (language, base, target) survives an Edit/Translate round
-//! trip unchanged.
+//! Switching modes never recreates the retained fields or the picker states built from them, so
+//! per-mode state (language, base, target) survives an Edit/Translate round trip unchanged.
 
 use std::rc::Rc;
 
@@ -38,12 +30,10 @@ use crate::shell::theme::design_rems;
 /// The mode of the results panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ResultsPanelMode {
-    /// Single profile per row, profile picker in the header,
-    /// no translate bar (legacy Edit mode).
+    /// Single profile per row, profile picker in the header, no translate bar (legacy Edit mode).
     #[default]
     Edit,
-    /// Base vs target profile pickers and the translate bar
-    /// (legacy Translate mode).
+    /// Base vs target profile pickers and the translate bar (legacy Translate mode).
     Translate,
 }
 
@@ -56,9 +46,8 @@ impl ResultsPanelMode {
         }
     }
 
-    /// The status line a mode switch reports (legacy
-    /// `handle_panel_mode` in `src/app/translation.rs`). Iced
-    /// writes it on every switch, including a re-click of the
+    /// The status line a mode switch reports (legacy `handle_panel_mode` in
+    /// `src/app/translation.rs`). Iced writes it on every switch, including a re-click of the
     /// active tab, so a re-pick also confirms the current mode.
     pub(crate) fn status_line(self) -> &'static str {
         match self {
@@ -77,33 +66,29 @@ pub(crate) fn mode_for_index(ix: usize) -> Option<ResultsPanelMode> {
     }
 }
 
-/// The virtual vs real target profile choice in translate
-/// mode (legacy `TargetProfileSelection`).
+/// The virtual vs real target profile choice in translate mode (legacy `TargetProfileSelection`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TargetProfileSelection {
     /// An existing profile by id.
     Existing(ProfileId),
-    /// Placeholder `"{Lang}(auto)"` for the current
-    /// `translate_lang`; not yet created as a profile.
+    /// Placeholder `"{Lang}(auto)"` for the current `translate_lang`; not yet created as a profile.
     AutoPlaceholder(String),
 }
 
-/// Placeholder name for the current language in translate
-/// mode: `"{Lang}(auto)"` (legacy `target_placeholder_name`).
+/// Placeholder name for the current language in translate mode: `"{Lang}(auto)"` (legacy
+/// `target_placeholder_name`).
 pub(crate) fn placeholder_name(lang: &str) -> String {
     format!("{lang}(auto)")
 }
 
-/// The default target selection for a language: the virtual
-/// auto placeholder, created as a real profile only when a
-/// translation run first writes into it (issue #133).
+/// The default target selection for a language: the virtual auto placeholder, created as a real
+/// profile only when a translation run first writes into it (issue #133).
 pub(crate) fn default_target(lang: &str) -> TargetProfileSelection {
     TargetProfileSelection::AutoPlaceholder(placeholder_name(lang))
 }
 
-/// Resolve the effective base profile: the stored choice
-/// while that profile still exists, else the project's
-/// selected profile (legacy `base_profile` getter).
+/// Resolve the effective base profile: the stored choice while that profile still exists, else the
+/// project's selected profile (legacy `base_profile` getter).
 pub(crate) fn resolve_base(stored: Option<ProfileId>, profiles: &Profiles) -> ProfileId {
     match stored {
         Some(id) if profiles.iter().any(|p| p.id == id) => id,
@@ -111,11 +96,9 @@ pub(crate) fn resolve_base(stored: Option<ProfileId>, profiles: &Profiles) -> Pr
     }
 }
 
-/// Resolve the effective target selection for display and
-/// dispatch: an auto placeholder whose named profile now
-/// exists (and is not the base) resolves to that profile;
-/// anything else reads as stored (legacy `target_profile`
-/// getter).
+/// Resolve the effective target selection for display and dispatch: an auto placeholder whose named
+/// profile now exists (and is not the base) resolves to that profile; anything else reads as stored
+/// (legacy `target_profile` getter).
 pub(crate) fn resolve_target(
     stored: &TargetProfileSelection,
     profiles: &Profiles,
@@ -130,11 +113,9 @@ pub(crate) fn resolve_target(
     stored.clone()
 }
 
-/// Normalize the stored target when entering translate mode
-/// (legacy `handle_panel_mode`): resolve a matured
-/// placeholder to its real profile, and fall back to the
-/// current language's placeholder when the stored target is
-/// the base profile itself.
+/// Normalize the stored target when entering translate mode (legacy `handle_panel_mode`): resolve a
+/// matured placeholder to its real profile, and fall back to the current language's placeholder
+/// when the stored target is the base profile itself.
 pub(crate) fn normalized_target_for_translate(
     stored: &TargetProfileSelection,
     profiles: &Profiles,
@@ -156,11 +137,9 @@ pub(crate) const MODE_SWITCH_GROUP_SELECTOR: &str = "results-mode-switch-group";
 /// Legacy switcher width (`ui/src/panel/results.rs`: `scale::s(180)`).
 pub(crate) const MODE_SWITCH_WIDTH: Rems = design_rems(180.0);
 
-/// Segmented Edit/Translate switch: a value-like `RenderOnce`
-/// built from the panel's current mode each frame (plan
-/// section 8.1: segmented `TabBar`/`ToggleGroup`). Clicks
-/// report the requested mode to the panel, which alone
-/// decides what a switch means.
+/// Segmented Edit/Translate switch: a value-like `RenderOnce` built from the panel's current mode
+/// each frame (plan section 8.1: segmented `TabBar`/`ToggleGroup`). Clicks report the requested
+/// mode to the panel, which alone decides what a switch means.
 #[derive(IntoElement)]
 pub(crate) struct ModeSwitch {
     mode: ResultsPanelMode,

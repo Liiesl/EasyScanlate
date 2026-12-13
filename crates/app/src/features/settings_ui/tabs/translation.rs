@@ -2,66 +2,49 @@
 //!
 //! Serves the Translation navigation tab. This replaces the
 //! #110 stub with the real surface from the legacy Iced
-//! translation card (ui/src/settings.rs
-//! 'translation_tab_filtered'), in legacy section order:
+//! translation card (ui/src/settings.rs 'translation_tab_filtered'), in legacy section order:
 //!
 //! - Intro: "Translation Service" copy -- connecting a
-//!   provider machine-translates text; disconnecting removes
-//!   its API key. Below it, the live connection status read
-//!   from the shared session: selected provider + model, and
-//!   the model-refresh state (loading / failed) from the
-//!   session-owned refresh task.
+//! provider machine-translates text; disconnecting removes its API key. Below it, the live
+//! connection status read from the shared session: selected provider + model, and the model-refresh
+//! state (loading / failed) from the session-owned refresh task.
 //! - Connected: one row per stored connection (catalog order,
-//!   then the custom slots) with its masked status and
-//!   Reconnect/Disconnect buttons.
+//! then the custom slots) with its masked status and Reconnect/Disconnect buttons.
 //! - Recommended: the RECOMMENDED providers not yet connected,
-//!   each with the legacy accent "Recommended" chip, its docs
-//!   link and Connect button (connected providers are deduped
-//!   into the Connected section).
+//! each with the legacy accent "Recommended" chip, its docs link and Connect button (connected
+//! providers are deduped into the Connected section).
 //! - Available: every supported provider not yet connected,
-//!   plus the two custom endpoints, with Connect buttons.
+//! plus the two custom endpoints, with Connect buttons.
 //! - Options: the free-models-only filter switch, the legacy
-//!   Manage Models row (helper + button opening the retained
-//!   dialog, ST-19) and the saved-locally note.
+//! Manage Models row (helper + button opening the retained dialog, ST-19) and the saved-locally
+//! note.
 //!
-//! Connect/Reconnect open the retained ConnectDialog
-//! (super::super::connect, nested Root dialog) seeded from
-//! the persisted connection; Disconnect removes the
-//! connection from the shared TranslationSession (#99) and
-//! from the shell-owned SettingsState mirror, clearing
-//! 'last_provider' when the disconnected provider was the
-//! selected one (legacy parity; the session reselects its
-//! fallback in-memory). Provider/model state is never copied
-//! into this tab: every render reads the session and settings
-//! entities through the handles stored at construction, and
-//! observations of either entity re-render the tab.
+//! Connect/Reconnect open the retained ConnectDialog (super::super::connect, nested Root dialog)
+//! seeded from the persisted connection; Disconnect removes the connection from the shared
+//! TranslationSession (#99) and from the shell-owned SettingsState mirror, clearing 'last_provider'
+//! when the disconnected provider was the selected one (legacy parity; the session reselects its
+//! fallback in-memory). Provider/model state is never copied into this tab: every render reads the
+//! session and settings entities through the handles stored at construction, and observations of
+//! either entity re-render the tab.
 //!
-//! Status text never shows a full API key: cloud/custom rows
-//! show the legacy mask_key form (first6\u{2026}last4 for long
-//! keys, a fixed bullet mask otherwise) and local rows show
-//! the base URL, exactly like the legacy rows. Nothing here
-//! logs a key.
+//! Status text never shows a full API key: cloud/custom rows show the legacy mask_key form
+//! (first6\u{2026}last4 for long keys, a fixed bullet mask otherwise) and local rows show the base
+//! URL, exactly like the legacy rows. Nothing here logs a key.
 //!
-//! Descriptors: static search metadata only (#302), covering
-//! the settings-backed fields -- 'last_provider' (the selected
-//! provider the session boots from) and 'free_models_only'.
-//! The selected model lives only in the session entity (it is
-//! picker state, not a persisted setting), so it has no
-//! descriptor; the tab's status line above shows it live.
-//! Since #356 the module also exposes 'extra_search_matches':
-//! the live provider catalogue (ids and names), recommended
-//! descriptions and Docs links, and the legend section terms
-//! are searchable without inventing a descriptor per provider,
-//! and a render filters rows/sections with the same text so a
-//! hit shows only what matched.
+//! Descriptors: static search metadata only (#302), covering the settings-backed fields --
+//! 'last_provider' (the selected provider the session boots from) and 'free_models_only'. The
+//! selected model lives only in the session entity (it is picker state, not a persisted setting),
+//! so it has no descriptor; the tab's status line above shows it live. Since #356 the module also
+//! exposes 'extra_search_matches': the live provider catalogue (ids and names), recommended
+//! descriptions and Docs links, and the legend section terms are searchable without inventing a
+//! descriptor per provider, and a render filters rows/sections with the same text so a hit shows
+//! only what matched.
 //!
-//! Ownership: 'TranslationTab' is a retained entity owned by
-//! SettingsView (constructed once there, like the OCR and
-//! Inpaint tabs), holding clones of the shell-owned settings
-//! and shared translation-session handles plus the retained
-//! ConnectDialog and one tracked focus handle per row button
-//! (created once here, looked up by stable selector key at
-//! render, restored when the nested dialog closes).
+//! Ownership: 'TranslationTab' is a retained entity owned by SettingsView (constructed once there,
+//! like the OCR and Inpaint tabs), holding clones of the shell-owned settings and shared
+//! translation-session handles plus the retained ConnectDialog and one tracked focus handle per row
+//! button (created once here, looked up by stable selector key at render, restored when the nested
+//! dialog closes).
 
 use std::collections::BTreeMap;
 
@@ -100,8 +83,7 @@ use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL, design_rems};
 
 /// Tab heading (legacy stub title, kept).
 pub(crate) const TAB_TITLE: &str = "Translation";
-/// Intro card heading while a search is active (legacy
-/// Translation Service card wording).
+/// Intro card heading while a search is active (legacy Translation Service card wording).
 const INTRO_TITLE: &str = "Translation Service";
 /// Intro copy (legacy Translation Service card wording).
 const TAB_INTRO: &str = "Connect a translation service to machine-translate your text. Disconnecting removes its API key.";
@@ -139,14 +121,12 @@ const MANAGE_MODELS_HELPER: &str =
 /// Options-card Manage Models button label (legacy wording).
 const MANAGE_MODELS_LABEL: &str = "Manage models\u{2026}";
 
-/// Stable selector / focus key for an Available row's Connect
-/// button for provider 'id'.
+/// Stable selector / focus key for an Available row's Connect button for provider 'id'.
 pub(crate) fn available_connect_selector(id: &str) -> String {
     format!("translation-available-connect:{id}")
 }
 
-/// Stable selector / focus key for a Recommended row's Connect
-/// button for provider 'id'.
+/// Stable selector / focus key for a Recommended row's Connect button for provider 'id'.
 pub(crate) fn recommended_connect_selector(id: &str) -> String {
     format!("translation-recommended-connect:{id}")
 }
@@ -166,16 +146,16 @@ pub(crate) fn recommended_row_selector(id: &str) -> String {
     format!("translation-recommended:{id}")
 }
 
-/// Stable selector of the Options section (free-only switch +
-/// Manage Models row), the legacy Options card search target.
+/// Stable selector of the Options section (free-only switch + Manage Models row), the legacy
+/// Options card search target.
 pub(crate) const TRANSLATION_OPTIONS_SELECTOR: &str = "translation-options";
 
-/// Stable selector / focus key of the Options card's Manage
-/// Models action (legacy \`UiEvent::ManageModelsOpen\`).
+/// Stable selector / focus key of the Options card's Manage Models action (legacy
+/// \`UiEvent::ManageModelsOpen\`).
 pub(crate) const TRANSLATION_MANAGE_MODELS_SELECTOR: &str = "translation-manage-models";
 
-/// Stable selector of the Manage Models row helper copy (the
-/// legacy options row text), for the ST-19 visual test.
+/// Stable selector of the Manage Models row helper copy (the legacy options row text), for the
+/// ST-19 visual test.
 pub(crate) const TRANSLATION_MANAGE_MODELS_HELPER_SELECTOR: &str =
     "translation-manage-models-helper";
 
@@ -184,21 +164,18 @@ pub(crate) fn recommended_chip_selector(id: &str) -> String {
     format!("translation-recommended-chip:{id}")
 }
 
-/// Stable selector / focus key for a Connected row's
-/// Disconnect button for provider 'id'.
+/// Stable selector / focus key for a Connected row's Disconnect button for provider 'id'.
 pub(crate) fn connected_disconnect_selector(id: &str) -> String {
     format!("translation-connected-disconnect:{id}")
 }
 
-/// Stable selector / focus key for a Connected row's
-/// Reconnect button for provider 'id'.
+/// Stable selector / focus key for a Connected row's Reconnect button for provider 'id'.
 pub(crate) fn connected_reconnect_selector(id: &str) -> String {
     format!("translation-connected-reconnect:{id}")
 }
 
-/// Field descriptors owned by this tab (see module docs):
-/// the settings-backed provider selection and free-only
-/// filter, in legacy card order.
+/// Field descriptors owned by this tab (see module docs): the settings-backed provider selection
+/// and free-only filter, in legacy card order.
 pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
     FieldDescriptor {
         id: "last_provider",
@@ -231,14 +208,12 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
     },
 ];
 
-/// Module-level search matcher (#356) for the content a static
-/// descriptor cannot name: the live provider catalog (ids and
-/// display names), the recommended providers' descriptions and
-/// docs links, and the legacy section terms. Mirrors the Iced
-/// 'translation_cards' filters, which matched provider rows by
-/// id + name, recommended rows by description/docs, and the
-/// Connected/Recommended/Available and intro headings. Static
-/// descriptors still match first; this only widens coverage.
+/// Module-level search matcher (#356) for the content a static descriptor cannot name: the live
+/// provider catalog (ids and display names), the recommended providers' descriptions and docs
+/// links, and the legacy section terms. Mirrors the Iced 'translation_cards' filters, which matched
+/// provider rows by id + name, recommended rows by description/docs, and the
+/// Connected/Recommended/Available and intro headings. Static descriptors still match first; this
+/// only widens coverage.
 pub(crate) fn extra_search_matches(query: &str) -> bool {
     let query = query.trim();
     if query.is_empty() {
@@ -288,22 +263,21 @@ fn provider_haystack(id: &str, name: &str) -> String {
     format!("{id} {name}")
 }
 
-/// Whether 'haystack' survives the active search filter (no
-/// filter means visible, the normal tab body).
+/// Whether 'haystack' survives the active search filter (no filter means visible, the normal tab
+/// body).
 fn search_text_visible(filter: Option<&str>, haystack: &str) -> bool {
     filter.is_none_or(|query| matches_query(query, haystack))
 }
 
-/// Whether any of the legacy heading 'terms' matches the
-/// active filter; drives the intro card and the section
-/// headings (Connected/Recommended/Available) the same way the
-/// Iced 'matches_any' lists did.
+/// Whether any of the legacy heading 'terms' matches the active filter; drives the intro card and
+/// the section headings (Connected/Recommended/Available) the same way the Iced 'matches_any' lists
+/// did.
 fn search_terms_visible(filter: Option<&str>, terms: &[&str]) -> bool {
     filter.is_none_or(|query| terms.iter().any(|term| matches_query(query, term)))
 }
 
-/// Empty-section copy: the legacy search wording when a filter
-/// is active, otherwise the normal empty message.
+/// Empty-section copy: the legacy search wording when a filter is active, otherwise the normal
+/// empty message.
 fn search_empty_copy(
     filter: Option<&str>,
     search_prefix: &str,
@@ -315,10 +289,9 @@ fn search_empty_copy(
     }
 }
 
-/// Search haystack of one recommended row: id, display name,
-/// description, and docs URL. Shared with the module matcher so
-/// searching "docs" or a phrase from a description keeps the
-/// row it describes.
+/// Search haystack of one recommended row: id, display name, description, and docs URL. Shared with
+/// the module matcher so searching "docs" or a phrase from a description keeps the row it
+/// describes.
 pub(crate) fn recommended_haystack(id: &str, description: &str, docs_url: &str) -> String {
     let name = catalog_provider(id)
         .map(|provider| provider.name.as_str())
@@ -326,10 +299,9 @@ pub(crate) fn recommended_haystack(id: &str, description: &str, docs_url: &str) 
     format!("{id} {name} {description} {docs_url}")
 }
 
-/// The last-four style mask for status lines (legacy
-/// mask_key parity, char-safe): long keys show their first
-/// six and last four characters around an ellipsis, shorter
-/// keys show a fixed bullet mask. Never returns the full key.
+/// The last-four style mask for status lines (legacy mask_key parity, char-safe): long keys show
+/// their first six and last four characters around an ellipsis, shorter keys show a fixed bullet
+/// mask. Never returns the full key.
 pub(crate) fn mask_key(key: &str) -> String {
     let chars: Vec<char> = key.chars().collect();
     if chars.len() > 8 {
@@ -341,10 +313,9 @@ pub(crate) fn mask_key(key: &str) -> String {
     }
 }
 
-/// Legacy status wording for one provider row: "Not
-/// connected", "Connected \u{00B7} {masked key}" for cloud/custom,
-/// or "Connected \u{00B7} Local [\u{00B7} {base URL}]" for local
-/// providers (falling back to the catalog endpoint).
+/// Legacy status wording for one provider row: "Not connected", "Connected \u{00B7} {masked key}"
+/// for cloud/custom, or "Connected \u{00B7} Local [\u{00B7} {base URL}]" for local providers
+/// (falling back to the catalog endpoint).
 pub(crate) fn connection_status(id: &str, connection: Option<&Connection>) -> String {
     let Some(connection) = connection else {
         return NOT_CONNECTED.to_string();
@@ -365,8 +336,8 @@ pub(crate) fn connection_status(id: &str, connection: Option<&Connection>) -> St
     format!("Connected \u{00B7} {}", mask_key(&connection.api_key))
 }
 
-/// Every provider id with a row button: the catalog gateways
-/// in SUPPORTED_PROVIDERS order, then the custom slots.
+/// Every provider id with a row button: the catalog gateways in SUPPORTED_PROVIDERS order, then the
+/// custom slots.
 fn all_provider_ids() -> Vec<String> {
     let mut ids: Vec<String> = SUPPORTED_PROVIDERS
         .iter()
@@ -376,9 +347,8 @@ fn all_provider_ids() -> Vec<String> {
     ids
 }
 
-/// One prepared provider row (name/status snapshot for the
-/// current render; rebuilt from the entities per render in
-/// 'snapshot', never retained across frames).
+/// One prepared provider row (name/status snapshot for the current render; rebuilt from the
+/// entities per render in 'snapshot', never retained across frames).
 struct ProviderRow {
     id: String,
     name: String,
@@ -395,9 +365,8 @@ struct RecommendedRow {
     docs_url: &'static str,
 }
 
-/// Owned snapshot of everything the render reads, taken once
-/// per render from the session/settings entities so row
-/// building never holds entity borrows across listeners.
+/// Owned snapshot of everything the render reads, taken once per render from the session/settings
+/// entities so row building never holds entity borrows across listeners.
 struct TabSnapshot {
     connected: Vec<ProviderRow>,
     recommended: Vec<RecommendedRow>,
@@ -409,36 +378,31 @@ struct TabSnapshot {
     free_only: bool,
 }
 
-/// Retained Translation tab entity: the shared session and
-/// settings handles, the retained ConnectDialog, and the
-/// per-button focus handles, all created once in 'new'.
+/// Retained Translation tab entity: the shared session and settings handles, the retained
+/// ConnectDialog, and the per-button focus handles, all created once in 'new'.
 pub(crate) struct TranslationTab {
     settings: Entity<SettingsState>,
-    /// Global-search filter (#355); `None` renders the full
-    /// tab body, `Some(query)` only the matching sections.
+    /// Global-search filter (#355); `None` renders the full tab body, `Some(query)` only the
+    /// matching sections.
     search_filter: Option<String>,
     session: Entity<TranslationSession>,
     connect_dialog: Entity<ConnectDialog>,
-    /// The shell-owned Manage Models dialog (ST-19): the
-    /// Options card's Manage Models row opens the same
-    /// retained dialog as the sidebar button.
+    /// The shell-owned Manage Models dialog (ST-19): the Options card's Manage Models row opens the
+    /// same retained dialog as the sidebar button.
     manage_models: Entity<ManageModelsDialog>,
-    /// Tracked focus handle of the Options card's Manage
-    /// Models button (the nested dialog's invoking control).
+    /// Tracked focus handle of the Options card's Manage Models button (the nested dialog's
+    /// invoking control).
     manage_models_focus: FocusHandle,
-    /// Tracked focus handle per row button, keyed by the
-    /// stable selector strings above; the ConnectDialog
-    /// restores focus to the invoking button on close.
+    /// Tracked focus handle per row button, keyed by the stable selector strings above; the
+    /// ConnectDialog restores focus to the invoking button on close.
     focus_handles: BTreeMap<String, FocusHandle>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl TranslationTab {
-    /// Create the tab once from the shell-owned settings and
-    /// shared translation-session handles. Observations of
-    /// either entity re-render the tab; the dialog is built
-    /// once here like the Manage Models dialog is on
-    /// SettingsView.
+    /// Create the tab once from the shell-owned settings and shared translation-session handles.
+    /// Observations of either entity re-render the tab; the dialog is built once here like the
+    /// Manage Models dialog is on SettingsView.
     pub(crate) fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -499,15 +463,14 @@ impl TranslationTab {
         }
     }
 
-    /// Apply the global-search filter (#355) before a render.
-    /// Notify-free by design: the owning SettingsView renders
-    /// this entity in the same frame.
+    /// Apply the global-search filter (#355) before a render. Notify-free by design: the owning
+    /// SettingsView renders this entity in the same frame.
     pub(crate) fn set_search_filter(&mut self, query: Option<String>) {
         self.search_filter = query;
     }
 
-    /// Whether at least one of `ids` survives the active
-    /// search filter; without one every section stays visible.
+    /// Whether at least one of `ids` survives the active search filter; without one every section
+    /// stays visible.
     fn search_matches(&self, ids: &[&str]) -> bool {
         match &self.search_filter {
             Some(query) => any_field_matches(ids, query),
@@ -551,9 +514,8 @@ impl TranslationTab {
         self.focus_handles.get(key).cloned()
     }
 
-    /// Open the Connect dialog for 'provider_id' with the
-    /// invoking button's tracked handle as the focus-restore
-    /// target (the click handlers and the test seam).
+    /// Open the Connect dialog for 'provider_id' with the invoking button's tracked handle as the
+    /// focus-restore target (the click handlers and the test seam).
     pub(crate) fn open_connect(
         &self,
         focus_key: &str,
@@ -570,10 +532,9 @@ impl TranslationTab {
         );
     }
 
-    /// Open the shell-owned Manage Models dialog above Settings
-    /// from the Options card's Manage Models row (ST-19; the
-    /// sidebar button opens the same retained dialog). The row
-    /// button is the invoking focus, restored on close.
+    /// Open the shell-owned Manage Models dialog above Settings from the Options card's Manage
+    /// Models row (ST-19; the sidebar button opens the same retained dialog). The row button is the
+    /// invoking focus, restored on close.
     pub(crate) fn open_manage_models(&self, window: &mut Window, cx: &mut App) {
         ManageModelsDialog::open(
             &self.manage_models,
@@ -583,22 +544,17 @@ impl TranslationTab {
         );
     }
 
-    /// Persist one settings mutation through the shell-owned
-    /// settings entity (write-through store; failures ignored
-    /// like the legacy store writes -- see the dialog's
-    /// persist_settings note).
+    /// Persist one settings mutation through the shell-owned settings entity (write-through store;
+    /// failures ignored like the legacy store writes -- see the dialog's persist_settings note).
     fn persist_settings(&self, cx: &mut Context<Self>, mutate: impl FnOnce(&mut Settings)) {
         self.settings.update(cx, |state, cx| {
             let _ = state.update(mutate, cx);
         });
     }
 
-    /// Disconnect one provider: remove it from the session
-    /// (which reselects its fallback) and from the persisted
-    /// connections, clearing 'last_provider' when it pointed
-    /// at this provider (legacy parity). Returns whether a
-    /// connection was removed; a no-op disconnect writes
-    /// nothing.
+    /// Disconnect one provider: remove it from the session (which reselects its fallback) and from
+    /// the persisted connections, clearing 'last_provider' when it pointed at this provider (legacy
+    /// parity). Returns whether a connection was removed; a no-op disconnect writes nothing.
     pub(crate) fn disconnect_provider(
         &mut self,
         provider_id: &str,
@@ -621,10 +577,8 @@ impl TranslationTab {
         true
     }
 
-    /// Set the free-only model filter on the session and
-    /// mirror it into the settings store (the Options-card
-    /// switch; same write path as Manage Models). Returns
-    /// whether it changed.
+    /// Set the free-only model filter on the session and mirror it into the settings store (the
+    /// Options-card switch; same write path as Manage Models). Returns whether it changed.
     pub(crate) fn set_free_only(&mut self, free_only: bool, cx: &mut Context<Self>) -> bool {
         let changed = self
             .session
@@ -638,11 +592,9 @@ impl TranslationTab {
         changed
     }
 
-    /// Take the render snapshot from the live entities:
-    /// rows partitioned connected/available in legacy order
-    /// (catalog providers, then custom slots), recommended
-    /// rows deduped against connections, and the selection /
-    /// refresh status lines.
+    /// Take the render snapshot from the live entities: rows partitioned connected/available in
+    /// legacy order (catalog providers, then custom slots), recommended rows deduped against
+    /// connections, and the selection / refresh status lines.
     fn snapshot(&self, cx: &App) -> TabSnapshot {
         let connections = self.settings.read(cx).settings().connections.clone();
         let session = self.session.read(cx);
@@ -702,9 +654,8 @@ impl TranslationTab {
         }
     }
 
-    /// One provider row: status dot, name + masked status,
-    /// and the section's action buttons. 'selector' is the
-    /// stable key of the primary button for this section.
+    /// One provider row: status dot, name + masked status, and the section's action buttons.
+    /// 'selector' is the stable key of the primary button for this section.
     fn render_provider_row(&self, row: &ProviderRow, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let mut actions = div().flex().items_center().gap_2();
@@ -1200,10 +1151,9 @@ impl Render for TranslationTab {
     }
 }
 
-/// Value-like stub retained for the tabs::render_stub_by_id
-/// dispatch seam (see module docs). SettingsView renders the
-/// TranslationTab entity directly; this stub constructs no
-/// retained state and reads no settings.
+/// Value-like stub retained for the tabs::render_stub_by_id dispatch seam (see module docs).
+/// SettingsView renders the TranslationTab entity directly; this stub constructs no retained state
+/// and reads no settings.
 #[derive(IntoElement)]
 pub(crate) struct TranslationTabStub;
 
@@ -1376,10 +1326,9 @@ mod tests {
         );
     }
 
-    /// ST-19: the Translation cards keep their legacy section
-    /// icons, every Recommended row carries the 9px accent
-    /// "Recommended" chip, and the Options card keeps the
-    /// Manage Models helper row and action.
+    /// ST-19: the Translation cards keep their legacy section icons, every Recommended row carries
+    /// the 9px accent "Recommended" chip, and the Options card keeps the Manage Models helper row
+    /// and action.
     #[gpui_kit::test]
     fn cards_keep_section_icons_recommended_chip_and_manage_models_row(cx: &mut TestAppContext) {
         let (_tab, _session, _settings, vcx) = mount_tab(cx, Settings::default());
@@ -1418,8 +1367,8 @@ mod tests {
         );
     }
 
-    /// Mount the tab standalone with fresh session/settings
-    /// entities built from the same explicit settings value.
+    /// Mount the tab standalone with fresh session/settings entities built from the same explicit
+    /// settings value.
     fn mount_tab(
         cx: &mut TestAppContext,
         settings: Settings,
@@ -1445,10 +1394,9 @@ mod tests {
         (tab, session, settings, vcx)
     }
 
-    /// Acceptance: disconnect removes the connection from both
-    /// stores and clears the persisted last provider; a second
-    /// disconnect is a no-op; re-connecting through the dialog
-    /// restores both stores with the new key.
+    /// Acceptance: disconnect removes the connection from both stores and clears the persisted last
+    /// provider; a second disconnect is a no-op; re-connecting through the dialog restores both
+    /// stores with the new key.
     #[gpui_kit::test]
     fn disconnect_then_reconnect_through_dialog(cx: &mut TestAppContext) {
         let (tab, session, settings, vcx) = mount_tab(cx, connected_settings());
@@ -1520,8 +1468,8 @@ mod tests {
         }
     }
 
-    /// debug_bounds requires a 'static selector (LayersPanel
-    /// precedent); provider selectors are runtime strings.
+    /// debug_bounds requires a 'static selector (LayersPanel precedent); provider selectors are
+    /// runtime strings.
     fn selector_static(selector: String) -> &'static str {
         Box::leak(selector.into_boxed_str())
     }
@@ -1532,9 +1480,8 @@ mod tests {
         cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
     }
 
-    /// Minimal host for the real Root dialog test: a tracked
-    /// invoking button plus the settings entity, opened
-    /// through SettingsView::open exactly as the shell does.
+    /// Minimal host for the real Root dialog test: a tracked invoking button plus the settings
+    /// entity, opened through SettingsView::open exactly as the shell does.
     struct HostView {
         settings_view: Entity<SettingsView>,
         invoking: FocusHandle,
@@ -1589,15 +1536,12 @@ mod tests {
         }
     }
 
-    /// Root-hosted nested lifecycle (acceptance): Connect on a
-    /// Recommended row opens the Connect dialog nested above
-    /// Settings, focuses the masked key field, and a submit
-    /// stores the connection in both the session and settings
-    /// while Settings stays open and focus returns to the
-    /// invoking row button. Disconnect and re-connect through
-    /// the same rows then work end to end. (No
-    /// run_until_parked after submit: the session refresh task
-    /// is left pending and dropped with the test context.)
+    /// Root-hosted nested lifecycle (acceptance): Connect on a Recommended row opens the Connect
+    /// dialog nested above Settings, focuses the masked key field, and a submit stores the
+    /// connection in both the session and settings while Settings stays open and focus returns to
+    /// the invoking row button. Disconnect and re-connect through the same rows then work end to
+    /// end. (No run_until_parked after submit: the session refresh task is left pending and dropped
+    /// with the test context.)
     #[gpui_kit::test]
     fn root_dialog_connect_disconnect_reconnect_restores_focus(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -1774,9 +1718,8 @@ mod tests {
         assert!(settings_view.read_with(cx, |view, _cx| view.is_open()));
     }
 
-    /// ST-19: the Options card's Manage Models row opens the
-    /// shell-owned Manage Models dialog nested above Settings,
-    /// and closing it restores focus to the row button.
+    /// ST-19: the Options card's Manage Models row opens the shell-owned Manage Models dialog
+    /// nested above Settings, and closing it restores focus to the row button.
     #[gpui_kit::test]
     fn options_manage_models_row_opens_shell_dialog(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);

@@ -1,78 +1,47 @@
-//! The custom viewer Element (issue #136, plan 7.2):
-//! three GPUI phases over a fresh per-render snapshot.
+//! The custom viewer Element (issue #136, plan 7.2): three GPUI phases over a fresh per-render
+//! snapshot.
 //!
 //! - request_layout registers a full-size style with no
-//!   children (the element owns its viewport; there is no
-//!   nested scroll region) and captures the scroll offset
-//!   from the retained ViewerState into ViewerLayout,
-//!   which flows to both later phases (element.md).
+//! children (the element owns its viewport; there is no nested scroll region) and captures the
+//! scroll offset from the retained ViewerState into ViewerLayout, which flows to both later phases
+//! (element.md).
 //! - prepaint is the first phase with resolved bounds, so
-//!   it computes the content width (scrollbar gutter
-//!   reserved), the stacked tile rects, and the visible
-//!   range, and keeps only the visible tiles for painting.
-//!   Before the
-//!   range it resolves the scroll offset for this frame
-//!   geometry through ViewerState (#137: centre-anchor
-//!   preservation across resize/zoom, pending anchor and
-//!   reveal requests, rem invalidation revision), so the
-//!   tiles already use the corrected offset. It publishes
-//!   that measurement (bounds, range, content height) into
-//!   ViewerState and performs no business operation: it
-//!   never touches the PageCache (the host panel forwards
-//!   the published range from its observer path).
+//! it computes the content width (scrollbar gutter reserved), the stacked tile rects, and the
+//! visible range, and keeps only the visible tiles for painting. Before the range it resolves the
+//! scroll offset for this frame geometry through ViewerState (#137: centre-anchor preservation
+//! across resize/zoom, pending anchor and reveal requests, rem invalidation revision), so the tiles
+//! already use the corrected offset. It publishes that measurement (bounds, range, content height)
+//! into ViewerState and performs no business operation: it never touches the PageCache (the host
+//! panel forwards the published range from its observer path).
 //! - paint delegates each visible tile to
-//!   paint_pages::paint_tile (#139): the resolved tier
-//!   image (full when ready, else thumb, in place at the
-//!   same rect so the swap never blanks), an opaque
-//!   placeholder tile with its legacy centered label
-//!   before any tier lands, then inpaint patches in
-//!   layer order clipped to tile intersect viewport;
-//!   transformed overlay text (#140) paints atop each
-//!   tile under the same mask (text.rs placements shaped
-//!   in prepaint, cached in ViewerState); manual
-//!   marquee rects (#143) paint next, then the scrollbar
-//!   track and thumb quads follow (#137).
-//!   Prepaint also inserts hitboxes for the viewport, the
-//!   clipped visible tiles, and the scrollbar strip
-//!   (#138), and paint registers the pointer listeners
-//!   those hitboxes gate: pure input::resolve_hit decides
-//!   the region, the input.rs state machine transitions
-//!   it, and scrollbar drags drive the #137 scroll seams.
-//!   The same paint pass registers a capture-phase wheel
-//!   listener (#257): over the viewport it converts
-//!   ScrollEvent line/pixel deltas through
-//!   input::wheel_scroll_delta and scrolls the retained
-//!   offset with ViewerState::scroll_by, so the wheel,
-//!   the scrollbar drag, and reveal all share the one
-//!   clamp/anchor seam and publish the same range.
-//!   Manual marquee input (#143) routes tile presses to
-//!   the manual drag machine while a manual mode snapshot
-//!   is active: release converts once through marquee.rs
-//!   and emits one ManualEvent; completed editor
-//!   selections and the rubber band paint under the
-//!   scrollbar.
-//!   Entry regions resolve in prepaint through the
+//! paint_pages::paint_tile (#139): the resolved tier image (full when ready, else thumb, in place
+//! at the same rect so the swap never blanks), an opaque placeholder tile with its legacy centered
+//! label before any tier lands, then inpaint patches in layer order clipped to tile intersect
+//! viewport; transformed overlay text (#140) paints atop each tile under the same mask (text.rs
+//! placements shaped in prepaint, cached in ViewerState); manual marquee rects (#143) paint next,
+//! then the scrollbar track and thumb quads follow (#137). Prepaint also inserts hitboxes for the
+//! viewport, the clipped visible tiles, and the scrollbar strip (#138), and paint registers the
+//! pointer listeners those hitboxes gate: pure input::resolve_hit decides the region, the input.rs
+//! state machine transitions it, and scrollbar drags drive the #137 scroll seams. The same paint
+//! pass registers a capture-phase wheel listener (#257): over the viewport it converts ScrollEvent
+//! line/pixel deltas through input::wheel_scroll_delta and scrolls the retained offset with
+//! ViewerState::scroll_by, so the wheel, the scrollbar drag, and reveal all share the one
+//! clamp/anchor seam and publish the same range. Manual marquee input (#143) routes tile presses to
+//! the manual drag machine while a manual mode snapshot is active: release converts once through
+//! marquee.rs and emits one ManualEvent; completed editor selections and the rubber band paint
+//! under the scrollbar. Entry regions resolve in prepaint through the
 //!   #138 seam (resolve_entry_region) from the #140
-//!   placements and feed the same resolver; handle
-//!   hitboxes and painting join from the #141
-//!   SelectedHit (selection.rs), and entry/handle
-//!   presses route to the move/resize machine
-//!   (interaction/move_resize.rs) instead of the
-//!   pointer machine. The entry toolbar (#146) is a
-//!   hosted overlay of real buttons (viewer/toolbar.rs)
-//!   positioned from the published selected bounds;
-//!   its painted hit region resolves ahead of entries
-//!   here only for hover/context targeting.
+//! placements and feed the same resolver; handle hitboxes and painting join from the #141
+//! SelectedHit (selection.rs), and entry/handle presses route to the move/resize machine
+//! (interaction/move_resize.rs) instead of the pointer machine. The entry toolbar (#146) is a
+//! hosted overlay of real buttons (viewer/toolbar.rs) positioned from the published selected
+//! bounds; its painted hit region resolves ahead of entries here only for hover/context targeting.
 //!
-//! Geometry mirrors the legacy tile maths
-//! (ui/src/main_area/viewer/layout.rs + scroll.rs):
-//! tile height = content width * source height / source
-//! width, stacked in order, and a tile is visible when
-//! its span intersects the scrolled viewport with strict
-//! inequalities (y + height > top && y < bottom). Pages
-//! stack flush at x=0 with no inter-page gap; the only
-//! reserved band is the 10px scrollbar gutter on the
-//! trailing edge, matching the legacy content_width.
+//! Geometry mirrors the legacy tile maths (ui/src/main_area/viewer/layout.rs + scroll.rs): tile
+//! height = content width * source height / source width, stacked in order, and a tile is visible
+//! when its span intersects the scrolled viewport with strict inequalities (y + height > top && y <
+//! bottom). Pages stack flush at x=0 with no inter-page gap; the only reserved band is the 10px
+//! scrollbar gutter on the trailing edge, matching the legacy content_width.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -113,42 +82,35 @@ use super::selection;
 use super::text::{self, EntryPlacement, EntryTextData};
 use crate::shell::theme::{handle_fill, ocr_marquee};
 
-/// One page as the viewer needs it for one frame: stable
-/// identity, source geometry for the tile rect, and the
-/// best retained tier image handle from the PageCache.
-/// Cloning a PageView clones the Arc only; page pixels are
-/// never allocated per frame.
+/// One page as the viewer needs it for one frame: stable identity, source geometry for the tile
+/// rect, and the best retained tier image handle from the PageCache. Cloning a PageView clones the
+/// Arc only; page pixels are never allocated per frame.
 #[derive(Clone)]
 pub struct PageView {
     pub image_id: ImageId,
     pub width: f32,
     pub height: f32,
-    /// Best decoded tier (full when ready, else thumb),
-    /// kept for snapshot consumers (#136/#138 seams).
-    /// Painting itself resolves thumb/full through
-    /// paint_pages so the swap rule lives in one place.
+    /// Best decoded tier (full when ready, else thumb), kept for snapshot consumers (#136/#138
+    /// seams). Painting itself resolves thumb/full through paint_pages so the swap rule lives in
+    /// one place.
     pub image: Option<Arc<RenderImage>>,
     /// Decoded thumb tier handle, when ready (#139).
     pub thumb: Option<Arc<RenderImage>>,
     /// Decoded full tier handle, when ready (#139).
     pub full: Option<Arc<RenderImage>>,
-    /// Whether the thumb decode failed (#139 placeholder
-    /// tone; a failed thumb also blocks the full tier).
+    /// Whether the thumb decode failed (#139 placeholder tone; a failed thumb also blocks the full
+    /// tier).
     pub thumb_failed: bool,
-    /// Inpaint layers over this page, oldest first,
-    /// cloned handles only (#139 paint order).
+    /// Inpaint layers over this page, oldest first, cloned handles only (#139 paint order).
     pub inpaint_layers: Vec<PageInpaintLayer>,
-    /// Overlay text entries on this page (#140), in
-    /// model order (later entries paint on top, the
-    /// legacy draw_entries order). Filled by the host
-    /// snapshot (editor_view.rs) from the ProjectModel;
-    /// from_entry leaves it empty (cache tiers only).
+    /// Overlay text entries on this page (#140), in model order (later entries paint on top, the
+    /// legacy draw_entries order). Filled by the host snapshot (editor_view.rs) from the
+    /// ProjectModel; from_entry leaves it empty (cache tiers only).
     pub entries: Vec<EntryTextData>,
 }
 
 impl PageView {
-    /// Snapshot one cache entry for this frame (best tier:
-    /// full when decoded, thumb otherwise, via
+    /// Snapshot one cache entry for this frame (best tier: full when decoded, thumb otherwise, via
     /// PageEntry::image).
     pub fn from_entry(entry: &PageEntry) -> Self {
         Self {
@@ -165,32 +127,27 @@ impl PageView {
     }
 }
 
-/// Carried from request_layout into prepaint and paint: the
-/// scroll offset the layout pass read from ViewerState.
+/// Carried from request_layout into prepaint and paint: the scroll offset the layout pass read from
+/// ViewerState.
 pub struct ViewerLayout {
     scroll_offset_y: Pixels,
 }
 
-/// One visible page prepared by prepaint: its rect in
-/// window coordinates (unclipped; paint masks to its
-/// pane bounds, #144), its source width, tier handles, and
-/// inpaint layers for paint_pages (#139). In Compare
-/// mode the same page appears once per pane, at the
-/// pane's rect and with the pane's layers.
+/// One visible page prepared by prepaint: its rect in window coordinates (unclipped; paint masks to
+/// its pane bounds, #144), its source width, tier handles, and inpaint layers for paint_pages
+/// (#139). In Compare mode the same page appears once per pane, at the pane's rect and with the
+/// pane's layers.
 struct ViewerTile {
-    /// Page index in the snapshot (the pane rects in
-    /// paint would otherwise zip against the range and
-    /// misalign the second pane).
+    /// Page index in the snapshot (the pane rects in paint would otherwise zip against the range
+    /// and misalign the second pane).
     index: usize,
     bounds: Bounds<Pixels>,
-    /// This tile's pane bounds, the paint content mask
-    /// (#144): a tile or patch straddling the pane edge
-    /// clips at the pane, never into the neighbouring
-    /// pane. In View this is the element bounds.
+    /// This tile's pane bounds, the paint content mask (#144): a tile or patch straddling the pane
+    /// edge clips at the pane, never into the neighbouring pane. In View this is the element
+    /// bounds.
     pane_bounds: Bounds<Pixels>,
-    /// The pane's painted layers (#144): paint filters
-    /// the inpaint handles through this every frame, so
-    /// a variant toggle takes effect next frame.
+    /// The pane's painted layers (#144): paint filters the inpaint handles through this every
+    /// frame, so a variant toggle takes effect next frame.
     layers: PaneLayers,
     /// Source image width for the inpaint scale (#139).
     source_width: f32,
@@ -198,87 +155,67 @@ struct ViewerTile {
     full: Option<Arc<RenderImage>>,
     thumb_failed: bool,
     inpaint_layers: Vec<PageInpaintLayer>,
-    /// Transformed text placements resolved in
-    /// prepaint (#140), in entry order; paint draws
-    /// them atop the page/inpaint layers.
+    /// Transformed text placements resolved in prepaint (#140), in entry order; paint draws them
+    /// atop the page/inpaint layers.
     text: Vec<EntryPlacement>,
 }
 
 /// Scrollbar hitboxes inserted in prepaint (front-most,
 /// #138): the track strip and the thumb itself, carrying
-/// the paint-phase cursor style and gating nothing by
-/// themselves (the pure resolver assigns precedence).
+/// the paint-phase cursor style and gating nothing by themselves (the pure resolver assigns
+/// precedence).
 struct ScrollbarHitboxes {
     track: Hitbox,
     thumb: Hitbox,
 }
 
-/// Carried from prepaint into paint: only the visible
-/// tiles, the scrollbar geometry when the content
-/// overflows the viewport, the frame hitboxes (#138),
-/// and the visible frame range for paint and tests.
+/// Carried from prepaint into paint: only the visible tiles, the scrollbar geometry when the
+/// content overflows the viewport, the frame hitboxes (#138), and the visible frame range for paint
+/// and tests.
 pub struct ViewerPrepaint {
     tiles: Vec<ViewerTile>,
     visible_range: Range<usize>,
     scrollbar: Option<ScrollbarGeometry>,
     viewport_hitbox: Hitbox,
-    /// Tile hitboxes carrying the tile cursor (#305:
-    /// crosshair in manual modes, arrow otherwise).
+    /// Tile hitboxes carrying the tile cursor (#305: crosshair in manual modes, arrow otherwise).
     tile_hitboxes: Vec<(usize, Hitbox)>,
     scrollbar_hitboxes: Option<ScrollbarHitboxes>,
-    /// All-page stacked spans plus the column width
-    /// (#143): the marquee release conversion intersects
-    /// every tile, including seam slices that land off the
-    /// visible range.
+    /// All-page stacked spans plus the column width (#143): the marquee release conversion
+    /// intersects every tile, including seam slices that land off the visible range.
     tile_spans: Rc<Vec<TileSpan>>,
     content_width: Pixels,
-    /// Window-space entry hit regions for the visible
-    /// tiles (#138 resolver input, fed from the #140
+    /// Window-space entry hit regions for the visible tiles (#138 resolver input, fed from the #140
     /// prepaint placements' quads).
     entry_regions: Vec<EntryHitRegion>,
-    /// Selected entry hit context for this frame
-    /// (#141, selection.rs): drives handle painting,
-    /// handle hitboxes, and the resolver's
-    /// toolbar/handle precedence.
+    /// Selected entry hit context for this frame (#141, selection.rs): drives handle painting,
+    /// handle hitboxes, and the resolver's toolbar/handle precedence.
     selected_hit: Option<SelectedHit>,
-    /// Whether the selected-entry decorations paint this
-    /// frame (#141, VW-06): false in manual modes, while
-    /// the inline editor hides the entry, and while a
-    /// started drag owns it. The selection outline is a
-    /// text-layer paint and is not gated here.
+    /// Whether the selected-entry decorations paint this frame (#141, VW-06): false in manual
+    /// modes, while the inline editor hides the entry, and while a started drag owns it. The
+    /// selection outline is a text-layer paint and is not gated here.
     selection_chrome: bool,
-    /// Canvas snap / Shift axis-lock guides for a started
-    /// move drag (P8 VW-07), in tile-local view
-    /// coordinates plus the dragged pane column and page.
-    /// Paint draws the legacy pink 1px segments.
+    /// Canvas snap / Shift axis-lock guides for a started move drag (P8 VW-07), in tile-local view
+    /// coordinates plus the dragged pane column and page. Paint draws the legacy pink 1px segments.
     drag_guides: Option<DragGuides>,
-    /// Resize-handle hitboxes (#141), one per handle
-    /// in handle_anchors order, carrying the resize
+    /// Resize-handle hitboxes (#141), one per handle in handle_anchors order, carrying the resize
     /// cursors in paint.
     handle_hitboxes: Vec<(ResizeHandle, Hitbox)>,
-    /// Rotate-knob geometry and hitbox (#142,
-    /// handles.rs) for the selected entry, when it
-    /// paints (never in manual modes).
+    /// Rotate-knob geometry and hitbox (#142, handles.rs) for the selected entry, when it paints
+    /// (never in manual modes).
     rotate_handle: Option<RotateHandle>,
     rotate_hitbox: Option<Hitbox>,
-    /// Gradient stop handles resolved for the selected
-    /// entry (#142) while its picker-gated source is present
-    /// (VW-12), or during its held drag after the picker
-    /// closed.
+    /// Gradient stop handles resolved for the selected entry (#142) while its picker-gated source
+    /// is present (VW-12), or during its held drag after the picker closed.
     gradient_handles: Option<ResolvedGradientHandles>,
-    /// Padded stop-square hitboxes in endpoint order,
-    /// carrying the grabbing cursor in paint.
+    /// Padded stop-square hitboxes in endpoint order, carrying the grabbing cursor in paint.
     gradient_hitboxes: Vec<(usize, Hitbox)>,
 }
 
-/// Whether the selected-entry decorations (the eight
-/// resize handles, the rotate knob, and the gradient stop
-/// squares) paint this frame. Legacy
-/// draw_selection_decorations returns in manual modes,
-/// while the entry's text is hidden for the inline editor,
-/// and while one of its drags has started; the selection
-/// outline is painted with the entry text and is not part
-/// of this gate (VW-06).
+/// Whether the selected-entry decorations (the eight resize handles, the rotate knob, and the
+/// gradient stop squares) paint this frame. Legacy draw_selection_decorations returns in manual
+/// modes, while the entry's text is hidden for the inline editor, and while one of its drags has
+/// started; the selection outline is painted with the entry text and is not part of this gate
+/// (VW-06).
 fn selection_chrome_visible(
     manual_mode: ManualToolMode,
     hide_text: bool,
@@ -287,25 +224,20 @@ fn selection_chrome_visible(
     manual_mode == ManualToolMode::None && !hide_text && !interacting
 }
 
-/// The selected entry whose chrome paints this frame.
-/// Entering a manual mode clears the selection in legacy
-/// (src/app/manual.rs handle_enter) and the mode owns the
-/// canvas, so the outline, handles and hosted toolbar never
-/// reappear while OCR/inpaint selection is active (VW-09);
-/// gating here keeps even a stale snapshot from painting or
-/// publishing chrome.
+/// The selected entry whose chrome paints this frame. Entering a manual mode clears the selection
+/// in legacy (src/app/manual.rs handle_enter) and the mode owns the canvas, so the outline, handles
+/// and hosted toolbar never reappear while OCR/inpaint selection is active (VW-09); gating here
+/// keeps even a stale snapshot from painting or publishing chrome.
 fn selection_visible(manual_mode: ManualToolMode, selected: Option<EntryId>) -> Option<EntryId> {
     (manual_mode == ManualToolMode::None)
         .then_some(selected)
         .flatten()
 }
 
-/// The page a left press starts a manual marquee on. Legacy
-/// manual mode runs before entry/handle/toolbar hit-testing
-/// and asks hit_tile first, so a press over an entry or a
-/// handle belongs to the page's marquee, never to move/resize
-/// or selection (VW-09). The scrollbar and overlay buttons
-/// stay outside.
+/// The page a left press starts a manual marquee on. Legacy manual mode runs before
+/// entry/handle/toolbar hit-testing and asks hit_tile first, so a press over an entry or a handle
+/// belongs to the page's marquee, never to move/resize or selection (VW-09). The scrollbar and
+/// overlay buttons stay outside.
 fn manual_press_page(region: Option<HitRegion>) -> Option<usize> {
     match region {
         Some(
@@ -317,21 +249,17 @@ fn manual_press_page(region: Option<HitRegion>) -> Option<usize> {
     }
 }
 
-/// Width available to page tiles inside the viewport:
-/// the viewport minus the scrollbar gutter (an 8px track
-/// plus its 2px margin, legacy content_width), clamped at
-/// zero. Pages stack flush from the viewport leading edge,
-/// so this is the whole inset.
+/// Width available to page tiles inside the viewport: the viewport minus the scrollbar gutter (an
+/// 8px track plus its 2px margin, legacy content_width), clamped at zero. Pages stack flush from
+/// the viewport leading edge, so this is the whole inset.
 fn content_width(viewport_width: Pixels) -> Pixels {
     px((f32::from(viewport_width) - SCROLLBAR_WIDTH - SCROLLBAR_MARGIN).max(0.0))
 }
 
-/// Intersection of two window-space rects, clamped to
-/// a non-negative size (empty when disjoint). Tile
-/// hitboxes use it so a tile straddling the viewport
-/// edge is hoverable only where it is actually painted
-/// and clipped, never in the region below/above the
-/// viewport that its unclipped rect extends into.
+/// Intersection of two window-space rects, clamped to a non-negative size (empty when disjoint).
+/// Tile hitboxes use it so a tile straddling the viewport edge is hoverable only where it is
+/// actually painted and clipped, never in the region below/above the viewport that its unclipped
+/// rect extends into.
 fn intersect_bounds(a: Bounds<Pixels>, b: Bounds<Pixels>) -> Bounds<Pixels> {
     let left = f32::from(a.origin.x).max(f32::from(b.origin.x));
     let top = f32::from(a.origin.y).max(f32::from(b.origin.y));
@@ -345,12 +273,10 @@ fn intersect_bounds(a: Bounds<Pixels>, b: Bounds<Pixels>) -> Bounds<Pixels> {
     }
 }
 
-/// Paint one marquee rect (legacy draw_inpaint_marquee /
-/// draw_ocr_marquee): translucent fill with a 1px stroke
-/// as four edge quads (paint_quad fills rects only; the
-/// guide reserves paint_path for freeform shapes). The
-/// caller passes a theme token (two opacities) and has
-/// already clipped the rect to tile and viewport.
+/// Paint one marquee rect (legacy draw_inpaint_marquee / draw_ocr_marquee): translucent fill with a
+/// 1px stroke as four edge quads (paint_quad fills rects only; the guide reserves paint_path for
+/// freeform shapes). The caller passes a theme token (two opacities) and has already clipped the
+/// rect to tile and viewport.
 fn paint_marquee_rect(window: &mut Window, rect: Bounds<Pixels>, color: Hsla) {
     window.paint_quad(fill(rect, color.opacity(0.16)));
     let edge = px(1.0);
@@ -375,9 +301,8 @@ fn paint_marquee_rect(window: &mut Window, rect: Bounds<Pixels>, color: Hsla) {
     }
 }
 
-/// Paint one 1px vertical smart-guide segment (P8 VW-07,
-/// legacy draw_align_guide), clipped to `visible`: an x
-/// outside the visible span draws nothing.
+/// Paint one 1px vertical smart-guide segment (P8 VW-07, legacy draw_align_guide), clipped to
+/// `visible`: an x outside the visible span draws nothing.
 fn paint_vertical_guide(window: &mut Window, x: Pixels, visible: Bounds<Pixels>, color: Hsla) {
     let left = f32::from(visible.origin.x);
     let right = left + f32::from(visible.size.width);
@@ -394,9 +319,8 @@ fn paint_vertical_guide(window: &mut Window, x: Pixels, visible: Bounds<Pixels>,
     ));
 }
 
-/// Paint one 1px horizontal smart-guide segment (P8 VW-07,
-/// legacy draw_axis_h_guide), clipped to `visible`: a y
-/// outside the visible span draws nothing.
+/// Paint one 1px horizontal smart-guide segment (P8 VW-07, legacy draw_axis_h_guide), clipped to
+/// `visible`: a y outside the visible span draws nothing.
 fn paint_horizontal_guide(window: &mut Window, y: Pixels, visible: Bounds<Pixels>, color: Hsla) {
     let top = f32::from(visible.origin.y);
     let bottom = top + f32::from(visible.size.height);
@@ -420,14 +344,11 @@ pub struct TileSpan {
     pub height: Pixels,
 }
 
-/// Stack the pages at the given viewport width and
-/// return the spans, the total content height (0 for an
-/// empty project), and the content width the heights were
-/// derived from. The first page sits at y=0 and each
-/// following page starts exactly where the previous one
-/// ends (legacy tile_layout: flush at x=0 with no gap). A
-/// page with no usable source width lays out at height 0,
-/// as in the legacy tile_layout.
+/// Stack the pages at the given viewport width and return the spans, the total content height (0
+/// for an empty project), and the content width the heights were derived from. The first page sits
+/// at y=0 and each following page starts exactly where the previous one ends (legacy tile_layout:
+/// flush at x=0 with no gap). A page with no usable source width lays out at height 0, as in the
+/// legacy tile_layout.
 pub fn layout_tiles(pages: &[PageView], viewport_width: Pixels) -> (Vec<TileSpan>, Pixels, Pixels) {
     let width = content_width(viewport_width);
     let mut spans = Vec::with_capacity(pages.len());
@@ -444,11 +365,9 @@ pub fn layout_tiles(pages: &[PageView], viewport_width: Pixels) -> (Vec<TileSpan
     (spans, y, width)
 }
 
-/// Pages intersecting the scrolled viewport, with the
-/// legacy strict-intersection semantics. When nothing
-/// intersects (empty project, zero-height viewport, or
-/// scrolled past the end) the range is empty at the end
-/// of the list, which the PageCache clamps on intake.
+/// Pages intersecting the scrolled viewport, with the legacy strict-intersection semantics. When
+/// nothing intersects (empty project, zero-height viewport, or scrolled past the end) the range is
+/// empty at the end of the list, which the PageCache clamps on intake.
 fn visible_range(
     spans: &[TileSpan],
     scroll_offset_y: Pixels,
@@ -474,48 +393,35 @@ fn visible_range(
     }
 }
 
-/// The viewer element: a fresh value per render (plan
-/// 7.2), built by the hosting panel from a PageCache
-/// snapshot and the retained ViewerState handle.
+/// The viewer element: a fresh value per render (plan 7.2), built by the hosting panel from a
+/// PageCache snapshot and the retained ViewerState handle.
 pub struct ViewerElement {
     pages: Rc<Vec<PageView>>,
     viewer_state: Entity<ViewerState>,
-    /// Editor-owned exclusive manual mode snapshot for
-    /// this frame (#143): prepaint syncs it into the
-    /// retained manual drag machine (a change drops any
-    /// in-flight drag), paint routes tile presses by it.
-    /// ProjectEditor remains the single owner of the mode.
+    /// Editor-owned exclusive manual mode snapshot for this frame (#143): prepaint syncs it into
+    /// the retained manual drag machine (a change drops any in-flight drag), paint routes tile
+    /// presses by it. ProjectEditor remains the single owner of the mode.
     manual_mode: ManualToolMode,
-    /// Completed manual selections snapshot for painting
-    /// (#143): Rc snapshot of ProjectEditor's selection
-    /// list, rebuilt only when that list changes (the
-    /// PageView snapshot pattern). The element never
-    /// stores its own copy in ViewerState.
+    /// Completed manual selections snapshot for painting (#143): Rc snapshot of ProjectEditor's
+    /// selection list, rebuilt only when that list changes (the PageView snapshot pattern). The
+    /// element never stores its own copy in ViewerState.
     manual_selections: Rc<Vec<ManualSpan>>,
-    /// Compare presentation for this frame (#144): a
-    /// fresh value per render like the page snapshot,
+    /// Compare presentation for this frame (#144): a fresh value per render like the page snapshot,
     /// so mode and variant toggles apply next frame.
     compare: CompareConfig,
-    /// Selected entry snapshot for this frame (#141):
-    /// the editor-owned selection (EntryId only, page
-    /// resolved from the prepaint regions) forwarded
-    /// by the hosting panel. Prepaint derives the
-    /// SelectedHit the resolver, handle painting, and
-    /// handle hitboxes share.
+    /// Selected entry snapshot for this frame (#141): the editor-owned selection (EntryId only,
+    /// page resolved from the prepaint regions) forwarded by the hosting panel. Prepaint derives
+    /// the SelectedHit the resolver, handle painting, and handle hitboxes share.
     selected_entry: Option<EntryId>,
-    /// Picker-gated gradient handle source for this frame
-    /// (VW-12): the Styling panel's open picker field with
-    /// its working angle and stops, forwarded by the
-    /// hosting panel. None while no picker is open, so no
-    /// resting gradient pair paints for a gradient-styled
-    /// entry (legacy `gradient_handle_spec`).
+    /// Picker-gated gradient handle source for this frame (VW-12): the Styling panel's open picker
+    /// field with its working angle and stops, forwarded by the hosting panel. None while no picker
+    /// is open, so no resting gradient pair paints for a gradient-styled entry (legacy
+    /// `gradient_handle_spec`).
     gradient_handle_source: Option<GradientHandleSource>,
-    /// Whether a selected inpaint patch hides the OCR
-    /// overlay text this frame (LY-02, legacy tiles.rs
-    /// hide_ocr): text shaping and the entry hit regions
-    /// are suppressed while a patch is selected, and the
-    /// editor-owned toggle itself is untouched, so
-    /// deselecting restores whatever the user chose.
+    /// Whether a selected inpaint patch hides the OCR overlay text this frame (LY-02, legacy
+    /// tiles.rs hide_ocr): text shaping and the entry hit regions are suppressed while a patch is
+    /// selected, and the editor-owned toggle itself is untouched, so deselecting restores whatever
+    /// the user chose.
     overlay_text_hidden: bool,
 }
 
@@ -538,22 +444,18 @@ impl ViewerElement {
         }
     }
 
-    /// Set this frame's selected-entry snapshot (#141):
-    /// the hosting panel forwards the editor-owned
-    /// selection each render (the with_compare_config
-    /// pattern); the element never mirrors it into
+    /// Set this frame's selected-entry snapshot (#141): the hosting panel forwards the editor-owned
+    /// selection each render (the with_compare_config pattern); the element never mirrors it into
     /// ViewerState. Handles paint and route from it.
     pub fn with_selected_entry(mut self, selected: Option<EntryId>) -> Self {
         self.selected_entry = selected;
         self
     }
 
-    /// Set this frame's picker-gated gradient handle source
-    /// (VW-12): the Styling panel's open picker field and
-    /// working angle/stops, forwarded by the hosting panel.
-    /// The element paints a pair only for that field, from
-    /// this snapshot (legacy `gradient_handle_spec` read the
-    /// working copy while the picker was open).
+    /// Set this frame's picker-gated gradient handle source (VW-12): the Styling panel's open
+    /// picker field and working angle/stops, forwarded by the hosting panel. The element paints a
+    /// pair only for that field, from this snapshot (legacy `gradient_handle_spec` read the working
+    /// copy while the picker was open).
     pub(crate) fn with_gradient_handle_source(
         mut self,
         source: Option<GradientHandleSource>,
@@ -562,23 +464,18 @@ impl ViewerElement {
         self
     }
 
-    /// Set this frame's compare presentation (#144):
-    /// stored mode, the overlay-text and inpaint
-    /// toggles, and the manual-forces-View flag. The
-    /// hosting panel builds it from the editor each
-    /// render; the element derives panes and per-pane
-    /// layers from it in prepaint.
+    /// Set this frame's compare presentation (#144): stored mode, the overlay-text and inpaint
+    /// toggles, and the manual-forces-View flag. The hosting panel builds it from the editor each
+    /// render; the element derives panes and per-pane layers from it in prepaint.
     pub fn with_compare_config(mut self, config: CompareConfig) -> Self {
         self.compare = config;
         self
     }
 
-    /// Hide the OCR overlay text this frame (LY-02): while a
-    /// patch is selected the legacy viewer drops the overlay
-    /// list for the current pane, so both the shaped text and
-    /// its hit regions disappear without changing the
-    /// editor-owned overlay toggle. The hosting panel forwards
-    /// the patch-selection snapshot through this flag.
+    /// Hide the OCR overlay text this frame (LY-02): while a patch is selected the legacy viewer
+    /// drops the overlay list for the current pane, so both the shaped text and its hit regions
+    /// disappear without changing the editor-owned overlay toggle. The hosting panel forwards the
+    /// patch-selection snapshot through this flag.
     pub fn with_overlay_text_hidden(mut self, hidden: bool) -> Self {
         self.overlay_text_hidden = hidden;
         self
@@ -1797,14 +1694,11 @@ mod tests {
     use crate::features::project::viewer::interaction::manual::ManualEvent;
     use crate::features::project::viewer::marquee::{ManualSpan, PageRect};
 
-    /// Acceptance (VW-06 visibility): the selected-entry
-    /// decorations show only when nothing else owns the entry.
-    /// A manual mode, the inline editor's hidden text, and a
-    /// started drag each hide them (legacy
-    /// draw_selection_decorations early returns); an idle
-    /// selection shows them. A sub-threshold press leaves the
-    /// drag unstarted, so the caller's is_started() gate keeps
-    /// the chrome visible until the pointer crosses it.
+    /// Acceptance (VW-06 visibility): the selected-entry decorations show only when nothing else
+    /// owns the entry. A manual mode, the inline editor's hidden text, and a started drag each hide
+    /// them (legacy draw_selection_decorations early returns); an idle selection shows them. A
+    /// sub-threshold press leaves the drag unstarted, so the caller's is_started() gate keeps the
+    /// chrome visible until the pointer crosses it.
     #[test]
     fn selection_decorations_hide_in_manual_edit_and_drag() {
         assert!(selection_chrome_visible(ManualToolMode::None, false, false));
@@ -1819,10 +1713,8 @@ mod tests {
         assert!(!selection_chrome_visible(ManualToolMode::Ocr, true, true));
     }
 
-    /// Acceptance (VW-09): a manual mode owns the canvas, so
-    /// even a stale selected-entry snapshot paints no outline,
-    /// handles or toolbar; outside a mode the snapshot passes
-    /// through.
+    /// Acceptance (VW-09): a manual mode owns the canvas, so even a stale selected-entry snapshot
+    /// paints no outline, handles or toolbar; outside a mode the snapshot passes through.
     #[test]
     fn manual_mode_hides_the_selection_snapshot() {
         let id = easyscanlate_model::EntryId(1);
@@ -1832,10 +1724,9 @@ mod tests {
         assert_eq!(selection_visible(ManualToolMode::None, None), None);
     }
 
-    /// Acceptance (VW-09): in a manual mode a press over a
-    /// page starts the marquee even when the resolver reports
-    /// an entry or a resize handle there; the scrollbar,
-    /// toolbar and bare viewport never start one.
+    /// Acceptance (VW-09): in a manual mode a press over a page starts the marquee even when the
+    /// resolver reports an entry or a resize handle there; the scrollbar, toolbar and bare viewport
+    /// never start one.
     #[test]
     fn manual_press_maps_page_regions_to_the_marquee() {
         let id = easyscanlate_model::EntryId(1);
@@ -1887,12 +1778,9 @@ mod tests {
         (0..100).map(|id| page(id, 100.0, 100.0)).collect()
     }
 
-    /// Acceptance (VW-02): pages stack flush at the
-    /// leading edge with no inter-page gap, and the only
-    /// reserved band is the legacy scrollbar gutter (an 8px
-    /// track plus its 2px margin). The gutter is physical
-    /// chrome in the legacy viewer, so zoom never changes
-    /// it.
+    /// Acceptance (VW-02): pages stack flush at the leading edge with no inter-page gap, and the
+    /// only reserved band is the legacy scrollbar gutter (an 8px track plus its 2px margin). The
+    /// gutter is physical chrome in the legacy viewer, so zoom never changes it.
     #[test]
     fn content_width_reserves_scrollbar_gutter_and_stacks_flush() {
         assert_eq!(content_width(px(412.0)), px(402.0));
@@ -1918,9 +1806,8 @@ mod tests {
         assert_eq!(content_height, px(399.0));
     }
 
-    /// Acceptance: a 100-page fixture resolves to only
-    /// the visible pages at the top, and to the final
-    /// page when scrolled to the bottom.
+    /// Acceptance: a 100-page fixture resolves to only the visible pages at the top, and to the
+    /// final page when scrolled to the bottom.
     #[test]
     fn visible_range_covers_first_and_last_of_100_pages() {
         let pages = hundred_pages();
@@ -1944,8 +1831,7 @@ mod tests {
         assert_eq!(at_edge, 1..3);
     }
 
-    /// Empty project and scrolled-past-the-end both yield
-    /// an empty range instead of a bogus page.
+    /// Empty project and scrolled-past-the-end both yield an empty range instead of a bogus page.
     #[test]
     fn visible_range_is_empty_without_pages_or_past_the_end() {
         let (empty_spans, empty_height, _w) = layout_tiles(&[], px(124.0));
@@ -1975,11 +1861,9 @@ mod tests {
         }
     }
 
-    /// Acceptance (visual): the mounted element paints
-    /// from the 100-page fixture, prepaint publishes the
-    /// first pages' range at scroll 0, and after jumping
-    /// the retained scroll offset to the bottom the same
-    /// surface publishes a range ending at the last page.
+    /// Acceptance (visual): the mounted element paints from the 100-page fixture, prepaint
+    /// publishes the first pages' range at scroll 0, and after jumping the retained scroll offset
+    /// to the bottom the same surface publishes a range ending at the last page.
     #[gpui_kit::test]
     fn viewer_element_paints_100_page_fixture_first_and_last(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -2076,11 +1960,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (#257): a wheel event over the mounted
-    /// viewer scrolls the retained offset through the same
-    /// seam the scrollbar drives, prepaint republishes the
-    /// moved visible range, and both line and pixel deltas
-    /// clamp at the content ends.
+    /// Acceptance (#257): a wheel event over the mounted viewer scrolls the retained offset through
+    /// the same seam the scrollbar drives, prepaint republishes the moved visible range, and both
+    /// line and pixel deltas clamp at the content ends.
     #[gpui_kit::test]
     fn viewer_wheel_scrolls_offset_and_visible_range(cx: &mut TestAppContext) {
         use gpui_kit::{ScrollDelta, ScrollEvent, point};
@@ -2169,15 +2051,12 @@ mod tests {
         assert_eq!(offset, px(0.0), "wheel clamps at the content start");
     }
 
-    /// Acceptance (#138): VisualTestContext covers click
-    /// and drag over the mounted element. Hovering the
-    /// scrollbar thumb records the hover region (and its
-    /// pointing-hand cursor mapping); pressing it, moving,
-    /// and releasing scrolls through the #137 seam to the
-    /// pure drag-maths offset and emits DragStarted /
-    /// DragEnded exactly once (a repeated release emits
-    /// nothing); a tile press/release is a click-side
-    /// gesture with no drag events and no stuck press.
+    /// Acceptance (#138): VisualTestContext covers click and drag over the mounted element.
+    /// Hovering the scrollbar thumb records the hover region (and its pointing-hand cursor
+    /// mapping); pressing it, moving, and releasing scrolls through the #137 seam to the pure
+    /// drag-maths offset and emits DragStarted / DragEnded exactly once (a repeated release emits
+    /// nothing); a tile press/release is a click-side gesture with no drag events and no stuck
+    /// press.
     #[gpui_kit::test]
     fn viewer_scrollbar_drag_scrolls_and_emits_once(cx: &mut TestAppContext) {
         use std::cell::RefCell;
@@ -2354,14 +2233,11 @@ mod tests {
         );
     }
 
-    /// Acceptance (visual, mounted): tiered tiles paint
-    /// through the element -- a thumb-only page carrying an
-    /// inpaint layer, a full-tier page, and a failed page
-    /// on the placeholder path -- at the top range and,
-    /// after scrolling to the bottom, at the last page.
-    /// The pure placement/clipping/tier maths is pinned in
-    /// paint_pages::tests; this mounts the paint phase over
-    /// the same 124x224 host so the wiring itself is covered.
+    /// Acceptance (visual, mounted): tiered tiles paint through the element -- a thumb-only page
+    /// carrying an inpaint layer, a full-tier page, and a failed page on the placeholder path -- at
+    /// the top range and, after scrolling to the bottom, at the last page. The pure
+    /// placement/clipping/tier maths is pinned in paint_pages::tests; this mounts the paint phase
+    /// over the same 124x224 host so the wiring itself is covered.
     #[gpui_kit::test]
     fn viewer_paints_tiered_pages_with_inpaint_and_placeholder(cx: &mut TestAppContext) {
         use crate::features::project::page_cache::PageInpaintLayer;
@@ -2454,10 +2330,8 @@ mod tests {
         assert_eq!(at_bottom.end, 3, "placeholder page reached at the bottom");
         assert!(at_bottom.contains(&2));
     }
-    /// Host for the compare test: like ViewerHost but
-    /// the element takes a switchable CompareConfig, so
-    /// one mounted surface can flip View to Compare and
-    /// back exactly as the panel re-renders it.
+    /// Host for the compare test: like ViewerHost but the element takes a switchable CompareConfig,
+    /// so one mounted surface can flip View to Compare and back exactly as the panel re-renders it.
     struct CompareHost {
         pages: Rc<Vec<PageView>>,
         state: Entity<ViewerState>,
@@ -2478,15 +2352,11 @@ mod tests {
         }
     }
 
-    /// Acceptance (visual, #144): mounting in View,
-    /// scrolling mid-document, then flipping the same
-    /// surface to Compare keeps the shared centre
-    /// anchor (both panes sit at the same row), halves
-    /// the content height at the halved pane width, and
-    /// publishes the current pane as the measurement --
-    /// the synchronized-scroll contract through the
-    /// mode switch. The pure pane/variant maths is
-    /// pinned in compare::tests.
+    /// Acceptance (visual, #144): mounting in View, scrolling mid-document, then flipping the same
+    /// surface to Compare keeps the shared centre anchor (both panes sit at the same row), halves
+    /// the content height at the halved pane width, and publishes the current pane as the
+    /// measurement -- the synchronized-scroll contract through the mode switch. The pure
+    /// pane/variant maths is pinned in compare::tests.
     #[gpui_kit::test]
     fn viewer_compare_switch_preserves_anchor_and_halves_content(cx: &mut TestAppContext) {
         use crate::features::project::commands::EditorViewMode;
@@ -2578,14 +2448,11 @@ mod tests {
         );
     }
 
-    /// Acceptance (#143): VisualTestContext covers the
-    /// marquee drag and the mode switch over the mounted
-    /// element. In manual OCR a tile drag emits exactly
-    /// one SelectionCompleted with the expected image
-    /// span; switching the snapshot to inpaint re-routes
-    /// the next drag under that mode, switching to None
-    /// mid-drag cancels cleanly (no event), and with no
-    /// mode active a tile drag emits nothing.
+    /// Acceptance (#143): VisualTestContext covers the marquee drag and the mode switch over the
+    /// mounted element. In manual OCR a tile drag emits exactly one SelectionCompleted with the
+    /// expected image span; switching the snapshot to inpaint re-routes the next drag under that
+    /// mode, switching to None mid-drag cancels cleanly (no event), and with no mode active a tile
+    /// drag emits nothing.
     #[gpui_kit::test]
     fn viewer_marquee_drags_and_mode_switches_cleanly(cx: &mut TestAppContext) {
         use std::cell::RefCell;
@@ -2756,9 +2623,8 @@ mod tests {
         );
     }
 
-    /// Host for the move/resize test: like ViewerHost
-    /// but the element takes the #141 selected-entry
-    /// snapshot, so handles paint and route.
+    /// Host for the move/resize test: like ViewerHost but the element takes the
+    /// #141 selected-entry snapshot, so handles paint and route.
     struct SelectionHost {
         pages: Rc<Vec<PageView>>,
         state: Entity<ViewerState>,
@@ -2782,14 +2648,11 @@ mod tests {
         }
     }
 
-    /// Acceptance (#141, visual): VisualTestContext
-    /// covers click-select, drag-move, and SE resize
-    /// over the mounted element. A click emits one
-    /// EntryClicked; a move drag previews the quad in
-    /// ViewerState with no event until release, then
-    /// emits exactly one EntryMoved at the image-space
-    /// delta; an SE handle drag emits exactly one
-    /// EntryResized. Repeated releases emit nothing.
+    /// Acceptance (#141, visual): VisualTestContext covers click-select, drag-move, and SE resize
+    /// over the mounted element. A click emits one EntryClicked; a move drag previews the quad in
+    /// ViewerState with no event until release, then emits exactly one EntryMoved at the
+    /// image-space delta; an SE handle drag emits exactly one EntryResized. Repeated releases emit
+    /// nothing.
     #[gpui_kit::test]
     fn viewer_click_move_and_resize_commit_once_at_release(cx: &mut TestAppContext) {
         use std::cell::RefCell;
@@ -2970,17 +2833,12 @@ mod tests {
         );
     }
 
-    /// Acceptance (#142, visual): VisualTestContext
-    /// covers rotate, distort, skew, and gradient-angle
-    /// drags over the mounted element. Each previews in
-    /// the retained transform machine with no event
-    /// until release, then emits exactly one
-    /// TransformEvent: EntryTransformed for the three
-    /// quad gestures (rotate preserves the centroid and
-    /// edge lengths, distort moves only its corner,
-    /// skew only its edge pair) and GradientAngleChanged
-    /// for the gradient drag. Repeated releases emit
-    /// nothing.
+    /// Acceptance (#142, visual): VisualTestContext covers rotate, distort, skew, and
+    /// gradient-angle drags over the mounted element. Each previews in the retained transform
+    /// machine with no event until release, then emits exactly one TransformEvent: EntryTransformed
+    /// for the three quad gestures (rotate preserves the centroid and edge lengths, distort moves
+    /// only its corner, skew only its edge pair) and GradientAngleChanged for the gradient drag.
+    /// Repeated releases emit nothing.
     #[gpui_kit::test]
     fn viewer_transform_handles_commit_once_at_release(cx: &mut TestAppContext) {
         use std::cell::RefCell;
@@ -3257,14 +3115,11 @@ mod tests {
         );
     }
 
-    /// Acceptance (VW-12, visual/interaction): the canvas
-    /// pair follows the Styling picker's open field, not the
-    /// first gradient field. Fill (90°) and Stroke (180°) are
-    /// both gradients, but only the Stroke source is
-    /// forwarded: the bottom stop (Stroke 180) starts and
-    /// commits a Stroke drag, while a press on Fill's right
-    /// stop (90) never starts a gradient transform. Clearing
-    /// the source (picker closed) hides both.
+    /// Acceptance (VW-12, visual/interaction): the canvas pair follows the Styling picker's open
+    /// field, not the first gradient field. Fill (90°) and Stroke (180°) are both gradients, but
+    /// only the Stroke source is forwarded: the bottom stop (Stroke 180) starts and commits a
+    /// Stroke drag, while a press on Fill's right stop (90) never starts a gradient transform.
+    /// Clearing the source (picker closed) hides both.
     #[gpui_kit::test]
     fn viewer_gradient_handles_follow_the_open_picker_field(cx: &mut TestAppContext) {
         use std::cell::RefCell;

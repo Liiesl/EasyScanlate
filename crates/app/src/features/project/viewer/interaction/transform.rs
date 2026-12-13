@@ -1,38 +1,24 @@
-//! Entry transform drags (issue #142, plan 7.4): the
-//! retained drag machine for rotating, skewing, and
-//! corner-distorting the selected entry, plus its
-//! gradient-angle drag, stored in ViewerState beside
-//! MoveResizeInput (interaction/move_resize.rs) and
-//! driven by the element listeners the same way.
+//! Entry transform drags (issue #142, plan 7.4): the retained drag machine for rotating, skewing,
+//! and corner-distorting the selected entry, plus its gradient-angle drag, stored in ViewerState
+//! beside MoveResizeInput (interaction/move_resize.rs) and driven by the element listeners the same
+//! way.
 //!
-//! The pure motion maths ports the legacy viewer
-//! (ui/src/main_area/viewer/motion.rs rotate_quad /
-//! skew_quad / distort_quad / gradient_* and the
-//! distort topology guard) to window-space seeds
-//! resolved at press: the element hands over the
-//! press-time image quad plus the tile frame, and this
-//! machine converts every pointer position back to
-//! image space through the tile scale, so a drag lands
-//! on the same image result at any zoom. Shift snaps
-//! rotation and gradient angles to 15 degrees, Shift
-//! axis-locks distort (horizontal / vertical / 45
-//! degree diagonal) and skew (dominant quad-local
-//! axis), all as legacy.
+//! The pure motion maths ports the legacy viewer (ui/src/main_area/viewer/motion.rs rotate_quad /
+//! skew_quad / distort_quad / gradient_* and the distort topology guard) to window-space seeds
+//! resolved at press: the element hands over the press-time image quad plus the tile frame, and
+//! this machine converts every pointer position back to image space through the tile scale, so a
+//! drag lands on the same image result at any zoom. Shift snaps rotation and gradient angles to 15
+//! degrees, Shift axis-locks distort (horizontal / vertical / 45 degree diagonal) and skew
+//! (dominant quad-local axis), all as legacy.
 //!
-//! Commit rule (acceptance, the #141 pattern): the
-//! in-flight quad or gradient angle lives only here, as
-//! a live preview the element substitutes while
-//! painting. The model updates exactly once per drag,
-//! at release: finish hands the outcome out once and
-//! the element emits one TransformEvent, which the
-//! editor applies through ProjectModel::set_view_quad
-//! (rotate / skew / distort) or set_entry_style with
-//! the one gradient angle field changed. Degenerate
-//! distort/skew results never reach the model: the
-//! legacy topology guard clamps the drag to the
-//! largest valid point along the press-to-cursor
-//! segment, and a drag clamped back to its press quad
-//! commits nothing.
+//! Commit rule (acceptance, the #141 pattern): the in-flight quad or gradient angle lives only
+//! here, as a live preview the element substitutes while painting. The model updates exactly once
+//! per drag, at release: finish hands the outcome out once and the element emits one
+//! TransformEvent, which the editor applies through ProjectModel::set_view_quad (rotate / skew /
+//! distort) or set_entry_style with the one gradient angle field changed. Degenerate distort/skew
+//! results never reach the model: the legacy topology guard clamps the drag to the largest valid
+//! point along the press-to-cursor segment, and a drag clamped back to its press quad commits
+//! nothing.
 
 use easyscanlate_model::{EntryId, Quad};
 use gpui_kit::{Bounds, EventEmitter, Modifiers, Pixels, Point, point, px};
@@ -47,21 +33,19 @@ use super::super::state::ViewerState;
 use super::super::text::rotated_rect_geometry;
 use super::move_resize::{MIN_BOX_EDGE, MoveResizeSeed, tile_scale, window_to_image};
 
-/// Semantic events emitted by ViewerState for finished
-/// transform drags (plan 7.4, the MoveResizeEvent twin
-/// for the transform machine). Each fires exactly once
-/// per finished drag, never per move frame.
+/// Semantic events emitted by ViewerState for finished transform drags (plan 7.4, the
+/// MoveResizeEvent twin for the transform machine). Each fires exactly once per finished drag,
+/// never per move frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum TransformEvent {
-    /// Rotate, skew, or distort finished: the editor
-    /// commits the quad once through set_view_quad.
+    /// Rotate, skew, or distort finished: the editor commits the quad once through set_view_quad.
     EntryTransformed {
         page_index: usize,
         id: EntryId,
         quad: Quad,
     },
-    /// Gradient-angle drag finished: the editor commits
-    /// the one angle field through set_entry_style.
+    /// Gradient-angle drag finished: the editor commits the one angle field through
+    /// set_entry_style.
     GradientAngleChanged {
         page_index: usize,
         id: EntryId,
@@ -72,9 +56,8 @@ pub(crate) enum TransformEvent {
 
 impl EventEmitter<TransformEvent> for ViewerState {}
 
-/// Which gesture an active transform drag belongs to.
-/// Distort and skew reuse the resize handles under the
-/// command modifier (legacy), hence the handle payloads.
+/// Which gesture an active transform drag belongs to. Distort and skew reuse the resize handles
+/// under the command modifier (legacy), hence the handle payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 // gradient field/endpoint also live in GradientState
 pub(crate) enum TransformKind {
@@ -91,21 +74,17 @@ pub(crate) enum TransformKind {
     },
 }
 
-/// The command-modifier transform for a resize handle
-/// press, if any (legacy mod.rs: command + corner falls
-/// to distort, command + edge falls to skew, anything
-/// else stays a resize). GPUI has separate control and
-/// platform modifiers where legacy had one command()
-/// (Ctrl on Windows/Linux, Cmd on macOS), so either
-/// counts.
+/// The command-modifier transform for a resize handle press, if any (legacy mod.rs: command +
+/// corner falls to distort, command + edge falls to skew, anything else stays a resize). GPUI has
+/// separate control and platform modifiers where legacy had one command() (Ctrl on Windows/Linux,
+/// Cmd on macOS), so either counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HandleTransform {
     Distort { corner: usize },
     Skew { handle: ResizeHandle },
 }
 
-/// Map a handle press plus modifiers to its transform
-/// kind (see HandleTransform).
+/// Map a handle press plus modifiers to its transform kind (see HandleTransform).
 pub(crate) fn handle_transform(
     handle: ResizeHandle,
     modifiers: Modifiers,
@@ -119,12 +98,10 @@ pub(crate) fn handle_transform(
     }
 }
 
-/// Press-time seed the element resolves from its
-/// prepaint state: the entry committed image-space quad
-/// plus the tile rect and source width mapping window
-/// points back to image points (the MoveResizeSeed
-/// frame), and for gradient drags the window-space
-/// entry bounds the gradient runs over.
+/// Press-time seed the element resolves from its prepaint state: the entry committed image-space
+/// quad plus the tile rect and source width mapping window points back to image points (the
+/// MoveResizeSeed frame), and for gradient drags the window-space entry bounds the gradient runs
+/// over.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct TransformSeed {
     pub(crate) page_index: usize,
@@ -136,9 +113,8 @@ pub(crate) struct TransformSeed {
 }
 
 impl TransformSeed {
-    /// The same press frame as a move/resize seed (the
-    /// element resolves one seed list per frame for all
-    /// drag machines).
+    /// The same press frame as a move/resize seed (the element resolves one seed list per frame for
+    /// all drag machines).
     pub(crate) fn from_move_resize_seed(seed: &MoveResizeSeed) -> Self {
         Self {
             page_index: seed.page_index,
@@ -151,12 +127,10 @@ impl TransformSeed {
     }
 }
 
-/// One in-flight gradient-angle drag: its field and
-/// grabbed endpoint, the press-time start angle, the
-/// raw pointer angle at press (the relative-mapping
-/// anchor, legacy GradientPending.press_angle), the
-/// live preview angle, the entry box, and the latest
-/// cursor for the exact-cursor paint.
+/// One in-flight gradient-angle drag: its field and grabbed endpoint, the press-time start angle,
+/// the raw pointer angle at press (the relative-mapping anchor, legacy
+/// GradientPending.press_angle), the live preview angle, the entry box, and the latest cursor for
+/// the exact-cursor paint.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct GradientState {
     field: GradientField,
@@ -168,10 +142,9 @@ struct GradientState {
     cursor: Point<Pixels>,
 }
 
-/// One in-flight transform drag in window coordinates
-/// (press point) with image-space quads (original at
-/// press, current preview). Gradient drags keep the
-/// quad fixed and carry their state separately.
+/// One in-flight transform drag in window coordinates (press point) with image-space quads
+/// (original at press, current preview). Gradient drags keep the quad fixed and carry their state
+/// separately.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ActiveTransform {
     page_index: usize,
@@ -183,8 +156,8 @@ pub(crate) struct ActiveTransform {
     original: Quad,
     current: Quad,
     started: bool,
-    /// Rotate pivot in image space (quad centroid) and
-    /// in window space (legacy center_img/center_view).
+    /// Rotate pivot in image space (quad centroid) and in window space (legacy
+    /// center_img/center_view).
     center_img: [f32; 2],
     center_view: Point<Pixels>,
     gradient: Option<GradientState>,
@@ -195,19 +168,15 @@ impl ActiveTransform {
         self.id
     }
 
-    /// Whether the drag has crossed the legacy 3px
-    /// threshold. The element hides the selection
-    /// decorations while a started transform owns the
-    /// entry (legacy draw_selection_decorations), so a
-    /// sub-threshold press keeps them visible.
+    /// Whether the drag has crossed the legacy 3px threshold. The element hides the selection
+    /// decorations while a started transform owns the entry (legacy draw_selection_decorations), so
+    /// a sub-threshold press keeps them visible.
     pub(crate) fn is_started(&self) -> bool {
         self.started
     }
 
-    /// Live preview quad (image space): the press quad
-    /// until the threshold crosses, the drag result
-    /// after. Gradient drags report None (their preview
-    /// is the angle, substituted into the style).
+    /// Live preview quad (image space): the press quad until the threshold crosses, the drag result
+    /// after. Gradient drags report None (their preview is the angle, substituted into the style).
     pub(crate) fn quad_preview(&self) -> Option<(EntryId, Quad)> {
         if self.gradient.is_some() {
             None
@@ -216,14 +185,12 @@ impl ActiveTransform {
         }
     }
 
-    /// Live gradient preview: entry, field, and current
-    /// angle, for the element style substitution.
+    /// Live gradient preview: entry, field, and current angle, for the element style substitution.
     pub(crate) fn gradient_preview(&self) -> Option<(EntryId, GradientField, f32)> {
         self.gradient.map(|g| (self.id, g.field, g.current_angle))
     }
 
-    /// Mid-drag paint state for the gradient handles
-    /// (endpoint, live cursor, threshold crossed).
+    /// Mid-drag paint state for the gradient handles (endpoint, live cursor, threshold crossed).
     pub(crate) fn gradient_drag_paint(&self) -> Option<GradientDragPaint> {
         self.gradient.map(|g| GradientDragPaint {
             endpoint: g.endpoint,
@@ -232,12 +199,9 @@ impl ActiveTransform {
         })
     }
 
-    /// Recompute the preview from the press-time
-    /// original at a new pointer position (the legacy
-    /// release handlers recompute the same way, so
-    /// finish calls this once more at the release
-    /// point). Returns whether anything painted
-    /// changed; never touches the model.
+    /// Recompute the preview from the press-time original at a new pointer position (the legacy
+    /// release handlers recompute the same way, so finish calls this once more at the release
+    /// point). Returns whether anything painted changed; never touches the model.
     fn recompute(&mut self, position: Point<Pixels>, modifiers: Modifiers) -> bool {
         if let Some(mut gradient) = self.gradient {
             gradient.cursor = position;
@@ -300,11 +264,9 @@ impl ActiveTransform {
     }
 }
 
-/// The result of one finished press, handed out exactly
-/// once by finish. The element maps it to the emitted
-/// TransformEvent; a finished drag whose result never
-/// changed (or clamped back to the press state) hands
-/// out None instead (no model write).
+/// The result of one finished press, handed out exactly once by finish. The element maps it to the
+/// emitted TransformEvent; a finished drag whose result never changed (or clamped back to the press
+/// state) hands out None instead (no model write).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum TransformOutcome {
     Transformed {
@@ -347,10 +309,8 @@ impl TransformOutcome {
     }
 }
 
-/// Cached resting radius of the free-floating gradient
-/// handles, as a factor of the box edge distance at
-/// the release angle (legacy GradientRest; 1.0 rests
-/// the squares on the entry border).
+/// Cached resting radius of the free-floating gradient handles, as a factor of the box edge
+/// distance at the release angle (legacy GradientRest; 1.0 rests the squares on the entry border).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct GradientRest {
     page_index: usize,
@@ -359,10 +319,8 @@ struct GradientRest {
     factor: f32,
 }
 
-/// Retained transform drag state: the one drag in
-/// flight, if any, plus the gradient rest factor
-/// (legacy TileViewState.gradient_rest). Pure
-/// transitions only (the move/resize machine pattern);
+/// Retained transform drag state: the one drag in flight, if any, plus the gradient rest factor
+/// (legacy TileViewState.gradient_rest). Pure transitions only (the move/resize machine pattern);
 /// the element applies outcomes (notify, emit).
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct TransformInput {
@@ -375,15 +333,13 @@ impl TransformInput {
         Self::default()
     }
 
-    /// The drag in flight, if any. The element paints
-    /// its preview quad or gradient angle while
+    /// The drag in flight, if any. The element paints its preview quad or gradient angle while
     /// resolving regions.
     pub(crate) fn active(&self) -> Option<ActiveTransform> {
         self.active
     }
 
-    /// Resting radius factor for this entry and field,
-    /// or 1.0 when nothing was dropped yet (legacy
+    /// Resting radius factor for this entry and field, or 1.0 when nothing was dropped yet (legacy
     /// gradient_rest_factor).
     pub(crate) fn gradient_rest_factor(
         &self,
@@ -445,8 +401,7 @@ impl TransformInput {
         true
     }
 
-    /// Rotate-knob press: a pending rotation about the
-    /// quad centroid. Refused without a usable tile
+    /// Rotate-knob press: a pending rotation about the quad centroid. Refused without a usable tile
     /// frame (no window centre to measure angles from).
     pub(crate) fn begin_rotate(&mut self, seed: TransformSeed, position: Point<Pixels>) -> bool {
         if tile_scale(seed.tile_bounds, seed.source_width).is_none() {
@@ -455,9 +410,8 @@ impl TransformInput {
         self.begin(seed, TransformKind::Rotate, None, position)
     }
 
-    /// Command + corner press: a pending corner distort
-    /// of that ordered corner (legacy seeds the ordered
-    /// quad).
+    /// Command + corner press: a pending corner distort of that ordered corner (legacy seeds the
+    /// ordered quad).
     pub(crate) fn begin_distort(
         &mut self,
         mut seed: TransformSeed,
@@ -474,8 +428,7 @@ impl TransformInput {
         self.begin(seed, kind, None, position)
     }
 
-    /// Command + edge press: a pending edge skew of
-    /// that ordered edge (legacy seeds the ordered
+    /// Command + edge press: a pending edge skew of that ordered edge (legacy seeds the ordered
     /// quad).
     pub(crate) fn begin_skew(
         &mut self,
@@ -493,11 +446,9 @@ impl TransformInput {
         self.begin(seed, kind, None, position)
     }
 
-    /// Gradient stop press: a pending gradient-angle
-    /// drag for one field and endpoint, seeded with the
-    /// press-time angle and entry box (relative mapping:
-    /// the handle starts exactly under the cursor, the
-    /// legacy GradientPending behaviour).
+    /// Gradient stop press: a pending gradient-angle drag for one field and endpoint, seeded with
+    /// the press-time angle and entry box (relative mapping: the handle starts exactly under the
+    /// cursor, the legacy GradientPending behaviour).
     pub(crate) fn begin_gradient(
         &mut self,
         seed: TransformSeed,
@@ -525,12 +476,9 @@ impl TransformInput {
         self.begin(seed, kind, Some(gradient), position)
     }
 
-    /// Drag move: crosses into started once at the
-    /// legacy 3px window threshold, then recomputes the
-    /// preview from the press-time original. Returns
-    /// whether anything painted changed; sub-threshold
-    /// travel stays silent and nothing here ever
-    /// touches the model.
+    /// Drag move: crosses into started once at the legacy 3px window threshold, then recomputes the
+    /// preview from the press-time original. Returns whether anything painted changed;
+    /// sub-threshold travel stays silent and nothing here ever touches the model.
     pub(crate) fn update(&mut self, position: Point<Pixels>, modifiers: Modifiers) -> bool {
         let Some(active) = self.active.as_mut() else {
             return false;
@@ -549,15 +497,11 @@ impl TransformInput {
         active.recompute(position, modifiers) || became_started
     }
 
-    /// Release at the given position: recomputes the
-    /// preview one last time (legacy release parity),
-    /// takes the finished press out exactly once (a
-    /// repeated release returns None), and on a started
-    /// gradient drag caches the drop radius as the new
-    /// rest factor (legacy GradientRest, only when the
-    /// cursor rested at least 1px from the centre).
-    /// Unstarted presses and drags clamped back to
-    /// their press state commit nothing.
+    /// Release at the given position: recomputes the preview one last time (legacy release parity),
+    /// takes the finished press out exactly once (a repeated release returns None), and on a
+    /// started gradient drag caches the drop radius as the new rest factor (legacy GradientRest,
+    /// only when the cursor rested at least 1px from the centre). Unstarted presses and drags
+    /// clamped back to their press state commit nothing.
     pub(crate) fn finish(
         &mut self,
         position: Point<Pixels>,
@@ -608,18 +552,15 @@ impl TransformInput {
         })
     }
 
-    /// Cancel the in-flight drag without committing
-    /// (the keyboard/escape twin of a release; the
+    /// Cancel the in-flight drag without committing (the keyboard/escape twin of a release; the
     /// keyboard wiring itself is #146).
     pub(crate) fn cancel(&mut self) -> bool {
         self.active.take().is_some()
     }
 }
 
-/// Signed angle change in radians from press to current
-/// around a window-space centre, wrapped to -PI..PI,
-/// optionally snapped to 15-degree steps (legacy
-/// delta_angle; Shift is the snap).
+/// Signed angle change in radians from press to current around a window-space centre, wrapped to
+/// -PI..PI, optionally snapped to 15-degree steps (legacy delta_angle; Shift is the snap).
 pub(crate) fn delta_angle(
     center: Point<Pixels>,
     from: Point<Pixels>,
@@ -645,9 +586,8 @@ pub(crate) fn delta_angle(
     delta
 }
 
-/// Rotate result (legacy rotate_quad): the press quad
-/// rotated about its image centroid by the window-space
-/// pointer delta around the view centre.
+/// Rotate result (legacy rotate_quad): the press quad rotated about its image centroid by the
+/// window-space pointer delta around the view centre.
 pub(crate) fn rotated_quad(
     quad: Quad,
     center_img: [f32; 2],
@@ -659,11 +599,9 @@ pub(crate) fn rotated_quad(
     quad.rotate(center_img, delta_angle(center_view, press, current, snap))
 }
 
-/// Shift-lock for a corner drag delta: within 22.5
-/// degrees of horizontal keeps only dx, within 22.5 of
-/// vertical keeps only dy, otherwise the diagonal keeps
-/// both signs with magnitude max(|dx|, |dy|) (legacy
-/// constrain_corner_delta).
+/// Shift-lock for a corner drag delta: within 22.5 degrees of horizontal keeps only dx, within 22.5
+/// of vertical keeps only dy, otherwise the diagonal keeps both signs with magnitude max(|dx|,
+/// |dy|) (legacy constrain_corner_delta).
 pub(crate) fn constrain_corner_delta(dx: f32, dy: f32) -> (f32, f32) {
     if !dx.is_finite() || !dy.is_finite() {
         return (dx, dy);
@@ -686,8 +624,7 @@ pub(crate) fn constrain_corner_delta(dx: f32, dy: f32) -> (f32, f32) {
     }
 }
 
-/// Shift-lock for a skew in the quad-local frame: keep
-/// only the dominant axis, ties fall through to
+/// Shift-lock for a skew in the quad-local frame: keep only the dominant axis, ties fall through to
 /// horizontal (legacy constrain_skew_local).
 pub(crate) fn constrain_skew_local(ldx: f32, ldy: f32) -> (f32, f32) {
     if !ldx.is_finite() || !ldy.is_finite() {
@@ -700,14 +637,11 @@ pub(crate) fn constrain_skew_local(ldx: f32, ldy: f32) -> (f32, f32) {
     }
 }
 
-/// Corner distort result (legacy distort_quad): the
-/// ordered corner follows the cursor in image space,
-/// optionally axis-locked by Shift, under the topology
-/// guard (strictly convex, consistently wound,
-/// non-collapsed). Invalid targets clamp to the
-/// largest valid point along the press-to-cursor
-/// segment; None when even the press quad is invalid
-/// and the target does not heal it.
+/// Corner distort result (legacy distort_quad): the ordered corner follows the cursor in image
+/// space, optionally axis-locked by Shift, under the topology guard (strictly convex, consistently
+/// wound, non-collapsed). Invalid targets clamp to the largest valid point along the
+/// press-to-cursor segment; None when even the press quad is invalid and the target does not heal
+/// it.
 pub(crate) fn distort_quad(
     original: Quad,
     corner: usize,
@@ -768,14 +702,10 @@ pub(crate) fn distort_quad(
     }
 }
 
-/// Edge skew result (legacy skew_quad): both corners of
-/// the ordered edge translate by the press-to-cursor
-/// delta, round-tripped through the quad-local frame
-/// (the rotated-rect angle, else the average
-/// top/bottom edge direction) so the shear follows
-/// quad rotation, optionally axis-locked by Shift in
-/// that frame, under the same topology guard as
-/// distort.
+/// Edge skew result (legacy skew_quad): both corners of the ordered edge translate by the
+/// press-to-cursor delta, round-tripped through the quad-local frame (the rotated-rect angle, else
+/// the average top/bottom edge direction) so the shear follows quad rotation, optionally
+/// axis-locked by Shift in that frame, under the same topology guard as distort.
 pub(crate) fn skew_quad(
     original: Quad,
     handle: ResizeHandle,
@@ -869,8 +799,7 @@ pub(crate) fn skew_quad(
     }
 }
 
-/// Signed double area (positive for TL/TR/BR/BL order).
-/// Zero means flat (legacy quad_area2).
+/// Signed double area (positive for TL/TR/BR/BL order). Zero means flat (legacy quad_area2).
 fn quad_area2(points: [[f32; 2]; 4]) -> f32 {
     let mut sum = 0.0f32;
     for i in 0..4 {
@@ -881,9 +810,8 @@ fn quad_area2(points: [[f32; 2]; 4]) -> f32 {
     sum
 }
 
-/// Winding of the press quad; defaults to +1 for a
-/// degenerate press so the convexity test still has a
-/// reference direction (legacy quad_winding).
+/// Winding of the press quad; defaults to +1 for a degenerate press so the convexity test still has
+/// a reference direction (legacy quad_winding).
 fn quad_winding(points: [[f32; 2]; 4]) -> f32 {
     let area2 = quad_area2(points);
     if area2 > 1e-6 {
@@ -895,11 +823,9 @@ fn quad_winding(points: [[f32; 2]; 4]) -> f32 {
     }
 }
 
-/// Collapse floors in image px. Adaptive so tiny OCR
-/// boxes (already smaller than MIN_BOX_EDGE/scale)
-/// stay distortable down to half their press size
-/// instead of freezing on grab (legacy
-/// distort_floors).
+/// Collapse floors in image px. Adaptive so tiny OCR boxes (already smaller than
+/// MIN_BOX_EDGE/scale) stay distortable down to half their press size instead of freezing on grab
+/// (legacy distort_floors).
 fn distort_floors(press: [[f32; 2]; 4], min_edge: f32) -> (f32, f32) {
     let mut smallest = f32::INFINITY;
     for i in 0..4 {
@@ -917,10 +843,8 @@ fn distort_floors(press: [[f32; 2]; 4], min_edge: f32) -> (f32, f32) {
     (min_len, min_len * min_len)
 }
 
-/// Strictly convex, consistently wound, non-collapsed.
-/// One test rejects bow-ties (mixed cross signs),
-/// concave darts, flipped winding, and lines (legacy
-/// distort_valid).
+/// Strictly convex, consistently wound, non-collapsed. One test rejects bow-ties (mixed cross
+/// signs), concave darts, flipped winding, and lines (legacy distort_valid).
 fn distort_valid(points: [[f32; 2]; 4], reference_sign: f32, min_len: f32, min_area: f32) -> bool {
     for p in points {
         if !p[0].is_finite() || !p[1].is_finite() {
@@ -991,8 +915,7 @@ mod tests {
         }
     }
 
-    /// All four edge crosses share the positive sign
-    /// (strictly convex TL/TR/BR/BL quad).
+    /// All four edge crosses share the positive sign (strictly convex TL/TR/BR/BL quad).
     fn convex(points: [[f32; 2]; 4]) -> bool {
         (0..4).all(|i| {
             let [x0, y0] = points[i];
@@ -1016,9 +939,8 @@ mod tests {
         }
     }
 
-    /// Command routing (legacy mod.rs): corner handles
-    /// distort, edge handles skew, both only under the
-    /// command modifier (control or platform).
+    /// Command routing (legacy mod.rs): corner handles distort, edge handles skew, both only under
+    /// the command modifier (control or platform).
     #[test]
     fn handle_transform_routes_by_modifier_and_handle_kind() {
         assert_eq!(
@@ -1048,10 +970,8 @@ mod tests {
         assert_eq!(handle_transform(ResizeHandle::N, shift()), None);
     }
 
-    /// delta_angle oracles (legacy): clockwise quarter
-    /// turn is +90 degrees in y-down window space,
-    /// Shift snaps a 7-degree move to 0, and a
-    /// near-full turn wraps.
+    /// delta_angle oracles (legacy): clockwise quarter turn is +90 degrees in y-down window space,
+    /// Shift snaps a 7-degree move to 0, and a near-full turn wraps.
     #[test]
     fn delta_angle_matches_legacy_oracles() {
         let center = pt(200.0, 150.0);
@@ -1068,9 +988,8 @@ mod tests {
         assert!(approx_tol(unsnapped, 7.0f32.to_radians(), 1e-3));
     }
 
-    /// rotated_quad: a 90-degree pointer swing rotates
-    /// every corner about the image centroid (TL lands
-    /// where the legacy Quad::rotate puts it).
+    /// rotated_quad: a 90-degree pointer swing rotates every corner about the image centroid (TL
+    /// lands where the legacy Quad::rotate puts it).
     #[test]
     fn rotated_quad_rotates_about_the_centroid() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
@@ -1104,9 +1023,8 @@ mod tests {
         }
     }
 
-    /// constrain helpers (legacy oracles): corner zones
-    /// at 22.5/67.5 degrees, skew keeps the dominant
-    /// local axis.
+    /// constrain helpers (legacy oracles): corner zones at 22.5/67.5 degrees, skew keeps the
+    /// dominant local axis.
     #[test]
     fn constrain_helpers_match_legacy_zones() {
         assert_eq!(constrain_corner_delta(60.0, 10.0), (60.0, 0.0));
@@ -1123,8 +1041,7 @@ mod tests {
         );
     }
 
-    /// Distort moves only the dragged corner to the
-    /// cursor (image space); the other three corners
+    /// Distort moves only the dragged corner to the cursor (image space); the other three corners
     /// stay bit-identical.
     #[test]
     fn distort_quad_moves_only_the_dragged_corner() {
@@ -1147,8 +1064,7 @@ mod tests {
         );
     }
 
-    /// Distort Shift lock (legacy): a mostly-horizontal
-    /// corner delta zeroes dy before the guard.
+    /// Distort Shift lock (legacy): a mostly-horizontal corner delta zeroes dy before the guard.
     #[test]
     fn distort_quad_shift_locks_the_corner_delta() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
@@ -1156,10 +1072,8 @@ mod tests {
         assert_eq!(out.points[0], [160.0, 100.0]);
     }
 
-    /// Degenerate distort targets clamp instead of
-    /// committing a bow-tie or a flipped quad: dragging
-    /// the TL corner past the opposite edge lands on
-    /// the largest convex point along the segment.
+    /// Degenerate distort targets clamp instead of committing a bow-tie or a flipped quad: dragging
+    /// the TL corner past the opposite edge lands on the largest convex point along the segment.
     #[test]
     fn distort_quad_clamps_degenerate_targets() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
@@ -1180,9 +1094,8 @@ mod tests {
         assert!(convex(flat.points), "flat target clamped convex");
     }
 
-    /// Skew translates exactly the dragged edge pair by
-    /// the press-to-cursor delta; the opposite edge is
-    /// untouched (legacy skew_quad on an upright quad).
+    /// Skew translates exactly the dragged edge pair by the press-to-cursor delta; the opposite
+    /// edge is untouched (legacy skew_quad on an upright quad).
     #[test]
     fn skew_quad_moves_only_the_dragged_edge() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
@@ -1206,9 +1119,8 @@ mod tests {
         );
     }
 
-    /// Skew Shift lock keeps the dominant quad-local
-    /// axis (legacy Ctrl+Shift skew): a (30, 40) drag on
-    /// an upright quad shears only vertically.
+    /// Skew Shift lock keeps the dominant quad-local axis (legacy Ctrl+Shift skew): a (30, 40) drag
+    /// on an upright quad shears only vertically.
     #[test]
     fn skew_quad_shift_locks_to_the_local_axis() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
@@ -1227,8 +1139,7 @@ mod tests {
         assert_eq!(out.points[3], quad.points[3]);
     }
 
-    /// Degenerate skew targets clamp to the largest
-    /// valid shear along the segment (legacy topology
+    /// Degenerate skew targets clamp to the largest valid shear along the segment (legacy topology
     /// guard), never a flipped quad.
     #[test]
     fn skew_quad_clamps_degenerate_targets() {
@@ -1251,9 +1162,8 @@ mod tests {
         assert_eq!(out.points[3], quad.points[3], "opposite edge fixed");
     }
 
-    /// Acceptance: distort lands on the same image quad
-    /// at two zooms through the machine (the move_resize
-    /// zoom-invariance pattern).
+    /// Acceptance: distort lands on the same image quad at two zooms through the machine (the
+    /// move_resize zoom-invariance pattern).
     #[test]
     fn distort_is_zoom_invariant_through_the_machine() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
@@ -1283,10 +1193,8 @@ mod tests {
         assert!(approx(results[0].points[1][0], 300.0));
     }
 
-    /// Rotate lifecycle: preview-only mid-drag, one
-    /// commit at release carrying the preview quad, a
-    /// drag back to the press point commits nothing,
-    /// and a sub-threshold release is not a drag.
+    /// Rotate lifecycle: preview-only mid-drag, one commit at release carrying the preview quad, a
+    /// drag back to the press point commits nothing, and a sub-threshold release is not a drag.
     #[test]
     fn rotate_lifecycle_commits_once_at_release() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
@@ -1353,12 +1261,10 @@ mod tests {
         );
     }
 
-    /// Gradient lifecycle (legacy relative mapping):
-    /// grabbing the end stop below the centre and
-    /// swinging to the right of the centre turns angle
-    /// 180 to 90, preview-only until release, one commit
-    /// with the field, and the drop radius caches as
-    /// the rest factor (twice the edge distance = 2.0).
+    /// Gradient lifecycle (legacy relative mapping): grabbing the end stop below the centre and
+    /// swinging to the right of the centre turns angle 180 to 90, preview-only until release, one
+    /// commit with the field, and the drop radius caches as the rest factor (twice the edge
+    /// distance = 2.0).
     #[test]
     fn gradient_lifecycle_commits_once_at_release() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
@@ -1457,10 +1363,9 @@ mod tests {
         ));
     }
 
-    /// Unchanged distort commits nothing: a drag that
-    /// returns the corner to its press point finishes
-    /// with the press quad, so the machine hands out no
-    /// outcome (the degenerate-rejection acceptance).
+    /// Unchanged distort commits nothing: a drag that returns the corner to its press point
+    /// finishes with the press quad, so the machine hands out no outcome (the degenerate-rejection
+    /// acceptance).
     #[test]
     fn unchanged_distort_commits_nothing() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);

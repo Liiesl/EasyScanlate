@@ -1,42 +1,27 @@
 //! The bottom translate bar of the results panel (issue
 //! #126, plan section 8.1): the merged provider/model
-//! combobox, the target-language picker, and the Translate
-//! button shown in translate mode.
+//! combobox, the target-language picker, and the Translate button shown in translate mode.
 //!
-//! Legacy parity (`ui/src/panel/results.rs` `translate_bar`):
-//! the merged model dropdown is grouped by provider and
-//! searchable, the language picker offers the translation
-//! service's languages with the retained `translate_lang`
-//! selected, and the bar collapses to a
-//! "Translation service: Not connected" status row when no
-//! provider is connected. The bar sits on the legacy dark
-//! inset strip (Iced `BOX_BG`, radius 4): above the legacy
-//! 360 design-px breakpoint the dropdown shares one row with
-//! `To:`, the language picker and the Send translate button;
-//! below it the dropdown takes its own full-width row above
-//! them (RES-05, #382). GPUI has no container queries, so the
-//! bar measures its content width in prepaint and the panel
-//! re-renders once when the measured width crosses the
-//! breakpoint, the one-frame-lag pattern the viewer toolbar
-//! uses for its prepaint bounds. The status row keeps the
-//! legacy gear: it
-//! reports an open-settings intent through the panel's event
-//! seam (the panel owns no settings dialog handle), so the
-//! editor can route it to the shell-owned Settings dialog on
-//! the Translation tab (RES-03, #448). Likewise the model
-//! dropdown keeps the Iced footer row: "Manage models..."
-//! reports a manage-models intent through the same seam and
-//! the shell opens the retained Manage Models dialog above
-//! Settings (RES-04, #449).
+//! Legacy parity (`ui/src/panel/results.rs` `translate_bar`): the merged model dropdown is grouped
+//! by provider and searchable, the language picker offers the translation service's languages with
+//! the retained `translate_lang` selected, and the bar collapses to a "Translation service: Not
+//! connected" status row when no provider is connected. The bar sits on the legacy dark inset strip
+//! (Iced `BOX_BG`, radius 4): above the legacy 360 design-px breakpoint the dropdown shares one row
+//! with `To:`, the language picker and the Send translate button; below it the dropdown takes its
+//! own full-width row above them (RES-05, #382). GPUI has no container queries, so the bar measures
+//! its content width in prepaint and the panel re-renders once when the measured width crosses the
+//! breakpoint, the one-frame-lag pattern the viewer toolbar uses for its prepaint bounds. The
+//! status row keeps the legacy gear: it reports an open-settings intent through the panel's event
+//! seam (the panel owns no settings dialog handle), so the editor can route it to the shell-owned
+//! Settings dialog on the Translation tab (RES-03, #448). Likewise the model dropdown keeps the
+//! Iced footer row: "Manage models..." reports a manage-models intent through the same seam and the
+//! shell opens the retained Manage Models dialog above Settings (RES-04, #449).
 //!
-//! Dispatch is a seam, not an execution (issue #126 scope;
-//! runs are #133): the button reports through the handler
-//! the panel supplies, and the panel emits
-//! `ResultsPanelEvent::TranslateRequested` with a
-//! [`TranslatePayload`] snapshot. Model/language picks write
-//! through the pickers the panel subscribes to, so the
-//! payload built at click time always matches what the
-//! retained states show.
+//! Dispatch is a seam, not an execution (issue #126 scope; runs are #133): the button reports
+//! through the handler the panel supplies, and the panel emits
+//! `ResultsPanelEvent::TranslateRequested` with a [`TranslatePayload`] snapshot. Model/language
+//! picks write through the pickers the panel subscribes to, so the payload built at click time
+//! always matches what the retained states show.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -62,25 +47,19 @@ pub(crate) const TRANSLATE_BAR_SELECTOR: &str = "results-translate-bar";
 pub(crate) const TRANSLATE_BUTTON_SELECTOR: &str = "results-translate-button";
 /// Debug selector wrapping the model combobox trigger.
 pub(crate) const TRANSLATE_MODEL_COMBOBOX_SELECTOR: &str = "results-translate-model-combobox";
-/// Debug selector wrapping the model dropdown's
-/// "Manage models..." footer row.
+/// Debug selector wrapping the model dropdown's "Manage models..." footer row.
 pub(crate) const TRANSLATE_MANAGE_MODELS_SELECTOR: &str = "results-translate-manage-models";
-/// Debug selector wrapping the not-connected gear that opens
-/// Settings on the Translation tab.
+/// Debug selector wrapping the not-connected gear that opens Settings on the Translation tab.
 pub(crate) const TRANSLATE_SETTINGS_BUTTON_SELECTOR: &str = "results-translate-settings";
 
-/// Iced `TRANSLATE_BAR_BREAKPOINT` in design pixels (12pt
-/// base): below it the dropdown takes its own full-width row;
-/// at or above it the bar keeps one row. Compared against the
-/// window rem so the breakpoint follows the application zoom,
-/// like Iced's `scale::s` comparison.
+/// Iced `TRANSLATE_BAR_BREAKPOINT` in design pixels (12pt base): below it the dropdown takes its
+/// own full-width row; at or above it the bar keeps one row. Compared against the window rem so the
+/// breakpoint follows the application zoom, like Iced's `scale::s` comparison.
 const TRANSLATE_BAR_BREAKPOINT: f32 = 360.0;
 
-/// Whether the bar uses the stacked narrow layout at
-/// `width`. An unmeasured bar (first frame) starts stacked -
-/// the safe layout for the narrow dock column - and prepaint
-/// asks for one more frame when the measured width lands in
-/// the other bucket.
+/// Whether the bar uses the stacked narrow layout at `width`. An unmeasured bar (first frame)
+/// starts stacked - the safe layout for the narrow dock column - and prepaint asks for one more
+/// frame when the measured width lands in the other bucket.
 fn stacks(width: Option<Pixels>, rem: Pixels) -> bool {
     let Some(width) = width else {
         return true;
@@ -89,12 +68,10 @@ fn stacks(width: Option<Pixels>, rem: Pixels) -> bool {
     f32::from(width) < breakpoint
 }
 
-/// One translate dispatch, snapshotted at click time: the
-/// session's selected provider/model wire ids, the panel's
-/// retained target language, and its resolved base/target
-/// profile selection. The editor forwards this to the
-/// translate run (#133) untouched; building it here keeps
-/// the payload rule in one place.
+/// One translate dispatch, snapshotted at click time: the session's selected provider/model wire
+/// ids, the panel's retained target language, and its resolved base/target profile selection. The
+/// editor forwards this to the translate run (#133) untouched; building it here keeps the payload
+/// rule in one place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TranslatePayload {
     pub(crate) provider_id: String,
@@ -104,10 +81,9 @@ pub(crate) struct TranslatePayload {
     pub(crate) target: TargetProfileSelection,
 }
 
-/// Build a dispatch payload from the session selection and
-/// the panel's retained language/base/target. `None` while
-/// no provider/model is selected (the button stays disabled
-/// and no dispatch can be built).
+/// Build a dispatch payload from the session selection and the panel's retained
+/// language/base/target. `None` while no provider/model is selected (the button stays disabled and
+/// no dispatch can be built).
 pub(crate) fn build_payload(
     provider_id: &str,
     model_id: &str,
@@ -127,19 +103,16 @@ pub(crate) fn build_payload(
     })
 }
 
-/// The translate bar: value-like (`RenderOnce`), built from
-/// the panel's retained picker states and connection flag
-/// each frame. The combobox and language select are the
-/// panel-owned entities; this element only arranges them
-/// and reports button clicks to the panel-supplied handler.
+/// The translate bar: value-like (`RenderOnce`), built from the panel's retained picker states and
+/// connection flag each frame. The combobox and language select are the panel-owned entities; this
+/// element only arranges them and reports button clicks to the panel-supplied handler.
 #[derive(IntoElement)]
 pub(crate) struct TranslateBar {
     connected: bool,
     model_state: Entity<ModelComboboxState>,
     lang_state: Entity<LangSelectState>,
-    /// Retained content-width measurement (RES-05): the panel
-    /// owns the cell so the bar reads the last prepaint width
-    /// and its geometry tests observe the same value.
+    /// Retained content-width measurement (RES-05): the panel owns the cell so the bar reads the
+    /// last prepaint width and its geometry tests observe the same value.
     measured_width: Rc<Cell<Option<Pixels>>>,
     can_translate: bool,
     on_translate: Rc<dyn Fn(&mut Window, &mut App) + 'static>,

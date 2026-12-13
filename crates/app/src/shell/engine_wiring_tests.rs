@@ -1,18 +1,14 @@
 //! Shell-level end-to-end engine wiring test (#250).
 //!
-//! The P6 run-entity suites proved each entity with fakes; this
-//! test proves the production path the issue reported broken:
-//! boot the real AppShell (its services are built normally),
-//! open a project into a document tab, dispatch the real
-//! StartOcr action, let an injected OCR producer stream one
-//! page, assert the committed entries, then run a real raster
-//! export through the editor and assert the file on disk.
+//! The P6 run-entity suites proved each entity with fakes; this test proves the production path the
+//! issue reported broken: boot the real AppShell (its services are built normally), open a project
+//! into a document tab, dispatch the real StartOcr action, let an injected OCR producer stream one
+//! page, assert the committed entries, then run a real raster export through the editor and assert
+//! the file on disk.
 //!
-//! The producer is injected through the same EngineWiring seam
-//! the shell uses, replacing only the stage closures: dispatch,
-//! submit-time settings snapshot, owner registration, pipeline
-//! chaining, model commit, status line and export are the
-//! production code paths. Verification stays CI-only.
+//! The producer is injected through the same EngineWiring seam the shell uses, replacing only the
+//! stage closures: dispatch, submit-time settings snapshot, owner registration, pipeline chaining,
+//! model commit, status line and export are the production code paths. Verification stays CI-only.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -50,9 +46,8 @@ fn temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
-/// A real one-page .mmtl: a 120x160 PNG on disk plus the
-/// project.xml archive save_mmtl writes. The loader extracts the
-/// image into its own temp dir, which the model keeps alive.
+/// A real one-page .mmtl: a 120x160 PNG on disk plus the project.xml archive save_mmtl writes. The
+/// loader extracts the image into its own temp dir, which the model keeps alive.
 fn project_fixture(dir: &Path) -> PathBuf {
     let page = dir.join("page.png");
     let mut img = image::RgbaImage::from_pixel(120, 160, image::Rgba([255, 255, 255, 255]));

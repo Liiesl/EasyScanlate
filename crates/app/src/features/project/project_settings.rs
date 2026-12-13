@@ -1,24 +1,17 @@
-//! Project settings snapshot and apply step (issue #121, plan
-//! section 4.2): the metadata a project carries in its own
-//! `.mmtl` file - series assignment and target (selected)
-//! translation profile.
+//! Project settings snapshot and apply step (issue #121, plan section 4.2): the metadata a project
+//! carries in its own `.mmtl` file - series assignment and target (selected) translation profile.
 //!
-//! Title has no field in the pure `Project` (legacy parity: the
-//! tab title was always the `.mmtl` file stem), so
-//! `project_title` derives it from the model path for the tab
-//! chrome; renaming a project is a save-as to the new file name,
-//! not a settings edit. Series and target profile are real
-//! document state - `project.xml` serializes both - so applying them
-//! marks the model dirty (series via the wrapper's dirty+notify
-//! path, mirroring legacy `apply_series_change`; profile via
-//! the existing `ProfileSelected` event path) and a subsequent
-//! save persists them. The round-trip test in io.rs proves both
-//! survive save -> load.
+//! Title has no field in the pure `Project` (legacy parity: the tab title was always the `.mmtl`
+//! file stem), so `project_title` derives it from the model path for the tab chrome; renaming a
+//! project is a save-as to the new file name, not a settings edit. Series and target profile are
+//! real document state
+//! - `project.xml` serializes both - so applying them marks the model dirty
+//! (series via the wrapper's dirty+notify path, mirroring legacy `apply_series_change`; profile via
+//! the existing `ProfileSelected` event path) and a subsequent save persists them. The round-trip
+//! test in io.rs proves both survive save -> load.
 //!
-//! No dialog lives here: the Settings Project tab (#261,
-//! settings_ui/tabs/project.rs) renders the series and
-//! target-profile controls and commits through this module's
-//! snapshot/apply contract.
+//! No dialog lives here: the Settings Project tab (#261, settings_ui/tabs/project.rs) renders the
+//! series and target-profile controls and commits through this module's snapshot/apply contract.
 
 use std::path::Path;
 
@@ -27,10 +20,8 @@ use gpui_kit::{Context, SharedString};
 
 use super::model::ProjectModel;
 
-/// Display title of a project at `path`: the file stem, or
-/// "Untitled project" before the first save (legacy tab-title
-/// derivation; the shell tab-bar placeholder uses the same
-/// words).
+/// Display title of a project at `path`: the file stem, or "Untitled project" before the first save
+/// (legacy tab-title derivation; the shell tab-bar placeholder uses the same words).
 pub(crate) fn project_title(path: Option<&Path>) -> SharedString {
     match path.and_then(|p| p.file_stem()).and_then(|s| s.to_str()) {
         Some(stem) if !stem.trim().is_empty() => SharedString::from(stem.to_owned()),
@@ -41,8 +32,8 @@ pub(crate) fn project_title(path: Option<&Path>) -> SharedString {
 /// Editable project metadata snapshot.
 #[derive(Debug, Clone)]
 pub(crate) struct ProjectSettings {
-    /// Series assignment (`None` = standalone), normalized with
-    /// the settings store's one series normalization on apply.
+    /// Series assignment (`None` = standalone), normalized with the settings store's one series
+    /// normalization on apply.
     pub(crate) series: Option<String>,
     /// Selected (target) translation profile.
     pub(crate) target_profile: ProfileId,
@@ -62,19 +53,14 @@ impl ProjectSettings {
         }
     }
 
-    /// Apply series + target profile to `model`, marking it
-    /// dirty only where something actually changed. Returns
-    /// whether anything changed.
+    /// Apply series + target profile to `model`, marking it dirty only where something actually
+    /// changed. Returns whether anything changed.
     ///
-    /// Re-applying the current values is a no-op (no dirty flip,
-    /// no event, no status change): the profile leg checks the
-    /// selected id first because the pure layer emits
-    /// `ProfileSelected` even when re-selecting the current
-    /// profile, which would flip dirty spuriously. Unknown
-    /// profile ids are silent no-ops (wrapper contract). A
-    /// series change also sets the status line to the shared
-    /// assignment label, byte-identical to the legacy
-    /// `apply_series_change` status.
+    /// Re-applying the current values is a no-op (no dirty flip, no event, no status change): the
+    /// profile leg checks the selected id first because the pure layer emits `ProfileSelected` even
+    /// when re-selecting the current profile, which would flip dirty spuriously. Unknown profile
+    /// ids are silent no-ops (wrapper contract). A series change also sets the status line to the
+    /// shared assignment label, byte-identical to the legacy `apply_series_change` status.
     pub(crate) fn apply_to_model(
         &self,
         model: &mut ProjectModel,
@@ -108,9 +94,8 @@ mod tests {
     use super::{ProjectSettings, project_title};
     use crate::features::project::model::ProjectModel;
 
-    /// Test observer recording typed model events, so the apply
-    /// contract (event only on a real profile change) is proven,
-    /// not just the dirty flag.
+    /// Test observer recording typed model events, so the apply contract (event only on a real
+    /// profile change) is proven, not just the dirty flag.
     struct Recorder {
         events: Vec<ModelEvent>,
         _subscriptions: Vec<Subscription>,
@@ -128,9 +113,8 @@ mod tests {
         }
     }
 
-    /// Pure layer: title is the file stem (legacy derivation),
-    /// untitled before the first save; snapshot reads series and
-    /// selected profile out of the pure project.
+    /// Pure layer: title is the file stem (legacy derivation), untitled before the first save;
+    /// snapshot reads series and selected profile out of the pure project.
     #[test]
     fn title_and_snapshot_derive_from_path_and_project() {
         assert_eq!(
@@ -153,11 +137,9 @@ mod tests {
         assert_eq!(settings.target_profile, en_id);
     }
 
-    /// GPUI layer (issue #121 acceptance): applying changed
-    /// settings marks dirty and selects the target profile (with
-    /// the event); re-applying the same values is a no-op that
-    /// leaves a clean model clean; unknown profile ids change
-    /// nothing.
+    /// GPUI layer (issue #121 acceptance): applying changed settings marks dirty and selects the
+    /// target profile (with the event); re-applying the same values is a no-op that leaves a clean
+    /// model clean; unknown profile ids change nothing.
     #[gpui_kit::test]
     fn apply_marks_dirty_only_on_change(cx: &mut TestAppContext) {
         let model =

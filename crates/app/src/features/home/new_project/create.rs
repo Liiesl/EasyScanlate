@@ -1,29 +1,22 @@
 //! Create-project core for the New Project dialog (issue #251).
 //!
-//! The dialog validates the form and emits a
-//! [`NewProjectCreateRequest`]; this module turns that request into a
-//! saved `.mmtl` project. It owns the blocking part so the shell can
-//! run it on the background executor: resolve the source images,
-//! probe their dimensions, build the pure [`Project`] (series
-//! assigned), choose a destination, and write the archive through the
-//! one project disk seam (`features::project::io::save_project_to_disk`).
+//! The dialog validates the form and emits a [`NewProjectCreateRequest`]; this module turns that
+//! request into a saved `.mmtl` project. It owns the blocking part so the shell can run it on the
+//! background executor: resolve the source images, probe their dimensions, build the pure
+//! [`Project`] (series assigned), choose a destination, and write the archive through the one
+//! project disk seam (`features::project::io::save_project_to_disk`).
 //!
-//! Destination: the dialog's "Save to" field (NP-01, legacy
-//! project_location) supplies the chosen `.mmtl` path in the request.
-//! This module normalizes the extension and appends a ` (n)` suffix
-//! when that file already exists, so an explicit pick never
-//! overwrites an existing project. The shell opens the saved file
-//! through the normal document-tab loader, which records it in
+//! Destination: the dialog's "Save to" field (NP-01, legacy project_location) supplies the chosen
+//! `.mmtl` path in the request. This module normalizes the extension and appends a ` (n)` suffix
+//! when that file already exists, so an explicit pick never overwrites an existing project. The
+//! shell opens the saved file through the normal document-tab loader, which records it in
 //! recents/series.
 //!
-//! Language: the request carries the validated canonical original
-//! language (Korean/Japanese/Chinese). The pure `Project` has no
-//! language field (legacy parity: the Iced app carried
-//! `original_lang` only as dialog state, and `mmtl` exposes legacy
-//! `original_language` metadata read-only on import), so the created
-//! file cannot persist it here; the value is still consumed by the
-//! completion status and remains available to later project metadata
-//! work.
+//! Language: the request carries the validated canonical original language
+//! (Korean/Japanese/Chinese). The pure `Project` has no language field (legacy parity: the Iced app
+//! carried `original_lang` only as dialog state, and `mmtl` exposes legacy `original_language`
+//! metadata read-only on import), so the created file cannot persist it here; the value is still
+//! consumed by the completion status and remains available to later project metadata work.
 
 use std::path::{Path, PathBuf};
 
@@ -48,8 +41,8 @@ pub(crate) struct CreatedProject {
     pub(crate) language: String,
 }
 
-/// Whether a character cannot appear in a Windows file name (the
-/// strict common set; the app runs on Windows and Linux).
+/// Whether a character cannot appear in a Windows file name (the strict common set; the app runs on
+/// Windows and Linux).
 fn is_invalid_file_char(character: char) -> bool {
     matches!(
         character,
@@ -57,11 +50,9 @@ fn is_invalid_file_char(character: char) -> bool {
     ) || character.is_control()
 }
 
-/// Sanitize the typed project name into a file stem: invalid file
-/// characters become underscores, surrounding whitespace and dots are
-/// trimmed, and an empty result falls back to `project` (legacy
-/// create naming; never the underscore scheme translation exports
-/// use).
+/// Sanitize the typed project name into a file stem: invalid file characters become underscores,
+/// surrounding whitespace and dots are trimmed, and an empty result falls back to `project` (legacy
+/// create naming; never the underscore scheme translation exports use).
 pub(crate) fn safe_project_file_stem(name: &str) -> String {
     let sanitized: String = name
         .trim()
@@ -82,10 +73,9 @@ pub(crate) fn safe_project_file_stem(name: &str) -> String {
     }
 }
 
-/// Source images for the request: intake-supplied candidates win;
-/// otherwise the typed/pasted path is resolved exactly like the
-/// dialog's Load path route (image file or non-recursive folder
-/// scan), then all paths are natural-sorted and deduplicated.
+/// Source images for the request: intake-supplied candidates win; otherwise the typed/pasted path
+/// is resolved exactly like the dialog's Load path route (image file or non-recursive folder scan),
+/// then all paths are natural-sorted and deduplicated.
 fn source_images(request: &NewProjectCreateRequest) -> Result<Vec<PathBuf>, String> {
     let mut images = if request.images.is_empty() {
         let raw = clean_path_text(&request.path);
@@ -101,10 +91,9 @@ fn source_images(request: &NewProjectCreateRequest) -> Result<Vec<PathBuf>, Stri
     Ok(images)
 }
 
-/// The chosen `.mmtl` path (extension normalized), then
-/// `<stem> (1).mmtl`, ... in the same folder until an unused name is
-/// found. Never overwrites an existing project file (legacy
-/// handle_create unique_dest parity).
+/// The chosen `.mmtl` path (extension normalized), then `<stem> (1).mmtl`, ... in the same folder
+/// until an unused name is found. Never overwrites an existing project file (legacy handle_create
+/// unique_dest parity).
 fn unique_destination(destination: &Path) -> PathBuf {
     let destination = normalize_mmtl_path(destination);
     if !destination.exists() {
@@ -129,9 +118,8 @@ fn unique_destination(destination: &Path) -> PathBuf {
     }
 }
 
-/// Probe image dimensions without decoding pixels. Unreadable files
-/// are skipped (legacy `handle_create` parity); the caller fails only
-/// when nothing readable remains.
+/// Probe image dimensions without decoding pixels. Unreadable files are skipped (legacy
+/// `handle_create` parity); the caller fails only when nothing readable remains.
 fn readable_dimensions(images: &[PathBuf]) -> Vec<(PathBuf, f32, f32)> {
     images
         .iter()
@@ -145,10 +133,9 @@ fn readable_dimensions(images: &[PathBuf]) -> Vec<(PathBuf, f32, f32)> {
         .collect()
 }
 
-/// Build and save the project for a validated create request. Blocking
-/// (dimension probes and the zip write): call on the background
-/// executor. Returns the written path plus the page count and the
-/// request's original language for the completion status.
+/// Build and save the project for a validated create request. Blocking (dimension probes and the
+/// zip write): call on the background executor. Returns the written path plus the page count and
+/// the request's original language for the completion status.
 pub(crate) fn create_project(request: &NewProjectCreateRequest) -> Result<CreatedProject, String> {
     let images = source_images(request)?;
     let pages = readable_dimensions(&images);
@@ -229,10 +216,9 @@ mod tests {
         assert_eq!(safe_project_file_stem(""), "project");
     }
 
-    /// Acceptance core: a folder of images becomes a saved .mmtl with
-    /// every page, its probed dimensions, and the request's series.
-    /// Language is carried in the result (the pure Project has no
-    /// language slot - see the module docs).
+    /// Acceptance core: a folder of images becomes a saved .mmtl with every page, its probed
+    /// dimensions, and the request's series. Language is carried in the result (the pure Project
+    /// has no language slot - see the module docs).
     #[test]
     fn create_project_saves_folder_images_with_dimensions_and_series() {
         let dir = temp_dir("folder");
@@ -264,8 +250,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A second create in the same folder never overwrites the first
-    /// project: the destination takes the ` (1)` suffix.
+    /// A second create in the same folder never overwrites the first project: the destination takes
+    /// the ` (1)` suffix.
     #[test]
     fn create_project_never_overwrites_an_existing_file() {
         let dir = temp_dir("unique");
@@ -283,8 +269,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Intake-supplied candidate images win over the typed path and
-    /// are sorted/deduplicated before probing.
+    /// Intake-supplied candidate images win over the typed path and are sorted/deduplicated before
+    /// probing.
     #[test]
     fn create_project_uses_intake_images_and_dedups() {
         let dir = temp_dir("candidates");
@@ -302,9 +288,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// NP-01: the "Save to" path chosen in the dialog is honored even
-    /// when it is outside the source folder, and a missing .mmtl
-    /// extension is appended.
+    /// NP-01: the "Save to" path chosen in the dialog is honored even when it is outside the source
+    /// folder, and a missing .mmtl extension is appended.
     #[test]
     fn create_project_writes_to_the_chosen_destination() {
         let source = temp_dir("chosen-source");

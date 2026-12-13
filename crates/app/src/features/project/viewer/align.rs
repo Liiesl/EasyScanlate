@@ -1,52 +1,40 @@
-//! Horizontal-only canvas auto-align and Shift axis-lock
-//! guides for entry move drags (P8 visual VW-07): the GPUI
-//! port of the legacy viewer maths
-//! (ui/src/main_area/viewer/align.rs) and guide paint
-//! (ui/src/main_area/viewer/draw.rs draw_align_guide /
-//! draw_axis_h_guide).
+//! Horizontal-only canvas auto-align and Shift axis-lock guides for entry move drags (P8 visual
+//! VW-07): the GPUI port of the legacy viewer maths (ui/src/main_area/viewer/align.rs) and guide
+//! paint (ui/src/main_area/viewer/draw.rs draw_align_guide / draw_axis_h_guide).
 //!
-//! The long page strip is one canvas whose width is the
-//! tile column (the element's content width). While a move
-//! drag is in flight the entry's left / centre / right edge
-//! (in view px) snaps to the canvas left / centre / right
-//! within [`ALIGN_SNAP_THRESHOLD`] view px, and paint draws
-//! the Figma-style pink vertical guide. Shift keeps its
-//! axis lock and additionally reports the locked axis so
-//! paint draws the same pink guide (vertical for a frozen
-//! X, horizontal for a frozen Y). Alt disables the snap, as
-//! legacy.
+//! The long page strip is one canvas whose width is the tile column (the element's content width).
+//! While a move drag is in flight the entry's left / centre / right edge (in view px) snaps to the
+//! canvas left / centre / right within [`ALIGN_SNAP_THRESHOLD`] view px, and paint draws the
+//! Figma-style pink vertical guide. Shift keeps its axis lock and additionally reports the locked
+//! axis so paint draws the same pink guide (vertical for a frozen X, horizontal for a frozen Y).
+//! Alt disables the snap, as legacy.
 
 use easyscanlate_model::Quad;
 use gpui_kit::{Pixels, px};
 
-/// Snap radius in view px (legacy ALIGN_SNAP_THRESHOLD):
-/// six physical pixels, as the legacy viewer scaled it by
-/// the UI factor while GPUI Pixels are already logical and
-/// DPI-folded (the MIN_BOX_EDGE precedent in move_resize).
+/// Snap radius in view px (legacy ALIGN_SNAP_THRESHOLD): six physical pixels, as the legacy viewer
+/// scaled it by the UI factor while GPUI Pixels are already logical and DPI-folded (the
+/// MIN_BOX_EDGE precedent in move_resize).
 pub const ALIGN_SNAP_THRESHOLD: f32 = 6.0;
 
-/// The axis locked by a Shift move, in tile-local view
-/// coordinates. `Vertical` is a frozen X (movement runs
-/// vertically) drawn as a vertical line at that x;
-/// `Horizontal` is a frozen Y drawn across the dragged
-/// entry's tile only (a content Y, one segment).
+/// The axis locked by a Shift move, in tile-local view coordinates. `Vertical` is a frozen X
+/// (movement runs vertically) drawn as a vertical line at that x; `Horizontal` is a frozen Y drawn
+/// across the dragged entry's tile only (a content Y, one segment).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AxisLockGuide {
     Vertical(Pixels),
     Horizontal(Pixels),
 }
 
-/// Resolved guides for the started move drag paint draws:
-/// the dragged page and pane column, plus the tile-local
-/// guide positions. The pane leading X keeps Compare's
-/// original pane free of a current-pane guide; the page
-/// index keeps the horizontal axis lock on the dragged
-/// tile instead of every visible tile.
+/// Resolved guides for the started move drag paint draws: the dragged page and pane column, plus
+/// the tile-local guide positions. The pane leading X keeps Compare's original pane free of a
+/// current-pane guide; the page index keeps the horizontal axis lock on the dragged tile instead of
+/// every visible tile.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DragGuides {
     pub page_index: usize,
-    /// Window-space leading X of the dragged pane's tile
-    /// column: vertical segments paint in that pane only.
+    /// Window-space leading X of the dragged pane's tile column: vertical segments paint in that
+    /// pane only.
     pub pane_origin_x: Pixels,
     /// Snapped canvas line (tile-local view x).
     pub align_x: Option<Pixels>,
@@ -54,27 +42,22 @@ pub struct DragGuides {
     pub axis_lock: Option<AxisLockGuide>,
 }
 
-/// Left / centre / right of an image-space box converted
-/// to view px (legacy image_box_view_xs).
+/// Left / centre / right of an image-space box converted to view px (legacy image_box_view_xs).
 pub fn image_box_view_xs(min_x: f32, width: f32, scale: f32) -> [f32; 3] {
     let left = min_x * scale;
     let right = (min_x + width) * scale;
     [left, (left + right) * 0.5, right]
 }
 
-/// Canvas snap lines in view px: left edge, horizontal
-/// centre, right edge (legacy canvas_xs).
+/// Canvas snap lines in view px: left edge, horizontal centre, right edge (legacy canvas_xs).
 pub fn canvas_xs(content_w: f32) -> [f32; 3] {
     [0.0, content_w * 0.5, content_w]
 }
 
-/// Best canvas snap for already view-space dragged lines
-/// (legacy best_canvas_snap). Returns
-/// `(delta_view, guide_x_view)` where
-/// `delta_view = dragged_line - guide_x` (subtract to
-/// snap). None for unusable geometry or no line within the
-/// threshold; ties keep the first (left/centre/right order,
-/// as legacy).
+/// Best canvas snap for already view-space dragged lines (legacy best_canvas_snap). Returns
+/// `(delta_view, guide_x_view)` where `delta_view = dragged_line - guide_x` (subtract to snap).
+/// None for unusable geometry or no line within the threshold; ties keep the first
+/// (left/centre/right order, as legacy).
 pub fn best_canvas_snap(dragged: [f32; 3], content_w: f32, threshold: f32) -> Option<(f32, f32)> {
     if !content_w.is_finite() || content_w <= 0.0 {
         return None;
@@ -105,11 +88,9 @@ pub fn best_canvas_snap(dragged: [f32; 3], content_w: f32, threshold: f32) -> Op
     best
 }
 
-/// Snap an image-space `min_x` (box width `width`) to the
-/// canvas (legacy snap_image_min_x). Returns
-/// `(new_min_x, guide_x_view)`; X only, Y is never
-/// touched, and the guide is Some whenever a line lands
-/// within the threshold (even for a zero delta).
+/// Snap an image-space `min_x` (box width `width`) to the canvas (legacy snap_image_min_x). Returns
+/// `(new_min_x, guide_x_view)`; X only, Y is never touched, and the guide is Some whenever a line
+/// lands within the threshold (even for a zero delta).
 pub fn snap_image_min_x(
     min_x: f32,
     width: f32,
@@ -136,11 +117,9 @@ pub fn snap_image_min_x(
     }
 }
 
-/// Shift axis-lock guide for an already moved image-space
-/// `Quad` (legacy axis_lock_guide_for_quad): the entry
-/// centre converted to tile-local view coordinates.
-/// `vertical` is the dominant-axis decision (true = X
-/// frozen, movement runs vertically).
+/// Shift axis-lock guide for an already moved image-space `Quad` (legacy axis_lock_guide_for_quad):
+/// the entry centre converted to tile-local view coordinates. `vertical` is the dominant-axis
+/// decision (true = X frozen, movement runs vertically).
 pub fn axis_lock_guide(quad: &Quad, scale: f32, vertical: bool) -> Option<AxisLockGuide> {
     if !scale.is_finite() || scale <= 0.0 {
         return None;
@@ -174,9 +153,8 @@ mod tests {
         (actual - expected).abs() <= 0.01
     }
 
-    /// Acceptance (VW-07): the left, centre, and right
-    /// entry edges each snap to the matching canvas line
-    /// within the legacy 6px threshold and report the guide.
+    /// Acceptance (VW-07): the left, centre, and right entry edges each snap to the matching canvas
+    /// line within the legacy 6px threshold and report the guide.
     #[test]
     fn snaps_each_box_edge_to_its_canvas_line() {
         assert_eq!(image_box_view_xs(395.0, 100.0, 1.0), [395.0, 445.0, 495.0]);
@@ -202,8 +180,8 @@ mod tests {
         assert_eq!(guide, None);
     }
 
-    /// The threshold is inclusive at exactly 6px and the
-    /// nearest line wins when several are in range.
+    /// The threshold is inclusive at exactly 6px and the nearest line wins when several are in
+    /// range.
     #[test]
     fn threshold_is_six_px_and_the_nearest_line_wins() {
         assert_eq!(
@@ -228,8 +206,8 @@ mod tests {
         );
     }
 
-    /// Disabled, degenerate, and non-finite inputs leave the
-    /// box untouched with no guide (the legacy guards).
+    /// Disabled, degenerate, and non-finite inputs leave the box untouched with no guide (the
+    /// legacy guards).
     #[test]
     fn disabled_and_unusable_inputs_never_snap() {
         assert_eq!(
@@ -253,9 +231,8 @@ mod tests {
         assert_eq!(best_canvas_snap([1.0; 3], 1000.0, f32::NAN), None);
     }
 
-    /// Zoom invariance: the same image-space snap pulls the
-    /// box the same image distance at 0.5x and 2x; the
-    /// guide is the canvas line in each zoom's view px.
+    /// Zoom invariance: the same image-space snap pulls the box the same image distance at 0.5x and
+    /// 2x; the guide is the canvas line in each zoom's view px.
     #[test]
     fn snap_is_zoom_invariant() {
         // A 100px-wide box whose right edge sits 3 view
@@ -272,8 +249,8 @@ mod tests {
         }
     }
 
-    /// Shift reports the frozen axis in tile-local view
-    /// coordinates, centred on the quad, at any zoom.
+    /// Shift reports the frozen axis in tile-local view coordinates, centred on the quad, at any
+    /// zoom.
     #[test]
     fn axis_lock_guide_centres_on_the_quad() {
         let quad = Quad::from_xyxy(100.0, 100.0, 200.0, 200.0);

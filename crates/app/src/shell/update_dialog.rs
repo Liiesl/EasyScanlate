@@ -1,36 +1,26 @@
-//! Update-available popup dialog (issue #158, plan sections
-//! 4.1/11.3; guide: component/dialog.md, component/progress.md,
-//! component/root.md).
+//! Update-available popup dialog (issue #158, plan sections 4.1/11.3; guide: component/dialog.md,
+//! component/progress.md, component/root.md).
 //!
-//! One Root-hosted dialog (window.open_dialog on the window's
-//! Root layer - the shell never renders overlay layers itself)
-//! shows the pending update from the shell-owned UpdateFlow
-//! (platform/updater.rs): version line, release notes, and the
-//! phase actions Download / Cancel / Later / Restart and
-//! Update / Retry, mirroring the legacy blocking popup
-//! (ui/src/dialog/update.rs) without its screenshot-blur
-//! backdrop (ADR-0001 D1: Root's themed scrim replaces it).
+//! One Root-hosted dialog (window.open_dialog on the window's Root layer - the shell never renders
+//! overlay layers itself) shows the pending update from the shell-owned UpdateFlow
+//! (platform/updater.rs): version line, release notes, and the phase actions Download / Cancel /
+//! Later / Restart and Update / Retry, mirroring the legacy blocking popup
+//! (ui/src/dialog/update.rs) without its screenshot-blur backdrop (ADR-0001 D1: Root's themed scrim
+//! replaces it).
 //!
-//! Ownership follows the close-guard precedent
-//! (shell/close_guard.rs): this module owns the dialog builder
-//! and the pure popup gate; AppShell owns the transitions and
-//! opens/closes the dialog by id from its render-top pass
-//! (process_dialogs). The builder is cheap and idempotent: it
-//! re-reads flow state on every rebuild and never spawns work;
-//! buttons dispatch back to the flow entity, which owns every
-//! task. Later hides the popup and keeps the update offered
-//! (legacy parity); during a download Later also keeps the
-//! download running in the background, while Cancel stops
+//! Ownership follows the close-guard precedent (shell/close_guard.rs): this module owns the dialog
+//! builder and the pure popup gate; AppShell owns the transitions and opens/closes the dialog by id
+//! from its render-top pass (process_dialogs). The builder is cheap and idempotent: it re-reads
+//! flow state on every rebuild and never spawns work; buttons dispatch back to the flow entity,
+//! which owns every task. Later hides the popup and keeps the update offered (legacy parity);
+//! during a download Later also keeps the download running in the background, while Cancel stops
 //! observing it and returns to Available for retry.
 //!
-//! Precedence (legacy update_popup should_show parity): the
-//! popup never covers onboarding, a pending close confirm, an
-//! autosave prompt, the Settings dialog (Manage Models and
-//! Connect nest above it), the New Project dialog, the active
-//! project's loading splash, or an in-flight export - those
-//! win - and it opens only once per request (the shell tracks
-//! the dialog id). A popup that arrives while one of them is up
-//! waits in the flow and opens once the surface clears.
+//! Precedence (legacy update_popup should_show parity): the popup never covers onboarding, a
+//! pending close confirm, an autosave prompt, the Settings dialog (Manage Models and Connect nest
+//! above it), the New Project dialog, the active project's loading splash, or an in-flight export -
+//! those win - and it opens only once per request (the shell tracks the dialog id). A popup that
+//! arrives while one of them is up waits in the flow and opens once the surface clears.
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
@@ -68,13 +58,12 @@ const UPDATE_W: f32 = 480.0;
 const UPDATE_H: f32 = 320.0;
 /// Release-notes well height (legacy update.rs short_notes cap).
 const NOTES_WELL_H: f32 = 72.0;
-/// Notes are cut so the fixed card keeps its shape (legacy 800
-/// bytes on a char boundary; this port counts characters).
+/// Notes are cut so the fixed card keeps its shape (legacy 800 bytes on a char boundary; this port
+/// counts characters).
 const NOTES_MAX_CHARS: usize = 800;
 
-/// Clamp release notes for the fixed card: trim, cut at the cap on
-/// a character boundary, drop trailing whitespace, add an ellipsis
-/// (legacy update.rs short_notes).
+/// Clamp release notes for the fixed card: trim, cut at the cap on a character boundary, drop
+/// trailing whitespace, add an ellipsis (legacy update.rs short_notes).
 fn short_notes(notes: &str) -> String {
     let trimmed = notes.trim();
     if trimmed.chars().count() <= NOTES_MAX_CHARS {
@@ -88,11 +77,10 @@ fn short_notes(notes: &str) -> String {
     out
 }
 
-/// Higher-precedence surfaces the popup must never stack over
-/// (legacy `update_popup::should_show`): a pending close confirm,
-/// an autosave prompt, incomplete onboarding, the Settings dialog
-/// (Manage Models and Connect are nested above it), the New Project
-/// dialog, or the active editor's loading/export overlays.
+/// Higher-precedence surfaces the popup must never stack over (legacy `update_popup::should_show`):
+/// a pending close confirm, an autosave prompt, incomplete onboarding, the Settings dialog (Manage
+/// Models and Connect are nested above it), the New Project dialog, or the active editor's
+/// loading/export overlays.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct UpdatePopupBlockers {
     pub(crate) close_pending: bool,
@@ -117,9 +105,8 @@ impl UpdatePopupBlockers {
     }
 }
 
-/// Pure popup gate (legacy should_show precedence): the flow
-/// requested the popup, no higher-precedence surface is up, and
-/// the dialog is not already open.
+/// Pure popup gate (legacy should_show precedence): the flow requested the popup, no
+/// higher-precedence surface is up, and the dialog is not already open.
 pub(crate) fn update_popup_should_open(
     popup_requested: bool,
     blockers: UpdatePopupBlockers,
@@ -128,8 +115,8 @@ pub(crate) fn update_popup_should_open(
     popup_requested && !blockers.is_suppressed() && !dialog_open
 }
 
-/// Snapshot of the flow fields the dialog renders, cloned out
-/// of the entity read so the builder holds no borrow.
+/// Snapshot of the flow fields the dialog renders, cloned out of the entity read so the builder
+/// holds no borrow.
 struct FlowSnapshot {
     phase: UpdatePhase,
     descriptor: Option<UpdateDescriptor>,
@@ -160,9 +147,8 @@ fn version_line(current: &str, descriptor: Option<&UpdateDescriptor>) -> String 
     }
 }
 
-/// The footer's primary action for a phase (Enter key via
-/// on_ok and the primary button share it): download when
-/// available, apply when ready, retry after a failure.
+/// The footer's primary action for a phase (Enter key via on_ok and the primary button share it):
+/// download when available, apply when ready, retry after a failure.
 fn primary_action(flow: &Entity<UpdateFlow>, phase: &UpdatePhase, cx: &mut App) {
     let flow = flow.clone();
     let _ = flow.downgrade().update(cx, |flow, cx| match phase {
@@ -194,10 +180,9 @@ fn primary_action(flow: &Entity<UpdateFlow>, phase: &UpdatePhase, cx: &mut App) 
     });
 }
 
-/// Open the update popup on the window's Root layer. The
-/// builder re-reads flow state on every rebuild (progress,
-/// ready, failure copy update in place); the shell closes the
-/// dialog by id when the flow stops requesting it.
+/// Open the update popup on the window's Root layer. The builder re-reads flow state on every
+/// rebuild (progress, ready, failure copy update in place); the shell closes the dialog by id when
+/// the flow stops requesting it.
 pub(crate) fn show_update_dialog(
     window: &mut Window,
     cx: &mut App,
@@ -477,12 +462,10 @@ mod tests {
         cx.run_until_parked();
     }
 
-    /// Topmost non-transparent fill painted exactly over `bounds`.
-    /// Kit buttons paint their variant background on the root quad,
-    /// and painted quads stay unclipped in scaled pixels, so a
-    /// dialog choice's fill can be asserted without rasterizing
-    /// the frame. The dialog scrim spans the window and never
-    /// matches an individual button's bounds.
+    /// Topmost non-transparent fill painted exactly over `bounds`. Kit buttons paint their variant
+    /// background on the root quad, and painted quads stay unclipped in scaled pixels, so a dialog
+    /// choice's fill can be asserted without rasterizing the frame. The dialog scrim spans the
+    /// window and never matches an individual button's bounds.
     fn painted_button_fill(
         vcx: &mut gpui_kit::VisualTestContext,
         bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
@@ -734,9 +717,9 @@ mod tests {
         );
     }
 
-    /// DL-08 (#433): Iced's update popup is `opaque` and installs no
-    /// backdrop press handler (update_popup.rs:36-47) - a press on the
-    /// dim layer never dismisses it; Later and Escape stay explicit.
+    /// DL-08 (#433): Iced's update popup is `opaque` and installs no backdrop press handler
+    /// (update_popup.rs:36-47) - a press on the dim layer never dismisses it; Later and Escape stay
+    /// explicit.
     #[gpui_kit::test]
     fn backdrop_press_does_not_dismiss_the_update_popup(cx: &mut TestAppContext) {
         use gpui_kit::{Modifiers, MouseButton, VisualTestContext, WindowOptions};

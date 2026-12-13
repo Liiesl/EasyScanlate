@@ -1,22 +1,16 @@
-//! The Results panel's translating indicator (P8 visual
-//! RES-02, #381): the legacy Iced `LoadingBar` appended under
-//! the entry list while a translation run is in flight
+//! The Results panel's translating indicator (P8 visual RES-02, #381): the legacy Iced `LoadingBar`
+//! appended under the entry list while a translation run is in flight
 //! (`ui/src/panel/results.rs:779-781`, `ui/src/loading_bar.rs`).
 //!
-//! Iced paints a 4px bar whose shape follows the 3s
-//! `snap-asym` keyframes and whose fill fades from the
-//! transparent void edge to the aurora accent core. GPUI
-//! backgrounds take a two-stop linear gradient, so the bar is
-//! two halves (edge -> core -> transparent edge) inside the
-//! same animated extent; the keyframe curve is ported verbatim
-//! (CSS cubic-bezier ease per segment). `Animation` already
-//! honours the OS reduce-motion preference, so the explicit
-//! static fallback keeps a centered segment visible when
-//! frames are disabled.
+//! Iced paints a 4px bar whose shape follows the 3s `snap-asym` keyframes and whose fill fades from
+//! the transparent void edge to the aurora accent core. GPUI backgrounds take a two-stop linear
+//! gradient, so the bar is two halves (edge -> core -> transparent edge) inside the same animated
+//! extent; the keyframe curve is ported verbatim (CSS cubic-bezier ease per segment). `Animation`
+//! already honours the OS reduce-motion preference, so the explicit static fallback keeps a
+//! centered segment visible when frames are disabled.
 //!
-//! The element is decorative: the panel also gates the
-//! Translate/Retranslate controls on the same run state, so
-//! motion is never the only signal.
+//! The element is decorative: the panel also gates the Translate/Retranslate controls on the same
+//! run state, so motion is never the only signal.
 
 use std::time::Duration;
 
@@ -25,9 +19,8 @@ use gpui_kit::*;
 /// Debug selector for the translating bar.
 pub(crate) const TRANSLATE_LOADING_BAR_SELECTOR: &str = "results-translate-loading";
 
-/// Geometry of the iced `snap-asym` keyframes: the bar's
-/// extent as (left, right) fractions of the track at `phase`
-/// seconds (legacy `loading_bar::snap_asym`).
+/// Geometry of the iced `snap-asym` keyframes: the bar's extent as (left, right) fractions of the
+/// track at `phase` seconds (legacy `loading_bar::snap_asym`).
 pub(crate) fn snap_asym(phase: f32) -> (f32, f32) {
     let t = phase.rem_euclid(3.0);
     if t < 0.45 {
@@ -64,8 +57,8 @@ fn bezier_y(p1y: f32, p2y: f32, t: f32) -> f32 {
     3.0 * o * o * t * p1y + 3.0 * o * t * t * p2y + t * t * t
 }
 
-/// CSS `cubic-bezier(0.42, 0, 0.58, 1)` eased value, solved
-/// for x = time with Newton iterations like the Iced port.
+/// CSS `cubic-bezier(0.42, 0, 0.58, 1)` eased value, solved for x = time with Newton iterations
+/// like the Iced port.
 fn cubic_bezier(p1x: f32, p1y: f32, p2x: f32, p2y: f32, time: f32) -> f32 {
     let mut t = time;
     for _ in 0..8 {
@@ -83,9 +76,8 @@ fn ease_in_out(t: f32) -> f32 {
     cubic_bezier(0.42, 0.0, 0.58, 1.0, t)
 }
 
-/// The 4px translating bar (legacy `LoadingBar::view` without a
-/// label). Built value-like each frame; the animation owns its
-/// own frame scheduling.
+/// The 4px translating bar (legacy `LoadingBar::view` without a label). Built value-like each
+/// frame; the animation owns its own frame scheduling.
 #[derive(IntoElement)]
 pub(crate) struct TranslateLoadingBar {
     core: Hsla,

@@ -1,59 +1,47 @@
-//! HomeView entity: recents/series snapshots, sidebar selection, and
-//! the project list (issue #104, plan section 8.4).
+//! HomeView entity: recents/series snapshots, sidebar selection, and the project list (issue #104,
+//! plan section 8.4).
 //!
-//! Ownership (guide: coding-guides architecture): this retained
-//! entity is the single owner of the Home surface's model state -
-//! the settings snapshot (recents + series index rows), the sidebar
-//! selection, the selected project path, and the session-only series
-//! group collapse flag. The shell holds one `Entity<HomeView>` for
-//! the process lifetime and renders it when Home is active; feature
-//! logic lives here, never in the shell. Presentation is split into
-//! value-like `RenderOnce` pieces (`rows.rs`, `sidebar.rs`) fed from
-//! this state each frame.
+//! Ownership (guide: coding-guides architecture): this retained entity is the single owner of the
+//! Home surface's model state - the settings snapshot (recents + series index rows), the sidebar
+//! selection, the selected project path, and the session-only series group collapse flag. The shell
+//! holds one `Entity<HomeView>` for the process lifetime and renders it when Home is active;
+//! feature logic lives here, never in the shell. Presentation is split into value-like `RenderOnce`
+//! pieces (`rows.rs`, `sidebar.rs`) fed from this state each frame.
 //!
 //! Snapshot lifecycle (issue #104 scope):
 //! - Construction reads the first snapshot from the settings store
-//!   synchronously (fast first frame, legacy boot parity) and spawns
-//!   the boot maintenance task: prune missing recents/series entries
-//!   and backfill pre-index recents as standalone, on the background
-//!   executor (plan section 6.2). The foreground completion applies
-//!   the maintenance snapshot and notifies only on a real change.
+//! synchronously (fast first frame, legacy boot parity) and spawns the boot maintenance task: prune
+//! missing recents/series entries and backfill pre-index recents as standalone, on the background
+//! executor (plan section 6.2). The foreground completion applies the maintenance snapshot and
+//! notifies only on a real change.
 //! - `refresh_on_activation` re-reads the store snapshots; the shell
-//!   calls it when the user switches to Home. `apply_snapshot` is the
-//!   one application path, shared by activation refreshes and the
-//!   maintenance completion: it reconciles the selection (a series
-//!   filter whose series vanished falls back to Recent; a selected
-//!   path no longer tracked is cleared) and notifies exactly once
-//!   when snapshot or selection actually changed.
+//! calls it when the user switches to Home. `apply_snapshot` is the one application path, shared by
+//! activation refreshes and the maintenance completion: it reconciles the selection (a series
+//! filter whose series vanished falls back to Recent; a selected path no longer tracked is cleared)
+//! and notifies exactly once when snapshot or selection actually changed.
 //!
-//! Identity: rows and selection are keyed by `.mmtl` path, never by
-//! list index (see `rows::project_row_id`). Selection survives a
-//! refresh that reorders rows because it stores the path.
+//! Identity: rows and selection are keyed by `.mmtl` path, never by list index (see
+//! `rows::project_row_id`). Selection survives a refresh that reorders rows because it stores the
+//! path.
 //!
-//! Interactions (#105, P3-02) extend the #104 rows rather than
-//! replacing them: one mouse-down counting helper (owned here,
-//! reused by every row) splits single-click select from
-//! double-click open, the kit context menu dispatches Open /
-//! Remove from recents / Reveal in Explorer / Copy path to the
-//! methods below, and a retained focus model (root handle plus
-//! one handle per row path) drives full keyboard traversal over
-//! sidebar and list (see `interactions.rs` for the pure model).
-//! Open emits `HomeEvent::OpenProject` - the editor consuming it
-//! is Phase 4 - and validates the path with a Root notification
-//! on failure. The New Project footer button emits
+//! Interactions (#105, P3-02) extend the #104 rows rather than replacing them: one mouse-down
+//! counting helper (owned here, reused by every row) splits single-click select from double-click
+//! open, the kit context menu dispatches Open / Remove from recents / Reveal in Explorer / Copy
+//! path to the methods below, and a retained focus model (root handle plus one handle per row path)
+//! drives full keyboard traversal over sidebar and list (see `interactions.rs` for the pure model).
+//! Open emits `HomeEvent::OpenProject` - the editor consuming it is Phase 4 - and validates the
+//! path with a Root notification on failure. The New Project footer button emits
 //! `HomeEvent::NewProject` (#251): the shell owns the retained
 //! #106 `NewProjectDialog`, the create flow that builds and saves
-//! the project, and the document tab it opens. Home keeps the
-//! invoking focus handle (`new_project_focus`) so the dialog can
-//! restore it on cancel. No parallel dialog or project creation
-//! is built here.
+//! the project, and the document tab it opens. Home keeps the invoking focus handle
+//! (`new_project_focus`) so the dialog can restore it on cancel. No parallel dialog or project
+//! creation is built here.
 //!
-//! List bounds are the legacy ones: Recent shows at most
-//! `RECENT_LIMIT` rows (the settings store itself caps recents at
+//! List bounds are the legacy ones: Recent shows at most `RECENT_LIMIT` rows (the settings store
+//! itself caps recents at
 //! 10) and a series view at most `SERIES_LIMIT`. Both are small and
-//! bounded, so the rows render in one scrollable column owned by
-//! this entity's `ScrollHandle` instead of a virtualized list
-//! (guide: virtualize only unbounded collections); #105 can revisit
+//! bounded, so the rows render in one scrollable column owned by this entity's `ScrollHandle`
+//! instead of a virtualized list (guide: virtualize only unbounded collections); #105 can revisit
 //! if the caps ever grow.
 
 use std::collections::{BTreeSet, HashMap};
@@ -88,48 +76,43 @@ use super::states::{HomeErrorState, HomeListState, HomeLoadingState};
 use crate::features::project::commands::OpenProject;
 use crate::shell::theme::{design_rems, panel_bg, panel_hover, panel_muted, panel_text};
 
-/// Max rows shown in the Recent view (legacy `.take(10)`; the store
-/// caps recents at the same bound).
+/// Max rows shown in the Recent view (legacy `.take(10)`; the store caps recents at the same
+/// bound).
 pub(crate) const RECENT_LIMIT: usize = 10;
 /// Max rows shown in one series view (legacy `.take(20)`).
 pub(crate) const SERIES_LIMIT: usize = 20;
 
-/// Stable id of the HomeView root region, which carries the
-/// retained root focus handle and the key handler.
+/// Stable id of the HomeView root region, which carries the retained root focus handle and the key
+/// handler.
 pub(crate) const HOME_VIEW_ID: &str = "home-view";
 
-/// Key context of the Home surface root (issue #252): Ctrl+O
-/// dispatches the shared `OpenProject` Action here while focus is
-/// anywhere inside Home, so the command does not need an editor.
+/// Key context of the Home surface root (issue #252): Ctrl+O dispatches the shared `OpenProject`
+/// Action here while focus is anywhere inside Home, so the command does not need an editor.
 pub(crate) const HOME_KEY_CONTEXT: &str = "Home";
 
-/// Home content padding, legacy frame parity (HM-04): the Iced shell
-/// insets the Home view by the 10px `OUTER_PADDING`
-/// (`ui/src/shell/mod.rs:22`; `ui/src/layout.rs:31`) on top of the
-/// view's own 16px card padding (`ui/src/home.rs:653`), so the
-/// sidebar and list cards sit 26px from the window edge.
+/// Home content padding, legacy frame parity (HM-04): the Iced shell insets the Home view by the
+/// 10px `OUTER_PADDING` (`ui/src/shell/mod.rs:22`; `ui/src/layout.rs:31`) on top of the view's own
+/// 16px card padding (`ui/src/home.rs:653`), so the sidebar and list cards sit 26px from the window
+/// edge.
 const HOME_PADDING: Rems = design_rems(26.);
 
-/// Stable id and debug selector of the inline new-series editor row
-/// (HM-01, #333).
+/// Stable id and debug selector of the inline new-series editor row (HM-01,
+/// #333).
 const SERIES_EDITOR_ID: &str = "home-series-editor";
 pub(crate) const SERIES_EDITOR_SELECTOR: &str = "home-series-editor";
 
-/// Stable debug selectors of the project list's scroll viewport and its
-/// scrollbar overlay (HM-05, #338): Iced wrapped the list in an embedded
-/// scrollable, so the viewport kept a visible bar.
+/// Stable debug selectors of the project list's scroll viewport and its scrollbar overlay (HM-05,
+/// #338): Iced wrapped the list in an embedded scrollable, so the viewport kept a visible bar.
 pub(crate) const HOME_LIST_SCROLL_SELECTOR: &str = "home-project-list";
 pub(crate) const HOME_LIST_SCROLLBAR_SELECTOR: &str = "home-project-list-scrollbar";
 
-/// The Open Project picker, returning the chosen `.mmtl` path.
-/// Production awaits the native dialog; tests inject a scripted
-/// result through the same seam (no native dialog in CI).
+/// The Open Project picker, returning the chosen `.mmtl` path. Production awaits the native dialog;
+/// tests inject a scripted result through the same seam (no native dialog in CI).
 pub(crate) type ProjectPicker =
     Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<PathBuf>> + 'static>>>;
 
-/// Native Open Project dialog: the legacy `.mmtl` filter, returning
-/// the picked path. Boxed so `request_open_project` can await either
-/// this or a test script.
+/// Native Open Project dialog: the legacy `.mmtl` filter, returning the picked path. Boxed so
+/// `request_open_project` can await either this or a test script.
 fn native_project_picker() -> ProjectPicker {
     Rc::new(move || -> Pin<Box<dyn Future<Output = Option<PathBuf>>>> {
         Box::pin(async {
@@ -142,8 +125,8 @@ fn native_project_picker() -> ProjectPicker {
     })
 }
 
-/// Test seam for the picker: an immediate, scripted result. Lives
-/// here so Home and shell tests share one picker contract.
+/// Test seam for the picker: an immediate, scripted result. Lives here so Home and shell tests
+/// share one picker contract.
 #[cfg(test)]
 pub(crate) fn picker_returning(path: PathBuf) -> ProjectPicker {
     Rc::new(move || -> Pin<Box<dyn Future<Output = Option<PathBuf>>>> {
@@ -152,30 +135,27 @@ pub(crate) fn picker_returning(path: PathBuf) -> ProjectPicker {
     })
 }
 
-/// Assigns (or clears) a project's series in the settings series index
-/// and returns the normalized series. Production is the one settings
-/// service call; tests inject a normalize-only seam so they never write
-/// the real index (same pattern as [`ProjectPicker`]).
+/// Assigns (or clears) a project's series in the settings series index and returns the normalized
+/// series. Production is the one settings service call; tests inject a normalize-only seam so they
+/// never write the real index (same pattern as [`ProjectPicker`]).
 pub(crate) type SeriesAssigner = Rc<dyn Fn(&str, Option<String>) -> Option<String>>;
 
-/// Production series writer: retag the path in the unified series
-/// index through the settings service (issue #100).
+/// Production series writer: retag the path in the unified series index through the settings
+/// service (issue #100).
 fn settings_series_assigner() -> SeriesAssigner {
     Rc::new(|path, series| easyscanlate_settings::series::assign_series(path, series))
 }
 
-/// Which sidebar filter the project list shows. `Recent` is the
-/// standalone recents list; `Series(name)` filters the series index
-/// to one series. Mirrors the legacy `HomeSelection`.
+/// Which sidebar filter the project list shows. `Recent` is the standalone recents list;
+/// `Series(name)` filters the series index to one series. Mirrors the legacy `HomeSelection`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HomeSelection {
     Recent,
     Series(SharedString),
 }
 
-/// Immutable snapshot of the two settings lists Home renders. Built
-/// from the store on refresh; the entity stores it as retained state
-/// so render never reads the store (or the disk) itself.
+/// Immutable snapshot of the two settings lists Home renders. Built from the store on refresh; the
+/// entity stores it as retained state so render never reads the store (or the disk) itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct HomeSnapshot {
     recents: Vec<RecentProject>,
@@ -190,9 +170,8 @@ impl HomeSnapshot {
         }
     }
 
-    /// Read both lists from the settings store: recents from the
-    /// in-memory settings value, the series index from disk via the
-    /// one unified series service (#100).
+    /// Read both lists from the settings store: recents from the in-memory settings value, the
+    /// series index from disk via the one unified series service (#100).
     pub(crate) fn from_store() -> Self {
         Self {
             recents: easyscanlate_settings::get(|settings| settings.recent_projects.clone()),
@@ -208,11 +187,9 @@ impl HomeSnapshot {
         &self.series_items
     }
 
-    /// Distinct non-empty series names in the snapshot,
-    /// most-recently-touched first (the sidebar order). Derived
-    /// from the snapshot rows - the same derivation the legacy Home
-    /// view used - because render works from the snapshot, not from
-    /// a second disk read.
+    /// Distinct non-empty series names in the snapshot, most-recently-touched first (the sidebar
+    /// order). Derived from the snapshot rows - the same derivation the legacy Home view used -
+    /// because render works from the snapshot, not from a second disk read.
     pub(crate) fn series_names(&self) -> Vec<SharedString> {
         let mut seen = BTreeSet::new();
         let mut names = Vec::new();
@@ -226,9 +203,8 @@ impl HomeSnapshot {
         names
     }
 
-    /// Distinct project display names (file stems), in snapshot
-    /// order. The New Project dialog's duplicate-name validation
-    /// compares typed names against this list (#251).
+    /// Distinct project display names (file stems), in snapshot order. The New Project dialog's
+    /// duplicate-name validation compares typed names against this list (#251).
     pub(crate) fn project_names(&self) -> Vec<SharedString> {
         let mut seen = BTreeSet::new();
         let mut names = Vec::new();
@@ -250,17 +226,15 @@ impl HomeSnapshot {
         names
     }
 
-    /// Whether `path` is tracked anywhere in the snapshot (recents
-    /// or the series index). Selection reconciliation keeps a
-    /// selected path only while this holds.
+    /// Whether `path` is tracked anywhere in the snapshot (recents or the series index). Selection
+    /// reconciliation keeps a selected path only while this holds.
     pub(crate) fn contains_path(&self, path: &str) -> bool {
         self.recents.iter().any(|recent| recent.path == path)
             || self.series_items.iter().any(|item| item.path == path)
     }
 
-    /// The rows the list shows for `selection`, in display order,
-    /// with sizes and relative times preformatted at snapshot-build
-    /// time (never in render).
+    /// The rows the list shows for `selection`, in display order, with sizes and relative times
+    /// preformatted at snapshot-build time (never in render).
     pub(crate) fn visible_rows(&self, selection: &HomeSelection) -> Vec<ProjectRowData> {
         match selection {
             HomeSelection::Recent => self
@@ -309,12 +283,10 @@ impl HomeSnapshot {
         }
     }
 
-    /// The snapshot with `path` retagged to `series` (`None` =
-    /// standalone). An untracked path is inserted at the front, exactly
-    /// like the settings service's `assign_to`, so the Home row and the
-    /// sidebar see the reassignment without a second disk read. The
-    /// caller owns the store write; this is the in-memory half shared
-    /// by production and tests.
+    /// The snapshot with `path` retagged to `series` (`None` = standalone). An untracked path is
+    /// inserted at the front, exactly like the settings service's `assign_to`, so the Home row and
+    /// the sidebar see the reassignment without a second disk read. The caller owns the store
+    /// write; this is the in-memory half shared by production and tests.
     pub(crate) fn with_series(&self, path: &str, series: Option<String>) -> Self {
         let mut series_items = self.series_items.clone();
         if let Some(item) = series_items.iter_mut().find(|item| item.path == path) {
@@ -337,12 +309,10 @@ impl HomeSnapshot {
     }
 }
 
-/// Boot maintenance, run on the background executor (plan section
-/// 6.2): prune recents/series entries whose files are gone, then
-/// backfill recents that predate the series index as standalone.
-/// Mirrors the legacy boot task minus autosave GC, which has no GPUI
-/// owner yet (the boot autosave sweep stays with its own issue).
-/// Returns the post-maintenance snapshot for the foreground apply.
+/// Boot maintenance, run on the background executor (plan section 6.2): prune recents/series
+/// entries whose files are gone, then backfill recents that predate the series index as standalone.
+/// Mirrors the legacy boot task minus autosave GC, which has no GPUI owner yet (the boot autosave
+/// sweep stays with its own issue). Returns the post-maintenance snapshot for the foreground apply.
 fn run_boot_maintenance() -> HomeSnapshot {
     easyscanlate_settings::prune_missing_recents();
     easyscanlate_settings::series::prune_missing_series();
@@ -356,93 +326,79 @@ fn run_boot_maintenance() -> HomeSnapshot {
     HomeSnapshot::from_store()
 }
 
-/// Background snapshot load for explicit reloads (#105): the
-/// reload half of the `HomeListState` machine. The settings
-/// store read is infallible today, so this returns `Ok`; the
-/// `Result` keeps the failure branch real - a future fallible
-/// store read surfaces as the recoverable `Failed` state
-/// instead of a panic or a silently empty list.
+/// Background snapshot load for explicit reloads (#105): the reload half of the `HomeListState`
+/// machine. The settings store read is infallible today, so this returns `Ok`; the `Result` keeps
+/// the failure branch real - a future fallible store read surfaces as the recoverable `Failed`
+/// state instead of a panic or a silently empty list.
 fn load_snapshot_background() -> Result<HomeSnapshot, SharedString> {
     Ok(HomeSnapshot::from_store())
 }
 
-/// Retained Home entity. See the module docs for the ownership and
-/// snapshot lifecycle contract.
+/// Retained Home entity. See the module docs for the ownership and snapshot lifecycle contract.
 pub(crate) struct HomeView {
     snapshot: HomeSnapshot,
     selection: HomeSelection,
     selected_path: Option<SharedString>,
-    /// Session-only collapse of the whole Series group (legacy
-    /// `home_series_collapsed`); never persisted.
+    /// Session-only collapse of the whole Series group (legacy `home_series_collapsed`); never
+    /// persisted.
     series_collapsed: bool,
     /// Scroll owner for the project list column.
     list_scroll: ScrollHandle,
     /// Scroll owner for the sidebar navigation column.
     sidebar_scroll: ScrollHandle,
-    /// Root focus handle for the whole Home surface (tab stop):
-    /// keyboard traversal starts here when no row is focused,
-    /// and sidebar stops keep focus on it (guide: retain the
-    /// `FocusHandle` in the entity that owns keyboard
-    /// interaction).
+    /// Root focus handle for the whole Home surface (tab stop): keyboard traversal starts here when
+    /// no row is focused, and sidebar stops keep focus on it (guide: retain the `FocusHandle` in
+    /// the entity that owns keyboard interaction).
     focus_handle: FocusHandle,
-    /// Tracked focus handle of the sidebar New Project button.
-    /// Retained so the shell can pass the invoking control to
-    /// `NewProjectDialog::open` and the dialog restores it on
-    /// cancel (#251).
+    /// Tracked focus handle of the sidebar New Project button. Retained so the shell can pass the
+    /// invoking control to `NewProjectDialog::open` and the dialog restores it on cancel (#251).
     new_project_focus: FocusHandle,
-    /// One focus handle per project path, created lazily in
-    /// render and pruned to the visible rows: a focused row is a
-    /// real GPUI focus target, so Shift+F10 and key bubbling
-    /// behave, and its ring renders from `is_focused`.
+    /// One focus handle per project path, created lazily in render and pruned to the visible rows:
+    /// a focused row is a real GPUI focus target, so Shift+F10 and key bubbling behave, and its
+    /// ring renders from `is_focused`.
     row_focus_handles: HashMap<SharedString, FocusHandle>,
-    /// Current keyboard traversal stop, by identity. Distinct
-    /// from selection (guide terminology): arrows move it and
-    /// apply the stop, mouse clicks move window focus to the
-    /// clicked row, and snapshot refreshes reconcile it.
+    /// Current keyboard traversal stop, by identity. Distinct from selection (guide terminology):
+    /// arrows move it and apply the stop, mouse clicks move window focus to the clicked row, and
+    /// snapshot refreshes reconcile it.
     focus_target: Option<HomeFocusTarget>,
     /// Loading/ready/failed list state (#105, see `states.rs`).
     list_state: HomeListState,
     /// The one mouse-down counter shared by every row.
     click_counter: ClickCounter,
-    /// Boot maintenance / reload task, completing into the
-    /// snapshot apply paths. Retained so dropping the entity
-    /// cancels unfinished work.
+    /// Boot maintenance / reload task, completing into the snapshot apply paths. Retained so
+    /// dropping the entity cancels unfinished work.
     _background_task: Option<Task<()>>,
-    /// Open Project picker task, separate from the snapshot load so
-    /// browsing for a file cannot cancel an in-flight refresh.
+    /// Open Project picker task, separate from the snapshot load so browsing for a file cannot
+    /// cancel an in-flight refresh.
     _open_project_task: Option<Task<()>>,
-    /// Picker behind Open Project and Ctrl+O (issue #252): the
-    /// native dialog in production, scripted in tests.
+    /// Picker behind Open Project and Ctrl+O (issue #252): the native dialog in production,
+    /// scripted in tests.
     project_picker: ProjectPicker,
-    /// One retained Series dropdown cell per visible project path
-    /// (HM-01, #333). Created in render on first use, pruned with the
-    /// rows, and kept across frames so an open menu and its search
-    /// survive re-renders. The parallel map holds the event
-    /// subscriptions; dropping a cell drops its subscription.
+    /// One retained Series dropdown cell per visible project path (HM-01,
+    /// #333). Created in render on first use, pruned with the rows, and kept
+    /// across frames so an open menu and its search survive re-renders. The parallel map holds the
+    /// event subscriptions; dropping a cell drops its subscription.
     series_cells: HashMap<SharedString, Entity<SeriesCell>>,
     series_cell_subscriptions: HashMap<SharedString, Subscription>,
-    /// Path whose inline new-series editor is open under its row
-    /// (legacy `home_series_creating`), and the editor's retained
-    /// input + validation error. One editor exists at a time.
+    /// Path whose inline new-series editor is open under its row (legacy `home_series_creating`),
+    /// and the editor's retained input + validation error. One editor exists at a time.
     series_creating: Option<SharedString>,
     series_input: Option<Entity<InputState>>,
     _series_input_subscription: Option<Subscription>,
-    /// Focus the editor input on the first frame that draws it. The
-    /// footer's combobox close restores its own focus, so the focus
-    /// must be applied after the editor is in the tree.
+    /// Focus the editor input on the first frame that draws it. The footer's combobox close
+    /// restores its own focus, so the focus must be applied after the editor is in the tree.
     series_focus_pending: bool,
     series_error: Option<SharedString>,
-    /// Writer behind a Series cell change: the settings series service
-    /// in production, a normalize-only seam in tests.
+    /// Writer behind a Series cell change: the settings series service in production, a
+    /// normalize-only seam in tests.
     series_assigner: SeriesAssigner,
 }
 
 impl EventEmitter<HomeEvent> for HomeView {}
 
 impl HomeView {
-    /// Construct with the first snapshot read from the store, then
-    /// spawn boot maintenance (prune + backfill) on the background
-    /// executor; its foreground completion reapplies the snapshot.
+    /// Construct with the first snapshot read from the store, then spawn boot maintenance (prune +
+    /// backfill) on the background executor; its foreground completion reapplies the snapshot.
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         let snapshot = HomeSnapshot::from_store();
         let maintenance_task = cx.spawn(async move |this, cx| {
@@ -481,11 +437,10 @@ impl HomeView {
         }
     }
 
-    /// Construct from an explicit snapshot with no maintenance task.
-    /// Test seam (and any future caller that owns snapshot timing):
-    /// proves refresh/reconcile behavior without touching the store.
-    /// Takes the app only to create the retained focus handle
-    /// alongside the list state; the snapshot arrives `Ready`.
+    /// Construct from an explicit snapshot with no maintenance task. Test seam (and any future
+    /// caller that owns snapshot timing): proves refresh/reconcile behavior without touching the
+    /// store. Takes the app only to create the retained focus handle alongside the list state; the
+    /// snapshot arrives `Ready`.
     #[cfg(test)]
     pub(crate) fn with_snapshot(snapshot: HomeSnapshot, cx: &App) -> Self {
         Self {
@@ -515,23 +470,21 @@ impl HomeView {
         }
     }
 
-    /// Replace the Open Project picker (test seam). Production keeps
-    /// the native dialog from `native_project_picker`.
+    /// Replace the Open Project picker (test seam). Production keeps the native dialog from
+    /// `native_project_picker`.
     #[cfg(test)]
     pub(crate) fn set_project_picker(&mut self, picker: ProjectPicker) {
         self.project_picker = picker;
     }
 
-    /// Replace the Series cell writer (test seam). Production keeps
-    /// the settings series service from `settings_series_assigner`, so
-    /// tests never write the real series index.
+    /// Replace the Series cell writer (test seam). Production keeps the settings series service
+    /// from `settings_series_assigner`, so tests never write the real series index.
     #[cfg(test)]
     pub(crate) fn set_series_assigner(&mut self, assigner: SeriesAssigner) {
         self.series_assigner = assigner;
     }
 
-    /// The inline new-series editor's validation error, if any
-    /// (HM-01 test seam).
+    /// The inline new-series editor's validation error, if any (HM-01 test seam).
     #[cfg(test)]
     pub(crate) fn series_error(&self) -> Option<&SharedString> {
         self.series_error.as_ref()
@@ -543,11 +496,9 @@ impl HomeView {
         self.series_input.clone()
     }
 
-    /// Ctrl+O from Home and the native File > Open Project item while
-    /// Home holds focus (issue #252): the editor's `OpenProject`
-    /// Action, dispatched into Home's picker instead of an editor
-    /// model. The picked result still enters the shell through
-    /// `HomeEvent::OpenProject`.
+    /// Ctrl+O from Home and the native File > Open Project item while Home holds focus (issue
+    /// #252): the editor's `OpenProject` Action, dispatched into Home's picker instead of an editor
+    /// model. The picked result still enters the shell through `HomeEvent::OpenProject`.
     pub(crate) fn on_action_open_project(
         &mut self,
         _: &OpenProject,
@@ -577,8 +528,8 @@ impl HomeView {
         self.focus_target.as_ref()
     }
 
-    /// The tracked New Project button handle; the shell passes it
-    /// to `NewProjectDialog::open` as the invoking control (#251).
+    /// The tracked New Project button handle; the shell passes it to `NewProjectDialog::open` as
+    /// the invoking control (#251).
     pub(crate) fn new_project_focus(&self) -> &FocusHandle {
         &self.new_project_focus
     }
@@ -588,27 +539,24 @@ impl HomeView {
         &self.list_state
     }
 
-    /// Re-read both snapshots from the settings store and apply
-    /// them. The shell calls this on activation (switching to Home);
-    /// it is also the foreground half of any future background-write
-    /// completion that wants a fresh read instead of a carried
-    /// snapshot. Notifies once iff the apply changed anything.
+    /// Re-read both snapshots from the settings store and apply them. The shell calls this on
+    /// activation (switching to Home); it is also the foreground half of any future
+    /// background-write completion that wants a fresh read instead of a carried snapshot. Notifies
+    /// once iff the apply changed anything.
     pub(crate) fn refresh_snapshots(&mut self, cx: &mut Context<Self>) {
         let snapshot = HomeSnapshot::from_store();
         self.apply_snapshot(snapshot, cx);
     }
 
-    /// Activation refresh: Home became the visible view, so its
-    /// snapshots must reflect any store writes made while it was
-    /// hidden (project opened/created elsewhere, series retagged).
+    /// Activation refresh: Home became the visible view, so its snapshots must reflect any store
+    /// writes made while it was hidden (project opened/created elsewhere, series retagged).
     pub(crate) fn refresh_on_activation(&mut self, cx: &mut Context<Self>) {
         self.refresh_snapshots(cx);
     }
 
-    /// Settle a completed background load: the state leaves
-    /// `Loading` for `Ready` and the snapshot applies through
-    /// the one apply path. Notifies once when either the state
-    /// or the snapshot/selection actually changed.
+    /// Settle a completed background load: the state leaves `Loading` for `Ready` and the snapshot
+    /// applies through the one apply path. Notifies once when either the state or the
+    /// snapshot/selection actually changed.
     fn finish_loading(&mut self, snapshot: HomeSnapshot, cx: &mut Context<Self>) -> bool {
         let was_loading = self.list_state.is_loading();
         self.list_state = HomeListState::Ready;
@@ -619,12 +567,10 @@ impl HomeView {
         changed || was_loading
     }
 
-    /// Reload both snapshots on the background executor,
-    /// entering the explicit `Loading` state first. A failed
-    /// load lands in `Failed` (rendered with Retry); a
-    /// successful one settles through `finish_loading`. No-op
-    /// while a load is already in flight. This is also the
-    /// error state's recovery path.
+    /// Reload both snapshots on the background executor, entering the explicit `Loading` state
+    /// first. A failed load lands in `Failed` (rendered with Retry); a successful one settles
+    /// through `finish_loading`. No-op while a load is already in flight. This is also the error
+    /// state's recovery path.
     pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
         if self.list_state.is_loading() {
             return;
@@ -648,18 +594,15 @@ impl HomeView {
         }));
     }
 
-    /// Retry after a failed load: exactly `reload`, named for
-    /// the error state's button.
+    /// Retry after a failed load: exactly `reload`, named for the error state's button.
     pub(crate) fn retry(&mut self, cx: &mut Context<Self>) {
         self.reload(cx);
     }
 
-    /// Apply a snapshot (activation refresh or background
-    /// maintenance completion) and reconcile retained selection
-    /// against it. Notifies exactly once when the snapshot or the
-    /// reconciliation changed anything; an identical snapshot is a
-    /// no-op. Returns whether a notification was issued, which is
-    /// also what the tests pin.
+    /// Apply a snapshot (activation refresh or background maintenance completion) and reconcile
+    /// retained selection against it. Notifies exactly once when the snapshot or the reconciliation
+    /// changed anything; an identical snapshot is a no-op. Returns whether a notification was
+    /// issued, which is also what the tests pin.
     pub(crate) fn apply_snapshot(
         &mut self,
         snapshot: HomeSnapshot,
@@ -675,11 +618,9 @@ impl HomeView {
         changed || reconciled || focus_reconciled
     }
 
-    /// Drop retained selections the new snapshot no longer
-    /// supports: a series filter whose series has no tracked
-    /// projects falls back to Recent, and a selected path that is
-    /// no longer tracked anywhere is cleared. Returns whether
-    /// anything was dropped.
+    /// Drop retained selections the new snapshot no longer supports: a series filter whose series
+    /// has no tracked projects falls back to Recent, and a selected path that is no longer tracked
+    /// anywhere is cleared. Returns whether anything was dropped.
     fn reconcile_selection(&mut self) -> bool {
         let mut reconciled = false;
         if let HomeSelection::Series(name) = &self.selection
@@ -697,9 +638,8 @@ impl HomeView {
         reconciled
     }
 
-    /// Set the sidebar filter without notifying; returns whether
-    /// it changed. The keyboard path batches this with the focus
-    /// move into one notify; the public selectors notify after.
+    /// Set the sidebar filter without notifying; returns whether it changed. The keyboard path
+    /// batches this with the focus move into one notify; the public selectors notify after.
     fn set_selection(&mut self, next: HomeSelection) -> bool {
         if self.selection == next {
             false
@@ -729,10 +669,9 @@ impl HomeView {
         }
     }
 
-    /// Reconcile the focus target after the sidebar filter
-    /// changed: a row focus survives only while its row is
-    /// visible under the new filter; anything else follows the
-    /// selection to its stop. Returns whether focus changed.
+    /// Reconcile the focus target after the sidebar filter changed: a row focus survives only while
+    /// its row is visible under the new filter; anything else follows the selection to its stop.
+    /// Returns whether focus changed.
     fn focus_after_selection_change(&mut self) -> bool {
         match &self.focus_target {
             Some(HomeFocusTarget::Project(path)) => {
@@ -752,10 +691,9 @@ impl HomeView {
         }
     }
 
-    /// Drop a focus target the current stops no longer contain
-    /// (its series vanished, its row left the filtered list, the
-    /// group collapsed over it) back to the selection stop.
-    /// Returns whether anything was dropped.
+    /// Drop a focus target the current stops no longer contain (its series vanished, its row left
+    /// the filtered list, the group collapsed over it) back to the selection stop. Returns whether
+    /// anything was dropped.
     fn reconcile_focus_target(&mut self) -> bool {
         let Some(target) = self.focus_target.clone() else {
             return false;
@@ -768,8 +706,7 @@ impl HomeView {
         self.set_focus_target(Some(selection_stop(&self.selection, self.series_collapsed)))
     }
 
-    /// Select the Recent filter. Same-selection is a no-op (no
-    /// notify); a change notifies once.
+    /// Select the Recent filter. Same-selection is a no-op (no notify); a change notifies once.
     pub(crate) fn select_recent(&mut self, cx: &mut Context<Self>) {
         let changed = self.set_selection(HomeSelection::Recent);
         let focus_changed = self.focus_after_selection_change();
@@ -778,9 +715,8 @@ impl HomeView {
         }
     }
 
-    /// Select a series filter by name. Same-selection only
-    /// reconciles focus (a mouse re-click keeps keyboard focus
-    /// where the traversal left it when still valid).
+    /// Select a series filter by name. Same-selection only reconciles focus (a mouse re-click keeps
+    /// keyboard focus where the traversal left it when still valid).
     pub(crate) fn select_series(&mut self, name: SharedString, cx: &mut Context<Self>) {
         let changed = self.set_selection(HomeSelection::Series(name));
         let focus_changed = self.focus_after_selection_change();
@@ -789,9 +725,8 @@ impl HomeView {
         }
     }
 
-    /// Toggle the Series group between expanded and collapsed.
-    /// A series-item focus folds back to the group header stop
-    /// when the group collapses over it.
+    /// Toggle the Series group between expanded and collapsed. A series-item focus folds back to
+    /// the group header stop when the group collapses over it.
     pub(crate) fn toggle_series_collapsed(&mut self, cx: &mut Context<Self>) {
         self.series_collapsed = !self.series_collapsed;
         if self.series_collapsed && matches!(self.focus_target, Some(HomeFocusTarget::Series(_))) {
@@ -800,9 +735,8 @@ impl HomeView {
         cx.notify();
     }
 
-    /// Record a row's path as the selection and the keyboard
-    /// focus target. Re-selecting the already-selected row is a
-    /// no-op apart from the focus move.
+    /// Record a row's path as the selection and the keyboard focus target. Re-selecting the
+    /// already-selected row is a no-op apart from the focus move.
     pub(crate) fn select_project(&mut self, path: SharedString, cx: &mut Context<Self>) {
         let changed = self.set_selected_path(Some(path.clone()));
         let focus_changed = self.set_focus_target(Some(HomeFocusTarget::Project(path)));
@@ -811,9 +745,8 @@ impl HomeView {
         }
     }
 
-    /// Focus the row at `path`, creating its retained focus
-    /// handle on first use. Handles are pruned to the visible
-    /// rows in render, so this map stays bounded by the list.
+    /// Focus the row at `path`, creating its retained focus handle on first use. Handles are pruned
+    /// to the visible rows in render, so this map stays bounded by the list.
     fn focus_row(&mut self, path: SharedString, window: &mut Window, cx: &mut App) {
         let handle = self
             .row_focus_handles
@@ -822,10 +755,9 @@ impl HomeView {
         handle.focus(window, cx);
     }
 
-    /// One left press on a row (#105): classify it through the
-    /// shared counting helper, focus and select the row, and on
-    /// a double press open it. The platform click count counts
-    /// as a double even when the wall-clock helper disagrees.
+    /// One left press on a row (#105): classify it through the shared counting helper, focus and
+    /// select the row, and on a double press open it. The platform click count counts as a double
+    /// even when the wall-clock helper disagrees.
     pub(crate) fn handle_row_mouse_down(
         &mut self,
         path: SharedString,
@@ -846,11 +778,9 @@ impl HomeView {
         }
     }
 
-    /// Open core, window-free so tests can drive it: a tracked
-    /// path that exists on disk selects, emits
-    /// `HomeEvent::OpenProject` for the future editor, and
-    /// returns true. A missing file returns false and emits
-    /// nothing.
+    /// Open core, window-free so tests can drive it: a tracked path that exists on disk selects,
+    /// emits `HomeEvent::OpenProject` for the future editor, and returns true. A missing file
+    /// returns false and emits nothing.
     pub(crate) fn open_project_path(
         &mut self,
         path: &SharedString,
@@ -864,11 +794,9 @@ impl HomeView {
         true
     }
 
-    /// Open a project from a row press or the context menu:
-    /// validate, emit the open event, and confirm through the
-    /// Root notifications. A missing file is an error
-    /// notification (the row stays; boot pruning will drop the
-    /// stale entry on the next launch).
+    /// Open a project from a row press or the context menu: validate, emit the open event, and
+    /// confirm through the Root notifications. A missing file is an error notification (the row
+    /// stays; boot pruning will drop the stale entry on the next launch).
     pub(crate) fn open_project(
         &mut self,
         path: SharedString,
@@ -896,13 +824,11 @@ impl HomeView {
         }
     }
 
-    /// Remove a project from Home's lists (#105 context-menu
-    /// action): drop its recent entry and its series-index row
-    /// in the settings store, then apply the filtered snapshot
-    /// locally so selection and focus reconcile through the one
-    /// apply path. The `.mmtl` file itself is never touched.
-    /// A store write failure surfaces as an error notification
-    /// and leaves the lists untouched.
+    /// Remove a project from Home's lists (#105 context-menu action): drop its recent entry and its
+    /// series-index row in the settings store, then apply the filtered snapshot locally so
+    /// selection and focus reconcile through the one apply path. The `.mmtl` file itself is never
+    /// touched. A store write failure surfaces as an error notification and leaves the lists
+    /// untouched.
     pub(crate) fn remove_from_recents(
         &mut self,
         path: SharedString,
@@ -935,11 +861,9 @@ impl HomeView {
         true
     }
 
-    /// Apply a removal to the retained snapshot without touching
-    /// the store (the window-free core of `remove_from_recents`,
-    /// and what tests drive): forgets the click pair, filters
-    /// both lists, and reconciles selection/focus. Returns
-    /// whether the apply notified.
+    /// Apply a removal to the retained snapshot without touching the store (the window-free core of
+    /// `remove_from_recents`, and what tests drive): forgets the click pair, filters both lists,
+    /// and reconciles selection/focus. Returns whether the apply notified.
     pub(crate) fn remove_path_local(
         &mut self,
         path: &SharedString,
@@ -950,11 +874,10 @@ impl HomeView {
         self.apply_snapshot(snapshot, cx)
     }
 
-    /// Apply a Series cell selection (HM-01, #333): write the series
-    /// index through the one settings service, apply the retained
-    /// snapshot locally, and report the change to the shell so it can
-    /// retag an open document or persist a closed project's `.mmtl`.
-    /// Returns whether the local snapshot apply notified.
+    /// Apply a Series cell selection (HM-01, #333): write the series index through the one settings
+    /// service, apply the retained snapshot locally, and report the change to the shell so it can
+    /// retag an open document or persist a closed project's `.mmtl`. Returns whether the local
+    /// snapshot apply notified.
     pub(crate) fn apply_series_change(
         &mut self,
         path: SharedString,
@@ -965,11 +888,10 @@ impl HomeView {
         self.apply_series_local(&path, series, cx)
     }
 
-    /// Window-free core of [`Self::apply_series_change`]: retag the
-    /// snapshot, reconcile selection/focus through the one apply path,
-    /// close any inline editor, and emit [`HomeEvent::SeriesChanged`].
-    /// `series` is already normalized (the settings service's output).
-    /// Production writes the index before this; tests drive it alone.
+    /// Window-free core of [`Self::apply_series_change`]: retag the snapshot, reconcile
+    /// selection/focus through the one apply path, close any inline editor, and emit
+    /// [`HomeEvent::SeriesChanged`]. `series` is already normalized (the settings service's
+    /// output). Production writes the index before this; tests drive it alone.
     pub(crate) fn apply_series_local(
         &mut self,
         path: &SharedString,
@@ -994,9 +916,8 @@ impl HomeView {
         changed
     }
 
-    /// Open the inline new-series editor under `path` (legacy
-    /// `HomeSeriesCreateStart`), clearing any draft and focusing the
-    /// retained name input. The editor and input are created once and
+    /// Open the inline new-series editor under `path` (legacy `HomeSeriesCreateStart`), clearing
+    /// any draft and focusing the retained name input. The editor and input are created once and
     /// reused for every row.
     pub(crate) fn start_series_create(
         &mut self,
@@ -1020,11 +941,10 @@ impl HomeView {
         cx.notify();
     }
 
-    /// Confirm the inline name (Enter or Add): normalize through the
-    /// settings service, then assign it exactly like a dropdown pick.
-    /// A blank name keeps the editor open with an error (the one
-    /// deliberate deviation from legacy, which silently ignored it;
-    /// the New Project picker surfaces the same feedback).
+    /// Confirm the inline name (Enter or Add): normalize through the settings service, then assign
+    /// it exactly like a dropdown pick. A blank name keeps the editor open with an error (the one
+    /// deliberate deviation from legacy, which silently ignored it; the New Project picker surfaces
+    /// the same feedback).
     pub(crate) fn confirm_series_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.series_creating.clone() else {
             return;
@@ -1043,8 +963,7 @@ impl HomeView {
         self.focus_row(path, window, cx);
     }
 
-    /// Discard the inline draft and keep the rows' series as they were
-    /// (legacy `HomeSeriesCancel`).
+    /// Discard the inline draft and keep the rows' series as they were (legacy `HomeSeriesCancel`).
     pub(crate) fn cancel_series_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.series_creating.clone() else {
             return;
@@ -1064,9 +983,8 @@ impl HomeView {
         cx.notify();
     }
 
-    /// Create the retained editor input exactly once. Its Change event
-    /// clears a stale error; Enter confirms, matching the legacy
-    /// text-input submit.
+    /// Create the retained editor input exactly once. Its Change event clears a stale error; Enter
+    /// confirms, matching the legacy text-input submit.
     fn ensure_series_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.series_input.is_some() {
             return;
@@ -1099,8 +1017,8 @@ impl HomeView {
         }
     }
 
-    /// Reveal a project path in the file manager (context-menu
-    /// action). Spawn failures surface as error notifications.
+    /// Reveal a project path in the file manager (context-menu action). Spawn failures surface as
+    /// error notifications.
     pub(crate) fn reveal_project(
         &mut self,
         path: &SharedString,
@@ -1119,8 +1037,8 @@ impl HomeView {
         }
     }
 
-    /// Copy a project path to the clipboard (context-menu
-    /// action), confirmed through the Root notifications.
+    /// Copy a project path to the clipboard (context-menu action), confirmed through the Root
+    /// notifications.
     pub(crate) fn copy_project_path(
         &mut self,
         path: &SharedString,
@@ -1131,9 +1049,8 @@ impl HomeView {
         window.push_notification(Notification::success("Path copied"), cx);
     }
 
-    /// Move keyboard focus one traversal step and apply the
-    /// resolved stop. Window-free (the window focus sync lives
-    /// in `handle_home_key`) so entity tests drive the model.
+    /// Move keyboard focus one traversal step and apply the resolved stop. Window-free (the window
+    /// focus sync lives in `handle_home_key`) so entity tests drive the model.
     pub(crate) fn move_keyboard_focus(&mut self, movement: FocusMove, cx: &mut Context<Self>) {
         let rows = self.snapshot.visible_rows(&self.selection);
         let stops = focus_stops(&self.snapshot, self.series_collapsed, &rows);
@@ -1145,11 +1062,10 @@ impl HomeView {
         self.apply_focus_target(target, cx);
     }
 
-    /// Apply one focus stop: move the keyboard target and the
-    /// selection it implies (sidebar stops select their filter,
-    /// row stops select their project and scroll it into view),
-    /// notifying exactly once when anything changed. The Series
-    /// group stop moves focus only; Enter toggles it.
+    /// Apply one focus stop: move the keyboard target and the selection it implies (sidebar stops
+    /// select their filter, row stops select their project and scroll it into view), notifying
+    /// exactly once when anything changed. The Series group stop moves focus only; Enter toggles
+    /// it.
     fn apply_focus_target(&mut self, target: HomeFocusTarget, cx: &mut Context<Self>) {
         let mut changed = self.set_focus_target(Some(target.clone()));
         match target {
@@ -1173,9 +1089,8 @@ impl HomeView {
         }
     }
 
-    /// Point real window focus at the current target: the row's
-    /// own handle for a project stop, the retained root handle
-    /// for every sidebar stop.
+    /// Point real window focus at the current target: the row's own handle for a project stop, the
+    /// retained root handle for every sidebar stop.
     fn sync_keyboard_focus(&mut self, window: &mut Window, cx: &mut App) {
         match self.focus_target.clone() {
             Some(HomeFocusTarget::Project(path)) => {
@@ -1185,11 +1100,9 @@ impl HomeView {
         }
     }
 
-    /// Whether Home's own keyboard model currently holds window
-    /// focus (the root handle or any row handle). Enter/Space
-    /// activation is gated on this so a focused kit button
-    /// (New Project, the series chevron) keeps its native
-    /// activation instead of also opening a stale row focus.
+    /// Whether Home's own keyboard model currently holds window focus (the root handle or any row
+    /// handle). Enter/Space activation is gated on this so a focused kit button (New Project, the
+    /// series chevron) keeps its native activation instead of also opening a stale row focus.
     fn keyboard_focus_active(&self, window: &Window) -> bool {
         self.focus_handle.is_focused(window)
             || self
@@ -1198,11 +1111,9 @@ impl HomeView {
                 .any(|handle| handle.is_focused(window))
     }
 
-    /// Whether Home's traversal model may consume this window's keys:
-    /// its root, a row, or the tracked New Project button. The Series
-    /// cell's combobox/search and the inline editor input are outside
-    /// the model, so arrow/Home/End handling must not steal them
-    /// (HM-01, #333).
+    /// Whether Home's traversal model may consume this window's keys: its root, a row, or the
+    /// tracked New Project button. The Series cell's combobox/search and the inline editor input
+    /// are outside the model, so arrow/Home/End handling must not steal them (HM-01, #333).
     fn home_keyboard_active(&self, window: &Window) -> bool {
         self.keyboard_focus_active(window) || self.new_project_focus.is_focused(window)
     }
@@ -1217,10 +1128,9 @@ impl HomeView {
         }
     }
 
-    /// Activate the focused stop: sidebar stops select (already
-    /// applied by traversal, so this is a no-op re-select),
-    /// the group stop toggles collapse, a row stop opens. With
-    /// no stop yet, Enter opens the mouse-selected row.
+    /// Activate the focused stop: sidebar stops select (already applied by traversal, so this is a
+    /// no-op re-select), the group stop toggles collapse, a row stop opens. With no stop yet, Enter
+    /// opens the mouse-selected row.
     fn activate_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.focus_target.clone() {
             Some(HomeFocusTarget::Recent) => self.select_recent(cx),
@@ -1237,14 +1147,11 @@ impl HomeView {
         }
     }
 
-    /// Key handling for the whole Home surface (bubbling from
-    /// whichever descendant holds focus): Down/Up/Home/End walk
-    /// the unified stops, Left returns to the selection stop,
-    /// Right jumps to the first row, and Enter/Space activate
-    /// the focused stop while Home holds keyboard focus.
-    /// Arrows are handled even when a kit button holds focus
-    /// (buttons do not consume them); repeats are welcome, so
-    /// holding Down keeps walking the list.
+    /// Key handling for the whole Home surface (bubbling from whichever descendant holds focus):
+    /// Down/Up/Home/End walk the unified stops, Left returns to the selection stop, Right jumps to
+    /// the first row, and Enter/Space activate the focused stop while Home holds keyboard focus.
+    /// Arrows are handled even when a kit button holds focus (buttons do not consume them); repeats
+    /// are welcome, so holding Down keeps walking the list.
     pub(crate) fn handle_home_key(
         &mut self,
         event: &KeyDownEvent,
@@ -1287,19 +1194,16 @@ impl HomeView {
             _ => {}
         }
     }
-    /// New Project intent (#251): report the request to the shell,
-    /// which owns the retained `NewProjectDialog`, opens it with
-    /// this button's focus handle as the invoking control, and
-    /// runs the create flow. No dialog state or project creation
-    /// lives in Home.
+    /// New Project intent (#251): report the request to the shell, which owns the retained
+    /// `NewProjectDialog`, opens it with this button's focus handle as the invoking control, and
+    /// runs the create flow. No dialog state or project creation lives in Home.
     fn request_new_project(&mut self, cx: &mut Context<Self>) {
         cx.emit(HomeEvent::NewProject);
     }
 
-    /// Open Project footer action and Ctrl+O seam (issue #252): pick
-    /// an `.mmtl` on the foreground executor, then route the result
-    /// through the same window-free open path the rows use. Cancelling
-    /// the picker is a no-op.
+    /// Open Project footer action and Ctrl+O seam (issue #252): pick an `.mmtl` on the foreground
+    /// executor, then route the result through the same window-free open path the rows use.
+    /// Cancelling the picker is a no-op.
     pub(crate) fn request_open_project(&mut self, cx: &mut Context<Self>) {
         let picker = self.project_picker.clone();
         self._open_project_task = Some(cx.spawn(async move |this, cx| {
@@ -1312,11 +1216,10 @@ impl HomeView {
         }));
     }
 
-    /// Apply one path returned by the Open Project picker (the
-    /// post-dialog half of `request_open_project`): the existing open
-    /// path emits `HomeEvent::OpenProject`, which the shell routes
-    /// through `open_document_path` as a new document tab. Window-free
-    /// so tests drive the exact picker-result route.
+    /// Apply one path returned by the Open Project picker (the post-dialog half of
+    /// `request_open_project`): the existing open path emits `HomeEvent::OpenProject`, which the
+    /// shell routes through `open_document_path` as a new document tab. Window-free so tests drive
+    /// the exact picker-result route.
     pub(crate) fn open_picked_project_path(
         &mut self,
         path: PathBuf,
@@ -1326,15 +1229,14 @@ impl HomeView {
         self.open_project_path(&path, cx)
     }
 
-    /// Settings footer action: the shell owns the dialog, so Home only
-    /// reports the semantic request (same seam as OpenProject).
+    /// Settings footer action: the shell owns the dialog, so Home only reports the semantic request
+    /// (same seam as OpenProject).
     fn request_settings(&mut self, cx: &mut Context<Self>) {
         cx.emit(HomeEvent::OpenSettings);
     }
 
-    /// Inline new-series editor shown under the creating row (legacy
-    /// `home_series_editor`): label, the retained name input, Add and
-    /// Cancel, and any validation error below. Value-like element;
+    /// Inline new-series editor shown under the creating row (legacy `home_series_editor`): label,
+    /// the retained name input, Add and Cancel, and any validation error below. Value-like element;
     /// HomeView owns the input entity and every piece of state.
     fn render_series_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(input) = self.series_input.clone() else {
@@ -1723,17 +1625,15 @@ mod tests {
     };
     use crate::shell::theme::{panel_bg, panel_hover, panel_pressed};
 
-    /// Click the center of a debug-selector target (the settings tests'
-    /// helper shape).
+    /// Click the center of a debug-selector target (the settings tests' helper shape).
     fn click_selector(cx: &mut VisualTestContext, selector: &'static str) {
         let bounds = cx.debug_bounds(selector).expect("click target is drawn");
         cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
     }
 
-    /// The topmost non-transparent fill painted at a debug target's
-    /// bounds (the shell tests' DL-02 read): proves the visible surface
-    /// of a control without rasterizing the frame.
+    /// The topmost non-transparent fill painted at a debug target's bounds (the shell tests' DL-02
+    /// read): proves the visible surface of a control without rasterizing the frame.
     fn painted_fill(cx: &mut VisualTestContext, selector: &'static str) -> gpui_kit::Background {
         let bounds = cx.debug_bounds(selector).expect("fill target is drawn");
         cx.update(|window, _cx| {
@@ -1748,8 +1648,8 @@ mod tests {
         })
     }
 
-    /// Assert the four insets between an outer element and its
-    /// content are all `expected` (the HM-04 rhythm gates).
+    /// Assert the four insets between an outer element and its content are all `expected` (the
+    /// HM-04 rhythm gates).
     fn assert_padding(
         outer: gpui_kit::Bounds<gpui_kit::Pixels>,
         inner: gpui_kit::Bounds<gpui_kit::Pixels>,
@@ -1777,8 +1677,7 @@ mod tests {
         }
     }
 
-    /// Assert a scrollbar overlay covers its scroll viewport exactly
-    /// (the HM-05 visual gate).
+    /// Assert a scrollbar overlay covers its scroll viewport exactly (the HM-05 visual gate).
     fn assert_scrollbar_overlays(
         viewport: gpui_kit::Bounds<gpui_kit::Pixels>,
         bar: gpui_kit::Bounds<gpui_kit::Pixels>,
@@ -1886,8 +1785,8 @@ mod tests {
         assert!(HomeSnapshot::default().series_names().is_empty());
     }
 
-    /// New Project duplicate-name input (#251): stems from both
-    /// recents and the series index, deduplicated case-insensitively.
+    /// New Project duplicate-name input (#251): stems from both recents and the series index,
+    /// deduplicated case-insensitively.
     #[test]
     fn project_names_are_file_stems_deduplicated() {
         assert_eq!(
@@ -1913,11 +1812,10 @@ mod tests {
         );
     }
 
-    /// Snapshot refresh and stable path identity (acceptance): an
-    /// identical snapshot is a no-op, a reordered snapshot keeps the
-    /// selected path selected (identity is the path, not the index),
-    /// a series filter whose series vanished falls back to Recent,
-    /// and a selected path that disappears is cleared.
+    /// Snapshot refresh and stable path identity (acceptance): an identical snapshot is a no-op, a
+    /// reordered snapshot keeps the selected path selected (identity is the path, not the index), a
+    /// series filter whose series vanished falls back to Recent, and a selected path that
+    /// disappears is cleared.
     #[gpui_kit::test]
     fn snapshot_refresh_reconciles_selection_by_path(cx: &mut TestAppContext) {
         let view = cx.new(|cx| HomeView::with_snapshot(sample_snapshot(), cx));
@@ -2011,11 +1909,10 @@ mod tests {
         cx.update(|window, cx| window.render_frame(cx));
     }
 
-    /// HM-02 visual gate: the footer CTA stack rests on the card's
-    /// PANEL_BG and only brightens on hover. Iced's panel button maps
-    /// Active to PANEL_BG, Hovered to the raised fill and Pressed to
-    /// the pressed fill (`ui/src/panel/mod.rs:32-35`); the port painted
-    /// the hover fill at rest, leaving New/Open and the gear lit.
+    /// HM-02 visual gate: the footer CTA stack rests on the card's PANEL_BG and only brightens on
+    /// hover. Iced's panel button maps Active to PANEL_BG, Hovered to the raised fill and Pressed
+    /// to the pressed fill (`ui/src/panel/mod.rs:32-35`); the port painted the hover fill at rest,
+    /// leaving New/Open and the gear lit.
     #[gpui_kit::test]
     fn footer_cta_rest_fill_matches_the_card_and_hover_brightens(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -2051,10 +1948,9 @@ mod tests {
         );
     }
 
-    /// HM-03 visual gate: a long series name ellipsizes to one line
-    /// instead of wrapping. Iced wraps the name in
-    /// `EllipsisText::max_lines(1)` (`ui/src/home.rs:81`); the port's
-    /// bare label wrapped inside the fixed-width card and grew the row.
+    /// HM-03 visual gate: a long series name ellipsizes to one line instead of wrapping. Iced wraps
+    /// the name in `EllipsisText::max_lines(1)` (`ui/src/home.rs:81`); the port's bare label
+    /// wrapped inside the fixed-width card and grew the row.
     #[gpui_kit::test]
     fn long_series_name_ellipsizes_to_one_line(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -2087,18 +1983,15 @@ mod tests {
         );
     }
 
-    /// HM-04 visual gate: the port flattened the Iced row/nav
-    /// rhythm. Nav items pad 10 on all sides and paint the pressed
-    /// fill while down (`ui/src/home.rs:125`;
-    /// `ui/src/panel/mod.rs:32-35`), the Series group header pads 8
-    /// (`ui/src/home.rs:438`), the table header pads 12
-    /// (`ui/src/home.rs:624`), the Name cell runs at 13px inside the
-    /// 12px table (`ui/src/home.rs:340`), and the shell insets Home
-    /// by the 10px `OUTER_PADDING` on top of the card's 16px
-    /// (`ui/src/shell/mod.rs:22`; `ui/src/layout.rs:31`).
+    /// HM-04 visual gate: the port flattened the Iced row/nav rhythm. Nav items pad 10 on all sides
+    /// and paint the pressed fill while down (`ui/src/home.rs:125`; `ui/src/panel/mod.rs:32-35`),
+    /// the Series group header pads 8 (`ui/src/home.rs:438`), the table header pads 12
+    /// (`ui/src/home.rs:624`), the Name cell runs at 13px inside the 12px table
+    /// (`ui/src/home.rs:340`), and the shell insets Home by the 10px `OUTER_PADDING` on top of the
+    /// card's 16px (`ui/src/shell/mod.rs:22`; `ui/src/layout.rs:31`).
     ///
-    /// Every value is read from layout bounds and painted quads, so
-    /// a drift fails without rasterizing.
+    /// Every value is read from layout bounds and painted quads, so a drift fails without
+    /// rasterizing.
     #[gpui_kit::test]
     fn home_nav_and_row_rhythm_matches_legacy(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -2205,13 +2098,11 @@ mod tests {
         );
     }
 
-    /// HM-05 visual gate: the project list and the sidebar nav keep a
-    /// visible scrollbar. Iced wrapped both in an embedded scrollable
-    /// (`ui/src/home.rs:455,552`; `ui/src/scroll.rs:13-25`), so a
-    /// scrolling column always showed its bar; the port left bare
-    /// `overflow_y_scroll` viewports. Each retained handle now carries
-    /// a kit scrollbar overlay pinned to its viewport, and the wheel
-    /// still scrolls the content beneath it while the bar stays put.
+    /// HM-05 visual gate: the project list and the sidebar nav keep a visible scrollbar. Iced
+    /// wrapped both in an embedded scrollable (`ui/src/home.rs:455,552`; `ui/src/scroll.rs:13-25`),
+    /// so a scrolling column always showed its bar; the port left bare `overflow_y_scroll`
+    /// viewports. Each retained handle now carries a kit scrollbar overlay pinned to its viewport,
+    /// and the wheel still scrolls the content beneath it while the bar stays put.
     #[gpui_kit::test]
     fn home_list_and_sidebar_overlay_vertical_scrollbars(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -2293,9 +2184,8 @@ mod tests {
         assert_scrollbar_overlays(nav, nav_bar_after, "sidebar nav while scrolling");
     }
 
-    /// TH-01 zoom gate: the sidebar card and the table header are
-    /// rem-based, so a 24px base font doubles both instead of leaving
-    /// fixed columns/text beside rem row heights.
+    /// TH-01 zoom gate: the sidebar card and the table header are rem-based, so a 24px base font
+    /// doubles both instead of leaving fixed columns/text beside rem row heights.
     #[gpui_kit::test]
     fn home_geometry_tracks_rem_zoom(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -2330,10 +2220,9 @@ mod tests {
             "header height should double with its text: {wide_header} vs {narrow_header}"
         );
     }
-    /// Keyboard traversal (#105 acceptance): arrows walk the
-    /// unified stops - Recent, the Series group header, each
-    /// series filter, then that filter's rows - applying each
-    /// stop, and clamp at the last row instead of wrapping.
+    /// Keyboard traversal (#105 acceptance): arrows walk the unified stops - Recent, the Series
+    /// group header, each series filter, then that filter's rows - applying each stop, and clamp at
+    /// the last row instead of wrapping.
     #[gpui_kit::test]
     fn keyboard_traversal_walks_sidebar_then_rows(cx: &mut TestAppContext) {
         let view = cx.new(|cx| HomeView::with_snapshot(sample_snapshot(), cx));
@@ -2388,9 +2277,8 @@ mod tests {
         );
     }
 
-    /// Open (#105 acceptance): an existing file emits
-    /// `HomeEvent::OpenProject` exactly once and selects; a
-    /// missing path emits nothing.
+    /// Open (#105 acceptance): an existing file emits `HomeEvent::OpenProject` exactly once and
+    /// selects; a missing path emits nothing.
     #[gpui_kit::test]
     fn open_emits_only_for_existing_files(cx: &mut TestAppContext) {
         let dir =
@@ -2436,9 +2324,8 @@ mod tests {
         let _ = std::fs::remove_dir(&dir);
     }
 
-    /// Issue #252: Ctrl+O from Home dispatches the shared
-    /// `OpenProject` Action through the Home key context, runs the
-    /// picker, and routes the picked path through the one open path
+    /// Issue #252: Ctrl+O from Home dispatches the shared `OpenProject` Action through the Home key
+    /// context, runs the picker, and routes the picked path through the one open path
     /// (`HomeEvent::OpenProject`) instead of an editor model.
     #[gpui_kit::test]
     fn ctrl_o_from_home_runs_picker_and_emits_open_project(cx: &mut TestAppContext) {
@@ -2489,9 +2376,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Removal core (#105): applying a removal drops the path
-    /// from both lists and reconciles a selection/focus that
-    /// pointed at it, without touching the settings store.
+    /// Removal core (#105): applying a removal drops the path from both lists and reconciles a
+    /// selection/focus that pointed at it, without touching the settings store.
     #[gpui_kit::test]
     fn remove_path_local_reconciles_selection_and_focus(cx: &mut TestAppContext) {
         let view = cx.new(|cx| HomeView::with_snapshot(sample_snapshot(), cx));
@@ -2528,11 +2414,9 @@ mod tests {
         assert!(!changed);
     }
 
-    /// Failed loads are recoverable (#105 states): entering
-    /// `Failed` and retrying reloads in the background and
-    /// settles back to `Ready` (the reload reads the real
-    /// store, so only the state - not the sample rows - is
-    /// asserted after the flight).
+    /// Failed loads are recoverable (#105 states): entering `Failed` and retrying reloads in the
+    /// background and settles back to `Ready` (the reload reads the real store, so only the state -
+    /// not the sample rows - is asserted after the flight).
     #[gpui_kit::test]
     fn retry_after_a_failed_load_recovers_to_ready(cx: &mut TestAppContext) {
         let view = cx.new(|cx| HomeView::with_snapshot(sample_snapshot(), cx));
@@ -2545,10 +2429,9 @@ mod tests {
         assert!(view.read_with(cx, |home, _| home.list_state().is_ready()));
     }
 
-    /// Visual keyboard test (#105 acceptance: selection and
-    /// focus): real keystrokes from the focused root walk
-    /// Recent -> Series group -> B Series -> A Series -> its
-    /// first row, and GPUI window focus lands on that row's
+    /// Visual keyboard test (#105 acceptance: selection and focus): real keystrokes from the
+    /// focused root walk Recent -> Series group -> B Series
+    /// -> A Series -> its first row, and GPUI window focus lands on that row's
     /// own handle.
     #[gpui_kit::test]
     fn keyboard_selection_and_focus_are_visible_state(cx: &mut TestAppContext) {
@@ -2585,10 +2468,9 @@ mod tests {
         );
     }
 
-    /// Loading state (#105): with an empty snapshot the boot
-    /// `Loading` state renders its placeholder slot without
-    /// panicking (the populated stale-while-revalidate path is
-    /// the ordinary rows render).
+    /// Loading state (#105): with an empty snapshot the boot `Loading` state renders its
+    /// placeholder slot without panicking (the populated stale-while-revalidate path is the
+    /// ordinary rows render).
     #[gpui_kit::test]
     fn loading_state_renders_over_an_empty_snapshot(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -2601,9 +2483,8 @@ mod tests {
         assert!(view.read_with(cx, |home, _| home.list_state().is_loading()));
     }
 
-    /// HM-01 (#333) acceptance: the Series cell is the legacy
-    /// searchable dropdown. A real click opens it, typed search
-    /// narrows the options, Enter picks one, and Home applies the
+    /// HM-01 (#333) acceptance: the Series cell is the legacy searchable dropdown. A real click
+    /// opens it, typed search narrows the options, Enter picks one, and Home applies the
     /// reassignment and reports it to the shell.
     #[gpui_kit::test]
     fn series_cell_reassigns_the_row_from_home(cx: &mut TestAppContext) {
@@ -2652,9 +2533,9 @@ mod tests {
         assert_eq!(events.borrow()[0].1.as_deref(), Some("A Series"));
     }
 
-    /// HM-01 (#333): the dropdown footer opens the inline editor under
-    /// the row. A blank Add keeps it open with feedback; a named Add
-    /// creates the series, assigns the row, and closes the editor.
+    /// HM-01 (#333): the dropdown footer opens the inline editor under the row. A blank Add keeps
+    /// it open with feedback; a named Add creates the series, assigns the row, and closes the
+    /// editor.
     #[gpui_kit::test]
     fn series_footer_opens_the_inline_editor_and_creates_a_series(cx: &mut TestAppContext) {
         const ZETA_CELL: &str = "home-series-cell:C:/books/zeta.mmtl";

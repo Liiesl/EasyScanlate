@@ -1,9 +1,8 @@
 //! OCR settings tab (issue #112, plan sections 8.5 and 10.3).
 //!
-//! Serves the OCR navigation tab. This replaces the #110
-//! stub with the real controls for every OCR setting in
-//! the legacy Iced OCR card (ui/src/settings.rs
-//! 'ocr_tab_filtered'/'ocr_cards'), in legacy order:
+//! Serves the OCR navigation tab. This replaces the #110 stub with the real controls for every OCR
+//! setting in the legacy Iced OCR card (ui/src/settings.rs 'ocr_tab_filtered'/'ocr_cards'), in
+//! legacy order:
 //!
 //! | Legacy label | Settings field | Control |
 //! | --- | --- | --- |
@@ -15,82 +14,56 @@
 //! | Merge threshold | 'ocr_merge_threshold' | NumberInput |
 //! | Max side length | 'ocr_max_side_len' | NumberInput |
 //!
-//! Parity notes (checked against the settings crate and
-//! the legacy card; there are no other OCR fields):
+//! Parity notes (checked against the settings crate and the legacy card; there are no other OCR
+//! fields):
 //!
 //! - No provider/model, preprocessing toggle, or switch
-//!   fields exist in the legacy OCR card or in 'Settings'
-//!   for OCR -- language selects the recognition model
-//!   family internally (Korean dedicated model vs shared
-//!   multilingual PP-OCRv6 for Chinese/Japanese), and
-//!   model management is #117, not this tab. Nothing is
-//!   invented here for those scope words.
+//! fields exist in the legacy OCR card or in 'Settings' for OCR -- language selects the recognition
+//! model family internally (Korean dedicated model vs shared multilingual PP-OCRv6 for
+//! Chinese/Japanese), and model management is
+//! #117, not this tab. Nothing is invented here for those scope words.
 //! - The six numeric settings are persisted as raw
-//!   strings ('Settings' docs: half-typed values survive
-//!   editing). Per plan section 10.3 the NumberInput
-//!   component state holds the in-progress text instead,
-//!   and this tab parses on commit. The stored strings
-//!   stay strings, so defaults and values persisted by
-//!   the legacy UI round-trip through the engine parsers
-//!   exactly as before.
+//! strings ('Settings' docs: half-typed values survive editing). Per plan section 10.3 the
+//! NumberInput component state holds the in-progress text instead, and this tab parses on commit.
+//! The stored strings stay strings, so defaults and values persisted by the legacy UI round-trip
+//! through the engine parsers exactly as before.
 //! - Defaults (Settings::default): language Korean,
-//!   workers "2", text score "0.7", min height "10", max
-//!   height "100", merge "0.5", max side "2000". The
-//!   engine-parser fallbacks for unparseable stored
-//!   strings differ for two fields and are pinned in
-//!   tests: text score falls back to 0.5 (not the 0.7
-//!   default) and merge to 0.4 (not 0.5).
+//! workers "2", text score "0.7", min height "10", max height "100", merge "0.5", max side "2000".
+//! The engine-parser fallbacks for unparseable stored strings differ for two fields and are pinned
+//! in tests: text score falls back to 0.5 (not the 0.7 default) and merge to 0.4 (not 0.5).
 //!
-//! Commit semantics (Blur or Enter in a number field;
-//! Confirm for the language select):
+//! Commit semantics (Blur or Enter in a number field; Confirm for the language select):
 //!
 //! - Parse with the same types as the legacy engine
-//!   parsers (usize workers, f32 score/heights/merge,
-//!   u32 max side), trimmed.
+//! parsers (usize workers, f32 score/heights/merge, u32 max side), trimmed.
 //! - Clamp to the documented/engine bounds the parsers
-//!   already apply: workers >= 1 ('.max(1)' at use),
-//!   heights >= 0 (bbox filter), merge 0.0..=2.0
-//!   ('MergeConfig::from_threshold' clamp), text score
-//!   0.0..=1.0 (the range documented on the settings
-//!   field and in the legacy helper text). Unbounded
-//!   above otherwise; no tighter invented ranges.
+//! already apply: workers >= 1 ('.max(1)' at use), heights >= 0 (bbox filter), merge 0.0..=2.0
+//! ('MergeConfig::from_threshold' clamp), text score 0.0..=1.0 (the range documented on the
+//! settings field and in the legacy helper text). Unbounded above otherwise; no tighter invented
+//! ranges.
 //! - Persist the canonical string through the
-//!   shell-owned 'Entity<SettingsState>' exactly once
-//!   per changed commit ('SettingsState::update'
-//!   writes through the store, bumps the revision, and
-//!   notifies/emits once; #119 later formalizes this
-//!   local write path). A commit that changes nothing
-//!   writes nothing and notifies nothing.
+//! shell-owned 'Entity<SettingsState>' exactly once per changed commit ('SettingsState::update'
+//! writes through the store, bumps the revision, and notifies/emits once; #119 later formalizes
+//! this local write path). A commit that changes nothing writes nothing and notifies nothing.
 //! - Unparseable text (empty mid-edit, "2.5" for
-//!   workers, a non-finite float) writes nothing and
-//!   reverts the field display to the persisted value.
-//!   Legacy wrote every keystroke raw and let the
-//!   engine fall back at OCR start; the visible revert
-//!   is the deliberate plan-section-10.3 deviation.
+//! workers, a non-finite float) writes nothing and reverts the field display to the persisted
+//! value. Legacy wrote every keystroke raw and let the engine fall back at OCR start; the visible
+//! revert is the deliberate plan-section-10.3 deviation.
 //!
-//! Build feature gate (ST-16, #446): the tab asks the
-//! shared availability matrix (#267) whether this build
-//! links the OCR subsystem. With the `ocr` feature off
-//! (crates/app/Cargo.toml) -- the `test-ui` lean build --
-//! it renders the legacy card header/helper instead of
-//! the live fields: title "OCR Engine", subtitle "Not
-//! available in this build", and "This build was made
-//! without OCR support, so these settings are
-//! unavailable." The switch is the same FeatureSet the
-//! project commands gate on, not a second cfg check.
+//! Build feature gate (ST-16, #446): the tab asks the shared availability matrix (#267) whether
+//! this build links the OCR subsystem. With the `ocr` feature off (crates/app/Cargo.toml) -- the
+//! `test-ui` lean build -- it renders the legacy card header/helper instead of the live fields:
+//! title "OCR Engine", subtitle "Not available in this build", and "This build was made without OCR
+//! support, so these settings are unavailable." The switch is the same FeatureSet the project
+//! commands gate on, not a second cfg check.
 //!
-//! Ownership: 'OcrTab' is a retained entity owned by
-//! 'SettingsView' (constructed once there, like the
-//! search input and the New Project series picker), so
-//! the six 'InputState's and the 'SelectState' are
-//! created exactly once in 'new' from the persisted
-//! snapshot and survive re-renders, tab switches, and
-//! dialog reopen cycles. It holds only a clone of the
-//! shell-owned settings handle (ADR-0001 D7); it never
-//! reads the static store directly and never starts
-//! OCR. Its descriptors below are search metadata only
-//! (#302); the controls read and commit the persisted
-//! strings through the entity's parsers.
+//! Ownership: 'OcrTab' is a retained entity owned by 'SettingsView' (constructed once there, like
+//! the search input and the New Project series picker), so the six 'InputState's and the
+//! 'SelectState' are created exactly once in 'new' from the persisted snapshot and survive
+//! re-renders, tab switches, and dialog reopen cycles. It holds only a clone of the shell-owned
+//! settings handle (ADR-0001 D7); it never reads the static store directly and never starts OCR.
+//! Its descriptors below are search metadata only (#302); the controls read and commit the
+//! persisted strings through the entity's parsers.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
@@ -117,23 +90,18 @@ use crate::shell::theme::TEXT_LABEL;
 
 /// Tab heading (legacy card header).
 pub(crate) const TAB_TITLE: &str = "OCR";
-/// Card subtitle (legacy wording): edits apply on the
-/// next OCR run, never mid-run.
+/// Card subtitle (legacy wording): edits apply on the next OCR run, never mid-run.
 pub(crate) const TAB_SUBTITLE: &str = "Applies the next time you run OCR";
-/// Card subtitle in a build without the `ocr` feature
-/// (legacy `#[cfg(not(feature = "ocr"))]` card).
+/// Card subtitle in a build without the `ocr` feature (legacy `#[cfg(not(feature = "ocr"))]` card).
 pub(crate) const UNAVAILABLE_SUBTITLE: &str = "Not available in this build";
-/// Helper line in a build without the `ocr` feature
-/// (legacy wording verbatim).
+/// Helper line in a build without the `ocr` feature (legacy wording verbatim).
 pub(crate) const UNAVAILABLE_HELPER: &str =
     "This build was made without OCR support, so these settings are unavailable.";
 /// Debug selector for the unavailable helper line.
 pub(crate) const UNAVAILABLE_HELPER_SELECTOR: &str = "ocr-unavailable-helper";
 
-/// Width of the number/select controls (legacy fixed
-/// 80px text fields were narrow; the GPUI controls get
-/// a readable column). A named constant like the
-/// settings dialog sizes in view.rs.
+/// Width of the number/select controls (legacy fixed 80px text fields were narrow; the GPUI
+/// controls get a readable column). A named constant like the settings dialog sizes in view.rs.
 const CONTROL_WIDTH: Pixels = px(176.);
 /// Recognition languages in legacy pick-list order.
 const LANGUAGES: [OcrLanguage; 3] = [
@@ -142,11 +110,9 @@ const LANGUAGES: [OcrLanguage; 3] = [
     OcrLanguage::Japanese,
 ];
 
-/// One language dropdown option, mirroring the legacy
-/// 'OcrLanguage' pick list. A local wrapper because the
-/// orphan rules bar implementing the kit's
-/// 'SearchableListItem' for the settings crate's enum
-/// (series-picker precedent).
+/// One language dropdown option, mirroring the legacy 'OcrLanguage' pick list. A local wrapper
+/// because the orphan rules bar implementing the kit's 'SearchableListItem' for the settings
+/// crate's enum (series-picker precedent).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OcrLanguageOption {
     language: OcrLanguage,
@@ -176,10 +142,8 @@ fn language_row(language: OcrLanguage) -> usize {
     }
 }
 
-/// The six numeric OCR fields. The persisted
-/// representation stays the raw settings string; this
-/// enum is only the tab-local dispatch for reading,
-/// writing, stepping, and bounds.
+/// The six numeric OCR fields. The persisted representation stays the raw settings string; this
+/// enum is only the tab-local dispatch for reading, writing, stepping, and bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NumberField {
     /// 'ocr_workers' (usize at use, max(1)).
@@ -207,8 +171,8 @@ impl NumberField {
         Self::MaxSideLength,
     ];
 
-    /// The registry descriptor id this control edits
-    /// (search-filter gating, #355).
+    /// The registry descriptor id this control edits (search-filter gating,
+    /// #355).
     fn descriptor_id(self) -> &'static str {
         match self {
             Self::Workers => "ocr_workers",
@@ -244,9 +208,8 @@ impl NumberField {
         }
     }
 
-    /// Legacy placeholder text (the settings default for
-    /// the field; pinned against 'Settings::default()'
-    /// by the descriptor tests).
+    /// Legacy placeholder text (the settings default for the field; pinned against
+    /// 'Settings::default()' by the descriptor tests).
     fn placeholder(self) -> &'static str {
         match self {
             Self::Workers => "2",
@@ -258,9 +221,8 @@ impl NumberField {
         }
     }
 
-    /// Stepper increment for the NumberInput buttons and
-    /// arrow keys. Legacy text fields had no stepper;
-    /// these are the smallest useful UI steps per kind.
+    /// Stepper increment for the NumberInput buttons and arrow keys. Legacy text fields had no
+    /// stepper; these are the smallest useful UI steps per kind.
     fn step(self) -> f64 {
         match self {
             Self::Workers | Self::MinTextHeight | Self::MaxTextHeight => 1.0,
@@ -282,8 +244,7 @@ impl NumberField {
         }
     }
 
-    /// Upper commit/step bound (documented ranges only),
-    /// if any.
+    /// Upper commit/step bound (documented ranges only), if any.
     fn max(self) -> Option<f64> {
         match self {
             Self::Workers | Self::MinTextHeight | Self::MaxTextHeight | Self::MaxSideLength => None,
@@ -293,12 +254,10 @@ impl NumberField {
     }
 }
 
-/// Parse-on-commit for one numeric field: the trimmed
-/// text parsed with the legacy engine type and clamped
-/// to the field bounds, returned as the canonical
-/// string to persist. 'None' means unparseable (or
-/// non-finite): the caller writes nothing and reverts
-/// the display to the persisted value.
+/// Parse-on-commit for one numeric field: the trimmed text parsed with the legacy engine type and
+/// clamped to the field bounds, returned as the canonical string to persist. 'None' means
+/// unparseable (or non-finite): the caller writes nothing and reverts the display to the persisted
+/// value.
 fn resolve_commit(field: NumberField, raw: &str) -> Option<String> {
     let text = raw.trim();
     match field {
@@ -317,18 +276,16 @@ fn resolve_commit(field: NumberField, raw: &str) -> Option<String> {
     }
 }
 
-/// Parse a finite f32 (legacy float fields). Rejects
-/// "inf"/"NaN" spellings the parser would otherwise
-/// accept: the merge parser treats non-finite as its
-/// fallback and the other parsers would propagate it.
+/// Parse a finite f32 (legacy float fields). Rejects "inf"/"NaN" spellings the parser would
+/// otherwise accept: the merge parser treats non-finite as its fallback and the other parsers would
+/// propagate it.
 fn parse_finite(text: &str) -> Option<f32> {
     text.parse::<f32>().ok().filter(|value| value.is_finite())
 }
 
-/// Field descriptors owned by this tab, in legacy card
-/// order. Keyword lists carry the legacy
-/// 'matches_any' search terms verbatim (plus the field
-/// ids and labels, which the registry matches too).
+/// Field descriptors owned by this tab, in legacy card order. Keyword lists carry the legacy
+/// 'matches_any' search terms verbatim (plus the field ids and labels, which the registry matches
+/// too).
 pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
     FieldDescriptor {
         id: "ocr_language",
@@ -415,8 +372,7 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
     },
 ];
 
-/// Create one numeric field's retained InputState,
-/// seeded with its persisted string and configured
+/// Create one numeric field's retained InputState, seeded with its persisted string and configured
 /// with the field stepper/bounds.
 fn number_input(
     window: &mut Window,
@@ -439,18 +395,15 @@ fn number_input(
     })
 }
 
-/// Retained OCR tab entity: the language select, the
-/// six number inputs, and the settings handle they
-/// commit through. Created once by 'SettingsView';
-/// rendering only reads the handles.
+/// Retained OCR tab entity: the language select, the six number inputs, and the settings handle
+/// they commit through. Created once by 'SettingsView'; rendering only reads the handles.
 pub(crate) struct OcrTab {
     settings: Entity<SettingsState>,
-    /// This build's subsystem switches (#267). With `ocr`
-    /// off the render is the legacy "Not available in this
-    /// build" card, not the live fields (ST-16).
+    /// This build's subsystem switches (#267). With `ocr` off the render is the legacy "Not
+    /// available in this build" card, not the live fields (ST-16).
     features: FeatureSet,
-    /// Global-search filter (#355); `None` renders the full
-    /// tab body, `Some(query)` only the matching rows.
+    /// Global-search filter (#355); `None` renders the full tab body, `Some(query)` only the
+    /// matching rows.
     search_filter: Option<String>,
     language: Entity<LanguageSelectState>,
     workers: Entity<InputState>,
@@ -463,8 +416,7 @@ pub(crate) struct OcrTab {
 }
 
 impl OcrTab {
-    /// Create the tab once, seeding every control from
-    /// the current persisted settings snapshot (the
+    /// Create the tab once, seeding every control from the current persisted settings snapshot (the
     /// shell-owned entity is the only settings source).
     pub(crate) fn new(
         window: &mut Window,
@@ -558,32 +510,28 @@ impl OcrTab {
         }
     }
 
-    /// The shell-owned settings entity this tab commits
-    /// through.
+    /// The shell-owned settings entity this tab commits through.
     #[cfg(test)]
     pub(crate) fn settings(&self) -> &Entity<SettingsState> {
         &self.settings
     }
 
-    /// Apply the global-search filter (#355) before a render.
-    /// Notify-free by design: the owning SettingsView renders
-    /// this entity in the same frame.
+    /// Apply the global-search filter (#355) before a render. Notify-free by design: the owning
+    /// SettingsView renders this entity in the same frame.
     pub(crate) fn set_search_filter(&mut self, query: Option<String>) {
         self.search_filter = query;
     }
 
-    /// Replace the build switches. Production never calls
-    /// this (features are compile-time); tests use it to
-    /// render the `test-ui` lean build's unavailable card
-    /// in the default-feature CI run.
+    /// Replace the build switches. Production never calls this (features are compile-time); tests
+    /// use it to render the `test-ui` lean build's unavailable card in the default-feature CI run.
     #[cfg(test)]
     pub(crate) fn set_features(&mut self, features: FeatureSet, cx: &mut Context<Self>) {
         self.features = features;
         cx.notify();
     }
 
-    /// Whether the field `id` survives the active search
-    /// filter; without one every row stays visible.
+    /// Whether the field `id` survives the active search filter; without one every row stays
+    /// visible.
     fn search_matches(&self, id: &str) -> bool {
         match &self.search_filter {
             Some(query) => any_field_matches(&[id], query),
@@ -609,17 +557,15 @@ impl OcrTab {
         }
     }
 
-    /// The currently persisted raw string for 'field',
-    /// read fresh from the settings entity at commit
-    /// time (never a construction-time copy).
+    /// The currently persisted raw string for 'field', read fresh from the settings entity at
+    /// commit time (never a construction-time copy).
     fn persisted_number(&self, cx: &App, field: NumberField) -> String {
         field
             .persisted(self.settings.read(cx).settings())
             .to_string()
     }
 
-    /// Write one numeric field through the settings
-    /// entity (persist, revision bump, one notify/emit
+    /// Write one numeric field through the settings entity (persist, revision bump, one notify/emit
     /// inside 'SettingsState::update').
     fn write_number(
         &self,
@@ -632,10 +578,8 @@ impl OcrTab {
         })
     }
 
-    /// Set a number input's text without committing.
-    /// The resulting Change event is ignored by the
-    /// commit subscription (commits happen on
-    /// Blur/Enter only), so this cannot loop.
+    /// Set a number input's text without committing. The resulting Change event is ignored by the
+    /// commit subscription (commits happen on Blur/Enter only), so this cannot loop.
     fn set_input_text(
         &self,
         input: &Entity<InputState>,
@@ -647,11 +591,9 @@ impl OcrTab {
         input.update(cx, |state, cx| state.set_value(text, window, cx));
     }
 
-    /// Commit one numeric field (Blur/Enter handler and
-    /// the test seam): parse and clamp the in-progress
-    /// text, persist a changed value exactly once, and
-    /// normalize the display to the canonical (or, when
-    /// unparseable, reverted persisted) string.
+    /// Commit one numeric field (Blur/Enter handler and the test seam): parse and clamp the
+    /// in-progress text, persist a changed value exactly once, and normalize the display to the
+    /// canonical (or, when unparseable, reverted persisted) string.
     pub(crate) fn commit_field(
         &mut self,
         field: NumberField,
@@ -690,10 +632,8 @@ impl OcrTab {
         }
     }
 
-    /// Select a recognition language (Confirm handler
-    /// and the test seam): sync the select, then persist
-    /// through the settings entity exactly once when
-    /// the value actually changes.
+    /// Select a recognition language (Confirm handler and the test seam): sync the select, then
+    /// persist through the settings entity exactly once when the value actually changes.
     pub(crate) fn select_language(
         &mut self,
         language: OcrLanguage,
@@ -719,8 +659,8 @@ impl OcrTab {
         }
     }
 
-    /// Language row: the legacy 160px label column, then
-    /// the select, with the helper line underneath (ST-16).
+    /// Language row: the legacy 160px label column, then the select, with the helper line
+    /// underneath (ST-16).
     fn render_language_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         field_row(
             "ocr_language",
@@ -733,8 +673,7 @@ impl OcrTab {
         )
     }
 
-    /// One numeric row: label + helper (legacy copy)
-    /// with the NumberInput on the right.
+    /// One numeric row: label + helper (legacy copy) with the NumberInput on the right.
     fn render_number_row(&self, field: NumberField, cx: &mut Context<Self>) -> impl IntoElement {
         let (label, helper) = match field {
             NumberField::Workers => (
@@ -774,11 +713,9 @@ impl OcrTab {
     }
 }
 
-/// One OCR form row: the shared form spine (visual parity ST-08,
-/// `form::field_row`) with the legacy 176px control column and its
-/// 11px helper line underneath. ST-16 restored the spine inside
-/// OCR; the shared module now owns the 160px column, 12px label,
-/// 8px gap and 11px helper for every tab.
+/// One OCR form row: the shared form spine (visual parity ST-08, `form::field_row`) with the legacy
+/// 176px control column and its 11px helper line underneath. ST-16 restored the spine inside OCR;
+/// the shared module now owns the 160px column, 12px label, 8px gap and 11px helper for every tab.
 fn field_row(
     id: &'static str,
     label: &'static str,
@@ -1246,8 +1183,8 @@ mod tests {
         assert_eq!(persisted(vcx, &settings).ocr_language, OcrLanguage::Korean);
     }
 
-    /// ST-16 (#446): the rows keep Iced's form spine -- a fixed
-    /// 160px label column with the control immediately after it
+    /// ST-16 (#446): the rows keep Iced's form spine -- a fixed 160px label column with the control
+    /// immediately after it
     /// -- instead of a `flex_1` label and a far-right 176px
     /// control (ui/src/settings.rs:408-416).
     #[gpui_kit::test]
@@ -1291,9 +1228,8 @@ mod tests {
         }
     }
 
-    /// ST-16 (#446): an OCR-off build draws the legacy
-    /// "Not available in this build" card and no live rows; the
-    /// normal build draws the rows and no placeholder.
+    /// ST-16 (#446): an OCR-off build draws the legacy "Not available in this build" card and no
+    /// live rows; the normal build draws the rows and no placeholder.
     #[gpui_kit::test]
     fn ocr_off_build_draws_the_legacy_unavailable_card(cx: &mut TestAppContext) {
         let (tab, _settings, vcx) = setup(cx, Settings::default());

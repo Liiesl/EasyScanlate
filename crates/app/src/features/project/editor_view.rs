@@ -1,62 +1,44 @@
-//! ProjectEditor: the three-pane Dock editor skeleton
-//! (issue #120, plan sections 3.1, 4.2 and 8.1; ADR-0001 D4).
+//! ProjectEditor: the three-pane Dock editor skeleton (issue #120, plan sections 3.1, 4.2 and 8.1;
+//! ADR-0001 D4).
 //!
-//! ProjectEditor is the retained Render entity that owns one
-//! Entity<ProjectModel> handle and the editor's whole
-//! gpui-component Dock (ADR-0001: Dock now, not Resizable
-//! splits and no pane_grid). The Dock is itself an entity
-//! (DockArea wearing DockSkin); the editor composes it, cites
-//! the default three-pane arrangement from layout.rs, and
-//! keeps the last serialized DockAreaState snapshot so the
-//! layout can be persisted and restored.
+//! ProjectEditor is the retained Render entity that owns one Entity<ProjectModel> handle and the
+//! editor's whole gpui-component Dock (ADR-0001: Dock now, not Resizable splits and no pane_grid).
+//! The Dock is itself an entity (DockArea wearing DockSkin); the editor composes it, cites the
+//! default three-pane arrangement from layout.rs, and keeps the last serialized DockAreaState
+//! snapshot so the layout can be persisted and restored.
 //!
-//! Panels: all four are real retained entities - Results
-//! (P4-06), Styling (P4-08), Layers (P4-10) and Viewer
-//! (Phase 5, #136). Every panel implements BasePanel
-//! (stable persisted panel_name) plus the component Panel
-//! (tab title), so a layout saved by any build restores
-//! into the same entity types and names. Panel-local state stays on the
-//! panels (plan section 4.2 anti-god-entity guardrail); the
-//! editor keeps only cross-cutting handles: the model, the
-//! dock area, the four panel entities and the serialized
-//! state cache. Panels observe the shared ProjectModel
-//! themselves and redraw from it.
+//! Panels: all four are real retained entities - Results (P4-06), Styling (P4-08), Layers (P4-10)
+//! and Viewer (Phase 5, #136). Every panel implements BasePanel (stable persisted panel_name) plus
+//! the component Panel (tab title), so a layout saved by any build restores into the same entity
+//! types and names. Panel-local state stays on the panels (plan section 4.2 anti-god-entity
+//! guardrail); the editor keeps only cross-cutting handles: the model, the dock area, the four
+//! panel entities and the serialized state cache. Panels observe the shared ProjectModel themselves
+//! and redraw from it.
 //!
-//! Persistence seam: every panel name is registered with
-//! register_panel before any load, through factories that
-//! rebuild the panel bound to this editor's model handle
-//! (the global registry is overwritten per editor
-//! construction; loading happens synchronously inside that
-//! construction or inside restore_dock_state, which
-//! re-registers first, so a restored panel can never bind to
-//! another editor's model). Factories also record the
-//! entities they build, so the editor's retained panel
-//! handles are refreshed to the restored panels after a
-//! load. dump_dock_state / restore_dock_state are the
-//! serialize seam; dock_layout.rs writes the snapshot per
-//! project (debounced after DockEvent::LayoutChanged, per the
-//! Dock guide) under the settings config dir and restores it
-//! when the model records an existing .mmtl path. The state's
-//! schema version is checked on restore; a mismatch or an
-//! unreadable file leaves the default arrangement.
+//! Persistence seam: every panel name is registered with register_panel before any load, through
+//! factories that rebuild the panel bound to this editor's model handle (the global registry is
+//! overwritten per editor construction; loading happens synchronously inside that construction or
+//! inside restore_dock_state, which re-registers first, so a restored panel can never bind to
+//! another editor's model). Factories also record the entities they build, so the editor's retained
+//! panel handles are refreshed to the restored panels after a load. dump_dock_state /
+//! restore_dock_state are the serialize seam; dock_layout.rs writes the snapshot per project
+//! (debounced after DockEvent::LayoutChanged, per the Dock guide) under the settings config dir and
+//! restores it when the model records an existing .mmtl path. The state's schema version is checked
+//! on restore; a mismatch or an unreadable file leaves the default arrangement.
 //!
 //! The Viewer panel body replaced in place by issue
 //! #132 (static PageList over the basic PageCache) is
-//! superseded by the Phase 5 viewer skeleton (#136):
-//! ViewerPanel now hosts the custom ViewerElement over
-//! the same cache, with PageList retained as the
-//! model/cache sync seam behind it.
+//! superseded by the Phase 5 viewer skeleton (#136): ViewerPanel now hosts the custom ViewerElement
+//! over the same cache, with PageList retained as the model/cache sync seam behind it.
 //!
-//! Commands (P4-05, #124): commands.rs owns the editor Actions,
-//! key bindings and the enabled-state policy; this entity owns
-//! the cross-cutting coordination state they mutate (focus
-//! handle, selection, view toggles/modes, manual mode) and
-//! wires the handlers onto its key_context region in render.
+//! Commands (P4-05, #124): commands.rs owns the editor Actions, key bindings and the enabled-state
+//! policy; this entity owns the cross-cutting coordination state they mutate (focus handle,
+//! selection, view toggles/modes, manual mode) and wires the handlers onto its key_context region
+//! in render.
 //!
-//! Integration landed after the skeleton: real panel content,
-//! viewer scroll/hitboxes/overlays, engine runs (#250) and the
-//! rail Settings-button shell wiring (#264). Nothing in this
-//! module touches the legacy Iced tree.
+//! Integration landed after the skeleton: real panel content, viewer scroll/hitboxes/overlays,
+//! engine runs (#250) and the rail Settings-button shell wiring (#264). Nothing in this module
+//! touches the legacy Iced tree.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -146,31 +128,27 @@ use super::viewer::{
     manual_banner::MANUAL_BANNER_INSET,
 };
 
-/// DockArea id recorded in serialized layouts (the host's own
-/// persistence key; never rename without a schema bump).
+/// DockArea id recorded in serialized layouts (the host's own persistence key; never rename without
+/// a schema bump).
 pub(crate) const DOCK_AREA_ID: &str = "project-editor-dock";
 
-/// Serialized DockAreaState schema version written by this
-/// editor. Bump when the panel set or the arrangement shape
-/// changes incompatibly; restore refuses other versions and
-/// installs the default arrangement instead.
+/// Serialized DockAreaState schema version written by this editor. Bump when the panel set or the
+/// arrangement shape changes incompatibly; restore refuses other versions and installs the default
+/// arrangement instead.
 pub(crate) const DOCK_SCHEMA_VERSION: usize = 1;
 
-/// Quiet period between the last Dock layout change and the
-/// per-project snapshot write. A drag or resize emits a burst
-/// of LayoutChanged events; only the settled layout reaches
-/// disk.
+/// Quiet period between the last Dock layout change and the per-project snapshot write. A drag or
+/// resize emits a burst of LayoutChanged events; only the settled layout reaches disk.
 const DOCK_LAYOUT_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
 
-/// Horizontal chrome the editor lays out left of the Dock (ED-01): the
-/// rail's 6px outer inset, its fixed 36px width and the 12px gutter
-/// before the right column (Iced `GAP`). The default layout resolves its
-/// ratios against the Dock space that remains.
+/// Horizontal chrome the editor lays out left of the Dock (ED-01): the rail's 6px outer inset, its
+/// fixed 36px width and the 12px gutter before the right column (Iced `GAP`). The default layout
+/// resolves its ratios against the Dock space that remains.
 const DOCK_LEFT_CHROME: f32 =
     super::panels::EDITOR_CARD_MARGIN + super::toolbar::TOOL_RAIL_WIDTH + super::panels::EDITOR_GAP;
 
-/// Vertical chrome above the Dock (ED-01): the actions row's 6px top
-/// inset, its 30px height and the 6px gap to the first card row.
+/// Vertical chrome above the Dock (ED-01): the actions row's 6px top inset, its 30px height and the
+/// 6px gap to the first card row.
 const DOCK_TOP_CHROME: f32 = super::panels::EDITOR_CARD_MARGIN
     + super::panels::ACTIONS_ROW_HEIGHT
     + super::panels::EDITOR_CARD_MARGIN;
@@ -187,11 +165,9 @@ pub(crate) const VIEWER_PANEL_SELECTOR: &str = "project-editor-viewer-panel";
 /// Debug selector for the Viewer's no-images copy (ED-06).
 pub(crate) const VIEWER_EMPTY_SELECTOR: &str = "project-editor-viewer-empty";
 
-/// Subsystems the project editor's own run commands start, in
-/// Subsystem::ALL order (#267). Export has no build switch and
-/// DirectML is never forwarded by the GPUI binary, so neither
-/// is listed; first_unavailable names the first missing one in
-/// an otherwise empty status line.
+/// Subsystems the project editor's own run commands start, in Subsystem::ALL order (#267). Export
+/// has no build switch and DirectML is never forwarded by the GPUI binary, so neither is listed;
+/// first_unavailable names the first missing one in an otherwise empty status line.
 const EDITOR_RUN_SUBSYSTEMS: [Subsystem; 5] = [
     Subsystem::Ocr,
     Subsystem::Inpaint,
@@ -208,73 +184,51 @@ const EDITOR_RUN_SUBSYSTEMS: [Subsystem; 5] = [
 // visibility.
 /// Viewer panel entity (issue #132; Phase 5 skeleton
 /// #136): hosts the custom ViewerElement over the same
-/// PageCache the static PageList syncs, keeping the
-/// entity type and panel_name. PageList stays as the
-/// model/cache sync seam (its standalone render is its
-/// tests' surface); this panel instead snapshots cache
-/// entries into the element each frame, observes the
-/// page list for decode progress, and forwards the
-/// viewer's published visible range back through
-/// PageList::report_visible_range from that observer
-/// path (prepaint itself stays measurement-only). The
-/// shared model handle its tests and factories bind
-/// through is unchanged.
+/// PageCache the static PageList syncs, keeping the entity type and panel_name. PageList stays as
+/// the model/cache sync seam (its standalone render is its tests' surface); this panel instead
+/// snapshots cache entries into the element each frame, observes the page list for decode progress,
+/// and forwards the viewer's published visible range back through PageList::report_visible_range
+/// from that observer path (prepaint itself stays measurement-only). The shared model handle its
+/// tests and factories bind through is unchanged.
 pub(crate) struct ViewerPanel {
     model: Entity<ProjectModel>,
     page_list: Entity<PageList>,
     viewer_state: Entity<ViewerState>,
-    /// Compare presentation forwarded from the editor
-    /// (#144): stored mode, layer toggles, manual flag.
-    /// The panel only renders it (element config + mode
-    /// pill); the editor owns the values.
+    /// Compare presentation forwarded from the editor (#144): stored mode, layer toggles, manual
+    /// flag. The panel only renders it (element config + mode pill); the editor owns the values.
     compare_config: CompareConfig,
-    /// Bulk-run gate pushed down by the editor render
-    /// (#407): the manual banner disables Start while a
-    /// pipeline/OCR/translation run is busy, exactly like
-    /// the actions bar. A render snapshot, never a second
-    /// source.
+    /// Bulk-run gate pushed down by the editor render (#407): the manual banner disables Start
+    /// while a pipeline/OCR/translation run is busy, exactly like the actions bar. A render
+    /// snapshot, never a second source.
     bulk_busy: bool,
-    /// Picker-gated gradient handle source for the element
-    /// (VW-12): the Styling panel's open picker field with
-    /// its working angle and stops. Pushed by the editor on
-    /// every picker/working change and each render; the
-    /// panel only renders it, never owns it.
+    /// Picker-gated gradient handle source for the element (VW-12): the Styling panel's open picker
+    /// field with its working angle and stops. Pushed by the editor on every picker/working change
+    /// and each render; the panel only renders it, never owns it.
     gradient_source: Option<GradientHandleSource>,
     focus_handle: FocusHandle,
     _page_list_observation: Subscription,
     _viewer_state_observation: Subscription,
-    /// Manual snapshot for the viewer element (#143):
-    /// the editor-owned exclusive mode and completed
-    /// selections, replaced only through
-    /// set_manual_snapshot (one-way push from
-    /// ProjectEditor, which stays the single owner of
-    /// both - the panel field is a render snapshot like
-    /// the PageView list, never a second source).
+    /// Manual snapshot for the viewer element (#143): the editor-owned exclusive mode and completed
+    /// selections, replaced only through set_manual_snapshot (one-way push from ProjectEditor,
+    /// which stays the single owner of both - the panel field is a render snapshot like the
+    /// PageView list, never a second source).
     manual_mode: ManualToolMode,
     manual_selections: Rc<Vec<ManualSpan>>,
-    /// Selected-entry snapshot for the viewer element
-    /// (#141): the editor-owned selection forwarded
-    /// one-way (the manual snapshot pattern above);
-    /// the panel only renders it, never owns it.
+    /// Selected-entry snapshot for the viewer element (#141): the editor-owned selection forwarded
+    /// one-way (the manual snapshot pattern above); the panel only renders it, never owns it.
     selected_snapshot: Option<EntryId>,
-    /// Selected-patch snapshot (LY-02): the editor resolves
-    /// the Layers selection's stable InpaintId and forwards
-    /// it one-way, like the entry snapshot above. The panel
-    /// paints the bbox highlight and floating Delete/Repaint
-    /// toolbar from it and hides the OCR overlay text.
+    /// Selected-patch snapshot (LY-02): the editor resolves the Layers selection's stable InpaintId
+    /// and forwards it one-way, like the entry snapshot above. The panel paints the bbox highlight
+    /// and floating Delete/Repaint toolbar from it and hides the OCR overlay text.
     selected_patch: Option<SelectedPatch>,
-    /// Open inline overlay edit session (#145): the
-    /// shared PanelEditSession for this surface, created
-    /// by start_inline_edit (never in render) and taken
-    /// out on every close path, exactly like the Results
-    /// panel session. The editor is the only draft
-    /// buffer for the overlay; no second buffer exists.
+    /// Open inline overlay edit session (#145): the shared PanelEditSession for this surface,
+    /// created by start_inline_edit (never in render) and taken out on every close path, exactly
+    /// like the Results panel session. The editor is the only draft buffer for the overlay; no
+    /// second buffer exists.
     edit_session: Option<PanelEditSession>,
-    /// Context/save menu dismiss tracking (#146,
-    /// guide menu.md): replaced on every menu open,
-    /// sets restore_focus_pending when the menu
-    /// closes so the panel returns focus to the
-    /// viewer handle on the next render.
+    /// Context/save menu dismiss tracking (#146, guide menu.md): replaced on every menu open, sets
+    /// restore_focus_pending when the menu closes so the panel returns focus to the viewer handle
+    /// on the next render.
     _menu_dismiss_subscription: Option<Subscription>,
     restore_focus_pending: bool,
 }
@@ -321,17 +275,12 @@ impl ViewerPanel {
         }
     }
 
-    /// Forward the viewer element's last published
-    /// visible range to the cache through the page
-    /// list's seam. Runs on page-list changes (decode
-    /// landings, model syncs) and on viewer-state changes
-    /// (the changed-range deferred notify #258 schedules
-    /// after the prepaint that published it), never from
-    /// the element's prepaint itself; unchanged ranges
-    /// are a no-op in PageList. The scroll frame publishes
-    /// the new range, the effect flush delivers the notify,
-    /// and the cache sees it on the following frame - the
-    /// one-frame measurement lag plan 7.4 accepts.
+    /// Forward the viewer element's last published visible range to the cache through the page
+    /// list's seam. Runs on page-list changes (decode landings, model syncs) and on viewer-state
+    /// changes (the changed-range deferred notify #258 schedules after the prepaint that published
+    /// it), never from the element's prepaint itself; unchanged ranges are a no-op in PageList. The
+    /// scroll frame publishes the new range, the effect flush delivers the notify, and the cache
+    /// sees it on the following frame - the one-frame measurement lag plan 7.4 accepts.
     fn forward_visible_range(&mut self, cx: &mut Context<Self>) {
         let range = self.viewer_state.read(cx).visible_range();
         if let Some(range) = range {
@@ -340,11 +289,9 @@ impl ViewerPanel {
         }
     }
 
-    /// Replace the manual snapshot the viewer element
-    /// paints and routes by (mode + completed
-    /// selections, both editor-owned). Called only from
-    /// ProjectEditor::sync_manual_to_viewer, so the
-    /// snapshot can never drift from the editor's lists.
+    /// Replace the manual snapshot the viewer element paints and routes by (mode + completed
+    /// selections, both editor-owned). Called only from ProjectEditor::sync_manual_to_viewer, so
+    /// the snapshot can never drift from the editor's lists.
     pub(crate) fn set_manual_snapshot(
         &mut self,
         mode: ManualToolMode,
@@ -358,11 +305,9 @@ impl ViewerPanel {
         }
     }
 
-    /// Replace the selected-entry snapshot the viewer
-    /// element paints handles from (#141). Called only
-    /// through ProjectEditor::sync_selected_to_viewer, so
-    /// the snapshot can never drift from the editor's
-    /// selection (the set_manual_snapshot pattern).
+    /// Replace the selected-entry snapshot the viewer element paints handles from (#141). Called
+    /// only through ProjectEditor::sync_selected_to_viewer, so the snapshot can never drift from
+    /// the editor's selection (the set_manual_snapshot pattern).
     pub(crate) fn set_selected_snapshot(
         &mut self,
         selected: Option<EntryId>,
@@ -374,12 +319,10 @@ impl ViewerPanel {
         }
     }
 
-    /// Replace the selected-patch snapshot (LY-02). Called only
-    /// through ProjectEditor::sync_inpaint_selection, so the
-    /// canvas feedback can never drift from the Layers
-    /// selection; the panel paints the bbox highlight and the
-    /// floating toolbar and hides the OCR overlay text while
-    /// the snapshot is Some.
+    /// Replace the selected-patch snapshot (LY-02). Called only through
+    /// ProjectEditor::sync_inpaint_selection, so the canvas feedback can never drift from the
+    /// Layers selection; the panel paints the bbox highlight and the floating toolbar and hides the
+    /// OCR overlay text while the snapshot is Some.
     pub(crate) fn set_selected_patch(
         &mut self,
         selected: Option<SelectedPatch>,
@@ -391,13 +334,11 @@ impl ViewerPanel {
         }
     }
 
-    /// Escape while a viewer drag is in flight (#307): cancel the
-    /// machine that owns the gesture (move/resize, transform, or manual
-    /// marquee) through the one ViewerState funnel, so its release can
-    /// no longer commit and the live preview clears. The binding is
-    /// eligible only while the root declares the drag=active fact; the
-    /// handler still declines (propagates) when nothing is in flight, and
-    /// returns focus to the viewer handle after a real cancel.
+    /// Escape while a viewer drag is in flight (#307): cancel the machine that owns the gesture
+    /// (move/resize, transform, or manual marquee) through the one ViewerState funnel, so its
+    /// release can no longer commit and the live preview clears. The binding is eligible only while
+    /// the root declares the drag=active fact; the handler still declines (propagates) when nothing
+    /// is in flight, and returns focus to the viewer handle after a real cancel.
     pub(crate) fn on_action_cancel_drag(
         &mut self,
         _: &CancelDrag,
@@ -424,32 +365,28 @@ impl ViewerPanel {
         &self.model
     }
 
-    /// The static page list syncing the cache behind
-    /// this viewer (Phase 5 paints pages from the same
-    /// cache through the element).
+    /// The static page list syncing the cache behind this viewer (Phase 5 paints pages from the
+    /// same cache through the element).
     pub(crate) fn page_list(&self) -> &Entity<PageList> {
         &self.page_list
     }
 
-    /// Retained viewer state: scroll offset and the last
-    /// prepaint measurement (scroll input arrives with
+    /// Retained viewer state: scroll offset and the last prepaint measurement (scroll input arrives
+    /// with
     /// #137).
     pub(crate) fn viewer_state(&self) -> &Entity<ViewerState> {
         &self.viewer_state
     }
 
-    /// Current compare presentation (#144), as last
-    /// forwarded from the editor.
+    /// Current compare presentation (#144), as last forwarded from the editor.
     #[cfg(test)]
     pub(crate) fn compare_config(&self) -> CompareConfig {
         self.compare_config
     }
 
-    /// Accept the editor's compare presentation (#144):
-    /// mode, layer toggles, manual flag. Notifies only
-    /// on an actual change, so an unchanged sync (the
-    /// pill round-trip after the editor applies the
-    /// request) does not schedule a redundant frame.
+    /// Accept the editor's compare presentation (#144): mode, layer toggles, manual flag. Notifies
+    /// only on an actual change, so an unchanged sync (the pill round-trip after the editor applies
+    /// the request) does not schedule a redundant frame.
     pub(crate) fn set_compare_config(&mut self, config: CompareConfig, cx: &mut Context<Self>) {
         if self.compare_config != config {
             self.compare_config = config;
@@ -457,10 +394,9 @@ impl ViewerPanel {
         }
     }
 
-    /// Replace the bulk-run gate the manual banner renders
-    /// (#407). Called at the top of the editor render, before
-    /// the dock paints this panel (the set_manual_snapshot
-    /// snapshot pattern); notifies only on a change.
+    /// Replace the bulk-run gate the manual banner renders (#407). Called at the top of the editor
+    /// render, before the dock paints this panel (the set_manual_snapshot snapshot pattern);
+    /// notifies only on a change.
     pub(crate) fn set_bulk_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         if self.bulk_busy != busy {
             self.bulk_busy = busy;
@@ -468,11 +404,9 @@ impl ViewerPanel {
         }
     }
 
-    /// Replace the picker-gated gradient handle source
-    /// (VW-12, legacy `gradient_handle_spec`): the Styling
-    /// panel's open picker field and working angle/stops.
-    /// Called by the editor on picker/working changes and at
-    /// the top of its render; notifies only on a change.
+    /// Replace the picker-gated gradient handle source (VW-12, legacy `gradient_handle_spec`): the
+    /// Styling panel's open picker field and working angle/stops. Called by the editor on
+    /// picker/working changes and at the top of its render; notifies only on a change.
     pub(crate) fn set_gradient_handle_source(
         &mut self,
         source: Option<GradientHandleSource>,
@@ -484,18 +418,16 @@ impl ViewerPanel {
         }
     }
 
-    /// A mode-pill click (#144): report the intent to
-    /// the editor, which owns the mode. The panel never
-    /// applies it locally, so menu, command, and pill
-    /// switches all land in the one editor field.
+    /// A mode-pill click (#144): report the intent to the editor, which owns the mode. The panel
+    /// never applies it locally, so menu, command, and pill switches all land in the one editor
+    /// field.
     fn request_view_mode(&mut self, mode: EditorViewMode, cx: &mut Context<Self>) {
         cx.emit(ViewerPanelEvent::ViewModeRequested(mode));
     }
 
-    /// A selected-patch toolbar click (LY-02): report the
-    /// intent to the editor, which owns the model effect and
-    /// the run wiring. The panel never applies it locally, the
-    /// same contract as the mode pill and entry toolbar.
+    /// A selected-patch toolbar click (LY-02): report the intent to the editor, which owns the
+    /// model effect and the run wiring. The panel never applies it locally, the same contract as
+    /// the mode pill and entry toolbar.
     fn request_patch_action(
         &mut self,
         button: PatchToolbarButton,
@@ -505,34 +437,30 @@ impl ViewerPanel {
         cx.emit(ViewerPanelEvent::PatchActionRequested { button, id });
     }
 
-    /// A manual-banner Start click (#407): report the intent;
-    /// the editor runs the pending spans through the same
-    /// command path the Manual Start action uses.
+    /// A manual-banner Start click (#407): report the intent; the editor runs the pending spans
+    /// through the same command path the Manual Start action uses.
     fn request_manual_start(&mut self, cx: &mut Context<Self>) {
         cx.emit(ViewerPanelEvent::ManualStartRequested);
     }
 
-    /// A manual-banner Reset click (#407): report the intent;
-    /// the editor clears its selections but stays in the mode
-    /// (legacy ManualModeReset).
+    /// A manual-banner Reset click (#407): report the intent; the editor clears its selections but
+    /// stays in the mode (legacy ManualModeReset).
     fn request_manual_reset(&mut self, cx: &mut Context<Self>) {
         cx.emit(ViewerPanelEvent::ManualResetRequested);
     }
 
-    /// A manual-banner Cancel click (#407): report the intent;
-    /// the editor exits the manual mode (legacy ManualModeCancel).
+    /// A manual-banner Cancel click (#407): report the intent; the editor exits the manual mode
+    /// (legacy ManualModeCancel).
     fn request_manual_cancel(&mut self, cx: &mut Context<Self>) {
         cx.emit(ViewerPanelEvent::ManualCancelRequested);
     }
 
-    /// The entry currently being edited inline, if an
-    /// overlay session is open.
+    /// The entry currently being edited inline, if an overlay session is open.
     pub(crate) fn editing_entry(&self) -> Option<EntryId> {
         self.edit_session.as_ref().map(|session| session.entry())
     }
 
-    /// The retained editor state of the open overlay
-    /// session (render and tests read it; production
+    /// The retained editor state of the open overlay session (render and tests read it; production
     /// callers drive it only through the session).
     #[cfg(test)]
     pub(crate) fn edit_state(&self) -> Option<Entity<TextareaState>> {
@@ -541,17 +469,12 @@ impl ViewerPanel {
             .map(|session| session.state().clone())
     }
 
-    /// Open the inline overlay edit session for an
-    /// entry (#145): commit any session open for another
-    /// entry, seed a fresh shared PanelEditSession from
-    /// the model display text, subscribe its commit
-    /// signals, and move focus into the overlay editor
-    /// (the session contract in edit_session.rs). No-op
-    /// in a manual mode (legacy exclusivity), for a
-    /// missing entry, or when this entry is already
-    /// being edited (the draft is preserved). Called
-    /// from the ProjectEditor double-click subscription
-    /// and the toolbar-rename seam, never from render.
+    /// Open the inline overlay edit session for an entry (#145): commit any session open for
+    /// another entry, seed a fresh shared PanelEditSession from the model display text, subscribe
+    /// its commit signals, and move focus into the overlay editor (the session contract in
+    /// edit_session.rs). No-op in a manual mode (legacy exclusivity), for a missing entry, or when
+    /// this entry is already being edited (the draft is preserved). Called from the ProjectEditor
+    /// double-click subscription and the toolbar-rename seam, never from render.
     pub(crate) fn start_inline_edit(
         &mut self,
         entry: EntryId,
@@ -609,18 +532,14 @@ impl ViewerPanel {
         cx.notify();
     }
 
-    /// Commit the open overlay session (Ctrl+Enter /
-    /// secondary PressEnter / Escape / blur): restore
-    /// focus to the viewer panel handle, write the draft
-    /// through the ProjectModel once, close the session.
-    /// No-op when no session is open (late signals after
-    /// a close land here harmlessly).
+    /// Commit the open overlay session (Ctrl+Enter / secondary PressEnter / Escape / blur): restore
+    /// focus to the viewer panel handle, write the draft through the ProjectModel once, close the
+    /// session. No-op when no session is open (late signals after a close land here harmlessly).
     pub(crate) fn commit_inline_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_inline_edit_session(window, cx, true);
     }
 
-    /// The one close path: take the session out first
-    /// (so every later signal is a no-op), restore
+    /// The one close path: take the session out first (so every later signal is a no-op), restore
     /// focus to the viewer panel, then commit or drop.
     fn close_inline_edit_session(
         &mut self,
@@ -639,15 +558,11 @@ impl ViewerPanel {
         cx.notify();
     }
 
-    /// Overlay wrapper keys: Escape commits, matching the
-    /// Iced binding (ui/src/main_area/edit.rs:88-93).
-    /// Enter belongs to the textarea and inserts a newline;
-    /// Ctrl+Enter commits through the secondary
-    /// InputEvent::PressEnter subscription. All other keys
-    /// (caret movement, typing, IME composition handled by
-    /// the kit TextareaState) belong to the textarea; the
-    /// wrapper stops propagation for every key while
-    /// editing (see render_overlay).
+    /// Overlay wrapper keys: Escape commits, matching the Iced binding
+    /// (ui/src/main_area/edit.rs:88-93). Enter belongs to the textarea and inserts a newline;
+    /// Ctrl+Enter commits through the secondary InputEvent::PressEnter subscription. All other keys
+    /// (caret movement, typing, IME composition handled by the kit TextareaState) belong to the
+    /// textarea; the wrapper stops propagation for every key while editing (see render_overlay).
     pub(crate) fn on_inline_edit_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -660,11 +575,9 @@ impl ViewerPanel {
         }
     }
 
-    /// An entry-toolbar or context-menu intent
-    /// (#146, VW-06 Revert): report it to the editor,
-    /// which owns the model effect (the mode-pill
-    /// pattern). The caller restores viewer focus
-    /// after reporting.
+    /// An entry-toolbar or context-menu intent (#146, VW-06 Revert): report it to the editor, which
+    /// owns the model effect (the mode-pill pattern). The caller restores viewer focus after
+    /// reporting.
     fn request_entry_action(
         &mut self,
         button: EntryToolbarButton,
@@ -677,35 +590,29 @@ impl ViewerPanel {
 
 impl EventEmitter<PanelEvent> for ViewerPanel {}
 
-/// Viewer panel intents for the editor (issue #144).
-/// Separate from PanelEvent (dock chrome) like the
-/// Results panel's own event type.
+/// Viewer panel intents for the editor (issue #144). Separate from PanelEvent (dock chrome) like
+/// the Results panel's own event type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ViewerPanelEvent {
     /// The mode pill requested a presentation mode.
     ViewModeRequested(EditorViewMode),
-    /// The manual banner requested Start over the pending
-    /// selections (#407).
+    /// The manual banner requested Start over the pending selections (#407).
     ManualStartRequested,
-    /// The manual banner requested Reset (clear the selections,
-    /// stay in the mode; #407).
+    /// The manual banner requested Reset (clear the selections, stay in the mode; #407).
     ManualResetRequested,
     /// The manual banner requested Cancel (exit the mode; #407).
     ManualCancelRequested,
-    /// The floating entry toolbar requested an
-    /// action on an entry (#146). The editor applies
-    /// Delete and Revert here; Rename is handled
-    /// panel-side (the #145 inline session), kept in
-    /// the match so the intent vocabulary stays
+    /// The floating entry toolbar requested an action on an entry (#146). The editor applies Delete
+    /// and Revert here; Rename is handled panel-side (the
+    /// #145 inline session), kept in the match so the intent vocabulary stays
     /// exhaustive.
     EntryActionRequested {
         button: EntryToolbarButton,
         id: EntryId,
     },
-    /// The floating selected-patch toolbar requested an
-    /// action on an inpaint patch (LY-02): Delete removes it
-    /// through the Layers panel's stable-id path, Repaint
-    /// reports the same intent as the row action.
+    /// The floating selected-patch toolbar requested an action on an inpaint patch (LY-02): Delete
+    /// removes it through the Layers panel's stable-id path, Repaint reports the same intent as the
+    /// row action.
     PatchActionRequested {
         button: PatchToolbarButton,
         id: InpaintId,
@@ -735,9 +642,8 @@ impl Panel for ViewerPanel {
         div().child("Viewer")
     }
 
-    /// Iced has no Viewer title bar: the page card is the whole
-    /// centre column body (the rail and actions row are dock
-    /// siblings, not panel children).
+    /// Iced has no Viewer title bar: the page card is the whole centre column body (the rail and
+    /// actions row are dock siblings, not panel children).
     fn title_bar(&self, _cx: &App) -> bool {
         false
     }
@@ -1263,9 +1169,8 @@ impl Render for ViewerPanel {
 // (super::panels::styling, P4-08); its body owns retained
 // working-copy/control state.
 
-/// Panel entities built by the registered factories during a
-/// load, recorded so the editor can refresh its retained
-/// handles to the restored panels. Cleared before every load.
+/// Panel entities built by the registered factories during a load, recorded so the editor can
+/// refresh its retained handles to the restored panels. Cleared before every load.
 #[derive(Default)]
 struct CreatedPanels {
     results: Option<Entity<ResultsPanel>>,
@@ -1310,8 +1215,8 @@ fn make_styling_panel(
     cx.new(|cx| StylingPanel::new(window, model.clone(), cx))
 }
 
-/// Register the four panel factories, each rebuilding its
-/// panel bound to `model` and recording the entity in `sink`.
+/// Register the four panel factories, each rebuilding its panel bound to `model` and recording the
+/// entity in `sink`.
 fn register_panel_factories(
     model: &Entity<ProjectModel>,
     session: &Option<Entity<TranslationSession>>,
@@ -1357,11 +1262,9 @@ fn register_panel_factories(
     });
 }
 
-/// Forward viewer marquee completions (#143, plan 7.4:
-/// ViewerState events subscribed by ProjectEditor) into
-/// the editor-owned selection list. Re-created whenever
-/// a dock load rebuilds the viewer panel (restore path),
-/// mirroring subscribe_results_selection.
+/// Forward viewer marquee completions (#143, plan 7.4: ViewerState events subscribed by
+/// ProjectEditor) into the editor-owned selection list. Re-created whenever a dock load rebuilds
+/// the viewer panel (restore path), mirroring subscribe_results_selection.
 fn subscribe_viewer_manual(
     viewer_panel: &Entity<ViewerPanel>,
     cx: &mut Context<ProjectEditor>,
@@ -1375,15 +1278,11 @@ fn subscribe_viewer_manual(
     })
 }
 
-/// Forward viewer selection and move/resize commits
-/// (#141, plan 7.4): EntryClicked sets the editor's
-/// stable selection (EntryId is project-unique, so the
-/// image resolves from the model); EntryMoved /
-/// EntryResized commit exactly once per finished drag
-/// through ProjectModel::set_view_quad, which emits
-/// the domain EntryMoved. Re-created whenever a dock
-/// load rebuilds the viewer panel (restore path),
-/// mirroring subscribe_viewer_manual.
+/// Forward viewer selection and move/resize commits (#141, plan 7.4): EntryClicked sets the
+/// editor's stable selection (EntryId is project-unique, so the image resolves from the model);
+/// EntryMoved / EntryResized commit exactly once per finished drag through
+/// ProjectModel::set_view_quad, which emits the domain EntryMoved. Re-created whenever a dock load
+/// rebuilds the viewer panel (restore path), mirroring subscribe_viewer_manual.
 fn subscribe_viewer_move_resize(
     viewer_panel: &Entity<ViewerPanel>,
     cx: &mut Context<ProjectEditor>,
@@ -1411,19 +1310,13 @@ fn subscribe_viewer_move_resize(
     )
 }
 
-/// Forward viewer double-clicks (#145, plan 7.4: the
-/// editor subscribes ViewerState events, like the
-/// marquee forwarding above) into the overlay edit
-/// session on the Viewer panel. Entry presses go through
-/// the move/resize machine (#141), whose click outcome
-/// the element forwards here with the platform click
-/// count (P8 VW-08); single clicks stay
-/// selection/drag territory, and a manual mode
-/// blocks the open (legacy exclusivity, mirrored by
-/// the panel guard). Windowed because opening creates
-/// the TextareaState. Re-created whenever a dock load
-/// rebuilds the viewer panel (restore path), mirroring
-/// subscribe_viewer_manual.
+/// Forward viewer double-clicks (#145, plan 7.4: the editor subscribes ViewerState events, like the
+/// marquee forwarding above) into the overlay edit session on the Viewer panel. Entry presses go
+/// through the move/resize machine (#141), whose click outcome the element forwards here with the
+/// platform click count (P8 VW-08); single clicks stay selection/drag territory, and a manual mode
+/// blocks the open (legacy exclusivity, mirrored by the panel guard). Windowed because opening
+/// creates the TextareaState. Re-created whenever a dock load rebuilds the viewer panel (restore
+/// path), mirroring subscribe_viewer_manual.
 fn subscribe_viewer_inline_edit(
     viewer_panel: &Entity<ViewerPanel>,
     window: &mut Window,
@@ -1450,17 +1343,12 @@ fn subscribe_viewer_inline_edit(
     )
 }
 
-/// Forward finished viewer transform drags (#142, plan
-/// 7.4): EntryTransformed commits the quad once through
-/// ProjectModel::set_view_quad (the domain EntryMoved,
-/// as rotate, skew, and distort alike in legacy);
-/// GradientAngleChanged commits the whole Styling working
-/// copy through the panel (VW-12, legacy
-/// handle_gradient_angle), so the picker's live edits and
-/// the new angle land in one model event; without that
-/// binding the drag is ignored. Re-created whenever a dock
-/// load rebuilds the viewer panel (restore path), mirroring
-/// subscribe_viewer_move_resize.
+/// Forward finished viewer transform drags (#142, plan 7.4): EntryTransformed commits the quad once
+/// through ProjectModel::set_view_quad (the domain EntryMoved, as rotate, skew, and distort alike
+/// in legacy); GradientAngleChanged commits the whole Styling working copy through the panel
+/// (VW-12, legacy handle_gradient_angle), so the picker's live edits and the new angle land in one
+/// model event; without that binding the drag is ignored. Re-created whenever a dock load rebuilds
+/// the viewer panel (restore path), mirroring subscribe_viewer_move_resize.
 fn subscribe_viewer_transform(
     viewer_panel: &Entity<ViewerPanel>,
     cx: &mut Context<ProjectEditor>,
@@ -1491,15 +1379,11 @@ fn subscribe_viewer_transform(
     )
 }
 
-/// Forward the Results panel's events (plan section 4.2:
-/// the editor is the cross-cutting coordinator):
-/// selection onto the editor's own stable selection for the
-/// commands, whose funnel mirrors it to the viewer and
-/// Styling panels (issue #259), and Translate / Retranslate payloads
-/// (issue #126) to the translation runs (issue #133).
-/// Lives on the editor because both panel entities are
-/// rebuilt by Dock loads; restore re-subscribes to the
-/// rebuilt Results panel.
+/// Forward the Results panel's events (plan section 4.2: the editor is the cross-cutting
+/// coordinator): selection onto the editor's own stable selection for the commands, whose funnel
+/// mirrors it to the viewer and Styling panels (issue #259), and Translate / Retranslate payloads
+/// (issue #126) to the translation runs (issue #133). Lives on the editor because both panel
+/// entities are rebuilt by Dock loads; restore re-subscribes to the rebuilt Results panel.
 fn subscribe_results_selection(
     results: &Entity<ResultsPanel>,
     cx: &mut Context<ProjectEditor>,
@@ -1567,11 +1451,9 @@ fn subscribe_results_selection(
 
 /// Forward the Styling panel's run intents (issues #263 and
 /// #292) and its picker/working changes (VW-12): the panel
-/// owns only the controls, the editor owns the engine wiring
-/// and the run entities, so the action halves report here
-/// and each start runs through the same submit-time snapshot
-/// path as every other run. A picker change re-forwards the
-/// gated gradient handle source to the viewer. Re-created on
+/// owns only the controls, the editor owns the engine wiring and the run entities, so the action
+/// halves report here and each start runs through the same submit-time snapshot path as every other
+/// run. A picker change re-forwards the gated gradient handle source to the viewer. Re-created on
 /// dock restore like subscribe_results_selection.
 fn subscribe_styling_event(
     styling: &Entity<StylingPanel>,
@@ -1593,23 +1475,16 @@ fn subscribe_styling_event(
     )
 }
 
-/// Forward the Layers panel's semantic events (issue #255):
-/// visibility requests apply to the editor-owned state (the
-/// single owner; set_show_inpaint_layer also mirrors back to
-/// the panel and the viewer), a row selection clears the OCR
-/// entry selection (legacy handle_inpaint_click parity),
-/// forwards the patch to the viewer for its canvas feedback
-/// (LY-02 bbox highlight/toolbar/OCR hide) and reports the
-/// legacy status line, a
-/// panel delete drops the patch's PageCache layer and its
-/// retained save file so the viewer stops painting it and a
-/// later save cannot resurrect it. The reverse direction -
-/// selecting an entry clears the patch selection - lives in
-/// sync_selected_to_panels (#295); this subscriber ignores
-/// SelectionChanged(None), so the two paths cannot loop. A
-/// selected-row Repaint (#293) starts the run-backed
-/// replacement through the same editor-owned wiring.
-/// Re-created whenever a dock restore rebuilds the panel, like
+/// Forward the Layers panel's semantic events (issue #255): visibility requests apply to the
+/// editor-owned state (the single owner; set_show_inpaint_layer also mirrors back to the panel and
+/// the viewer), a row selection clears the OCR entry selection (legacy handle_inpaint_click
+/// parity), forwards the patch to the viewer for its canvas feedback (LY-02 bbox
+/// highlight/toolbar/OCR hide) and reports the legacy status line, a panel delete drops the patch's
+/// PageCache layer and its retained save file so the viewer stops painting it and a later save
+/// cannot resurrect it. The reverse direction - selecting an entry clears the patch selection -
+/// lives in sync_selected_to_panels (#295); this subscriber ignores SelectionChanged(None), so the
+/// two paths cannot loop. A selected-row Repaint (#293) starts the run-backed replacement through
+/// the same editor-owned wiring. Re-created whenever a dock restore rebuilds the panel, like
 /// subscribe_results_selection.
 fn subscribe_layers_events(
     layers: &Entity<LayersPanel>,
@@ -1647,16 +1522,11 @@ fn subscribe_layers_events(
     })
 }
 
-/// Forward the Viewer panel's mode-pill requests
-/// (issue #144): the editor is the single owner of the
-/// presentation mode (menus, commands, and the pill
-/// all read/write it here), so the panel only reports
-/// intent. A change applies through set_view_mode and
-/// syncs the canonical config back into the panel.
-/// Manual mode blocks the switch through the command
-/// policy (the pill tabs are hidden then anyway).
-/// Re-subscribed on dock restore like
-/// subscribe_results_selection.
+/// Forward the Viewer panel's mode-pill requests (issue #144): the editor is the single owner of
+/// the presentation mode (menus, commands, and the pill all read/write it here), so the panel only
+/// reports intent. A change applies through set_view_mode and syncs the canonical config back into
+/// the panel. Manual mode blocks the switch through the command policy (the pill tabs are hidden
+/// then anyway). Re-subscribed on dock restore like subscribe_results_selection.
 fn subscribe_viewer_mode(
     viewer: &Entity<ViewerPanel>,
     cx: &mut Context<ProjectEditor>,
@@ -1733,8 +1603,8 @@ fn subscribe_viewer_mode(
     })
 }
 
-/// Install the default three-pane arrangement (layout.rs)
-/// into an existing DockArea with the given live panels.
+/// Install the default three-pane arrangement (layout.rs) into an existing DockArea with the given
+/// live panels.
 fn install_default_layout(
     dock_area: &Entity<DockArea>,
     results: &Entity<ResultsPanel>,
@@ -1762,22 +1632,16 @@ fn install_default_layout(
     dock_area.update(cx, |area, cx| area.set_center(layout, window, cx));
 }
 
-/// The project editor entity: one ProjectModel handle, one
-/// DockArea (entity-backed, per the guide's system rule),
-/// the four panel entities, and the last serialized
-/// DockAreaState snapshot.
+/// The project editor entity: one ProjectModel handle, one DockArea (entity-backed, per the guide's
+/// system rule), the four panel entities, and the last serialized DockAreaState snapshot.
 pub(crate) struct ProjectEditor {
     model: Entity<ProjectModel>,
-    /// Shell engine handoff (#250): the dispatch service, the
-    /// settings entity snapshotted at submit time, and the
-    /// real stage producers. Installed by the shell on every
-    /// editor it builds; None on standalone test editors, whose
-    /// start commands then report the run as unavailable.
+    /// Shell engine handoff (#250): the dispatch service, the settings entity snapshotted at submit
+    /// time, and the real stage producers. Installed by the shell on every editor it builds; None
+    /// on standalone test editors, whose start commands then report the run as unavailable.
     engine_wiring: Option<EngineWiring>,
-    /// The shell-owned translation session handed to the
-    /// results panel (None on the skeleton constructor);
-    /// retained so dock-state restores rebuild the panel
-    /// against the same session.
+    /// The shell-owned translation session handed to the results panel (None on the skeleton
+    /// constructor); retained so dock-state restores rebuild the panel against the same session.
     translation_session: Option<Entity<TranslationSession>>,
     dock_area: Entity<DockArea>,
     /// ED-03: the editor dock skin, retained for its frame probe.
@@ -1787,13 +1651,11 @@ pub(crate) struct ProjectEditor {
     layers_panel: Entity<LayersPanel>,
     viewer_panel: Entity<ViewerPanel>,
     styling_panel: Entity<StylingPanel>,
-    /// Tracked focus for the whole editor region: carries the
-    /// ProjectEditor key context and the command handlers in
-    /// render, and is the dispatch target panels/buttons use.
+    /// Tracked focus for the whole editor region: carries the ProjectEditor key context and the
+    /// command handlers in render, and is the dispatch target panels/buttons use.
     focus_handle: FocusHandle,
-    /// Selected entry (plan section 4.2 editor-owned selection,
-    /// stable ids not indices). P4-06 owns row selection events
-    /// and writes it through set_selected_entry; commands read it.
+    /// Selected entry (plan section 4.2 editor-owned selection, stable ids not indices). P4-06 owns
+    /// row selection events and writes it through set_selected_entry; commands read it.
     selected_entry: Option<(ImageId, EntryId)>,
     /// Overlay text visibility (legacy show_overlay_text, default shown).
     show_overlay_text: bool,
@@ -1801,88 +1663,67 @@ pub(crate) struct ProjectEditor {
     show_inpaint_layer: bool,
     /// Main-area presentation mode (legacy view_mode, default View).
     view_mode: EditorViewMode,
-    /// Active manual-selection mode (legacy manual_mode):
-    /// ManualToolMode from the rail (#130), shared with the
-    /// commands in commands.rs (P4-05).
+    /// Active manual-selection mode (legacy manual_mode): ManualToolMode from the rail (#130),
+    /// shared with the commands in commands.rs (P4-05).
     manual_mode: ManualToolMode,
-    /// View mode stashed on manual entry, restored on cancel
-    /// (legacy manual_prev_view_mode).
+    /// View mode stashed on manual entry, restored on cancel (legacy manual_prev_view_mode).
     manual_prev_view_mode: Option<EditorViewMode>,
-    /// Completed manual selections accumulated from
-    /// viewer marquee drags (#143, legacy
-    /// App.manual_selections): THE single source of truth
-    /// for the pending manual spans. ViewerState holds
-    /// only the drag in flight and the element paints an
-    /// Rc snapshot of this list (plan 7.3 - no mirrored
-    /// manual_selections_snapshot). Sorted/deduped on
-    /// intake; cleared on mode switch/exit/reset.
+    /// Completed manual selections accumulated from viewer marquee drags (#143, legacy
+    /// App.manual_selections): THE single source of truth for the pending manual spans. ViewerState
+    /// holds only the drag in flight and the element paints an Rc snapshot of this list (plan 7.3 -
+    /// no mirrored manual_selections_snapshot). Sorted/deduped on intake; cleared on mode
+    /// switch/exit/reset.
     manual_selections: Vec<ManualSpan>,
-    /// Last serialized layout: dumped at construction and on
-    /// every DockEvent::LayoutChanged, then written to the
-    /// per-project file after a short quiet period.
+    /// Last serialized layout: dumped at construction and on every DockEvent::LayoutChanged, then
+    /// written to the per-project file after a short quiet period.
     dock_state: Option<DockAreaState>,
-    /// Per-project persisted layout store (the settings
-    /// config dir in production, an explicit test root in the
-    /// layout tests).
+    /// Per-project persisted layout store (the settings config dir in production, an explicit test
+    /// root in the layout tests).
     dock_layouts: DockLayoutStore,
-    /// The project path this editor's Dock is bound to. None
-    /// until the model records an existing .mmtl path; a path
-    /// change queues the new project's restore.
+    /// The project path this editor's Dock is bound to. None until the model records an existing
+    /// .mmtl path; a path change queues the new project's restore.
     layout_path: Option<PathBuf>,
-    /// The model's last observed .mmtl path, existing or not;
-    /// lets sync_layout_binding skip repeat disk probes on
-    /// unrelated model events (pipelines notify per entry).
+    /// The model's last observed .mmtl path, existing or not; lets sync_layout_binding skip repeat
+    /// disk probes on unrelated model events (pipelines notify per entry).
     observed_layout_path: Option<PathBuf>,
-    /// Path whose saved layout is owed a restore at
-    /// render-top (the model observer carries no Window).
+    /// Path whose saved layout is owed a restore at render-top (the model observer carries no
+    /// Window).
     pending_layout_restore: Option<PathBuf>,
-    /// True while restore_dock_state runs, so the load's own
-    /// LayoutChanged echo does not schedule another write.
+    /// True while restore_dock_state runs, so the load's own LayoutChanged echo does not schedule
+    /// another write.
     restoring_layout: bool,
-    /// Retained debounce timer for the pending snapshot
-    /// write; replacing it restarts the quiet period.
+    /// Retained debounce timer for the pending snapshot write; replacing it restarts the quiet
+    /// period.
     _layout_save_task: Option<Task<()>>,
     _model_observation: Subscription,
     _dock_subscription: Subscription,
-    /// Results-selection forwarding to the Styling panel:
-    /// the editor is the cross-cutting coordinator (plan
-    /// section 4.2) that commits the styling working copy
-    /// on selection change. Re-created in
-    /// restore_dock_state when a load rebuilds the panels.
+    /// Results-selection forwarding to the Styling panel: the editor is the cross-cutting
+    /// coordinator (plan section 4.2) that commits the styling working copy on selection change.
+    /// Re-created in restore_dock_state when a load rebuilds the panels.
     _results_selection: Subscription,
-    /// Styling panel events (issue #263): the Inpaint
-    /// Background action half reports a start intent here;
-    /// re-created on dock restore like _results_selection.
+    /// Styling panel events (issue #263): the Inpaint Background action half reports a start intent
+    /// here; re-created on dock restore like _results_selection.
     _styling_event: Subscription,
-    /// Layers-panel forwarding (issue #255): visibility requests
-    /// apply to the editor-owned state (which mirrors back to the
-    /// panel and the viewer) and patch deletes drop the matching
-    /// PageCache layer and retained save file. Re-created in
-    /// restore_dock_state when a load rebuilds the panel.
+    /// Layers-panel forwarding (issue #255): visibility requests apply to the editor-owned state
+    /// (which mirrors back to the panel and the viewer) and patch deletes drop the matching
+    /// PageCache layer and retained save file. Re-created in restore_dock_state when a load
+    /// rebuilds the panel.
     _layers_events: Subscription,
-    /// Viewer marquee forwarding to manual_selections
-    /// (#143); re-created on dock restore like
+    /// Viewer marquee forwarding to manual_selections (#143); re-created on dock restore like
     /// _results_selection.
     _viewer_manual_subscription: Subscription,
-    /// Viewer selection/move-resize forwarding (#141):
-    /// EntryClicked sets selected_entry, finished
-    /// drags commit through the model once at release.
-    /// Re-created on dock restore like
+    /// Viewer selection/move-resize forwarding (#141): EntryClicked sets selected_entry, finished
+    /// drags commit through the model once at release. Re-created on dock restore like
     /// _viewer_manual_subscription.
     _viewer_move_resize_subscription: Subscription,
-    /// Viewer transform forwarding (#142): finished
-    /// rotate/skew/distort drags commit the quad once
-    /// and finished gradient-angle drags commit the one
-    /// angle field, each exactly once at release.
-    /// Re-created on dock restore like
-    /// _viewer_move_resize_subscription.
+    /// Viewer transform forwarding (#142): finished rotate/skew/distort drags commit the quad once
+    /// and finished gradient-angle drags commit the one angle field, each exactly once at release.
+    /// Re-created on dock restore like _viewer_move_resize_subscription.
     _viewer_transform_subscription: Subscription,
-    /// Mode-pill forwarding to the Viewer panel (#144):
-    /// recreated in restore_dock_state when a load
+    /// Mode-pill forwarding to the Viewer panel (#144): recreated in restore_dock_state when a load
     /// rebuilds the panel, like _results_selection.
     _viewer_mode_request: Subscription,
-    /// Double-click forwarding to the Viewer overlay
-    /// editor (#145); re-created on dock restore like
+    /// Double-click forwarding to the Viewer overlay editor (#145); re-created on dock restore like
     /// _viewer_manual_subscription.
     _viewer_inline_edit: Subscription,
     /// The editor-owned translation run entity (issue
@@ -1890,72 +1731,59 @@ pub(crate) struct ProjectEditor {
     /// results payload events and the Translate actions.
     translate_run: Entity<TranslateRun>,
     _translate_run_observation: Subscription,
-    /// The editor-owned style-classification run entity
-    /// (issue #151): one bulk/single classify run at a
-    /// time, dispatched through the shell EngineDispatch
-    /// by the pipeline/editor wiring (#154).
+    /// The editor-owned style-classification run entity (issue #151): one bulk/single classify run
+    /// at a time, dispatched through the shell EngineDispatch by the pipeline/editor wiring (#154).
     style_run: Entity<StyleRun>,
     _style_run_observation: Subscription,
-    /// Style-run progress/refusal lines on the model status
-    /// line (#292): a manual Auto Detect start has no pipeline
-    /// stage to write them, so the editor subscribes once here.
+    /// Style-run progress/refusal lines on the model status line (#292): a manual Auto Detect start
+    /// has no pipeline stage to write them, so the editor subscribes once here.
     _style_run_events: Subscription,
     /// The editor-owned SFX-filter run entity (issue
     /// #150): one segment run at a time, submitted through
     /// EngineDispatch by the pipeline (#154).
     segment_run: Entity<SegmentRun>,
     _segment_run_observation: Subscription,
-    /// The editor-owned inpaint run entity (issue #152):
-    /// auto/manual/background phases over the shared model
-    /// and page cache. Constructed here with the viewer
-    /// panel's cache; the shell dispatch service attaches
-    /// lazily on the first start (pipeline wiring, #154).
+    /// The editor-owned inpaint run entity (issue #152): auto/manual/background phases over the
+    /// shared model and page cache. Constructed here with the viewer panel's cache; the shell
+    /// dispatch service attaches lazily on the first start (pipeline wiring, #154).
     inpaint_run: Entity<InpaintRun>,
     _inpaint_run_observation: Subscription,
-    /// The editor-owned OCR run entity (issue #149): one
-    /// pipeline/manual OCR run at a time, dispatched by
-    /// the pipeline (#154) through EngineDispatch.
+    /// The editor-owned OCR run entity (issue #149): one pipeline/manual OCR run at a time,
+    /// dispatched by the pipeline (#154) through EngineDispatch.
     ocr_run: Entity<OcrRun>,
     _ocr_run_observation: Subscription,
     /// The editor-owned raster export run entity (issue
     /// #153): the pipeline's final stage / manual export.
     export_run: Entity<ExportRun>,
     _export_run_observation: Subscription,
-    /// Export progress/status lines on the model status line
-    /// (#250): manual exports have no pipeline stage to write
-    /// them, so the editor subscribes once here instead.
+    /// Export progress/status lines on the model status line (#250): manual exports have no
+    /// pipeline stage to write them, so the editor subscribes once here instead.
     _export_run_events: Subscription,
-    /// Destination of a manually started export (#250), used for
-    /// the status subscription's terminal wording and as the
-    /// manual-run marker that raises the total-failure dialog
-    /// (#310). None for a pipeline-chained export (its pipeline
-    /// writes the same folder line and raises its own dialog)
-    /// and for an empty manual plan, which keeps the legacy
-    /// status-only "Nothing to export." line.
+    /// Destination of a manually started export (#250), used for the status subscription's terminal
+    /// wording and as the manual-run marker that raises the total-failure dialog (#310). None for a
+    /// pipeline-chained export (its pipeline writes the same folder line and raises its own dialog)
+    /// and for an empty manual plan, which keeps the legacy status-only "Nothing to export." line.
     export_status_folder: Option<PathBuf>,
-    /// Failed page count for the current export status line
-    /// (legacy "(N failed)" wording); reset per start.
+    /// Failed page count for the current export status line (legacy "(N failed)" wording); reset
+    /// per start.
     export_failed: usize,
-    /// The editor-owned pipeline orchestration entity
-    /// (issue #154): chains OCR -> segment -> style ->
-    /// auto-inpaint -> export over the run entities above,
-    /// fed by the editor's start_pipeline seam.
+    /// The editor-owned pipeline orchestration entity (issue #154): chains OCR
+    /// -> segment -> style -> auto-inpaint -> export over the run entities
+    /// above, fed by the editor's start_pipeline seam.
     pipeline_run: Entity<PipelineRun>,
     _pipeline_run_observation: Subscription,
-    /// Translation-session subscription persisting fresh
-    /// provider listings to the offline cache on refresh
-    /// (None without a session).
+    /// Translation-session subscription persisting fresh provider listings to the offline cache on
+    /// refresh (None without a session).
     _translation_session_subscription: Option<Subscription>,
-    /// Offline provider-listing cache load spawned at
-    /// build (disk reads only, no network).
+    /// Offline provider-listing cache load spawned at build (disk reads only, no network).
     _offline_cache_task: Option<Task<()>>,
     /// Latest cache-save task spawned by a refresh.
     _translation_save_task: Option<Task<()>>,
 }
 
 impl ProjectEditor {
-    /// Open `model` into the default three-pane Dock layout,
-    /// sized from the window viewport at construction.
+    /// Open `model` into the default three-pane Dock layout, sized from the window viewport at
+    /// construction.
     #[cfg(test)]
     pub(crate) fn new(
         window: &mut Window,
@@ -1965,10 +1793,9 @@ impl ProjectEditor {
         Self::build(window, model, None, None, cx)
     }
 
-    /// Open 'model' with the shell-owned translation session
-    /// handed through to the results panel (#126), so the
-    /// panel's model picker reads and writes the one shared
-    /// session entity instead of an ephemeral stand-in.
+    /// Open 'model' with the shell-owned translation session handed through to the results panel
+    /// (#126), so the panel's model picker reads and writes the one shared session entity instead
+    /// of an ephemeral stand-in.
     pub(crate) fn new_with_session(
         window: &mut Window,
         model: Entity<ProjectModel>,
@@ -1978,9 +1805,8 @@ impl ProjectEditor {
         Self::build(window, model, Some(session), None, cx)
     }
 
-    /// Open `model` restored from a serialized DockAreaState.
-    /// A state from another schema version is refused and the
-    /// default arrangement is installed instead.
+    /// Open `model` restored from a serialized DockAreaState. A state from another schema version
+    /// is refused and the default arrangement is installed instead.
     #[cfg(test)]
     pub(crate) fn with_saved_dock_state(
         window: &mut Window,
@@ -2334,18 +2160,16 @@ impl ProjectEditor {
         &self.model
     }
 
-    /// Install the shell engine handoff (#250). The shell calls
-    /// this on the boot editor and on every document-tab editor
-    /// it builds; the setter stays additive so the existing
-    /// constructors keep serving standalone editors (whose
-    /// start commands report the runs as unavailable). Tests
+    /// Install the shell engine handoff (#250). The shell calls this on the boot editor and on
+    /// every document-tab editor it builds; the setter stays additive so the existing constructors
+    /// keep serving standalone editors (whose start commands report the runs as unavailable). Tests
     /// replace the producers through the same seam.
     pub(crate) fn set_engine_wiring(&mut self, wiring: Option<EngineWiring>) {
         self.engine_wiring = wiring;
     }
 
-    /// Whether this editor received the shell engine handoff
-    /// (the shell wiring test asserts the injection).
+    /// Whether this editor received the shell engine handoff (the shell wiring test asserts the
+    /// injection).
     #[cfg(test)]
     pub(crate) fn has_engine_wiring(&self) -> bool {
         self.engine_wiring.is_some()
@@ -2357,43 +2181,37 @@ impl ProjectEditor {
         &self.translate_run
     }
 
-    /// Whether an SFX-filter run is currently in flight
-    /// (legacy segment_filtering; the pipeline in #154 and
-    /// the command policy read it through here).
+    /// Whether an SFX-filter run is currently in flight (legacy segment_filtering; the pipeline in
+    /// #154 and the command policy read it through here).
     pub(crate) fn segment_filtering(&self, cx: &App) -> bool {
         self.segment_run.read(cx).is_filtering()
     }
 
-    /// Whether a translation run is currently in flight
-    /// (feeds the command policy snapshot in commands.rs).
+    /// Whether a translation run is currently in flight (feeds the command policy snapshot in
+    /// commands.rs).
     pub(crate) fn translate_running(&self, cx: &App) -> bool {
         self.translate_run.read(cx).is_running()
     }
 
-    /// The editor-owned style-classification run entity
-    /// (issue #151). The #292 Styling tests read it; production
-    /// reaches the run through the editor commands.
+    /// The editor-owned style-classification run entity (issue #151). The #292 Styling tests read
+    /// it; production reaches the run through the editor commands.
     #[cfg(test)]
     pub(crate) fn style_run(&self) -> &Entity<StyleRun> {
         &self.style_run
     }
 
-    /// Whether a style-classification run is currently in
-    /// flight (feeds the command policy snapshot).
+    /// Whether a style-classification run is currently in flight (feeds the command policy
+    /// snapshot).
     pub(crate) fn style_running(&self, cx: &App) -> bool {
         self.style_run.read(cx).is_running()
     }
 
-    /// Start a manual single-entry auto style detection for the
-    /// current selection (Styling panel Auto Detect, #292;
-    /// legacy handle_auto_detect). The editor resolves the
-    /// stable ids, then submits one JobKind::Styling job with
-    /// the shell wiring's dispatch, submit-time settings
-    /// snapshot, and style classifier. Without wiring or a
-    /// styling classifier this build cannot dispatch: the run
-    /// records the refusal (StyleRunEvent::Failed) and the
-    /// editor subscription reports it on the status line. A
-    /// selection that no longer exists refuses the same way.
+    /// Start a manual single-entry auto style detection for the current selection (Styling panel
+    /// Auto Detect, #292; legacy handle_auto_detect). The editor resolves the stable ids, then
+    /// submits one JobKind::Styling job with the shell wiring's dispatch, submit-time settings
+    /// snapshot, and style classifier. Without wiring or a styling classifier this build cannot
+    /// dispatch: the run records the refusal (StyleRunEvent::Failed) and the editor subscription
+    /// reports it on the status line. A selection that no longer exists refuses the same way.
     pub(crate) fn start_style_auto_detect(&mut self, cx: &mut Context<Self>) {
         let Some((image_id, entry_id)) = self.selected_entry else {
             return;
@@ -2438,15 +2256,14 @@ impl ProjectEditor {
         self.inpaint_run.read(cx).is_running()
     }
 
-    /// Whether an OCR run is currently in flight (feeds
-    /// the command policy and the actions bar Stop state).
+    /// Whether an OCR run is currently in flight (feeds the command policy and the actions bar Stop
+    /// state).
     pub(crate) fn ocr_running(&self, cx: &App) -> bool {
         self.ocr_run.read(cx).is_running()
     }
 
-    /// The editor-owned raster export run entity (#153).
-    /// The export-failure dialog test drives page results
-    /// through it; production reaches it through start_export.
+    /// The editor-owned raster export run entity (#153). The export-failure dialog test drives page
+    /// results through it; production reaches it through start_export.
     #[cfg(test)]
     pub(crate) fn export_run(&self) -> &Entity<ExportRun> {
         &self.export_run
@@ -2457,17 +2274,15 @@ impl ProjectEditor {
         self.export_run.read(cx).is_running()
     }
 
-    /// In-flight manual export counters and destination for the
-    /// shell progress overlay (SH-02, #324); None when idle or
-    /// terminal. The overlay's Cancel routes back through
+    /// In-flight manual export counters and destination for the shell progress overlay (SH-02,
+    /// #324); None when idle or terminal. The overlay's Cancel routes back through
     /// [`cancel_export`](Self::cancel_export).
     pub(crate) fn export_overlay(&self, cx: &App) -> Option<ExportOverlayState> {
         self.export_run.read(cx).overlay_state()
     }
 
-    /// Cancel the in-flight manual export (legacy `ExportCancel`,
-    /// SH-02): the run clears into Cancelled, its page results turn
-    /// stale, and the status-line subscriber reports the legacy
+    /// Cancel the in-flight manual export (legacy `ExportCancel`, SH-02): the run clears into
+    /// Cancelled, its page results turn stale, and the status-line subscriber reports the legacy
     /// "Export cancelled." line.
     pub(crate) fn cancel_export(&mut self, cx: &mut Context<Self>) {
         self.export_run.update(cx, |run, cx| run.cancel(cx));
@@ -2478,25 +2293,19 @@ impl ProjectEditor {
         self.pipeline_run.read(cx).is_running()
     }
 
-    /// The legacy-weighted pipeline progress fraction
-    /// (issue #154, progress.rs), or None when no pipeline
-    /// stage is in flight.
+    /// The legacy-weighted pipeline progress fraction (issue #154, progress.rs), or None when no
+    /// pipeline stage is in flight.
     pub(crate) fn pipeline_progress(&self, cx: &App) -> Option<f32> {
         self.pipeline_run.read(cx).progress(cx)
     }
 
-    /// Start the full pipeline (issue #154) over the shell
-    /// dispatch service with a submit-time settings
-    /// snapshot and the caller's stage producers (real
-    /// engines via PipelineProducers::real, fakes in
-    /// tests). `export_folder` Some chains the raster
-    /// export last; None ends after auto-inpaint (legacy
-    /// parity). Returns the pipeline id, or None when a
-    /// run busy-guards the start (the pipeline entity
-    /// mirrors the legacy refusal on the status line).
-    /// Start OCR reaches this seam through
-    /// start_pipeline_from_wiring; tests call it directly with
-    /// fake producers.
+    /// Start the full pipeline (issue #154) over the shell dispatch service with a submit-time
+    /// settings snapshot and the caller's stage producers (real engines via
+    /// PipelineProducers::real, fakes in tests). `export_folder` Some chains the raster export
+    /// last; None ends after auto-inpaint (legacy parity). Returns the pipeline id, or None when a
+    /// run busy-guards the start (the pipeline entity mirrors the legacy refusal on the status
+    /// line). Start OCR reaches this seam through start_pipeline_from_wiring; tests call it
+    /// directly with fake producers.
     pub(crate) fn start_pipeline(
         &mut self,
         dispatch: &EngineDispatch,
@@ -2511,10 +2320,9 @@ impl ProjectEditor {
         })
     }
 
-    /// Start the pipeline through the installed shell wiring
-    /// (#250): the start commands (Start OCR today) call this
-    /// instead of carrying their own dispatch/snapshot/producers.
-    /// The snapshot is taken now, at submit time (ADR-0001 D7).
+    /// Start the pipeline through the installed shell wiring (#250): the start commands (Start OCR
+    /// today) call this instead of carrying their own dispatch/snapshot/producers. The snapshot is
+    /// taken now, at submit time (ADR-0001 D7).
     fn start_pipeline_from_wiring(
         &mut self,
         export_folder: Option<PathBuf>,
@@ -2536,18 +2344,17 @@ impl ProjectEditor {
         )
     }
 
-    /// Cancel the whole pipeline chain (issue #154): every
-    /// stage run is cancelled and progress clears.
+    /// Cancel the whole pipeline chain (issue #154): every stage run is cancelled and progress
+    /// clears.
     pub(crate) fn cancel_pipeline(&mut self, cx: &mut Context<Self>) {
         let pipeline = self.pipeline_run.clone();
         pipeline.update(cx, |pipeline, cx| pipeline.cancel_all(cx));
     }
 
-    /// Start the single-entry background stitch requested by
-    /// the Styling panel (issue #263). Without engine wiring the
-    /// build reports the run as unavailable instead of
-    /// pretending to start; the run entity itself refuses when
-    /// no entry is selected or another inpaint run is busy.
+    /// Start the single-entry background stitch requested by the Styling panel (issue #263).
+    /// Without engine wiring the build reports the run as unavailable instead of pretending to
+    /// start; the run entity itself refuses when no entry is selected or another inpaint run is
+    /// busy.
     pub(crate) fn start_styling_background_inpaint(&mut self, cx: &mut Context<Self>) {
         let Some(wiring) = self.engine_wiring.clone() else {
             self.model.update(cx, |model, cx| {
@@ -2559,14 +2366,11 @@ impl ProjectEditor {
         let _ = self.start_background_inpaint(wiring.dispatch(), &snapshot, cx);
     }
 
-    /// Start the Layers panel's Repaint for one patch
-    /// (issue #293). The panel reports only the stable address
-    /// (page + per-page ordinal); the editor owns the wiring,
-    /// takes the submit-time snapshot, and hands the job to the
-    /// run, which replaces the patch only after the fresh unit
-    /// commits (cancel/failure keeps the original). Without
-    /// engine wiring the build reports the run as unavailable
-    /// instead of pretending to start.
+    /// Start the Layers panel's Repaint for one patch (issue #293). The panel reports only the
+    /// stable address (page + per-page ordinal); the editor owns the wiring, takes the submit-time
+    /// snapshot, and hands the job to the run, which replaces the patch only after the fresh unit
+    /// commits (cancel/failure keeps the original). Without engine wiring the build reports the run
+    /// as unavailable instead of pretending to start.
     pub(crate) fn start_layers_repaint(
         &mut self,
         image_id: ImageId,
@@ -2591,12 +2395,10 @@ impl ProjectEditor {
         let _ = self.repaint_inpaint_patch(image_id, ordinal, wiring.dispatch(), &snapshot, cx);
     }
 
-    /// Start a manual inpaint over the accumulated marquee
-    /// selections: drains them through take_manual_selections
-    /// (the #143 seam) into the run entity, which resolves
-    /// paths and intersecting entry quads. The manual mode
-    /// stays active, as after a legacy start. Reached from
-    /// start_manual when Manual Start runs in Inpaint mode.
+    /// Start a manual inpaint over the accumulated marquee selections: drains them through
+    /// take_manual_selections (the #143 seam) into the run entity, which resolves paths and
+    /// intersecting entry quads. The manual mode stays active, as after a legacy start. Reached
+    /// from start_manual when Manual Start runs in Inpaint mode.
     pub(crate) fn start_manual_inpaint(
         &mut self,
         dispatch: &EngineDispatch,
@@ -2610,8 +2412,8 @@ impl ProjectEditor {
         })
     }
 
-    /// Start the single-entry background stitch for the
-    /// current selection (styling panel Inpaint Background).
+    /// Start the single-entry background stitch for the current selection (styling panel Inpaint
+    /// Background).
     pub(crate) fn start_background_inpaint(
         &mut self,
         dispatch: &EngineDispatch,
@@ -2627,8 +2429,8 @@ impl ProjectEditor {
         })
     }
 
-    /// Repaint the patch at per-page ordinal (replace-on-
-    /// commit; a failed repaint keeps the original patch).
+    /// Repaint the patch at per-page ordinal (replace-on- commit; a failed repaint keeps the
+    /// original patch).
     pub(crate) fn repaint_inpaint_patch(
         &mut self,
         image_id: ImageId,
@@ -2643,21 +2445,18 @@ impl ProjectEditor {
         })
     }
 
-    /// Per-entry failures of the last translation run,
-    /// retained for display and retry. The actions bar /
-    /// results UI renders these; the run entity owns them.
-    /// Test-only until #297 wires the retry chain.
+    /// Per-entry failures of the last translation run, retained for display and retry. The actions
+    /// bar / results UI renders these; the run entity owns them. Test-only until #297 wires the
+    /// retry chain.
     #[cfg(test)]
     pub(crate) fn translation_failures(&self, cx: &App) -> Vec<EntryFailure> {
         self.translate_run.read(cx).failures().to_vec()
     }
 
-    /// Start a batch translation from the results panel's
-    /// current payload snapshot (the Translate action in
-    /// commands.rs; the panel button reaches the same glue
-    /// through its TranslateRequested event). Policy gating
-    /// stays with the caller; this method reports refusals
-    /// (not connected, no entries, busy) on the status line.
+    /// Start a batch translation from the results panel's current payload snapshot (the Translate
+    /// action in commands.rs; the panel button reaches the same glue through its TranslateRequested
+    /// event). Policy gating stays with the caller; this method reports refusals (not connected, no
+    /// entries, busy) on the status line.
     pub(crate) fn start_translation(&mut self, cx: &mut Context<Self>) {
         match self.results_panel.read(cx).translate_payload(cx) {
             Some(payload) => super::translation::start_batch_from_payload(
@@ -2676,9 +2475,8 @@ impl ProjectEditor {
         }
     }
 
-    /// Start a single-entry retranslate for the resolved
-    /// (ImageId, EntryId) selection (the RetranslateEntry
-    /// action; the panel row button carries its own entry).
+    /// Start a single-entry retranslate for the resolved (ImageId, EntryId) selection (the
+    /// RetranslateEntry action; the panel row button carries its own entry).
     pub(crate) fn start_retranslate(&mut self, entry: (ImageId, EntryId), cx: &mut Context<Self>) {
         match self.results_panel.read(cx).translate_payload(cx) {
             Some(payload) => super::translation::start_retranslate_from_payload(
@@ -2699,13 +2497,10 @@ impl ProjectEditor {
         }
     }
 
-    /// Retry exactly the last run's per-entry failures
-    /// under its retained target snapshot, leaving every
-    /// successful entry untouched. Called by the results
-    /// panel's Retry failed action (RetryFailedRequested);
-    /// the retained target and the session's provider
-    /// snapshot make the retry independent of the panel's
-    /// current picker state.
+    /// Retry exactly the last run's per-entry failures under its retained target snapshot, leaving
+    /// every successful entry untouched. Called by the results panel's Retry failed action
+    /// (RetryFailedRequested); the retained target and the session's provider snapshot make the
+    /// retry independent of the panel's current picker state.
     pub(crate) fn retry_translation_failures(&mut self, cx: &mut Context<Self>) {
         super::translation::retry_failed_from_run(
             &self.model,
@@ -2715,13 +2510,11 @@ impl ProjectEditor {
         );
     }
 
-    /// Open a project through the native picker, bound to the
-    /// OpenProject action in commands.rs (P4-05). Picking does
-    /// not load into this editor: the choice is reported to the
-    /// shell as OpenProjectRequested, and the shell opens it as
-    /// its own document tab (#253), so a second project never
-    /// replaces this tab or its unsaved work. Cancelling reports
-    /// in the status line (legacy parity).
+    /// Open a project through the native picker, bound to the OpenProject action in commands.rs
+    /// (P4-05). Picking does not load into this editor: the choice is reported to the shell as
+    /// OpenProjectRequested, and the shell opens it as its own document tab (#253), so a second
+    /// project never replaces this tab or its unsaved work. Cancelling reports in the status line
+    /// (legacy parity).
     pub(crate) fn open_project(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |editor, cx| {
             let picked = rfd::AsyncFileDialog::new()
@@ -2738,12 +2531,10 @@ impl ProjectEditor {
         .detach();
     }
 
-    /// Request the shell open `path` as a document tab: the
-    /// picker continuation above, window-free so tests can drive
-    /// it without a native dialog (Home's open_project_path
-    /// precedent). Existence is checked here so a vanished path
-    /// reports and drops instead of creating a dead tab; the
-    /// same-path dedup stays in the shell (open_document_path).
+    /// Request the shell open `path` as a document tab: the picker continuation above, window-free
+    /// so tests can drive it without a native dialog (Home's open_project_path precedent).
+    /// Existence is checked here so a vanished path reports and drops instead of creating a dead
+    /// tab; the same-path dedup stays in the shell (open_document_path).
     pub(crate) fn request_open_project_path(&self, path: PathBuf, cx: &mut Context<Self>) {
         if !path.exists() {
             self.model.update(cx, |model, cx| {
@@ -2755,38 +2546,33 @@ impl ProjectEditor {
         cx.emit(ProjectCommandEvent::OpenProjectRequested { path });
     }
 
-    /// Save the project to its recorded path, falling through
-    /// to the save-as picker when never saved (P4-02, io::save).
-    /// The Styling working copy commits first (issue #309): the
-    /// snapshot reads the model, so an edit that never changed
-    /// selection would otherwise be left out of the written
-    /// `.mmtl`.
+    /// Save the project to its recorded path, falling through to the save-as picker when never
+    /// saved (P4-02, io::save). The Styling working copy commits first (issue #309): the snapshot
+    /// reads the model, so an edit that never changed selection would otherwise be left out of the
+    /// written `.mmtl`.
     pub(crate) fn save_project(&self, cx: &mut App) {
         self.commit_styling_edits(cx);
         let pixels = self.inpaint_cache_pixels(cx);
         super::io::save(self.model.clone(), pixels, cx);
     }
 
-    /// Commit the Styling panel's working copy to its bound
-    /// entry (issue #309). Save, save-all and autosave snapshot
-    /// the model, so a pending style edit must reach it before
-    /// the snapshot; close decisions commit for the same reason
-    /// so dirty tracking sees the edit. One
-    /// `EntryStyleUpdated` event when the copy differs, a no-op
-    /// otherwise. Returns whether a commit landed.
+    /// Commit the Styling panel's working copy to its bound entry (issue #309). Save, save-all and
+    /// autosave snapshot the model, so a pending style edit must reach it before the snapshot;
+    /// close decisions commit for the same reason so dirty tracking sees the edit. One
+    /// `EntryStyleUpdated` event when the copy differs, a no-op otherwise. Returns whether a commit
+    /// landed.
     pub(crate) fn commit_styling_edits(&self, cx: &mut App) -> bool {
         self.styling_panel.update(cx, |panel, cx| panel.commit(cx))
     }
 
-    /// Whether the Styling panel holds edits that have not
-    /// reached the model yet (the dirty/close-guard input,
-    /// issue #309): committing is what clears it.
+    /// Whether the Styling panel holds edits that have not reached the model yet (the
+    /// dirty/close-guard input, issue #309): committing is what clears it.
     pub(crate) fn has_uncommitted_style_edits(&self, cx: &App) -> bool {
         self.styling_panel.read(cx).has_uncommitted_edits()
     }
 
-    /// The viewer's PageCache entity, the owner of in-session
-    /// inpaint layer pixels (save/autosave snapshots read it).
+    /// The viewer's PageCache entity, the owner of in-session inpaint layer pixels (save/autosave
+    /// snapshots read it).
     pub(crate) fn page_cache(&self, cx: &App) -> Entity<PageCache> {
         self.viewer_panel
             .read(cx)
@@ -2796,15 +2582,13 @@ impl ProjectEditor {
             .clone()
     }
 
-    /// Snapshot the cache's inpaint layers as RGBA for a save
-    /// or autosave write (foreground: the disk write moves the
-    /// copy off-thread).
+    /// Snapshot the cache's inpaint layers as RGBA for a save or autosave write (foreground: the
+    /// disk write moves the copy off-thread).
     pub(crate) fn inpaint_cache_pixels(&self, cx: &App) -> Vec<InpaintLayerPixels> {
         self.page_cache(cx).read(cx).inpaint_pixels()
     }
 
-    /// The editor region focus handle (key context and command
-    /// dispatch target; see commands.rs).
+    /// The editor region focus handle (key context and command dispatch target; see commands.rs).
     pub(crate) fn focus_handle(&self) -> &FocusHandle {
         &self.focus_handle
     }
@@ -2814,12 +2598,10 @@ impl ProjectEditor {
         self.selected_entry
     }
 
-    /// Set the selected entry (panel selection events write
-    /// here). Notifies once when the selection actually changes
-    /// and fans the new selection out to every consumer through
-    /// sync_selected_to_panels: the viewer, Results, and Styling
-    /// mirror it, and selecting an entry clears the Layers patch
-    /// selection (issue #259, legacy exclusivity #295).
+    /// Set the selected entry (panel selection events write here). Notifies once when the selection
+    /// actually changes and fans the new selection out to every consumer through
+    /// sync_selected_to_panels: the viewer, Results, and Styling mirror it, and selecting an entry
+    /// clears the Layers patch selection (issue #259, legacy exclusivity #295).
     pub(crate) fn set_selected_entry(
         &mut self,
         selected: Option<(ImageId, EntryId)>,
@@ -2832,20 +2614,15 @@ impl ProjectEditor {
         }
     }
 
-    /// Push the editor-owned selection into every panel that
-    /// mirrors it: the viewer render snapshot, the Results
-    /// highlight, and the Styling binding (which commits the
-    /// previous entry's working copy first). The panels only
-    /// mirror here and never emit a selection event back, so
-    /// a viewer click or a Results click lands as one coherent
-    /// update (issue #259).
+    /// Push the editor-owned selection into every panel that mirrors it: the viewer render
+    /// snapshot, the Results highlight, and the Styling binding (which commits the previous entry's
+    /// working copy first). The panels only mirror here and never emit a selection event back, so a
+    /// viewer click or a Results click lands as one coherent update (issue #259).
     ///
-    /// Selecting an entry also clears the Layers patch selection
-    /// (issue #295, legacy handle_entry_clicked): the entry and
-    /// patch selections are exclusive, and both directions meet
-    /// here and in subscribe_layers_events. The clear emits
-    /// SelectionChanged(None), which the layers subscriber
-    /// ignores, so the funnel cannot feed back.
+    /// Selecting an entry also clears the Layers patch selection (issue #295, legacy
+    /// handle_entry_clicked): the entry and patch selections are exclusive, and both directions
+    /// meet here and in subscribe_layers_events. The clear emits SelectionChanged(None), which the
+    /// layers subscriber ignores, so the funnel cannot feed back.
     fn sync_selected_to_panels(&self, cx: &mut Context<Self>) {
         self.sync_selected_to_viewer(cx);
         let selected = self.selected_entry.map(|(_, id)| id);
@@ -2862,10 +2639,8 @@ impl ProjectEditor {
         self.sync_gradient_handle_source(cx);
     }
 
-    /// Push the editor-owned selection into the viewer
-    /// panel's render snapshot (#141, the
-    /// sync_manual_to_viewer pattern): the element
-    /// paints handles from the snapshot and never
+    /// Push the editor-owned selection into the viewer panel's render snapshot (#141, the
+    /// sync_manual_to_viewer pattern): the element paints handles from the snapshot and never
     /// mirrors selection into ViewerState.
     fn sync_selected_to_viewer(&self, cx: &mut Context<Self>) {
         let selected = self.selected_entry.map(|(_, id)| id);
@@ -2873,12 +2648,10 @@ impl ProjectEditor {
             .update(cx, |panel, cx| panel.set_selected_snapshot(selected, cx));
     }
 
-    /// Forward the Styling panel's picker-gated gradient
-    /// field (VW-12, legacy `gradient_handle_spec`): only
-    /// that field's canvas pair paints, from the working
-    /// copy the picker edits. Called after selection syncs
-    /// and from the editor render; live picker changes come
-    /// through the panel's PickerChanged snapshot.
+    /// Forward the Styling panel's picker-gated gradient field (VW-12, legacy
+    /// `gradient_handle_spec`): only that field's canvas pair paints, from the working copy the
+    /// picker edits. Called after selection syncs and from the editor render; live picker changes
+    /// come through the panel's PickerChanged snapshot.
     fn sync_gradient_handle_source(&self, cx: &mut Context<Self>) {
         let source = self.gradient_handle_source(cx);
         let viewer_panel = self.viewer_panel.clone();
@@ -2887,10 +2660,8 @@ impl ProjectEditor {
         });
     }
 
-    /// Forward a snapshotted picker source to the viewer
-    /// (VW-12). The event carries the working values, so
-    /// this path never re-reads the Styling panel from
-    /// inside its own update.
+    /// Forward a snapshotted picker source to the viewer (VW-12). The event carries the working
+    /// values, so this path never re-reads the Styling panel from inside its own update.
     fn apply_gradient_snapshot(
         &self,
         snapshot: Option<GradientPickerSnapshot>,
@@ -2916,11 +2687,9 @@ impl ProjectEditor {
         });
     }
 
-    /// The Styling panel's open picker field as a gradient
-    /// handle source: Some only while that field's picker is
-    /// open on its Gradient tab (the port carries that tab
-    /// as the working copy's gradient flag) and an entry is
-    /// bound.
+    /// The Styling panel's open picker field as a gradient handle source: Some only while that
+    /// field's picker is open on its Gradient tab (the port carries that tab as the working copy's
+    /// gradient flag) and an entry is bound.
     fn gradient_handle_source(&self, cx: &App) -> Option<GradientHandleSource> {
         let panel = self.styling_panel.read(cx);
         let kind = panel.open_picker()?;
@@ -2934,16 +2703,13 @@ impl ProjectEditor {
         GradientHandleSource::from_style(id, field, panel.working_style())
     }
 
-    /// Forward the Layers panel's selected patch into the viewer
-    /// and the status line (LY-02, legacy handle_inpaint_clicked):
-    /// the viewer paints the bbox highlight and the floating
-    /// Delete/Repaint toolbar and hides the OCR overlays while
-    /// the snapshot is set; selecting reports the per-page
-    /// ordinal, an explicit deselect reports overlays shown.
-    /// Entry selections clear the patch first through
-    /// sync_selected_to_panels; that clear arrives here with
-    /// selected_entry already Some, so it stays silent and
-    /// cannot overwrite the entry path's own state.
+    /// Forward the Layers panel's selected patch into the viewer and the status line (LY-02, legacy
+    /// handle_inpaint_clicked): the viewer paints the bbox highlight and the floating
+    /// Delete/Repaint toolbar and hides the OCR overlays while the snapshot is set; selecting
+    /// reports the per-page ordinal, an explicit deselect reports overlays shown. Entry selections
+    /// clear the patch first through sync_selected_to_panels; that clear arrives here with
+    /// selected_entry already Some, so it stays silent and cannot overwrite the entry path's own
+    /// state.
     fn sync_inpaint_selection(&mut self, selected: Option<InpaintId>, cx: &mut Context<Self>) {
         let resolved = selected.and_then(|id| {
             let model = self.model.read(cx);
@@ -2993,8 +2759,7 @@ impl ProjectEditor {
         self.show_overlay_text
     }
 
-    /// Flip overlay-text visibility. The command handler owns
-    /// the policy check and the notify.
+    /// Flip overlay-text visibility. The command handler owns the policy check and the notify.
     pub(crate) fn toggle_overlay_text(&mut self) {
         self.show_overlay_text = !self.show_overlay_text;
     }
@@ -3004,15 +2769,11 @@ impl ProjectEditor {
         self.show_inpaint_layer
     }
 
-    /// Apply a panel-side patch delete to the retained
-    /// pixels (issue #255): drop the PageCache layer covering
-    /// exactly these bounds (no-op when the patch had no
-    /// cached pixels) and forget the matching retained save
-    /// file (no-op for patches created in session, which have
-    /// no file yet). The model patch itself was removed by
-    /// the panel before this event, so the dirty flag is
-    /// already set; this only cleans the derived pixels and
-    /// reports the legacy status line.
+    /// Apply a panel-side patch delete to the retained pixels (issue #255): drop the PageCache
+    /// layer covering exactly these bounds (no-op when the patch had no cached pixels) and forget
+    /// the matching retained save file (no-op for patches created in session, which have no file
+    /// yet). The model patch itself was removed by the panel before this event, so the dirty flag
+    /// is already set; this only cleans the derived pixels and reports the legacy status line.
     fn on_inpaint_patch_deleted(
         &mut self,
         image_id: ImageId,
@@ -3031,20 +2792,16 @@ impl ProjectEditor {
         cx.notify();
     }
 
-    /// Delete the selected patch from the floating viewer toolbar
-    /// (LY-02): the Layers panel owns the stable-id delete path
-    /// (model removal, selection clear, PatchDeleted with the
-    /// captured page/bounds), so the canvas button runs the same
-    /// operation as the row's Delete.
+    /// Delete the selected patch from the floating viewer toolbar (LY-02): the Layers panel owns
+    /// the stable-id delete path (model removal, selection clear, PatchDeleted with the captured
+    /// page/bounds), so the canvas button runs the same operation as the row's Delete.
     pub(crate) fn delete_inpaint_patch(&mut self, id: InpaintId, cx: &mut Context<Self>) {
         self.layers_panel
             .update(cx, |panel, cx| panel.delete_patch(id, cx));
     }
 
-    /// Run the selected patch's Repaint from the floating viewer
-    /// toolbar (LY-02): the panel's can_repaint gate and
-    /// RepaintRequested event keep one intent path for row and
-    /// canvas.
+    /// Run the selected patch's Repaint from the floating viewer toolbar (LY-02): the panel's
+    /// can_repaint gate and RepaintRequested event keep one intent path for row and canvas.
     pub(crate) fn repaint_patch_from_canvas(&mut self, id: InpaintId, cx: &mut Context<Self>) {
         self.layers_panel
             .update(cx, |panel, cx| panel.request_repaint(id, cx));
@@ -3069,15 +2826,12 @@ impl ProjectEditor {
         self.manual_mode
     }
 
-    /// Push the editor's compare-relevant state into
-    /// the Viewer panel (issue #144): stored mode, both
-    /// layer toggles, and the manual flag, so the
-    /// element panes and the mode pill render exactly
-    /// what the commands and rail toggles hold. Called
-    /// from every mutator that changes one of those
-    /// fields (here and the command handlers), so the
-    /// panel can never paint a stale variant. The
-    /// panel notifies only on an actual config change.
+    /// Push the editor's compare-relevant state into the Viewer panel (issue
+    /// #144): stored mode, both layer toggles, and the manual flag, so the
+    /// element panes and the mode pill render exactly what the commands and rail toggles hold.
+    /// Called from every mutator that changes one of those fields (here and the command handlers),
+    /// so the panel can never paint a stale variant. The panel notifies only on an actual config
+    /// change.
     pub(crate) fn sync_viewer_compare(&self, cx: &mut App) {
         let config = CompareConfig {
             mode: self.view_mode,
@@ -3089,8 +2843,8 @@ impl ProjectEditor {
         viewer_panel.update(cx, |panel, cx| panel.set_compare_config(config, cx));
     }
 
-    /// Set overlay-text visibility from the rail toggle's new
-    /// checked state. Notifies only on an actual change.
+    /// Set overlay-text visibility from the rail toggle's new checked state. Notifies only on an
+    /// actual change.
     pub(crate) fn set_show_overlay_text(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.show_overlay_text != shown {
             self.show_overlay_text = shown;
@@ -3099,11 +2853,10 @@ impl ProjectEditor {
         }
     }
 
-    /// Set inpaint-layer visibility. The editor is the single
-    /// owner (issue #255): the rail Toggle, the Layers panel
-    /// header switch, and the menu command all land here, and
-    /// one write fans out to the viewer compare config and the
-    /// Layers panel mirror, so both switches always agree.
+    /// Set inpaint-layer visibility. The editor is the single owner (issue
+    /// #255): the rail Toggle, the Layers panel header switch, and the menu
+    /// command all land here, and one write fans out to the viewer compare config and the Layers
+    /// panel mirror, so both switches always agree.
     pub(crate) fn set_show_inpaint_layer(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.show_inpaint_layer != shown {
             self.show_inpaint_layer = shown;
@@ -3113,38 +2866,30 @@ impl ProjectEditor {
         }
     }
 
-    /// Mirror the viewer's PageCache into the Layers panel: row
-    /// thumbnails resolve the runtime patch crop from the cache
-    /// the viewer owns (LY-01). The panel observes it, so late
-    /// layer commits, removals and autosave restores repaint the
-    /// rows without a model event. Re-attaching the same cache
-    /// is a no-op in the panel.
+    /// Mirror the viewer's PageCache into the Layers panel: row thumbnails resolve the runtime
+    /// patch crop from the cache the viewer owns (LY-01). The panel observes it, so late layer
+    /// commits, removals and autosave restores repaint the rows without a model event. Re-attaching
+    /// the same cache is a no-op in the panel.
     fn attach_layers_page_cache(&self, cx: &mut App) {
         let cache = self.page_cache(cx);
         self.layers_panel
             .update(cx, |panel, cx| panel.attach_page_cache(cache, cx));
     }
 
-    /// Push the editor-owned inpaint visibility into the Layers
-    /// panel (the set_manual_snapshot pattern): the panel renders
-    /// a mirror, never a second source of truth, so the rail and
-    /// panel switches read the same value. Unchanged syncs are a
-    /// no-op in the panel (no redundant frame).
+    /// Push the editor-owned inpaint visibility into the Layers panel (the set_manual_snapshot
+    /// pattern): the panel renders a mirror, never a second source of truth, so the rail and panel
+    /// switches read the same value. Unchanged syncs are a no-op in the panel (no redundant frame).
     fn sync_show_inpaint_to_layers(&self, cx: &mut App) {
         let layers = self.layers_panel.clone();
         let shown = self.show_inpaint_layer;
         layers.update(cx, |panel, cx| panel.sync_show_inpaint(shown, cx));
     }
 
-    /// Set the exclusive manual mode from the rail group
-    /// (clicked mode, a switch, or None on exit). One funnel
-    /// for every entry path (rail ToggleGroup, commands):
-    /// first entry stashes the view mode and forces View,
-    /// switching modes or exiting clears the accumulated
-    /// manual selections (legacy handle_enter/handle_cancel),
-    /// exiting restores the stashed view mode, and the
-    /// viewer panel snapshot follows via
-    /// sync_manual_to_viewer. Notifies once on change.
+    /// Set the exclusive manual mode from the rail group (clicked mode, a switch, or None on exit).
+    /// One funnel for every entry path (rail ToggleGroup, commands): first entry stashes the view
+    /// mode and forces View, switching modes or exiting clears the accumulated manual selections
+    /// (legacy handle_enter/handle_cancel), exiting restores the stashed view mode, and the viewer
+    /// panel snapshot follows via sync_manual_to_viewer. Notifies once on change.
     pub(crate) fn set_manual_mode(&mut self, mode: ManualToolMode, cx: &mut Context<Self>) {
         if self.manual_mode == mode {
             return;
@@ -3172,11 +2917,9 @@ impl ProjectEditor {
         cx.notify();
     }
 
-    /// Enter a manual mode from a command. Delegates to
-    /// set_manual_mode, the one funnel the rail path also
-    /// uses: first entry stashes the view mode and forces
-    /// View, switching clears selections and the entry
-    /// selection. Notifies once on change.
+    /// Enter a manual mode from a command. Delegates to set_manual_mode, the one funnel the rail
+    /// path also uses: first entry stashes the view mode and forces View, switching clears
+    /// selections and the entry selection. Notifies once on change.
     pub(crate) fn enter_manual_mode(&mut self, mode: ManualToolMode, cx: &mut Context<Self>) {
         if self.manual_mode == mode {
             return;
@@ -3184,10 +2927,8 @@ impl ProjectEditor {
         self.set_manual_mode(mode, cx);
     }
 
-    /// Exit manual mode (legacy cancel semantics): clears
-    /// the accumulated selections and restores the stashed
-    /// view mode, through the set_manual_mode funnel.
-    /// Notifies once on change.
+    /// Exit manual mode (legacy cancel semantics): clears the accumulated selections and restores
+    /// the stashed view mode, through the set_manual_mode funnel. Notifies once on change.
     pub(crate) fn exit_manual_mode(&mut self, cx: &mut Context<Self>) {
         if self.manual_mode == ManualToolMode::None {
             return;
@@ -3195,23 +2936,18 @@ impl ProjectEditor {
         self.set_manual_mode(ManualToolMode::None, cx);
     }
 
-    /// Accumulated manual selections in intake order
-    /// (sorted by page/y/x, deduped - see
-    /// append_manual_spans). The P6 manual run consumers
-    /// read or drain these through the editor; the viewer
-    /// only ever paints a snapshot of this list.
+    /// Accumulated manual selections in intake order (sorted by page/y/x, deduped - see
+    /// append_manual_spans). The P6 manual run consumers read or drain these through the editor;
+    /// the viewer only ever paints a snapshot of this list.
     #[cfg(test)]
     pub(crate) fn manual_selections(&self) -> &[ManualSpan] {
         &self.manual_selections
     }
 
-    /// Append one completed marquee drag's spans (the
-    /// subscribe_viewer_manual handler): intake mirrors
-    /// legacy handle_selection - ignored outside a manual
-    /// mode, out-of-range pages and sub-minimum rects
-    /// drop, the list re-sorts by (page, y, x) and dedups
-    /// exact repeats. Pushes the refreshed snapshot to
-    /// the viewer panel and notifies once.
+    /// Append one completed marquee drag's spans (the subscribe_viewer_manual handler): intake
+    /// mirrors legacy handle_selection - ignored outside a manual mode, out-of-range pages and
+    /// sub-minimum rects drop, the list re-sorts by (page, y, x) and dedups exact repeats. Pushes
+    /// the refreshed snapshot to the viewer panel and notifies once.
     fn append_manual_spans(&mut self, spans: Vec<ManualSpan>, cx: &mut Context<Self>) {
         if self.manual_mode == ManualToolMode::None {
             return;
@@ -3230,10 +2966,9 @@ impl ProjectEditor {
         cx.notify();
     }
 
-    /// Clear the accumulated selections, staying in the
-    /// manual mode (legacy ManualModeReset semantics). Reached
-    /// by the manual banner's Reset (#407). The viewer panel
-    /// snapshot follows; notifies once.
+    /// Clear the accumulated selections, staying in the manual mode (legacy ManualModeReset
+    /// semantics). Reached by the manual banner's Reset (#407). The viewer panel snapshot follows;
+    /// notifies once.
     pub(crate) fn clear_manual_selections(&mut self, cx: &mut Context<Self>) {
         if self.manual_selections.is_empty() {
             return;
@@ -3243,11 +2978,9 @@ impl ProjectEditor {
         cx.notify();
     }
 
-    /// Drain the accumulated selections for the P6 manual
-    /// run consumer (legacy handle_start takes them out of
-    /// the tab before dispatching). The mode stays active,
-    /// as after a legacy start. Notifies once when
-    /// anything was taken.
+    /// Drain the accumulated selections for the P6 manual run consumer (legacy handle_start takes
+    /// them out of the tab before dispatching). The mode stays active, as after a legacy start.
+    /// Notifies once when anything was taken.
     pub(crate) fn take_manual_selections(&mut self, cx: &mut Context<Self>) -> Vec<ManualSpan> {
         let taken = std::mem::take(&mut self.manual_selections);
         if !taken.is_empty() {
@@ -3257,10 +2990,8 @@ impl ProjectEditor {
         taken
     }
 
-    /// Push the editor-owned manual mode + selections to
-    /// the viewer panel's render snapshot (the only write
-    /// path into it). Called on every mode/selection
-    /// change, never per frame.
+    /// Push the editor-owned manual mode + selections to the viewer panel's render snapshot (the
+    /// only write path into it). Called on every mode/selection change, never per frame.
     fn sync_manual_to_viewer(&self, cx: &mut Context<Self>) {
         let selections = Rc::new(self.manual_selections.clone());
         let mode = self.manual_mode;
@@ -3269,12 +3000,10 @@ impl ProjectEditor {
         });
     }
 
-    /// Start OCR, bound by the StartOcr action handler and the
-    /// actions bar button (#130/#124). Since #250 this is real
-    /// work: the editor submits the full legacy OCR chain (OCR,
-    /// then the auto stages the settings enable) through the
-    /// shell EngineDispatch with a submit-time settings snapshot
-    /// and the injected producers. The run entities update the
+    /// Start OCR, bound by the StartOcr action handler and the actions bar button (#130/#124).
+    /// Since #250 this is real work: the editor submits the full legacy OCR chain (OCR, then the
+    /// auto stages the settings enable) through the shell EngineDispatch with a submit-time
+    /// settings snapshot and the injected producers. The run entities update the
     /// busy/progress/staleness UI through their observations.
     pub(crate) fn start_ocr(&mut self, cx: &mut Context<Self>) {
         if !self
@@ -3286,10 +3015,9 @@ impl ProjectEditor {
         self.start_pipeline_from_wiring(None, cx);
     }
 
-    /// Stop OCR, bound like start_ocr (#250): a running OCR
-    /// chain is cancelled pipeline-wide (the pipeline started
-    /// every stage under this editor's owner), otherwise the
-    /// standalone OCR run is cancelled directly.
+    /// Stop OCR, bound like start_ocr (#250): a running OCR chain is cancelled pipeline-wide (the
+    /// pipeline started every stage under this editor's owner), otherwise the standalone OCR run is
+    /// cancelled directly.
     pub(crate) fn stop_ocr(&mut self, cx: &mut Context<Self>) {
         if !self
             .command_policy(cx)
@@ -3305,12 +3033,10 @@ impl ProjectEditor {
         run.update(cx, |run, cx| run.cancel(cx));
     }
 
-    /// Run the pending manual selections (#250). Inpaint mode
-    /// drains the accumulated marquee spans into the editor-owned
-    /// InpaintRun over the shell wiring; Manual OCR has no
-    /// run-entity seam yet (the #149 OcrRun plans whole pages),
-    /// so that mode reports the unavailable build instead of
-    /// pretending to start one.
+    /// Run the pending manual selections (#250). Inpaint mode drains the accumulated marquee spans
+    /// into the editor-owned InpaintRun over the shell wiring; Manual OCR has no run-entity seam
+    /// yet (the #149 OcrRun plans whole pages), so that mode reports the unavailable build instead
+    /// of pretending to start one.
     pub(crate) fn start_manual(
         &mut self,
         mode: ManualToolMode,
@@ -3337,11 +3063,10 @@ impl ProjectEditor {
         }
     }
 
-    /// Export the project as rasters (#250): pick a destination
-    /// folder with the native dialog (a foreground task, the io.rs
-    /// picker pattern), then start the editor-owned ExportRun over
-    /// the current model and page cache. Cancelling reports
-    /// "Export cancelled." on the status line, like legacy.
+    /// Export the project as rasters (#250): pick a destination folder with the native dialog (a
+    /// foreground task, the io.rs picker pattern), then start the editor-owned ExportRun over the
+    /// current model and page cache. Cancelling reports "Export cancelled." on the status line,
+    /// like legacy.
     pub(crate) fn export_project(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let picked = rfd::AsyncFileDialog::new().pick_folder().await;
@@ -3361,11 +3086,9 @@ impl ProjectEditor {
         .detach();
     }
 
-    /// Start an export to `folder` on the editor-owned run
-    /// (#250). Plan building (decode fallbacks, output naming,
-    /// folder creation) is the #153 foreground seam; the run
-    /// streams the raster work off-thread. Returns the run id, or
-    /// None when the plan failed or a run is already in flight.
+    /// Start an export to `folder` on the editor-owned run (#250). Plan building (decode fallbacks,
+    /// output naming, folder creation) is the #153 foreground seam; the run streams the raster work
+    /// off-thread. Returns the run id, or None when the plan failed or a run is already in flight.
     pub(crate) fn start_export(&mut self, folder: PathBuf, cx: &mut Context<Self>) -> Option<u64> {
         let cache = self
             .viewer_panel
@@ -3401,30 +3124,25 @@ impl ProjectEditor {
         }
     }
 
-    /// Request the shell-owned Settings dialog (P3-06, #109). The
-    /// dialog lives on the window's Root layer, which this editor
-    /// cannot reach; emitting the command lets the shell open it at
-    /// render-top with the title-bar Settings button as the restoring
-    /// control (#264 - the rail button used to be a silent no-op).
+    /// Request the shell-owned Settings dialog (P3-06, #109). The dialog lives on the window's Root
+    /// layer, which this editor cannot reach; emitting the command lets the shell open it at
+    /// render-top with the title-bar Settings button as the restoring control (#264 - the rail
+    /// button used to be a silent no-op).
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.open_settings_on(None, cx);
     }
 
-    /// Request the shell-owned Settings dialog on a named tab, or on
-    /// its retained tab when `tab` is None. RES-03: the not-connected
-    /// translate bar's gear passes Translation, matching the legacy
+    /// Request the shell-owned Settings dialog on a named tab, or on its retained tab when `tab` is
+    /// None. RES-03: the not-connected translate bar's gear passes Translation, matching the legacy
     /// `SettingsOpenTab(SettingsTab::Translation)` jump.
     pub(crate) fn open_settings_on(&mut self, tab: Option<SettingsTab>, cx: &mut Context<Self>) {
         cx.emit(super::commands::ProjectCommandEvent::OpenSettingsRequested { tab });
     }
 
-    /// Rail/bar snapshots for this frame (plan section 4.2:
-    /// the editor is the narrow owner that derives them).
-    /// Image presence and the status line come from the
-    /// model; run-derived fields (bulk busy, OCR running,
-    /// pipeline progress) come from the editor-owned run
-    /// entities and the pipeline (issue #154); OCR availability
-    /// comes from the build's feature matrix (#267).
+    /// Rail/bar snapshots for this frame (plan section 4.2: the editor is the narrow owner that
+    /// derives them). Image presence and the status line come from the model; run-derived fields
+    /// (bulk busy, OCR running, pipeline progress) come from the editor-owned run entities and the
+    /// pipeline (issue #154); OCR availability comes from the build's feature matrix (#267).
     fn chrome_snapshots(&self, cx: &App) -> (ToolRailSnapshot, ActionsBarSnapshot) {
         let features = FeatureSet::current();
         let ocr_availability = availability(features, Subsystem::Ocr);
@@ -3458,10 +3176,8 @@ impl ProjectEditor {
         )
     }
 
-    /// Legacy bulk-busy predicate (any run that mutates
-    /// entries, patches, or translations): gates whole-project
-    /// bulk actions such as the Styling panel's Inpaint
-    /// Background control.
+    /// Legacy bulk-busy predicate (any run that mutates entries, patches, or translations): gates
+    /// whole-project bulk actions such as the Styling panel's Inpaint Background control.
     fn bulk_busy(&self, cx: &App) -> bool {
         self.pipeline_running(cx)
             || self.ocr_running(cx)
@@ -3472,8 +3188,7 @@ impl ProjectEditor {
             || self.export_running(cx)
     }
 
-    /// The DockArea entity (drag, dock, zoom and dump/load
-    /// operations live there).
+    /// The DockArea entity (drag, dock, zoom and dump/load operations live there).
     #[cfg(test)]
     pub(crate) fn dock_area(&self) -> &Entity<DockArea> {
         &self.dock_area
@@ -3508,24 +3223,22 @@ impl ProjectEditor {
         &self.styling_panel
     }
 
-    /// The last serialized DockAreaState snapshot (construction,
-    /// last LayoutChanged, or last restore - whichever is newest).
+    /// The last serialized DockAreaState snapshot (construction, last LayoutChanged, or last
+    /// restore - whichever is newest).
     pub(crate) fn dock_state(&self) -> Option<&DockAreaState> {
         self.dock_state.as_ref()
     }
 
-    /// Serialize the current Dock layout. Slot sizes come back
-    /// resolved to the pixels the split is actually drawn at.
+    /// Serialize the current Dock layout. Slot sizes come back resolved to the pixels the split is
+    /// actually drawn at.
     pub(crate) fn dump_dock_state(&self, cx: &App) -> DockAreaState {
         self.dock_area.read(cx).dump(cx)
     }
 
-    /// Restore a serialized layout into this editor, rebuilding
-    /// every panel through the factories (bound to this
-    /// editor's model) and refreshing the retained panel
-    /// handles. Returns false - installing the default
-    /// arrangement with the current panels - when the state
-    /// carries a foreign schema version or fails to load.
+    /// Restore a serialized layout into this editor, rebuilding every panel through the factories
+    /// (bound to this editor's model) and refreshing the retained panel handles. Returns false -
+    /// installing the default arrangement with the current panels - when the state carries a
+    /// foreign schema version or fails to load.
     pub(crate) fn restore_dock_state(
         &mut self,
         state: DockAreaState,
@@ -3587,8 +3300,8 @@ impl ProjectEditor {
         true
     }
 
-    /// Re-install the default three-pane arrangement with the
-    /// current panel entities (schema-mismatch fallback).
+    /// Re-install the default three-pane arrangement with the current panel entities
+    /// (schema-mismatch fallback).
     fn install_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         install_default_layout(
             &self.dock_area,
@@ -3602,11 +3315,9 @@ impl ProjectEditor {
         self.dock_state = Some(self.dock_area.read(cx).dump(cx));
     }
 
-    /// Bind layout persistence to the model's current `.mmtl`
-    /// path. Only a real project file is persisted (a fresh or
-    /// fake path has no layout); a path this Dock is not bound
-    /// to yet queues its restore for the next render, because
-    /// the observer callback carries no Window.
+    /// Bind layout persistence to the model's current `.mmtl` path. Only a real project file is
+    /// persisted (a fresh or fake path has no layout); a path this Dock is not bound to yet queues
+    /// its restore for the next render, because the observer callback carries no Window.
     fn sync_layout_binding(&mut self, cx: &mut Context<Self>) {
         let observed = self.model.read(cx).mmtl_path().map(Path::to_path_buf);
         if observed == self.observed_layout_path {
@@ -3628,11 +3339,10 @@ impl ProjectEditor {
         self._layout_save_task = None;
     }
 
-    /// Restore the layout persisted for the path bound since
-    /// the last frame, before the Dock paints. A state whose
-    /// schema version does not match falls back to the default
-    /// arrangement inside restore_dock_state; a missing or
-    /// corrupt file keeps the current (default) arrangement.
+    /// Restore the layout persisted for the path bound since the last frame, before the Dock
+    /// paints. A state whose schema version does not match falls back to the default arrangement
+    /// inside restore_dock_state; a missing or corrupt file keeps the current (default)
+    /// arrangement.
     fn apply_pending_layout_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.pending_layout_restore.take() else {
             return;
@@ -3648,10 +3358,9 @@ impl ProjectEditor {
         self._layout_save_task = None;
     }
 
-    /// Debounce the snapshot write: every LayoutChanged restarts
-    /// the quiet period, and only the settled state reaches
-    /// disk. The write itself runs on the background executor
-    /// so a slow filesystem never blocks the frame.
+    /// Debounce the snapshot write: every LayoutChanged restarts the quiet period, and only the
+    /// settled state reaches disk. The write itself runs on the background executor so a slow
+    /// filesystem never blocks the frame.
     fn schedule_dock_layout_save(&mut self, cx: &mut Context<Self>) {
         if self.restoring_layout {
             return;
@@ -3905,9 +3614,8 @@ mod tests {
         PATCH_TOOLBAR_DELETE_SELECTOR, PATCH_TOOLBAR_REPAINT_SELECTOR, PATCH_TOOLBAR_SELECTOR,
     };
 
-    /// Leaf panel names of a serialized DockAreaState in
-    /// traversal order (stack/tab containers have no leaf name
-    /// in the four-name filter).
+    /// Leaf panel names of a serialized DockAreaState in traversal order (stack/tab containers have
+    /// no leaf name in the four-name filter).
     fn panel_names(state: &DockAreaState) -> Vec<String> {
         fn walk(panel: &PanelState, out: &mut Vec<String>) {
             if [
@@ -3955,8 +3663,7 @@ mod tests {
     /// Serial number so parallel tests never share scratch dirs.
     static LAYERS_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    /// Unique scratch dir per #255 layers test, removed best-effort
-    /// by the caller.
+    /// Unique scratch dir per #255 layers test, removed best-effort by the caller.
     fn layers_temp_dir(tag: &str) -> PathBuf {
         let n = LAYERS_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
@@ -3967,12 +3674,11 @@ mod tests {
         dir
     }
 
-    /// Serial number so the Dock-layout persistence test never
-    /// shares a scratch dir with another test.
+    /// Serial number so the Dock-layout persistence test never shares a scratch dir with another
+    /// test.
     static LAYOUT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    /// Unique scratch dir for the Dock-layout persistence test,
-    /// removed best-effort by the caller.
+    /// Unique scratch dir for the Dock-layout persistence test, removed best-effort by the caller.
     fn layout_temp_dir(tag: &str) -> PathBuf {
         let n = LAYOUT_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
@@ -3983,9 +3689,8 @@ mod tests {
         dir
     }
 
-    /// The tab drag that moves Results into the Viewer group
-    /// (the edit a real tab drop applies), so the persisted
-    /// layout differs from the default order.
+    /// The tab drag that moves Results into the Viewer group (the edit a real tab drop applies), so
+    /// the persisted layout differs from the default order.
     fn redock_results_beside_viewer(editor: &Entity<ProjectEditor>, vcx: &mut VisualTestContext) {
         vcx.update(|window, cx| {
             let (results_id, viewer_node) = editor.update(cx, |editor, cx| {
@@ -4018,15 +3723,14 @@ mod tests {
         vcx.run_until_parked();
     }
 
-    /// Leak a runtime selector for debug_bounds, which needs a
-    /// 'static key (the Layers panel tests' precedent: test-only,
-    /// bounded by the rows each test creates).
+    /// Leak a runtime selector for debug_bounds, which needs a 'static key (the Layers panel tests'
+    /// precedent: test-only, bounded by the rows each test creates).
     fn static_selector(selector: String) -> &'static str {
         Box::leak(selector.into_boxed_str())
     }
 
-    /// Poll a completed task (open_window hands the view back
-    /// through one; the error-service fixture's pattern).
+    /// Poll a completed task (open_window hands the view back through one; the error-service
+    /// fixture's pattern).
     fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
         use std::future::Future as _;
         let mut task = std::pin::pin!(task);
@@ -4059,10 +3763,9 @@ mod tests {
         }
     }
 
-    /// Acceptance: the fake project opens into the three-pane
-    /// Dock layout - editor and all four panels
-    /// draw, every panel is bound to the fake model, and the
-    /// serialized layout lists the panels in default order.
+    /// Acceptance: the fake project opens into the three-pane Dock layout - editor and all four
+    /// panels draw, every panel is bound to the fake model, and the serialized layout lists the
+    /// panels in default order.
     #[gpui_kit::test]
     fn fake_project_opens_into_three_pane_dock(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -4094,11 +3797,10 @@ mod tests {
         assert_eq!(panel_names(&state), default_names());
     }
 
-    /// Acceptance: the default arrangement matches the legacy
-    /// ratios at 1024x600. Width shares are measured between
-    /// the drawn panels (left column vs right side, Viewer vs
-    /// Styling) so divider/padding pixels cannot skew them;
-    /// exact slot pixels are pinned by the pure layout tests.
+    /// Acceptance: the default arrangement matches the legacy ratios at 1024x600. Width shares are
+    /// measured between the drawn panels (left column vs right side, Viewer vs Styling) so
+    /// divider/padding pixels cannot skew them; exact slot pixels are pinned by the pure layout
+    /// tests.
     #[gpui_kit::test]
     fn default_arrangement_matches_ratios_at_1024x600(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -4158,15 +3860,12 @@ mod tests {
         );
     }
 
-    /// Acceptance (ED-01): the tool rail and Start OCR row are Dock
-    /// siblings, not Viewer-panel children (Iced shell/mod.rs:149-164).
-    /// The rail is the fixed 36px lane at the Iced OUTER_PADDING inset,
-    /// full height of the right side: it starts level with the actions
-    /// row and ends at the card bottom. The actions row spans the
-    /// viewer+styling region, the Results and Styling cards start on the
-    /// same card row as the Viewer card (no panel-local actions inset),
-    /// and both chrome strips stay mounted while the Viewer tab is
-    /// inactive.
+    /// Acceptance (ED-01): the tool rail and Start OCR row are Dock siblings, not Viewer-panel
+    /// children (Iced shell/mod.rs:149-164). The rail is the fixed 36px lane at the Iced
+    /// OUTER_PADDING inset, full height of the right side: it starts level with the actions row and
+    /// ends at the card bottom. The actions row spans the viewer+styling region, the Results and
+    /// Styling cards start on the same card row as the Viewer card (no panel-local actions inset),
+    /// and both chrome strips stay mounted while the Viewer tab is inactive.
     #[gpui_kit::test]
     fn editor_chrome_is_a_full_height_dock_sibling(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -4328,12 +4027,10 @@ mod tests {
         );
     }
 
-    /// Acceptance (ED-06, #379): the empty page card keeps the Iced
-    /// call to action ("No images loaded. Click \"Open Images\" to
-    /// pick some.", ui/src/main_area/view.rs:12-18) instead of the
-    /// port's bare "No pages yet.", and the first image replaces the
-    /// copy with the viewer element (Iced draws neither the pill nor
-    /// the page chrome while empty).
+    /// Acceptance (ED-06, #379): the empty page card keeps the Iced call to action ("No images
+    /// loaded. Click \"Open Images\" to pick some.", ui/src/main_area/view.rs:12-18) instead of the
+    /// port's bare "No pages yet.", and the first image replaces the copy with the viewer element
+    /// (Iced draws neither the pill nor the page chrome while empty).
     #[gpui_kit::test]
     fn viewer_empty_state_keeps_the_legacy_call_to_action(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -4375,14 +4072,12 @@ mod tests {
         );
     }
 
-    /// Acceptance (ED-03): the dock's chrome frames paint no background,
-    /// so the window aurora shows through the 12px gutters between the
-    /// floating cards (Iced GAP/OUTER_PADDING over the backdrop,
-    /// ui/src/layout.rs:25-31; ui/src/shell/mod.rs:174-178). The kit skin
-    /// fills every split frame with `theme.tab_bar` and every tab-group
-    /// frame with `theme.background` - both the opaque aurora base - so
-    /// the editor skin clears both and the cards' 6px margins remain the
-    /// only gutter chrome.
+    /// Acceptance (ED-03): the dock's chrome frames paint no background, so the window aurora shows
+    /// through the 12px gutters between the floating cards (Iced GAP/OUTER_PADDING over the
+    /// backdrop, ui/src/layout.rs:25-31; ui/src/shell/mod.rs:174-178). The kit skin fills every
+    /// split frame with `theme.tab_bar` and every tab-group frame with `theme.background` - both
+    /// the opaque aurora base - so the editor skin clears both and the cards' 6px margins remain
+    /// the only gutter chrome.
     #[gpui_kit::test]
     fn editor_dock_gutters_are_bare_over_the_aurora(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -4432,11 +4127,9 @@ mod tests {
         );
     }
 
-    /// Acceptance: Dock persistence. The serialized state
-    /// round-trips through serde_json, a second editor opens
-    /// restored from it (panels rebuilt by the factories,
-    /// bound to the same model), and dumps back the same
-    /// panel arrangement.
+    /// Acceptance: Dock persistence. The serialized state round-trips through serde_json, a second
+    /// editor opens restored from it (panels rebuilt by the factories, bound to the same model),
+    /// and dumps back the same panel arrangement.
     #[gpui_kit::test]
     fn dock_persistence_roundtrips_through_serialized_state(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -4473,13 +4166,10 @@ mod tests {
         });
     }
 
-    /// Panels can be re-docked: moving Results into the
-    /// Viewer tab group (the edit a tab drag applies) puts
-    /// both panels in one group with Results active, the
-    /// moved layout serializes in that shape, and restoring
-    /// it rebuilds fresh panel entities bound to the same
-    /// model. A foreign schema version is refused and falls
-    /// back to the default arrangement.
+    /// Panels can be re-docked: moving Results into the Viewer tab group (the edit a tab drag
+    /// applies) puts both panels in one group with Results active, the moved layout serializes in
+    /// that shape, and restoring it rebuilds fresh panel entities bound to the same model. A
+    /// foreign schema version is refused and falls back to the default arrangement.
     #[gpui_kit::test]
     fn panels_can_be_redocked_and_restored(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -4593,10 +4283,9 @@ mod tests {
         assert_eq!(panel_names(&state), default_names());
     }
 
-    /// Acceptance (#299): a moved panel layout is debounced to
-    /// a per-project file under the layout store, reopening the
-    /// same project restores it, and a snapshot from another
-    /// schema version falls back to the default arrangement.
+    /// Acceptance (#299): a moved panel layout is debounced to a per-project file under the layout
+    /// store, reopening the same project restores it, and a snapshot from another schema version
+    /// falls back to the default arrangement.
     #[gpui_kit::test]
     fn dock_layout_persists_and_restores_per_project(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -4718,9 +4407,8 @@ mod tests {
         cx.run_until_parked();
     }
 
-    /// Acceptance (RES-03, #448): the Results panel's
-    /// not-connected gear reaches the shell-bound command as an
-    /// open-settings request naming the Translation tab.
+    /// Acceptance (RES-03, #448): the Results panel's not-connected gear reaches the shell-bound
+    /// command as an open-settings request naming the Translation tab.
     #[gpui_kit::test]
     fn results_gear_requests_settings_on_the_translation_tab(cx: &mut TestAppContext) {
         use crate::features::project::commands::ProjectCommandEvent;
@@ -4765,12 +4453,10 @@ mod tests {
         );
     }
 
-    /// Acceptance (#130): the actions bar and tool rail mount
-    /// around the dock in the real editor, every control
-    /// draws, real clicks flip the editor-owned overlay and
-    /// manual-mode state (enter, then exit on re-click), and
-    /// the Start OCR / Settings dispatch runs
-    /// without inventing run or dialog state.
+    /// Acceptance (#130): the actions bar and tool rail mount around the dock in the real editor,
+    /// every control draws, real clicks flip the editor-owned overlay and manual-mode state (enter,
+    /// then exit on re-click), and the Start OCR / Settings dispatch runs without inventing run or
+    /// dialog state.
     #[gpui_kit::test]
     fn actions_bar_and_tool_rail_render_and_dispatch(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -4836,11 +4522,9 @@ mod tests {
             assert!(!e.show_overlay_text());
         });
     }
-    /// Acceptance (#146): with the viewer panel
-    /// focused, arrow keys nudge the selected
-    /// entry's quad in image px (Shift = large
-    /// step), Shift+F10/Escape round-trips focus to
-    /// the viewer, and Delete removes the selection.
+    /// Acceptance (#146): with the viewer panel focused, arrow keys nudge the selected entry's quad
+    /// in image px (Shift = large step), Shift+F10/Escape round-trips focus to the viewer, and
+    /// Delete removes the selection.
     #[gpui_kit::test]
     fn viewer_keyboard_nudges_deletes_and_restores_focus(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -4923,13 +4607,10 @@ mod tests {
         assert_eq!(editor.read_with(vcx, |e, _cx| e.selected_entry()), None);
     }
 
-    /// Acceptance (#307): Escape reaches the focused viewer's
-    /// CancelDrag action only while a drag machine owns the
-    /// gesture, and drops that drag without a model commit.
-    /// Covers one drag from each machine - entry move, rotate
-    /// transform, manual marquee: the live preview clears, the
-    /// machine goes idle, and the release that follows commits
-    /// nothing.
+    /// Acceptance (#307): Escape reaches the focused viewer's CancelDrag action only while a drag
+    /// machine owns the gesture, and drops that drag without a model commit. Covers one drag from
+    /// each machine - entry move, rotate transform, manual marquee: the live preview clears, the
+    /// machine goes idle, and the release that follows commits nothing.
     #[gpui_kit::test]
     fn escape_cancels_viewer_drags_without_model_mutation(cx: &mut TestAppContext) {
         use gpui_kit::Bounds;
@@ -5098,12 +4779,10 @@ mod tests {
         assert!(!viewer_state.read_with(vcx, |state, _cx| state.drag_active()));
     }
 
-    /// Acceptance (#143): viewer marquee completions
-    /// accumulate into the editor-owned selection list
-    /// (the single source of truth), cancel/reset clear
-    /// it, and the viewer panel snapshot follows each
-    /// change. Completions outside a manual mode are
-    /// ignored, as in legacy handle_selection.
+    /// Acceptance (#143): viewer marquee completions accumulate into the editor-owned selection
+    /// list (the single source of truth), cancel/reset clear it, and the viewer panel snapshot
+    /// follows each change. Completions outside a manual mode are ignored, as in legacy
+    /// handle_selection.
     #[gpui_kit::test]
     fn manual_selection_events_accumulate_and_cancel_clears(cx: &mut TestAppContext) {
         use crate::features::project::viewer::interaction::manual::ManualEvent;
@@ -5244,11 +4923,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (VW-01 / #407): entering a manual mode
-    /// replaces the View|Compare pill with the legacy 420px
-    /// banner; Reset clears the pending spans without leaving
-    /// the mode, and Cancel exits the mode and restores the
-    /// pill.
+    /// Acceptance (VW-01 / #407): entering a manual mode replaces the View|Compare pill with the
+    /// legacy 420px banner; Reset clears the pending spans without leaving the mode, and Cancel
+    /// exits the mode and restores the pill.
     #[gpui_kit::test]
     fn manual_banner_replaces_pill_and_wires_reset_cancel(cx: &mut TestAppContext) {
         use crate::features::project::viewer::interaction::manual::ManualEvent;
@@ -5358,10 +5035,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (#255): the editor owns inpaint visibility.
-    /// The Layers header switch and the rail switch both
-    /// read/write the same editor field, and the viewer's
-    /// compare config follows, so neither control can drift.
+    /// Acceptance (#255): the editor owns inpaint visibility. The Layers header switch and the rail
+    /// switch both read/write the same editor field, and the viewer's compare config follows, so
+    /// neither control can drift.
     #[gpui_kit::test]
     fn layer_visibility_switches_share_the_editor_owner(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -5431,9 +5107,8 @@ mod tests {
         });
     }
 
-    /// Acceptance (#255): deleting a patch through the panel
-    /// drops the model patch, the cached PageInpaintLayer, and
-    /// the viewer's page snapshot together.
+    /// Acceptance (#255): deleting a patch through the panel drops the model patch, the cached
+    /// PageInpaintLayer, and the viewer's page snapshot together.
     #[gpui_kit::test]
     fn layer_panel_delete_drops_model_cache_and_viewer(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -5533,11 +5208,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (#295): the entry and patch selections are
-    /// exclusive in both directions. A patch press clears the
-    /// entry selection; selecting an entry through the viewer
-    /// clears the Layers patch selection and its painted
-    /// affordances, so the two mirrors cannot disagree.
+    /// Acceptance (#295): the entry and patch selections are exclusive in both directions. A patch
+    /// press clears the entry selection; selecting an entry through the viewer clears the Layers
+    /// patch selection and its painted affordances, so the two mirrors cannot disagree.
     #[gpui_kit::test]
     fn entry_selection_clears_the_layers_patch_selection(cx: &mut TestAppContext) {
         use crate::features::project::viewer::interaction::move_resize::MoveResizeEvent;
@@ -5604,11 +5277,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (LY-02): selecting a Layers row gives the
-    /// canvas its legacy feedback loop - the patch bbox
-    /// highlight, the floating Delete/Repaint toolbar, OCR
-    /// overlays hidden, and the status line - and the canvas
-    /// Delete button runs the panel's stable-id delete.
+    /// Acceptance (LY-02): selecting a Layers row gives the canvas its legacy feedback loop - the
+    /// patch bbox highlight, the floating Delete/Repaint toolbar, OCR overlays hidden, and the
+    /// status line - and the canvas Delete button runs the panel's stable-id delete.
     #[gpui_kit::test]
     fn patch_selection_paints_canvas_feedback_and_status(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -5680,11 +5351,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (#255): a deleted patch stays deleted across
-    /// save/reload. The loaded project retains its inpaint PNG
-    /// for save packaging; deleting the patch through the panel
-    /// must forget that file too, or the reload would pair the
-    /// orphan pixels with a patch again.
+    /// Acceptance (#255): a deleted patch stays deleted across save/reload. The loaded project
+    /// retains its inpaint PNG for save packaging; deleting the patch through the panel must forget
+    /// that file too, or the reload would pair the orphan pixels with a patch again.
     #[gpui_kit::test]
     fn deleting_a_loaded_patch_does_not_resurrect_it_on_save(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -5790,12 +5459,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Acceptance (#258): a viewer scroll publishes its
-    /// new visible range, the panel forwards it to the
-    /// PageCache, and the cache's settle window and full-
-    /// tier plan follow the new range. Before the fix the
-    /// cache kept the initial window until an unrelated
-    /// page-list/decode event happened to forward again.
+    /// Acceptance (#258): a viewer scroll publishes its new visible range, the panel forwards it to
+    /// the PageCache, and the cache's settle window and full- tier plan follow the new range.
+    /// Before the fix the cache kept the initial window until an unrelated page-list/decode event
+    /// happened to forward again.
     #[gpui_kit::test]
     fn viewer_scroll_forwards_visible_range_and_replans_fulls(cx: &mut TestAppContext) {
         use std::path::PathBuf;
@@ -5893,10 +5560,9 @@ mod tests {
         });
     }
 
-    /// Acceptance (#263): the Styling panel's Inpaint Background
-    /// press reaches the editor-owned handler; a standalone
-    /// editor (no shell wiring) reports the run as unavailable
-    /// instead of silently doing nothing.
+    /// Acceptance (#263): the Styling panel's Inpaint Background press reaches the editor-owned
+    /// handler; a standalone editor (no shell wiring) reports the run as unavailable instead of
+    /// silently doing nothing.
     #[gpui_kit::test]
     fn styling_inpaint_request_reports_unavailable_without_wiring(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -5924,14 +5590,11 @@ mod tests {
         });
     }
 
-    /// Acceptance (#292): clicking the Styling panel's Auto
-    /// Detect button starts one StyleRun for the selected
-    /// entry through the shell wiring's dispatch, snapshot and
-    /// classifier, and the start progress reaches the status
-    /// line. The run is cancelled before the gated producer
-    /// streams: the click pumps the executor, so a late bridge
-    /// send would wake a parked foreground task from the
-    /// producer thread and trip the gpui test scheduler.
+    /// Acceptance (#292): clicking the Styling panel's Auto Detect button starts one StyleRun for
+    /// the selected entry through the shell wiring's dispatch, snapshot and classifier, and the
+    /// start progress reaches the status line. The run is cancelled before the gated producer
+    /// streams: the click pumps the executor, so a late bridge send would wake a parked foreground
+    /// task from the producer thread and trip the gpui test scheduler.
     #[gpui_kit::test]
     fn styling_auto_detect_starts_single_run_for_selected_entry(cx: &mut TestAppContext) {
         use std::sync::Mutex;
@@ -6048,9 +5711,8 @@ mod tests {
         );
     }
 
-    /// Acceptance (#292): without wiring or a styling classifier
-    /// the editor records the refusal on the StyleRun (status
-    /// line, no dispatch) instead of pretending to start.
+    /// Acceptance (#292): without wiring or a styling classifier the editor records the refusal on
+    /// the StyleRun (status line, no dispatch) instead of pretending to start.
     #[gpui_kit::test]
     fn styling_auto_detect_refuses_without_classifier_without_dispatch(cx: &mut TestAppContext) {
         use crate::features::project::engine_wiring::EngineWiring;
@@ -6124,9 +5786,8 @@ mod tests {
         });
     }
 
-    /// Acceptance (#293): the selected Layers row's Repaint
-    /// reaches the editor-owned handler through the panel event;
-    /// a standalone editor (no shell wiring) reports the run as
+    /// Acceptance (#293): the selected Layers row's Repaint reaches the editor-owned handler
+    /// through the panel event; a standalone editor (no shell wiring) reports the run as
     /// unavailable instead of silently doing nothing.
     #[gpui_kit::test]
     fn layer_repaint_request_reports_unavailable_without_wiring(cx: &mut TestAppContext) {
@@ -6168,11 +5829,9 @@ mod tests {
         });
     }
 
-    /// Acceptance (#259): clicking an entry in the viewer is
-    /// one coherent selection update - the Results highlight,
-    /// the Styling binding, and the viewer snapshot all carry
-    /// the same id - and a styling edit commits to exactly
-    /// that entry.
+    /// Acceptance (#259): clicking an entry in the viewer is one coherent selection update - the
+    /// Results highlight, the Styling binding, and the viewer snapshot all carry the same id - and
+    /// a styling edit commits to exactly that entry.
     #[gpui_kit::test]
     fn viewer_click_selects_results_and_styling_together(cx: &mut TestAppContext) {
         use crate::features::project::viewer::interaction::move_resize::MoveResizeEvent;
@@ -6253,11 +5912,9 @@ mod tests {
         });
     }
 
-    /// Acceptance (#309): a Styling edit that never changed the
-    /// selection is committed by save before the model snapshot,
-    /// so the written `.mmtl` carries it. Before the save the
-    /// model stays clean and the editor reports the pending edit
-    /// (the dirty/close-guard input).
+    /// Acceptance (#309): a Styling edit that never changed the selection is committed by save
+    /// before the model snapshot, so the written `.mmtl` carries it. Before the save the model
+    /// stays clean and the editor reports the pending edit (the dirty/close-guard input).
     #[gpui_kit::test]
     fn styling_edit_without_selection_change_commits_before_save(cx: &mut TestAppContext) {
         use easyscanlate_model::{EntrySource, NewEntry, Quad};
@@ -6368,12 +6025,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Acceptance (#296): a viewer click reveals the clicked
-    /// entry's Results row. With more rows than the pane can
-    /// show, the row starts outside the virtual list's drawn
-    /// range and the Results list scrolls it into view, while
-    /// the editor selection and the Results highlight agree on
-    /// the same id.
+    /// Acceptance (#296): a viewer click reveals the clicked entry's Results row. With more rows
+    /// than the pane can show, the row starts outside the virtual list's drawn range and the
+    /// Results list scrolls it into view, while the editor selection and the Results highlight
+    /// agree on the same id.
     #[gpui_kit::test]
     fn viewer_click_reveals_off_screen_results_row(cx: &mut TestAppContext) {
         use crate::features::project::panels::results::entry_row_selector;
@@ -6450,11 +6105,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (#259): entering a manual mode and deleting
-    /// the selected entry clear the viewer snapshot, the
-    /// Results highlight, and the Styling binding together,
-    /// even though the Results list advances its own
-    /// selection on the delete model event.
+    /// Acceptance (#259): entering a manual mode and deleting the selected entry clear the viewer
+    /// snapshot, the Results highlight, and the Styling binding together, even though the Results
+    /// list advances its own selection on the delete model event.
     #[gpui_kit::test]
     fn manual_mode_and_delete_clear_selection_mirrors(cx: &mut TestAppContext) {
         use crate::features::project::viewer::interaction::move_resize::MoveResizeEvent;
@@ -6545,10 +6198,9 @@ mod tests {
         });
     }
 
-    /// Acceptance (VW-06): the entry toolbar's Revert action
-    /// restores the OCR shape at the current position, the
-    /// effect the legacy on-canvas chip had (the right-click
-    /// menu keeps the same intent for keyboard users).
+    /// Acceptance (VW-06): the entry toolbar's Revert action restores the OCR shape at the current
+    /// position, the effect the legacy on-canvas chip had (the right-click menu keeps the same
+    /// intent for keyboard users).
     #[gpui_kit::test]
     fn entry_toolbar_revert_restores_the_ocr_quad(cx: &mut TestAppContext) {
         use easyscanlate_model::Quad;
@@ -6596,11 +6248,10 @@ mod tests {
         assert_eq!(reverted, ocr, "Revert restores the OCR shape in place");
     }
 
-    /// Acceptance (#310): a manual export whose every page fails
-    /// interrupts with the legacy "Couldn't export images" dialog
-    /// (Copy details + OK) in addition to the status line. Copy
-    /// details carries the joined page errors, OK dismisses the
-    /// dialog, and the status line keeps the same detail.
+    /// Acceptance (#310): a manual export whose every page fails interrupts with the legacy
+    /// "Couldn't export images" dialog (Copy details + OK) in addition to the status line. Copy
+    /// details carries the joined page errors, OK dismisses the dialog, and the status line keeps
+    /// the same detail.
     #[gpui_kit::test]
     fn manual_export_total_failure_opens_error_dialog(cx: &mut TestAppContext) {
         use gpui_kit::WindowOptions;

@@ -1,122 +1,82 @@
-//! LayersPanel: the retained entity behind the Layers Dock
-//! panel (issue #129, plan section 8.1; ADR-0001 D4).
+//! LayersPanel: the retained entity behind the Layers Dock panel (issue #129, plan section 8.1;
+//! ADR-0001 D4).
 //!
-//! This replaces the #120 placeholder body in place: same
-//! entity role and same stable persisted panel name
-//! (LAYERS_PANEL_NAME, "LayersPanel"), so layouts saved by
-//! the skeleton restore into this real panel. Panel-local
-//! state stays here (plan section 4.2 anti-god-entity
-//! guardrail): the ProjectModel handle, the virtual-list
-//! scroll handle, the row snapshot, the selection, the
-//! show/hide toggle, and the item-size cache. The editor
-//! keeps only its cross-cutting handles and learns about
-//! this panel through its events.
+//! This replaces the #120 placeholder body in place: same entity role and same stable persisted
+//! panel name (LAYERS_PANEL_NAME, "LayersPanel"), so layouts saved by the skeleton restore into
+//! this real panel. Panel-local state stays here (plan section 4.2 anti-god-entity guardrail): the
+//! ProjectModel handle, the virtual-list scroll handle, the row snapshot, the selection, the
+//! show/hide toggle, and the item-size cache. The editor keeps only its cross-cutting handles and
+//! learns about this panel through its events.
 //!
-//! InpaintId stability rules (issue #129 acceptance, guide:
-//! Stable identity):
+//! InpaintId stability rules (issue #129 acceptance, guide: Stable identity):
 //! - The single source of patches is
-//!   Project::inpaint_patches (chapter-wide, stable InpaintId
-//!   per patch; the legacy (image_idx, patch_idx) pairs are
-//!   gone). Every row's element id, debug selector, delete
-//!   button id, and the panel selection key on the InpaintId
-//!   alone - never on a list index, a per-image ordinal, or
-//!   the title text.
+//! Project::inpaint_patches (chapter-wide, stable InpaintId per patch; the legacy (image_idx,
+//! patch_idx) pairs are gone). Every row's element id, debug selector, delete button id, and the
+//! panel selection key on the InpaintId alone - never on a list index, a per-image ordinal, or the
+//! title text.
 //! - The snapshot keeps model order (insertion order of the
-//!   pure list). The pure model has no patch reorder mutator;
-//!   the reorder-like edits that do occur - deleting a
-//!   sibling shifts later patches' indices, appending adds at
-//!   the end - therefore renumber display ordinals while ids,
-//!   selectors, and the selection stay put. Tests pin exactly
-//!   that.
+//! pure list). The pure model has no patch reorder mutator; the reorder-like edits that do occur -
+//! deleting a sibling shifts later patches' indices, appending adds at the end - therefore renumber
+//! display ordinals while ids, selectors, and the selection stay put. Tests pin exactly that.
 //! - Deleting the selected patch clears the selection (legacy
-//!   parity: ui/src/panel/inpaint.rs selected delete ->
-//!   None, unlike the Results panel's advance-to-successor),
-//!   and reports SelectionChanged(None) once. Deleting any
-//!   other patch leaves the selection on its id. A press on
-//!   the already-selected row likewise clears the selection
-//!   (legacy InpaintClicked(None), inpaint.rs:264-271).
+//! parity: ui/src/panel/inpaint.rs selected delete -> None, unlike the Results panel's
+//! advance-to-successor), and reports SelectionChanged(None) once. Deleting any other patch leaves
+//! the selection on its id. A press on the already-selected row likewise clears the selection
+//! (legacy InpaintClicked(None), inpaint.rs:264-271).
 //!
 //! Observation (coding-guides: retained panel entity):
 //! - observe(ProjectModel) redraws on every notification and
-//!   rebuilds the snapshot when it drifted from the model
-//!   (a wholesale load swaps the inner project with no
-//!   ModelEvent - io::replace_loaded_project - so event-only
-//!   rebuilds would show stale patches after open).
+//! rebuilds the snapshot when it drifted from the model (a wholesale load swaps the inner project
+//! with no ModelEvent - io::replace_loaded_project - so event-only rebuilds would show stale
+//! patches after open).
 //! - subscribe(ProjectModel, ModelEvent) rebuilds the row
-//!   snapshot from committed model state on every model
-//!   event, in delivery order, so InpaintAdded /
-//!   InpaintRemoved land in the same coherent snapshot.
-//! Subscriptions are retained on the panel for its lifetime;
-//! dropping the panel unsubscribes.
+//! snapshot from committed model state on every model event, in delivery order, so InpaintAdded /
+//! InpaintRemoved land in the same coherent snapshot. Subscriptions are retained on the panel for
+//! its lifetime; dropping the panel unsubscribes.
 //!
-//! Virtualization (gpui-guide/base/virtual-list.md): a
-//! v_virtual_list with content-driven row heights and its own
-//! VirtualListScrollHandle, held on the entity. The size
-//! table is rebuilt only when the row count, the window rem
-//! size, the measured list width, or the selection changes
-//! (the coding-guides invalidation key for cached layout:
-//! wrapped row heights include rem and width), never per
-//! frame. Rows wrap their title/subtitle at the width the
-//! action column leaves, so the table measures the wrapped
-//! line counts (LY-08, #405); a Dock resize publishes its
-//! real width from prepaint, exactly like the Results list.
-//! Only the visible range is rendered; row elements are
-//! RenderOnce values keyed by ("layer-row", InpaintId) - no
-//! index-based ids and no per-row entities. There is no
-//! custom scroll-measurement operation: scrolling to a patch
-//! goes through the scroll handle's scroll_to_item, whose
-//! offsets come from the size table. Rows are page-grouped:
-//! pages in tab (insertion) order, each page's patches in
-//! model order under one per-image header - the legacy
-//! iteration over the loaded images
-//! (ui/src/panel/inpaint.rs:293-347). A patch added
-//! out of page order therefore files under its own page
-//! instead of opening a second header or pushing later pages
-//! up (LY-03). A patch whose page is unknown (unreachable:
-//! images are append-only) would follow in model order so no
-//! row is ever lost from the snapshot. Slots keep the legacy
-//! 6px column rhythm (LY-04): every header/row is followed by
-//! the same gap the Iced `column.spacing(scale::s(6.0))` added,
-//! and none trails the last slot, so the coloured rows read as
-//! separate cards rather than one flush block.
+//! Virtualization (gpui-guide/base/virtual-list.md): a v_virtual_list with content-driven row
+//! heights and its own VirtualListScrollHandle, held on the entity. The size table is rebuilt only
+//! when the row count, the window rem size, the measured list width, or the selection changes (the
+//! coding-guides invalidation key for cached layout: wrapped row heights include rem and width),
+//! never per frame. Rows wrap their title/subtitle at the width the action column leaves, so the
+//! table measures the wrapped line counts (LY-08,
+//! #405); a Dock resize publishes its real width from prepaint, exactly like
+//! the Results list. Only the visible range is rendered; row elements are RenderOnce values keyed
+//! by ("layer-row", InpaintId) - no index-based ids and no per-row entities. There is no custom
+//! scroll-measurement operation: scrolling to a patch goes through the scroll handle's
+//! scroll_to_item, whose offsets come from the size table. Rows are page-grouped: pages in tab
+//! (insertion) order, each page's patches in model order under one per-image header - the legacy
+//! iteration over the loaded images (ui/src/panel/inpaint.rs:293-347). A patch added out of page
+//! order therefore files under its own page instead of opening a second header or pushing later
+//! pages up (LY-03). A patch whose page is unknown (unreachable: images are append-only) would
+//! follow in model order so no row is ever lost from the snapshot. Slots keep the legacy 6px column
+//! rhythm (LY-04): every header/row is followed by the same gap the Iced
+//! `column.spacing(scale::s(6.0))` added, and none trails the last slot, so the coloured rows read
+//! as separate cards rather than one flush block.
 //!
-//! Empty states draw that same card (LY-05): the two legacy copy
-//! lines sit inside the INNER_BG inset the list uses, the muted
-//! footer hint stays under it, and the images-without-patches
-//! state adds Iced's third "Tip: click a layer…" line. The
-//! primary line is the 11px section size, not the 12px body size
-//! (`ui/src/panel/inpaint.rs:349-379,428-433`).//!
-//! Visibility: the legacy toggle is one panel-global
-//! show/hide (the old tab's show_inpaint, default shown),
-//! not a per-patch flag - the pure model carries no
-//! visibility field and this issue must not invent one
-//! there. The editor is the single owner (issue #255; plan
-//! section 4.2 cross-cutting owner): the header eye button
-//! renders the value the editor mirrors in through
-//! sync_show_inpaint, and a change only emits
-//! VisibilityChanged as a request. The editor applies it
-//! through set_show_inpaint_layer, which also drives the
-//! toolbar twin #130 and the viewer compare config, so the
-//! panel and rail switches can never disagree. Rows dim
-//! while hidden (legacy eye-off parity) but stay listed.
+//! Empty states draw that same card (LY-05): the two legacy copy lines sit inside the INNER_BG
+//! inset the list uses, the muted footer hint stays under it, and the images-without-patches state
+//! adds Iced's third "Tip: click a layer…" line. The primary line is the 11px section size, not the
+//! 12px body size (`ui/src/panel/inpaint.rs:349-379,428-433`).//! Visibility: the legacy toggle is
+//! one panel-global show/hide (the old tab's show_inpaint, default shown), not a per-patch flag -
+//! the pure model carries no visibility field and this issue must not invent one there. The editor
+//! is the single owner (issue #255; plan section 4.2 cross-cutting owner): the header eye button
+//! renders the value the editor mirrors in through sync_show_inpaint, and a change only emits
+//! VisibilityChanged as a request. The editor applies it through set_show_inpaint_layer, which also
+//! drives the toolbar twin #130 and the viewer compare config, so the panel and rail switches can
+//! never disagree. Rows dim while hidden (legacy eye-off parity) but stay listed.
 //!
-//! Row actions: Delete and Repaint, the legacy selected-row
-//! pair (delete first). Delete stays panel-owned (the editor
-//! drops the cache layer and retained save file); Repaint
-//! reports intent through RepaintRequested because execution
-//! needs the editor's EngineDispatch and run entity. The
-//! panel mirrors the editor's bulk-busy predicate
-//! (set_bulk_busy, a one-way render-time push) and disables
-//! Repaint while any bulk run owns the project, the legacy
-//! enabled state (issue #293).
+//! Row actions: Delete and Repaint, the legacy selected-row pair (delete first). Delete stays
+//! panel-owned (the editor drops the cache layer and retained save file); Repaint reports intent
+//! through RepaintRequested because execution needs the editor's EngineDispatch and run entity. The
+//! panel mirrors the editor's bulk-busy predicate (set_bulk_busy, a one-way render-time push) and
+//! disables Repaint while any bulk run owns the project, the legacy enabled state (issue #293).
 //!
-//! Thumbnails (LY-01): the editor attaches the viewer's
-//! PageCache after building/restoring the panels. The panel
-//! observes that cache and resolves each row's runtime crop
-//! per frame by (ImageId, patch bounds) - the cache's own
-//! layer association. A patch with no retained layer keeps
-//! the legacy model-only placeholder. The panel never owns
-//! pixels; it paints the viewer-owned handles.
+//! Thumbnails (LY-01): the editor attaches the viewer's PageCache after building/restoring the
+//! panels. The panel observes that cache and resolves each row's runtime crop per frame by
+//! (ImageId, patch bounds) - the cache's own layer association. A patch with no retained layer
+//! keeps the legacy model-only placeholder. The panel never owns pixels; it paints the viewer-owned
+//! handles.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -148,9 +108,8 @@ pub(crate) use row::{
     layer_thumb_image_selector, layer_thumb_placeholder_selector, layer_title_selector,
 };
 
-/// Stable persisted name of the Layers panel. Once chosen,
-/// never change it: saved Dock layouts key on it (owned by
-/// the panel now; editor_view re-exports it for its seam).
+/// Stable persisted name of the Layers panel. Once chosen, never change it: saved Dock layouts key
+/// on it (owned by the panel now; editor_view re-exports it for its seam).
 pub(crate) const LAYERS_PANEL_NAME: &str = "LayersPanel";
 /// Debug selector for the Layers panel body.
 pub(crate) const LAYERS_PANEL_SELECTOR: &str = "project-editor-layers-panel";
@@ -162,27 +121,25 @@ const LAYERS_VISIBILITY_BUTTON_SELECTOR: &str = "layers-show-inpaint-button";
 const LAYERS_LIST_ID: &str = "layers-patches";
 /// Stable id of the header show/hide icon button.
 const SHOW_INPAINT_BUTTON_ID: &str = "layers-show-inpaint";
-/// Debug selector for the header's LAYERS overline: the 11px
-/// section-size reference the empty copy shares (LY-05).
+/// Debug selector for the header's LAYERS overline: the 11px section-size reference the empty copy
+/// shares (LY-05).
 const LAYERS_HEADER_LABEL_SELECTOR: &str = "layers-header-label";
-/// Debug selector for the INNER_BG list inset, drawn around the
-/// list and around the empty state (the Iced layer card).
+/// Debug selector for the INNER_BG list inset, drawn around the list and around the empty state
+/// (the Iced layer card).
 const LAYERS_INSET_SELECTOR: &str = "layers-list-inset";
 /// Debug selector for the empty-state copy block.
 const LAYERS_EMPTY_SELECTOR: &str = "layers-empty-state";
 /// Debug selector for the empty-state primary line.
 const LAYERS_EMPTY_PRIMARY_SELECTOR: &str = "layers-empty-primary";
-/// Debug selector for the third no-patches tip line (Iced
-/// renders it only when pages exist without patches).
+/// Debug selector for the third no-patches tip line (Iced renders it only when pages exist without
+/// patches).
 const LAYERS_EMPTY_TIP_SELECTOR: &str = "layers-empty-tip";
 /// Debug selector for the muted footer hint under the inset.
 const LAYERS_FOOTER_SELECTOR: &str = "layers-footer";
 
-/// Gap between virtual-list slots in rem: Iced spaces the layer
-/// column by `scale::s(6.0)` (ui/src/panel/inpaint.rs:387), i.e.
-/// 6 design px = 0.5 rem. Header-to-row, row-to-row and
-/// row-to-header gaps are all the same; like a column's spacing
-/// there is none after the last slot.
+/// Gap between virtual-list slots in rem: Iced spaces the layer column by `scale::s(6.0)`
+/// (ui/src/panel/inpaint.rs:387), i.e. 6 design px = 0.5 rem. Header-to-row, row-to-row and
+/// row-to-header gaps are all the same; like a column's spacing there is none after the last slot.
 const LIST_GAP_REM: f32 = 0.5;
 
 /// The slot gap at the given rem size (Iced `scale::s(6.0)`).
@@ -190,19 +147,16 @@ fn list_gap(rem: Pixels) -> Pixels {
     px(f32::from(rem) * LIST_GAP_REM)
 }
 
-/// Width assumed for the list until the first prepaint reports
-/// the Dock's real width (20 rem, the panel's design width).
-/// The first frame wraps at this width; the prepaint then
-/// publishes the measured width and the next frame re-measures
-/// the row heights (LY-08).
+/// Width assumed for the list until the first prepaint reports the Dock's real width (20 rem, the
+/// panel's design width). The first frame wraps at this width; the prepaint then publishes the
+/// measured width and the next frame re-measures the row heights (LY-08).
 fn nominal_list_width(rem: Pixels) -> Pixels {
     px(f32::from(rem) * 20.0)
 }
 
-/// One virtual-list slot: the per-image section header or one patch
-/// row. Iced interleaves one header per non-empty page in tab order
-/// (`ui/src/panel/inpaint.rs:328-330`), so the flat patch list alone
-/// would lose the grouping.
+/// One virtual-list slot: the per-image section header or one patch row. Iced interleaves one
+/// header per non-empty page in tab order (`ui/src/panel/inpaint.rs:328-330`), so the flat patch
+/// list alone would lose the grouping.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LayerItem {
     Header {
@@ -222,38 +176,32 @@ const EMPTY_NO_PATCHES: (&str, &str) = (
     "No inpaint layers yet.",
     "Drag on the image in Inpaint mode to create a patch.",
 );
-/// Third empty-state line when images exist but no patches
-/// (legacy `ui/src/panel/inpaint.rs:370-376`).
+/// Third empty-state line when images exist but no patches (legacy
+/// `ui/src/panel/inpaint.rs:370-376`).
 const EMPTY_NO_PATCHES_TIP: &str =
     "Tip: click a layer to highlight its box on the image. Delete / Repaint appear when selected.";
 
-/// Semantic events the panel reports to its owner (the
-/// editor). Selection and deletion are reported by stable
-/// InpaintId, never by index.
+/// Semantic events the panel reports to its owner (the editor). Selection and deletion are reported
+/// by stable InpaintId, never by index.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum LayersPanelEvent {
-    /// The selected patch changed (None when the selection
-    /// cleared because its patch left the model).
+    /// The selected patch changed (None when the selection cleared because its patch left the
+    /// model).
     SelectionChanged(Option<InpaintId>),
-    /// The header eye button requested a visibility change.
-    /// The editor owns the value; it applies the request and
-    /// mirrors the result back through sync_show_inpaint.
+    /// The header eye button requested a visibility change. The editor owns the value; it applies
+    /// the request and mirrors the result back through sync_show_inpaint.
     VisibilityChanged(bool),
-    /// A patch was deleted through the panel (the model also
-    /// emitted its own InpaintRemoved for observers). Carries
-    /// the owning page and pixel bounds captured before the
-    /// removal so the editor can drop the PageCache layer and
-    /// the retained save file without re-reading the model.
+    /// A patch was deleted through the panel (the model also emitted its own InpaintRemoved for
+    /// observers). Carries the owning page and pixel bounds captured before the removal so the
+    /// editor can drop the PageCache layer and the retained save file without re-reading the model.
     PatchDeleted {
         id: InpaintId,
         image_id: ImageId,
         bounds: [f32; 4],
     },
-    /// The selected row's Repaint action requested a fresh
-    /// inpaint over that patch's bounds. The editor owns the
-    /// engine wiring and run entity; the patch is replaced only
-    /// when the fresh unit commits. Addressed by stable id plus
-    /// the owning page and per-page ordinal the run consumes.
+    /// The selected row's Repaint action requested a fresh inpaint over that patch's bounds. The
+    /// editor owns the engine wiring and run entity; the patch is replaced only when the fresh unit
+    /// commits. Addressed by stable id plus the owning page and per-page ordinal the run consumes.
     RepaintRequested {
         id: InpaintId,
         image_id: ImageId,
@@ -266,17 +214,15 @@ fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
-/// Stable debug selector for a page's group header, derived
-/// from the page's ImageId (one header per non-empty page).
+/// Stable debug selector for a page's group header, derived from the page's ImageId (one header per
+/// non-empty page).
 pub(crate) fn layer_image_header_selector(image_id: ImageId) -> String {
     format!("layer-image-header-{}", image_id.0)
 }
 
-/// Cached VirtualList table and its invalidation key: (row
-/// count, rem size, measured list width, selection, slot
-/// sizes). The width and selection belong to the key because
-/// row text wraps at the width the action column leaves
-/// (LY-08).
+/// Cached VirtualList table and its invalidation key: (row count, rem size, measured list width,
+/// selection, slot sizes). The width and selection belong to the key because row text wraps at the
+/// width the action column leaves (LY-08).
 type LayerSizeCache = (
     usize,
     Pixels,
@@ -285,23 +231,20 @@ type LayerSizeCache = (
     Rc<Vec<Size<Pixels>>>,
 );
 
-/// The Layers panel entity: retained list state over the
-/// shared ProjectModel.
+/// The Layers panel entity: retained list state over the shared ProjectModel.
 pub(crate) struct LayersPanel {
     model: Entity<ProjectModel>,
     focus_handle: FocusHandle,
     scroll_handle: VirtualListScrollHandle,
-    /// Patch snapshot in page (tab) order, rebuilt on model
-    /// events and on observed snapshot drift. The virtual
-    /// list indexes into this.
+    /// Patch snapshot in page (tab) order, rebuilt on model events and on observed snapshot drift.
+    /// The virtual list indexes into this.
     rows: Vec<LayerRowData>,
-    /// The viewer's PageCache (attached by the editor), the
-    /// owner of the runtime patch pixels the rows paint.
-    /// None in standalone tests and before the editor wires
-    /// the panels; rows then keep the model-only placeholder.
+    /// The viewer's PageCache (attached by the editor), the owner of the runtime patch pixels the
+    /// rows paint. None in standalone tests and before the editor wires the panels; rows then keep
+    /// the model-only placeholder.
     page_cache: Option<Entity<PageCache>>,
-    /// Cache notification subscription: a committed, removed
-    /// or restored inpaint layer repaints the rows.
+    /// Cache notification subscription: a committed, removed or restored inpaint layer repaints the
+    /// rows.
     _cache_observation: Option<Subscription>,
     /// Virtual-list slots: image headers interleaved with row indices.
     items: Vec<LayerItem>,
@@ -309,26 +252,20 @@ pub(crate) struct LayersPanel {
     has_images: bool,
     /// Selected patch by stable id (never an index).
     selected: Option<InpaintId>,
-    /// Layer visibility mirror (legacy tab default: shown).
-    /// The editor owns the value (issue #255); this field only
-    /// renders it for the header eye button and rows, written
-    /// solely by sync_show_inpaint.
+    /// Layer visibility mirror (legacy tab default: shown). The editor owns the value (issue #255);
+    /// this field only renders it for the header eye button and rows, written solely by
+    /// sync_show_inpaint.
     show_inpaint: bool,
-    /// Bulk-run gate mirror (legacy bulk_busy): Repaint is
-    /// disabled while any editor run owns the project. Written
-    /// solely by set_bulk_busy at render time.
+    /// Bulk-run gate mirror (legacy bulk_busy): Repaint is disabled while any editor run owns the
+    /// project. Written solely by set_bulk_busy at render time.
     bulk_busy: bool,
-    /// Cached VirtualList size table keyed by (row count,
-    /// rem size, measured list width, selection): rebuilt only
-    /// when one of them changes. The width and selection are
-    /// part of the key because row text wraps at the width the
-    /// action column leaves (LY-08).
+    /// Cached VirtualList size table keyed by (row count, rem size, measured list width,
+    /// selection): rebuilt only when one of them changes. The width and selection are part of the
+    /// key because row text wraps at the width the action column leaves (LY-08).
     cached_sizes: Option<LayerSizeCache>,
-    /// Width of the list viewport from the last prepaint
-    /// (the Results panel pattern). The size table measures
-    /// each row's wrapped text at this width; None measures at
-    /// the nominal 20 rem design width until the first
-    /// prepaint reports the real one.
+    /// Width of the list viewport from the last prepaint (the Results panel pattern). The size
+    /// table measures each row's wrapped text at this width; None measures at the nominal 20 rem
+    /// design width until the first prepaint reports the real one.
     measured_width: Option<Pixels>,
     _subscriptions: Vec<Subscription>,
 }
@@ -381,9 +318,8 @@ impl LayersPanel {
         self.rows.len()
     }
 
-    /// The selected patch, by stable id. None until the user
-    /// (or a caller on the user's behalf) selects one, or
-    /// when the selected patch left the model.
+    /// The selected patch, by stable id. None until the user (or a caller on the user's behalf)
+    /// selects one, or when the selected patch left the model.
     pub(crate) fn selected_patch(&self) -> Option<InpaintId> {
         self.selected
             .filter(|id| self.rows.iter().any(|row| row.id == *id))
@@ -395,28 +331,22 @@ impl LayersPanel {
         self.show_inpaint
     }
 
-    /// Whether the editor's bulk-busy predicate currently gates
-    /// row actions.
+    /// Whether the editor's bulk-busy predicate currently gates row actions.
     pub(crate) fn bulk_busy(&self) -> bool {
         self.bulk_busy
     }
 
-    /// Mirror the editor-owned bulk-busy predicate into the
-    /// panel. One-way render-time push (the StylingPanel
-    /// set_inpaint_state pattern): no event, no second source of
-    /// truth, and no notify because the editor is already
-    /// building this frame.
+    /// Mirror the editor-owned bulk-busy predicate into the panel. One-way render-time push (the
+    /// StylingPanel set_inpaint_state pattern): no event, no second source of truth, and no notify
+    /// because the editor is already building this frame.
     pub(crate) fn set_bulk_busy(&mut self, busy: bool) {
         self.bulk_busy = busy;
     }
 
-    /// Attach the viewer-owned PageCache whose inpaint layers
-    /// carry the runtime patch pixels (LY-01). The editor calls
-    /// this after building or restoring the panels; the panel
-    /// observes the cache so a layer commit, removal, or
-    /// autosave restore repaints the rows without a model
-    /// event. Re-attaching the same cache is a no-op; a new
-    /// cache replaces the old observation.
+    /// Attach the viewer-owned PageCache whose inpaint layers carry the runtime patch pixels
+    /// (LY-01). The editor calls this after building or restoring the panels; the panel observes
+    /// the cache so a layer commit, removal, or autosave restore repaints the rows without a model
+    /// event. Re-attaching the same cache is a no-op; a new cache replaces the old observation.
     pub(crate) fn attach_page_cache(&mut self, cache: Entity<PageCache>, cx: &mut Context<Self>) {
         let same = self
             .page_cache
@@ -435,19 +365,16 @@ impl LayersPanel {
         cx.notify();
     }
 
-    /// Whether a patch's Repaint action can start: the patch
-    /// must be the selection and no bulk run may be in flight
-    /// (legacy: selected row only, bulk_busy disables).
+    /// Whether a patch's Repaint action can start: the patch must be the selection and no bulk run
+    /// may be in flight (legacy: selected row only, bulk_busy disables).
     pub(crate) fn can_repaint(&self, id: InpaintId) -> bool {
         self.selected == Some(id) && self.row_ix(id).is_some() && !self.bulk_busy
     }
 
-    /// Report the selected row's Repaint intent. The panel does
-    /// not run inpaint itself: the editor owns the engine wiring
-    /// and InpaintRun, and the job replaces the patch only when
-    /// the fresh unit commits. Emits RepaintRequested with the
-    /// stable id, owning page, and the per-page ordinal the run
-    /// addresses; refuses without the selection or while busy.
+    /// Report the selected row's Repaint intent. The panel does not run inpaint itself: the editor
+    /// owns the engine wiring and InpaintRun, and the job replaces the patch only when the fresh
+    /// unit commits. Emits RepaintRequested with the stable id, owning page, and the per-page
+    /// ordinal the run addresses; refuses without the selection or while busy.
     pub(crate) fn request_repaint(&mut self, id: InpaintId, cx: &mut Context<Self>) -> bool {
         if !self.can_repaint(id) {
             return false;
@@ -468,18 +395,15 @@ impl LayersPanel {
         true
     }
 
-    /// Snapshot position of a patch, if present. Positions
-    /// are display coordinates only; identity is the
-    /// InpaintId.
+    /// Snapshot position of a patch, if present. Positions are display coordinates only; identity
+    /// is the InpaintId.
     fn row_ix(&self, id: InpaintId) -> Option<usize> {
         self.rows.iter().position(|row| row.id == id)
     }
 
-    /// The runtime crop for one row: the PageCache layer on the
-    /// row's page whose bounds match the model patch (the cache
-    /// associates layers with patches by bounds, and patch
-    /// bounds are immutable in the model). Clones the retained
-    /// Arc handle only; no pixel copy.
+    /// The runtime crop for one row: the PageCache layer on the row's page whose bounds match the
+    /// model patch (the cache associates layers with patches by bounds, and patch bounds are
+    /// immutable in the model). Clones the retained Arc handle only; no pixel copy.
     fn thumbnail_for(&self, row_ix: usize, cx: &App) -> Option<Arc<RenderImage>> {
         let row = self.rows.get(row_ix)?;
         let cache = self.page_cache.as_ref()?.read(cx);
@@ -491,23 +415,19 @@ impl LayersPanel {
             .map(|layer| layer.image().clone())
     }
 
-    /// Virtual-list slot of a flat row index (headers precede each
-    /// run of rows).
+    /// Virtual-list slot of a flat row index (headers precede each run of rows).
     fn item_ix(&self, row_ix: usize) -> Option<usize> {
         self.items
             .iter()
             .position(|item| matches!(item, LayerItem::Row(ix) if *ix == row_ix))
     }
 
-    /// Patches in display order: pages in tab (insertion) order,
-    /// each page's patches in model order. This is the legacy
-    /// iteration over the loaded images - one group per page,
-    /// `ui/src/panel/inpaint.rs:293-347` - not the model's flat
-    /// insertion order: a patch added to an earlier page after a
-    /// later page's patch must still file under that page (LY-03).
-    /// A patch whose page is unknown would follow in model order:
-    /// images are append-only so that is unreachable, but the row
-    /// list must stay a faithful view of every patch.
+    /// Patches in display order: pages in tab (insertion) order, each page's patches in model
+    /// order. This is the legacy iteration over the loaded images - one group per page,
+    /// `ui/src/panel/inpaint.rs:293-347` - not the model's flat insertion order: a patch added to
+    /// an earlier page after a later page's patch must still file under that page (LY-03). A patch
+    /// whose page is unknown would follow in model order: images are append-only so that is
+    /// unreachable, but the row list must stay a faithful view of every patch.
     fn patches_in_page_order(project: &Project) -> Vec<&InpaintPatch> {
         let mut ordered = Vec::with_capacity(project.inpaint_patches().len());
         for image in project.images() {
@@ -524,9 +444,8 @@ impl LayersPanel {
         ordered
     }
 
-    /// Snapshot rows from committed model state: every patch in
-    /// page order (patches_in_page_order), titled by its per-page
-    /// ordinal and subtitled with its image file name and bounds.
+    /// Snapshot rows from committed model state: every patch in page order (patches_in_page_order),
+    /// titled by its per-page ordinal and subtitled with its image file name and bounds.
     fn build_rows(model: &Entity<ProjectModel>, cx: &App) -> (Vec<LayerRowData>, bool) {
         let model = model.read(cx);
         let project = model.project();
@@ -555,11 +474,9 @@ impl LayersPanel {
         (rows, project.image_count() > 0)
     }
 
-    /// Interleave one header per page into the page-ordered rows
-    /// (build_rows already walks the pages in tab order, so each
-    /// consecutive run of one image is exactly that page's group;
-    /// Iced emits one header per non-empty page, never twice,
-    /// `ui/src/panel/inpaint.rs:328-330`).
+    /// Interleave one header per page into the page-ordered rows (build_rows already walks the
+    /// pages in tab order, so each consecutive run of one image is exactly that page's group; Iced
+    /// emits one header per non-empty page, never twice, `ui/src/panel/inpaint.rs:328-330`).
     fn build_items(rows: &[LayerRowData]) -> Vec<LayerItem> {
         let mut items = Vec::with_capacity(rows.len() + 1);
         let mut start = 0;
@@ -582,13 +499,10 @@ impl LayersPanel {
         items
     }
 
-    /// Whether the snapshot drifted from the model without a
-    /// model event (a wholesale load likewise carries no
-    /// InpaintAdded/InpaintRemoved). Compared by the page-ordered
-    /// patch id sequence and image presence only (the order the
-    /// snapshot keeps): bounds are immutable through ProjectModel
-    /// (there is no patch-edit mutator), so ids + count fully
-    /// determine the snapshot.
+    /// Whether the snapshot drifted from the model without a model event (a wholesale load likewise
+    /// carries no InpaintAdded/InpaintRemoved). Compared by the page-ordered patch id sequence and
+    /// image presence only (the order the snapshot keeps): bounds are immutable through
+    /// ProjectModel (there is no patch-edit mutator), so ids + count fully determine the snapshot.
     fn snapshot_stale(&self, cx: &App) -> bool {
         let model = self.model.read(cx);
         let project = model.project();
@@ -601,19 +515,16 @@ impl LayersPanel {
                 .any(|(patch, row)| patch.id != row.id)
     }
 
-    /// Rebuild only when the observed model drifted from the
-    /// snapshot (the load-swap path above).
+    /// Rebuild only when the observed model drifted from the snapshot (the load-swap path above).
     fn rebuild_if_stale(&mut self, cx: &mut Context<Self>) {
         if self.snapshot_stale(cx) {
             self.rebuild(cx);
         }
     }
 
-    /// Rebuild the snapshot from the model and reconcile the
-    /// selection: a surviving selected id keeps the selection
-    /// wherever it moved (stable across index shifts); a
-    /// selected id that left the model clears the selection
-    /// and reports SelectionChanged(None) once (legacy
+    /// Rebuild the snapshot from the model and reconcile the selection: a surviving selected id
+    /// keeps the selection wherever it moved (stable across index shifts); a selected id that left
+    /// the model clears the selection and reports SelectionChanged(None) once (legacy
     /// delete-selected parity).
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let (new_rows, has_images) = Self::build_rows(&self.model, cx);
@@ -629,18 +540,13 @@ impl LayersPanel {
         self.cached_sizes = None;
     }
 
-    /// The VirtualList size table for the current snapshot,
-    /// cached behind Rc and keyed by (row count, rem size,
-    /// measured list width, selection) so ordinary frames clone
-    /// the handle only. Row height is content-driven now
-    /// (row.rs, LY-08): the title/subtitle wrap at the real
-    /// list width, so a Dock resize or selection (the action
-    /// column changes width) re-measures; a changed rem size
-    /// (application zoom) likewise. Every slot but the last
-    /// includes the Iced 6px column gap after its content
-    /// (LIST_GAP_REM), so the cards themselves keep their
-    /// heights and the coloured rows read as separate blocks
-    /// (LY-04).
+    /// The VirtualList size table for the current snapshot, cached behind Rc and keyed by (row
+    /// count, rem size, measured list width, selection) so ordinary frames clone the handle only.
+    /// Row height is content-driven now (row.rs, LY-08): the title/subtitle wrap at the real list
+    /// width, so a Dock resize or selection (the action column changes width) re-measures; a
+    /// changed rem size (application zoom) likewise. Every slot but the last includes the Iced 6px
+    /// column gap after its content (LIST_GAP_REM), so the cards themselves keep their heights and
+    /// the coloured rows read as separate blocks (LY-04).
     fn item_sizes(&mut self, window: &mut Window) -> Rc<Vec<Size<Pixels>>> {
         let rem = window.rem_size();
         let width = self
@@ -683,10 +589,9 @@ impl LayersPanel {
         sizes
     }
 
-    /// Select a patch by stable id, emitting
-    /// SelectionChanged when the selection actually changes.
-    /// Ids outside the snapshot are ignored: the selection
-    /// can never point at a patch that is not rendered.
+    /// Select a patch by stable id, emitting SelectionChanged when the selection actually changes.
+    /// Ids outside the snapshot are ignored: the selection can never point at a patch that is not
+    /// rendered.
     pub(crate) fn select_patch(&mut self, id: InpaintId, cx: &mut Context<Self>) {
         if self.row_ix(id).is_none() {
             return;
@@ -698,8 +603,7 @@ impl LayersPanel {
         }
     }
 
-    /// Clear the selection, emitting SelectionChanged(None)
-    /// when one was set.
+    /// Clear the selection, emitting SelectionChanged(None) when one was set.
     pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) {
         if self.selected.is_some() {
             self.selected = None;
@@ -708,24 +612,20 @@ impl LayersPanel {
         }
     }
 
-    /// Ask the owner to change the panel-global inpaint
-    /// visibility (the header eye button's click). The panel does
-    /// not apply the request itself: the editor owns the value
-    /// (issue #255) and mirrors the result back through
-    /// sync_show_inpaint, so the rail and panel switches read
-    /// and write one state. Emits VisibilityChanged only when
-    /// the request differs from the currently rendered value.
+    /// Ask the owner to change the panel-global inpaint visibility (the header eye button's click).
+    /// The panel does not apply the request itself: the editor owns the value (issue #255) and
+    /// mirrors the result back through sync_show_inpaint, so the rail and panel switches read and
+    /// write one state. Emits VisibilityChanged only when the request differs from the currently
+    /// rendered value.
     pub(crate) fn request_show_inpaint(&mut self, show: bool, cx: &mut Context<Self>) {
         if self.show_inpaint != show {
             cx.emit(LayersPanelEvent::VisibilityChanged(show));
         }
     }
 
-    /// Mirror the editor-owned inpaint visibility into the
-    /// panel's render state. One-way owner push (the
-    /// ViewerPanel::set_compare_config pattern): no event, no
-    /// second source of truth; notifies only on an actual
-    /// change so an unchanged sync schedules no frame.
+    /// Mirror the editor-owned inpaint visibility into the panel's render state. One-way owner push
+    /// (the ViewerPanel::set_compare_config pattern): no event, no second source of truth; notifies
+    /// only on an actual change so an unchanged sync schedules no frame.
     pub(crate) fn sync_show_inpaint(&mut self, show: bool, cx: &mut Context<Self>) {
         if self.show_inpaint != show {
             self.show_inpaint = show;
@@ -733,11 +633,9 @@ impl LayersPanel {
         }
     }
 
-    /// Delete a patch by stable id through the model,
-    /// emitting PatchDeleted (and SelectionChanged(None)
-    /// first when the deleted patch was selected). Unknown
-    /// ids are silent no-ops: false, no event, no model
-    /// change. The snapshot itself rebuilds from the model's
+    /// Delete a patch by stable id through the model, emitting PatchDeleted (and
+    /// SelectionChanged(None) first when the deleted patch was selected). Unknown ids are silent
+    /// no-ops: false, no event, no model change. The snapshot itself rebuilds from the model's
     /// InpaintRemoved delivery like every other mutation.
     pub(crate) fn delete_patch(&mut self, id: InpaintId, cx: &mut Context<Self>) -> bool {
         // Capture the page and bounds before the removal: the
@@ -775,9 +673,8 @@ impl LayersPanel {
         true
     }
 
-    /// Scroll a patch into the viewport through the scroll
-    /// handle (offsets come from the size table; no custom
-    /// measurement). Unknown ids are silent no-ops.
+    /// Scroll a patch into the viewport through the scroll handle (offsets come from the size
+    /// table; no custom measurement). Unknown ids are silent no-ops.
     #[cfg(test)]
     pub(crate) fn scroll_to_patch(&self, id: InpaintId) {
         if let Some(ix) = self.row_ix(id).and_then(|row| self.item_ix(row)) {
@@ -785,11 +682,9 @@ impl LayersPanel {
         }
     }
 
-    /// Row press reported by LayerRow: left press selects,
-    /// and a press on the already-selected row clears the
-    /// selection (legacy row toggle, ui/src/panel/inpaint.rs:
-    /// 264-271; Iced sends InpaintClicked(None) for the
-    /// selected row).
+    /// Row press reported by LayerRow: left press selects, and a press on the already-selected row
+    /// clears the selection (legacy row toggle, ui/src/panel/inpaint.rs: 264-271; Iced sends
+    /// InpaintClicked(None) for the selected row).
     fn handle_row_mouse_down(&mut self, id: InpaintId, cx: &mut Context<Self>) {
         if self.selected == Some(id) {
             self.clear_selection(cx);
@@ -799,12 +694,10 @@ impl LayersPanel {
         }
     }
 
-    /// A wrapped row can be taller than the Layers viewport; its
-    /// vertically centered actions would then sit below the
-    /// visible content mask, out of reach of the press that
-    /// selected it. Center such a row so Delete/Repaint stay
-    /// reachable (LY-08). Short rows and rows already within
-    /// the viewport keep their scroll position.
+    /// A wrapped row can be taller than the Layers viewport; its vertically centered actions would
+    /// then sit below the visible content mask, out of reach of the press that selected it. Center
+    /// such a row so Delete/Repaint stay reachable (LY-08). Short rows and rows already within the
+    /// viewport keep their scroll position.
     fn reveal_wrapped_row(&self, id: InpaintId) {
         let Some(row_ix) = self.row_ix(id) else {
             return;
@@ -826,8 +719,7 @@ impl LayersPanel {
             .scroll_to_item(item_ix, ScrollStrategy::Center);
     }
 
-    /// Select the snapshot row at `ix` (clamped) and scroll
-    /// it to the top of the viewport.
+    /// Select the snapshot row at `ix` (clamped) and scroll it to the top of the viewport.
     fn select_ix(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(ix) else {
             return;
@@ -840,9 +732,8 @@ impl LayersPanel {
         }
     }
 
-    /// Move the selection by `delta` rows (clamped at both
-    /// ends; with no selection, forward starts at the first
-    /// row and backward at the last).
+    /// Move the selection by `delta` rows (clamped at both ends; with no selection, forward starts
+    /// at the first row and backward at the last).
     fn move_selection(&mut self, delta: i32, cx: &mut Context<Self>) {
         if self.rows.is_empty() {
             return;
@@ -856,11 +747,9 @@ impl LayersPanel {
         self.select_ix(next, cx);
     }
 
-    /// Keyboard contract for the focused panel: arrows and
-    /// Home/End/Page keys move the selection (scrolling with
-    /// it), Delete/Backspace deletes the selected patch.
-    /// The panel is a Tab stop; rows themselves are not
-    /// focus targets.
+    /// Keyboard contract for the focused panel: arrows and Home/End/Page keys move the selection
+    /// (scrolling with it), Delete/Backspace deletes the selected patch. The panel is a Tab stop;
+    /// rows themselves are not focus targets.
     fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "down" => self.move_selection(1, cx),
@@ -904,8 +793,8 @@ impl Panel for LayersPanel {
         div().child("Layers")
     }
 
-    /// Iced card chrome: the thin LAYERS header is part of the card
-    /// body, so the dock title row stays out of the way.
+    /// Iced card chrome: the thin LAYERS header is part of the card body, so the dock title row
+    /// stays out of the way.
     fn title_bar(&self, _cx: &App) -> bool {
         false
     }
@@ -1225,9 +1114,8 @@ mod tests {
         }
     }
 
-    /// A model with two images holding three patches: p1/p2 on
-    /// the first image, p3 on the second. Subpaths in the
-    /// image paths exercise the legacy file-name subtitle.
+    /// A model with two images holding three patches: p1/p2 on the first image, p3 on the second.
+    /// Subpaths in the image paths exercise the legacy file-name subtitle.
     fn model_with_patches(
         cx: &mut TestAppContext,
     ) -> (Entity<ProjectModel>, ImageId, ImageId, Vec<InpaintId>) {
@@ -1290,11 +1178,9 @@ mod tests {
         })
     }
 
-    /// `debug_bounds` requires a `'static` selector; row,
-    /// delete, and repaint selectors are runtime strings, so
-    /// tests leak one per row assertion (test-only, bounded by
-    /// the row count each test creates; the ResultsPanel
-    /// precedent).
+    /// `debug_bounds` requires a `'static` selector; row, delete, and repaint selectors are runtime
+    /// strings, so tests leak one per row assertion (test-only, bounded by the row count each test
+    /// creates; the ResultsPanel precedent).
     fn row_selector_static(id: InpaintId) -> &'static str {
         Box::leak(layer_row_selector(id).into_boxed_str())
     }
@@ -1335,15 +1221,13 @@ mod tests {
         Box::leak(layer_image_header_selector(image_id).into_boxed_str())
     }
 
-    /// Top edge of the drawn element under `selector` (panics
-    /// when it is not painted).
+    /// Top edge of the drawn element under `selector` (panics when it is not painted).
     fn top_of(vcx: &mut VisualTestContext, selector: &'static str) -> f32 {
         let bounds = vcx.debug_bounds(selector).expect("element is drawn");
         f32::from(bounds.origin.y)
     }
 
-    /// Top edge and height of the drawn element under `selector`
-    /// (panics when it is not painted).
+    /// Top edge and height of the drawn element under `selector` (panics when it is not painted).
     fn bounds_of(vcx: &mut VisualTestContext, selector: &'static str) -> (f32, f32) {
         let bounds = vcx.debug_bounds(selector).expect("element is drawn");
         (f32::from(bounds.origin.y), f32::from(bounds.size.height))
@@ -1364,9 +1248,8 @@ mod tests {
         )
     }
 
-    /// The topmost non-transparent fill painted at a debug target's
-    /// bounds (the Home DL-02 test's read): proves the visible surface
-    /// of the inset without rasterizing the frame.
+    /// The topmost non-transparent fill painted at a debug target's bounds (the Home DL-02 test's
+    /// read): proves the visible surface of the inset without rasterizing the frame.
     fn painted_fill(vcx: &mut VisualTestContext, selector: &'static str) -> gpui_kit::Background {
         let bounds = vcx.debug_bounds(selector).expect("fill target is drawn");
         vcx.update(|window, _cx| {
@@ -1380,9 +1263,8 @@ mod tests {
                 .unwrap_or_else(|| panic!("a fill is painted at {selector}"))
         })
     }
-    /// The fills painted exactly at a debug target's bounds (the
-    /// `painted_fill` read without asserting one exists): empty for
-    /// a chrome-neutral control at rest.
+    /// The fills painted exactly at a debug target's bounds (the `painted_fill` read without
+    /// asserting one exists): empty for a chrome-neutral control at rest.
     fn fills_at(vcx: &mut VisualTestContext, selector: &'static str) -> Vec<gpui_kit::Background> {
         let bounds = vcx.debug_bounds(selector).expect("fill target is drawn");
         vcx.update(|window, _cx| {
@@ -1396,8 +1278,8 @@ mod tests {
         })
     }
 
-    /// Label and native toggled state of the header eye button, read
-    /// from the accessibility snapshots inside its drawn bounds.
+    /// Label and native toggled state of the header eye button, read from the accessibility
+    /// snapshots inside its drawn bounds.
     fn visibility_button(vcx: &mut VisualTestContext) -> (Option<String>, Option<bool>) {
         let bounds = vcx
             .debug_bounds(LAYERS_VISIBILITY_BUTTON_SELECTOR)
@@ -1422,10 +1304,9 @@ mod tests {
         click_selector(vcx, row_selector_static(id));
     }
 
-    /// Acceptance: rows render from ProjectModel and update
-    /// on model events (InpaintAdded appends, InpaintRemoved
-    /// drops; titles renumber by per-image ordinal while the
-    /// surviving patches keep their ids and selectors).
+    /// Acceptance: rows render from ProjectModel and update on model events (InpaintAdded appends,
+    /// InpaintRemoved drops; titles renumber by per-image ordinal while the surviving patches keep
+    /// their ids and selectors).
     #[gpui_kit::test]
     fn rows_render_from_model_and_update_on_model_events(cx: &mut TestAppContext) {
         let (model, _image1, image2, ids) = model_with_patches(cx);
@@ -1481,12 +1362,10 @@ mod tests {
         assert!(row_drawn(&mut vcx, ids[1]));
     }
 
-    /// Acceptance (LY-03): grouping follows the page (tab) order, not
-    /// consecutive runs of the flat patch list. A patch added to the
-    /// first page after one on the second must not open a second
-    /// first-page header or move the first page's rows below the
-    /// second: Iced iterates the loaded images in tab order with one
-    /// header per page (ui/src/panel/inpaint.rs:293-347).
+    /// Acceptance (LY-03): grouping follows the page (tab) order, not consecutive runs of the flat
+    /// patch list. A patch added to the first page after one on the second must not open a second
+    /// first-page header or move the first page's rows below the second: Iced iterates the loaded
+    /// images in tab order with one header per page (ui/src/panel/inpaint.rs:293-347).
     #[gpui_kit::test]
     fn rows_group_by_page_order_not_patch_insertion_order(cx: &mut TestAppContext) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
@@ -1572,15 +1451,13 @@ mod tests {
         );
     }
 
-    /// Acceptance (LY-04): the slots keep the legacy column
-    /// rhythm. Iced stacks the sections in a `column` with
-    /// `spacing(scale::s(6.0))` (ui/src/panel/inpaint.rs:387), so
-    /// 0.5 rem of inner inset shows between every header/row card
+    /// Acceptance (LY-04): the slots keep the legacy column rhythm. Iced stacks the sections in a
+    /// `column` with `spacing(scale::s(6.0))` (ui/src/panel/inpaint.rs:387), so 0.5 rem of inner
+    /// inset shows between every header/row card
     /// - header to first row, row to row, row to next header - and
-    /// nothing trails the last slot. The cards themselves keep
-    /// their measured heights (1.75 rem header, content-driven
-    /// rows at least 3.5 rem tall), so coloured rows read as
-    /// separate blocks instead of one flush stack.
+    /// nothing trails the last slot. The cards themselves keep their measured heights (1.75 rem
+    /// header, content-driven rows at least 3.5 rem tall), so coloured rows read as separate blocks
+    /// instead of one flush stack.
     #[gpui_kit::test]
     fn list_slots_keep_the_iced_six_px_column_rhythm(cx: &mut TestAppContext) {
         let (model, image1, image2, ids) = model_with_patches(cx);
@@ -1664,12 +1541,10 @@ mod tests {
         }
     }
 
-    /// Acceptance (LY-08, #405): the title/subtitle wrap at the
-    /// real list width instead of truncating inside a fixed row,
-    /// and an unselected row keeps Iced's muted ellipsis
-    /// affordance. The painted row and the VirtualList size
-    /// table agree on the wrapped height, so the scrollbar and
-    /// the following slot keep the column rhythm.
+    /// Acceptance (LY-08, #405): the title/subtitle wrap at the real list width instead of
+    /// truncating inside a fixed row, and an unselected row keeps Iced's muted ellipsis affordance.
+    /// The painted row and the VirtualList size table agree on the wrapped height, so the scrollbar
+    /// and the following slot keep the column rhythm.
     #[gpui_kit::test]
     fn wrapped_row_text_grows_the_slot_and_keeps_the_unselected_ellipsis(cx: &mut TestAppContext) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
@@ -1738,13 +1613,11 @@ mod tests {
         assert!(vcx.debug_bounds(repaint_selector_static(patch)).is_some());
     }
 
-    /// Acceptance (LY-07): the row's type scales with the rem
-    /// base exactly like the row card and thumbnail, so a large
-    /// `ui_font_size` never leaves fixed-px text in the growing
-    /// card. TH-01 converted the row's literal px roles to
-    /// design rems; this pins the painted Layers row itself: at
-    /// a 24px base font the title/subtitle line boxes, the row
-    /// height and the thumbnail all double.
+    /// Acceptance (LY-07): the row's type scales with the rem base exactly like the row card and
+    /// thumbnail, so a large `ui_font_size` never leaves fixed-px text in the growing card. TH-01
+    /// converted the row's literal px roles to design rems; this pins the painted Layers row
+    /// itself: at a 24px base font the title/subtitle line boxes, the row height and the thumbnail
+    /// all double.
     #[gpui_kit::test]
     fn layer_row_type_and_chrome_double_with_the_rem_base(cx: &mut TestAppContext) {
         let (model, _image1, _image2, ids) = model_with_patches(cx);
@@ -1787,12 +1660,10 @@ mod tests {
         }
     }
 
-    /// Acceptance: rows keep identity across reorder-like
-    /// edits. The pure model has no patch reorder mutator, so
-    /// the index-shifting edits are sibling deletes/appends:
-    /// the selection (an InpaintId) follows its patch through
-    /// them, and deleting the selected patch clears it
-    /// (legacy parity) with one SelectionChanged(None).
+    /// Acceptance: rows keep identity across reorder-like edits. The pure model has no patch
+    /// reorder mutator, so the index-shifting edits are sibling deletes/appends: the selection (an
+    /// InpaintId) follows its patch through them, and deleting the selected patch clears it (legacy
+    /// parity) with one SelectionChanged(None).
     #[gpui_kit::test]
     fn selection_and_identity_are_stable_across_sibling_deletes(cx: &mut TestAppContext) {
         let (model, _image1, _image2, ids) = model_with_patches(cx);
@@ -1845,11 +1716,9 @@ mod tests {
         );
     }
 
-    /// Acceptance: toggle/delete update the model correctly.
-    /// A row press selects (SelectionChanged once); the
-    /// selected row's Delete button removes that patch from
-    /// the model by InpaintId, clears the selection, and
-    /// emits PatchDeleted. Unknown ids are no-ops.
+    /// Acceptance: toggle/delete update the model correctly. A row press selects (SelectionChanged
+    /// once); the selected row's Delete button removes that patch from the model by InpaintId,
+    /// clears the selection, and emits PatchDeleted. Unknown ids are no-ops.
     #[gpui_kit::test]
     fn click_selects_and_delete_button_updates_the_model(cx: &mut TestAppContext) {
         let (model, image1, _image2, ids) = model_with_patches(cx);
@@ -1905,11 +1774,9 @@ mod tests {
         assert_eq!(events(cx, &recorder).len(), 3);
     }
 
-    /// Acceptance (#295): clicking the already-selected row
-    /// deselects it (legacy row toggle, ui/src/panel/inpaint.rs:
-    /// 264-271), and the painted selection affordance - the
-    /// Delete action the row draws only while selected - agrees
-    /// with the retained selection in both directions.
+    /// Acceptance (#295): clicking the already-selected row deselects it (legacy row toggle,
+    /// ui/src/panel/inpaint.rs: 264-271), and the painted selection affordance - the Delete action
+    /// the row draws only while selected - agrees with the retained selection in both directions.
     #[gpui_kit::test]
     fn clicking_the_selected_row_deselects_it(cx: &mut TestAppContext) {
         let (model, _image1, _image2, ids) = model_with_patches(cx);
@@ -1963,13 +1830,10 @@ mod tests {
         assert_eq!(events(cx, &recorder).len(), 3);
     }
 
-    /// Acceptance (#293): Repaint is a selected-row action gated
-    /// by the editor's bulk-busy mirror. Without a selection the
-    /// control is absent and the request refuses; selecting shows
-    /// it and a click reports RepaintRequested with the stable
-    /// id, owning page, and per-page ordinal. While busy the
-    /// button stays drawn but disabled, and the direct seam
-    /// refuses as well.
+    /// Acceptance (#293): Repaint is a selected-row action gated by the editor's bulk-busy mirror.
+    /// Without a selection the control is absent and the request refuses; selecting shows it and a
+    /// click reports RepaintRequested with the stable id, owning page, and per-page ordinal. While
+    /// busy the button stays drawn but disabled, and the direct seam refuses as well.
     #[gpui_kit::test]
     fn repaint_requires_the_selection_and_the_bulk_idle_state(cx: &mut TestAppContext) {
         let (model, image1, _image2, ids) = model_with_patches(cx);
@@ -2046,11 +1910,9 @@ mod tests {
         assert_eq!(events(cx, &recorder).len(), 3);
     }
 
-    /// The header visibility toggle is controlled by its
-    /// owner (issue #255): default shown (legacy), a request
-    /// emits VisibilityChanged once without mutating the
-    /// panel, the owner's sync_show_inpaint is the only write
-    /// path, redundant requests/syncs stay silent, and hiding
+    /// The header visibility toggle is controlled by its owner (issue #255): default shown
+    /// (legacy), a request emits VisibilityChanged once without mutating the panel, the owner's
+    /// sync_show_inpaint is the only write path, redundant requests/syncs stay silent, and hiding
     /// dims but never unlists the rows.
     #[gpui_kit::test]
     fn visibility_toggle_requests_and_mirrors_the_owner(cx: &mut TestAppContext) {
@@ -2110,11 +1972,10 @@ mod tests {
         assert!(row_drawn(&mut vcx, ids[0]));
     }
 
-    /// LY-06 visual gate: Iced draws the header eye as a neutral icon
-    /// button with a Hide/Show tooltip (`ui/src/panel/inpaint.rs:58-90`).
-    /// The port used a checked kit Toggle, whose pressed state filled
-    /// the control with the accent token as a solid chip, so the eye
-    /// read as a selected control instead of a plain icon button.
+    /// LY-06 visual gate: Iced draws the header eye as a neutral icon button with a Hide/Show
+    /// tooltip (`ui/src/panel/inpaint.rs:58-90`). The port used a checked kit Toggle, whose pressed
+    /// state filled the control with the accent token as a solid chip, so the eye read as a
+    /// selected control instead of a plain icon button.
     #[gpui_kit::test]
     fn header_eye_is_a_neutral_icon_button_with_hide_show_affordance(cx: &mut TestAppContext) {
         let (model, _image1, _image2, _ids) = model_with_patches(cx);
@@ -2149,12 +2010,10 @@ mod tests {
         assert_eq!(checked, Some(false));
     }
 
-    /// LY-09 visual gate: Iced paints the selected row's Delete
-    /// action with the shared neutral panel-button chip
-    /// (`ui/src/panel/mod.rs::button_style`, used at
-    /// `ui/src/panel/inpaint.rs:179-203`), not a red danger
-    /// button. The selected title/subtitle half of the finding is
-    /// already pinned by TH-06
+    /// LY-09 visual gate: Iced paints the selected row's Delete action with the shared neutral
+    /// panel-button chip (`ui/src/panel/mod.rs::button_style`, used at
+    /// `ui/src/panel/inpaint.rs:179-203`), not a red danger button. The selected title/subtitle
+    /// half of the finding is already pinned by TH-06
     /// (`row.rs::selected_rows_keep_the_iced_label_roles`).
     #[gpui_kit::test]
     fn delete_is_a_neutral_panel_chip_not_a_danger_button(cx: &mut TestAppContext) {
@@ -2185,13 +2044,11 @@ mod tests {
         );
     }
 
-    /// Acceptance (LY-01): a row whose page has a runtime
-    /// inpaint layer paints that crop instead of the generic
-    /// placeholder; a model-only sibling keeps the placeholder.
-    /// The cache the editor attaches is observed, so committing
-    /// or removing a layer repaints the row without a model
-    /// event, and hiding the panel-global layer keeps the crop
-    /// listed (dimmed by the pinned 0.45 opacity).
+    /// Acceptance (LY-01): a row whose page has a runtime inpaint layer paints that crop instead of
+    /// the generic placeholder; a model-only sibling keeps the placeholder. The cache the editor
+    /// attaches is observed, so committing or removing a layer repaints the row without a model
+    /// event, and hiding the panel-global layer keeps the crop listed (dimmed by the pinned 0.45
+    /// opacity).
     #[gpui_kit::test]
     fn thumbnails_paint_runtime_patch_layers(cx: &mut TestAppContext) {
         let (model, image1, _image2, ids) = model_with_patches(cx);
@@ -2284,10 +2141,9 @@ mod tests {
         );
     }
 
-    /// Empty states follow the legacy copy split: no images
-    /// vs images without patches (asserted through the
-    /// snapshot's image presence; the texts are the legacy
-    /// constants rendered by the empty branch).
+    /// Empty states follow the legacy copy split: no images vs images without patches (asserted
+    /// through the snapshot's image presence; the texts are the legacy constants rendered by the
+    /// empty branch).
     #[gpui_kit::test]
     fn empty_states_track_image_presence(cx: &mut TestAppContext) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
@@ -2318,12 +2174,10 @@ mod tests {
         assert!(row_drawn(&mut vcx, patch));
     }
 
-    /// LY-05 visual gate: Iced keeps the empty copy inside the layer
-    /// card's INNER_BG inset with the footer hint under it, and the
-    /// no-patches state carries the third "Tip: click a layer…" line
-    /// (`ui/src/panel/inpaint.rs:349-433`). The port dropped both
-    /// surfaces for a bare two-line card and set the primary line at
-    /// the 12px body size instead of the 11px section size.
+    /// LY-05 visual gate: Iced keeps the empty copy inside the layer card's INNER_BG inset with the
+    /// footer hint under it, and the no-patches state carries the third "Tip: click a layer…" line
+    /// (`ui/src/panel/inpaint.rs:349-433`). The port dropped both surfaces for a bare two-line card
+    /// and set the primary line at the 12px body size instead of the 11px section size.
     #[gpui_kit::test]
     fn empty_state_keeps_the_inset_card_footer_and_tip(cx: &mut TestAppContext) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
@@ -2409,9 +2263,8 @@ mod tests {
         assert!(vcx.debug_bounds(LAYERS_FOOTER_SELECTOR).is_some());
     }
 
-    /// Acceptance: 1,000 patches stay virtualized - only the
-    /// visible range draws - and scroll_to_patch reaches a
-    /// never-rendered row through the size table.
+    /// Acceptance: 1,000 patches stay virtualized - only the visible range draws - and
+    /// scroll_to_patch reaches a never-rendered row through the size table.
     #[gpui_kit::test]
     fn thousand_rows_virtualize_and_scroll(cx: &mut TestAppContext) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));

@@ -1,26 +1,18 @@
-//! The manual-mode banner (P8 visual VW-01, issue #407):
-//! the GPUI port of the legacy card that replaces the
-//! View|Compare pill while a manual inpaint/OCR mode is
-//! active (ui/src/main_area/mode.rs manual_banner).
+//! The manual-mode banner (P8 visual VW-01, issue #407): the GPUI port of the legacy card that
+//! replaces the View|Compare pill while a manual inpaint/OCR mode is active
+//! (ui/src/main_area/mode.rs manual_banner).
 //!
-//! Legacy geometry: a fixed 420px card, 10px padding, 10px
-//! radius, a 1px translucent border and the panel
-//! background, pinned to the centre-top of the main area
-//! with an 8px inset. Content: the mode title, the drag
-//! instructions, the selection count and Start / Reset /
-//! Cancel actions.
+//! Legacy geometry: a fixed 420px card, 10px padding, 10px radius, a 1px translucent border and the
+//! panel background, pinned to the centre-top of the main area with an 8px inset. Content: the mode
+//! title, the drag instructions, the selection count and Start / Reset / Cancel actions.
 //!
-//! A value-like RenderOnce (coding-guides: controlled
-//! values, RenderOnce for value-like elements): the caller
-//! supplies the current mode, the editor-owned selection
-//! count and the bulk-busy gate, and every button reports
-//! its intent back to the owner (the ViewerPanel, reached
-//! through the ProjectEditor subscription). No manual state
-//! is duplicated here.
+//! A value-like RenderOnce (coding-guides: controlled values, RenderOnce for value-like elements):
+//! the caller supplies the current mode, the editor-owned selection count and the bulk-busy gate,
+//! and every button reports its intent back to the owner (the ViewerPanel, reached through the
+//! ProjectEditor subscription). No manual state is duplicated here.
 //!
-//! The sizes are the Iced base-scale values (scale::s at the
-//! default 12pt); the separate UI-zoom pass (#TH-01) owns
-//! re-deriving viewer chrome from rem.
+//! The sizes are the Iced base-scale values (scale::s at the default 12pt); the separate UI-zoom
+//! pass (#TH-01) owns re-deriving viewer chrome from rem.
 
 use std::rc::Rc;
 
@@ -74,8 +66,7 @@ pub fn manual_banner_description(mode: ManualToolMode) -> &'static str {
     }
 }
 
-/// Legacy selection count label ("No selections", "1 selection",
-/// "N selections").
+/// Legacy selection count label ("No selections", "1 selection", "N selections").
 pub fn manual_selection_label(count: usize) -> SharedString {
     match count {
         0 => SharedString::from("No selections"),
@@ -93,9 +84,8 @@ pub fn manual_start_label(mode: ManualToolMode, count: usize) -> SharedString {
     }
 }
 
-/// The floating manual-mode banner: title, instructions,
-/// selection count and Start / Reset / Cancel, over the
-/// current editor-owned state.
+/// The floating manual-mode banner: title, instructions, selection count and Start / Reset /
+/// Cancel, over the current editor-owned state.
 #[derive(IntoElement)]
 pub struct ManualBanner {
     mode: ManualToolMode,
@@ -268,8 +258,8 @@ mod tests {
         );
     }
 
-    /// Test host: renders the banner over a fixed snapshot and
-    /// records every action the banner reports, in order.
+    /// Test host: renders the banner over a fixed snapshot and records every action the banner
+    /// reports, in order.
     struct BannerHost {
         mode: ManualToolMode,
         selection_count: usize,
@@ -328,8 +318,8 @@ mod tests {
         true
     }
 
-    /// Acceptance (visual): the banner draws as the legacy
-    /// 420px card and every action reports its intent.
+    /// Acceptance (visual): the banner draws as the legacy 420px card and every action reports its
+    /// intent.
     #[gpui_kit::test]
     fn banner_renders_and_dispatches_start_reset_cancel(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -349,9 +339,8 @@ mod tests {
         assert_eq!(recorded.borrow().as_slice(), ["start", "reset", "cancel"]);
     }
 
-    /// Legacy disabled gates: no Start or Reset without a
-    /// selection; Cancel always reports so the mode is
-    /// escapable.
+    /// Legacy disabled gates: no Start or Reset without a selection; Cancel always reports so the
+    /// mode is escapable.
     #[gpui_kit::test]
     fn banner_gates_start_and_reset_without_selection(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -362,8 +351,8 @@ mod tests {
         assert_eq!(recorded.borrow().as_slice(), ["cancel"]);
     }
 
-    /// Legacy busy gate: a bulk run blocks Start but not Reset,
-    /// so the pending spans can still be discarded mid-run.
+    /// Legacy busy gate: a bulk run blocks Start but not Reset, so the pending spans can still be
+    /// discarded mid-run.
     #[gpui_kit::test]
     fn banner_blocks_start_while_busy(cx: &mut TestAppContext) {
         cx.update(init_app);

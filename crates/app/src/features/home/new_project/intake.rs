@@ -1,39 +1,31 @@
-//! Image/folder/paste intake for the New Project dialog
-//! (issue #107, plan section 8.4).
+//! Image/folder/paste intake for the New Project dialog (issue #107, plan section 8.4).
 //!
-//! Three intake routes fill the dialog's candidate image list
-//! through the #106 seams (set_image_paths / set_field_error);
-//! this module owns the state and the work, the dialog only
+//! Three intake routes fill the dialog's candidate image list through the #106 seams
+//! (set_image_paths / set_field_error); this module owns the state and the work, the dialog only
 //! renders and forwards clicks:
 //!
 //! - Pickers: rfd::AsyncFileDialog awaited from a foreground
-//!   cx.spawn task (plan section 11.1: rfd is kept, called from
-//!   spawned tasks). Cancelling a picker is a silent no-op.
+//! cx.spawn task (plan section 11.1: rfd is kept, called from spawned tasks). Cancelling a picker
+//! is a silent no-op.
 //! - Pasted/typed path: the path input text (the user pastes a
-//!   path into it, legacy parity with handle_path_submit) or the
-//!   clipboard itself (Paste path button: ExternalPaths entries
-//!   first, then string text). The text is cleaned (trimmed,
-//!   surrounding quotes stripped) and resolved on the background
-//!   executor: a supported image file becomes one candidate, a
-//!   folder is scanned non-recursively (legacy parity). Invalid
-//!   paths become a Path field error and keep any previous
-//!   candidate images (usable data is preserved during a failed
-//!   refresh, per the coding guides).
+//! path into it, legacy parity with handle_path_submit) or the clipboard itself (Paste path button:
+//! ExternalPaths entries first, then string text). The text is cleaned (trimmed, surrounding quotes
+//! stripped) and resolved on the background executor: a supported image file becomes one candidate,
+//! a folder is scanned non-recursively (legacy parity). Invalid paths become a Path field error and
+//! keep any previous candidate images (usable data is preserved during a failed refresh, per the
+//! coding guides).
 //! - External drop is routed here by drop_zone.rs after its
-//!   pure classification; folder expansion also runs on the
-//!   background executor via collect_dropped_sources.
+//! pure classification; folder expansion also runs on the background executor via
+//! collect_dropped_sources.
 //!
-//! Every successful route ends in dialog.set_image_paths, which
-//! clears the path/images errors and (in dialog.rs) starts the
-//! thumbnail decode generation in thumbnails.rs. Async results
-//! carry the intake generation; stale completions are rejected
-//! instead of overwriting newer state. Tasks are retained on
-//! this struct so the dialog owns their lifetime (replacing a
-//! handle cancels the previous task).
+//! Every successful route ends in dialog.set_image_paths, which clears the path/images errors and
+//! (in dialog.rs) starts the thumbnail decode generation in thumbnails.rs. Async results carry the
+//! intake generation; stale completions are rejected instead of overwriting newer state. Tasks are
+//! retained on this struct so the dialog owns their lifetime (replacing a handle cancels the
+//! previous task).
 //!
-//! Out of scope: creating the project (#108/create flow), any
-//! PageCache/Home thumbnail cache -- thumbnails here are
-//! dialog-local Arc<RenderImage>s only.
+//! Out of scope: creating the project (#108/create flow), any PageCache/Home thumbnail cache --
+//! thumbnails here are dialog-local Arc<RenderImage>s only.
 
 use std::path::{Path, PathBuf};
 
@@ -47,26 +39,23 @@ use super::drop_zone::DropZoneState;
 use super::inputs::{NewProjectField, SUPPORTED_IMAGE_EXTENSIONS, is_supported_image_path};
 use super::thumbnails::ThumbnailStrip;
 
-/// Retained intake state owned by the dialog entity: drop-zone
-/// hover, thumbnail strip, the async generation guard, and the
-/// in-flight task handles.
+/// Retained intake state owned by the dialog entity: drop-zone hover, thumbnail strip, the async
+/// generation guard, and the in-flight task handles.
 #[derive(Default)]
 pub(crate) struct NewProjectIntake {
     pub(crate) drop_zone: DropZoneState,
     pub(crate) thumbnails: ThumbnailStrip,
-    /// Bumped whenever a new intake action starts; completions
-    /// carrying an older generation are stale and dropped.
+    /// Bumped whenever a new intake action starts; completions carrying an older generation are
+    /// stale and dropped.
     pub(crate) generation: u64,
-    /// Picker task (rfd await), retained so replacing the
-    /// handle cancels the previous picker.
+    /// Picker task (rfd await), retained so replacing the handle cancels the previous picker.
     pub(crate) pick_task: Option<Task<()>>,
     /// Folder-scan / path-resolve task.
     pub(crate) scan_task: Option<Task<()>>,
-    /// Thumbnail decode task (owned here, spawned from
-    /// thumbnails.rs through set_image_paths).
+    /// Thumbnail decode task (owned here, spawned from thumbnails.rs through set_image_paths).
     pub(crate) thumb_task: Option<Task<()>>,
-    /// Native save-location picker task (NP-01), retained so a
-    /// second Change click replaces (cancels) the first.
+    /// Native save-location picker task (NP-01), retained so a second Change click replaces
+    /// (cancels) the first.
     pub(crate) destination_task: Option<Task<()>>,
 }
 
@@ -83,25 +72,22 @@ impl NewProjectIntake {
     }
 }
 
-/// Clean pasted/typed path text: trimmed, with surrounding
-/// quote characters stripped (paths copied from Explorer often
-/// arrive quoted), then trimmed again. Legacy parity:
-/// handle_path_submit used trim_matches for quotes.
+/// Clean pasted/typed path text: trimmed, with surrounding quote characters stripped (paths copied
+/// from Explorer often arrive quoted), then trimmed again. Legacy parity: handle_path_submit used
+/// trim_matches for quotes.
 pub(crate) fn clean_path_text(raw: &str) -> String {
     raw.trim().trim_matches(['"', '\'']).trim().to_string()
 }
 
-/// Sort page paths with the workspace natural ordering
-/// (page 2 before page 10), legacy parity.
+/// Sort page paths with the workspace natural ordering (page 2 before page 10), legacy parity.
 pub(crate) fn sort_image_paths(paths: &mut [PathBuf]) {
     paths.sort_by(|a, b| {
         easyscanlate_model::natural_cmp(&a.to_string_lossy(), &b.to_string_lossy())
     });
 }
 
-/// Scan one folder (non-recursive, legacy parity) for supported
-/// image files, sorted naturally. Blocking; callers run it on
-/// the background executor.
+/// Scan one folder (non-recursive, legacy parity) for supported image files, sorted naturally.
+/// Blocking; callers run it on the background executor.
 pub(crate) fn scan_folder_images(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let entries = std::fs::read_dir(dir)
         .map_err(|e| format!("Couldn't read folder {}: {e}", dir.display()))?;
@@ -120,10 +106,9 @@ pub(crate) fn scan_folder_images(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
-/// Resolve one pasted/typed path (image file or folder of
-/// images) to candidate image paths. Blocking; callers run it
-/// on the background executor. Error strings are the Path field
-/// messages shown in the dialog.
+/// Resolve one pasted/typed path (image file or folder of images) to candidate image paths.
+/// Blocking; callers run it on the background executor. Error strings are the Path field messages
+/// shown in the dialog.
 pub(crate) fn resolve_path(path: &Path) -> Result<Vec<PathBuf>, String> {
     if path.is_dir() {
         scan_folder_images(path)
@@ -143,12 +128,10 @@ pub(crate) fn resolve_path(path: &Path) -> Result<Vec<PathBuf>, String> {
     }
 }
 
-/// Expand dropped/picked sources (image files and folders) to
-/// candidate images: folders are scanned, unsupported entries
-/// (including .mmtl files, which drop_zone routes separately)
-/// are skipped, duplicates after expansion are removed, and
-/// the result is natural-sorted. Blocking; callers run it on
-/// the background executor.
+/// Expand dropped/picked sources (image files and folders) to candidate images: folders are
+/// scanned, unsupported entries (including .mmtl files, which drop_zone routes separately) are
+/// skipped, duplicates after expansion are removed, and the result is natural-sorted. Blocking;
+/// callers run it on the background executor.
 pub(crate) fn collect_dropped_sources(sources: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     let mut out: Vec<PathBuf> = Vec::new();
     for source in sources {
@@ -179,10 +162,9 @@ pub(crate) enum ClipboardPaths {
     None,
 }
 
-/// Extract intake paths from a clipboard item: ExternalPaths
-/// entries win; otherwise the concatenated string text is used
-/// as a pasted path. Pure, so the routing is unit-testable
-/// without a platform clipboard.
+/// Extract intake paths from a clipboard item: ExternalPaths entries win; otherwise the
+/// concatenated string text is used as a pasted path. Pure, so the routing is unit-testable without
+/// a platform clipboard.
 pub(crate) fn paths_from_clipboard(item: &ClipboardItem) -> ClipboardPaths {
     for entry in item.entries() {
         if let ClipboardEntry::ExternalPaths(paths) = entry {
@@ -198,10 +180,9 @@ pub(crate) fn paths_from_clipboard(item: &ClipboardItem) -> ClipboardPaths {
     }
 }
 
-/// Apply a finished intake scan: success replaces the candidate
-/// images (starting thumbnail decodes via set_image_paths);
-/// failure shows a Path field error and preserves the previous
-/// candidates. Stale generations are dropped silently.
+/// Apply a finished intake scan: success replaces the candidate images (starting thumbnail decodes
+/// via set_image_paths); failure shows a Path field error and preserves the previous candidates.
+/// Stale generations are dropped silently.
 pub(crate) fn apply_intake_result(
     dialog: &mut NewProjectDialog,
     generation: u64,
@@ -221,9 +202,8 @@ pub(crate) fn apply_intake_result(
     }
 }
 
-/// Spawn blocking FS work on the background executor from a
-/// foreground task and apply its result under the generation
-/// guard. Shared by the typed-path, clipboard, and drop routes.
+/// Spawn blocking FS work on the background executor from a foreground task and apply its result
+/// under the generation guard. Shared by the typed-path, clipboard, and drop routes.
 pub(crate) fn spawn_scan(
     dialog: &mut NewProjectDialog,
     cx: &mut Context<NewProjectDialog>,
@@ -239,24 +219,20 @@ pub(crate) fn spawn_scan(
     dialog.intake_mut().scan_task = Some(task);
 }
 
-/// Normalize a picked save location to a `.mmtl` path (legacy
-/// handle_create appended the extension; a native save filter does
-/// not enforce it on every platform).
+/// Normalize a picked save location to a `.mmtl` path (legacy handle_create appended the extension;
+/// a native save filter does not enforce it on every platform).
 pub(crate) fn normalize_destination(path: PathBuf) -> PathBuf {
     normalize_mmtl_path(&path)
 }
 
-/// Default file name shown by the save-location picker: the typed
-/// project name sanitized to a file stem plus `.mmtl`, or
-/// `project.mmtl` when the name is blank (legacy
-/// handle_location_browse).
+/// Default file name shown by the save-location picker: the typed project name sanitized to a file
+/// stem plus `.mmtl`, or `project.mmtl` when the name is blank (legacy handle_location_browse).
 pub(crate) fn destination_file_name(project_name: &str) -> String {
     format!("{}.mmtl", safe_project_file_stem(project_name))
 }
 
-/// Directory the save-location picker starts in: the first source
-/// image's folder, else the typed path's folder (legacy
-/// handle_location_browse used the first source file's parent).
+/// Directory the save-location picker starts in: the first source image's folder, else the typed
+/// path's folder (legacy handle_location_browse used the first source file's parent).
 pub(crate) fn destination_start_directory(images: &[PathBuf], typed_path: &str) -> Option<PathBuf> {
     if let Some(parent) = images
         .first()
@@ -278,10 +254,9 @@ pub(crate) fn destination_start_directory(images: &[PathBuf], typed_path: &str) 
         .map(Path::to_path_buf)
 }
 
-/// Pick the `.mmtl` save location with rfd from a spawned
-/// foreground task (NP-01). Cancelling keeps the previous
-/// destination. The picked path lands in the dialog through
-/// set_destination, which also fills an untouched name.
+/// Pick the `.mmtl` save location with rfd from a spawned foreground task (NP-01). Cancelling keeps
+/// the previous destination. The picked path lands in the dialog through set_destination, which
+/// also fills an untouched name.
 pub(crate) fn pick_destination(
     dialog: &mut NewProjectDialog,
     window: &mut Window,
@@ -310,10 +285,9 @@ pub(crate) fn pick_destination(
     dialog.intake_mut().destination_task = Some(task);
 }
 
-/// Pick image files with rfd from a spawned foreground task.
-/// The native dialog itself is non-blocking (AsyncFileDialog);
-/// no decode work happens on the foreground thread. Cancelling
-/// the picker is a no-op.
+/// Pick image files with rfd from a spawned foreground task. The native dialog itself is
+/// non-blocking (AsyncFileDialog); no decode work happens on the foreground thread. Cancelling the
+/// picker is a no-op.
 pub(crate) fn pick_images(dialog: &mut NewProjectDialog, cx: &mut Context<NewProjectDialog>) {
     let generation = dialog.intake_mut().begin();
     let task = cx.spawn(async move |this, cx| {
@@ -344,9 +318,8 @@ pub(crate) fn pick_images(dialog: &mut NewProjectDialog, cx: &mut Context<NewPro
     dialog.intake_mut().pick_task = Some(task);
 }
 
-/// Pick a folder with rfd from a spawned foreground task; the
-/// folder scan itself runs on the background executor.
-/// Cancelling the picker is a no-op.
+/// Pick a folder with rfd from a spawned foreground task; the folder scan itself runs on the
+/// background executor. Cancelling the picker is a no-op.
 pub(crate) fn pick_folder(dialog: &mut NewProjectDialog, cx: &mut Context<NewProjectDialog>) {
     let generation = dialog.intake_mut().begin();
     let task = cx.spawn(async move |this, cx| {
@@ -365,10 +338,9 @@ pub(crate) fn pick_folder(dialog: &mut NewProjectDialog, cx: &mut Context<NewPro
     dialog.intake_mut().pick_task = Some(task);
 }
 
-/// Validate the typed/pasted path currently in the path input
-/// (Load button / Enter in the path field). Empty text is an
-/// immediate field error; resolution runs on the background
-/// executor via spawn_scan.
+/// Validate the typed/pasted path currently in the path input (Load button / Enter in the path
+/// field). Empty text is an immediate field error; resolution runs on the background executor via
+/// spawn_scan.
 pub(crate) fn load_typed_path(dialog: &mut NewProjectDialog, cx: &mut Context<NewProjectDialog>) {
     let raw = clean_path_text(&dialog.inputs().path_value(cx));
     if raw.is_empty() {
@@ -383,10 +355,9 @@ pub(crate) fn load_typed_path(dialog: &mut NewProjectDialog, cx: &mut Context<Ne
     spawn_scan(dialog, cx, move || resolve_path(&path));
 }
 
-/// Paste path button: read the platform clipboard. Copied files
-/// are collected like a drop; copied text is written into the
-/// path input (so the user sees what will be loaded) and then
-/// resolved like a typed path.
+/// Paste path button: read the platform clipboard. Copied files are collected like a drop; copied
+/// text is written into the path input (so the user sees what will be loaded) and then resolved
+/// like a typed path.
 pub(crate) fn load_clipboard_path(
     dialog: &mut NewProjectDialog,
     window: &mut Window,

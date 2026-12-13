@@ -1,34 +1,24 @@
-//! Shell document tab bar chrome (issues #90/#122, plan sections
-//! 4.3/8.2).
+//! Shell document tab bar chrome (issues #90/#122, plan sections 4.3/8.2).
 //!
-//! Home is not a document tab (plan section 4.3): it is a distinct
-//! entry beside the document chip strip - a button before the tabs,
-//! visually separate (selected style when active, never a document
-//! chip) and keyboard-distinct (Ctrl+1, while Ctrl+2..9 select
-//! document tabs 1..8 through the one SelectTab action in
-//! shell/commands.rs, bound in both the shell and editor key
-//! contexts by #124/#122).
+//! Home is not a document tab (plan section 4.3): it is a distinct entry beside the document chip
+//! strip - a button before the tabs, visually separate (selected style when active, never a
+//! document chip) and keyboard-distinct (Ctrl+1, while Ctrl+2..9 select document tabs 1..8 through
+//! the one SelectTab action in shell/commands.rs, bound in both the shell and editor key contexts
+//! by #124/#122).
 //!
-//! Document tabs are the legacy 160x24 chips (SH-04): a
-//! transparent inactive fill, a 0.70 panel fill when active, a
-//! top-only 6px radius and 12px labels over the aurora, with
-//! overflow handled three ways: the overflow menu button that
-//! lists every tab, a fixed chip width with label truncation,
-//! and the tracked scroll handle the shell retains so a clicked
-//! tab can be revealed.
-//! One tab renders per open document the shell owns (see
-//! shell/mod.rs DocumentTab): the title is the project file
-//! stem, a dirty dot sits before the close button, the close
-//! button stops propagation so the click does not also select
-//! the tab (per the kit tabs guide), and a right-click context
-//! menu (Close / Close Others / Close All) dispatches stable-id
-//! requests to the shell, which owns removal and the dirty
-//! pending-close seam for P4-04 (#123).
+//! Document tabs are the legacy 160x24 chips (SH-04): a transparent inactive fill, a 0.70 panel
+//! fill when active, a top-only 6px radius and 12px labels over the aurora, with overflow handled
+//! three ways: the overflow menu button that lists every tab, a fixed chip width with label
+//! truncation, and the tracked scroll handle the shell retains so a clicked tab can be revealed.
+//! One tab renders per open document the shell owns (see shell/mod.rs DocumentTab): the title is
+//! the project file stem, a dirty dot sits before the close button, the close button stops
+//! propagation so the click does not also select the tab (per the kit tabs guide), and a
+//! right-click context menu (Close / Close Others / Close All) dispatches stable-id requests to the
+//! shell, which owns removal and the dirty pending-close seam for P4-04 (#123).
 //!
-//! This module is chrome only: it holds no document state.
-//! The shell passes render snapshots (stable id, title, dirty)
-//! in and receives click/close requests out through handlers,
-//! per the coding guides controlled-component rule.
+//! This module is chrome only: it holds no document state. The shell passes render snapshots
+//! (stable id, title, dirty) in and receives click/close requests out through handlers, per the
+//! coding guides controlled-component rule.
 
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
@@ -47,8 +37,8 @@ use crate::shell::theme::{design_rems, hsla, panel_bg, panel_hover, panel_presse
 /// Keyboard context of the shell chrome region that owns the tab actions.
 pub(crate) const TAB_BAR_KEY_CONTEXT: &str = "ShellTabBar";
 
-/// Fixed width of one chip. The legacy strip gave every tab the
-/// same 160px width rather than sizing it to its label (SH-04).
+/// Fixed width of one chip. The legacy strip gave every tab the same 160px width rather than sizing
+/// it to its label (SH-04).
 pub(crate) const TAB_CHIP_WIDTH: Pixels = px(160.);
 /// Fixed chip height (legacy 24px).
 pub(crate) const TAB_CHIP_HEIGHT: Pixels = px(24.);
@@ -70,8 +60,7 @@ const TAB_CHIP_PRESSED_DARK_RGBA: [u8; 4] = [255, 255, 255, 31];
 /// Iced inactive pressed fill: 10% black in light mode.
 const TAB_CHIP_PRESSED_LIGHT_RGBA: [u8; 4] = [0, 0, 0, 26];
 
-/// Label of the pinned Home tab, matching the Iced title strip's
-/// lowercase app tab.
+/// Label of the pinned Home tab, matching the Iced title strip's lowercase app tab.
 const HOME_TAB_LABEL: &str = "easyscanlate";
 /// Stable id of the New Tab button beside the document tabs.
 const NEW_TAB_BUTTON_ID: &str = "shell-new-tab";
@@ -80,9 +69,8 @@ const TAB_MENU_BUTTON_ID: &str = "shell-document-tabs-more";
 /// Stable id of the chip scroll container (tabs are its children).
 const TAB_SCROLL_ID: &str = "shell-document-tab-scroll";
 
-/// Fill of a chip under the pointer: an active chip keeps the
-/// legacy panel hover shade, an inactive chip takes the legacy
-/// 8% white (dark) / 6% black (light) wash.
+/// Fill of a chip under the pointer: an active chip keeps the legacy panel hover shade, an inactive
+/// chip takes the legacy 8% white (dark) / 6% black (light) wash.
 fn chip_hover_fill(active: bool, is_dark: bool) -> Hsla {
     if active {
         panel_hover()
@@ -104,9 +92,8 @@ fn chip_pressed_fill(active: bool, is_dark: bool) -> Hsla {
     }
 }
 
-/// One legacy chip: fixed 160x24, top-only 6px radius, transparent
-/// while inactive and the 0.70 panel fill while active. Hover and
-/// pressed shades are the Iced button states; the label size is
+/// One legacy chip: fixed 160x24, top-only 6px radius, transparent while inactive and the 0.70
+/// panel fill while active. Hover and pressed shades are the Iced button states; the label size is
 /// the legacy 12px design role so it zooms with `ui_font_size`.
 fn chip(
     id: impl Into<ElementId>,
@@ -157,17 +144,15 @@ pub(crate) const HOME_ENTRY_SELECTOR: &str = "shell-home-entry";
 /// Debug selector of the Home chip's app mark (SH-10).
 pub(crate) const HOME_ICON_SELECTOR: &str = "shell-home-app-icon";
 
-/// Stable identity of one open document tab, assigned by the shell
-/// when the tab is created and never reused for a different
-/// document. Close requests carry this id (not a positional index)
-/// so a menu built for one render cannot close the wrong tab
-/// after the list shifts underneath it. Debug selectors derive
-/// from it, so they stay stable as tabs open, close, and reorder.
+/// Stable identity of one open document tab, assigned by the shell when the tab is created and
+/// never reused for a different document. Close requests carry this id (not a positional index) so
+/// a menu built for one render cannot close the wrong tab after the list shifts underneath it.
+/// Debug selectors derive from it, so they stay stable as tabs open, close, and reorder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct DocumentTabId(pub(crate) u64);
 
-/// Debug selector for a document tab by stable id, e.g. the
-/// third document ever opened is "shell-document-tab-3".
+/// Debug selector for a document tab by stable id, e.g. the third document ever opened is
+/// "shell-document-tab-3".
 pub(crate) fn document_tab_selector(id: DocumentTabId) -> String {
     format!("shell-document-tab-{}", id.0)
 }
@@ -177,15 +162,14 @@ pub(crate) fn document_tab_close_selector(id: DocumentTabId) -> String {
     format!("shell-document-tab-close-{}", id.0)
 }
 
-/// Debug selector for a dirty document tab dirty dot by stable
-/// id. Absent from the tree when the document is clean.
+/// Debug selector for a dirty document tab dirty dot by stable id. Absent from the tree when the
+/// document is clean.
 pub(crate) fn document_tab_dirty_selector(id: DocumentTabId) -> String {
     format!("shell-document-tab-dirty-{}", id.0)
 }
 
-/// One document tab as the chrome renders it: a snapshot taken by
-/// the shell from the tab model (title from its .mmtl path, dirty
-/// from its dirty flag) at render time. The bar only displays
+/// One document tab as the chrome renders it: a snapshot taken by the shell from the tab model
+/// (title from its .mmtl path, dirty from its dirty flag) at render time. The bar only displays
 /// snapshots; the live model behind each id belongs to the shell.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DocumentTabSnapshot {
@@ -212,12 +196,10 @@ impl DocumentTabSnapshot {
     }
 }
 
-/// Pure chrome selection: which entry of the tab row is active.
-/// Home is a selection of its own, never a document index, so the
-/// Ctrl+1 mapping cannot shift when documents open and close.
-/// Project indices are positions in the shell document tab
-/// list (Ctrl+2 is Project(0), ..., Ctrl+9 is Project(7) - see
-/// tab_select_for_number in shell/commands.rs).
+/// Pure chrome selection: which entry of the tab row is active. Home is a selection of its own,
+/// never a document index, so the Ctrl+1 mapping cannot shift when documents open and close.
+/// Project indices are positions in the shell document tab list (Ctrl+2 is Project(0), ..., Ctrl+9
+/// is Project(7) - see tab_select_for_number in shell/commands.rs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShellTabSelection {
     /// The Home entry is active.
@@ -229,11 +211,9 @@ pub(crate) enum ShellTabSelection {
 }
 
 impl ShellTabSelection {
-    /// Selection for the hosted view plus the shell-retained active
-    /// document index. The onboarding gate selects nothing: it is
-    /// blocking full-window content, not Home and not a document.
-    /// An editor view with no document selected yet (boot fallback)
-    /// also selects no document tab.
+    /// Selection for the hosted view plus the shell-retained active document index. The onboarding
+    /// gate selects nothing: it is blocking full-window content, not Home and not a document. An
+    /// editor view with no document selected yet (boot fallback) also selects no document tab.
     pub(crate) fn for_active_view(view: ActiveView, active_project_ix: Option<usize>) -> Self {
         match view {
             ActiveView::Home => Self::Home,
@@ -242,8 +222,7 @@ impl ShellTabSelection {
         }
     }
 
-    /// Selection requested by clicking tab-bar tab ix;
-    /// out-of-range indices select nothing.
+    /// Selection requested by clicking tab-bar tab ix; out-of-range indices select nothing.
     pub(crate) fn project_for_tab_index(ix: usize, tab_count: usize) -> Option<Self> {
         if ix < tab_count {
             Some(Self::Project(ix))
@@ -252,8 +231,7 @@ impl ShellTabSelection {
         }
     }
 
-    /// Tab index of this selection. Home and None select no
-    /// document tab.
+    /// Tab index of this selection. Home and None select no document tab.
     pub(crate) fn tab_index(self) -> Option<usize> {
         match self {
             Self::Project(ix) => Some(ix),
@@ -266,12 +244,10 @@ impl ShellTabSelection {
     }
 }
 
-/// The legacy title strip's Home app mark: the same bundled
-/// `assets/app_icon.ico` bytes Iced decoded for the chip
-/// (`ui/src/chrome/tabs.rs:174-181`), decoded once through GPUI's
-/// image path instead of the document glyph the port substituted
-/// (SH-10). The image keeps the icon's own pixels, like Iced's
-/// `iced::widget::image`; the chip draws it at 14x14.
+/// The legacy title strip's Home app mark: the same bundled `assets/app_icon.ico` bytes Iced
+/// decoded for the chip (`ui/src/chrome/tabs.rs:174-181`), decoded once through GPUI's image path
+/// instead of the document glyph the port substituted (SH-10). The image keeps the icon's own
+/// pixels, like Iced's `iced::widget::image`; the chip draws it at 14x14.
 fn home_app_icon() -> Arc<Image> {
     static ICON: OnceLock<Arc<Image>> = OnceLock::new();
     Arc::clone(ICON.get_or_init(|| {
@@ -288,9 +264,8 @@ type CloseTabHandler = Rc<dyn Fn(&DocumentTabId, &mut Window, &mut App) + 'stati
 
 /// The shell chrome row: Home chip plus the document chip strip.
 ///
-/// Value-like (RenderOnce): controlled selection and tab snapshots
-/// in from the shell, click and close requests out through the
-/// handlers - the shell owns the state, per the coding guides
+/// Value-like (RenderOnce): controlled selection and tab snapshots in from the shell, click and
+/// close requests out through the handlers - the shell owns the state, per the coding guides
 /// controlled-component rule.
 #[derive(IntoElement)]
 pub(crate) struct ShellTabBar {
@@ -320,8 +295,8 @@ impl ShellTabBar {
         }
     }
 
-    /// The document tabs to render, in display order: one per open
-    /// document, with the selection index counting only these.
+    /// The document tabs to render, in display order: one per open document, with the selection
+    /// index counting only these.
     pub(crate) fn tabs(mut self, document_tabs: Vec<DocumentTabSnapshot>) -> Self {
         self.document_tabs = document_tabs;
         self
@@ -345,8 +320,8 @@ impl ShellTabBar {
         self
     }
 
-    /// Request handler for a document tab click; receives the
-    /// tab-bar index, mapped to a selection by the shell.
+    /// Request handler for a document tab click; receives the tab-bar index, mapped to a selection
+    /// by the shell.
     pub(crate) fn on_tab_click<F>(mut self, handler: F) -> Self
     where
         F: Fn(&usize, &mut Window, &mut App) + 'static,
@@ -355,8 +330,8 @@ impl ShellTabBar {
         self
     }
 
-    /// Request handler for a tab close button and its context
-    /// menu Close item; receives the tab stable id.
+    /// Request handler for a tab close button and its context menu Close item; receives the tab
+    /// stable id.
     pub(crate) fn on_close_tab<F>(mut self, handler: F) -> Self
     where
         F: Fn(&DocumentTabId, &mut Window, &mut App) + 'static,
@@ -365,8 +340,7 @@ impl ShellTabBar {
         self
     }
 
-    /// Request handler for the context menu Close Others item;
-    /// receives the kept tab stable id.
+    /// Request handler for the context menu Close Others item; receives the kept tab stable id.
     pub(crate) fn on_close_others<F>(mut self, handler: F) -> Self
     where
         F: Fn(&DocumentTabId, &mut Window, &mut App) + 'static,
@@ -384,8 +358,8 @@ impl ShellTabBar {
         self
     }
 
-    /// The pinned Home chip: the Iced title strip's leftmost
-    /// `easyscanlate` entry, with the app mark and no close button.
+    /// The pinned Home chip: the Iced title strip's leftmost `easyscanlate` entry, with the app
+    /// mark and no close button.
     fn render_home_chip(&self, is_dark: bool, cx: &App) -> Tab {
         let mut home = chip(
             "shell-home-tab",
@@ -418,10 +392,9 @@ impl ShellTabBar {
         home
     }
 
-    /// One document chip: fixed legacy geometry, the dirty dot just
-    /// before the close button (the legacy title-then-dot ordering),
-    /// the title as the SH-03 accessibility/overflow label, and the
-    /// close-others/close-all context menu.
+    /// One document chip: fixed legacy geometry, the dirty dot just before the close button (the
+    /// legacy title-then-dot ordering), the title as the SH-03 accessibility/overflow label, and
+    /// the close-others/close-all context menu.
     fn render_document_chip(
         &self,
         ix: usize,
@@ -523,9 +496,8 @@ impl ShellTabBar {
         }
     }
 
-    /// The tab strip body: the Home chip, one chip per document, and
-    /// the horizontal scroll container the shell's handle tracks.
-    /// `Tabs` supplies the ARIA tab-list semantics and roving
+    /// The tab strip body: the Home chip, one chip per document, and the horizontal scroll
+    /// container the shell's handle tracks. `Tabs` supplies the ARIA tab-list semantics and roving
     /// keyboard focus; the chips are the visual presentation.
     fn render_document_tabs(&self, cx: &App) -> impl IntoElement {
         let is_dark = cx.theme().mode.is_dark();
@@ -553,8 +525,8 @@ impl ShellTabBar {
             )
     }
 
-    /// The overflow menu listing every entry, named from the tab
-    /// titles (SH-03 / #440) and checked on the current selection.
+    /// The overflow menu listing every entry, named from the tab titles (SH-03 / #440) and checked
+    /// on the current selection.
     fn render_overflow_menu(&self) -> impl IntoElement {
         let snapshots = self.document_tabs.clone();
         let selection = self.selection;

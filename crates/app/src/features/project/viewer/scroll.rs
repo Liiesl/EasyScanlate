@@ -1,67 +1,53 @@
-//! Pure viewer scroll maths (issue #137, plan 7.2): the
-//! normalised centre anchor, reveal centring, offset
-//! clamping, and scrollbar geometry ported from the legacy
-//! Iced viewer (ui/src/main_area/viewer/scroll.rs, plus the
-//! reveal maths in hit_test.rs). Every function here is a
-//! free function over Pixels or f32 with no GPUI context,
-//! entity, or window, so the anchor contract can be tested
-//! without a window and reused by the pointer-input issue
-//! (#138) and the editor-rect computation (plan 7.4)
-//! without either owning a second copy of the maths.
+//! Pure viewer scroll maths (issue #137, plan 7.2): the normalised centre anchor, reveal centring,
+//! offset clamping, and scrollbar geometry ported from the legacy Iced viewer
+//! (ui/src/main_area/viewer/scroll.rs, plus the reveal maths in hit_test.rs). Every function here
+//! is a free function over Pixels or f32 with no GPUI context, entity, or window, so the anchor
+//! contract can be tested without a window and reused by the pointer-input issue (#138) and the
+//! editor-rect computation (plan 7.4) without either owning a second copy of the maths.
 //!
-//! Coordinate convention (guide geometry.md): offsets and
-//! heights are content-space Pixels. The scroll offset is
-//! the content y shown at the viewport top edge (positive,
-//! growing downwards), unlike the negative offset GPUI
-//! virtual lists use internally; converting at a future
-//! ScrollbarHandle seam, if one is added, belongs there,
-//! not in this maths.
+//! Coordinate convention (guide geometry.md): offsets and heights are content-space Pixels. The
+//! scroll offset is the content y shown at the viewport top edge (positive, growing downwards),
+//! unlike the negative offset GPUI virtual lists use internally; converting at a future
+//! ScrollbarHandle seam, if one is added, belongs there, not in this maths.
 
 use gpui_kit::{Bounds, Pixels, point, px, size};
 
-/// Scrollbar track width in px (legacy SCROLLBAR_WIDTH).
-/// Physical chrome, not rem-scaled, as in the legacy viewer.
+/// Scrollbar track width in px (legacy SCROLLBAR_WIDTH). Physical chrome, not rem-scaled, as in the
+/// legacy viewer.
 pub const SCROLLBAR_WIDTH: f32 = 8.0;
-/// Inset between the viewport edge and the scrollbar track
-/// on every side (legacy SCROLLBAR_MARGIN).
+/// Inset between the viewport edge and the scrollbar track on every side (legacy SCROLLBAR_MARGIN).
 pub const SCROLLBAR_MARGIN: f32 = 2.0;
-/// Smallest thumb height in px (legacy MIN_THUMB_HEIGHT):
-/// keeps the thumb grabbable on very long projects.
+/// Smallest thumb height in px (legacy MIN_THUMB_HEIGHT): keeps the thumb grabbable on very long
+/// projects.
 pub const SCROLLBAR_MIN_THUMB_HEIGHT: f32 = 20.0;
-/// Content must exceed the viewport by more than this for
-/// the scrollbar to appear. Mirrors the legacy draw gate
-/// (content_height > viewport + 1.0), so a one-pixel
-/// rounding overflow does not flash a scrollbar.
+/// Content must exceed the viewport by more than this for the scrollbar to appear. Mirrors the
+/// legacy draw gate (content_height > viewport + 1.0), so a one-pixel rounding overflow does not
+/// flash a scrollbar.
 pub const SCROLLBAR_VISIBILITY_SLACK: f32 = 1.0;
 
-/// f32 view of a Pixels value, with non-finite inputs
-/// reading as zero so a NaN geometry frame can never poison
-/// the retained offset.
+/// f32 view of a Pixels value, with non-finite inputs reading as zero so a NaN geometry frame can
+/// never poison the retained offset.
 fn finite(value: Pixels) -> f32 {
     let raw = f32::from(value);
     if raw.is_finite() { raw } else { 0.0 }
 }
 
-/// Largest legal scroll offset: zero when the content fits
-/// the viewport, otherwise content minus viewport.
+/// Largest legal scroll offset: zero when the content fits the viewport, otherwise content minus
+/// viewport.
 pub fn max_offset(content_height: Pixels, viewport_height: Pixels) -> Pixels {
     px((finite(content_height) - finite(viewport_height)).max(0.0))
 }
 
-/// Clamp an offset into the legal range for the given
-/// geometry. Non-finite offsets read as zero.
+/// Clamp an offset into the legal range for the given geometry. Non-finite offsets read as zero.
 pub fn clamp_offset(offset: Pixels, content_height: Pixels, viewport_height: Pixels) -> Pixels {
     let max = f32::from(max_offset(content_height, viewport_height));
     px(finite(offset).clamp(0.0, max))
 }
 
-/// Normalised centre anchor (legacy anchor_from_state):
-/// the fraction of content_height sitting at the viewport
-/// centre; 0.0 is the top, 1.0 the bottom. Degenerate
-/// geometry (no content, or content that fits) has no
-/// meaningful anchor and reads as 0.0; callers that must
-/// preserve a position across degenerate frames keep their
-/// last valid anchor instead (see ViewerState).
+/// Normalised centre anchor (legacy anchor_from_state): the fraction of content_height sitting at
+/// the viewport centre; 0.0 is the top, 1.0 the bottom. Degenerate geometry (no content, or content
+/// that fits) has no meaningful anchor and reads as 0.0; callers that must preserve a position
+/// across degenerate frames keep their last valid anchor instead (see ViewerState).
 pub fn normalized_center_anchor(
     offset: Pixels,
     content_height: Pixels,
@@ -75,10 +61,9 @@ pub fn normalized_center_anchor(
     ((finite(offset) + viewport * 0.5) / content).clamp(0.0, 1.0)
 }
 
-/// Inverse of normalized_center_anchor (legacy
-/// offset_from_anchor): the offset that puts the anchor at
-/// the viewport centre for the given geometry, clamped to
-/// the legal range. A non-finite anchor reads as 0.0.
+/// Inverse of normalized_center_anchor (legacy offset_from_anchor): the offset that puts the anchor
+/// at the viewport centre for the given geometry, clamped to the legal range. A non-finite anchor
+/// reads as 0.0.
 pub fn offset_from_normalized_anchor(
     anchor: f32,
     content_height: Pixels,
@@ -98,8 +83,7 @@ pub fn offset_from_normalized_anchor(
     px((clamped * content - viewport * 0.5).clamp(0.0, max))
 }
 
-/// Offset after a relative scroll delta, clamped to the
-/// legal range (legacy scroll_by).
+/// Offset after a relative scroll delta, clamped to the legal range (legacy scroll_by).
 pub fn scrolled_offset_by(
     current_offset: Pixels,
     delta: Pixels,
@@ -113,13 +97,11 @@ pub fn scrolled_offset_by(
     )
 }
 
-/// Offset that centres a content-space rect in the viewport
-/// (legacy reveal_offset / inpaint_reveal_offset maths):
-/// the target's top is placed so the rect centre lands on
-/// the viewport centre, clamped to the legal range.
-/// Returns None when the rect is already fully visible, the
-/// viewport has no height, or centring would not move the
-/// offset, so callers apply the result only when Some.
+/// Offset that centres a content-space rect in the viewport (legacy reveal_offset /
+/// inpaint_reveal_offset maths): the target's top is placed so the rect centre lands on the
+/// viewport centre, clamped to the legal range. Returns None when the rect is already fully
+/// visible, the viewport has no height, or centring would not move the offset, so callers apply the
+/// result only when Some.
 pub fn reveal_offset(
     current_offset: Pixels,
     target_top: Pixels,
@@ -152,9 +134,8 @@ pub fn scrollbar_visible(content_height: Pixels, viewport_height: Pixels) -> boo
     finite(content_height) > finite(viewport_height) + SCROLLBAR_VISIBILITY_SLACK
 }
 
-/// Scrollbar track rect in window coordinates for a
-/// viewport (legacy track_rect): a narrow strip inset by
-/// SCROLLBAR_MARGIN from the right and top/bottom edges.
+/// Scrollbar track rect in window coordinates for a viewport (legacy track_rect): a narrow strip
+/// inset by SCROLLBAR_MARGIN from the right and top/bottom edges.
 pub fn scrollbar_track(viewport_bounds: Bounds<Pixels>) -> Bounds<Pixels> {
     let width = f32::from(viewport_bounds.size.width);
     let height = f32::from(viewport_bounds.size.height);
@@ -170,12 +151,9 @@ pub fn scrollbar_track(viewport_bounds: Bounds<Pixels>) -> Bounds<Pixels> {
     }
 }
 
-/// Scrollbar thumb rect (legacy thumb_rect): height is the
-/// track height squared over the content height (the
-/// visible fraction of the track), clamped to
-/// SCROLLBAR_MIN_THUMB_HEIGHT and to the track; the thumb
-/// travels the remaining track span in proportion to
-/// offset / max_offset.
+/// Scrollbar thumb rect (legacy thumb_rect): height is the track height squared over the content
+/// height (the visible fraction of the track), clamped to SCROLLBAR_MIN_THUMB_HEIGHT and to the
+/// track; the thumb travels the remaining track span in proportion to offset / max_offset.
 pub fn scrollbar_thumb(
     viewport_bounds: Bounds<Pixels>,
     scroll_offset_y: Pixels,
@@ -206,17 +184,15 @@ pub fn scrollbar_thumb(
     }
 }
 
-/// Resolved scrollbar geometry for one frame: track and
-/// thumb in window coordinates. None when the content fits
-/// the viewport (with slack) or the track has no room.
+/// Resolved scrollbar geometry for one frame: track and thumb in window coordinates. None when the
+/// content fits the viewport (with slack) or the track has no room.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrollbarGeometry {
     pub track: Bounds<Pixels>,
     pub thumb: Bounds<Pixels>,
 }
 
-/// Track plus thumb for the current scroll position, or
-/// None when no scrollbar should be drawn.
+/// Track plus thumb for the current scroll position, or None when no scrollbar should be drawn.
 pub fn scrollbar_geometry(
     viewport_bounds: Bounds<Pixels>,
     scroll_offset_y: Pixels,
@@ -255,11 +231,9 @@ mod tests {
         }
     }
 
-    /// Acceptance: the normalised centre anchor survives a
-    /// width change (View to Compare halves the content
-    /// height at the same viewport) without jumping: the
-    /// round trip through offset_from_normalized_anchor
-    /// restores an offset with the same anchor fraction.
+    /// Acceptance: the normalised centre anchor survives a width change (View to Compare halves the
+    /// content height at the same viewport) without jumping: the round trip through
+    /// offset_from_normalized_anchor restores an offset with the same anchor fraction.
     #[test]
     fn centre_anchor_survives_content_height_change() {
         // View mode: content 1200, viewport 200, offset 400
@@ -340,10 +314,9 @@ mod tests {
         );
     }
 
-    /// Acceptance: reveal centres the target rect. A rect
-    /// at content top 1000 with height 100 in a 200px
-    /// viewport centres on offset 950, clamps at the
-    /// bottom end, and is a no-op when already visible.
+    /// Acceptance: reveal centres the target rect. A rect at content top 1000 with height 100 in a
+    /// 200px viewport centres on offset 950, clamps at the bottom end, and is a no-op when already
+    /// visible.
     #[test]
     fn reveal_centres_target_and_skips_visible_rects() {
         let centred = reveal_offset(px(0.0), px(1000.0), px(100.0), px(2000.0), px(200.0));
@@ -371,10 +344,9 @@ mod tests {
         );
     }
 
-    /// Acceptance: scrollbar geometry reflects content and
-    /// viewport. The track is inset from the right edge;
-    /// the thumb height is the visible fraction of the
-    /// track and its position tracks offset / max_offset.
+    /// Acceptance: scrollbar geometry reflects content and viewport. The track is inset from the
+    /// right edge; the thumb height is the visible fraction of the track and its position tracks
+    /// offset / max_offset.
     #[test]
     fn scrollbar_reflects_content_and_viewport() {
         let bounds = viewport(100.0, 60.0, 400.0, 200.0);

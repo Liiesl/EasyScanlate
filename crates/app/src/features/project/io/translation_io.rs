@@ -1,37 +1,24 @@
-//! Translation import/export for the GPUI editor
-//! (issue #134): the single-profile XML exchange with
-//! the kept-verbatim `easyscanlate-mmtl` translation
-//! format, ported from the legacy Settings → Advanced
-//! flow (`src/app/advanced.rs`) onto the `ProjectModel`
-//! entity seams.
+//! Translation import/export for the GPUI editor (issue #134): the single-profile XML exchange with
+//! the kept-verbatim `easyscanlate-mmtl` translation format, ported from the legacy Settings →
+//! Advanced flow (`src/app/advanced.rs`) onto the `ProjectModel` entity seams.
 //!
-//! Format (no new formats, issue scope): one
-//! `<translation-export profile="...">` document, one
-//! `<line entry_id file>` per visible entry with the
-//! immutable OCR `<source>` and the profile-resolved
-//! `<text>`. Import also accepts the legacy
-//! `<delta><translation>` rows the mmtl parser already
-//! handles. Translators edit `<text>` outside the app;
-//! import writes it back as profile deltas and clears
-//! deltas for entries the file does not list (legacy
-//! overwrite semantics, counts reported in the status).
+//! Format (no new formats, issue scope): one `<translation-export profile="...">` document, one
+//! `<line entry_id file>` per visible entry with the immutable OCR `<source>` and the
+//! profile-resolved `<text>`. Import also accepts the legacy `<delta><translation>` rows the mmtl
+//! parser already handles. Translators edit `<text>` outside the app; import writes it back as
+//! profile deltas and clears deltas for entries the file does not list (legacy overwrite semantics,
+//! counts reported in the status).
 //!
-//! Threading (guide task.md, io.rs precedent): the
-//! pure planning/serialization helpers take owned
-//! snapshots; blocking file reads/writes run on
-//! `background_spawn`; picker dialogs run on the
-//! foreground executor via `cx.spawn`
-//! (`rfd::AsyncFileDialog`, plan section 11.1); results
-//! are applied back through the (weak) model handle.
-//! Errors keep the io module's status-line record *and*
-//! raise the platform error dialog (Copy details, retry),
-//! matching the legacy Advanced handlers.
+//! Threading (guide task.md, io.rs precedent): the pure planning/serialization helpers take owned
+//! snapshots; blocking file reads/writes run on `background_spawn`; picker dialogs run on the
+//! foreground executor via `cx.spawn` (`rfd::AsyncFileDialog`, plan section 11.1); results are
+//! applied back through the (weak) model handle. Errors keep the io module's status-line record
+//! *and* raise the platform error dialog (Copy details, retry), matching the legacy Advanced
+//! handlers.
 //!
-//! The picker entry points are the seams the Settings
-//! Advanced transfer card binds (legacy `adv_export_profile`
-//! / `adv_import_target` / `adv_import_name` state maps
-//! to their parameters); the `*_to` / `*_from` seams are
-//! what tests and that card call directly.
+//! The picker entry points are the seams the Settings Advanced transfer card binds (legacy
+//! `adv_export_profile` / `adv_import_target` / `adv_import_name` state maps to their parameters);
+//! the `*_to` / `*_from` seams are what tests and that card call directly.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -47,15 +34,12 @@ use crate::platform::errors::{
     ErrorDialogSpec, ErrorRetry, show_error_dialog_with_retry_on_active_window,
 };
 
-/// Async/IO result of reading + parsing a translation
-/// XML file: `(file_profile_name, lines)`.
+/// Async/IO result of reading + parsing a translation XML file: `(file_profile_name, lines)`.
 pub(crate) type TranslationImportResult = Result<(String, Vec<TranslationLine>), String>;
 
-/// Legacy `sanitize_filename` (`src/app/advanced.rs`):
-/// keep alphanumerics and `-_. `, map everything else to
-/// `_`, spaces become `_`, capped at 80 bytes (on a char
-/// boundary, so multibyte titles cannot panic), empty
-/// falls back to `"profile"`.
+/// Legacy `sanitize_filename` (`src/app/advanced.rs`): keep alphanumerics and `-_. `, map
+/// everything else to `_`, spaces become `_`, capped at 80 bytes (on a char boundary, so multibyte
+/// titles cannot panic), empty falls back to `"profile"`.
 pub(crate) fn sanitize_filename(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -79,10 +63,9 @@ pub(crate) fn sanitize_filename(s: &str) -> String {
     }
 }
 
-/// Every visible line as the AI receives it: image
-/// order, `visible_for` per image, OCR `<source>` plus
-/// the profile-resolved `<text>` (legacy `collect_lines`
-/// parity). `None` when the profile no longer exists.
+/// Every visible line as the AI receives it: image order, `visible_for` per image, OCR `<source>`
+/// plus the profile-resolved `<text>` (legacy `collect_lines` parity). `None` when the profile no
+/// longer exists.
 pub(crate) fn collect_lines(
     project: &Project,
     pid: ProfileId,
@@ -111,10 +94,9 @@ pub(crate) fn collect_lines(
     Some((pname, lines))
 }
 
-/// Resolve the export profile (legacy `resolve_export`):
-/// the requested profile when it still exists, else the
-/// selected one. Returns `(profile_id, name, total
-/// visible, translated-in-that-profile)`.
+/// Resolve the export profile (legacy `resolve_export`): the requested profile when it still
+/// exists, else the selected one. Returns `(profile_id, name, total visible,
+/// translated-in-that-profile)`.
 pub(crate) fn resolve_export_profile(
     project: &Project,
     requested: Option<ProfileId>,
@@ -132,8 +114,7 @@ pub(crate) fn resolve_export_profile(
     Some((pid, name, total, translated))
 }
 
-/// Legacy default export file name:
-/// `{sanitized title}_{sanitized profile}.xml`.
+/// Legacy default export file name: `{sanitized title}_{sanitized profile}.xml`.
 pub(crate) fn export_default_filename(title: &str, profile_name: &str) -> String {
     format!(
         "{}_{}.xml",
@@ -142,25 +123,22 @@ pub(crate) fn export_default_filename(title: &str, profile_name: &str) -> String
     )
 }
 
-/// Serialize one profile's lines to the exchange XML
-/// (blocking-free pure step; callers run file IO
+/// Serialize one profile's lines to the exchange XML (blocking-free pure step; callers run file IO
 /// off-thread).
 pub(crate) fn serialize_export(profile: &str, lines: &[TranslationLine]) -> Result<String, String> {
     to_xml_string(profile, lines)
 }
 
-/// Parse an exchange XML document into
-/// `(file_profile_name, lines)` (pure step).
+/// Parse an exchange XML document into `(file_profile_name, lines)` (pure step).
 pub(crate) fn parse_import(text: &str) -> TranslationImportResult {
     from_xml_str(text)
 }
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Write `bytes` to `dest` via a temporary sibling in the
-/// same directory, replaced over `dest` only once
-/// complete (previous file restorable until the swap), so
-/// a failed export never truncates an existing file.
+/// Write `bytes` to `dest` via a temporary sibling in the same directory, replaced over `dest` only
+/// once complete (previous file restorable until the swap), so a failed export never truncates an
+/// existing file.
 fn write_file_atomically(dest: &Path, bytes: &[u8]) -> Result<(), String> {
     let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp_name = format!(".easyscanlate-export-{}-{n}.xml", std::process::id());
@@ -195,8 +173,7 @@ fn write_file_atomically(dest: &Path, bytes: &[u8]) -> Result<(), String> {
     result
 }
 
-/// Write one profile's translation exchange file
-/// (blocking; call on the background executor). The
+/// Write one profile's translation exchange file (blocking; call on the background executor). The
 /// success string is the legacy status wording.
 pub(crate) fn write_export_to_disk(
     path: &Path,
@@ -212,19 +189,15 @@ pub(crate) fn write_export_to_disk(
     ))
 }
 
-/// Read and parse a translation exchange file
-/// (blocking; call on the background executor).
+/// Read and parse a translation exchange file (blocking; call on the background executor).
 pub(crate) fn read_import_from_disk(path: &Path) -> TranslationImportResult {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     parse_import(&text)
 }
 
-/// A validated import, ready to apply: the resolved
-/// target profile *name* (before the original-profile
-/// fork), one store per known entry (imported text, or
-/// `None` to clear - legacy overwrite semantics: a text
-/// equal to the OCR text also stores `None`), and the
-/// report counts.
+/// A validated import, ready to apply: the resolved target profile *name* (before the
+/// original-profile fork), one store per known entry (imported text, or `None` to clear - legacy
+/// overwrite semantics: a text equal to the OCR text also stores `None`), and the report counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ImportPlan {
     pub target_name: String,
@@ -234,17 +207,14 @@ pub(crate) struct ImportPlan {
     pub unknown: usize,
 }
 
-/// Plan an import against the current project (legacy
-/// `handle_import_loaded` resolution, pure):
+/// Plan an import against the current project (legacy `handle_import_loaded` resolution, pure):
 ///
 /// - target name: trimmed `new_name` when non-empty,
-///   else the `target` profile's name, else the file's
-///   profile name; empty overall is an error;
+/// else the `target` profile's name, else the file's profile name; empty overall is an error;
 /// - duplicate ids last-win (document order);
 /// - unknown ids are counted, not applied;
 /// - every known entry gets a store: its imported text
-///   (`None` when it equals the OCR text) or `None` to
-///   clear when the file does not list it.
+/// (`None` when it equals the OCR text) or `None` to clear when the file does not list it.
 pub(crate) fn plan_import(
     project: &Project,
     file_profile: &str,
@@ -303,17 +273,15 @@ pub(crate) fn plan_import(
 /// Outcome of applying an import plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ImportOutcome {
-    /// Final profile the texts landed in (after forking
-    /// off the original profile).
+    /// Final profile the texts landed in (after forking off the original profile).
     pub profile_id: ProfileId,
     pub target_name: String,
     /// Legacy fork parenthetical, empty when no fork.
     pub fork_note: String,
 }
 
-/// Ensure a profile named `name` exists and is selected
-/// (the empty-entries import still creates/selects its
-/// target, legacy parity).
+/// Ensure a profile named `name` exists and is selected (the empty-entries import still
+/// creates/selects its target, legacy parity).
 fn ensure_profile(
     model: &mut ProjectModel,
     name: &str,
@@ -334,13 +302,10 @@ fn ensure_profile(
 
 /// Apply a validated import plan to the model.
 ///
-/// The original ("Default") profile never holds deltas:
-/// an import targeting it forks the same way inline edits
-/// do (legacy parity) instead of writing into the OCR
-/// source of truth. All stores go through the one
-/// multi-entry store, so profile creation/selection and
-/// every text write land as one coherent batch behind
-/// the plan's fork events.
+/// The original ("Default") profile never holds deltas: an import targeting it forks the same way
+/// inline edits do (legacy parity) instead of writing into the OCR source of truth. All stores go
+/// through the one multi-entry store, so profile creation/selection and every text write land as
+/// one coherent batch behind the plan's fork events.
 pub(crate) fn apply_import(
     model: &mut ProjectModel,
     plan: &ImportPlan,
@@ -407,8 +372,7 @@ pub(crate) fn import_status(plan: &ImportPlan, outcome: &ImportOutcome) -> Strin
     )
 }
 
-/// Owned export snapshot taken on the foreground thread.
-/// `Err` carries the full legacy status text.
+/// Owned export snapshot taken on the foreground thread. `Err` carries the full legacy status text.
 struct ExportSnapshot {
     profile_name: String,
     lines: Vec<TranslationLine>,
@@ -512,13 +476,10 @@ fn apply_import_result(
     }
 }
 
-/// Export the resolved profile's translations to `dest`
-/// without a picker (the picker's continuation and tests
-/// call this seam shape). The snapshot is taken on the
-/// foreground thread; the file write runs off-thread.
-/// Refusals change no model state and stay on the status
-/// line; a failed write keeps the status and raises the
-/// error dialog with a retry of the same destination.
+/// Export the resolved profile's translations to `dest` without a picker (the picker's continuation
+/// and tests call this seam shape). The snapshot is taken on the foreground thread; the file write
+/// runs off-thread. Refusals change no model state and stay on the status line; a failed write
+/// keeps the status and raises the error dialog with a retry of the same destination.
 pub(crate) fn export_translation_to(
     model: Entity<ProjectModel>,
     profile: Option<ProfileId>,
@@ -552,14 +513,11 @@ pub(crate) fn export_translation_to(
     }
 }
 
-/// Import translations from `src` without a picker.
-/// `target`/`new_name` are the legacy Settings Advanced
-/// selections (explicit name wins, then target profile,
-/// then the file's profile). The read/parse runs
-/// off-thread; a failed read changes no model state,
-/// reports in the status line, and raises the error
-/// dialog with a retry of the same file. Plan/validation
-/// refusals stay status-only.
+/// Import translations from `src` without a picker. `target`/`new_name` are the legacy Settings
+/// Advanced selections (explicit name wins, then target profile, then the file's profile). The
+/// read/parse runs off-thread; a failed read changes no model state, reports in the status line,
+/// and raises the error dialog with a retry of the same file. Plan/validation refusals stay
+/// status-only.
 pub(crate) fn import_translation_from(
     model: Entity<ProjectModel>,
     target: Option<ProfileId>,
@@ -580,11 +538,9 @@ pub(crate) fn import_translation_from(
     .detach();
 }
 
-/// Pick a translation XML destination with the native
-/// dialog (foreground task), then export off-thread.
-/// Legacy pre-picker refusals (`Run OCR first.`) happen
-/// before the dialog; cancelling reports
-/// `Export cancelled.` in the status line.
+/// Pick a translation XML destination with the native dialog (foreground task), then export
+/// off-thread. Legacy pre-picker refusals (`Run OCR first.`) happen before the dialog; cancelling
+/// reports `Export cancelled.` in the status line.
 pub(crate) fn pick_and_export_translation(
     model: Entity<ProjectModel>,
     profile: Option<ProfileId>,
@@ -644,10 +600,8 @@ pub(crate) fn pick_and_export_translation(
     .detach();
 }
 
-/// Pick a translation XML file with the native dialog
-/// (foreground task), then import off-thread.
-/// Cancelling reports `Import cancelled.` in the status
-/// line (legacy parity).
+/// Pick a translation XML file with the native dialog (foreground task), then import off-thread.
+/// Cancelling reports `Import cancelled.` in the status line (legacy parity).
 pub(crate) fn pick_and_import_translation(
     model: Entity<ProjectModel>,
     target: Option<ProfileId>,
@@ -708,8 +662,7 @@ mod tests {
         dir
     }
 
-    /// Two images (2 + 1 entries) and an `EN` profile
-    /// holding a delta for the first entry only.
+    /// Two images (2 + 1 entries) and an `EN` profile holding a delta for the first entry only.
     fn sample_project() -> (Project, Vec<EntryId>, ProfileId, ProfileId) {
         let mut project = Project::new();
         let original_id = project.profiles.original_id();
@@ -756,9 +709,8 @@ mod tests {
             .collect()
     }
 
-    /// Pure layer: collect falls back to OCR text where a
-    /// profile has no delta, keeps image/entry order and
-    /// file tags, and hides soft-deleted entries.
+    /// Pure layer: collect falls back to OCR text where a profile has no delta, keeps image/entry
+    /// order and file tags, and hides soft-deleted entries.
     #[test]
     fn collect_lines_resolves_text_and_skips_deleted() {
         let (mut project, ids, en_id, _original) = sample_project();
@@ -787,9 +739,8 @@ mod tests {
         assert!(collect_lines(&project, ProfileId(999)).is_none());
     }
 
-    /// Pure layer: export resolution falls back to the
-    /// selected profile for missing/stale requests and
-    /// counts translated-vs-total visible entries.
+    /// Pure layer: export resolution falls back to the selected profile for missing/stale requests
+    /// and counts translated-vs-total visible entries.
     #[test]
     fn resolve_export_profile_falls_back_to_selected() {
         let (project, _ids, en_id, _original) = sample_project();
@@ -803,8 +754,7 @@ mod tests {
         }
     }
 
-    /// Pure layer: legacy filename sanitizing, including
-    /// the multibyte-safe 80-byte cap.
+    /// Pure layer: legacy filename sanitizing, including the multibyte-safe 80-byte cap.
     #[test]
     fn sanitize_filename_matches_legacy() {
         assert_eq!(sanitize_filename("Solo Leveling"), "Solo_Leveling");
@@ -826,8 +776,7 @@ mod tests {
         );
     }
 
-    /// Acceptance (pure layer): an exported file parses
-    /// back to the same profile and lines, special
+    /// Acceptance (pure layer): an exported file parses back to the same profile and lines, special
     /// characters included (existing fixture shape).
     #[test]
     fn export_file_round_trips_through_disk() {
@@ -851,8 +800,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Legacy rows: `<delta><translation>` documents and
-    /// the missing-profile validation error.
+    /// Legacy rows: `<delta><translation>` documents and the missing-profile validation error.
     #[test]
     fn parse_import_accepts_legacy_delta_rows() {
         let text = "<translation-export version=\"1\" profile=\"EN\">\n\
@@ -871,9 +819,8 @@ mod tests {
         assert!(err.contains("profile"), "validation reported: {err}");
     }
 
-    /// Pure layer: import target-name precedence is the
-    /// legacy order (explicit name > target profile >
-    /// file profile), with the empty-name refusal.
+    /// Pure layer: import target-name precedence is the legacy order (explicit name > target
+    /// profile > file profile), with the empty-name refusal.
     #[test]
     fn plan_import_resolves_target_name_by_precedence() {
         let (project, _ids, en_id, _original) = sample_project();
@@ -894,10 +841,9 @@ mod tests {
         assert!(err.contains("pick a profile"), "refusal reported: {err}");
     }
 
-    /// Pure layer: duplicates last-win, unknown ids are
-    /// counted, unlisted entries clear, and text equal to
-    /// the OCR source stores `None` while still counting
-    /// as applied (legacy overwrite semantics).
+    /// Pure layer: duplicates last-win, unknown ids are counted, unlisted entries clear, and text
+    /// equal to the OCR source stores `None` while still counting as applied (legacy overwrite
+    /// semantics).
     #[test]
     fn plan_import_last_wins_unknown_and_clearing() {
         let (project, ids, _en, _original) = sample_project();
@@ -941,10 +887,9 @@ mod tests {
         (model, ids, en_id, original_id)
     }
 
-    /// Acceptance (entity layer): the export seam writes
-    /// a parseable file off-thread and reports the legacy
-    /// success status; a missing-folder failure reports
-    /// in the status and dirties nothing.
+    /// Acceptance (entity layer): the export seam writes a parseable file off-thread and reports
+    /// the legacy success status; a missing-folder failure reports in the status and dirties
+    /// nothing.
     #[gpui_kit::test]
     fn export_seam_writes_file_and_reports(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -984,8 +929,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Acceptance: export -> import -> `.mmtl` save ->
-    /// reopen preserves the translated text (both
+    /// Acceptance: export -> import -> `.mmtl` save -> reopen preserves the translated text (both
     /// round-trips in one flow).
     #[gpui_kit::test]
     fn import_then_mmtl_save_reopens_translations(cx: &mut TestAppContext) {
@@ -1079,10 +1023,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Acceptance: importing into the original profile
-    /// forks (legacy parity) - the original holds no
-    /// deltas, the fork is selected and holds the texts,
-    /// and the fork note lands in the status.
+    /// Acceptance: importing into the original profile forks (legacy parity) - the original holds
+    /// no deltas, the fork is selected and holds the texts, and the fork note lands in the status.
     #[gpui_kit::test]
     fn import_into_original_profile_forks(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -1138,8 +1080,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Acceptance: import failures (missing file,
-    /// malformed XML) report in the status and leave the
+    /// Acceptance: import failures (missing file, malformed XML) report in the status and leave the
     /// model untouched - not dirty, no text changes.
     #[gpui_kit::test]
     fn import_failures_leave_model_untouched(cx: &mut TestAppContext) {
@@ -1184,9 +1125,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Acceptance (apply layer): unlisted entries are
-    /// cleared in the target profile and the counts land
-    /// in the status (legacy overwrite semantics).
+    /// Acceptance (apply layer): unlisted entries are cleared in the target profile and the counts
+    /// land in the status (legacy overwrite semantics).
     #[gpui_kit::test]
     fn import_clears_unlisted_entries(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -1230,8 +1170,7 @@ mod tests {
         });
     }
 
-    /// Pure snapshot refusals carry the legacy status
-    /// texts (empty project export).
+    /// Pure snapshot refusals carry the legacy status texts (empty project export).
     #[test]
     fn export_snapshot_refuses_empty_project() {
         let model_project = Project::new();
@@ -1243,9 +1182,8 @@ mod tests {
         assert_eq!(err, "Run OCR first.");
     }
 
-    /// Acceptance (#260): a failed export write opens the
-    /// in-window error dialog while the status keeps the legacy
-    /// "Export failed:" record; OK dismisses it.
+    /// Acceptance (#260): a failed export write opens the in-window error dialog while the status
+    /// keeps the legacy "Export failed:" record; OK dismisses it.
     #[gpui_kit::test]
     fn failing_export_opens_dialog_and_ok_dismisses(cx: &mut TestAppContext) {
         let dir = temp_dir("exportdialog");

@@ -1,62 +1,51 @@
 //! Aurora canvas backdrop element (plan section 10.1, issue #92).
 //!
-//! Paints the aurora gradient behind shell content as a full-window
-//! custom element. The raster is a port of the legacy Iced
-//! generate_aurora_rgba in ui/src/background.rs with three changes
-//! forced by the GPUI port:
+//! Paints the aurora gradient behind shell content as a full-window custom element. The raster is a
+//! port of the legacy Iced generate_aurora_rgba in ui/src/background.rs with three changes forced
+//! by the GPUI port:
 //!
 //! - Colors come from semantic theme tokens, not raw settings bytes.
-//!   P1-06 (theme.rs) already ported generate_aurora_palette and
-//!   mapped the results onto tokens: the base fill is
-//!   theme.background and the palette blobs are theme.chart_1..=chart_5.
-//!   This module only converts those token colors to raster bytes
-//!   (audited raster painting, plan section 10.1) and adds the blob
-//!   x/y placement that P1-06 deliberately left to the backdrop
-//!   element. No raw color bytes are defined here; theme.rs stays
-//!   the only byte-definition module.
+//! P1-06 (theme.rs) already ported generate_aurora_palette and mapped the results onto tokens: the
+//! base fill is theme.background and the palette blobs are theme.chart_1..=chart_5. This module
+//! only converts those token colors to raster bytes (audited raster painting, plan section 10.1)
+//! and adds the blob x/y placement that P1-06 deliberately left to the backdrop element. No raw
+//! color bytes are defined here; theme.rs stays the only byte-definition module.
 //! - Blob count and dark/light still come from the settings snapshot:
-//!   no theme token carries them (chart tokens past the blob count
-//!   keep stock colors, so truncation to blob_count must happen
-//!   against config, not tokens).
+//! no theme token carries them (chart tokens past the blob count keep stock colors, so truncation
+//! to blob_count must happen against config, not tokens).
 //! - Screenshot backdrop blur is not ported (ADR-0001 D1): dialogs use
-//!   the Root dialog scrim instead.
+//! the Root dialog scrim instead.
 //!
 //! Element phases (guide: element.md / paint.md):
 //!
 //! - request_layout registers a full-size (relative 1.0 x 1.0) style
-//!   with no children; final bounds are unknown there.
+//! with no children; final bounds are unknown there.
 //! - prepaint is intentionally empty: the backdrop is
-//!   non-interactive, so it inserts no hitbox and never occludes the
-//!   content painted after it.
+//! non-interactive, so it inserts no hitbox and never occludes the content painted after it.
 //! - paint submits the cached raster with window.paint_image,
-//!   stretched to the resolved bounds, or a flat theme.background
-//!   quad when no raster is available / the atlas rejects it. Paint
-//!   performs no allocation: the Arc<RenderImage> was produced by
-//!   the cache before the frame and is only refcount-cloned here.
+//! stretched to the resolved bounds, or a flat theme.background quad when no raster is available /
+//! the atlas rejects it. Paint performs no allocation: the Arc<RenderImage> was produced by the
+//! cache before the frame and is only refcount-cloned here.
 //!
-//! Cache: the shell entity owns one AuroraCache (plan section 10.1:
-//! "cache the raster keyed by (config, size, rem_size) in the shell
-//! entity"). Elements are frame-local values, so the retained raster
-//! cannot live in the element; the shell resolves the cache in render
-//! from window.viewport_size() / window.rem_size() and hands the
-//! element an Arc clone. The cache key uses the tiny raster size
-//! (longest side 320px, legacy aurora_tiny_size): the aurora is smooth
-//! low-frequency gradients, so rendering tiny once per key and letting
-//! the GPU stretch it makes resizes that map to the same tiny buffer
-//! O(1) hits and aspect changes a ~58k-pixel recompute. Rasterization
-//! (the only allocation) happens solely on a cache miss, never in paint.
+//! Cache: the shell entity owns one AuroraCache (plan section 10.1: "cache the raster keyed by
+//! (config, size, rem_size) in the shell entity"). Elements are frame-local values, so the retained
+//! raster cannot live in the element; the shell resolves the cache in render from
+//! window.viewport_size() / window.rem_size() and hands the element an Arc clone. The cache key
+//! uses the tiny raster size (longest side 320px, legacy aurora_tiny_size): the aurora is smooth
+//! low-frequency gradients, so rendering tiny once per key and letting the GPU stretch it makes
+//! resizes that map to the same tiny buffer O(1) hits and aspect changes a ~58k-pixel recompute.
+//! Rasterization (the only allocation) happens solely on a cache miss, never in paint.
 
 use std::sync::Arc;
 
 use gpui_kit::*;
 
-/// Longest side of the tiny aurora buffer, in pixels (legacy
-/// AURORA_TINY_LONG in ui/src/background.rs).
+/// Longest side of the tiny aurora buffer, in pixels (legacy AURORA_TINY_LONG in
+/// ui/src/background.rs).
 const AURORA_TINY_LONG: u32 = 320;
 
-/// Maps a window size to its tiny render size, preserving aspect
-/// ratio. Windows at or below the tiny size render natively.
-/// Port of legacy aurora_tiny_size.
+/// Maps a window size to its tiny render size, preserving aspect ratio. Windows at or below the
+/// tiny size render natively. Port of legacy aurora_tiny_size.
 pub(crate) fn tiny_size(width: u32, height: u32) -> (u32, u32) {
     let w = width.max(1);
     let h = height.max(1);
@@ -85,19 +74,17 @@ pub(crate) fn logical_size(size: Size<Pixels>) -> (u32, u32) {
     )
 }
 
-/// Convert a theme token color to raster bytes. Theme tokens were
-/// built from bytes in theme.rs (hsla), so this round-trips exactly;
-/// it exists only for the rasterizer.
+/// Convert a theme token color to raster bytes. Theme tokens were built from bytes in theme.rs
+/// (hsla), so this round-trips exactly; it exists only for the rasterizer.
 fn hsla_bytes(color: Hsla) -> [u8; 4] {
     let Rgba { r, g, b, a } = Rgba::from(color);
     let channel = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round().clamp(0.0, 255.0) as u8;
     [channel(r), channel(g), channel(b), channel(a)]
 }
 
-/// Blob x/y placement per blob count (legacy generate_aurora_palette
-/// positions in ui/src/background.rs, as fractions of width/height).
-/// P1-06 ported the palette colors into theme tokens without
-/// placement; placement lives here with the rasterizer.
+/// Blob x/y placement per blob count (legacy generate_aurora_palette positions in
+/// ui/src/background.rs, as fractions of width/height). P1-06 ported the palette colors into theme
+/// tokens without placement; placement lives here with the rasterizer.
 fn blob_positions(count: usize) -> Vec<(f32, f32)> {
     match count {
         0 => Vec::new(),
@@ -114,12 +101,10 @@ fn blob_positions(count: usize) -> Vec<(f32, f32)> {
     }
 }
 
-/// Port of legacy generate_aurora_rgba on token-derived colors:
-/// squared-distance radial falloff per blob, source-over blended over
-/// the base fill. With at most one blob the legacy code blends a flat
-/// overlay instead; here that overlay is the single palette color
-/// (the chart_1 token), where legacy used the raw main color
-/// directly — identical whenever the main color is inside the
+/// Port of legacy generate_aurora_rgba on token-derived colors: squared-distance radial falloff per
+/// blob, source-over blended over the base fill. With at most one blob the legacy code blends a
+/// flat overlay instead; here that overlay is the single palette color (the chart_1 token), where
+/// legacy used the raw main color directly — identical whenever the main color is inside the
 /// palette's dark/light clamps, which the P1-06 derivation defines.
 fn rasterize_aurora_rgba(
     width: u32,
@@ -214,12 +199,11 @@ fn rasterize_aurora_rgba(
     out
 }
 
-/// Rasterize a cache key into a GPU-ready image. Runs only on a
-/// cache miss; the returned image is retained by the cache and
-/// cloned (refcount only) into each frame's backdrop element.
+/// Rasterize a cache key into a GPU-ready image. Runs only on a cache miss; the returned image is
+/// retained by the cache and cloned (refcount only) into each frame's backdrop element.
 ///
-/// The rasterizer works in RGBA like the legacy Iced backdrop; the
-/// RGBA -> BGRA swap happens here, at the one `RenderImage` boundary.
+/// The rasterizer works in RGBA like the legacy Iced backdrop; the RGBA -> BGRA swap happens here,
+/// at the one `RenderImage` boundary.
 fn rasterize_image(key: &AuroraCacheKey) -> Arc<RenderImage> {
     let positions = blob_positions(key.blobs.len());
     let blobs: Vec<([u8; 4], f32, f32)> = key
@@ -240,10 +224,9 @@ fn rasterize_image(key: &AuroraCacheKey) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))
 }
 
-/// Cache key: config (base + blob token colors, dark/light), tiny
-/// raster size, and rem size (plan section 10.1 — layout-derived
-/// caches must include rem_size; zoom therefore regenerates the
-/// tiny buffer even though the raster itself is resolution-free).
+/// Cache key: config (base + blob token colors, dark/light), tiny raster size, and rem size (plan
+/// section 10.1 — layout-derived caches must include rem_size; zoom therefore regenerates the tiny
+/// buffer even though the raster itself is resolution-free).
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct AuroraCacheKey {
     base: [u8; 4],
@@ -281,22 +264,20 @@ impl AuroraCacheKey {
     }
 }
 
-/// Single-entry raster cache owned by the shell entity. One entry is
-/// enough: there is exactly one window backdrop, and a settings or
-/// zoom change replaces the raster in place.
+/// Single-entry raster cache owned by the shell entity. One entry is enough: there is exactly one
+/// window backdrop, and a settings or zoom change replaces the raster in place.
 #[derive(Default)]
 pub(crate) struct AuroraCache {
     entry: Option<(AuroraCacheKey, Arc<RenderImage>)>,
-    /// Rasterizations performed so far (cache misses). Test seam for
-    /// the "regenerates only when the key changes" and
-    /// "no per-frame work in paint" acceptance criteria.
+    /// Rasterizations performed so far (cache misses). Test seam for the "regenerates only when the
+    /// key changes" and "no per-frame work in paint" acceptance criteria.
     #[cfg(test)]
     generations: usize,
 }
 
 impl AuroraCache {
-    /// Return the raster for key, regenerating only on a miss.
-    /// Hits are an Arc refcount clone — no allocation.
+    /// Return the raster for key, regenerating only on a miss. Hits are an Arc refcount clone — no
+    /// allocation.
     pub(crate) fn image_for(&mut self, key: AuroraCacheKey) -> Arc<RenderImage> {
         if let Some((cached_key, image)) = &self.entry {
             if *cached_key == key {
@@ -318,9 +299,8 @@ impl AuroraCache {
     }
 }
 
-/// Full-window aurora backdrop element. Frame-local like every
-/// element: it carries only an Arc clone of the cached raster plus
-/// the flat fallback color (theme.background), so building it in
+/// Full-window aurora backdrop element. Frame-local like every element: it carries only an Arc
+/// clone of the cached raster plus the flat fallback color (theme.background), so building it in
 /// render and painting it allocates nothing.
 pub(crate) struct AuroraBackdrop {
     image: Option<Arc<RenderImage>>,
@@ -334,9 +314,8 @@ impl AuroraBackdrop {
         Self { image, fallback }
     }
 
-    /// Resolve the backdrop for one frame from semantic theme tokens
-    /// plus the settings snapshot scalars (blob count, dark/light).
-    /// Token colors past blob_count are truncated away (they hold
+    /// Resolve the backdrop for one frame from semantic theme tokens plus the settings snapshot
+    /// scalars (blob count, dark/light). Token colors past blob_count are truncated away (they hold
     /// stock chart colors, not aurora blobs).
     pub(crate) fn cached(
         cache: &mut AuroraCache,
@@ -597,14 +576,12 @@ mod tests {
         assert_eq!(cache.generation_count(), 1);
     }
 
-    /// Visual test: draw the backdrop element into a test window at
-    /// multiple window sizes and zoom levels (rem sizes). There is no
-    /// golden-screenshot harness in this repo and TestWindow has no
-    /// pixel readback, so the visual assertions are the rasterizer
-    /// units above plus this draw: paint runs paint_image into the
-    /// test scene without error, the painted image has the tiny size
-    /// for each window size, and repeating a frame with an unchanged
-    /// key does not regenerate (no per-frame allocation).
+    /// Visual test: draw the backdrop element into a test window at multiple window sizes and zoom
+    /// levels (rem sizes). There is no golden-screenshot harness in this repo and TestWindow has no
+    /// pixel readback, so the visual assertions are the rasterizer units above plus this draw:
+    /// paint runs paint_image into the test scene without error, the painted image has the tiny
+    /// size for each window size, and repeating a frame with an unchanged key does not regenerate
+    /// (no per-frame allocation).
     #[gpui_kit::test]
     fn backdrop_draws_at_multiple_sizes_and_zooms(cx: &mut TestAppContext) {
         cx.update(|cx| gpui_kit::init(cx));

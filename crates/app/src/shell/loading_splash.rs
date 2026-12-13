@@ -1,27 +1,21 @@
-//! Project-open splash (SH-01, #323; Iced `loading_overlay`
-//! parity, `src/app/view.rs:138-215` and `ui/src/shell/mod.rs:207-243`).
+//! Project-open splash (SH-01, #323; Iced `loading_overlay` parity, `src/app/view.rs:138-215` and
+//! `ui/src/shell/mod.rs:207-243`).
 //!
-//! Iced blocks the editor with a 520x280 card while the `.mmtl` load
-//! runs off the UI thread: 45% dim over the content and title strip,
-//! a 22px centered "Opening project..." headline, and an 11px
-//! top-left status line cycling five stages every 1.2s (unpacking,
-//! parsing, decoding, hydrating, almost there; a "creating" status
-//! swaps in the create stages and a failed status paints warning
-//! yellow). The GPUI port shipped without the overlay: the tab
-//! opened and the empty editor rendered until the load swapped its
-//! content in, so a slow open looked like an empty project.
+//! Iced blocks the editor with a 520x280 card while the `.mmtl` load runs off the UI thread: 45%
+//! dim over the content and title strip, a 22px centered "Opening project..." headline, and an 11px
+//! top-left status line cycling five stages every 1.2s (unpacking, parsing, decoding, hydrating,
+//! almost there; a "creating" status swaps in the create stages and a failed status paints warning
+//! yellow). The GPUI port shipped without the overlay: the tab opened and the empty editor rendered
+//! until the load swapped its content in, so a slow open looked like an empty project.
 //!
-//! This module renders the missing surface from the active tab
-//! model's load state (features/project/model.rs, set by
-//! features/project/io.rs `spawn_load`). The shell layers it over the
-//! content area; the title strip is dimmed but stays interactive,
-//! matching the Iced split where tab drag/clicks passed through.
-//! The card uses `.occlude()` so pointer input cannot reach the
-//! empty editor underneath.
+//! This module renders the missing surface from the active tab model's load state
+//! (features/project/model.rs, set by features/project/io.rs `spawn_load`). The shell layers it
+//! over the content area; the title strip is dimmed but stays interactive, matching the Iced split
+//! where tab drag/clicks passed through. The card uses `.occlude()` so pointer input cannot reach
+//! the empty editor underneath.
 //!
-//! The screenshot blur behind the Iced card is the recorded
-//! ADR-0001 D1 residual (audit section 4), so this port keeps the
-//! plain 45% scrim.
+//! The screenshot blur behind the Iced card is the recorded ADR-0001 D1 residual (audit section 4),
+//! so this port keeps the plain 45% scrim.
 
 use std::time::Duration;
 
@@ -50,8 +44,8 @@ const HEADLINE: &str = "Opening project\u{2026}";
 const LOOP_SECONDS: f32 = 6.0;
 const STAGE_SECONDS: f32 = 1.2;
 const STAGES: usize = 5;
-/// Legacy `scale::s` base font size; card geometry scales with the
-/// app zoom through `window.rem_size()`.
+/// Legacy `scale::s` base font size; card geometry scales with the app zoom through
+/// `window.rem_size()`.
 const BASE_FONT_SIZE: f32 = 12.0;
 
 /// Legacy `scale::s(base)` at the window's current rem size.
@@ -59,10 +53,9 @@ fn scaled(rem: Pixels, base: f32) -> Pixels {
     rem * (base / BASE_FONT_SIZE)
 }
 
-/// One status line in the legacy 6s cycle (`splash_status` parity).
-/// `is_creating` swaps the open stages for the New Project create
-/// stages; a failed status is rendered verbatim by the caller, not
-/// through this helper.
+/// One status line in the legacy 6s cycle (`splash_status` parity). `is_creating` swaps the open
+/// stages for the New Project create stages; a failed status is rendered verbatim by the caller,
+/// not through this helper.
 pub(crate) fn splash_status(phase: f32, is_creating: bool) -> &'static str {
     // Round to whole milliseconds before splitting the loop: f32
     // stores 3.6 as 3.5999999, so a raw division would call the
@@ -89,28 +82,25 @@ pub(crate) fn splash_status(phase: f32, is_creating: bool) -> &'static str {
     }
 }
 
-/// Whether a status line reports a failure (legacy lowercase
-/// `failed`/`error` check; the failed text paints warning yellow).
+/// Whether a status line reports a failure (legacy lowercase `failed`/`error` check; the failed
+/// text paints warning yellow).
 pub(crate) fn splash_failed(status: &str) -> bool {
     let lower = status.to_lowercase();
     lower.contains("failed") || lower.contains("error")
 }
 
-/// Whether a status line belongs to a New Project creation (legacy
-/// lowercase `creating` check). Failures take precedence and render
-/// their own verbose text.
+/// Whether a status line belongs to a New Project creation (legacy lowercase `creating` check).
+/// Failures take precedence and render their own verbose text.
 pub(crate) fn splash_creating(status: &str) -> bool {
     status.to_lowercase().contains("creating")
 }
 
-/// The blocking project-open splash for one tab load. Value-like:
-/// the shell builds it from the active model's status + load
-/// generation each frame and only while that model is loading.
+/// The blocking project-open splash for one tab load. Value-like: the shell builds it from the
+/// active model's status + load generation each frame and only while that model is loading.
 #[derive(IntoElement)]
 pub(crate) struct OpenSplash {
     status: SharedString,
-    /// Keys the status animation so every new open restarts the
-    /// cycle at "Unpacking archive...".
+    /// Keys the status animation so every new open restarts the cycle at "Unpacking archive...".
     generation: u64,
 }
 

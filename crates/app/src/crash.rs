@@ -1,36 +1,29 @@
-//! Pre-window crash reporting (issue #159, plan section 11.1):
-//! extracted from the inline module formerly nested in
-//! 'preflight.rs' so the crash path has the one owned home this
-//! issue names ('crates/app/src/crash.rs'). Behaviour is the
-//! legacy reporter's, unchanged: panic hook -> crash log ->
-//! detached '--crash-report' child -> native 'rfd' TaskDialog.
-//! This is the ONLY 'rfd' message-dialog surface left in the
-//! GPUI binary; in-window errors go through the Root dialog in
-//! 'platform::errors' instead. No Iced types anywhere here
-//! (the legacy 'iced::Result' return became 'Option<()>' in
-//! the #87 port and stays that way).
+//! Pre-window crash reporting (issue #159, plan section 11.1): extracted from the inline module
+//! formerly nested in 'preflight.rs' so the crash path has the one owned home this issue names
+//! ('crates/app/src/crash.rs'). Behaviour is the legacy reporter's, unchanged: panic hook -> crash
+//! log -> detached '--crash-report' child -> native 'rfd' TaskDialog. This is the ONLY 'rfd'
+//! message-dialog surface left in the GPUI binary; in-window errors go through the Root dialog in
+//! 'platform::errors' instead. No Iced types anywhere here (the legacy 'iced::Result' return became
+//! 'Option<()>' in the #87 port and stays that way).
 
 //! Panic panel: native crash dialog with GitHub issue-form reporting.
 //!
-//! Release builds set `windows_subsystem = "windows"` (see `main.rs`), so a
-//! panic would otherwise vanish silently.
+//! Release builds set `windows_subsystem = "windows"` (see `main.rs`), so a panic would otherwise
+//! vanish silently.
 //!
 //! Design (deliberately split across two processes):
 //! - The panic hook [`install_hook`] does only fast, non-blocking work on the
-//!   panicking thread: capture payload + location + backtrace, write a crash
-//!   `.log` to the temp dir, and spawn a detached reporter child
-//!   (`easyscanlate --crash-report <log>`). It never shows UI itself —
-//!   blocking a `MessageBox` inside the hook deadlocks when the panicking
-//!   thread is the GPUI/winit UI thread.
+//! panicking thread: capture payload + location + backtrace, write a crash `.log` to the temp dir,
+//! and spawn a detached reporter child (`easyscanlate
+//! --crash-report <log>`). It never shows UI itself — blocking a `MessageBox`
+//! inside the hook deadlocks when the panicking thread is the GPUI/winit UI thread.
 //! - The reporter child ([`run_reporter_if_requested`], handled before
-//!   Velopack / single-instance / GPUI in `main`) reads the log, shows a
-//!   minimal native dialog (`rfd`), and on "Yes" opens a prefilled
-//!   `bug_report.yml` issue form in the browser.
+//! Velopack / single-instance / GPUI in `main`) reads the log, shows a minimal native dialog
+//! (`rfd`), and on "Yes" opens a prefilled `bug_report.yml` issue form in the browser.
 //!
-//! No auto-upload: GitHub issues need user auth, so we only open a prefilled
-//! form URL (`?template=bug_report.yml&<id>=...` — `id` is the canonical
-//! prefill key for issue forms) via `open::that`. No new dependencies:
-//! only `std` + the already-present `rfd` and `open` crates.
+//! No auto-upload: GitHub issues need user auth, so we only open a prefilled form URL
+//! (`?template=bug_report.yml&<id>=...` — `id` is the canonical prefill key for issue forms) via
+//! `open::that`. No new dependencies: only `std` + the already-present `rfd` and `open` crates.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,33 +32,31 @@ const ISSUE_BASE: &str = "https://github.com/Liiesl/EasyScanlate/issues/new";
 const ISSUE_TEMPLATE: &str = "bug_report.yml";
 /// CLI flag for the detached reporter child. Handled first in `main()`.
 pub const CRASH_REPORT_ARG: &str = "--crash-report";
-/// Hidden self-test flag: `easyscanlate --crash-test` panics on purpose so
-/// the hook → log → reporter dialog path can be exercised manually.
+/// Hidden self-test flag: `easyscanlate --crash-test` panics on purpose so the hook → log →
+/// reporter dialog path can be exercised manually.
 pub const CRASH_TEST_ARG: &str = "--crash-test";
-/// Marker separating headers from the backtrace in the crash log. The
-/// reporter parses the log back with [`CrashReport::from_log_text`].
+/// Marker separating headers from the backtrace in the crash log. The reporter parses the log back
+/// with [`CrashReport::from_log_text`].
 const BACKTRACE_MARKER: &str = "\nbacktrace:\n";
 /// Browsers / GitHub reject very long URLs; keep the whole URL under this.
 const MAX_URL_LEN: usize = 8000;
-/// Traceback is the longest field — cap it first so the URL stays valid.
-/// Full backtrace is always preserved in the local crash `.log`.
+/// Traceback is the longest field — cap it first so the URL stays valid. Full backtrace is always
+/// preserved in the local crash `.log`.
 const MAX_TRACEBACK_CHARS: usize = 4000;
 /// Native dialog text must stay short; full details live in the log file.
 const MAX_DIALOG_CHARS: usize = 900;
 /// Traceback excerpt shown in the dialog body (full backtrace is in the log).
 const MAX_DIALOG_TRACEBACK_CHARS: usize = 600;
-/// Crash dialog buttons: "Report issue" opens the prefilled GitHub form,
-/// "OK" just dismisses.
+/// Crash dialog buttons: "Report issue" opens the prefilled GitHub form, "OK" just dismisses.
 const REPORT_BUTTON: &str = "Report issue";
 const DISMISS_BUTTON: &str = "OK";
 
-/// Guard against recursive panics inside the hook itself (hook work must
-/// never spawn a second reporter).
+/// Guard against recursive panics inside the hook itself (hook work must never spawn a second
+/// reporter).
 static IN_HOOK: AtomicBool = AtomicBool::new(false);
 
-/// Install the panic hook. Call once in `main()` after the
-/// `--crash-report` early-exit (so the reporter child never re-spawns)
-/// and before everything else, so every later panic is caught.
+/// Install the panic hook. Call once in `main()` after the `--crash-report` early-exit (so the
+/// reporter child never re-spawns) and before everything else, so every later panic is caught.
 pub fn install_hook() {
     std::panic::set_hook(Box::new(|info| {
         // Only one reporter ever: a nested panic just logs to stderr.
@@ -77,10 +68,9 @@ pub fn install_hook() {
     }));
 }
 
-/// Early CLI handling for the detached reporter child. Call at the very top
-/// of `main()`, before Velopack / single-instance / GPUI. Returns `Some`
-/// when this process IS the reporter (caller must return immediately);
-/// `None` for normal startup.
+/// Early CLI handling for the detached reporter child. Call at the very top of `main()`, before
+/// Velopack / single-instance / GPUI. Returns `Some` when this process IS the reporter (caller must
+/// return immediately); `None` for normal startup.
 pub(crate) fn reporter_log_path(args: &[String]) -> Option<String> {
     let pos = args.iter().position(|a| a == CRASH_REPORT_ARG)?;
     Some(args.get(pos + 1).cloned().unwrap_or_default())
@@ -113,8 +103,8 @@ fn handle_panic_info(info: &std::panic::PanicHookInfo<'_>) {
     }));
 }
 
-/// Spawn a detached `easyscanlate --crash-report <log>` child that owns the
-/// dialog. Fire-and-forget: never wait, never propagate errors.
+/// Spawn a detached `easyscanlate --crash-report <log>` child that owns the dialog.
+/// Fire-and-forget: never wait, never propagate errors.
 fn spawn_reporter(log_path: &str) {
     let _ = std::panic::catch_unwind(|| {
         let exe = std::env::current_exe()?;
@@ -189,8 +179,8 @@ impl CrashReport {
         }
     }
 
-    /// Re-parse a log written by [`CrashReport::full_text`]. All fields fall
-    /// back to placeholders so a corrupt log still yields a dialog.
+    /// Re-parse a log written by [`CrashReport::full_text`]. All fields fall back to placeholders
+    /// so a corrupt log still yields a dialog.
     fn from_log_text(text: &str) -> Self {
         let (head, backtrace) = match text.split_once(BACKTRACE_MARKER) {
             Some((h, b)) => (h, b.trim_end().to_string()),
@@ -245,9 +235,8 @@ impl CrashReport {
 // Dialog + log + issue URL (best-effort side effects)
 // ---------------------------------------------------------------------------
 
-/// Pure dialog-body text (issue #159 retest seam): the native
-/// dialog below renders exactly this, so CI can pin the caps
-/// and log line without launching the reporter child.
+/// Pure dialog-body text (issue #159 retest seam): the native dialog below renders exactly this, so
+/// CI can pin the caps and log line without launching the reporter child.
 fn dialog_body(report: &CrashReport, log_path: Option<&str>) -> String {
     let log_line = log_path.unwrap_or("temp dir (write failed)");
     format!(
@@ -258,9 +247,8 @@ fn dialog_body(report: &CrashReport, log_path: Option<&str>) -> String {
     )
 }
 
-/// Pure reporter decision: only the custom 'Report issue'
-/// label asks for the prefilled issue form; stock OK/Cancel
-/// fallbacks (no common-controls-v6) never do.
+/// Pure reporter decision: only the custom 'Report issue' label asks for the prefilled issue form;
+/// stock OK/Cancel fallbacks (no common-controls-v6) never do.
 fn report_requested(custom_label: Option<&str>) -> bool {
     custom_label == Some(REPORT_BUTTON)
 }
@@ -299,17 +287,16 @@ fn crash_log_path(dir: &std::path::Path, secs: u64) -> std::path::PathBuf {
     dir.join(format!("easyscanlate-crash-{secs}.log"))
 }
 
-/// Write 'full_text' under 'dir' (the pure half of
-/// 'write_crash_log', split so tests write into a scratch
-/// dir instead of the shared temp dir).
+/// Write 'full_text' under 'dir' (the pure half of 'write_crash_log', split so tests write into a
+/// scratch dir instead of the shared temp dir).
 fn write_crash_log_to(dir: &std::path::Path, secs: u64, full_text: &str) -> Option<String> {
     let path = crash_log_path(dir, secs);
     std::fs::write(&path, full_text).ok()?;
     Some(path.to_string_lossy().into_owned())
 }
 
-/// Write the full report to '%TEMP%/easyscanlate-crash-<unix_secs>.log'.
-/// Returns the path as a string for display, or 'None' on any failure.
+/// Write the full report to '%TEMP%/easyscanlate-crash-<unix_secs>.log'. Returns the path as a
+/// string for display, or 'None' on any failure.
 fn write_crash_log(full_text: &str) -> Option<String> {
     let result = std::panic::catch_unwind(|| {
         let secs = std::time::SystemTime::now()
@@ -338,8 +325,8 @@ fn running_mode() -> &'static str {
 }
 
 /// Human-readable OS label matching the `os` dropdown options in
-/// `.github/ISSUE_TEMPLATE/bug_report.yml`, so the user can set the dropdown
-/// to the value shown in `additional-info`.
+/// `.github/ISSUE_TEMPLATE/bug_report.yml`, so the user can set the dropdown to the value shown in
+/// `additional-info`.
 fn map_os() -> &'static str {
     match std::env::consts::OS {
         "windows" => "Windows 11",
@@ -349,8 +336,7 @@ fn map_os() -> &'static str {
     }
 }
 
-/// Human-readable arch label matching the `arch` dropdown options (same
-/// reason as [`map_os`]).
+/// Human-readable arch label matching the `arch` dropdown options (same reason as [`map_os`]).
 fn map_arch() -> &'static str {
     match std::env::consts::ARCH {
         "x86_64" => "x86_64",
@@ -431,8 +417,8 @@ fn encode_issue_url(fields: &[(&str, String)]) -> String {
     out
 }
 
-/// Percent-encode a query value (RFC 3986 unreserved set left as-is).
-/// Local helper so the root crate needs no extra `url` dependency.
+/// Percent-encode a query value (RFC 3986 unreserved set left as-is). Local helper so the root
+/// crate needs no extra `url` dependency.
 fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {

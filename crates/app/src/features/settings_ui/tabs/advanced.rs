@@ -3,118 +3,78 @@
 //! Serves the Advanced and Updates navigation tabs (the
 //! #110 registration in tabs/mod.rs). This replaces the
 //! #110 stub with the real controls for every advanced /
-//! paths / updates setting the legacy Iced cards and the
-//! settings crate actually have (ui/src/settings.rs
-//! 'advanced_cards' / 'updates_cards', settings/src/lib.rs
-//! 'Settings'), in legacy order within each section.
+//! paths / updates setting the legacy Iced cards and the settings crate actually have
+//! (ui/src/settings.rs 'advanced_cards' / 'updates_cards', settings/src/lib.rs 'Settings'), in
+//! legacy order within each section.
 //!
-//! Parity checklist (checked against the legacy cards and
-//! the settings crate; anything without backing is named
-//! here instead of being invented):
+//! Parity checklist (checked against the legacy cards and the settings crate; anything without
+//! backing is named here instead of being invented):
 //!
 //! - 'auto_check_updates: bool' (default true) -- legacy
-//!   Updates-card checkbox "Check for updates on startup".
-//!   Checkbox here too (#303); each change writes once
-//!   through the shell-owned 'Entity<SettingsState>'
-//!   (ADR-0001 D7). Yes.
+//! Updates-card checkbox "Check for updates on startup". Checkbox here too (#303); each change
+//! writes once through the shell-owned 'Entity<SettingsState>' (ADR-0001 D7). Yes.
 //! - Current version + manual check -- legacy Updates
-//!   card lines ("Current version: ...", "Check again" /
-//!   "Check for updates", "Checks GitHub for new
-//!   releases."). The version and the check come from the
-//!   shell-owned 'UpdaterHandle' (#102 services: stateless
-//!   Velopack port behind windows/updates, stub elsewhere).
-//!   With no wired flow the check runs here status-only
-//!   (#116 boundary); the shell wires its UpdateFlow
-//!   (#158, set_update_flow) and this card then delegates
-//!   check/download/apply to that one flow and mirrors its
-//!   machine status (including offline failures). Yes.
-//!   The live block mirrors the rest of the legacy card:
-//!   "Update available: vX → vY", the scrollable
-//!   release-notes inset, the download progress bar, and
-//!   Download / Dismiss or Restart & Update / Later rows.
-//!   Download downloads in place; Dismiss/Later hide a
-//!   showing popup first, then clear the offer (ST-12).
+//! card lines ("Current version: ...", "Check again" / "Check for updates", "Checks GitHub for new
+//! releases."). The version and the check come from the shell-owned 'UpdaterHandle' (#102 services:
+//! stateless Velopack port behind windows/updates, stub elsewhere). With no wired flow the check
+//! runs here status-only (#116 boundary); the shell wires its UpdateFlow (#158, set_update_flow)
+//! and this card then delegates check/download/apply to that one flow and mirrors its machine
+//! status (including offline failures). Yes. The live block mirrors the rest of the legacy card:
+//! "Update available: vX → vY", the scrollable release-notes inset, the download progress bar, and
+//! Download / Dismiss or Restart & Update / Later rows. Download downloads in place; Dismiss/Later
+//! hide a showing popup first, then clear the offer (ST-12).
 //! - Update channel -- no backing: 'Settings' has no
-//!   channel field and the services updater's GitHub
-//!   source is a single fixed release feed with no channel
-//!   argument. There is no channel control to port; the
-//!   Updates card keeps the legacy helper text instead.
+//! channel field and the services updater's GitHub source is a single fixed release feed with no
+//! channel argument. There is no channel control to port; the Updates card keeps the legacy helper
+//! text instead.
 //! - Model / cache / output paths -- no backing as
-//!   persisted settings: 'Settings' contains no path
-//!   fields at all (verified field by field), and there is
-//!   no output-directory setting (export destinations are
-//!   chosen per export). The derived locations the app
-//!   really uses are shown read-only instead:
-//!   'models_dir()' (model downloads), 'autosave_root()'
-//!   (the autosave store, the cache-like location), and
-//!   'config_file_path()'. A folder/file picker would have
-//!   no persisted destination to write into, so each row
-//!   gets an Open action plus inline validation (exists /
-//!   not created yet / wrong kind) rather than a fake
-//!   picker. Yes, as derived-path display.
+//! persisted settings: 'Settings' contains no path fields at all (verified field by field), and
+//! there is no output-directory setting (export destinations are chosen per export). The derived
+//! locations the app really uses are shown read-only instead: 'models_dir()' (model downloads),
+//! 'autosave_root()' (the autosave store, the cache-like location), and 'config_file_path()'. A
+//! folder/file picker would have no persisted destination to write into, so each row gets an Open
+//! action plus inline validation (exists / not created yet / wrong kind) rather than a fake picker.
+//! Yes, as derived-path display.
 //! - File association -- no 'Settings' field; the state
-//!   lives in the per-user registry via the preflight
-//!   assoc port ('--check-assoc' / '--register' /
-//!   '--unregister', crates/app/src/preflight.rs). The
-//!   Switch reflects that seam's current state and toggles
-//!   through register/unregister; stub builds (non-Windows
-//!   or file-assoc off) show the seam's error inline and
-//!   keep the reflected state. This issue builds no
-//!   association implementation of its own (out of scope);
-//!   it consumes the existing port. Yes.
+//! lives in the per-user registry via the preflight assoc port ('--check-assoc' / '--register' /
+//! '--unregister', crates/app/src/preflight.rs). The Switch reflects that seam's current state and
+//! toggles through register/unregister; stub builds (non-Windows or file-assoc off) show the seam's
+//! error inline and keep the reflected state. This issue builds no association implementation of
+//! its own (out of scope); it consumes the existing port. Yes.
 //! - Log level -- no backing: no 'Settings' field, and the
-//!   GPUI binary configures no logger (no env_logger /
-//!   tracing / LevelFilter setup under crates/app/src or
-//!   settings/src). Nothing exists to represent; no dead
-//!   select is invented for it.
+//! GPUI binary configures no logger (no env_logger / tracing / LevelFilter setup under
+//! crates/app/src or settings/src). Nothing exists to represent; no dead select is invented for it.
 //! - Diagnostics actions -- legacy has no diagnostics
-//!   card; the GPUI tab adds the two safe, useful ones:
-//!   Copy diagnostics (version + paths + toggle states to
-//!   the clipboard for a bug report) and Open per path
-//!   row. Yes.
+//! card; the GPUI tab adds the two safe, useful ones: Copy diagnostics (version
+//! + paths + toggle states to the clipboard for a bug report) and Open per path
+//! row. Yes.
 //! - Legacy Advanced "Translation transfer" (export /
-//!   import a profile as XML): ported as the transfer card
-//!   below. It is an action on the open project, not a
-//!   setting, so the shell hands the active project model
-//!   in through 'AdvancedTab::set_project' whenever it
-//!   opens this dialog (SettingsView itself owns no project
-//!   handle). Export resolves the card's picker profile (the
-//!   project selection until it chooses another), and the
-//!   description follows that pick; import keeps the legacy
-//!   precedence (typed name, then picked overwrite target, then
-//!   the file's profile), with Enter in the name field running
-//!   the Import action (legacy text_input on_submit). The native
-//!   file pickers and the off-thread XML read/write stay in
-//!   'project::io::translation_io'; its model status line
-//!   (success, refusal, cancel, or failure) is shown inside
-//!   this card. It renders first under the page heading, ahead
-//!   of the GPUI-only Paths / File association / Diagnostics
-//!   cards: Iced's Advanced page held only this card, and the
-//!   additions must not push the legacy control below the
-//!   initial viewport (ST-09, #363).
+//! import a profile as XML): ported as the transfer card below. It is an action on the open
+//! project, not a setting, so the shell hands the active project model in through
+//! 'AdvancedTab::set_project' whenever it opens this dialog (SettingsView itself owns no project
+//! handle). Export resolves the card's picker profile (the project selection until it chooses
+//! another), and the description follows that pick; import keeps the legacy precedence (typed name,
+//! then picked overwrite target, then the file's profile), with Enter in the name field running the
+//! Import action (legacy text_input on_submit). The native file pickers and the off-thread XML
+//! read/write stay in 'project::io::translation_io'; its model status line (success, refusal,
+//! cancel, or failure) is shown inside this card. It renders first under the page heading, ahead of
+//! the GPUI-only Paths / File association / Diagnostics cards: Iced's Advanced page held only this
+//! card, and the additions must not push the legacy control below the initial viewport (ST-09,
+//! #363).
 //!
-//! Ownership (ADR-0001 D7, plan section 8.5): 'AdvancedTab'
-//! is a retained entity, not the #110 RenderOnce stub --
-//! SettingsView owns the one handle, created once there
-//! with the shell-owned settings entity and a copy of the
-//! shell-owned 'UpdaterHandle'; the shell also hands it the
-//! active project model at every dialog opening (see the
-//! transfer bullet). The section (Advanced vs
-//! Updates) follows the active navigation tab through
-//! 'set_section'. Values live in the shell-owned
-//! 'Entity<SettingsState>'; the only persisted write here
-//! is 'auto_check_updates', through 'SettingsState::update'
-//! (one call persists once, notifies once; a no-change
-//! toggle writes nothing). The tab subscribes to settings
-//! Changed and re-renders; each control is controlled from
-//! the snapshot at render time, so external changes show
-//! up without retained control state to sync.
+//! Ownership (ADR-0001 D7, plan section 8.5): 'AdvancedTab' is a retained entity, not the #110
+//! RenderOnce stub -- SettingsView owns the one handle, created once there with the shell-owned
+//! settings entity and a copy of the shell-owned 'UpdaterHandle'; the shell also hands it the
+//! active project model at every dialog opening (see the transfer bullet). The section (Advanced vs
+//! Updates) follows the active navigation tab through 'set_section'. Values live in the shell-owned
+//! 'Entity<SettingsState>'; the only persisted write here is 'auto_check_updates', through
+//! 'SettingsState::update' (one call persists once, notifies once; a no-change toggle writes
+//! nothing). The tab subscribes to settings Changed and re-renders; each control is controlled from
+//! the snapshot at render time, so external changes show up without retained control state to sync.
 //!
-//! The #110 'AdvancedTabStub' below is retained only so
-//! tabs::render_stub_by_id stays uniform for the modules
-//! that are still stubs (Inpaint precedent); it constructs
-//! nothing and reads nothing. SettingsView renders this
-//! entity directly for the Advanced and Updates tabs.
+//! The #110 'AdvancedTabStub' below is retained only so tabs::render_stub_by_id stays uniform for
+//! the modules that are still stubs (Inpaint precedent); it constructs nothing and reads nothing.
+//! SettingsView renders this entity directly for the Advanced and Updates tabs.
 
 use std::path::{Path, PathBuf};
 
@@ -191,13 +151,12 @@ const STATUS_IDLE: &str = "Checks GitHub for new releases.";
 const STATUS_CHECKING: &str = "Checking for updates\u{2026}";
 /// Status line after a check found nothing (legacy wording).
 const STATUS_UP_TO_DATE: &str = "You're up to date.";
-/// Status line after a check found a release (local
-/// fallback path; the wired flow path renders its own).
+/// Status line after a check found a release (local fallback path; the wired flow path renders its
+/// own).
 const STATUS_AVAILABLE: &str = "An update is available.";
 /// Status line in stub builds (no Velopack linked).
 const STATUS_DISABLED: &str = "Updates are not available in this build.";
-/// Retry label after a successful check found nothing (legacy
-/// Updates card wording).
+/// Retry label after a successful check found nothing (legacy Updates card wording).
 const CHECK_AGAIN_LABEL: &str = "Check again";
 /// Download helper (legacy Updates card wording).
 const DOWNLOAD_HELPER: &str = "We only download what's changed when we can, so it's quick.";
@@ -258,8 +217,8 @@ pub(crate) const TRANSFER_STATUS_SELECTOR: &str = "advanced-transfer-status";
 const TRANSFER_CARD_TITLE: &str = "Translation transfer";
 /// Translation transfer card subtitle (legacy wording).
 const TRANSFER_CARD_SUBTITLE: &str = "Export one profile to a file, or import one back";
-/// Translation transfer card subtitle without an open project
-/// (legacy wording; Iced swapped the subtitle, not just the body).
+/// Translation transfer card subtitle without an open project (legacy wording; Iced swapped the
+/// subtitle, not just the body).
 const TRANSFER_CARD_SUBTITLE_NO_PROJECT: &str =
     "Save a translation profile to a file \u{2014} or bring one back";
 /// Shown instead of the transfer controls without a project.
@@ -276,9 +235,8 @@ const IMPORT_HELPER: &str = "Type a name to create a new profile \u{2014} or ove
 /// Import overwrite-semantics helper (legacy wording).
 const IMPORT_OVERWRITE_HELPER: &str = "Lines missing from the file are removed, and lines the file doesn't recognize are skipped. Save the project afterwards to keep the changes.";
 
-/// One profile choice for the transfer card pickers: the
-/// profile's stable id plus its display name (the results
-/// panel's profile option shape).
+/// One profile choice for the transfer card pickers: the profile's stable id plus its display name
+/// (the results panel's profile option shape).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TransferProfileOption {
     pub(crate) id: ProfileId,
@@ -314,9 +272,8 @@ fn transfer_profile_options(project: &Project) -> Vec<TransferProfileOption> {
         .collect()
 }
 
-/// The transfer card subtitle for the current project state;
-/// Iced swapped the wording (not only the body) when no project
-/// was open.
+/// The transfer card subtitle for the current project state; Iced swapped the wording (not only the
+/// body) when no project was open.
 fn transfer_card_subtitle(has_project: bool) -> &'static str {
     if has_project {
         TRANSFER_CARD_SUBTITLE
@@ -325,11 +282,10 @@ fn transfer_card_subtitle(has_project: bool) -> &'static str {
     }
 }
 
-/// The export description and line count for the profile the
-/// Export picker resolved to. Iced read the picker's profile
-/// first and fell back to the project-selected one only when the
-/// picker held no valid profile, so the copy must follow the
-/// picker rather than always describe the project selection.
+/// The export description and line count for the profile the Export picker resolved to. Iced read
+/// the picker's profile first and fell back to the project-selected one only when the picker held
+/// no valid profile, so the copy must follow the picker rather than always describe the project
+/// selection.
 fn transfer_export_summary(project: &Project, requested: Option<ProfileId>) -> (usize, String) {
     let Some((_id, profile_name, total, translated)) = resolve_export_profile(project, requested)
     else {
@@ -353,9 +309,8 @@ fn transfer_export_summary(project: &Project, requested: Option<ProfileId>) -> (
     }
 }
 
-/// The transfer status/error line to show in the card, or
-/// no line for any status this card's actions did not write
-/// (an unrelated model status never leaks into the card).
+/// The transfer status/error line to show in the card, or no line for any status this card's
+/// actions did not write (an unrelated model status never leaks into the card).
 fn transfer_status_line(status: &str) -> Option<&str> {
     const PREFIXES: [&str; 6] = [
         "Exported ",
@@ -375,8 +330,8 @@ fn transfer_status_line(status: &str) -> Option<&str> {
     }
 }
 
-/// Whether a transfer status line reports a failure (danger
-/// styling); cancellations and success stay muted.
+/// Whether a transfer status line reports a failure (danger styling); cancellations and success
+/// stay muted.
 fn transfer_status_is_error(status: &str) -> bool {
     status.starts_with("Export failed:") || status.starts_with("Import failed:")
 }
@@ -454,8 +409,8 @@ enum UpdateCheckStatus {
     Available,
 }
 
-/// The Updates-card status line for 'status' in a build
-/// where updates are enabled ('enabled') or stubbed out.
+/// The Updates-card status line for 'status' in a build where updates are enabled ('enabled') or
+/// stubbed out.
 fn update_status_text(enabled: bool, status: UpdateCheckStatus) -> &'static str {
     if !enabled {
         return STATUS_DISABLED;
@@ -468,8 +423,7 @@ fn update_status_text(enabled: bool, status: UpdateCheckStatus) -> &'static str 
     }
 }
 
-/// The available-state live line on the Updates card
-/// (legacy "Update available: vX → vY").
+/// The available-state live line on the Updates card (legacy "Update available: vX → vY").
 fn update_available_line(current: &str, target: &str) -> String {
     if target.is_empty() {
         return STATUS_AVAILABLE.to_string();
@@ -490,9 +444,8 @@ fn update_ready_line(current: &str, target: &str) -> String {
     }
 }
 
-/// The 72px scrollable release-notes inset (legacy Updates
-/// card and popup parity; the 800-char cap is applied when the
-/// descriptor is extracted, see platform::updater::short_notes).
+/// The 72px scrollable release-notes inset (legacy Updates card and popup parity; the 800-char cap
+/// is applied when the descriptor is extracted, see platform::updater::short_notes).
 fn update_notes_box(notes: SharedString, muted: Hsla, background: Hsla) -> impl IntoElement {
     div()
         .id(UPDATE_NOTES_SELECTOR)
@@ -506,9 +459,8 @@ fn update_notes_box(notes: SharedString, muted: Hsla, background: Hsla) -> impl 
         .child(div().text_size(TEXT_LABEL).text_color(muted).child(notes))
 }
 
-/// Card Dismiss/Later (legacy handle_dismiss): while the popup
-/// is showing, only hide it and keep the offer; otherwise clear
-/// the offer so the card returns to its idle one-line status.
+/// Card Dismiss/Later (legacy handle_dismiss): while the popup is showing, only hide it and keep
+/// the offer; otherwise clear the offer so the card returns to its idle one-line status.
 fn dismiss_update_offer(flow: &Entity<UpdateFlow>, cx: &mut App) {
     let popup_showing = flow.read(cx).popup_requested();
     let _ = flow.downgrade().update(cx, |flow, cx| {
@@ -520,10 +472,8 @@ fn dismiss_update_offer(flow: &Entity<UpdateFlow>, cx: &mut App) {
     });
 }
 
-/// Bug-report text copied by the Diagnostics action: the
-/// version, the three derived paths, and the two toggle
-/// states a supporter needs. Pure so the format is pinned
-/// by tests without a clipboard.
+/// Bug-report text copied by the Diagnostics action: the version, the three derived paths, and the
+/// two toggle states a supporter needs. Pure so the format is pinned by tests without a clipboard.
 fn diagnostics_text(
     current_version: &str,
     config_file: &Path,
@@ -548,8 +498,8 @@ fn diagnostics_text(
     )
 }
 
-/// Field descriptors owned by this tab, in render order
-/// (Advanced section first, then Updates -- legacy order).
+/// Field descriptors owned by this tab, in render order (Advanced section first, then Updates --
+/// legacy order).
 pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
     FieldDescriptor {
         id: "models_dir",
@@ -655,39 +605,32 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
     },
 ];
 
-/// Retained Advanced tab entity: the settings handle, a
-/// copy of the shell-owned updater handle, the section the
-/// active navigation tab selected, the reflected
-/// file-association state, and the update-check lifecycle.
-/// The translation transfer card additionally gets the
-/// active project model from the shell via set_project
-/// (SettingsView itself owns no project handle) and retains
-/// its two profile pickers plus the new-profile-name input.
+/// Retained Advanced tab entity: the settings handle, a copy of the shell-owned updater handle, the
+/// section the active navigation tab selected, the reflected file-association state, and the
+/// update-check lifecycle. The translation transfer card additionally gets the active project model
+/// from the shell via set_project (SettingsView itself owns no project handle) and retains its two
+/// profile pickers plus the new-profile-name input.
 pub(crate) struct AdvancedTab {
     settings: Entity<SettingsState>,
     updater: UpdaterHandle,
     current_version: String,
     section: SettingsTab,
-    /// Global-search filter (#355); `None` renders the
-    /// selected section, `Some(query)` both sections with
-    /// only the matching cards.
+    /// Global-search filter (#355); `None` renders the selected section, `Some(query)` both
+    /// sections with only the matching cards.
     search_filter: Option<String>,
     assoc_registered: bool,
     assoc_error: Option<String>,
     open_error: Option<String>,
     update_status: UpdateCheckStatus,
     check_task: Option<Task<()>>,
-    /// Shell-owned update flow (P7-03, #158), wired by the
-    /// shell after construction via set_update_flow. When
-    /// present, checks/download/apply delegate to it (the
-    /// same entity behind the startup check and popup); when
-    /// absent (standalone mounts), the local #116
-    /// status-only check above remains.
+    /// Shell-owned update flow (P7-03, #158), wired by the shell after construction via
+    /// set_update_flow. When present, checks/download/apply delegate to it (the same entity behind
+    /// the startup check and popup); when absent (standalone mounts), the local #116 status-only
+    /// check above remains.
     update_flow: Option<Entity<UpdateFlow>>,
     diagnostics_copied: bool,
-    /// Active project handed in by the shell when it opens
-    /// the settings dialog; None on Home/Onboarding (the
-    /// transfer card then shows its open-a-project copy).
+    /// Active project handed in by the shell when it opens the settings dialog; None on
+    /// Home/Onboarding (the transfer card then shows its open-a-project copy).
     project: Option<Entity<ProjectModel>>,
     /// Profile choices for the export picker (retained once).
     export_select: Entity<TransferProfileSelect>,
@@ -695,13 +638,13 @@ pub(crate) struct AdvancedTab {
     import_select: Entity<TransferProfileSelect>,
     /// New-profile-name field for import (retained once).
     import_name: Entity<InputState>,
-    /// Profile options last pushed into both pickers; a
-    /// project change re-syncs them at the next render.
+    /// Profile options last pushed into both pickers; a project change re-syncs them at the next
+    /// render.
     synced_profiles: Vec<TransferProfileOption>,
     /// A model notification asked for a picker re-sync.
     controls_dirty: bool,
-    /// The last import request the Enter/Import path assembled
-    /// (tests observe it instead of opening the native picker).
+    /// The last import request the Enter/Import path assembled (tests observe it instead of opening
+    /// the native picker).
     #[cfg(test)]
     last_import_request: Option<(Option<ProfileId>, String)>,
     _project_subscription: Option<Subscription>,
@@ -709,9 +652,8 @@ pub(crate) struct AdvancedTab {
 }
 
 impl AdvancedTab {
-    /// Create the tab once from the shell-owned settings
-    /// entity and updater handle. The section starts on
-    /// Advanced; the SettingsView tab selection moves it.
+    /// Create the tab once from the shell-owned settings entity and updater handle. The section
+    /// starts on Advanced; the SettingsView tab selection moves it.
     pub(crate) fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -799,15 +741,14 @@ impl AdvancedTab {
         &self.settings
     }
 
-    /// Apply the global-search filter (#355) before a render.
-    /// Notify-free by design: the owning SettingsView renders
-    /// this entity in the same frame.
+    /// Apply the global-search filter (#355) before a render. Notify-free by design: the owning
+    /// SettingsView renders this entity in the same frame.
     pub(crate) fn set_search_filter(&mut self, query: Option<String>) {
         self.search_filter = query;
     }
 
-    /// Whether at least one of `ids` survives the active
-    /// search filter; without one every card stays visible.
+    /// Whether at least one of `ids` survives the active search filter; without one every card
+    /// stays visible.
     fn search_matches(&self, ids: &[&str]) -> bool {
         match &self.search_filter {
             Some(query) => any_field_matches(ids, query),
@@ -815,15 +756,13 @@ impl AdvancedTab {
         }
     }
 
-    /// The navigation section currently rendered
-    /// (Advanced or Updates).
+    /// The navigation section currently rendered (Advanced or Updates).
     #[cfg(test)]
     pub(crate) fn section(&self) -> SettingsTab {
         self.section
     }
 
-    /// The reflected file-association state (preflight
-    /// assoc seam), as last read or toggled.
+    /// The reflected file-association state (preflight assoc seam), as last read or toggled.
     #[cfg(test)]
     pub(crate) fn assoc_registered(&self) -> bool {
         self.assoc_registered
@@ -843,11 +782,10 @@ impl AdvancedTab {
         &self.import_name
     }
 
-    /// Point the transfer card at the active project. The shell
-    /// calls this whenever it opens the settings dialog (None on
-    /// Home/Onboarding); a changed model re-syncs the profile
-    /// pickers and subscribes for status-line redraws, so the card
-    /// always shows the project the editor is showing.
+    /// Point the transfer card at the active project. The shell calls this whenever it opens the
+    /// settings dialog (None on Home/Onboarding); a changed model re-syncs the profile pickers and
+    /// subscribes for status-line redraws, so the card always shows the project the editor is
+    /// showing.
     pub(crate) fn set_project(
         &mut self,
         window: &mut Window,
@@ -882,12 +820,10 @@ impl AdvancedTab {
         cx.notify();
     }
 
-    /// Push the project's current profile list into both pickers
-    /// and keep their selections valid (the results panel's
-    /// controls-sync shape). Export keeps a still-valid picker
-    /// choice and otherwise falls back to the project's selected
-    /// profile (legacy's filtered adv_export_profile); an import
-    /// target the project no longer has is cleared.
+    /// Push the project's current profile list into both pickers and keep their selections valid
+    /// (the results panel's controls-sync shape). Export keeps a still-valid picker choice and
+    /// otherwise falls back to the project's selected profile (legacy's filtered
+    /// adv_export_profile); an import target the project no longer has is cleared.
     fn sync_transfer_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (options, selected_id) = match &self.project {
             Some(project) => {
@@ -942,9 +878,8 @@ impl AdvancedTab {
         }
     }
 
-    /// Export action: pick a destination, then write the chosen
-    /// profile's XML through the project io seam. No project is a
-    /// no-op (the card renders its open-a-project copy instead).
+    /// Export action: pick a destination, then write the chosen profile's XML through the project
+    /// io seam. No project is a no-op (the card renders its open-a-project copy instead).
     pub(crate) fn export_translation(&mut self, cx: &mut Context<Self>) {
         let Some(project) = self.project.clone() else {
             return;
@@ -953,17 +888,15 @@ impl AdvancedTab {
         pick_and_export_translation(project, profile, cx);
     }
 
-    /// Whether the Import action is enabled: a typed new-profile
-    /// name or a picked overwrite target must exist (the legacy
-    /// Import button's disabled predicate).
+    /// Whether the Import action is enabled: a typed new-profile name or a picked overwrite target
+    /// must exist (the legacy Import button's disabled predicate).
     fn import_ready(&self, cx: &App) -> bool {
         !self.import_name.read(cx).value().trim().is_empty()
             || self.import_select.read(cx).selected_value().is_some()
     }
 
-    /// Enter in the new-profile-name field (legacy text_input
-    /// on_submit): runs the same Import action when its predicate
-    /// is satisfied, and reports whether it did.
+    /// Enter in the new-profile-name field (legacy text_input on_submit): runs the same Import
+    /// action when its predicate is satisfied, and reports whether it did.
     pub(crate) fn submit_import_name(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.import_ready(cx) {
             return false;
@@ -972,9 +905,8 @@ impl AdvancedTab {
         true
     }
 
-    /// Import action: pick a file, then apply it through the
-    /// project io seam with the card's overwrite target and typed
-    /// new-profile name (legacy precedence).
+    /// Import action: pick a file, then apply it through the project io seam with the card's
+    /// overwrite target and typed new-profile name (legacy precedence).
     pub(crate) fn import_translation(&mut self, cx: &mut Context<Self>) {
         let Some(project) = self.project.clone() else {
             return;
@@ -994,15 +926,15 @@ impl AdvancedTab {
         pick_and_import_translation(project, target, new_name, cx);
     }
 
-    /// The last import request assembled by Enter/Import (tests
-    /// observe it instead of opening the native picker).
+    /// The last import request assembled by Enter/Import (tests observe it instead of opening the
+    /// native picker).
     #[cfg(test)]
     pub(crate) fn last_import_request(&self) -> Option<&(Option<ProfileId>, String)> {
         self.last_import_request.as_ref()
     }
 
-    /// Picker-free export continuation (the seam the Export
-    /// action uses after the dialog; CI calls it directly).
+    /// Picker-free export continuation (the seam the Export action uses after the dialog; CI calls
+    /// it directly).
     #[cfg(test)]
     pub(crate) fn export_translation_to(&mut self, dest: PathBuf, cx: &mut Context<Self>) {
         let Some(project) = self.project.clone() else {
@@ -1012,8 +944,8 @@ impl AdvancedTab {
         export_translation_to_path(project, profile, dest, cx);
     }
 
-    /// Picker-free import continuation (the seam the Import
-    /// action uses after the dialog; CI calls it directly).
+    /// Picker-free import continuation (the seam the Import action uses after the dialog; CI calls
+    /// it directly).
     #[cfg(test)]
     pub(crate) fn import_translation_from(&mut self, src: PathBuf, cx: &mut Context<Self>) {
         let Some(project) = self.project.clone() else {
@@ -1024,9 +956,8 @@ impl AdvancedTab {
         import_translation_from_path(project, target, new_name, src, cx);
     }
 
-    /// Point the tab at the section for navigation 'tab':
-    /// Updates stays Updates, everything else is Advanced.
-    /// Returns whether the section changed.
+    /// Point the tab at the section for navigation 'tab': Updates stays Updates, everything else is
+    /// Advanced. Returns whether the section changed.
     pub(crate) fn set_section(&mut self, tab: SettingsTab, cx: &mut Context<Self>) -> bool {
         let next = if tab == SettingsTab::Updates {
             SettingsTab::Updates
@@ -1041,11 +972,9 @@ impl AdvancedTab {
         true
     }
 
-    /// Wire the shell-owned update flow (#158): subscribe so
-    /// flow changes (check lands, download progress, failure)
-    /// re-render the card, and mirror the current phase at
-    /// once. Mirrors set_section: the shell calls this once
-    /// after constructing the settings shell and the flow.
+    /// Wire the shell-owned update flow (#158): subscribe so flow changes (check lands, download
+    /// progress, failure) re-render the card, and mirror the current phase at once. Mirrors
+    /// set_section: the shell calls this once after constructing the settings shell and the flow.
     pub(crate) fn set_update_flow(&mut self, flow: Entity<UpdateFlow>, cx: &mut Context<Self>) {
         self.update_flow = Some(flow.clone());
         let subscription = cx.observe(&flow, |this, _flow, cx| {
@@ -1055,17 +984,14 @@ impl AdvancedTab {
         self.sync_from_flow(cx);
     }
 
-    /// Flow changed: re-read it at render; the only retained
-    /// work is the re-render itself.
+    /// Flow changed: re-read it at render; the only retained work is the re-render itself.
     fn sync_from_flow(&mut self, cx: &mut Context<Self>) {
         cx.notify();
     }
 
-    /// Write through the settings entity: one update call
-    /// persists once and notifies once. On failure the
-    /// entity value is unchanged (SettingsState contract),
-    /// so the controlled Switch simply re-renders the
-    /// stored value.
+    /// Write through the settings entity: one update call persists once and notifies once. On
+    /// failure the entity value is unchanged (SettingsState contract), so the controlled Switch
+    /// simply re-renders the stored value.
     fn write_settings(
         &mut self,
         cx: &mut Context<Self>,
@@ -1076,9 +1002,8 @@ impl AdvancedTab {
         }
     }
 
-    /// Switch handler: persist 'auto_check_updates'. A
-    /// no-change request writes nothing and notifies
-    /// nothing (Inpaint precedent).
+    /// Switch handler: persist 'auto_check_updates'. A no-change request writes nothing and
+    /// notifies nothing (Inpaint precedent).
     pub(crate) fn set_auto_check_updates(&mut self, value: bool, cx: &mut Context<Self>) {
         if self.settings.read(cx).settings().auto_check_updates == value {
             return;
@@ -1086,11 +1011,9 @@ impl AdvancedTab {
         self.write_settings(cx, |settings| settings.auto_check_updates = value);
     }
 
-    /// File-association switch handler: register or
-    /// unregister through the preflight assoc port, then
-    /// re-read the reflected state. A seam error (stub
-    /// builds) is shown inline and the Switch reverts to
-    /// the reflected state.
+    /// File-association switch handler: register or unregister through the preflight assoc port,
+    /// then re-read the reflected state. A seam error (stub builds) is shown inline and the Switch
+    /// reverts to the reflected state.
     pub(crate) fn set_association(&mut self, value: bool, cx: &mut Context<Self>) {
         if value == self.assoc_registered {
             return;
@@ -1108,8 +1031,7 @@ impl AdvancedTab {
         cx.notify();
     }
 
-    /// Diagnostics action: copy the version, derived
-    /// paths, and toggle states to the clipboard.
+    /// Diagnostics action: copy the version, derived paths, and toggle states to the clipboard.
     pub(crate) fn copy_diagnostics(&mut self, cx: &mut Context<Self>) {
         let auto_check = self.settings.read(cx).settings().auto_check_updates;
         let text = diagnostics_text(
@@ -1126,9 +1048,8 @@ impl AdvancedTab {
         cx.notify();
     }
 
-    /// Path-row Open action: hand the derived location to
-    /// the OS shell. Failures surface inline under the
-    /// Paths card (legacy handle_open_url precedent).
+    /// Path-row Open action: hand the derived location to the OS shell. Failures surface inline
+    /// under the Paths card (legacy handle_open_url precedent).
     pub(crate) fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         match open::that(&path) {
             Ok(()) => {}
@@ -1139,13 +1060,10 @@ impl AdvancedTab {
         }
     }
 
-    /// Updates action: when the shell wired its update flow,
-    /// delegate the check to it (#158 - the same entity the
-    /// startup auto-check and the popup use, so an available
-    /// update carries its Velopack info into download/apply);
-    /// standalone mounts keep the #116 local check. Returns
-    /// whether a check was started; disabled builds and an
-    /// already-running check are no-ops.
+    /// Updates action: when the shell wired its update flow, delegate the check to it (#158 - the
+    /// same entity the startup auto-check and the popup use, so an available update carries its
+    /// Velopack info into download/apply); standalone mounts keep the #116 local check. Returns
+    /// whether a check was started; disabled builds and an already-running check are no-ops.
     pub(crate) fn start_update_check(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some(flow) = self.update_flow.clone() {
             return flow.update(cx, |flow, cx| flow.start_check(cx));
@@ -1179,9 +1097,8 @@ impl AdvancedTab {
         cx.notify();
     }
 
-    /// One derived-path row: label, path text, inline
-    /// validation line, and an Open action. 'selector' is
-    /// the row debug identity for tests.
+    /// One derived-path row: label, path text, inline validation line, and an Open action.
+    /// 'selector' is the row debug identity for tests.
     fn render_path_row(
         label: &'static str,
         path: &Path,
@@ -1359,13 +1276,10 @@ impl AdvancedTab {
         body
     }
 
-    /// The legacy Advanced "Translation transfer" card: export
-    /// the picker's profile to XML, or import one back into a
-    /// picked existing profile or a typed new name. The export
-    /// copy follows the picker, and without a project the card
-    /// swaps both its subtitle and body to the legacy copy. Shows
-    /// the project model's transfer status/error line (written by
-    /// the project io seam).
+    /// The legacy Advanced "Translation transfer" card: export the picker's profile to XML, or
+    /// import one back into a picked existing profile or a typed new name. The export copy follows
+    /// the picker, and without a project the card swaps both its subtitle and body to the legacy
+    /// copy. Shows the project model's transfer status/error line (written by the project io seam).
     fn render_transfer_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
@@ -1814,8 +1728,7 @@ impl AdvancedTab {
         body.child(updates_card)
     }
 
-    /// The Updates-card manual check button (shared by the
-    /// flow-delegated and local paths).
+    /// The Updates-card manual check button (shared by the flow-delegated and local paths).
     fn check_button(&self, label: &'static str, disabled: bool, cx: &mut Context<Self>) -> Button {
         Button::new("advanced-check-updates")
             .label(label)
@@ -1862,10 +1775,9 @@ pub(crate) const STUB_TITLE: &str = "Advanced";
 /// Detail copy for the by-id stub (see module docs).
 pub(crate) const STUB_DETAIL: &str = "Advanced settings are edited on the Advanced tab.";
 
-/// Value-like stub retained for the tabs::render_stub_by_id
-/// dispatch seam (see module docs). SettingsView renders
-/// the AdvancedTab entity directly; this stub constructs
-/// no retained state and reads no settings.
+/// Value-like stub retained for the tabs::render_stub_by_id dispatch seam (see module docs).
+/// SettingsView renders the AdvancedTab entity directly; this stub constructs no retained state and
+/// reads no settings.
 #[derive(IntoElement)]
 pub(crate) struct AdvancedTabStub;
 
@@ -1944,8 +1856,8 @@ mod tests {
         dir
     }
 
-    /// One page with two OCR entries and an EN profile holding a
-    /// delta for the first entry when 'translated' is set.
+    /// One page with two OCR entries and an EN profile holding a delta for the first entry when
+    /// 'translated' is set.
     fn sample_project(translated: bool) -> (Project, Vec<EntryId>) {
         let mut project = Project::new();
         let image_id = project.add_image("pages/page-1.png".to_string(), 100.0, 100.0);
@@ -1979,8 +1891,8 @@ mod tests {
         (project, ids)
     }
 
-    /// The sample page plus a second ES profile holding one line
-    /// of its own; EN stays the project-selected profile.
+    /// The sample page plus a second ES profile holding one line of its own; EN stays the
+    /// project-selected profile.
     fn sample_project_with_two_profiles(translated: bool) -> (Project, Vec<EntryId>) {
         let (mut project, ids) = sample_project(translated);
         let en = project.profiles.find_by_name("EN").expect("EN profile");
@@ -1992,9 +1904,8 @@ mod tests {
         (project, ids)
     }
 
-    /// Inline mount (Inpaint precedent): add_window_view
-    /// returns a borrowed VisualTestContext, so the setup
-    /// expands at each test instead of returning it.
+    /// Inline mount (Inpaint precedent): add_window_view returns a borrowed VisualTestContext, so
+    /// the setup expands at each test instead of returning it.
     macro_rules! mount_tab {
         ($cx:expr, $auto_check_updates:expr) => {{
             $cx.update(crate::bootstrap::init_app);
@@ -2006,8 +1917,8 @@ mod tests {
         }};
     }
 
-    /// Debug bounds click (settings view precedent): the button
-    /// selector must already be drawn this frame.
+    /// Debug bounds click (settings view precedent): the button selector must already be drawn this
+    /// frame.
     fn click_selector(cx: &mut gpui_kit::VisualTestContext, selector: &'static str) {
         let bounds = cx.debug_bounds(selector).expect("click target is drawn");
         cx.simulate_mouse_down(
@@ -2375,10 +2286,9 @@ mod tests {
         });
     }
 
-    /// P7-03 (#158) + ST-12 (#367): a tab wired with the shell
-    /// update flow shows the legacy live block (version line,
-    /// notes, actions), and Download downloads in place instead
-    /// of only reopening the popup (seeded here; no network).
+    /// P7-03 (#158) + ST-12 (#367): a tab wired with the shell update flow shows the legacy live
+    /// block (version line, notes, actions), and Download downloads in place instead of only
+    /// reopening the popup (seeded here; no network).
     #[gpui_kit::test]
     fn wired_flow_drives_the_updates_card(cx: &mut TestAppContext) {
         let (tab, _settings, vcx) = mount_tab!(cx, true);
@@ -2454,9 +2364,8 @@ mod tests {
         }
     }
 
-    /// ST-12 (#367): Dismiss/Later follow the legacy rule — a
-    /// requested popup is only hidden; without one the offer is
-    /// cleared, so the card returns to its check row.
+    /// ST-12 (#367): Dismiss/Later follow the legacy rule — a requested popup is only hidden;
+    /// without one the offer is cleared, so the card returns to its check row.
     #[gpui_kit::test]
     fn updates_dismiss_and_later_follow_the_legacy_popup_rule(cx: &mut TestAppContext) {
         let (tab, _settings, vcx) = mount_tab!(cx, true);
@@ -2561,9 +2470,8 @@ mod tests {
         });
     }
 
-    /// ST-15: the export copy follows the Export picker's
-    /// profile (legacy adv_export_profile), falling back to the
-    /// project selection only for a stale pick.
+    /// ST-15: the export copy follows the Export picker's profile (legacy adv_export_profile),
+    /// falling back to the project selection only for a stale pick.
     #[test]
     fn transfer_export_summary_follows_the_requested_profile() {
         let (project, _ids) = sample_project_with_two_profiles(true);
@@ -2602,8 +2510,8 @@ mod tests {
         );
     }
 
-    /// ST-15: Iced swapped the transfer card subtitle when no
-    /// project was open, rather than keeping the export verb.
+    /// ST-15: Iced swapped the transfer card subtitle when no project was open, rather than keeping
+    /// the export verb.
     #[test]
     fn transfer_card_subtitle_swaps_with_the_project_state() {
         assert_eq!(
@@ -2616,8 +2524,8 @@ mod tests {
         );
     }
 
-    /// Pure layer: only this card's statuses render in the card
-    /// and only failures take the danger color.
+    /// Pure layer: only this card's statuses render in the card and only failures take the danger
+    /// color.
     #[test]
     fn transfer_status_lines_are_scoped_to_the_card() {
         for line in [
@@ -2640,9 +2548,8 @@ mod tests {
         assert_eq!(transfer_status_line(""), None);
     }
 
-    /// The card needs a project handle: without one it draws its
-    /// open-a-project copy and no actions; with one it draws the
-    /// two transfer actions and the project status line.
+    /// The card needs a project handle: without one it draws its open-a-project copy and no
+    /// actions; with one it draws the two transfer actions and the project status line.
     #[gpui_kit::test]
     fn transfer_card_requires_a_project_handle(cx: &mut TestAppContext) {
         let (tab, _settings, vcx) = mount_tab!(cx, true);
@@ -2706,11 +2613,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (#262): export -> import round-trips the
-    /// profile text through the Advanced card's action seam (the
-    /// same project/profile resolution the buttons use after the
-    /// native picker), and the target lands on the imported
-    /// profile.
+    /// Acceptance (#262): export -> import round-trips the profile text through the Advanced card's
+    /// action seam (the same project/profile resolution the buttons use after the native picker),
+    /// and the target lands on the imported profile.
     #[gpui_kit::test]
     fn transfer_actions_round_trip_profile_text(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -2800,10 +2705,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// ST-15: the Export picker drives the card copy, its pick
-    /// survives model notifications and the actual export, and
-    /// Enter in the new-profile-name field submits the Import
-    /// action (legacy on_submit).
+    /// ST-15: the Export picker drives the card copy, its pick survives model notifications and the
+    /// actual export, and Enter in the new-profile-name field submits the Import action (legacy
+    /// on_submit).
     #[gpui_kit::test]
     fn transfer_card_follows_the_export_picker_and_enters_to_import(cx: &mut TestAppContext) {
         let (tab, _settings, vcx) = mount_tab!(cx, true);

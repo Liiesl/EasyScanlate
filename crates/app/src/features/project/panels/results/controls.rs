@@ -1,28 +1,19 @@
-//! Picker items and option building for the results panel
-//! controls (issue #126, plan section 8.1: profile/model
-//! pickers as `Select`/`Combobox` with stable model IDs).
+//! Picker items and option building for the results panel controls (issue #126, plan section 8.1:
+//! profile/model pickers as `Select`/`Combobox` with stable model IDs).
 //!
-//! This module owns the dropdown item types and the pure
-//! builders that turn project profiles and translation
-//! session model groups into them, mirroring the legacy
-//! results header/bar option construction
-//! (`ui/src/panel/results.rs`): the Edit-mode profile list,
-//! the base list (all profiles), the target list (all
-//! profiles except the base, plus the virtual
-//! `"{Lang}(auto)"` placeholder while no real profile carries
-//! that name), and the merged provider/model groups of the
-//! translate bar. Retained picker state (`SelectState` /
-//! `ComboboxState` entities) is built and held by the panel
-//! entity in `mod.rs`; the builders here are pure so the
-//! option rules are testable without a window.
+//! This module owns the dropdown item types and the pure builders that turn project profiles and
+//! translation session model groups into them, mirroring the legacy results header/bar option
+//! construction (`ui/src/panel/results.rs`): the Edit-mode profile list, the base list (all
+//! profiles), the target list (all profiles except the base, plus the virtual `"{Lang}(auto)"`
+//! placeholder while no real profile carries that name), and the merged provider/model groups of
+//! the translate bar. Retained picker state (`SelectState` / `ComboboxState` entities) is built and
+//! held by the panel entity in `mod.rs`; the builders here are pure so the option rules are
+//! testable without a window.
 //!
-//! Identity is by stable value, never by position: profile
-//! options carry their `ProfileId`, target options their
-//! `TargetProfileSelection`, and model options the
-//! `(provider id, model id)` pair the session selects by.
-//! Display text is `SharedString` retained in the item
-//! (coding guides: own persistent UI text with SharedString);
-//! picker selection therefore survives list rebuilds by
+//! Identity is by stable value, never by position: profile options carry their `ProfileId`, target
+//! options their `TargetProfileSelection`, and model options the `(provider id, model id)` pair the
+//! session selects by. Display text is `SharedString` retained in the item (coding guides: own
+//! persistent UI text with SharedString); picker selection therefore survives list rebuilds by
 //! value through the kit's `set_items`/`set_selected_*` APIs.
 
 use easyscanlate_model::{ProfileId, Profiles};
@@ -35,14 +26,11 @@ use gpui_kit::component::select::SelectState;
 
 use super::modes::TargetProfileSelection;
 
-/// Target languages offered in the translate bar. Mirrors
-/// `easyscanlate_translation::LANGUAGES` (the pure service's
-/// list, `translation/src/lib.rs`): the app crate reaches the
-/// translation catalog only through the translation-session
-/// entity, which does not re-export the list, so the picker
-/// carries the same values until a shared seam exists. The
-/// first entry is the default `translate_lang` (legacy tab
-/// default).
+/// Target languages offered in the translate bar. Mirrors `easyscanlate_translation::LANGUAGES`
+/// (the pure service's list, `translation/src/lib.rs`): the app crate reaches the translation
+/// catalog only through the translation-session entity, which does not re-export the list, so the
+/// picker carries the same values until a shared seam exists. The first entry is the default
+/// `translate_lang` (legacy tab default).
 pub(crate) const LANGUAGES: [&str; 13] = [
     "English",
     "Korean",
@@ -59,8 +47,8 @@ pub(crate) const LANGUAGES: [&str; 13] = [
     "Vietnamese",
 ];
 
-/// One profile dropdown option: the profile's stable id plus
-/// its display name (legacy `ProfileOption`).
+/// One profile dropdown option: the profile's stable id plus its display name (legacy
+/// `ProfileOption`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProfileOption {
     pub(crate) id: ProfileId,
@@ -79,9 +67,8 @@ impl SearchableListItem for ProfileOption {
     }
 }
 
-/// One target-profile dropdown option: the selection it
-/// commits (an existing profile or the virtual placeholder)
-/// plus its label (legacy `TargetPickOption`).
+/// One target-profile dropdown option: the selection it commits (an existing profile or the virtual
+/// placeholder) plus its label (legacy `TargetPickOption`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TargetOption {
     pub(crate) selection: TargetProfileSelection,
@@ -100,10 +87,9 @@ impl SearchableListItem for TargetOption {
     }
 }
 
-/// The stable identity a model option commits: the provider
-/// id plus the model wire id. This is the pair the shared
-/// `Entity<TranslationSession>::select_model` takes, so a
-/// merged-picker choice lands on the session unchanged.
+/// The stable identity a model option commits: the provider id plus the model wire id. This is the
+/// pair the shared `Entity<TranslationSession>::select_model` takes, so a merged-picker choice
+/// lands on the session unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ModelValue {
     pub(crate) provider_id: String,
@@ -119,11 +105,9 @@ impl ModelValue {
     }
 }
 
-/// One entry of the merged model dropdown of the translate
-/// bar: provider ids/names plus the model wire id and its
-/// display name (legacy `ModelOption`). The closed picker
-/// reads `{provider}:{display name}`; selection still
-/// commits the stable `(provider id, model id)` value.
+/// One entry of the merged model dropdown of the translate bar: provider ids/names plus the model
+/// wire id and its display name (legacy `ModelOption`). The closed picker reads
+/// `{provider}:{display name}`; selection still commits the stable `(provider id, model id)` value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ModelOption {
     pub(crate) value: ModelValue,
@@ -169,16 +153,14 @@ impl SearchableListItem for ModelOption {
     }
 }
 
-/// Retained `Select` state over profile options (the Edit
-/// header picker and the translate-mode base picker share
-/// the item type and differ only in which id they commit).
+/// Retained `Select` state over profile options (the Edit header picker and the translate-mode base
+/// picker share the item type and differ only in which id they commit).
 pub(crate) type ProfileSelectState = SelectState<SearchableVec<ProfileOption>>;
 /// Retained `Select` state over target options.
 pub(crate) type TargetSelectState = SelectState<SearchableVec<TargetOption>>;
 /// Retained `Select` state over target languages.
 pub(crate) type LangSelectState = SelectState<SearchableVec<SharedString>>;
-/// Retained grouped `Combobox` state over the merged
-/// provider/model groups.
+/// Retained grouped `Combobox` state over the merged provider/model groups.
 pub(crate) type ModelComboboxState = ComboboxState<SearchableVec<SearchableGroup<ModelOption>>>;
 
 /// Every profile as a dropdown option, in project order.
@@ -192,13 +174,10 @@ pub(crate) fn profile_options(profiles: &Profiles) -> Vec<ProfileOption> {
         .collect()
 }
 
-/// Target options (legacy `translate_profile_pickers`): every
-/// profile except the base, plus the virtual
-/// `"{Lang}(auto)"` placeholder while no real profile carries
-/// that name and the name is not the base profile's name.
-/// When a real placeholder-named profile exists it is already
-/// in the list as an `Existing` option and no virtual entry
-/// is added.
+/// Target options (legacy `translate_profile_pickers`): every profile except the base, plus the
+/// virtual `"{Lang}(auto)"` placeholder while no real profile carries that name and the name is not
+/// the base profile's name. When a real placeholder-named profile exists it is already in the list
+/// as an `Existing` option and no virtual entry is added.
 pub(crate) fn target_options(
     profiles: &Profiles,
     base: Option<ProfileId>,
@@ -230,11 +209,9 @@ pub(crate) fn target_options(
     options
 }
 
-/// The session's model groups as combobox sections: one
-/// group per provider with its models as options, empty
-/// groups skipped (a provider with no visible models offers
-/// nothing to pick). Group order and option order follow the
-/// session catalog exactly.
+/// The session's model groups as combobox sections: one group per provider with its models as
+/// options, empty groups skipped (a provider with no visible models offers nothing to pick). Group
+/// order and option order follow the session catalog exactly.
 pub(crate) fn model_option_groups(groups: &[ModelGroup]) -> Vec<SearchableGroup<ModelOption>> {
     groups
         .iter()
@@ -254,9 +231,8 @@ pub(crate) fn model_option_groups(groups: &[ModelGroup]) -> Vec<SearchableGroup<
         .collect()
 }
 
-/// The grouped index path of `value` in `groups` (section =
-/// group position, row = model position), for seeding or
-/// re-syncing the combobox selection by stable value.
+/// The grouped index path of `value` in `groups` (section = group position, row = model position),
+/// for seeding or re-syncing the combobox selection by stable value.
 pub(crate) fn model_selected_index(groups: &[ModelGroup], value: &ModelValue) -> Option<IndexPath> {
     // Empty groups are skipped by `model_option_groups`, so
     // section positions count only groups that produced a

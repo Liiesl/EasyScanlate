@@ -1,63 +1,44 @@
-//! EngineQueue dispatch service (issue #148, plan section 6.1):
-//! the shell-owned replacement for the legacy
-//! src/app/queue.rs dispatch_pending.
+//! EngineQueue dispatch service (issue #148, plan section 6.1): the shell-owned replacement for the
+//! legacy src/app/queue.rs dispatch_pending.
 //!
-//! Ownership: one EngineDispatch lives in the ShellServices
-//! bundle (shell/services.rs) next to the EngineHandle it shares
-//! the pool with. Run entities (#149-#153) never touch the queue
-//! directly: they register as an owner, submit jobs with their
-//! work closures, and keep the returned JobGuard in the run's
-//! task field. Dropping the guard (or the owner registration)
-//! cancels the job: producer flag set, consumer Task dropped,
-//! queue weight freed.
+//! Ownership: one EngineDispatch lives in the ShellServices bundle (shell/services.rs) next to the
+//! EngineHandle it shares the pool with. Run entities (#149-#153) never touch the queue directly:
+//! they register as an owner, submit jobs with their work closures, and keep the returned JobGuard
+//! in the run's task field. Dropping the guard (or the owner registration) cancels the job:
+//! producer flag set, consumer Task dropped, queue weight freed.
 //!
-//! Dispatch semantics are the legacy ones, unchanged:
-//! EngineQueue::try_pop_dispatchable applies the weight cap
-//! (POOL_CAPACITY 5), priority scan, and FIFO tie-break (the
-//! engine-pool queue tests pin those numbers; this service adds
-//! no second ordering rule). After a job finishes, its slot is
-//! completed and dispatch_pending runs again to backfill the
-//! next dispatchable job - the legacy complete-then-dispatch
-//! tail, minus the Iced Task batching. No polling: completion
-//! of a consumer task drives the next dispatch directly.
+//! Dispatch semantics are the legacy ones, unchanged: EngineQueue::try_pop_dispatchable applies the
+//! weight cap (POOL_CAPACITY 5), priority scan, and FIFO tie-break (the engine-pool queue tests pin
+//! those numbers; this service adds no second ordering rule). After a job finishes, its slot is
+//! completed and dispatch_pending runs again to backfill the next dispatchable job - the legacy
+//! complete-then-dispatch tail, minus the Iced Task batching. No polling: completion of a consumer
+//! task drives the next dispatch directly.
 //!
-//! Execution: a submitted job runs on a dedicated bridge
-//! thread: a producer closure feeds EngineOutcomes over the
-//! bridge channel while the dispatch consumer delivers them.
-//! Blocking engine work therefore never runs on the foreground
-//! executor, and streaming engines (the OCR recv loop) send
-//! each outcome as it lands instead of returning one result at
-//! the end of the job.
+//! Execution: a submitted job runs on a dedicated bridge thread: a producer closure feeds
+//! EngineOutcomes over the bridge channel while the dispatch consumer delivers them. Blocking
+//! engine work therefore never runs on the foreground executor, and streaming engines (the OCR recv
+//! loop) send each outcome as it lands instead of returning one result at the end of the job.
 //!
-//! Snapshots (ADR-0001 D7): submit takes a SettingsSnapshot by
-//! value and stores it with the job. The snapshot is taken on
-//! the foreground at submit time and handed to the background
-//! work by clone; background jobs never receive an entity, the
-//! settings store, or any GPUI context. A job that waits in the
-//! queue runs against its submit-time snapshot, not whatever
-//! settings became current while it waited.
+//! Snapshots (ADR-0001 D7): submit takes a SettingsSnapshot by value and stores it with the job.
+//! The snapshot is taken on the foreground at submit time and handed to the background work by
+//! clone; background jobs never receive an entity, the settings store, or any GPUI context. A job
+//! that waits in the queue runs against its submit-time snapshot, not whatever settings became
+//! current while it waited.
 //!
-//! Delivery: outcomes go to the owning run entity through the
-//! WeakEntity captured at register_owner time. If the entity is
-//! gone (tab closed mid-run), the outcome is dropped and the
-//! queue slot still completes - weight is never leaked by a
-//! dead owner. A threaded producer's channel close is itself
-//! delivered as the terminal `EngineOutcome::StreamClosed`
-//! before the slot completes, so a run whose producer exits
-//! early fails instead of waiting for units that never come.
-//! Delivery happens before the slot completes, so
-//! a handler may submit follow-up pipeline jobs into the freed
-//! capacity pattern legacy handlers used (complete-then-next
-//! dispatch runs after delivery returns).
+//! Delivery: outcomes go to the owning run entity through the WeakEntity captured at register_owner
+//! time. If the entity is gone (tab closed mid-run), the outcome is dropped and the queue slot
+//! still completes - weight is never leaked by a dead owner. A threaded producer's channel close is
+//! itself delivered as the terminal `EngineOutcome::StreamClosed` before the slot completes, so a
+//! run whose producer exits early fails instead of waiting for units that never come. Delivery
+//! happens before the slot completes, so a handler may submit follow-up pipeline jobs into the
+//! freed capacity pattern legacy handlers used (complete-then-next dispatch runs after delivery
+//! returns).
 //!
-//! Cancellation edges: cancelling a running job frees its
-//! weight synchronously (guard drop needs no App context).
-//! Cancelling a still-queued job removes its work slot; the
-//! queue entry itself is skipped lazily at dispatch time
-//! (complete_by_id, no weight was ever reserved for it) - the
-//! legacy closed-tab pattern. Redispatch after a guard-drop
-//! cancellation waits for the next submit, completion, or
-//! explicit dispatch_pending call that has an App context.
+//! Cancellation edges: cancelling a running job frees its weight synchronously (guard drop needs no
+//! App context). Cancelling a still-queued job removes its work slot; the queue entry itself is
+//! skipped lazily at dispatch time (complete_by_id, no weight was ever reserved for it) - the
+//! legacy closed-tab pattern. Redispatch after a guard-drop cancellation waits for the next submit,
+//! completion, or explicit dispatch_pending call that has an App context.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -71,23 +52,21 @@ use crate::services::bridge::{BridgeSender, spawn_thread_with_cancel};
 use crate::settings_state::SettingsSnapshot;
 use crate::shell::services::EngineHandle;
 
-/// Type-erased owner sink: delivers one outcome to its run
-/// entity, returning false when the entity is already gone.
+/// Type-erased owner sink: delivers one outcome to its run entity, returning false when the entity
+/// is already gone.
 type OwnerSink = Arc<Mutex<Box<dyn FnMut(EngineOutcome, &mut AsyncApp) -> bool + Send + 'static>>>;
 
-/// Caller producer for the bridge-thread path: runs wholly on a
-/// dedicated std thread, sending outcomes over the bridge. It
-/// receives the popped job and submit-time snapshot clones plus
-/// the cancel flag it should poll between blocking steps.
+/// Caller producer for the bridge-thread path: runs wholly on a dedicated std thread, sending
+/// outcomes over the bridge. It receives the popped job and submit-time snapshot clones plus the
+/// cancel flag it should poll between blocking steps.
 type ThreadProducer = Box<
     dyn FnOnce(QueuedJob, SettingsSnapshot, BridgeSender<EngineOutcome>, Arc<AtomicBool>)
         + Send
         + 'static,
 >;
 
-/// One popped job ready to run: the receiver of its bridge-thread
-/// producer plus the owner its outcomes deliver to and the kind
-/// carried by the terminal channel-close outcome.
+/// One popped job ready to run: the receiver of its bridge-thread producer plus the owner its
+/// outcomes deliver to and the kind carried by the terminal channel-close outcome.
 struct Launch {
     job_id: u64,
     owner: OwnerId,
@@ -115,10 +94,9 @@ struct DispatchInner {
     next_token: u64,
 }
 
-/// Shell-owned engine dispatch service. Cloneable like the
-/// EngineHandle beside it in ShellServices: clones share the one
-/// pool (through the handle) and the one owner/job registry
-/// (through the Arc inner).
+/// Shell-owned engine dispatch service. Cloneable like the EngineHandle beside it in ShellServices:
+/// clones share the one pool (through the handle) and the one owner/job registry (through the Arc
+/// inner).
 #[derive(Clone)]
 pub(crate) struct EngineDispatch {
     engines: EngineHandle,
@@ -145,12 +123,10 @@ impl EngineDispatch {
 
     /// Register the run entity receiving outcomes for owner.
     ///
-    /// The entity is captured weakly: registration never keeps a
-    /// run (or tab) alive. Re-registering an owner replaces its
-    /// sink; the previous registration guard becomes inert (its
-    /// token no longer matches). Keep the returned guard in the
-    /// run owner for the run's lifetime: dropping it unregisters
-    /// the sink and cancels the owner's queued and running jobs.
+    /// The entity is captured weakly: registration never keeps a run (or tab) alive. Re-registering
+    /// an owner replaces its sink; the previous registration guard becomes inert (its token no
+    /// longer matches). Keep the returned guard in the run owner for the run's lifetime: dropping
+    /// it unregisters the sink and cancels the owner's queued and running jobs.
     pub(crate) fn register_owner<E>(
         &self,
         owner: OwnerId,
@@ -188,17 +164,13 @@ impl EngineDispatch {
 
     /// Enqueue a job for owner and dispatch what fits.
     ///
-    /// The producer is stored with the job until the queue pops
-    /// it; the snapshot travels with the slot, so queued jobs
-    /// run against submit-time settings (see module docs).
-    /// Work runs on a dedicated bridge thread: the producer
-    /// streams EngineOutcomes over the bridge channel and the
-    /// job completes when the channel closes (producer returned
-    /// or every sender dropped). Streaming engines (OCR recv
-    /// loop parity) send each outcome as it lands; one-shot
-    /// stages send one outcome and return.
-    /// Returns the queued job (its id correlates every delivered
-    /// outcome) and the guard the run keeps in its task field.
+    /// The producer is stored with the job until the queue pops it; the snapshot travels with the
+    /// slot, so queued jobs run against submit-time settings (see module docs). Work runs on a
+    /// dedicated bridge thread: the producer streams EngineOutcomes over the bridge channel and the
+    /// job completes when the channel closes (producer returned or every sender dropped). Streaming
+    /// engines (OCR recv loop parity) send each outcome as it lands; one-shot stages send one
+    /// outcome and return. Returns the queued job (its id correlates every delivered outcome) and
+    /// the guard the run keeps in its task field.
     pub(crate) fn submit_threaded(
         &self,
         cx: &mut App,
@@ -242,11 +214,9 @@ impl EngineDispatch {
         (job, guard)
     }
 
-    /// Pop every dispatchable job the queue weights allow and
-    /// start its work off-foreground. Called after submit and
-    /// after each completion (the legacy dispatch_pending tail);
-    /// safe to call any time - it is a no-op when no pending job
-    /// fits the remaining weight or no work slot exists (a
+    /// Pop every dispatchable job the queue weights allow and start its work off-foreground. Called
+    /// after submit and after each completion (the legacy dispatch_pending tail); safe to call any
+    /// time - it is a no-op when no pending job fits the remaining weight or no work slot exists (a
     /// cancelled queued job is completed and skipped here).
     pub(crate) fn dispatch_pending(&self, cx: &mut App) {
         while let Some(Launch {
@@ -280,10 +250,9 @@ impl EngineDispatch {
         }
     }
 
-    /// dispatch_pending from a consumer task context (the
-    /// completion tail runs inside the finishing job's own
-    /// foreground task, whose context is AsyncApp, not App).
-    /// Same loop as dispatch_pending over the async context.
+    /// dispatch_pending from a consumer task context (the completion tail runs inside the finishing
+    /// job's own foreground task, whose context is AsyncApp, not App). Same loop as
+    /// dispatch_pending over the async context.
     fn dispatch_pending_async(&self, cx: &mut AsyncApp) {
         while let Some(Launch {
             job_id,
@@ -316,11 +285,9 @@ impl EngineDispatch {
         }
     }
 
-    /// Pop the next dispatchable job, spawn its bridge-thread
-    /// producer, and return the receiver for the dispatch
-    /// consumer. Returns None when no pending job fits the
-    /// remaining weight; cancelled queued jobs are completed and
-    /// skipped.
+    /// Pop the next dispatchable job, spawn its bridge-thread producer, and return the receiver for
+    /// the dispatch consumer. Returns None when no pending job fits the remaining weight; cancelled
+    /// queued jobs are completed and skipped.
     fn launch_next(&self) -> Option<Launch> {
         loop {
             let job = self.engines.lock().queue.try_pop_dispatchable()?;
@@ -366,10 +333,9 @@ impl EngineDispatch {
         }
     }
 
-    /// Deliver one outcome to its owner sink, if registered.
-    /// A dead entity makes the weak update fail inside the sink;
-    /// the outcome is then dropped (returns false signal ignored
-    /// here - slot accounting belongs to finish_job).
+    /// Deliver one outcome to its owner sink, if registered. A dead entity makes the weak update
+    /// fail inside the sink; the outcome is then dropped (returns false signal ignored here - slot
+    /// accounting belongs to finish_job).
     fn deliver(&self, cx: &mut AsyncApp, owner: OwnerId, outcome: EngineOutcome) {
         let sink = {
             let inner = self.lock_inner();
@@ -381,10 +347,9 @@ impl EngineDispatch {
         }
     }
 
-    /// Completion tail for one job: detach its own consumer task
-    /// handle, complete the queue slot, and backfill dispatch.
-    /// Every outcome, including the terminal StreamClosed, was
-    /// delivered by the consumer loop before this runs.
+    /// Completion tail for one job: detach its own consumer task handle, complete the queue slot,
+    /// and backfill dispatch. Every outcome, including the terminal StreamClosed, was delivered by
+    /// the consumer loop before this runs.
     fn finish_job(&self, cx: &mut AsyncApp, job_id: u64) {
         let slot = self.lock_inner().jobs.remove(&job_id);
         if let Some(mut slot) = slot {
@@ -399,12 +364,10 @@ impl EngineDispatch {
         self.dispatch_pending_async(cx);
     }
 
-    /// Cancel one job by id (guard-drop path): set its producer
-    /// flag, drop its consumer task (cancelling the foreground
-    /// consumer and, for threaded jobs, the bridge receiver),
-    /// remove its work slot, and free queue weight if running.
-    /// Idempotent: a finished or unknown id is a no-op apart
-    /// from a harmless complete_by_id miss.
+    /// Cancel one job by id (guard-drop path): set its producer flag, drop its consumer task
+    /// (cancelling the foreground consumer and, for threaded jobs, the bridge receiver), remove its
+    /// work slot, and free queue weight if running. Idempotent: a finished or unknown id is a no-op
+    /// apart from a harmless complete_by_id miss.
     pub(crate) fn cancel_job(&self, job_id: u64) {
         let slot = self.lock_inner().jobs.remove(&job_id);
         if let Some(slot) = slot {
@@ -417,8 +380,8 @@ impl EngineDispatch {
         self.engines.lock().queue.complete_by_id(job_id);
     }
 
-    /// Cancel every queued and running job for owner and remove
-    /// its sink (OwnerRegistration drop path).
+    /// Cancel every queued and running job for owner and remove its sink (OwnerRegistration drop
+    /// path).
     pub(crate) fn cancel_owner(&self, owner: OwnerId) {
         self.lock_inner().owners.remove(&owner);
         let pending = self.engines.lock().queue.cancel_pending_for_owner(owner);
@@ -444,10 +407,9 @@ impl EngineDispatch {
     }
 }
 
-/// Registration handle: while it lives, owner outcomes deliver
-/// to the registered entity. Dropping it unregisters the sink
-/// and cancels the owner's jobs (thread close parity: a closed
-/// tab must not leave queued weight behind).
+/// Registration handle: while it lives, owner outcomes deliver to the registered entity. Dropping
+/// it unregisters the sink and cancels the owner's jobs (thread close parity: a closed tab must not
+/// leave queued weight behind).
 pub(crate) struct OwnerRegistration {
     dispatch: EngineDispatch,
     owner: OwnerId,
@@ -475,9 +437,8 @@ impl Drop for OwnerRegistration {
     }
 }
 
-/// Handle to one submitted job, stored by the run entity in its
-/// task field. Dropping it cancels the job (see cancel_job);
-/// dropping it after the job already finished is a no-op.
+/// Handle to one submitted job, stored by the run entity in its task field. Dropping it cancels the
+/// job (see cancel_job); dropping it after the job already finished is a no-op.
 pub(crate) struct JobGuard {
     dispatch: EngineDispatch,
     job_id: u64,
@@ -485,8 +446,8 @@ pub(crate) struct JobGuard {
 }
 
 impl JobGuard {
-    /// The job's cancel flag (shared with its producer thread
-    /// on the threaded path; also set by any cancel path).
+    /// The job's cancel flag (shared with its producer thread on the threaded path; also set by any
+    /// cancel path).
     pub(crate) fn cancel_flag(&self) -> &Arc<AtomicBool> {
         &self.cancel
     }
@@ -551,10 +512,9 @@ mod tests {
         (probe, registration)
     }
 
-    /// Threaded producer that parks until a cancel path (guard
-    /// drop or owner cancel) sets its flag, so a dispatched job
-    /// holds its weight for as long as the test needs. Bounded so
-    /// a broken cancel cannot hang the test process.
+    /// Threaded producer that parks until a cancel path (guard drop or owner cancel) sets its flag,
+    /// so a dispatched job holds its weight for as long as the test needs. Bounded so a broken
+    /// cancel cannot hang the test process.
     fn park_until_cancelled(
         _job: QueuedJob,
         _snap: SettingsSnapshot,
@@ -569,9 +529,8 @@ mod tests {
         }
     }
 
-    /// Wait (bounded) for a producer to finish before the test
-    /// polls its consumer: the deterministic test scheduler treats
-    /// a cross-thread wake as non-determinism.
+    /// Wait (bounded) for a producer to finish before the test polls its consumer: the
+    /// deterministic test scheduler treats a cross-thread wake as non-determinism.
     fn wait_for(flag: &AtomicBool) {
         for _ in 0..5_000 {
             if flag.load(Ordering::SeqCst) {
@@ -582,9 +541,8 @@ mod tests {
         panic!("producer thread never finished");
     }
 
-    /// Submit one threaded job whose producer sends a unit
-    /// outcome, closes its channel, and flags completion. Callers
-    /// wait on the flag before polling, so no wake crosses threads.
+    /// Submit one threaded job whose producer sends a unit outcome, closes its channel, and flags
+    /// completion. Callers wait on the flag before polling, so no wake crosses threads.
     fn submit_finished_thread_job(
         cx: &mut TestAppContext,
         dispatch: &EngineDispatch,

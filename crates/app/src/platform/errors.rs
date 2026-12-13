@@ -1,39 +1,27 @@
-//! The one in-window error dialog service (issue #159, plan
-//! section 11.1/11.3, ADR-0001 D1).
+//! The one in-window error dialog service (issue #159, plan section 11.1/11.3, ADR-0001 D1).
 //!
-//! Legacy parity (`src/app/error.rs`): a non-panic,
-//! user-blocking failure interrupts with a native dialog whose
-//! body stays short and whose full text reaches the clipboard
-//! only when the user presses Copy. The GPUI shape keeps that
-//! contract on the Root dialog layer instead of 'rfd':
+//! Legacy parity (`src/app/error.rs`): a non-panic, user-blocking failure interrupts with a native
+//! dialog whose body stays short and whose full text reaches the clipboard only when the user
+//! presses Copy. The GPUI shape keeps that contract on the Root dialog layer instead of 'rfd':
 //!
 //! - [`show_error_dialog`] / [`show_error_dialog_with_retry`]
-//!   open one Root-hosted AlertDialog ('window.open_alert_dialog',
-//!   the same Root dialog layer the shell close guard in
-//!   'shell/close_guard.rs' uses -- no second dialog system, and
-//!   the Root scrim replaces the legacy screenshot blur per
-//!   ADR-0001 D1) with a normal 'Copy details' dialog button (the
-//!   legacy TaskDialog weight, DL-09), an optional retry button,
-//!   and OK. The header's error glyph restores the legacy native
-//!   'MessageLevel::Error' icon (`src/app/error.rs:63-67`, DL-07).
+//! open one Root-hosted AlertDialog ('window.open_alert_dialog', the same Root dialog layer the
+//! shell close guard in 'shell/close_guard.rs' uses -- no second dialog system, and the Root scrim
+//! replaces the legacy screenshot blur per ADR-0001 D1) with a normal 'Copy details' dialog button
+//! (the legacy TaskDialog weight, DL-09), an optional retry button, and OK. The header's error
+//! glyph restores the legacy native 'MessageLevel::Error' icon (`src/app/error.rs:63-67`, DL-07).
 //! - Nothing touches the clipboard until Copy is pressed; the
-//!   copied text is the full untruncated
-//!   'title / message / details' ([`ErrorDialogSpec::copy_text`]),
-//!   while the dialog body caps the legacy long-form section at
-//!   'MAX_DIALOG_CHARS' with the legacy truncation note (em dash,
-//!   curly quotes and ellipsis).
+//! copied text is the full untruncated 'title / message / details'
+//! ([`ErrorDialogSpec::copy_text`]), while the dialog body caps the legacy long-form section at
+//! 'MAX_DIALOG_CHARS' with the legacy truncation note (em dash, curly quotes and ellipsis).
 //! - 'rfd' TaskDialog remains only in the pre-window crash
-//!   path ('crate::crash'); there is no 'rfd' message dialog in
-//!   any window. Non-blocking notices (status lines, Root
-//!   notifications) stay with their owning features -- this
-//!   service is for terminal/user-blocking failures only, the
-//!   same gate legacy 'error::show' documented.
+//! path ('crate::crash'); there is no 'rfd' message dialog in any window. Non-blocking notices
+//! (status lines, Root notifications) stay with their owning features -- this service is for
+//! terminal/user-blocking failures only, the same gate legacy 'error::show' documented.
 //!
-//! The builder passed to 'open_alert_dialog' is cheap and
-//! idempotent (dialog guide): it clones two 'Rc' handles and
-//! recomputes the two display strings (and the themed glyph)
-//! from the immutable spec on every rebuild; the one side
-//! effect (the '[error]' stderr line) happens once in the
+//! The builder passed to 'open_alert_dialog' is cheap and idempotent (dialog guide): it clones two
+//! 'Rc' handles and recomputes the two display strings (and the themed glyph) from the immutable
+//! spec on every rebuild; the one side effect (the '[error]' stderr line) happens once in the
 //! 'show_*' entry points, never inside the builder.
 
 use std::rc::Rc;
@@ -65,16 +53,13 @@ pub(crate) const ERROR_RETRY_SELECTOR: &str = "platform-error-retry";
 pub(crate) const ERROR_OK_SELECTOR: &str = "platform-error-ok";
 
 const COPY_LABEL: &str = "Copy details";
-/// Long-form body cap, mirroring legacy 'error::MAX_DIALOG_CHARS'
-/// (and the crash reporter's own cap in 'crate::crash'). The
-/// full text is never cut -- only the on-screen body is.
+/// Long-form body cap, mirroring legacy 'error::MAX_DIALOG_CHARS' (and the crash reporter's own cap
+/// in 'crate::crash'). The full text is never cut -- only the on-screen body is.
 const MAX_DIALOG_CHARS: usize = 900;
 
-/// One error dialog's text: a short human 'message' always,
-/// plus optional long 'details' (paths, engine errors, ...)
-/// kept whole for the clipboard. Blank/whitespace-only parts
-/// are dropped at construction so the copy text never gains
-/// empty sections (legacy 'full_text' parity).
+/// One error dialog's text: a short human 'message' always, plus optional long 'details' (paths,
+/// engine errors, ...) kept whole for the clipboard. Blank/whitespace-only parts are dropped at
+/// construction so the copy text never gains empty sections (legacy 'full_text' parity).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ErrorDialogSpec {
     title: SharedString,
@@ -91,9 +76,8 @@ impl ErrorDialogSpec {
         }
     }
 
-    /// Attach long-form details; blank details are ignored
-    /// (the dialog and the copy text then carry no details
-    /// section at all).
+    /// Attach long-form details; blank details are ignored (the dialog and the copy text then carry
+    /// no details section at all).
     pub(crate) fn with_details(mut self, details: impl Into<SharedString>) -> Self {
         let details: SharedString = details.into();
         self.details = if details.trim().is_empty() {
@@ -108,11 +92,9 @@ impl ErrorDialogSpec {
         &self.title
     }
 
-    /// Full text for the clipboard: every non-blank part
-    /// ('title', 'message', 'details') joined by blank lines,
-    /// never truncated. Legacy 'full_text' shape:
-    /// '"{title}\n\n{details}"' with the message section
-    /// this API adds between them.
+    /// Full text for the clipboard: every non-blank part ('title', 'message', 'details') joined by
+    /// blank lines, never truncated. Legacy 'full_text' shape: '"{title}\n\n{details}"' with the
+    /// message section this API adds between them.
     pub(crate) fn copy_text(&self) -> String {
         let mut parts: Vec<&str> = Vec::new();
         if !self.title.trim().is_empty() {
@@ -133,12 +115,10 @@ impl ErrorDialogSpec {
 
     /// On-screen body: the short message line, then details.
     ///
-    /// The cap and the truncation note cover the legacy long-form
-    /// text only -- 'details' when present, else the message -- so
-    /// the message section this API adds ahead of it cannot eat
-    /// into the 900-char budget (DL-09). The title is already in
-    /// the dialog title bar, so it only appears here when message
-    /// and details are both blank.
+    /// The cap and the truncation note cover the legacy long-form text only -- 'details' when
+    /// present, else the message -- so the message section this API adds ahead of it cannot eat
+    /// into the 900-char budget (DL-09). The title is already in the dialog title bar, so it only
+    /// appears here when message and details are both blank.
     pub(crate) fn dialog_body(&self) -> String {
         let message = &self.message;
         match &self.details {
@@ -156,11 +136,9 @@ impl ErrorDialogSpec {
     }
 }
 
-/// Cap one long-form section at 'MAX_DIALOG_CHARS' and append the
-/// legacy truncation note; short sections pass through verbatim.
-/// The note sits outside the cap, exactly like legacy
-/// 'error::dialog_body' (so a barely-over-limit section can exceed
-/// the cap by the note's length).
+/// Cap one long-form section at 'MAX_DIALOG_CHARS' and append the legacy truncation note; short
+/// sections pass through verbatim. The note sits outside the cap, exactly like legacy
+/// 'error::dialog_body' (so a barely-over-limit section can exceed the cap by the note's length).
 fn capped_section(section: &str) -> String {
     if section.chars().count() <= MAX_DIALOG_CHARS {
         return section.to_string();
@@ -171,12 +149,10 @@ fn capped_section(section: &str) -> String {
     )
 }
 
-/// The optional retry action: a button label plus the work to
-/// run when it is pressed. Pressing Retry dismisses the
-/// dialog first, then runs the action with the live window/
-/// app (so the action may itself open a fresh dialog),
-/// matching the action-handler shape feature code already
-/// uses. The caller owns whatever state the closure captures.
+/// The optional retry action: a button label plus the work to run when it is pressed. Pressing
+/// Retry dismisses the dialog first, then runs the action with the live window/ app (so the action
+/// may itself open a fresh dialog), matching the action-handler shape feature code already uses.
+/// The caller owns whatever state the closure captures.
 #[derive(Clone)]
 pub(crate) struct ErrorRetry {
     label: SharedString,
@@ -195,11 +171,9 @@ impl ErrorRetry {
     }
 }
 
-/// Show the error dialog (Copy details + OK) on the window's
-/// Root layer and return its dialog id. Call from a
-/// window-holding context ('&mut Window' + '&mut App'), never
-/// from render: a Root-less window would panic in
-/// 'open_alert_dialog' (the shell close-guard precedent).
+/// Show the error dialog (Copy details + OK) on the window's Root layer and return its dialog id.
+/// Call from a window-holding context ('&mut Window' + '&mut App'), never from render: a Root-less
+/// window would panic in 'open_alert_dialog' (the shell close-guard precedent).
 pub(crate) fn show_error_dialog(
     window: &mut Window,
     cx: &mut App,
@@ -209,8 +183,7 @@ pub(crate) fn show_error_dialog(
     show_error_impl(window, cx, Rc::new(spec), None)
 }
 
-/// Show the error dialog with an additional retry button
-/// between Copy details and OK.
+/// Show the error dialog with an additional retry button between Copy details and OK.
 pub(crate) fn show_error_dialog_with_retry(
     window: &mut Window,
     cx: &mut App,
@@ -221,22 +194,17 @@ pub(crate) fn show_error_dialog_with_retry(
     show_error_impl(window, cx, Rc::new(spec), Some(Rc::new(retry)))
 }
 
-/// Show 'spec' on the app's active window (the focused window,
-/// else the first open one).
+/// Show 'spec' on the app's active window (the focused window, else the first open one).
 ///
-/// Background completions and entity updates have no
-/// '&mut Window', so feature code reports blocking failures
-/// through this entry point instead of holding a window. When
-/// the failure is raised from inside that window's own update
-/// (action/render paths), the window cannot be re-entered; the
-/// dialog is deferred until the update cycle ends rather than
-/// being silently dropped. Windows without the kit Root
-/// (test-only 'add_window_view' fixtures) have no dialog layer,
-/// so the call is a no-op there - the same gate the shell
-/// close-guard dialog uses.
+/// Background completions and entity updates have no '&mut Window', so feature code reports
+/// blocking failures through this entry point instead of holding a window. When the failure is
+/// raised from inside that window's own update (action/render paths), the window cannot be
+/// re-entered; the dialog is deferred until the update cycle ends rather than being silently
+/// dropped. Windows without the kit Root (test-only 'add_window_view' fixtures) have no dialog
+/// layer, so the call is a no-op there - the same gate the shell close-guard dialog uses.
 ///
-/// Returns None when no window exists, when the window has no
-/// Root, or when the opening was deferred.
+/// Returns None when no window exists, when the window has no Root, or when the opening was
+/// deferred.
 pub(crate) fn show_error_dialog_on_active_window(
     cx: &mut App,
     spec: ErrorDialogSpec,
@@ -302,9 +270,8 @@ fn has_kit_root(window: &Window) -> bool {
     window.root::<gpui_kit::base::Root>().flatten().is_some()
 }
 
-/// Once per opening (never in the builder): the stderr record
-/// legacy 'show' kept, useful in debug runs where release has
-/// no console.
+/// Once per opening (never in the builder): the stderr record legacy 'show' kept, useful in debug
+/// runs where release has no console.
 fn log_error(spec: &ErrorDialogSpec) {
     eprintln!("[error] {}: {}", spec.title(), spec.dialog_body());
 }
@@ -538,10 +505,8 @@ mod tests {
         }
     }
 
-    /// Open the host in a real kit window (Root present):
-    /// 'add_window_view' windows have no Root layer, so
-    /// 'open_alert_dialog' panics there (shell close-dialog test
-    /// precedent).
+    /// Open the host in a real kit window (Root present): 'add_window_view' windows have no Root
+    /// layer, so 'open_alert_dialog' panics there (shell close-dialog test precedent).
     fn open_host(cx: &mut TestAppContext) -> VisualTestContext {
         use gpui_kit::WindowOptions;
         cx.update(crate::bootstrap::init_app);
@@ -699,10 +664,9 @@ mod tests {
     }
 }
 
-/// Test fixture shared by feature tests that assert the error
-/// service is wired (io, translation exchange, pipeline): a
-/// real kit window (Root present) made active, plus the frame
-/// and click helpers the dialog layer needs.
+/// Test fixture shared by feature tests that assert the error service is wired (io, translation
+/// exchange, pipeline): a real kit window (Root present) made active, plus the frame and click
+/// helpers the dialog layer needs.
 #[cfg(test)]
 pub(crate) mod test_support {
     use gpui_kit::test::TestWindowExt as _;
@@ -736,9 +700,8 @@ pub(crate) mod test_support {
         }
     }
 
-    /// Open the host in a real kit window (Root present) and
-    /// make it the active window, so the error service's
-    /// active-window entry point resolves it.
+    /// Open the host in a real kit window (Root present) and make it the active window, so the
+    /// error service's active-window entry point resolves it.
     pub(crate) fn open_host(cx: &mut TestAppContext) -> VisualTestContext {
         cx.update(crate::bootstrap::init_app);
         let opening = cx.update(|cx| {
@@ -757,8 +720,8 @@ pub(crate) mod test_support {
         vcx.update(|window, cx| window.render_frame(cx));
     }
 
-    /// Run pending work and draw the dialog layer twice (the
-    /// Root rebuilds its overlay one frame after opening).
+    /// Run pending work and draw the dialog layer twice (the Root rebuilds its overlay one frame
+    /// after opening).
     pub(crate) fn render_dialog(vcx: &mut VisualTestContext) {
         vcx.run_until_parked();
         frame(vcx);

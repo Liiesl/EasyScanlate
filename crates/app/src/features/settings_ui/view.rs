@@ -1,73 +1,50 @@
-//! SettingsView entity: Root-hosted dialog shell with tab
-//! navigation and search (issue #109, plan section 8.5).
+//! SettingsView entity: Root-hosted dialog shell with tab navigation and search (issue #109, plan
+//! section 8.5).
 //!
-//! Ownership: this entity belongs to the settings-ui feature.
-//! The reusable Dialog primitive stays in GPUI Kit; the
-//! window's single Root hosts the dialog layer. This module
-//! never creates a second Root and never renders overlay
-//! layers itself -- open() delegates to window.open_dialog
-//! and close goes through the same window APIs, exactly like
-//! the NewProjectDialog precedent (#106). Nested dialogs above
-//! Settings (Manage Models, #117) open through the same Root
-//! layer stack; this dialog's stored DialogId keeps its own
-//! close targeted even while a nested dialog is on top.
+//! Ownership: this entity belongs to the settings-ui feature. The reusable Dialog primitive stays
+//! in GPUI Kit; the window's single Root hosts the dialog layer. This module never creates a second
+//! Root and never renders overlay layers itself -- open() delegates to window.open_dialog and close
+//! goes through the same window APIs, exactly like the NewProjectDialog precedent (#106). Nested
+//! dialogs above Settings (Manage Models, #117) open through the same Root layer stack; this
+//! dialog's stored DialogId keeps its own close targeted even while a nested dialog is on top.
 //!
 //! Focus contract (guide: focus.md, dialog.md):
 //!
 //! - open() is given the invoking control's FocusHandle (or
-//!   the window's current focus is left as-is). It focuses
-//!   that handle first so the Dialog layer remembers it as
-//!   the pre-dialog focus target, then opens the dialog and
-//!   moves focus to the search input exactly once per opening
-//!   (a Cell guard in the builder, because open_dialog
-//!   builders may run again on layer rebuilds).
+//! the window's current focus is left as-is). It focuses that handle first so the Dialog layer
+//! remembers it as the pre-dialog focus target, then opens the dialog and moves focus to the search
+//! input exactly once per opening (a Cell guard in the builder, because open_dialog builders may
+//! run again on layer rebuilds).
 //! - The Dialog layer traps focus while open and restores
-//!   the remembered invoking focus on close; close() also
-//!   re-focuses the stored invoking handle for programmatic
-//!   use. Escape/overlay close routes through on_cancel,
-//!   which emits Closed once and lets the layer close.
+//! the remembered invoking focus on close; close() also re-focuses the stored invoking handle for
+//! programmatic use. Escape/overlay close routes through on_cancel, which emits Closed once and
+//! lets the layer close.
 //! - Enter confirms nothing here: on_ok returns false, so
-//!   pressing Enter in the search field never closes the
-//!   dialog. Closing is Escape, the dialog close button,
-//!   overlay click, or a programmatic close().
+//! pressing Enter in the search field never closes the dialog. Closing is Escape, the dialog close
+//! button, overlay click, or a programmatic close().
 //!
-//! State retention: the active tab, per-tab scroll handles
-//! (navigation.rs), and the search InputState (search.rs) are
-//! created once in new() and survive re-renders, tab switches,
-//! and dialog close/reopen cycles -- the entity itself is
-//! retained by its owner across openings. The settings value
-//! itself is the shell-owned Entity<SettingsState> handle
-//! (ADR-0001 D7, #102): stored here for the tab issues and
-//! the #119 write helper, never reconstructed in this feature.
+//! State retention: the active tab, per-tab scroll handles (navigation.rs), and the search
+//! InputState (search.rs) are created once in new() and survive re-renders, tab switches, and
+//! dialog close/reopen cycles -- the entity itself is retained by its owner across openings. The
+//! settings value itself is the shell-owned Entity<SettingsState> handle (ADR-0001 D7, #102):
+//! stored here for the tab issues and the #119 write helper, never reconstructed in this feature.
 //!
-//! Manage Models (#117, manage_models.rs) is retained on this
-//! entity and opens as a nested dialog above Settings; see
-//! that module. The OCR (#112), Inpaint (#113), and
-//! Advanced (#116) tabs are likewise retained entities
-//! owned here like the search input, as are
-//! General/Appearance (#111) and the Styling section
-//! (#114), which SettingsView hosts on the Appearance
-//! page below the General entity (the legacy sidebar
-//! has no Styling tab; see tabs/mod.rs), as is the
-//! Translation tab (#115) with its retained Connect
-//! dialog (connect.rs), and the Project tab (#261), whose
-//! body binds to the active project model the shell
-//! supplies through set_project. Out of scope here, by
-//! issue boundary: the settings write helper (#119).
-//! The body below delegates to the retained OCR/Inpaint/
-//! Translation/Project entities and the #110 tab stubs
-//! (tabs/) for the remaining tabs. While a search query is
-//! active it renders the registry-filtered tab bodies
-//! instead (#355, legacy `global_search_filtered` parity):
-//! every module matching the query (a static descriptor, or
-//! the module's own dynamic matcher -- Translation's provider
-//! catalogue and docs links, #356) draws its real cards and
-//! live controls, gated by the same filter so unrelated cards
-//! stay out. The retained entities receive that filter
-//! through `set_search_filter` before they render; no
-//! element is pre-built for search and the query stays in the
-//! input, so matches are edited in place rather than turned
-//! into a navigation index.
+//! Manage Models (#117, manage_models.rs) is retained on this entity and opens as a nested dialog
+//! above Settings; see that module. The OCR (#112), Inpaint (#113), and Advanced (#116) tabs are
+//! likewise retained entities owned here like the search input, as are General/Appearance (#111)
+//! and the Styling section (#114), which SettingsView hosts on the Appearance page below the
+//! General entity (the legacy sidebar has no Styling tab; see tabs/mod.rs), as is the Translation
+//! tab (#115) with its retained Connect dialog (connect.rs), and the Project tab (#261), whose body
+//! binds to the active project model the shell supplies through set_project. Out of scope here, by
+//! issue boundary: the settings write helper (#119). The body below delegates to the retained
+//! OCR/Inpaint/ Translation/Project entities and the #110 tab stubs (tabs/) for the remaining tabs.
+//! While a search query is active it renders the registry-filtered tab bodies instead (#355, legacy
+//! `global_search_filtered` parity): every module matching the query (a static descriptor, or the
+//! module's own dynamic matcher -- Translation's provider catalogue and docs links, #356) draws its
+//! real cards and live controls, gated by the same filter so unrelated cards stay out. The retained
+//! entities receive that filter through `set_search_filter` before they render; no element is
+//! pre-built for search and the query stays in the input, so matches are edited in place rather
+//! than turned into a navigation index.
 
 use std::cell::Cell;
 
@@ -106,19 +83,16 @@ use super::tabs::project::ProjectTab;
 use super::tabs::translation::TranslationTab;
 use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
-/// Legacy settings-surface geometry (visual parity ST-03): the
-/// iced overlay stacked the modal in a 1-8-1 split of the window,
-/// so the surface occupied 80% of both axes centered
-/// (`ui/src/settings.rs:3710-3745`). The share is taken from the
-/// live viewport on every render, so a resize keeps the ratio;
-/// the Dialog layer still caps the surface at its window margin
-/// on small windows (dialog guide).
+/// Legacy settings-surface geometry (visual parity ST-03): the iced overlay stacked the modal in a
+/// 1-8-1 split of the window, so the surface occupied 80% of both axes centered
+/// (`ui/src/settings.rs:3710-3745`). The share is taken from the live viewport on every render, so
+/// a resize keeps the ratio; the Dialog layer still caps the surface at its window margin on small
+/// windows (dialog guide).
 pub(crate) const SETTINGS_DIALOG_FRACTION: f32 = 0.8;
 
-/// Legacy sidebar width (`ui/src/settings.rs` `TAB_WIDTH`, 170
-/// at the 12pt design base). Iced passed it through `scale::s`,
-/// so the column follows `ui_font_size`; the rem form resolves
-/// the same way through the root's rem size.
+/// Legacy sidebar width (`ui/src/settings.rs` `TAB_WIDTH`, 170 at the 12pt design base). Iced
+/// passed it through `scale::s`, so the column follows `ui_font_size`; the rem form resolves the
+/// same way through the root's rem size.
 pub(crate) const SETTINGS_SIDEBAR_WIDTH: Rems = design_rems(170.0);
 
 /// Debug selector of the sidebar column (ST-03 geometry test).
@@ -127,15 +101,13 @@ pub(crate) const SETTINGS_SIDEBAR_SELECTOR: &str = "settings-sidebar";
 /// Debug selector for the tab body shell.
 pub(crate) const SETTINGS_BODY_SELECTOR: &str = "settings-tab-body";
 
-/// Debug selector of the tab body's scrollbar overlay (visual
-/// parity ST-05, #444): the bar fills the body viewport while the
-/// tab content scrolls beneath it, like the Styling panel's.
+/// Debug selector of the tab body's scrollbar overlay (visual parity ST-05,
+/// #444): the bar fills the body viewport while the tab content scrolls beneath
+/// it, like the Styling panel's.
 pub(crate) const SETTINGS_BODY_SCROLLBAR_SELECTOR: &str = "settings-tab-body-scrollbar";
 
-/// Legacy sidebar chrome (visual parity ST-06, #359): the iced
-/// left rail was a black-50% panel with an 8px left radius, a
-/// 12px inset and a 10px column rhythm
-/// (`ui/src/settings.rs:3674-3693`).
+/// Legacy sidebar chrome (visual parity ST-06, #359): the iced left rail was a black-50% panel with
+/// an 8px left radius, a 12px inset and a 10px column rhythm (`ui/src/settings.rs:3674-3693`).
 const SIDEBAR_PANEL_ALPHA: f32 = 0.5;
 const SIDEBAR_PADDING: Rems = design_rems(12.);
 const SIDEBAR_GAP: Rems = design_rems(10.);
@@ -143,10 +115,9 @@ const SIDEBAR_RADIUS: Rems = design_rems(8.);
 /// 4px spacing of the legacy tab-button column.
 const TAB_LIST_GAP: Rems = design_rems(4.);
 
-/// Legacy sidebar search block (`ui/src/settings.rs:3627-3650`):
-/// a 4px inner gap, a 12px Search icon beside the 11px heading,
-/// a 12px field inset 6x8, and a 10px caption. The hairline
-/// under it is iced's 1px, 8% white `rule::horizontal(1)`.
+/// Legacy sidebar search block (`ui/src/settings.rs:3627-3650`): a 4px inner gap, a 12px Search
+/// icon beside the 11px heading, a 12px field inset 6x8, and a 10px caption. The hairline under it
+/// is iced's 1px, 8% white `rule::horizontal(1)`.
 const SEARCH_BLOCK_GAP: Rems = design_rems(4.);
 const SEARCH_ICON_SIZE: Rems = design_rems(12.);
 const SEARCH_FIELD_TEXT: Rems = design_rems(12.);
@@ -154,21 +125,20 @@ const SEARCH_FIELD_PADDING_X: Rems = design_rems(8.);
 const SEARCH_FIELD_PADDING_Y: Rems = design_rems(6.);
 const SEARCH_RULE_ALPHA: f32 = 0.08;
 
-/// Legacy search empty state (`ui/src/settings.rs:1096-1132`):
-/// the settings card surface with a 14px inset and 6px gap, a
-/// 16px SearchX icon beside the 12px query echo, and an 11px
-/// example hint.
+/// Legacy search empty state (`ui/src/settings.rs:1096-1132`): the settings card surface with a
+/// 14px inset and 6px gap, a 16px SearchX icon beside the 12px query echo, and an 11px example
+/// hint.
 const EMPTY_STATE_PADDING: Rems = design_rems(14.);
 const EMPTY_STATE_GAP: Rems = design_rems(6.);
 const EMPTY_STATE_ICON_SIZE: Rems = design_rems(16.);
 const EMPTY_STATE_MESSAGE_SIZE: Rems = design_rems(12.);
-/// Iced listed "font, OCR, inpaint, SFX"; the GPUI surface has no
-/// SFX controls, so the examples name the port's real families.
+/// Iced listed "font, OCR, inpaint, SFX"; the GPUI surface has no SFX controls, so the examples
+/// name the port's real families.
 const EMPTY_STATE_HINT: &str =
     "Try a different term \u{2014} e.g. font, OCR, inpaint, translation, project.";
 
-/// The legacy no-match copy: the query is echoed back in curly
-/// quotes (iced `format!("No settings match “{query}”.)`).
+/// The legacy no-match copy: the query is echoed back in curly quotes (iced `format!("No settings
+/// match “{query}”.)`).
 fn empty_state_message(query: &str) -> String {
     format!("No settings match \u{201c}{query}\u{201d}.")
 }
@@ -186,16 +156,14 @@ pub(crate) const SETTINGS_EMPTY_STATE_SELECTOR: &str = "settings-empty-state";
 /// Debug selector of the empty state's 16px SearchX icon (ST-06).
 pub(crate) const SETTINGS_EMPTY_STATE_ICON_SELECTOR: &str = "settings-empty-state-icon";
 
-/// Debug selector / element id of the sidebar "Manage models..."
-/// button that opens the nested Manage Models dialog (#117).
+/// Debug selector / element id of the sidebar "Manage models..." button that opens the nested
+/// Manage Models dialog (#117).
 pub(crate) const MANAGE_MODELS_BUTTON_SELECTOR: &str = "settings-manage-models";
 
-/// Legacy tab-row metrics (visual parity ST-04,
-/// `ui/src/settings.rs:129-190`). Iced authored them through
-/// `scale::s`, so they are design rems and follow `ui_font_size`:
-/// 32px row (18px content + 7px vertical padding), 8px horizontal
-/// padding, 6px radius, 3x18 accent bar at 2px radius, 7px gap,
-/// 14px icon and 13px label.
+/// Legacy tab-row metrics (visual parity ST-04, `ui/src/settings.rs:129-190`). Iced authored them
+/// through `scale::s`, so they are design rems and follow `ui_font_size`: 32px row (18px content +
+/// 7px vertical padding), 8px horizontal padding, 6px radius, 3x18 accent bar at 2px radius, 7px
+/// gap, 14px icon and 13px label.
 const TAB_ROW_HEIGHT: Rems = design_rems(32.);
 const TAB_ROW_PADDING_X: Rems = design_rems(8.);
 const TAB_ROW_RADIUS: Rems = design_rems(6.);
@@ -206,15 +174,14 @@ const TAB_ICON_GAP: Rems = design_rems(7.);
 const TAB_ICON_SIZE: Rems = design_rems(14.);
 const TAB_LABEL_SIZE: Rems = design_rems(13.);
 
-/// Legacy tab fills: 9% white on the selected row, 6% white on
-/// hover (`Color::from_rgba8(255, 255, 255, 0.09/0.06)`).
+/// Legacy tab fills: 9% white on the selected row, 6% white on hover (`Color::from_rgba8(255, 255,
+/// 255, 0.09/0.06)`).
 const TAB_SELECTED_FILL: f32 = 0.09;
 const TAB_HOVER_FILL: f32 = 0.06;
 
-/// Colors of one tab row (legacy `tab_button`): the selected tab
-/// gets the accent bar and icon, a white label and the 9% fill;
-/// idle rows keep an invisible bar (so every icon lines up), a
-/// muted icon and label, and no resting fill (hover is the 6%).
+/// Colors of one tab row (legacy `tab_button`): the selected tab gets the accent bar and icon, a
+/// white label and the 9% fill; idle rows keep an invisible bar (so every icon lines up), a muted
+/// icon and label, and no resting fill (hover is the 6%).
 struct TabRowColors {
     bar: Hsla,
     icon: Hsla,
@@ -235,92 +202,72 @@ fn tab_row_colors(is_active: bool, accent: Hsla, muted: Hsla) -> TabRowColors {
     }
 }
 
-/// Semantic events emitted by the settings shell. Subscribers
-/// retain their Subscription for their own lifetime (guide:
-/// entity/event docs); payloads are snapshots at emit time.
+/// Semantic events emitted by the settings shell. Subscribers retain their Subscription for their
+/// own lifetime (guide: entity/event docs); payloads are snapshots at emit time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingsViewEvent {
-    /// The dialog closed (programmatic close, Escape, or
-    /// overlay close). Emitted exactly once per opening.
+    /// The dialog closed (programmatic close, Escape, or overlay close). Emitted exactly once per
+    /// opening.
     Closed,
-    /// The General tab's Setup Wizard card asked to replay
-    /// onboarding (ST-13, legacy \`UiEvent::OnboardingReplay\`).
-    /// Emitted before \`Closed\` so the owner can restart the
+    /// The General tab's Setup Wizard card asked to replay onboarding (ST-13, legacy
+    /// \`UiEvent::OnboardingReplay\`). Emitted before \`Closed\` so the owner can restart the
     /// retained wizard; the completion flag is already reset.
     OnboardingReplay,
 }
 
-/// Retained entity for the settings dialog shell. Created
-/// once by its owner (the shell); the search input, active
-/// tab, and per-tab scroll handles are created once in new()
-/// and never recreated by render.
+/// Retained entity for the settings dialog shell. Created once by its owner (the shell); the search
+/// input, active tab, and per-tab scroll handles are created once in new() and never recreated by
+/// render.
 pub(crate) struct SettingsView {
-    /// The retained Manage Models dialog entity (#117),
-    /// constructed once here and opened nested above Settings.
+    /// The retained Manage Models dialog entity (#117), constructed once here and opened nested
+    /// above Settings.
     manage_models: Entity<ManageModelsDialog>,
-    /// Tracked focus handle of the sidebar Manage Models
-    /// button: the invoking control for the nested dialog,
-    /// restored on its close.
+    /// Tracked focus handle of the sidebar Manage Models button: the invoking control for the
+    /// nested dialog, restored on its close.
     manage_models_focus: FocusHandle,
-    /// Retained Inpaint tab entity (#113); created once
-    /// in new() and rendered directly for the Inpaint
-    /// tab (the #110 stub dispatch cannot construct it:
-    /// it needs a window and the settings handle).
+    /// Retained Inpaint tab entity (#113); created once in new() and rendered directly for the
+    /// Inpaint tab (the #110 stub dispatch cannot construct it: it needs a window and the settings
+    /// handle).
     inpaint_tab: Entity<InpaintTab>,
     navigation: SettingsNavigation,
     search: SettingsSearch,
-    /// Retained OCR tab entity (#112): its field states
-    /// are created once in its 'new' (like the search
-    /// input) and it commits through the same settings
-    /// handle stored above.
+    /// Retained OCR tab entity (#112): its field states are created once in its 'new' (like the
+    /// search input) and it commits through the same settings handle stored above.
     ocr_tab: Entity<tabs::ocr::OcrTab>,
-    /// Retained General/Appearance tab entity (#111), created
-    /// once here with the settings handle; it owns its field
-    /// component states and is told which section to show on
-    /// tab switches.
+    /// Retained General/Appearance tab entity (#111), created once here with the settings handle;
+    /// it owns its field component states and is told which section to show on tab switches.
     general_tab: Entity<super::tabs::general::GeneralTab>,
-    /// Retained Advanced tab entity (#116): created once
-    /// in new() with the settings handle and a copy of
-    /// the shell-owned updater handle, and rendered for
-    /// both the Advanced and Updates navigation tabs
-    /// (its section follows the active tab).
+    /// Retained Advanced tab entity (#116): created once in new() with the settings handle and a
+    /// copy of the shell-owned updater handle, and rendered for both the Advanced and Updates
+    /// navigation tabs (its section follows the active tab).
     advanced_tab: Entity<tabs::advanced::AdvancedTab>,
-    /// Retained Styling section entity (#114), created once
-    /// here with the settings handle; hosted on the
-    /// Appearance page below the General entity (styling
-    /// has no navigation tab of its own; see tabs/mod.rs).
+    /// Retained Styling section entity (#114), created once here with the settings handle; hosted
+    /// on the Appearance page below the General entity (styling has no navigation tab of its own;
+    /// see tabs/mod.rs).
     styling_tab: Entity<super::tabs::styling::StylingTab>,
-    /// Retained Translation tab entity (#115); created once
-    /// in new() and rendered directly for the Translation
-    /// tab (it owns the retained ConnectDialog and opens the
-    /// shell-owned ManageModelsDialog from its Options row,
-    /// both nested above this dialog).
+    /// Retained Translation tab entity (#115); created once in new() and rendered directly for the
+    /// Translation tab (it owns the retained ConnectDialog and opens the shell-owned
+    /// ManageModelsDialog from its Options row, both nested above this dialog).
     translation_tab: Entity<TranslationTab>,
-    /// Retained Project settings tab entity (#261), rendered
-    /// directly for the Project tab. It binds to the active
-    /// project model the shell supplies through
-    /// `set_project` before each opening.
+    /// Retained Project settings tab entity (#261), rendered directly for the Project tab. It binds
+    /// to the active project model the shell supplies through `set_project` before each opening.
     project_tab: Entity<ProjectTab>,
     invoking_focus: Option<FocusHandle>,
     dialog_id: Option<DialogId>,
     _search_subscription: Subscription,
-    /// Forwards the General tab's Setup Wizard replay request
-    /// (ST-13) as \`SettingsViewEvent::OnboardingReplay\` and
-    /// closes this dialog, so the gate can host the wizard.
+    /// Forwards the General tab's Setup Wizard replay request (ST-13) as
+    /// \`SettingsViewEvent::OnboardingReplay\` and closes this dialog, so the gate can host the
+    /// wizard.
     _general_subscription: Subscription,
 }
 
 impl EventEmitter<SettingsViewEvent> for SettingsView {}
 
 impl SettingsView {
-    /// Create the settings shell entity exactly once. The
-    /// settings handle is the shell-owned one from
-    /// ShellServices (ADR-0001 D7), as is the shared
-    /// translation-session handle (#99) the retained Manage
-    /// Models dialog (#117) is built with; the search
-    /// subscription is taken once here so query changes
-    /// re-render the shell (the #110 filtered body reads the
-    /// retained query).
+    /// Create the settings shell entity exactly once. The settings handle is the shell-owned one
+    /// from ShellServices (ADR-0001 D7), as is the shared translation-session handle (#99) the
+    /// retained Manage Models dialog (#117) is built with; the search subscription is taken once
+    /// here so query changes re-render the shell (the #110 filtered body reads the retained query).
     pub(crate) fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -399,10 +346,9 @@ impl SettingsView {
         &self.manage_models
     }
 
-    /// Open Manage Models as a nested dialog above Settings,
-    /// with the sidebar button's tracked handle as the
-    /// invoking focus (restored when the nested dialog closes,
-    /// while this dialog stays open below it).
+    /// Open Manage Models as a nested dialog above Settings, with the sidebar button's tracked
+    /// handle as the invoking focus (restored when the nested dialog closes, while this dialog
+    /// stays open below it).
     pub(crate) fn open_manage_models(&self, window: &mut Window, cx: &mut App) -> DialogId {
         ManageModelsDialog::open(
             &self.manage_models,
@@ -417,32 +363,28 @@ impl SettingsView {
         &self.search
     }
 
-    /// The retained Advanced tab entity (#116), rendered
-    /// for the Advanced and Updates navigation tabs.
+    /// The retained Advanced tab entity (#116), rendered for the Advanced and Updates navigation
+    /// tabs.
     pub(crate) fn advanced_tab(&self) -> &Entity<tabs::advanced::AdvancedTab> {
         &self.advanced_tab
     }
 
-    /// The retained General/Appearance tab entity (ST-13 replay
-    /// test hooks).
+    /// The retained General/Appearance tab entity (ST-13 replay test hooks).
     #[cfg(test)]
     pub(crate) fn general_tab(&self) -> &Entity<tabs::general::GeneralTab> {
         &self.general_tab
     }
 
-    /// The retained Translation tab entity (#115), rendered
-    /// for the Translation navigation tab in place of a tab
-    /// stub; it owns the retained Connect dialog.
+    /// The retained Translation tab entity (#115), rendered for the Translation navigation tab in
+    /// place of a tab stub; it owns the retained Connect dialog.
     #[cfg(test)]
     pub(crate) fn translation_tab(&self) -> &Entity<TranslationTab> {
         &self.translation_tab
     }
 
-    /// Bind the Project tab to the active project model (`None`
-    /// when no project is open, e.g. Settings from Home). The
-    /// shell calls this before opening the dialog; the tab
-    /// keeps the handle across openings and swaps it on the
-    /// next call.
+    /// Bind the Project tab to the active project model (`None` when no project is open, e.g.
+    /// Settings from Home). The shell calls this before opening the dialog; the tab keeps the
+    /// handle across openings and swaps it on the next call.
     pub(crate) fn set_project(
         &mut self,
         model: Option<Entity<ProjectModel>>,
@@ -459,16 +401,14 @@ impl SettingsView {
         self.navigation.active()
     }
 
-    /// Whether this shell's dialog is currently open on the
-    /// Root layer.
+    /// Whether this shell's dialog is currently open on the Root layer.
     pub(crate) fn is_open(&self) -> bool {
         self.dialog_id.is_some()
     }
 
-    /// Switch the active tab. Returns whether the tab changed;
-    /// observers are notified exactly once per real switch.
-    /// The search text and every tab's scroll handle are
-    /// retained untouched by a switch.
+    /// Switch the active tab. Returns whether the tab changed; observers are notified exactly once
+    /// per real switch. The search text and every tab's scroll handle are retained untouched by a
+    /// switch.
     pub(crate) fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) -> bool {
         if self.navigation.select(tab) {
             // The General module serves General + Appearance
@@ -490,10 +430,9 @@ impl SettingsView {
         }
     }
 
-    /// Wire the shell-owned update flow (#158) into the
-    /// retained Advanced tab: the shell calls this once,
-    /// right after constructing this view and the flow, like
-    /// select_tab forwards section changes to the same tab.
+    /// Wire the shell-owned update flow (#158) into the retained Advanced tab: the shell calls this
+    /// once, right after constructing this view and the flow, like select_tab forwards section
+    /// changes to the same tab.
     pub(crate) fn set_update_flow(&mut self, flow: Entity<UpdateFlow>, cx: &mut Context<Self>) {
         let advanced_tab = self.advanced_tab.clone();
         advanced_tab.update(cx, |advanced, cx| advanced.set_update_flow(flow, cx));
@@ -501,20 +440,15 @@ impl SettingsView {
 
     /// Open the settings dialog on the window's Root layer.
     ///
-    /// invoking_focus is the control that invoked the dialog;
-    /// when given, it is focused before opening so the Dialog
-    /// layer remembers it for focus restoration, and it is
-    /// also stored for close(). The builder captures the
-    /// entity handle (created before opening, per the
-    /// open_dialog contract) and renders this entity as the
-    /// dialog content; its first invocation moves focus to
+    /// invoking_focus is the control that invoked the dialog; when given, it is focused before
+    /// opening so the Dialog layer remembers it for focus restoration, and it is also stored for
+    /// close(). The builder captures the entity handle (created before opening, per the open_dialog
+    /// contract) and renders this entity as the dialog content; its first invocation moves focus to
     /// the search input and later rebuilds leave focus alone.
     ///
-    /// Re-opening while already open is a no-op returning the
-    /// stored DialogId (focus returns to the search input);
-    /// this dialog's id stays valid below any nested dialog
-    /// (#117), and closing it by id leaves the nested dialog's
-    /// focus untouched.
+    /// Re-opening while already open is a no-op returning the stored DialogId (focus returns to the
+    /// search input); this dialog's id stays valid below any nested dialog (#117), and closing it
+    /// by id leaves the nested dialog's focus untouched.
     pub(crate) fn open(
         dialog: &Entity<Self>,
         invoking_focus: Option<FocusHandle>,
@@ -577,16 +511,12 @@ impl SettingsView {
         id
     }
 
-    /// Close the dialog programmatically: emits Closed once,
-    /// closes this dialog by its stored DialogId (even below
-    /// a nested dialog), and restores focus to the stored
-    /// invoking control when one was given. The shell calls
-    /// this from its project-open funnel (#308), so a project
-    /// opened while Settings is up closes the dialog instead
-    /// of leaving it stacked over the new editor. Safe to call
-    /// when no dialog layer is open (a no-op, and it never
-    /// calls window.close_dialog speculatively, which would
-    /// panic on a window without the Root layer).
+    /// Close the dialog programmatically: emits Closed once, closes this dialog by its stored
+    /// DialogId (even below a nested dialog), and restores focus to the stored invoking control
+    /// when one was given. The shell calls this from its project-open funnel (#308), so a project
+    /// opened while Settings is up closes the dialog instead of leaving it stacked over the new
+    /// editor. Safe to call when no dialog layer is open (a no-op, and it never calls
+    /// window.close_dialog speculatively, which would panic on a window without the Root layer).
     pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.dialog_id.take() else {
             return;
@@ -598,25 +528,21 @@ impl SettingsView {
         }
     }
 
-    /// Emit Closed and forget the stored id without closing
-    /// through the window. The on_cancel dialog callback uses
-    /// this and returns true so the Dialog layer performs the
-    /// close (and its deferred focus restore to the invoking
-    /// control it remembered at open).
+    /// Emit Closed and forget the stored id without closing through the window. The on_cancel
+    /// dialog callback uses this and returns true so the Dialog layer performs the close (and its
+    /// deferred focus restore to the invoking control it remembered at open).
     fn request_close(&mut self, cx: &mut Context<Self>) {
         if self.dialog_id.take().is_some() {
             cx.emit(SettingsViewEvent::Closed);
         }
     }
 
-    /// One tab-list row in the legacy visual language (visual
-    /// parity ST-04, `ui/src/settings.rs:129-190`): a 3x18 accent
-    /// bar (reserved transparent width when idle), a 14px Lucide
-    /// icon, a 13px label, and the 32px row rhythm. The selected
-    /// row swaps the icon to the accent color, the label to white
-    /// and paints a 9% white fill; idle rows hover at 6% white.
-    /// The outer wrapper keeps the stable per-tab debug selector
-    /// so tests click tabs by identity.
+    /// One tab-list row in the legacy visual language (visual parity ST-04,
+    /// `ui/src/settings.rs:129-190`): a 3x18 accent bar (reserved transparent width when idle), a
+    /// 14px Lucide icon, a 13px label, and the 32px row rhythm. The selected row swaps the icon to
+    /// the accent color, the label to white and paints a 9% white fill; idle rows hover at 6%
+    /// white. The outer wrapper keeps the stable per-tab debug selector so tests click tabs by
+    /// identity.
     fn render_tab_button(
         tab: SettingsTab,
         is_active: bool,
@@ -691,11 +617,9 @@ impl SettingsView {
             .child(button)
     }
 
-    /// Apply one global-search filter (#355) to every retained
-    /// tab entity before they render. Notify-free by design:
-    /// this runs inside render, where notifying would schedule
-    /// a feedback loop; the entities are rendered immediately
-    /// after in the same frame.
+    /// Apply one global-search filter (#355) to every retained tab entity before they render.
+    /// Notify-free by design: this runs inside render, where notifying would schedule a feedback
+    /// loop; the entities are rendered immediately after in the same frame.
     fn sync_search_filter(&self, query: Option<String>, cx: &mut Context<Self>) {
         self.general_tab
             .update(cx, |tab, _cx| tab.set_search_filter(query.clone()));
@@ -711,29 +635,24 @@ impl SettingsView {
             .update(cx, |tab, _cx| tab.set_search_filter(query));
     }
 
-    /// The tab body inside its retained per-tab scroll
-    /// container (#110 registry/stubs):
+    /// The tab body inside its retained per-tab scroll container (#110 registry/stubs):
     ///
     /// - Search active (non-blank retained query; legacy
-    ///   `global_search_filtered` parity, #355): every
-    ///   registered module with a matching descriptor renders
-    ///   its retained entity, filtered to the matching cards.
-    ///   The real controls and their help text are therefore
-    ///   visible and live without a tab switch or clearing the
-    ///   query; a no-match state replaces them when the filter
-    ///   finds nothing. No elements were pre-built to search.
+    /// `global_search_filtered` parity, #355): every registered module with a matching descriptor
+    /// renders its retained entity, filtered to the matching cards. The real controls and their
+    /// help text are therefore visible and live without a tab switch or clearing the query; a
+    /// no-match state replaces them when the filter finds nothing. No elements were pre-built to
+    /// search.
     /// - Inpaint: the retained InpaintTab entity (#113).
     /// - OCR tab: the retained 'OcrTab' entity (#112),
-    ///   whose field states live on the entity.
+    /// whose field states live on the entity.
     /// - Advanced / Updates tabs: the retained
-    ///   'AdvancedTab' entity (#116), section synced by
-    ///   'select_tab'.
+    /// 'AdvancedTab' entity (#116), section synced by 'select_tab'.
     /// - Translation tab: the retained 'TranslationTab'
-    ///   entity (#115), which owns the Connect dialog.
+    /// entity (#115), which owns the Connect dialog.
     /// - Otherwise: the active tab's registered stub
-    ///   (tabs/), which carries its own heading -- or, for
-    ///   a navigation tab with no #110 module (Project),
-    ///   the shell placeholder heading + copy below.
+    /// (tabs/), which carries its own heading -- or, for a navigation tab with no #110 module
+    /// (Project), the shell placeholder heading + copy below.
     fn render_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.active_tab();
         let scroll_handle = self.navigation.scroll_handle_for(active);
@@ -1033,10 +952,9 @@ mod tests {
         cx.new(|_| easyscanlate_translation_session::TranslationSession::from_settings(&settings))
     }
 
-    /// Mounted-shell test: the shell starts on General, the
-    /// retained search input keeps its entity, text, and focus
-    /// across repeated renders and tab switches, and tab
-    /// selection notifies only on a real change.
+    /// Mounted-shell test: the shell starts on General, the retained search input keeps its entity,
+    /// text, and focus across repeated renders and tab switches, and tab selection notifies only on
+    /// a real change.
     #[gpui_kit::test]
     fn search_text_and_focus_survive_renders_and_tab_switches(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -1102,11 +1020,9 @@ mod tests {
         assert_eq!(query, "ocr engine");
     }
 
-    /// Visual parity ST-01 (#355): a non-blank query renders the
-    /// real filtered settings in place -- live controls with
-    /// their card headers and help -- instead of a flat
-    /// navigation index. The query and the active tab stay put,
-    /// the matching card's control is interactive, and cards
+    /// Visual parity ST-01 (#355): a non-blank query renders the real filtered settings in place --
+    /// live controls with their card headers and help -- instead of a flat navigation index. The
+    /// query and the active tab stay put, the matching card's control is interactive, and cards
     /// without a matching descriptor are filtered out.
     #[gpui_kit::test]
     fn search_renders_live_filtered_settings_in_place(cx: &mut TestAppContext) {
@@ -1190,10 +1106,9 @@ mod tests {
         });
     }
 
-    /// ST-01 (#355) card filtering across modules: a search for
-    /// "shadow" renders the Styling shadow card's live switch and
-    /// leaves the unrelated typography card out; no other module
-    /// contributes a match.
+    /// ST-01 (#355) card filtering across modules: a search for "shadow" renders the Styling shadow
+    /// card's live switch and leaves the unrelated typography card out; no other module contributes
+    /// a match.
     #[gpui_kit::test]
     fn search_filters_cards_across_modules(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -1240,11 +1155,9 @@ mod tests {
         );
     }
 
-    /// ST-02 (#356) search coverage: the legacy Project terms
-    /// draw the real Project body, and provider names,
-    /// recommended descriptions/docs, and the Manage Models
-    /// Options card are all searchable through the live
-    /// Translation body.
+    /// ST-02 (#356) search coverage: the legacy Project terms draw the real Project body, and
+    /// provider names, recommended descriptions/docs, and the Manage Models Options card are all
+    /// searchable through the live Translation body.
     #[gpui_kit::test]
     fn search_covers_project_and_translation_catalog_terms(cx: &mut TestAppContext) {
         use super::super::tabs::project::PROJECT_TAB_EMPTY_SELECTOR;
@@ -1323,9 +1236,8 @@ mod tests {
         );
     }
 
-    /// Advanced/Updates wiring (#116): selecting either
-    /// navigation tab renders the retained AdvancedTab
-    /// entity, with its section following the active tab.
+    /// Advanced/Updates wiring (#116): selecting either navigation tab renders the retained
+    /// AdvancedTab entity, with its section following the active tab.
     #[gpui_kit::test]
     fn advanced_and_updates_tabs_render_the_retained_entity(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -1365,12 +1277,11 @@ mod tests {
         );
     }
 
-    /// Visual parity ST-09 (#363): Iced's Advanced page held only
-    /// the Translation transfer card, so it must paint first under
-    /// the page heading -- above the GPUI-only Paths, File
-    /// association and Diagnostics cards -- and keep its export
-    /// row inside the initial tab-body viewport at the dialog's
-    /// default geometry.
+    /// Visual parity ST-09 (#363): Iced's Advanced page held only the Translation transfer card, so
+    /// it must paint first under the page heading
+    /// -- above the GPUI-only Paths, File association and Diagnostics cards --
+    /// and keep its export row inside the initial tab-body viewport at the dialog's default
+    /// geometry.
     #[gpui_kit::test]
     fn advanced_transfer_card_keeps_the_initial_viewport(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -1452,8 +1363,8 @@ mod tests {
     }
 
     /// #303: the four independent booleans render as checkboxes
-    /// in the mounted settings view (General, then Updates) --
-    /// the legacy Iced `checkbox` control, not `Switch`.
+    /// in the mounted settings view (General, then Updates) -- the legacy Iced `checkbox` control,
+    /// not `Switch`.
     #[gpui_kit::test]
     fn independent_booleans_render_as_checkboxes(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -1487,10 +1398,9 @@ mod tests {
         );
     }
 
-    /// Project tab wiring (#261): with no project supplied the
-    /// retained ProjectTab draws its empty state; once the shell
-    /// binds the active model the real series and target-profile
-    /// controls replace it.
+    /// Project tab wiring (#261): with no project supplied the retained ProjectTab draws its empty
+    /// state; once the shell binds the active model the real series and target-profile controls
+    /// replace it.
     #[gpui_kit::test]
     fn project_tab_renders_empty_state_then_the_model_controls(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -1546,9 +1456,8 @@ mod tests {
         );
     }
 
-    /// Minimal host for the real Root dialog test: a tracked
-    /// invoking button plus the settings entity, opened
-    /// through SettingsView::open exactly as the shell does.
+    /// Minimal host for the real Root dialog test: a tracked invoking button plus the settings
+    /// entity, opened through SettingsView::open exactly as the shell does.
     struct HostView {
         settings_view: Entity<SettingsView>,
         invoking: FocusHandle,
@@ -1601,8 +1510,8 @@ mod tests {
         }
     }
 
-    /// The output of a task the test has already run to
-    /// completion (same helper shape as the NewProject tests).
+    /// The output of a task the test has already run to completion (same helper shape as the
+    /// NewProject tests).
     fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
         use std::future::Future as _;
         let mut task = std::pin::pin!(task);
@@ -1621,11 +1530,9 @@ mod tests {
         cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
     }
 
-    /// Root-hosted lifecycle (acceptance): opening from the
-    /// invoking control focuses the search input once, tab
-    /// clicks switch the retained active tab without losing
-    /// search text, and programmatic close emits Closed once
-    /// and returns focus to the invoking control.
+    /// Root-hosted lifecycle (acceptance): opening from the invoking control focuses the search
+    /// input once, tab clicks switch the retained active tab without losing search text, and
+    /// programmatic close emits Closed once and returns focus to the invoking control.
     #[gpui_kit::test]
     fn root_dialog_opens_focuses_search_switches_tabs_and_restores_focus(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -1709,20 +1616,16 @@ mod tests {
         assert_eq!(host_events, vec![SettingsViewEvent::Closed]);
     }
 
-    /// Visual parity ST-03 (#357) / SH-06 (#327): the surface
-    /// takes the legacy 80% of the window in both axes (iced's
-    /// 1-8-1 split) instead of a fixed 860x600, and the sidebar
-    /// keeps the legacy 170 design width scaled by the UI font
-    /// size instead of a fixed 208px. The reported 1024x600
-    /// window is pinned after a live resize, so the dialog cannot
-    /// regress to the old fixed surface outside the opening size.
+    /// Visual parity ST-03 (#357) / SH-06 (#327): the surface takes the legacy 80% of the window in
+    /// both axes (iced's 1-8-1 split) instead of a fixed 860x600, and the sidebar keeps the legacy
+    /// 170 design width scaled by the UI font size instead of a fixed 208px. The reported 1024x600
+    /// window is pinned after a live resize, so the dialog cannot regress to the old fixed surface
+    /// outside the opening size.
     ///
-    /// SH-08 (#329) rides the same opening: the kit Root paints
-    /// the one modal backdrop from the theme's `overlay` role,
-    /// recorded as the accepted deviation (P8 audit section 4).
-    /// Pin the role, the single layer and the full-window
-    /// coverage, title/tab strip included, so the depth cannot
-    /// drift silently.
+    /// SH-08 (#329) rides the same opening: the kit Root paints the one modal backdrop from the
+    /// theme's `overlay` role, recorded as the accepted deviation (P8 audit section 4). Pin the
+    /// role, the single layer and the full-window coverage, title/tab strip included, so the depth
+    /// cannot drift silently.
     #[gpui_kit::test]
     fn root_dialog_takes_legacy_modal_fraction_and_sidebar_scale(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -1910,12 +1813,10 @@ mod tests {
         );
     }
 
-    /// Visual parity ST-04 (#358): every settings tab row keeps the
-    /// legacy visual language -- a 32px row, an 8px inset, a 3x18
-    /// accent bar on the selected tab, a 14px leading Lucide icon
-    /// 18px from the row edge (8px padding + 3px bar + 7px gap),
-    /// and a 13px label -- and the accent marker follows the
-    /// active tab.
+    /// Visual parity ST-04 (#358): every settings tab row keeps the legacy visual language -- a
+    /// 32px row, an 8px inset, a 3x18 accent bar on the selected tab, a 14px leading Lucide icon
+    /// 18px from the row edge (8px padding + 3px bar + 7px gap), and a 13px label -- and the accent
+    /// marker follows the active tab.
     #[gpui_kit::test]
     fn root_dialog_tab_rows_keep_legacy_accent_bar_icon_and_height(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -2016,11 +1917,10 @@ mod tests {
         );
     }
 
-    /// Visual parity ST-06 (#359): the settings sidebar keeps the
-    /// iced left rail -- a black-50% panel with an 8px left radius,
-    /// a 12px inset and a 10px rhythm -- the 12px Search icon with
-    /// the 6x8 / 12px field, a 1px 8% rule under the search block,
-    /// and the SearchX no-match card with the query echo.
+    /// Visual parity ST-06 (#359): the settings sidebar keeps the iced left rail -- a black-50%
+    /// panel with an 8px left radius, a 12px inset and a 10px rhythm -- the 12px Search icon with
+    /// the 6x8 / 12px field, a 1px 8% rule under the search block, and the SearchX no-match card
+    /// with the query echo.
     #[gpui_kit::test]
     fn root_dialog_sidebar_keeps_legacy_panel_search_and_empty_state(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -2221,8 +2121,8 @@ mod tests {
         );
     }
 
-    /// ST-06 (#359): the legacy no-match copy echoes the query in
-    /// curly quotes and lists the searchable setting families.
+    /// ST-06 (#359): the legacy no-match copy echoes the query in curly quotes and lists the
+    /// searchable setting families.
     #[test]
     fn empty_state_echoes_the_query_and_lists_examples() {
         assert_eq!(
@@ -2242,9 +2142,8 @@ mod tests {
         }
     }
 
-    /// Visual parity ST-07: every tab draws its fields inside the
-    /// legacy card primitive -- a surface with the accent 14px
-    /// header icon, the 10px inset, a 13px title and a 11px muted
+    /// Visual parity ST-07: every tab draws its fields inside the legacy card primitive -- a
+    /// surface with the accent 14px header icon, the 10px inset, a 13px title and a 11px muted
     /// subtitle -- instead of bare gap columns.
     #[gpui_kit::test]
     fn every_tab_draws_the_legacy_settings_card_primitive(cx: &mut TestAppContext) {
@@ -2317,12 +2216,10 @@ mod tests {
         }
     }
 
-    /// Visual parity ST-08: the field-bearing tabs keep Iced's form
-    /// spine -- a fixed 160px label column, an 8px gap and the control
-    /// on the same vertical center line -- with a 12px label over an
-    /// 11px helper. The port had stacked labels above full-width
-    /// controls (or floated a 176px control to the right edge), so
-    /// the spine was lost and the cards grew taller.
+    /// Visual parity ST-08: the field-bearing tabs keep Iced's form spine -- a fixed 160px label
+    /// column, an 8px gap and the control on the same vertical center line -- with a 12px label
+    /// over an 11px helper. The port had stacked labels above full-width controls (or floated a
+    /// 176px control to the right edge), so the spine was lost and the cards grew taller.
     #[gpui_kit::test]
     fn form_rows_keep_the_legacy_label_spine(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -2430,9 +2327,8 @@ mod tests {
         }
     }
 
-    /// ST-04: the selected row swaps its bar and icon to the accent
-    /// color, its label to white and its resting fill to 9% white;
-    /// idle rows are muted with no resting fill (hover is 6%).
+    /// ST-04: the selected row swaps its bar and icon to the accent color, its label to white and
+    /// its resting fill to 9% white; idle rows are muted with no resting fill (hover is 6%).
     #[test]
     fn tab_row_colors_follow_the_legacy_selection_language() {
         let accent = crate::shell::theme::hsla([92, 190, 255, 255]);
@@ -2456,11 +2352,10 @@ mod tests {
         assert!(idle.selected_fill.is_none());
     }
 
-    /// Visual parity ST-05 (#444): every iced tab body sat in a
-    /// styled scrollable, so a long tab kept a visible scroll
-    /// affordance. The GPUI body keeps the retained per-tab
-    /// ScrollHandle but overlays the kit's vertical scrollbar on
-    /// the viewport, pinned while the content scrolls beneath it.
+    /// Visual parity ST-05 (#444): every iced tab body sat in a styled scrollable, so a long tab
+    /// kept a visible scroll affordance. The GPUI body keeps the retained per-tab ScrollHandle but
+    /// overlays the kit's vertical scrollbar on the viewport, pinned while the content scrolls
+    /// beneath it.
     #[gpui_kit::test]
     fn settings_body_overlays_a_vertical_scrollbar(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -2572,12 +2467,10 @@ mod tests {
         );
     }
 
-    /// Nested lifecycle (#117): Manage Models opens above
-    /// Settings from its sidebar button, focuses its search,
-    /// and programmatic close restores focus to that button
-    /// while Settings stays open below it (and still closes
-    /// normally afterwards, restoring focus to the invoking
-    /// Settings button with exactly one Closed event).
+    /// Nested lifecycle (#117): Manage Models opens above Settings from its sidebar button, focuses
+    /// its search, and programmatic close restores focus to that button while Settings stays open
+    /// below it (and still closes normally afterwards, restoring focus to the invoking Settings
+    /// button with exactly one Closed event).
     #[gpui_kit::test]
     fn root_dialog_manage_models_nested_open_close_restores_focus(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -2682,10 +2575,8 @@ mod tests {
         assert_eq!(host_events, vec![SettingsViewEvent::Closed]);
     }
 
-    /// ST-13: the General tab's Setup Wizard replay resets the
-    /// stored completion flag and forwards as
-    /// `OnboardingReplay`, so the shell can restart the wizard
-    /// and the gate can host it again.
+    /// ST-13: the General tab's Setup Wizard replay resets the stored completion flag and forwards
+    /// as `OnboardingReplay`, so the shell can restart the wizard and the gate can host it again.
     #[gpui_kit::test]
     fn setup_wizard_replay_forwards_from_general_tab(cx: &mut TestAppContext) {
         use std::cell::Cell;

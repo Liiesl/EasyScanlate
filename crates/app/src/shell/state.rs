@@ -1,23 +1,21 @@
 //! View state owned by the application shell.
 //!
-//! The shell is a thin composition layer (guide: coding-guides.md,
-//! Architecture): it owns which placeholder feature view is active, but no
-//! feature logic. Feature state lives in the feature views that replace
-//! these placeholders in later Phase 1+ issues. This module is deliberately
-//! context-free so the switching rules are unit-testable as pure data; the
-//! owning `AppShell` entity receives the `Context` and is responsible for
-//! notifying exactly once when [`ShellState::set_active_view`] reports a
-//! change.
+//! The shell is a thin composition layer (guide: coding-guides.md, Architecture): it owns which
+//! placeholder feature view is active, but no feature logic. Feature state lives in the feature
+//! views that replace these placeholders in later Phase 1+ issues. This module is deliberately
+//! context-free so the switching rules are unit-testable as pure data; the owning `AppShell` entity
+//! receives the `Context` and is responsible for notifying exactly once when
+//! [`ShellState::set_active_view`] reports a change.
 
 /// The placeholder feature view currently hosted by the shell.
 ///
-/// Render dispatch in `shell/mod.rs` matches on this enum; later issues
-/// replace each placeholder with the real feature view (onboarding gate,
-/// Home, project editor) without changing the shell's switching methods.
+/// Render dispatch in `shell/mod.rs` matches on this enum; later issues replace each placeholder
+/// with the real feature view (onboarding gate, Home, project editor) without changing the shell's
+/// switching methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ActiveView {
-    /// First-run onboarding gate. Default until a later issue reads the
-    /// persisted onboarding state from settings (plan section 4.1).
+    /// First-run onboarding gate. Default until a later issue reads the persisted onboarding state
+    /// from settings (plan section 4.1).
     #[default]
     Onboarding,
     /// Home: project list / recent projects placeholder.
@@ -48,9 +46,8 @@ impl ActiveView {
     }
 }
 
-/// Retained shell state: which view is active. Kept separate from the
-/// `AppShell` entity so the transition rules stay pure; the entity owns the
-/// context and the notify.
+/// Retained shell state: which view is active. Kept separate from the `AppShell` entity so the
+/// transition rules stay pure; the entity owns the context and the notify.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct ShellState {
     active_view: ActiveView,
@@ -65,9 +62,8 @@ impl ShellState {
         self.active_view
     }
 
-    /// Switch the active view. Returns `true` when the view changed (the
-    /// owner must notify once) and `false` for a same-view no-op, so a
-    /// redundant switch never schedules a spurious render.
+    /// Switch the active view. Returns `true` when the view changed (the owner must notify once)
+    /// and `false` for a same-view no-op, so a redundant switch never schedules a spurious render.
     pub(crate) fn set_active_view(&mut self, view: ActiveView) -> bool {
         if self.active_view == view {
             return false;

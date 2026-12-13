@@ -1,25 +1,18 @@
-//! Shell-shared color library entity (issue #128, plan
-//! sections 4.1/8.7): the single `Entity<ColorLibrary>`
-//! holding the picker swatch sets, recents, and active
-//! set for the whole application.
+//! Shell-shared color library entity (issue #128, plan sections 4.1/8.7): the single
+//! `Entity<ColorLibrary>` holding the picker swatch sets, recents, and active set for the whole
+//! application.
 //!
-//! Ownership (plan 4.1): presets stay in the settings
-//! store, but swatches/recents/active-set live in ONE
-//! shell-owned entity — type defined here in the project
-//! feature, obtained through [`ColorLibrary::shared`]
-//! (a GPUI global holding the one handle, created on
-//! first use so every editor/tab clones the same entity
-//! and never a per-editor copy). Loaded from
-//! `color_library.json` at boot (the settings crate DTO)
-//! and saved on every change, shared across tabs
-//! exactly as the legacy app-level fields were.
+//! Ownership (plan 4.1): presets stay in the settings store, but swatches/recents/active-set live
+//! in ONE shell-owned entity — type defined here in the project feature, obtained through
+//! [`ColorLibrary::shared`] (a GPUI global holding the one handle, created on first use so every
+//! editor/tab clones the same entity and never a per-editor copy). Loaded from `color_library.json`
+//! at boot (the settings crate DTO) and saved on every change, shared across tabs exactly as the
+//! legacy app-level fields were.
 //!
-//! The persisted shape is the settings crate's
-//! `StoredLibrary` (plain `[u8; 4]` RGBA DTOs, sanitized
-//! on load/save there); this module only adapts it to
-//! the picker's [`PickedColor`] value and owns the
-//! mutation + persistence policy. No widget or toolkit
-//! color type crosses into the settings/model crates.
+//! The persisted shape is the settings crate's `StoredLibrary` (plain `[u8; 4]` RGBA DTOs,
+//! sanitized on load/save there); this module only adapts it to the picker's [`PickedColor`] value
+//! and owns the mutation + persistence policy. No widget or toolkit color type crosses into the
+//! settings/model crates.
 
 use std::path::PathBuf;
 
@@ -29,12 +22,10 @@ use easyscanlate_settings::color_library::{
 };
 use gpui_kit::*;
 
-/// One color value as picked/stored in the library:
-/// a solid RGBA, or a two-stop gradient. The gradient
-/// angle is deliberately not part of the library value
-/// (the settings DTO never stored it — legacy parity):
-/// applying a gradient swatch keeps the field's current
-/// angle, and only the two stop colors round-trip.
+/// One color value as picked/stored in the library: a solid RGBA, or a two-stop gradient. The
+/// gradient angle is deliberately not part of the library value (the settings DTO never stored it —
+/// legacy parity): applying a gradient swatch keeps the field's current angle, and only the two
+/// stop colors round-trip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PickedColor {
     Solid([u8; 4]),
@@ -61,13 +52,10 @@ impl PickedColor {
         }
     }
 
-    /// Adapter from the persisted DTO. Gradients that are
-    /// not exactly two stops are dropped (the legacy
-    /// `ui/src/color.rs` adapter parity: the settings DTO
-    /// layer keeps malformed gradients, this picker-side
-    /// conversion is the single place that rejects them).
-    /// Stop offsets are ignored beyond arity — the domain
-    /// `EntryStyle` gradient is two colors plus an angle.
+    /// Adapter from the persisted DTO. Gradients that are not exactly two stops are dropped (the
+    /// legacy `ui/src/color.rs` adapter parity: the settings DTO layer keeps malformed gradients,
+    /// this picker-side conversion is the single place that rejects them). Stop offsets are ignored
+    /// beyond arity — the domain `EntryStyle` gradient is two colors plus an angle.
     pub(crate) fn from_stored(picked: &StoredPicked) -> Option<Self> {
         match picked {
             StoredPicked::Solid { rgba } => Some(PickedColor::Solid(*rgba)),
@@ -82,23 +70,22 @@ impl PickedColor {
     }
 }
 
-/// GPUI-global holder for the one shared library handle
-/// (plan 4.1: instantiated once, cloned everywhere).
+/// GPUI-global holder for the one shared library handle (plan 4.1: instantiated once, cloned
+/// everywhere).
 struct SharedColorLibrary(Entity<ColorLibrary>);
 
 impl Global for SharedColorLibrary {}
 
-/// Retained swatch sets + recents + active set, backed
-/// by the settings store's `StoredLibrary` DTO and
-/// persisted to `color_library.json` on every change.
+/// Retained swatch sets + recents + active set, backed by the settings store's `StoredLibrary` DTO
+/// and persisted to `color_library.json` on every change.
 pub(crate) struct ColorLibrary {
     stored: StoredLibrary,
     path: PathBuf,
 }
 
 impl ColorLibrary {
-    /// Load the library from the default path (missing
-    /// or corrupt file yields the sanitized default).
+    /// Load the library from the default path (missing or corrupt file yields the sanitized
+    /// default).
     pub(crate) fn new() -> Self {
         Self {
             stored: load(),
@@ -106,11 +93,9 @@ impl ColorLibrary {
         }
     }
 
-    /// Build from an explicit snapshot + file path
-    /// (tests; production goes through [`Self::shared`]).
-    /// The snapshot is sanitized so the invariants the
-    /// picker relies on (non-empty sets, clamped active
-    /// tab, capped lists) always hold.
+    /// Build from an explicit snapshot + file path (tests; production goes through
+    /// [`Self::shared`]). The snapshot is sanitized so the invariants the picker relies on
+    /// (non-empty sets, clamped active tab, capped lists) always hold.
     #[cfg(test)]
     pub(crate) fn with_stored(stored: StoredLibrary, path: PathBuf) -> Self {
         Self {
@@ -119,11 +104,9 @@ impl ColorLibrary {
         }
     }
 
-    /// The one application-wide library handle: returns
-    /// the GPUI-global entity, creating (and loading) it
-    /// on first use. Every `ProjectEditor`/`StylingPanel`
-    /// clones this handle — never a per-editor copy — so
-    /// swatches and recents are shared across tabs.
+    /// The one application-wide library handle: returns the GPUI-global entity, creating (and
+    /// loading) it on first use. Every `ProjectEditor`/`StylingPanel` clones this handle — never a
+    /// per-editor copy — so swatches and recents are shared across tabs.
     pub(crate) fn shared(cx: &mut App) -> Entity<Self> {
         if let Some(shared) = cx.try_global::<SharedColorLibrary>() {
             return shared.0.clone();
@@ -138,12 +121,10 @@ impl ColorLibrary {
         &self.stored
     }
 
-    /// Record `picked` as the most recent color:
-    /// deduped (an existing equal entry moves to the
-    /// front), newest first, capped at `MAX_RECENT`.
-    /// Returns whether the list changed. Pure mutation —
-    /// the owning caller persists + notifies (see the
-    /// picker entity in `panels/styling/color_field.rs`).
+    /// Record `picked` as the most recent color: deduped (an existing equal entry moves to the
+    /// front), newest first, capped at `MAX_RECENT`. Returns whether the list changed. Pure
+    /// mutation — the owning caller persists + notifies (see the picker entity in
+    /// `panels/styling/color_field.rs`).
     pub(crate) fn record_recent(&mut self, picked: PickedColor) -> bool {
         let stored = picked.to_stored();
         if self.stored.recents.first() == Some(&stored) {
@@ -155,10 +136,9 @@ impl ColorLibrary {
         true
     }
 
-    /// Add `picked` to the front of the active swatch
-    /// set (newest first), deduped and capped at
-    /// `MAX_SWATCHES_PER_SET` (the oldest swatch drops
-    /// off the end). Returns whether the set changed.
+    /// Add `picked` to the front of the active swatch set (newest first), deduped and capped at
+    /// `MAX_SWATCHES_PER_SET` (the oldest swatch drops off the end). Returns whether the set
+    /// changed.
     pub(crate) fn add_to_active_set(&mut self, picked: PickedColor) -> bool {
         let stored = picked.to_stored();
         let active = self
@@ -176,8 +156,7 @@ impl ColorLibrary {
         true
     }
 
-    /// Select the active swatch set, clamped to the
-    /// available sets. Returns whether it changed.
+    /// Select the active swatch set, clamped to the available sets. Returns whether it changed.
     pub(crate) fn set_active_tab(&mut self, index: usize) -> bool {
         let index = index.min(self.stored.sets.len().saturating_sub(1));
         if index == self.stored.active_tab {
@@ -187,10 +166,9 @@ impl ColorLibrary {
         true
     }
 
-    /// Create a new empty swatch set named `name` and
-    /// select it (iced `add_swatch_set` parity): the name
-    /// is trimmed and a blank one is ignored, leaving the
-    /// library untouched. Returns whether a set was added.
+    /// Create a new empty swatch set named `name` and select it (iced `add_swatch_set` parity): the
+    /// name is trimmed and a blank one is ignored, leaving the library untouched. Returns whether a
+    /// set was added.
     pub(crate) fn add_set(&mut self, name: &str) -> bool {
         let name = name.trim();
         if name.is_empty() {
@@ -204,12 +182,10 @@ impl ColorLibrary {
         true
     }
 
-    /// Remove the swatch set at `index`, refusing the last
-    /// remaining set (iced `swatch_remove_index`: a single
-    /// real tab cannot be closed). The active tab follows
-    /// iced exactly: the removed index clamped to the new
-    /// last set, not the previously active set. Returns
-    /// whether a set was removed.
+    /// Remove the swatch set at `index`, refusing the last remaining set (iced
+    /// `swatch_remove_index`: a single real tab cannot be closed). The active tab follows iced
+    /// exactly: the removed index clamped to the new last set, not the previously active set.
+    /// Returns whether a set was removed.
     pub(crate) fn remove_set(&mut self, index: usize) -> bool {
         if self.stored.sets.len() <= 1 || index >= self.stored.sets.len() {
             return false;
@@ -219,11 +195,9 @@ impl ColorLibrary {
         true
     }
 
-    /// Persist the current snapshot (sanitized) to the
-    /// library file, creating parent directories.
-    /// Best-effort, matching the styling panel's preset
-    /// persistence precedent: a failed write keeps the
-    /// in-memory library and is dropped here.
+    /// Persist the current snapshot (sanitized) to the library file, creating parent directories.
+    /// Best-effort, matching the styling panel's preset persistence precedent: a failed write keeps
+    /// the in-memory library and is dropped here.
     pub(crate) fn persist(&self) {
         let _ = save_to(&self.path, &self.stored);
     }

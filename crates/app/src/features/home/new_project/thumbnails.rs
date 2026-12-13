@@ -1,23 +1,17 @@
-//! Dialog-local thumbnails for the New Project dialog
-//! (issue #107, plan section 8.4).
+//! Dialog-local thumbnails for the New Project dialog (issue #107, plan section 8.4).
 //!
-//! Pipeline: dialog.set_image_paths starts a decode generation
-//! here; spawn_decode runs the pure page-decode decode_cover on
-//! the background executor (96x128 cover crop, legacy parity
-//! with spawn_thumbs in the Iced UI) and the foreground
-//! completion converts each DecodedPage into a dialog-local
-//! Arc<RenderImage>. There is deliberately no dependency on the
-//! project PageCache entity and no Home thumbnail cache: the
-//! strip lives and dies with the dialog entity.
+//! Pipeline: dialog.set_image_paths starts a decode generation here; spawn_decode runs the pure
+//! page-decode decode_cover on the background executor (96x128 cover crop, legacy parity with
+//! spawn_thumbs in the Iced UI) and the foreground completion converts each DecodedPage into a
+//! dialog-local Arc<RenderImage>. There is deliberately no dependency on the project PageCache
+//! entity and no Home thumbnail cache: the strip lives and dies with the dialog entity.
 //!
-//! Only the first MAX_THUMBS_SHOWN candidates are decoded
-//! (legacy parity: the strip showed 8). Pending and failed
-//! entries render as placeholder boxes so the strip shape is
-//! stable while decodes are in flight; a trailing "+N" counts
-//! candidates beyond the shown window.
+//! Only the first MAX_THUMBS_SHOWN candidates are decoded (legacy parity: the strip showed 8).
+//! Pending and failed entries render as placeholder boxes so the strip shape is stable while
+//! decodes are in flight; a trailing "+N" counts candidates beyond the shown window.
 //!
-//! Results carry the strip generation; stale completions are
-//! rejected rather than overwriting newer images.
+//! Results carry the strip generation; stale completions are rejected rather than overwriting newer
+//! images.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,18 +37,16 @@ pub(crate) const THUMB_DISPLAY_HEIGHT: f32 = 64.0;
 /// How many candidate images get a decoded thumbnail.
 pub(crate) const MAX_THUMBS_SHOWN: usize = 8;
 
-/// Debug selector prefix of one strip cell; the NP-02 test reads
-/// the first and last cells to assert the strip's 48px geometry
-/// survives the card width.
+/// Debug selector prefix of one strip cell; the NP-02 test reads the first and last cells to assert
+/// the strip's 48px geometry survives the card width.
 pub(crate) const THUMB_CELL_SELECTOR_PREFIX: &str = "new-project-thumb-";
 
-/// Debug selector of the trailing "+N" chip, so the strip test can
-/// assert the overflow label still follows the fixed cells.
+/// Debug selector of the trailing "+N" chip, so the strip test can assert the overflow label still
+/// follows the fixed cells.
 pub(crate) const THUMB_OVERFLOW_SELECTOR: &str = "new-project-thumb-overflow";
 
-/// One strip entry: the decode outcome. image is None while
-/// pending or after a failed decode; the failed flag
-/// distinguishes the two for tests/diagnostics.
+/// One strip entry: the decode outcome. image is None while pending or after a failed decode; the
+/// failed flag distinguishes the two for tests/diagnostics.
 #[derive(Clone)]
 pub(crate) struct ThumbnailEntry {
     pub(crate) image: Option<Arc<RenderImage>>,
@@ -71,9 +63,8 @@ pub(crate) struct ThumbnailStrip {
 }
 
 impl ThumbnailStrip {
-    /// Begin a new strip for `paths`: resets entries to pending
-    /// placeholders for the first MAX_THUMBS_SHOWN candidates
-    /// and returns the new generation.
+    /// Begin a new strip for `paths`: resets entries to pending placeholders for the first
+    /// MAX_THUMBS_SHOWN candidates and returns the new generation.
     pub(crate) fn begin(&mut self, paths: &[PathBuf]) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.total = paths.len();
@@ -111,8 +102,8 @@ impl ThumbnailStrip {
         self.total.saturating_sub(self.entries.len())
     }
 
-    /// Apply background decode results aligned with entries.
-    /// Returns false (no change) for a stale generation.
+    /// Apply background decode results aligned with entries. Returns false (no change) for a stale
+    /// generation.
     pub(crate) fn apply_decoded(
         &mut self,
         generation: u64,
@@ -136,17 +127,13 @@ impl ThumbnailStrip {
         true
     }
 
-    /// Render the strip row: thumbnail cells (image or
-    /// placeholder), then "+N" when candidates exceed the cap.
-    /// Rendering clones Arc handles only; no decode or paint
-    /// work happens here.
+    /// Render the strip row: thumbnail cells (image or placeholder), then "+N" when candidates
+    /// exceed the cap. Rendering clones Arc handles only; no decode or paint work happens here.
     ///
-    /// Cells keep Iced's fixed 48x64 geometry (ui/src/new_project.rs:
-    /// 25-26,318-368): the kit caps the dialog at viewport - 32px, so
-    /// a narrow window can squeeze the card below the strip's width.
-    /// The cells and the "+N" chip are therefore flex-shrink: 0; a
-    /// squeezed card clips the overflowing strip instead of
-    /// compressing the thumbnails.
+    /// Cells keep Iced's fixed 48x64 geometry (ui/src/new_project.rs: 25-26,318-368): the kit caps
+    /// the dialog at viewport - 32px, so a narrow window can squeeze the card below the strip's
+    /// width. The cells and the "+N" chip are therefore flex-shrink: 0; a squeezed card clips the
+    /// overflowing strip instead of compressing the thumbnails.
     pub(crate) fn render(&self, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
         let mut row = div().flex().items_center().gap_2();
@@ -186,18 +173,16 @@ impl ThumbnailStrip {
     }
 }
 
-/// Convert a decoded page into a GPU-ready render image.
-/// Pure buffer ownership transfer plus the RGBA -> BGRA swap the
-/// `RenderImage` format requires (the aurora raster precedent).
+/// Convert a decoded page into a GPU-ready render image. Pure buffer ownership transfer plus the
+/// RGBA -> BGRA swap the `RenderImage` format requires (the aurora raster precedent).
 pub(crate) fn render_image(page: DecodedPage) -> Option<Arc<RenderImage>> {
     let buffer = crate::bgra::image_from_rgba(page.width(), page.height(), page.into_rgba())?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
-/// Decode the first MAX_THUMBS_SHOWN paths on the background
-/// executor. Returns one aligned result per path: Some(page)
-/// on success, None on any decode failure (the strip keeps a
-/// placeholder for failures, legacy parity).
+/// Decode the first MAX_THUMBS_SHOWN paths on the background executor. Returns one aligned result
+/// per path: Some(page) on success, None on any decode failure (the strip keeps a placeholder for
+/// failures, legacy parity).
 pub(crate) fn decode_thumbnails(paths: &[PathBuf]) -> Vec<Option<DecodedPage>> {
     paths
         .iter()
@@ -208,9 +193,8 @@ pub(crate) fn decode_thumbnails(paths: &[PathBuf]) -> Vec<Option<DecodedPage>> {
         .collect()
 }
 
-/// Start thumbnail decoding for the dialog's current candidate
-/// images. Called from dialog.set_image_paths so every intake
-/// route (picker, paste, drop) syncs the strip exactly once.
+/// Start thumbnail decoding for the dialog's current candidate images. Called from
+/// dialog.set_image_paths so every intake route (picker, paste, drop) syncs the strip exactly once.
 /// Replacing the retained task cancels the previous decode.
 pub(crate) fn spawn_decode(dialog: &mut NewProjectDialog, cx: &mut Context<NewProjectDialog>) {
     let all_paths: Vec<PathBuf> = dialog.image_paths().to_vec();

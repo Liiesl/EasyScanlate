@@ -1,26 +1,21 @@
-//! Home sidebar: Recent navigation plus the collapsible Series group
-//! (issue #104, plan section 8.4).
+//! Home sidebar: Recent navigation plus the collapsible Series group (issue
+//! #104, plan section 8.4).
 //!
-//! Rendered as the legacy Iced panel: a rounded, translucent slate card
-//! inset from the window edge, with a Recent nav pill, the collapsible
-//! Series group (chevron before the label, series names below), and the
-//! footer action stack (New Project, then Open Project + settings).
-//! The kit `Sidebar` is deliberately not used here: its own padding,
-//! group headers and footer placement cannot reproduce the legacy card
-//! without fighting the component's internal layout.
+//! Rendered as the legacy Iced panel: a rounded, translucent slate card inset from the window edge,
+//! with a Recent nav pill, the collapsible Series group (chevron before the label, series names
+//! below), and the footer action stack (New Project, then Open Project + settings). The kit
+//! `Sidebar` is deliberately not used here: its own padding, group headers and footer placement
+//! cannot reproduce the legacy card without fighting the component's internal layout.
 //!
-//! Stable identity: the Recent item and every series item carry a
-//! domain id (`RECENT_ITEM_ID`, `series_item_id(name)`) instead of a
-//! position, so focus and tests stay on the same filter when a refresh
-//! inserts or reorders series. The series id derives from the name -
-//! the series' identity in the settings index - never a label
-//! translation or a row index (guide: "Stable identity").
+//! Stable identity: the Recent item and every series item carry a domain id (`RECENT_ITEM_ID`,
+//! `series_item_id(name)`) instead of a position, so focus and tests stay on the same filter when a
+//! refresh inserts or reorders series. The series id derives from the name - the series' identity
+//! in the settings index - never a label translation or a row index (guide: "Stable identity").
 //!
-//! This is a `RenderOnce` value: HomeView owns the selection and the
-//! collapse flag, passes the current snapshot-derived lists plus
-//! intent handlers in, and discards the value after the frame. The
-//! handlers report intent only (`on_select_recent`, and so on); they
-//! own no second copy of the selection (guide: controlled values).
+//! This is a `RenderOnce` value: HomeView owns the selection and the collapse flag, passes the
+//! current snapshot-derived lists plus intent handlers in, and discards the value after the frame.
+//! The handlers report intent only (`on_select_recent`, and so on); they own no second copy of the
+//! selection (guide: controlled values).
 
 use std::rc::Rc;
 
@@ -36,29 +31,25 @@ use crate::shell::theme::{
 
 /// Stable id of the sidebar card.
 pub(crate) const SIDEBAR_ID: &str = "home-sidebar";
-/// Stable visual-gate selectors for the nav scroll viewport and its
-/// scrollbar overlay (HM-05, #338). Iced wrapped the nav in an
-/// embedded scrollable, so the column kept a visible bar.
+/// Stable visual-gate selectors for the nav scroll viewport and its scrollbar overlay (HM-05,
+/// #338). Iced wrapped the nav in an embedded scrollable, so the column kept a visible bar.
 pub(crate) const SIDEBAR_NAV_SELECTOR: &str = "home-sidebar-nav";
 pub(crate) const SIDEBAR_SCROLLBAR_SELECTOR: &str = "home-sidebar-scrollbar";
 /// Stable id of the Recent filter item.
 pub(crate) const RECENT_ITEM_ID: &str = "home-nav-recent";
 /// Stable id of the Series group toggle row.
 pub(crate) const SERIES_TOGGLE_ID: &str = "home-series-toggle";
-/// Stable visual-gate selector for a series navigation row. The row's
-/// element id stays name-derived (`series_item_id`); this fixed
-/// selector exists only for layout assertions.
+/// Stable visual-gate selector for a series navigation row. The row's element id stays name-derived
+/// (`series_item_id`); this fixed selector exists only for layout assertions.
 pub(crate) const SERIES_ITEM_SELECTOR: &str = "home-series-item";
-/// Stable visual-gate selector for the Recent nav label, so the
-/// HM-04 gate can measure the nav row's 10px padding.
+/// Stable visual-gate selector for the Recent nav label, so the HM-04 gate can measure the nav
+/// row's 10px padding.
 pub(crate) const RECENT_LABEL_SELECTOR: &str = "home-nav-recent-label";
-/// Stable visual-gate selector for the Series group header's
-/// icon+label content row, so the HM-04 gate can measure the
-/// header's 8px padding.
+/// Stable visual-gate selector for the Series group header's icon+label content row, so the HM-04
+/// gate can measure the header's 8px padding.
 pub(crate) const SERIES_HEADER_CONTENT_SELECTOR: &str = "home-series-header-content";
-/// Stable id of the footer New Project button. Same id the P1-08
-/// Home placeholder used, so the control keeps its identity when
-/// the placeholder is replaced by this view.
+/// Stable id of the footer New Project button. Same id the P1-08 Home placeholder used, so the
+/// control keeps its identity when the placeholder is replaced by this view.
 pub(crate) const NEW_PROJECT_BUTTON_ID: &str = "home-new-project";
 /// New Project button label (legacy wording).
 pub(crate) const NEW_PROJECT_LABEL: &str = "New Project";
@@ -69,20 +60,18 @@ pub(crate) const OPEN_PROJECT_LABEL: &str = "Open Project";
 /// Stable id of the footer settings (gear) button.
 pub(crate) const SETTINGS_BUTTON_ID: &str = "home-settings";
 
-/// Sidebar width / card geometry, matching the legacy Iced values
-/// (all `scale::s`, so rems: the card widens with `ui_font_size`
-/// instead of squeezing zoomed text into a fixed 200px column).
+/// Sidebar width / card geometry, matching the legacy Iced values (all `scale::s`, so rems: the
+/// card widens with `ui_font_size` instead of squeezing zoomed text into a fixed 200px column).
 const SIDEBAR_WIDTH: Rems = design_rems(200.);
 const PANEL_RADIUS: Rems = design_rems(12.);
 const PANEL_PADDING: Rems = design_rems(12.);
 const NAV_GAP: Rems = design_rems(4.);
 const NAV_ITEM_RADIUS: Rems = design_rems(4.);
-/// Nav item padding: Iced's `nav_button` pads all four sides by 10
-/// (`ui/src/home.rs:125`); the port kept 10 horizontally but only 8
-/// vertically (HM-04).
+/// Nav item padding: Iced's `nav_button` pads all four sides by 10 (`ui/src/home.rs:125`); the port
+/// kept 10 horizontally but only 8 vertically (HM-04).
 const NAV_ITEM_PADDING: Rems = design_rems(10.);
-/// Series group header padding: Iced pads all four sides by 8
-/// (`ui/src/home.rs:438`); the port kept 8/6 (HM-04).
+/// Series group header padding: Iced pads all four sides by 8 (`ui/src/home.rs:438`); the port kept
+/// 8/6 (HM-04).
 const GROUP_HEADER_PADDING: Rems = design_rems(8.);
 const NAV_TEXT_SIZE: Rems = design_rems(13.);
 const FOOTER_GAP: Rems = design_rems(8.);
@@ -90,14 +79,14 @@ const FOOTER_BUTTON_RADIUS: Rems = design_rems(4.);
 const FOOTER_BUTTON_PADDING: Rems = design_rems(12.);
 const GEAR_BUTTON_SIZE: Rems = design_rems(36.);
 
-/// Stable navigation id for one series filter, derived from the
-/// series name (its identity in the settings index).
+/// Stable navigation id for one series filter, derived from the series name (its identity in the
+/// settings index).
 pub(crate) fn series_item_id(name: &str) -> SharedString {
     SharedString::from(format!("home-series:{name}"))
 }
 
-/// Recent item label with the tracked count, legacy parity:
-/// `Recent (3)` when projects exist, bare `Recent` otherwise.
+/// Recent item label with the tracked count, legacy parity: `Recent (3)` when projects exist, bare
+/// `Recent` otherwise.
 pub(crate) fn recent_label(recent_count: usize) -> SharedString {
     if recent_count > 0 {
         SharedString::from(format!("Recent ({recent_count})"))
@@ -109,8 +98,8 @@ pub(crate) fn recent_label(recent_count: usize) -> SharedString {
 /// Intent handler for a plain sidebar click (Recent, toggle, footer).
 pub(crate) type SidebarClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// Home sidebar value: snapshot-derived lists and selection in,
-/// intent handlers out. See the module docs for ownership.
+/// Home sidebar value: snapshot-derived lists and selection in, intent handlers out. See the module
+/// docs for ownership.
 #[derive(IntoElement)]
 pub(crate) struct HomeSidebar {
     recent_count: usize,
@@ -160,8 +149,8 @@ impl HomeSidebar {
     }
 }
 
-/// One navigation row: padded, rounded, selected slate fill, hover
-/// lightening. The label owns no state; HomeView supplies the intent.
+/// One navigation row: padded, rounded, selected slate fill, hover lightening. The label owns no
+/// state; HomeView supplies the intent.
 fn nav_item(
     id: impl Into<ElementId>,
     label: SharedString,
@@ -204,9 +193,9 @@ fn nav_item(
     item.child(label_el)
 }
 
-/// Series group header: chevron then label, muted at rest and main text
-/// on hover (legacy `group_header_style`). Keyboard focus uses the same
-/// hover fill so the group is a visible focus stop.
+/// Series group header: chevron then label, muted at rest and main text on hover (legacy
+/// `group_header_style`). Keyboard focus uses the same hover fill so the group is a visible focus
+/// stop.
 fn series_header(collapsed: bool, focused: bool, handler: SidebarClickHandler) -> impl IntoElement {
     let icon = if collapsed {
         IconName::ChevronRight
@@ -246,11 +235,10 @@ fn series_header(collapsed: bool, focused: bool, handler: SidebarClickHandler) -
     header
 }
 
-/// Footer action: full-width panel button with an optional leading
-/// icon, matching the legacy panel button style. Iced's `button_style`
-/// rests on the panel PANEL_BG and only brightens on hover/press
-/// (`ui/src/panel/mod.rs:32-35`); painting the hover fill at rest left
-/// the whole CTA stack permanently lit (HM-02).
+/// Footer action: full-width panel button with an optional leading icon, matching the legacy panel
+/// button style. Iced's `button_style` rests on the panel PANEL_BG and only brightens on
+/// hover/press (`ui/src/panel/mod.rs:32-35`); painting the hover fill at rest left the whole CTA
+/// stack permanently lit (HM-02).
 fn footer_button(
     id: &'static str,
     label: SharedString,

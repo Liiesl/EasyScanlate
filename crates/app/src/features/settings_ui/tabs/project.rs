@@ -1,42 +1,32 @@
 //! Project settings tab (issue #261, plan section 8.5).
 //!
-//! The real body behind the Settings Project navigation tab:
-//! the current project's series assignment and target
-//! (selected) translation profile, ported from the legacy
-//! Settings Project card (`ui/src/settings.rs`,
-//! `project_cards`) and bound to the #121 `ProjectSettings`
+//! The real body behind the Settings Project navigation tab: the current project's series
+//! assignment and target (selected) translation profile, ported from the legacy Settings Project
+//! card (`ui/src/settings.rs`, `project_cards`) and bound to the #121 `ProjectSettings`
 //! snapshot/apply contract.
 //!
-//! Ownership: a retained entity like the other settings tab
-//! modules. The tab never owns project state - it holds the
-//! active project's `Entity<ProjectModel>` handle (the shell
-//! hands it to `SettingsView::set_project` before opening the
-//! dialog), the retained dropdown/Select/Input states, and the
-//! model subscriptions. Every commit snapshots the model through
-//! `ProjectSettings::from_model`, changes exactly one field,
-//! and applies through `ProjectSettings::apply_to_model`, so
-//! the model's own dirty + notify path remains the single
-//! writer (series via the wrapper's dirty+notify path,
-//! profile via the `ProfileSelected` event path).
+//! Ownership: a retained entity like the other settings tab modules. The tab never owns project
+//! state - it holds the active project's `Entity<ProjectModel>` handle (the shell hands it to
+//! `SettingsView::set_project` before opening the dialog), the retained dropdown/Select/Input
+//! states, and the model subscriptions. Every commit snapshots the model through
+//! `ProjectSettings::from_model`, changes exactly one field, and applies through
+//! `ProjectSettings::apply_to_model`, so the model's own dirty + notify path remains the single
+//! writer (series via the wrapper's dirty+notify path, profile via the `ProfileSelected` event
+//! path).
 //!
-//! Series control (visual parity ST-20, `ui/src/settings.rs:1310-1398`):
-//! the searchable dropdown offers "No series" (standalone) above a
-//! "Series" group carrying every known series from the settings series
-//! index plus the model's current series when it is not tracked yet.
-//! The legacy "+ New series" footer opens the inline field that mirrors
-//! the New Project picker (#108): blank and duplicate names surface an
-//! error and keep the field open, and a new name is applied to the model
-//! immediately. A series commit also retags the settings series index
-//! (legacy `assign_project_series`), so Home's sidebar reflects the
-//! assignment as soon as it is shown instead of waiting for the project
-//! save. Target profile: a Select over the project's profiles by stable
-//! `ProfileId`.
+//! Series control (visual parity ST-20, `ui/src/settings.rs:1310-1398`): the searchable dropdown
+//! offers "No series" (standalone) above a "Series" group carrying every known series from the
+//! settings series index plus the model's current series when it is not tracked yet. The legacy "+
+//! New series" footer opens the inline field that mirrors the New Project picker (#108): blank and
+//! duplicate names surface an error and keep the field open, and a new name is applied to the model
+//! immediately. A series commit also retags the settings series index (legacy
+//! `assign_project_series`), so Home's sidebar reflects the assignment as soon as it is shown
+//! instead of waiting for the project save. Target profile: a Select over the project's profiles by
+//! stable `ProfileId`.
 //!
-//! With no active project (the title-bar Settings button on
-//! Home) the tab renders the legacy empty state instead of
-//! disabled controls. Programmatic Select/Input writes emit no
-//! Confirm/commit events, so syncing from the model cannot loop
-//! back into a write.
+//! With no active project (the title-bar Settings button on Home) the tab renders the legacy empty
+//! state instead of disabled controls. Programmatic Select/Input writes emit no Confirm/commit
+//! events, so syncing from the model cannot loop back into a write.
 
 use std::rc::Rc;
 
@@ -63,10 +53,9 @@ use crate::shell::theme::{TEXT_LABEL, design_rems};
 
 /// Tab heading (navigation label, legacy wording).
 pub(crate) const PROJECT_TAB_TITLE: &str = "Project";
-/// Field descriptor owned by this tab (#356): the legacy
-/// Project card is a single search unit gated on these terms
-/// ('project_cards' in ui/src/settings.rs), so one descriptor
-/// carries the whole card into global search.
+/// Field descriptor owned by this tab (#356): the legacy Project card is a single search unit gated
+/// on these terms ('project_cards' in ui/src/settings.rs), so one descriptor carries the whole card
+/// into global search.
 pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[FieldDescriptor {
     id: "project_series",
     label: "Series",
@@ -96,9 +85,8 @@ const SERIES_GROUP_LABEL: &str = "Series";
 pub(crate) const PROJECT_TAB_SERIES_GROUP_SELECTOR: &str = "settings-project-series-group";
 /// Debug selector prefix of one dropdown option row.
 pub(crate) const PROJECT_TAB_SERIES_OPTION_PREFIX: &str = "settings-project-series-option:";
-/// Blank label of the standalone section's invisible header twin: a
-/// no-break space keeps the same line box as "Series" without
-/// repeating the label to assistive technology.
+/// Blank label of the standalone section's invisible header twin: a no-break space keeps the same
+/// line box as "Series" without repeating the label to assistive technology.
 const STANDALONE_HEADER_LABEL: &str = "\u{00A0}";
 /// Dropdown footer action that opens the inline creator.
 const CREATE_SERIES_LABEL: &str = "+ New series";
@@ -109,10 +97,9 @@ const SERIES_HELPER: &str =
 const NO_PROJECT_HELPER: &str =
     "Open or create a project first, then you can assign it to a series.";
 
-/// One series dropdown option: `None` = standalone ("No
-/// series"), `Some(name)` = a known series. Same shape as the
-/// New Project picker's option, local so this tab owns no
-/// dependency on the home feature.
+/// One series dropdown option: `None` = standalone ("No series"), `Some(name)` = a known series.
+/// Same shape as the New Project picker's option, local so this tab owns no dependency on the home
+/// feature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SeriesOption {
     name: Option<String>,
@@ -150,8 +137,8 @@ impl SearchableListItem for SeriesOption {
     }
 }
 
-/// One target-profile dropdown option: the profile's stable id
-/// plus its display name (the project results picker's shape).
+/// One target-profile dropdown option: the profile's stable id plus its display name (the project
+/// results picker's shape).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProfileOption {
     id: ProfileId,
@@ -170,8 +157,8 @@ impl SearchableListItem for ProfileOption {
     }
 }
 
-/// Distinct non-empty series names from the tracked index,
-/// first-seen order (the index is most-recent first).
+/// Distinct non-empty series names from the tracked index, first-seen order (the index is
+/// most-recent first).
 fn known_series_names() -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
     let mut names = Vec::new();
@@ -185,10 +172,9 @@ fn known_series_names() -> Vec<String> {
     names
 }
 
-/// Dropdown items: standalone first, then the known series,
-/// then the model's current series when the index does not
-/// know it yet (a name applied in this session enters the index
-/// only when the project is saved).
+/// Dropdown items: standalone first, then the known series, then the model's current series when
+/// the index does not know it yet (a name applied in this session enters the index only when the
+/// project is saved).
 fn series_options(available: &[String], current: Option<&str>) -> Vec<SeriesOption> {
     let mut items = Vec::with_capacity(available.len() + 2);
     items.push(SeriesOption::standalone());
@@ -203,9 +189,8 @@ fn series_options(available: &[String], current: Option<&str>) -> Vec<SeriesOpti
     items
 }
 
-/// Split the dropdown options into Iced's two sections: the
-/// standalone "No series" row and the known names under the "Series"
-/// label (`ui/src/settings.rs:1320-1346`).
+/// Split the dropdown options into Iced's two sections: the standalone "No series" row and the
+/// known names under the "Series" label (`ui/src/settings.rs:1320-1346`).
 fn series_parts(available: &[String], current: Option<&str>) -> (SeriesOption, Vec<SeriesOption>) {
     let mut options = series_options(available, current).into_iter();
     let standalone = options.next().unwrap_or_else(SeriesOption::standalone);
@@ -230,13 +215,11 @@ fn series_group_header(label: impl Into<SharedString>, cx: &App) -> Div {
         )
 }
 
-/// The series dropdown's two-section delegate (`ui/src/settings.rs:1320-1346`):
-/// section 0 carries the standalone "No series" row, section 1 the
-/// known names under Iced's "Series" separator/label. The kit measures
-/// one section-header height from section 0, so section 0's header is
-/// an invisible twin of the visible "Series" header: the measurement
-/// matches, but "No series" stays unlabeled. Sections stay stable
-/// while a search filters rows, so the label never moves to section 0.
+/// The series dropdown's two-section delegate (`ui/src/settings.rs:1320-1346`): section 0 carries
+/// the standalone "No series" row, section 1 the known names under Iced's "Series" separator/label.
+/// The kit measures one section-header height from section 0, so section 0's header is an invisible
+/// twin of the visible "Series" header: the measurement matches, but "No series" stays unlabeled.
+/// Sections stay stable while a search filters rows, so the label never moves to section 0.
 #[derive(Debug, Clone)]
 pub(crate) struct SeriesGroups {
     standalone: SeriesOption,
@@ -344,9 +327,8 @@ impl SearchableListDelegate for SeriesGroups {
 /// Retained state type of the series dropdown.
 pub(crate) type SeriesComboboxState = ComboboxState<SeriesGroups>;
 
-/// Writer behind a series commit: retags the settings series index
-/// (legacy `assign_project_series`) in production; tests inject a
-/// normalize-only seam so they never write the real index (the Home
+/// Writer behind a series commit: retags the settings series index (legacy `assign_project_series`)
+/// in production; tests inject a normalize-only seam so they never write the real index (the Home
 /// Series cell's seam, HM-01).
 type SeriesAssigner = Rc<dyn Fn(&str, Option<String>) -> Option<String>>;
 
@@ -365,43 +347,39 @@ fn profile_options(profiles: &Profiles) -> Vec<ProfileOption> {
         .collect()
 }
 
-/// Retained Project settings tab entity. Created once by
-/// SettingsView; the shell supplies the active project model
-/// through `set_project` before each opening.
+/// Retained Project settings tab entity. Created once by SettingsView; the shell supplies the
+/// active project model through `set_project` before each opening.
 pub(crate) struct ProjectTab {
-    /// The active project, or `None` on Home (no project).
-    /// Weak so a closed document tab's model is not kept alive
-    /// by this app-lifetime dialog entity.
+    /// The active project, or `None` on Home (no project). Weak so a closed document tab's model is
+    /// not kept alive by this app-lifetime dialog entity.
     model: Option<WeakEntity<ProjectModel>>,
     series_combobox: Entity<SeriesComboboxState>,
     profile_select: Entity<SelectState<Vec<ProfileOption>>>,
     /// Retained inline new-series name field.
     create_input: Entity<InputState>,
-    /// Series index writer behind a commit (settings service in
-    /// production; a normalize-only seam in tests).
+    /// Series index writer behind a commit (settings service in production; a normalize-only seam
+    /// in tests).
     series_assigner: SeriesAssigner,
-    /// Known series names from the settings index, refreshed
-    /// when the tab is pointed at a project and after a create.
+    /// Known series names from the settings index, refreshed when the tab is pointed at a project
+    /// and after a create.
     available_series: Vec<String>,
-    /// Snapshot keys for the drift guards (write only when the
-    /// underlying list or committed value actually differs).
+    /// Snapshot keys for the drift guards (write only when the underlying list or committed value
+    /// actually differs).
     synced_series: Vec<SeriesOption>,
     synced_profiles: Vec<ProfileOption>,
     creating: bool,
     create_error: Option<SharedString>,
-    /// Per-project subscription (the model observer); replaced
-    /// when `set_project` swaps the model.
+    /// Per-project subscription (the model observer); replaced when `set_project` swaps the model.
     model_subscriptions: Vec<Subscription>,
-    /// Control subscriptions (series Change, profile Confirm,
-    /// inline input events); retained for the entity's lifetime.
+    /// Control subscriptions (series Change, profile Confirm, inline input events); retained for
+    /// the entity's lifetime.
     _select_subscriptions: Vec<Subscription>,
     _input_subscription: Subscription,
 }
 
 impl ProjectTab {
-    /// Create the tab once. The series dropdown starts standalone
-    /// ("No series"), the profile Select empty; a project arrives
-    /// through `set_project`.
+    /// Create the tab once. The series dropdown starts standalone ("No series"), the profile Select
+    /// empty; a project arrives through `set_project`.
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let series_combobox: Entity<SeriesComboboxState> = cx.new(|cx| {
             ComboboxState::new(
@@ -469,11 +447,9 @@ impl ProjectTab {
         }
     }
 
-    /// Point the tab at the active project (`None` on Home),
-    /// refreshing the known series list and the retained
-    /// controls. Called by SettingsView before the dialog
-    /// opens; subscriptions from the previous project are
-    /// dropped here.
+    /// Point the tab at the active project (`None` on Home), refreshing the known series list and
+    /// the retained controls. Called by SettingsView before the dialog opens; subscriptions from
+    /// the previous project are dropped here.
     pub(crate) fn set_project(
         &mut self,
         model: Option<Entity<ProjectModel>>,
@@ -513,9 +489,8 @@ impl ProjectTab {
         &self.profile_select
     }
 
-    /// Apply one snapshot edit through the #121 contract: the
-    /// model stays the single writer and flips dirty only on a
-    /// real change.
+    /// Apply one snapshot edit through the #121 contract: the model stays the single writer and
+    /// flips dirty only on a real change.
     fn apply_settings(
         &mut self,
         cx: &mut Context<Self>,
@@ -535,10 +510,8 @@ impl ProjectTab {
         changed
     }
 
-    /// Series pick commit: normalize through the settings
-    /// service, apply, retag the series index, close the inline
-    /// creator, and keep the dropdown selection aligned with the
-    /// model.
+    /// Series pick commit: normalize through the settings service, apply, retag the series index,
+    /// close the inline creator, and keep the dropdown selection aligned with the model.
     pub(crate) fn select_series(
         &mut self,
         series: Option<String>,
@@ -555,11 +528,10 @@ impl ProjectTab {
         changed
     }
 
-    /// Legacy `assign_project_series` (`src/app/settings.rs`): a
-    /// committed series retags the settings series index right away,
-    /// so Home's sidebar shows the assignment on its next activation
-    /// instead of waiting for the project save. Untitled projects have
-    /// no index entry yet (legacy guarded on the path).
+    /// Legacy `assign_project_series` (`src/app/settings.rs`): a committed series retags the
+    /// settings series index right away, so Home's sidebar shows the assignment on its next
+    /// activation instead of waiting for the project save. Untitled projects have no index entry
+    /// yet (legacy guarded on the path).
     fn retag_series_index(&self, series: Option<String>, cx: &App) {
         let Some(model) = self.upgrade_model() else {
             return;
@@ -573,9 +545,8 @@ impl ProjectTab {
         }
     }
 
-    /// Target-profile pick commit. The #121 contract guards
-    /// against re-selecting the current id (which would flip
-    /// dirty spuriously).
+    /// Target-profile pick commit. The #121 contract guards against re-selecting the current id
+    /// (which would flip dirty spuriously).
     pub(crate) fn select_profile(
         &mut self,
         id: ProfileId,
@@ -588,8 +559,7 @@ impl ProjectTab {
         changed
     }
 
-    /// Open the inline new-series field with an empty draft
-    /// (legacy "+ New series"), then focus it.
+    /// Open the inline new-series field with an empty draft (legacy "+ New series"), then focus it.
     pub(crate) fn start_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.upgrade_model().is_none() || self.creating {
             return;
@@ -602,10 +572,9 @@ impl ProjectTab {
         self.focus_create_input(window, cx);
     }
 
-    /// Confirm the inline new-series name: normalize through
-    /// the settings service, then apply it to the model. A
-    /// blank or already-known name keeps the field open with an
-    /// error and does not touch the project.
+    /// Confirm the inline new-series name: normalize through the settings service, then apply it to
+    /// the model. A blank or already-known name keeps the field open with an error and does not
+    /// touch the project.
     pub(crate) fn confirm_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.creating {
             return;
@@ -636,8 +605,7 @@ impl ProjectTab {
         self.select_series(Some(name), window, cx);
     }
 
-    /// Cancel the inline create flow, keeping the current
-    /// selection.
+    /// Cancel the inline create flow, keeping the current selection.
     pub(crate) fn cancel_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.creating && self.create_error.is_none() {
             return;
@@ -646,8 +614,8 @@ impl ProjectTab {
         cx.notify();
     }
 
-    /// Exact-match membership among tracked and current names
-    /// (case significant, per the settings service).
+    /// Exact-match membership among tracked and current names (case significant, per the settings
+    /// service).
     fn is_known_series(&self, name: &str, cx: &App) -> bool {
         if self.available_series.iter().any(|known| known == name) {
             return true;
@@ -693,9 +661,8 @@ impl ProjectTab {
             .focus(window, cx);
     }
 
-    /// Rebuild the series items from the cached known names
-    /// plus the model's current series, preserving the
-    /// selection by value.
+    /// Rebuild the series items from the cached known names plus the model's current series,
+    /// preserving the selection by value.
     fn rebuild_series_items(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.upgrade_model();
         let current = model
@@ -723,10 +690,8 @@ impl ProjectTab {
         }
     }
 
-    /// Align the retained controls with the model by value
-    /// (profile list, series selection). Programmatic sets emit
-    /// no Confirm/commit events, so this cannot loop into a
-    /// write.
+    /// Align the retained controls with the model by value (profile list, series selection).
+    /// Programmatic sets emit no Confirm/commit events, so this cannot loop into a write.
     fn sync_from_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(model) = self.upgrade_model() else {
             return;
@@ -980,16 +945,15 @@ mod tests {
         dir
     }
 
-    /// Normalize-only series index seam: tests never write the real
-    /// settings index (the Home Series cell's pattern, HM-01).
+    /// Normalize-only series index seam: tests never write the real settings index (the Home Series
+    /// cell's pattern, HM-01).
     fn no_write_assigner() -> SeriesAssigner {
         Rc::new(|_path: &str, series: Option<String>| {
             easyscanlate_settings::series::normalize_series(series)
         })
     }
 
-    /// Click the center of a debug-selector target (the Home tests'
-    /// helper shape).
+    /// Click the center of a debug-selector target (the Home tests' helper shape).
     fn click(cx: &mut VisualTestContext, selector: &'static str) {
         let bounds = cx
             .debug_bounds(selector)
@@ -1004,8 +968,8 @@ mod tests {
         cx.update(|window, cx| window.render_frame(cx));
     }
 
-    /// One tab pointed at a saved project (optionally already in a
-    /// series), with the no-write index seam.
+    /// One tab pointed at a saved project (optionally already in a series), with the no-write index
+    /// seam.
     fn setup_tab<'a>(
         cx: &'a mut TestAppContext,
         series: Option<&str>,
@@ -1056,9 +1020,9 @@ mod tests {
         assert_eq!(blank.len(), 1, "blank current means standalone only");
     }
 
-    /// ST-20: the dropped Iced grouping is back -- the standalone
-    /// "No series" row is its own section, and the known names form
-    /// the "Series" section (the header the interaction test pins).
+    /// ST-20: the dropped Iced grouping is back -- the standalone "No series" row is its own
+    /// section, and the known names form the "Series" section (the header the interaction test
+    /// pins).
     #[test]
     fn series_parts_keep_standalone_and_named_sections_separate() {
         let (standalone, named) =
@@ -1098,9 +1062,8 @@ mod tests {
         assert_eq!(options[2].id, jp_id);
     }
 
-    /// Acceptance (CI): a series and target-profile change through
-    /// the tab handlers marks the model dirty, and both values
-    /// survive save -> load through the real `.mmtl` disk layer.
+    /// Acceptance (CI): a series and target-profile change through the tab handlers marks the model
+    /// dirty, and both values survive save -> load through the real `.mmtl` disk layer.
     #[gpui_kit::test]
     fn series_and_profile_changes_dirty_and_persist_across_save_reload(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -1174,9 +1137,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// ST-20: "No series" and the "+ New series" footer live inside
-    /// the dropdown, not beside the trigger, and the trigger fills
-    /// the legacy form row's control slot (no inline button eats its
+    /// ST-20: "No series" and the "+ New series" footer live inside the dropdown, not beside the
+    /// trigger, and the trigger fills the legacy form row's control slot (no inline button eats its
     /// width).
     #[gpui_kit::test]
     fn series_create_lives_in_the_dropdown_footer_and_the_trigger_fills_the_row(
@@ -1244,10 +1206,9 @@ mod tests {
         );
     }
 
-    /// ST-20: a series commit retags the settings series index right
-    /// away (legacy `assign_project_series`), so Home's sidebar sees
-    /// the assignment without waiting for the project save. Untitled
-    /// projects have no index row yet.
+    /// ST-20: a series commit retags the settings series index right away (legacy
+    /// `assign_project_series`), so Home's sidebar sees the assignment without waiting for the
+    /// project save. Untitled projects have no index row yet.
     #[gpui_kit::test]
     fn series_commit_retags_the_home_series_index(cx: &mut TestAppContext) {
         let (tab, _model, cx) = setup_tab(cx, None);
@@ -1301,9 +1262,8 @@ mod tests {
         );
     }
 
-    /// With no active project the tab draws the empty state
-    /// (no disabled controls), and pointing it at a model swaps
-    /// in the series and profile controls.
+    /// With no active project the tab draws the empty state (no disabled controls), and pointing it
+    /// at a model swaps in the series and profile controls.
     #[gpui_kit::test]
     fn empty_state_and_control_swap(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);

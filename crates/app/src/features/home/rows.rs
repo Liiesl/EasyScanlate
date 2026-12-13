@@ -1,31 +1,26 @@
 //! Project rows for the Home list (issue #104, plan section 8.4).
 //!
-//! Rows are `RenderOnce` values (guide: coding-guides "Use RenderOnce
-//! for value-like elements"): the Home entity owns the snapshot and
-//! the selection, and each frame it hands the current row data plus
-//! the selected flag to a fresh `ProjectRow`. Retained text is
-//! `SharedString` (guide: "Own persistent UI text with SharedString"):
-//! cloning row data for a frame does not copy the text bytes.
+//! Rows are `RenderOnce` values (guide: coding-guides "Use RenderOnce for value-like elements"):
+//! the Home entity owns the snapshot and the selection, and each frame it hands the current row
+//! data plus the selected flag to a fresh `ProjectRow`. Retained text is `SharedString` (guide:
+//! "Own persistent UI text with SharedString"): cloning row data for a frame does not copy the text
+//! bytes.
 //!
-//! Stable identity (issue #104 acceptance, guide: "Stable identity"):
-//! a row's element id is derived from the `.mmtl` path via
-//! `project_row_id`, never from its list position, so refreshing or
-//! reordering the snapshot keeps a row's identity - and the selection
-//! pointing at its path - intact.
+//! Stable identity (issue #104 acceptance, guide: "Stable identity"): a row's element id is derived
+//! from the `.mmtl` path via `project_row_id`, never from its list position, so refreshing or
+//! reordering the snapshot keeps a row's identity - and the selection pointing at its path -
+//! intact.
 //!
-//! Cells truncate through GPUI layout (`div().truncate()` on a
-//! `min_w_0()` flex child): there is no hand-rolled table measurement
-//! and no text measuring. Name/Path take the flexible space; Size,
-//! Series, and Last Opened keep fixed rem widths and ellipsize instead
-//! of pushing the row wider (legacy `ui/src/home.rs` column parity).
+//! Cells truncate through GPUI layout (`div().truncate()` on a `min_w_0()` flex child): there is no
+//! hand-rolled table measurement and no text measuring. Name/Path take the flexible space; Size,
+//! Series, and Last Opened keep fixed rem widths and ellipsize instead of pushing the row wider
+//! (legacy `ui/src/home.rs` column parity).
 //!
-//! Row interaction (#105): the row reports left mouse-downs to
-//! HomeView's one counting helper (single-click select,
-//! double-click open), carries its own focus handle for keyboard
-//! traversal, and wraps itself in the kit context menu whose
-//! items dispatch the `interactions::RowAction` commands back to
-//! HomeView. This module stays presentation only: it owns no
-//! click state and decides nothing about what a press means.
+//! Row interaction (#105): the row reports left mouse-downs to HomeView's one counting helper
+//! (single-click select, double-click open), carries its own focus handle for keyboard traversal,
+//! and wraps itself in the kit context menu whose items dispatch the `interactions::RowAction`
+//! commands back to HomeView. This module stays presentation only: it owns no click state and
+//! decides nothing about what a press means.
 
 use std::rc::Rc;
 
@@ -46,16 +41,15 @@ const HEADER_PATH: &str = "Path";
 const HEADER_SERIES: &str = "Series";
 const HEADER_LAST_OPENED: &str = "Last Opened";
 
-/// Fixed column widths, legacy `ui/src/home.rs` parity (SIZE_W,
-/// SERIES_W, REL_W) as rems so `ui_font_size` widens the table with
-/// its text. Name and Path split the remaining width 1:2.
+/// Fixed column widths, legacy `ui/src/home.rs` parity (SIZE_W, SERIES_W, REL_W) as rems so
+/// `ui_font_size` widens the table with its text. Name and Path split the remaining width 1:2.
 const SIZE_W: Rems = design_rems(80.);
 const SERIES_W: Rems = design_rems(150.);
 const LAST_OPENED_W: Rems = design_rems(140.);
 /// Text size shared by the header and the row cells (scale::s(12)).
 const TABLE_TEXT_SIZE: Rems = design_rems(12.);
-/// Name cell text: Iced renders the project name at 13
-/// (`ui/src/home.rs:340`) inside the 12px table (HM-04).
+/// Name cell text: Iced renders the project name at 13 (`ui/src/home.rs:340`) inside the 12px table
+/// (HM-04).
 const NAME_TEXT_SIZE: Rems = design_rems(13.);
 /// Row padding and gap (legacy row padding 10, spacing 8).
 const ROW_PADDING_X: Rems = design_rems(10.);
@@ -63,20 +57,18 @@ const ROW_PADDING_Y: Rems = design_rems(10.);
 const COLUMN_GAP: Rems = design_rems(8.);
 const ROW_RADIUS: Rems = design_rems(6.);
 const HEADER_RADIUS: Rems = design_rems(8.);
-/// Table header padding: Iced's header container pads all four
-/// sides by 12 (`ui/src/home.rs:624`); the port kept 12 horizontal
-/// but 10 vertical (HM-04).
+/// Table header padding: Iced's header container pads all four sides by 12 (`ui/src/home.rs:624`);
+/// the port kept 12 horizontal but 10 vertical (HM-04).
 const HEADER_PADDING: Rems = design_rems(12.);
 
-/// Debug selector for the project list header (the zoom gate
-/// measures its text + rem paddings at two base-font sizes).
+/// Debug selector for the project list header (the zoom gate measures its text
+/// + rem paddings at two base-font sizes).
 pub(crate) const HOME_LIST_HEADER_SELECTOR: &str = "home-list-header";
-/// Debug selector for the header's Name cell (the HM-04 gate
-/// measures the header's 12px padding against it and compares its
-/// 12px line box with the row name's 13px one).
+/// Debug selector for the header's Name cell (the HM-04 gate measures the header's 12px padding
+/// against it and compares its 12px line box with the row name's 13px one).
 pub(crate) const HOME_HEADER_NAME_SELECTOR: &str = "home-list-header-name";
-/// Debug selector for a row's Name cell (HM-04: the legacy name
-/// column runs at 13px, the rest of the row at 12px).
+/// Debug selector for a row's Name cell (HM-04: the legacy name column runs at 13px, the rest of
+/// the row at 12px).
 pub(crate) const PROJECT_NAME_SELECTOR: &str = "home-row-name";
 
 /// Empty-state copy for the Recent view (legacy wording).
@@ -84,17 +76,16 @@ pub(crate) const EMPTY_RECENTS: &str = "No recent projects. Create or open one t
 /// Empty-state copy for a series view with no projects (legacy wording).
 pub(crate) const EMPTY_SERIES: &str = "No projects in this series yet.";
 
-/// Stable element id for a project row, derived from the project path.
-/// The path is the identity (issue #104): two refreshes that move the
-/// same project keep the same id, and different projects never share
-/// one merely because they occupy the same row index.
+/// Stable element id for a project row, derived from the project path. The path is the identity
+/// (issue #104): two refreshes that move the same project keep the same id, and different projects
+/// never share one merely because they occupy the same row index.
 pub(crate) fn project_row_id(path: &str) -> SharedString {
     SharedString::from(format!("home-project:{path}"))
 }
 
-/// File size of `path` as `1.2 MB` / `340 KB` / `12 B`; em dash when
-/// the file cannot be statted. Resolved when the snapshot builds its
-/// rows (legacy resolved it at view time), so render never stats.
+/// File size of `path` as `1.2 MB` / `340 KB` / `12 B`; em dash when the file cannot be statted.
+/// Resolved when the snapshot builds its rows (legacy resolved it at view time), so render never
+/// stats.
 pub(crate) fn file_size_display(path: &str) -> SharedString {
     match std::fs::metadata(path) {
         Ok(metadata) => SharedString::from(format_size(metadata.len())),
@@ -118,11 +109,10 @@ fn format_size(bytes: u64) -> String {
     }
 }
 
-/// One project row's snapshot data, as retained by HomeView across
-/// frames. All text is the snapshot's `SharedString`s, shared with
-/// the frame's element tree. `series` is populated from the series
-/// index even in the series-filtered view; the column itself is
-/// hidden there (legacy parity: the filter already implies it).
+/// One project row's snapshot data, as retained by HomeView across frames. All text is the
+/// snapshot's `SharedString`s, shared with the frame's element tree. `series` is populated from the
+/// series index even in the series-filtered view; the column itself is hidden there (legacy parity:
+/// the filter already implies it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProjectRowData {
     /// Absolute `.mmtl` path; the row's stable identity.
@@ -137,22 +127,18 @@ pub(crate) struct ProjectRowData {
     pub last_opened: SharedString,
 }
 
-/// Shared row click contract: HomeView supplies a handler per row
-/// that captures the row's path and reports the intent (open,
-/// remove, reveal, copy) to the entity that owns the command.
+/// Shared row click contract: HomeView supplies a handler per row that captures the row's path and
+/// reports the intent (open, remove, reveal, copy) to the entity that owns the command.
 pub(crate) type RowClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// Mouse-down report contract: HomeView supplies one handler per
-/// row that feeds the press (with its platform click count) to
-/// the shared counting helper in `interactions.rs`.
+/// Mouse-down report contract: HomeView supplies one handler per row that feeds the press (with its
+/// platform click count) to the shared counting helper in `interactions.rs`.
 pub(crate) type RowMouseDownHandler = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
 
-/// The intent handlers HomeView hands to one row per frame. The
-/// row only forwards events; every handler captures the row's
-/// path and calls the HomeView method that owns the command.
+/// The intent handlers HomeView hands to one row per frame. The row only forwards events; every
+/// handler captures the row's path and calls the HomeView method that owns the command.
 pub(crate) struct ProjectRowHandlers {
-    /// Left press classification (select vs. open) via the shared
-    /// counting helper.
+    /// Left press classification (select vs. open) via the shared counting helper.
     pub on_mouse_down: RowMouseDownHandler,
     /// Context-menu Open (same command a double-click dispatches).
     pub on_open: RowClickHandler,
@@ -164,8 +150,8 @@ pub(crate) struct ProjectRowHandlers {
     pub on_copy: RowClickHandler,
 }
 
-/// A single truncating project row. Value-like: constructed from the
-/// current snapshot row each render and discarded after the frame.
+/// A single truncating project row. Value-like: constructed from the current snapshot row each
+/// render and discarded after the frame.
 #[derive(IntoElement)]
 pub(crate) struct ProjectRow {
     data: ProjectRowData,
@@ -306,9 +292,8 @@ impl RenderOnce for ProjectRow {
     }
 }
 
-/// The list header row: same column widths as `ProjectRow`, so the
-/// labels line up with the cells without any measuring. The Series
-/// column disappears in the series-filtered view, as in legacy.
+/// The list header row: same column widths as `ProjectRow`, so the labels line up with the cells
+/// without any measuring. The Series column disappears in the series-filtered view, as in legacy.
 #[derive(IntoElement)]
 pub(crate) struct ProjectListHeader {
     show_series: bool,
@@ -374,8 +359,8 @@ impl RenderOnce for ProjectListHeader {
     }
 }
 
-/// Empty state for the project list: the legacy hint for the active
-/// sidebar selection, centered in the flexible list area.
+/// Empty state for the project list: the legacy hint for the active sidebar selection, centered in
+/// the flexible list area.
 #[derive(IntoElement)]
 pub(crate) struct HomeEmptyState {
     message: SharedString,

@@ -1,46 +1,29 @@
-//! RenderOnce sections of the Styling panel (issue #127,
-//! plan section 8.1): format/align toggles, typography
-//! (auto-size, fixed size, caps, line height, letter
-//! spacing), and the Fill / Stroke / Background / Shadow
-//! color sections.
+//! RenderOnce sections of the Styling panel (issue #127, plan section 8.1): format/align toggles,
+//! typography (auto-size, fixed size, caps, line height, letter spacing), and the Fill / Stroke /
+//! Background / Shadow color sections.
 //!
-//! Each section is a value-like `RenderOnce`: the panel
-//! entity owns the working style copy, every retained
-//! control state (`StyleControls`), and every subscription;
-//! a section only renders the current snapshot and reports
-//! clicks back to the panel entity (the results-row
-//! handler precedent). Number and hex controls render
-//! their retained `InputState`s directly, so typing,
+//! Each section is a value-like `RenderOnce`: the panel entity owns the working style copy, every
+//! retained control state (`StyleControls`), and every subscription; a section only renders the
+//! current snapshot and reports clicks back to the panel entity (the results-row handler
+//! precedent). Number and hex controls render their retained `InputState`s directly, so typing,
 //! stepping and focus survive every frame.
 //!
-//! Color rows are `StyleColorField`s (issues #128,
-//! SP-01): an inline-editable pill (swatch, RGB hex,
-//! alpha percent, gradient angle) whose swatch opens the
-//! project-owned custom picker popover (solid/gradient,
-//! hex, library, recents, eyedropper; see
-//! `color_field.rs`). Both edit the working copy through
-//! the same panel setters (with separate retained text
-//! states), so panel state and commit logic are unchanged.
-//! Color values
-//! round-trip through the pure model helpers
-//! (`parse_hex_rgba` / `format_hex_rgba`); no picker
-//! types live in the model.
+//! Color rows are `StyleColorField`s (issues #128, SP-01): an inline-editable pill (swatch, RGB
+//! hex, alpha percent, gradient angle) whose swatch opens the project-owned custom picker popover
+//! (solid/gradient, hex, library, recents, eyedropper; see `color_field.rs`). Both edit the working
+//! copy through the same panel setters (with separate retained text states), so panel state and
+//! commit logic are unchanged. Color values round-trip through the pure model helpers
+//! (`parse_hex_rgba` / `format_hex_rgba`); no picker types live in the model.
 //!
-//! Legacy parity (`ui/src/panel/styling.rs`): bold/italic
-//! toggles, four-way alignment (Left/Center/Right/
-//! Circular), auto-size checkbox with the fixed-size input
-//! inert while it is on, mutually exclusive AllCaps /
-//! TitleCase toggles, and range/stepped number inputs
-//! (ranges live on the retained states; clamping is
-//! repeated in the panel setters). Bold/italic are gated on
-//! the bundled family's faces (SP-09, the settings page's
-//! inventory), with the legacy exclusive switcher; system
-//! families stay optimistic because GPUI exposes no face
-//! list for them. The legacy "Inpaint
-//! Background" split button is rendered here (issue #263)
-//! over the #250 engine wiring: its action half starts the
-//! bound entry's background stitch, and its caret menu
-//! persists the default backend without starting a run.
+//! Legacy parity (`ui/src/panel/styling.rs`): bold/italic toggles, four-way alignment
+//! (Left/Center/Right/ Circular), auto-size checkbox with the fixed-size input inert while it is
+//! on, mutually exclusive AllCaps / TitleCase toggles, and range/stepped number inputs (ranges live
+//! on the retained states; clamping is repeated in the panel setters). Bold/italic are gated on the
+//! bundled family's faces (SP-09, the settings page's inventory), with the legacy exclusive
+//! switcher; system families stay optimistic because GPUI exposes no face list for them. The legacy
+//! "Inpaint Background" split button is rendered here (issue #263) over the #250 engine wiring: its
+//! action half starts the bound entry's background stitch, and its caret menu persists the default
+//! backend without starting a run.
 
 use easyscanlate_model::{CapsMode, EntryStyle, TextAlign};
 use easyscanlate_settings::InpaintBackend;
@@ -69,10 +52,9 @@ fn section_title(label: &'static str, cx: &App) -> impl IntoElement {
         .child(label)
 }
 
-/// A captioned numeric input: the retained `InputState`
-/// rendered as a small `NumberInput` (steppers, range
-/// restriction, and in-progress text come from the
-/// component; the panel holds only the f32 value).
+/// A captioned numeric input: the retained `InputState` rendered as a small `NumberInput`
+/// (steppers, range restriction, and in-progress text come from the component; the panel holds only
+/// the f32 value).
 #[derive(IntoElement)]
 pub(crate) struct NumberField {
     label: SharedString,
@@ -125,21 +107,19 @@ impl RenderOnce for NumberField {
     }
 }
 
-/// TH-04 selectors for the three Iced segmented groups in the
-/// styling controls (bold/italic, alignment, AllCaps/TitleCase).
+/// TH-04 selectors for the three Iced segmented groups in the styling controls (bold/italic,
+/// alignment, AllCaps/TitleCase).
 pub(crate) const STYLING_FORMAT_GROUP_SELECTOR: &str = "styling-format-segment-group";
 pub(crate) const STYLING_ALIGN_GROUP_SELECTOR: &str = "styling-align-segment-group";
 pub(crate) const STYLING_CASE_GROUP_SELECTOR: &str = "styling-case-segment-group";
 
-/// SP-09 interaction selectors for the bold/italic segments: the
-/// disabled-face state must block the click while the stored flag
-/// stays selected.
+/// SP-09 interaction selectors for the bold/italic segments: the disabled-face state must block the
+/// click while the stored flag stays selected.
 pub(crate) const STYLING_BOLD_SLOT_SELECTOR: &str = "styling-bold-slot";
 pub(crate) const STYLING_ITALIC_SLOT_SELECTOR: &str = "styling-italic-slot";
 
-/// Legacy face-availability tooltip (Iced `format_align_row`): explains
-/// a missing Bold/Italic face, and notes when the stored (typically
-/// auto-detected) flag stays selected on the disabled segment.
+/// Legacy face-availability tooltip (Iced `format_align_row`): explains a missing Bold/Italic face,
+/// and notes when the stored (typically auto-detected) flag stays selected on the disabled segment.
 pub(crate) fn face_tooltip(face: &str, family: &str, stored: bool) -> String {
     if stored {
         format!("{face} not available in {family} — showing detected value")
@@ -148,8 +128,7 @@ pub(crate) fn face_tooltip(face: &str, family: &str, stored: bool) -> String {
     }
 }
 
-/// Bold/italic toggles beside the four-way alignment
-/// segments (legacy `format_align_row`).
+/// Bold/italic toggles beside the four-way alignment segments (legacy `format_align_row`).
 #[derive(IntoElement)]
 pub(crate) struct FormatAlignRow {
     style: EntryStyle,
@@ -311,10 +290,8 @@ impl RenderOnce for FormatAlignRow {
     }
 }
 
-/// Typography controls (legacy `typography_section`):
-/// auto-size checkbox, fixed size (inert while auto-size
-/// fits the box), AllCaps/TitleCase toggles, line height,
-/// and letter spacing.
+/// Typography controls (legacy `typography_section`): auto-size checkbox, fixed size (inert while
+/// auto-size fits the box), AllCaps/TitleCase toggles, line height, and letter spacing.
 #[derive(IntoElement)]
 pub(crate) struct TypographySection {
     style: EntryStyle,
@@ -461,9 +438,8 @@ impl RenderOnce for TypographySection {
     }
 }
 
-/// Which color section a `ColorSection` renders. The
-/// three gradient-capable fields share one body; only the
-/// working-copy slots (and the panel setters) differ.
+/// Which color section a `ColorSection` renders. The three gradient-capable fields share one body;
+/// only the working-copy slots (and the panel setters) differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ColorKind {
     Fill,
@@ -482,8 +458,7 @@ impl ColorKind {
         }
     }
 
-    /// Stable index into the panel's per-kind picker
-    /// array and the color-field element ids.
+    /// Stable index into the panel's per-kind picker array and the color-field element ids.
     pub(crate) fn ix(self) -> usize {
         match self {
             ColorKind::Fill => 0,
@@ -494,19 +469,15 @@ impl ColorKind {
     }
 }
 
-/// A trailing number input beside the color row
-/// (stroke width, background corner radius).
+/// A trailing number input beside the color row (stroke width, background corner radius).
 pub(crate) struct TrailingNumber {
     pub(crate) label: SharedString,
     pub(crate) state: Entity<InputState>,
 }
 
-/// Fill / Stroke / Background section: a
-/// `StyleColorField` (solid, or a two-stop gradient
-/// with angle when the toggle is on) beside its
-/// gradient checkbox. Enabling the gradient seeds both
-/// stops from the solid color (legacy picker
-/// tab-change parity, in the panel setter).
+/// Fill / Stroke / Background section: a `StyleColorField` (solid, or a two-stop gradient with
+/// angle when the toggle is on) beside its gradient checkbox. Enabling the gradient seeds both
+/// stops from the solid color (legacy picker tab-change parity, in the panel setter).
 #[derive(IntoElement)]
 pub(crate) struct ColorSection {
     kind: ColorKind,
@@ -577,10 +548,8 @@ impl RenderOnce for ColorSection {
     }
 }
 
-/// Shadow section (legacy `shadow_section`): enabled
-/// toggle, solid hex color, and distance / direction /
-/// feather numbers. Shadows are solid-only (no gradient
-/// state, legacy parity).
+/// Shadow section (legacy `shadow_section`): enabled toggle, solid hex color, and distance /
+/// direction / feather numbers. Shadows are solid-only (no gradient state, legacy parity).
 #[derive(IntoElement)]
 pub(crate) struct ShadowSection {
     style: EntryStyle,
@@ -679,8 +648,8 @@ impl RenderOnce for ShadowSection {
     }
 }
 
-/// Legacy backend menu order (the Iced background section):
-/// the five backends in the order that menu listed them.
+/// Legacy backend menu order (the Iced background section): the five backends in the order that
+/// menu listed them.
 const INPAINT_BACKEND_MENU: [InpaintBackend; 5] = [
     InpaintBackend::Harmonic,
     InpaintBackend::Telea,
@@ -689,8 +658,8 @@ const INPAINT_BACKEND_MENU: [InpaintBackend; 5] = [
     InpaintBackend::ShiftMap,
 ];
 
-/// Short backend name used by the split control's face and
-/// its menu rows (legacy PanelBackend display strings).
+/// Short backend name used by the split control's face and its menu rows (legacy PanelBackend
+/// display strings).
 pub(crate) fn backend_short_name(backend: InpaintBackend) -> &'static str {
     match backend {
         InpaintBackend::Harmonic => "Harmonic",
@@ -701,20 +670,16 @@ pub(crate) fn backend_short_name(backend: InpaintBackend) -> &'static str {
     }
 }
 
-/// Face text of the split control:
-/// "Inpaint Background (<backend>)" (legacy PanelBackend).
+/// Face text of the split control: "Inpaint Background (<backend>)" (legacy PanelBackend).
 pub(crate) fn inpaint_face_label(backend: InpaintBackend) -> String {
     format!("Inpaint Background ({})", backend_short_name(backend))
 }
 
-/// The "Inpaint Background (<backend>)" split control
-/// (issue #263, legacy background section): the action half
-/// reports a start intent for the bound entry; the caret half
-/// opens a select-only backend menu that persists the default
-/// (the next submit snapshot starts that backend). The whole
-/// control is disabled with no selection or while a bulk run
-/// owns the project (legacy fell back to an inert button;
-/// DropdownButton supports a disabled state directly).
+/// The "Inpaint Background (<backend>)" split control (issue #263, legacy background section): the
+/// action half reports a start intent for the bound entry; the caret half opens a select-only
+/// backend menu that persists the default (the next submit snapshot starts that backend). The whole
+/// control is disabled with no selection or while a bulk run owns the project (legacy fell back to
+/// an inert button; DropdownButton supports a disabled state directly).
 #[derive(IntoElement)]
 pub(crate) struct InpaintBackgroundControl {
     backend: InpaintBackend,

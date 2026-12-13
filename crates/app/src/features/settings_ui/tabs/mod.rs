@@ -1,55 +1,40 @@
-//! Settings tab modules: registration table and stub dispatch
-//! (issue #110, plan section 8.5).
+//! Settings tab modules: registration table and stub dispatch (issue #110, plan section 8.5).
 //!
-//! Registration is the parallel-safety seam for #111-#116:
-//! each tab module owns its fields, its 'DESCRIPTORS' slice,
-//! and its body render; this file only lists the seven modules
-//! in 'REGISTERED_TABS' (order here is the registry order --
-//! do not reorder or rename entries) and dispatches a
-//! navigation tab to its module's stub. A tab issue therefore
-//! edits only its own file: fill 'DESCRIPTORS', replace the
-//! stub body with the real controls, done.
+//! Registration is the parallel-safety seam for #111-#116: each tab module owns its fields, its
+//! 'DESCRIPTORS' slice, and its body render; this file only lists the seven modules in
+//! 'REGISTERED_TABS' (order here is the registry order -- do not reorder or rename entries) and
+//! dispatches a navigation tab to its module's stub. A tab issue therefore edits only its own file:
+//! fill 'DESCRIPTORS', replace the stub body with the real controls, done.
 //!
-//! Navigation mapping (navigation.rs has the eight legacy
-//! sidebar tabs from #109; #110 pre-created six modules, and
+//! Navigation mapping (navigation.rs has the eight legacy sidebar tabs from
+//! #109; #110 pre-created six modules, and
 //! #356 registered Project as the seventh):
 //!
 //! - 'general' serves General *and* Appearance (#111 owns
-//!   both in general.rs: theme/font/aurora are Appearance
-//!   fields of the same module).
+//! both in general.rs: theme/font/aurora are Appearance fields of the same module).
 //! - 'ocr' serves its namesake; since #112 its body is a
-//!   retained 'ocr::OcrTab' entity owned and rendered by
-//!   SettingsView (field states are created once there),
-//!   so the stub dispatch below returns None for OCR.
+//! retained 'ocr::OcrTab' entity owned and rendered by SettingsView (field states are created once
+//! there), so the stub dispatch below returns None for OCR.
 //! - 'inpaint' serves its namesake; since #113 its body
-//!   is a retained entity rendered by SettingsView (its
-//!   stub is retained for by-id dispatch).
+//! is a retained entity rendered by SettingsView (its stub is retained for by-id dispatch).
 //! - 'translation' serves its namesake; since #115 its
-//!   body is a retained entity rendered by SettingsView
-//!   (its stub is likewise retained for by-id dispatch) and
-//!   it owns the retained Connect dialog (connect.rs).
+//! body is a retained entity rendered by SettingsView (its stub is likewise retained for by-id
+//! dispatch) and it owns the retained Connect dialog (connect.rs).
 //! - 'advanced' serves Advanced *and* Updates (#116 owns
 //! - 'advanced' serves Advanced *and* Updates (#116 owns
-//!   both in advanced.rs); since #116 its body is a
-//!   retained entity rendered by SettingsView for both
-//!   tabs (its stub is retained for by-id dispatch), with
-//!   the entity's section following the active tab.
+//! both in advanced.rs); since #116 its body is a retained entity rendered by SettingsView for both
+//! tabs (its stub is retained for by-id dispatch), with the entity's section following the active
+//! tab.
 //! - 'styling' serves no navigation tab (the #114
-//!   mapping decision): the legacy sidebar has no Styling
-//!   tab and Appearance navigation stays owned by
-//!   general/#111, so this module remains registered by
-//!   id with no sidebar entry invented. #114's retained
-//!   'styling::StylingTab' entity is hosted by
-//!   SettingsView as a section on the Appearance page
-//!   below the General entity, and its descriptors home
-//!   on Appearance; the stub dispatch below returns None
-//!   for styling (entity-rendered, like OCR/General).
+//! mapping decision): the legacy sidebar has no Styling tab and Appearance navigation stays owned
+//! by general/#111, so this module remains registered by id with no sidebar entry invented. #114's
+//! retained 'styling::StylingTab' entity is hosted by SettingsView as a section on the Appearance
+//! page below the General entity, and its descriptors home on Appearance; the stub dispatch below
+//! returns None for styling (entity-rendered, like OCR/General).
 //! - 'project' serves its namesake; since #261 its body is
-//!   a retained 'project::ProjectTab' entity rendered by
-//!   SettingsView, so 'render_tab_stub' returns None for it
-//!   and no stub is invented. Since #356 it is registered
-//!   with its series descriptor so the legacy search terms
-//!   (project/series/group/sidebar) draw the real body.
+//! a retained 'project::ProjectTab' entity rendered by SettingsView, so 'render_tab_stub' returns
+//! None for it and no stub is invented. Since #356 it is registered with its series descriptor so
+//! the legacy search terms (project/series/group/sidebar) draw the real body.
 
 pub(crate) mod advanced;
 pub(crate) mod aurora_wheel;
@@ -65,9 +50,8 @@ use gpui_kit::{AnyElement, IntoElement};
 use super::navigation::SettingsTab;
 use super::registry::TabDescriptor;
 
-/// The seven registered tab modules, in registry order. Each
-/// entry points at the owning module's own 'DESCRIPTORS'
-/// slice, so filling a tab (#111-#116) never edits this list.
+/// The seven registered tab modules, in registry order. Each entry points at the owning module's
+/// own 'DESCRIPTORS' slice, so filling a tab (#111-#116) never edits this list.
 pub(crate) const REGISTERED_TABS: &[TabDescriptor] = &[
     TabDescriptor {
         id: "general",
@@ -118,11 +102,9 @@ pub(crate) const REGISTERED_TABS: &[TabDescriptor] = &[
     },
 ];
 
-/// The registered descriptor slice serving navigation tab
-/// 'tab', or an empty slice when no module serves it. Registry
-/// order is preserved by construction:
-/// the first registered module serving 'tab' wins, and the
-/// two-tab modules above are the only overlaps.
+/// The registered descriptor slice serving navigation tab 'tab', or an empty slice when no module
+/// serves it. Registry order is preserved by construction: the first registered module serving
+/// 'tab' wins, and the two-tab modules above are the only overlaps.
 pub(crate) fn descriptors_for(tab: SettingsTab) -> &'static [super::registry::FieldDescriptor] {
     for registered in REGISTERED_TABS {
         if registered.serves(tab) {
@@ -132,15 +114,12 @@ pub(crate) fn descriptors_for(tab: SettingsTab) -> &'static [super::registry::Fi
     &[]
 }
 
-/// Render the stub body of the module registered under 'id',
-/// or None for an unknown id. Value-like ('RenderOnce'
-/// precedent, onboarding placeholder): construction needs no
-/// window/context and creates no retained state; the stub's
-/// own 'render' reads the theme at element-render time.
-/// Arms unify as 'AnyElement' because each stub is a
-/// distinct type (shell 'render_active_view' precedent).
-/// Exception: 'ocr' (#112) is a retained entity rendered
-/// by SettingsView, not a stub, so it returns None here.
+/// Render the stub body of the module registered under 'id', or None for an unknown id. Value-like
+/// ('RenderOnce' precedent, onboarding placeholder): construction needs no window/context and
+/// creates no retained state; the stub's own 'render' reads the theme at element-render time. Arms
+/// unify as 'AnyElement' because each stub is a distinct type (shell 'render_active_view'
+/// precedent). Exception: 'ocr' (#112) is a retained entity rendered by SettingsView, not a stub,
+/// so it returns None here.
 pub(crate) fn render_stub_by_id(id: &str) -> Option<AnyElement> {
     match id {
         // #111: general is a retained entity owned by
@@ -164,11 +143,9 @@ pub(crate) fn render_stub_by_id(id: &str) -> Option<AnyElement> {
     }
 }
 
-/// Render the stub body serving navigation tab 'tab' (see the
-/// module mapping above), or None when no registered module
-/// serves it (styling has no navigation tab). OCR, General,
-/// and Project also return None here: SettingsView renders
-/// their retained entities instead, and falls back to its
+/// Render the stub body serving navigation tab 'tab' (see the module mapping above), or None when
+/// no registered module serves it (styling has no navigation tab). OCR, General, and Project also
+/// return None here: SettingsView renders their retained entities instead, and falls back to its
 /// shell placeholder copy only for tabs with neither.
 pub(crate) fn render_tab_stub(tab: SettingsTab) -> Option<AnyElement> {
     for registered in REGISTERED_TABS {

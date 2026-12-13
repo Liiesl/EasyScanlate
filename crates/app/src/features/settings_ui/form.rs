@@ -1,22 +1,17 @@
-//! The settings form-row primitive (visual parity ST-08,
-//! `ui/src/settings.rs:408-421`).
+//! The settings form-row primitive (visual parity ST-08, `ui/src/settings.rs:408-421`).
 //!
-//! Iced laid every settings field out through one `field_row`: a
-//! fixed `scale::s(160.0)` label column carrying a 12px white label,
-//! an 8px gap, then the control at its intrinsic width, all
-//! vertically centered; `helper_text` put an 11px muted line on the
-//! next row. The GPUI port stacked labels above full-width controls
-//! (or floated a 176px control to the right edge), left labels at
-//! body size and flattened the label/helper hierarchy, so the
-//! aligned label/control spine was lost and the cards grew taller.
+//! Iced laid every settings field out through one `field_row`: a fixed `scale::s(160.0)` label
+//! column carrying a 12px white label, an 8px gap, then the control at its intrinsic width, all
+//! vertically centered; `helper_text` put an 11px muted line on the next row. The GPUI port stacked
+//! labels above full-width controls (or floated a 176px control to the right edge), left labels at
+//! body size and flattened the label/helper hierarchy, so the aligned label/control spine was lost
+//! and the cards grew taller.
 //!
-//! `field_row` restores that one spine and `helper_text` the 11px
-//! helper. Both are design rems (legacy `scale::s`), so a
-//! `ui_font_size` change scales the column, gap and type together
-//! (visual parity TH-01). The row, label and control slots carry
-//! stable debug selectors (`<id>-row`, `<id>-label`,
-//! `<id>-control`) so interaction tests can measure the restored
-//! columns without reaching into styling.
+//! `field_row` restores that one spine and `helper_text` the 11px helper. Both are design rems
+//! (legacy `scale::s`), so a `ui_font_size` change scales the column, gap and type together (visual
+//! parity TH-01). The row, label and control slots carry stable debug selectors (`<id>-row`,
+//! `<id>-label`, `<id>-control`) so interaction tests can measure the restored columns without
+//! reaching into styling.
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
@@ -33,11 +28,10 @@ pub(crate) const LABEL_SIZE: Rems = design_rems(12.);
 /// Legacy `field_row` gap between the label column and the control.
 pub(crate) const ROW_GAP: Rems = design_rems(8.);
 
-/// One settings form row: a fixed 160 design-rem label column, an
-/// 8 design-rem gap, then the control slot. The row centers the
-/// label and control vertically; the slot takes the remaining
-/// width, so intrinsic controls start on the label spine and
-/// full-width controls (dropdowns) fill the rest.
+/// One settings form row: a fixed 160 design-rem label column, an 8 design-rem gap, then the
+/// control slot. The row centers the label and control vertically; the slot takes the remaining
+/// width, so intrinsic controls start on the label spine and full-width controls (dropdowns) fill
+/// the rest.
 pub(crate) fn field_row(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
@@ -70,8 +64,8 @@ pub(crate) fn field_row(
         )
 }
 
-/// The legacy `helper_text`: an 11px muted line on the row below its
-/// control, starting on the card's leading edge.
+/// The legacy `helper_text`: an 11px muted line on the row below its control, starting on the
+/// card's leading edge.
 pub(crate) fn helper_text(
     id: impl Into<SharedString>,
     text: impl Into<SharedString>,
@@ -139,9 +133,8 @@ mod tests {
         }
     }
 
-    /// ST-08: the row keeps Iced's 160px label column, 8px gap to the
-    /// control, vertical center line, a 12px label and an 11px muted
-    /// helper that starts on the card's leading edge.
+    /// ST-08: the row keeps Iced's 160px label column, 8px gap to the control, vertical center
+    /// line, a 12px label and an 11px muted helper that starts on the card's leading edge.
     #[gpui_kit::test]
     fn field_row_keeps_the_legacy_label_spine(cx: &mut TestAppContext) {
         // add_window_view hands back a borrowed VisualTestContext,
@@ -234,9 +227,8 @@ mod tests {
         );
     }
 
-    /// ST-08 zoom: the label column, gap and both type roles stay on
-    /// the rem anchor, so a 12 -> 24 base doubles the whole spine
-    /// instead of leaving a fixed column behind.
+    /// ST-08 zoom: the label column, gap and both type roles stay on the rem anchor, so a 12 -> 24
+    /// base doubles the whole spine instead of leaving a fixed column behind.
     #[gpui_kit::test]
     fn field_row_keeps_the_spine_on_the_rem_anchor(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);

@@ -1,30 +1,23 @@
-//! Shell-owned services (plan section 4.1, issue #102): the one
-//! place long-lived app services are constructed and shared.
+//! Shell-owned services (plan section 4.1, issue #102): the one place long-lived app services are
+//! constructed and shared.
 //!
-//! AppShell::new calls ShellServices::new exactly once and keeps
-//! the bundle for the process lifetime. Features never construct
-//! services themselves and never read globals for them: the shell
-//! clones individual handles (or the whole bundle) into feature
-//! constructors. Cloning a bundle clones handles only - the engine
-//! pool Arc, the settings and translation-session Entity handles,
-//! and the stateless updater handle all keep referring to the one
-//! constructed instance.
+//! AppShell::new calls ShellServices::new exactly once and keeps the bundle for the process
+//! lifetime. Features never construct services themselves and never read globals for them: the
+//! shell clones individual handles (or the whole bundle) into feature constructors. Cloning a
+//! bundle clones handles only - the engine pool Arc, the settings and translation-session Entity
+//! handles, and the stateless updater handle all keep referring to the one constructed instance.
 //!
-//! Ownership and shutdown: a service is released when its last
-//! strong handle drops, so dropping one feature's clone cannot
-//! shut a service down under another feature. At app shutdown the
-//! shell drops its subscriptions first (declared before this
-//! bundle in AppShell), then this bundle in field order below:
-//! settings entity, translation-session entity (dropping its last
-//! handle cancels any in-flight refresh Task), engine pool, updater.
+//! Ownership and shutdown: a service is released when its last strong handle drops, so dropping one
+//! feature's clone cannot shut a service down under another feature. At app shutdown the shell
+//! drops its subscriptions first (declared before this bundle in AppShell), then this bundle in
+//! field order below: settings entity, translation-session entity (dropping its last handle cancels
+//! any in-flight refresh Task), engine pool, updater.
 //!
-//! Background jobs receive owned snapshots, never these handles
-//! into GPUI state: settings go out as SettingsSnapshot clones
-//! (see crate::settings_state), and engine work runs the pool's
-//! plain structs on background executors through the dispatch
-//! service (crate::services::engine_dispatch, issue #148).
-//! No Arc<Mutex<Receiver>> polling field lives here: the updater
-//! handle is stateless and starts no threads or tasks.
+//! Background jobs receive owned snapshots, never these handles into GPUI state: settings go out as
+//! SettingsSnapshot clones (see crate::settings_state), and engine work runs the pool's plain
+//! structs on background executors through the dispatch service (crate::services::engine_dispatch,
+//! issue #148). No Arc<Mutex<Receiver>> polling field lives here: the updater handle is stateless
+//! and starts no threads or tasks.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -38,12 +31,10 @@ use crate::settings_state::SettingsState;
 
 /// Cloneable handle to the one engine pool.
 ///
-/// The pool itself is a plain service struct (cached engines plus
-/// the dispatch queue), not view state. The Arc<Mutex<..>> wrapper
-/// is the sharing seam: clones of this handle - and background
-/// jobs carrying one - lock the same pool instance. Locking is for
-/// short cache/queue bookkeeping only; engine execution itself
-/// runs unlocked on background executors in the later dispatch
+/// The pool itself is a plain service struct (cached engines plus the dispatch queue), not view
+/// state. The Arc<Mutex<..>> wrapper is the sharing seam: clones of this handle - and background
+/// jobs carrying one - lock the same pool instance. Locking is for short cache/queue bookkeeping
+/// only; engine execution itself runs unlocked on background executors in the later dispatch
 /// issues, never under this mutex.
 #[derive(Clone)]
 pub(crate) struct EngineHandle {
@@ -67,8 +58,8 @@ impl EngineHandle {
     ///
     /// # Panics
     ///
-    /// Panics if the mutex is poisoned (a previous holder panicked
-    /// while holding it), matching the settings store's lock rule.
+    /// Panics if the mutex is poisoned (a previous holder panicked while holding it), matching the
+    /// settings store's lock rule.
     pub(crate) fn lock(&self) -> MutexGuard<'_, EnginePool> {
         self.pool
             .lock()
@@ -76,9 +67,8 @@ impl EngineHandle {
     }
 }
 
-/// Update descriptor. Real type when Velopack is linked (Windows
-/// with the updates feature), empty stub otherwise - never
-/// constructed locally, only returned by a successful check.
+/// Update descriptor. Real type when Velopack is linked (Windows with the updates feature), empty
+/// stub otherwise - never constructed locally, only returned by a successful check.
 #[cfg(all(windows, feature = "updates"))]
 pub(crate) use velopack::UpdateInfo;
 #[cfg(not(all(windows, feature = "updates")))]
@@ -87,20 +77,16 @@ pub(crate) struct UpdateInfo;
 
 /// Cloneable handle to the Velopack updater.
 ///
-/// Stateless by design: the legacy updater (src/updater.rs) creates
-/// a fresh UpdateManager per call, and this handle mirrors that
-/// instead of holding a manager, a receiver, or progress state.
-/// The update UI and its download Task land in a later issue
-/// (plan sections 4.1, 6.1, 6.2); this handle only fixes who owns
-/// the capability and keeps every call synchronous and explicit.
+/// Stateless by design: the legacy updater (src/updater.rs) creates a fresh UpdateManager per call,
+/// and this handle mirrors that instead of holding a manager, a receiver, or progress state. The
+/// update UI and its download Task land in a later issue (plan sections 4.1, 6.1, 6.2); this handle
+/// only fixes who owns the capability and keeps every call synchronous and explicit.
 ///
-/// All methods block (network and/or disk): callers run them via
-/// background_spawn, never on the foreground thread. The real
-/// implementation is gated all(windows, feature = "updates")
-/// because crates/app's velopack dependency is Windows-target
-/// only (the same gate preflight.rs uses for VelopackApp); every
-/// other configuration is the stub, exactly like the legacy
-/// updates feature-off path.
+/// All methods block (network and/or disk): callers run them via background_spawn, never on the
+/// foreground thread. The real implementation is gated all(windows, feature = "updates") because
+/// crates/app's velopack dependency is Windows-target only (the same gate preflight.rs uses for
+/// VelopackApp); every other configuration is the stub, exactly like the legacy updates feature-off
+/// path.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct UpdaterHandle;
 
@@ -123,8 +109,8 @@ impl UpdaterHandle {
         cfg!(all(windows, feature = "updates"))
     }
 
-    /// Blocking: the running app's version (Velopack's view, or the
-    /// package version in stub builds).
+    /// Blocking: the running app's version (Velopack's view, or the package version in stub
+    /// builds).
     #[cfg(all(windows, feature = "updates"))]
     pub(crate) fn current_version(&self) -> String {
         create_update_manager()
@@ -132,16 +118,15 @@ impl UpdaterHandle {
             .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
     }
 
-    /// Blocking: the running app's version (stub builds: the
-    /// package version, matching the legacy stub).
+    /// Blocking: the running app's version (stub builds: the package version, matching the legacy
+    /// stub).
     #[cfg(not(all(windows, feature = "updates")))]
     pub(crate) fn current_version(&self) -> String {
         env!("CARGO_PKG_VERSION").to_string()
     }
 
-    /// Blocking: check the GitHub release source for an update.
-    /// Returns the descriptor to download/apply, or None when this
-    /// build is up to date, the check failed, or updates are off.
+    /// Blocking: check the GitHub release source for an update. Returns the descriptor to
+    /// download/apply, or None when this build is up to date, the check failed, or updates are off.
     #[cfg(all(windows, feature = "updates"))]
     pub(crate) fn check_for_updates(&self) -> Option<UpdateInfo> {
         let um = create_update_manager()?;
@@ -151,20 +136,17 @@ impl UpdaterHandle {
         }
     }
 
-    /// Blocking stub: updates are off in this build, so there is
-    /// never an available update (legacy feature-off behavior).
+    /// Blocking stub: updates are off in this build, so there is never an available update (legacy
+    /// feature-off behavior).
     #[cfg(not(all(windows, feature = "updates")))]
     pub(crate) fn check_for_updates(&self) -> Option<UpdateInfo> {
         None
     }
 
-    /// Blocking detailed check: distinguishes an up-to-date
-    /// feed (Ok(None)) from a failed check (Err - offline, bad
-    /// metadata, no manager) so the update flow can show
-    /// offline/error states truthfully instead of claiming the
-    /// app is up to date (issue #158). Additive beside
-    /// check_for_updates, which keeps its legacy bool-shaped
-    /// contract for existing callers.
+    /// Blocking detailed check: distinguishes an up-to-date feed (Ok(None)) from a failed check
+    /// (Err - offline, bad metadata, no manager) so the update flow can show offline/error states
+    /// truthfully instead of claiming the app is up to date (issue #158). Additive beside
+    /// check_for_updates, which keeps its legacy bool-shaped contract for existing callers.
     #[cfg(all(windows, feature = "updates"))]
     pub(crate) fn check_for_updates_detailed(&self) -> Result<Option<UpdateInfo>, String> {
         let Some(um) = create_update_manager() else {
@@ -177,17 +159,16 @@ impl UpdaterHandle {
         }
     }
 
-    /// Blocking stub detailed check: updates are off in this
-    /// build, so there is no feed to succeed against.
+    /// Blocking stub detailed check: updates are off in this build, so there is no feed to succeed
+    /// against.
     #[cfg(not(all(windows, feature = "updates")))]
     pub(crate) fn check_for_updates_detailed(&self) -> Result<Option<UpdateInfo>, String> {
         Err("Updates are not available in this build.".to_string())
     }
 
-    /// Blocking: download the update described by info, reporting
-    /// progress in percent (-1..=100) on the channel. The later
-    /// update-task issue bridges this channel into a GPUI Task;
-    /// no receiver is stored here.
+    /// Blocking: download the update described by info, reporting progress in percent (-1..=100) on
+    /// the channel. The later update-task issue bridges this channel into a GPUI Task; no receiver
+    /// is stored here.
     #[cfg(all(windows, feature = "updates"))]
     pub(crate) fn download_updates(
         &self,
@@ -226,37 +207,31 @@ impl UpdaterHandle {
     }
 }
 
-/// The long-lived services owned by the shell, constructed once per
-/// app in AppShell::new (plan section 4.1).
+/// The long-lived services owned by the shell, constructed once per app in AppShell::new (plan
+/// section 4.1).
 ///
-/// Feature constructors take this bundle (or the individual handles
-/// below) by clone; no feature reconstructs a service and none
-/// reads them from a GPUI Global. Field order is the shutdown
-/// order for the shell's own handles: settings, then the
-/// translation session, then engines, then updater. Other clones
-/// keep each service alive independently (see module docs).
+/// Feature constructors take this bundle (or the individual handles below) by clone; no feature
+/// reconstructs a service and none reads them from a GPUI Global. Field order is the shutdown order
+/// for the shell's own handles: settings, then the translation session, then engines, then updater.
+/// Other clones keep each service alive independently (see module docs).
 #[derive(Clone)]
 pub(crate) struct ShellServices {
     settings: Entity<SettingsState>,
     translation_session: Entity<TranslationSession>,
     engines: EngineHandle,
-    /// EngineQueue dispatch service (issue #148): built over a
-    /// clone of the one EngineHandle above, so dispatch and
-    /// direct handle clones lock the same pool. Declared after
-    /// engines so it drops after the handle at shutdown.
+    /// EngineQueue dispatch service (issue #148): built over a clone of the one EngineHandle above,
+    /// so dispatch and direct handle clones lock the same pool. Declared after engines so it drops
+    /// after the handle at shutdown.
     engine_dispatch: EngineDispatch,
     updater: UpdaterHandle,
 }
 
 impl ShellServices {
-    /// Construct every service once. This is the only constructor:
-    /// the settings entity is built from the persisted store
-    /// snapshot (bootstrap already initialized and synced theme
-    /// from the same store), and the translation session is built
-    /// from that same snapshot's settings value, mirroring the
-    /// legacy boot sync. The engine pool starts empty - engines
-    /// load lazily on first dispatch in later issues - and the
-    /// updater handle is stateless.
+    /// Construct every service once. This is the only constructor: the settings entity is built
+    /// from the persisted store snapshot (bootstrap already initialized and synced theme from the
+    /// same store), and the translation session is built from that same snapshot's settings value,
+    /// mirroring the legacy boot sync. The engine pool starts empty - engines load lazily on first
+    /// dispatch in later issues - and the updater handle is stateless.
     pub(crate) fn new(cx: &mut App) -> Self {
         let settings = cx.new(|_| SettingsState::from_store());
         let boot_settings = settings.read(cx).settings().clone();
@@ -275,9 +250,8 @@ impl ShellServices {
         }
     }
 
-    /// Handle to the one GPUI-owned settings entity. Background
-    /// jobs snapshot it through the production submit seam
-    /// (EngineWiring::snapshot, #301), never through the bundle.
+    /// Handle to the one GPUI-owned settings entity. Background jobs snapshot it through the
+    /// production submit seam (EngineWiring::snapshot, #301), never through the bundle.
     pub(crate) fn settings(&self) -> &Entity<SettingsState> {
         &self.settings
     }
@@ -292,9 +266,8 @@ impl ShellServices {
         &self.engines
     }
 
-    /// The EngineQueue dispatch service over the one pool
-    /// (issue #148): run entities submit jobs here instead of
-    /// touching the queue through the raw handle.
+    /// The EngineQueue dispatch service over the one pool (issue #148): run entities submit jobs
+    /// here instead of touching the queue through the raw handle.
     pub(crate) fn engine_dispatch(&self) -> &EngineDispatch {
         &self.engine_dispatch
     }

@@ -1,19 +1,16 @@
-//! Home Series table cell: the searchable series dropdown with a
-//! "+ New series" footer (HM-01, #333; plan section 8.4).
+//! Home Series table cell: the searchable series dropdown with a "+ New series" footer (HM-01,
+//! #333; plan section 8.4).
 //!
-//! Legacy parity (`ui/src/home.rs::series_dropdown_cell`): the Iced
-//! cell was a text-looking dropdown whose menu offered "No series",
-//! every known series, and a footer that starts the inline new-series
-//! editor under the row. This module owns the retained combobox state
-//! for one row (an entity, because the popup's open and selection
-//! state must survive frames); HomeView owns one per visible row and
-//! reacts to [`SeriesCellEvent`].
+//! Legacy parity (`ui/src/home.rs::series_dropdown_cell`): the Iced cell was a text-looking
+//! dropdown whose menu offered "No series", every known series, and a footer that starts the inline
+//! new-series editor under the row. This module owns the retained combobox state for one row (an
+//! entity, because the popup's open and selection state must survive frames); HomeView owns one per
+//! visible row and reacts to [`SeriesCellEvent`].
 //!
-//! Presentation follows the legacy closed cell: muted text at rest,
-//! a subtle fill and main text on hover or while the menu is open, and
-//! an em dash for a standalone project. Identity is the project path,
-//! never the row position, so a refreshed snapshot keeps the cell and
-//! its menu on the same project.
+//! Presentation follows the legacy closed cell: muted text at rest, a subtle fill and main text on
+//! hover or while the menu is open, and an em dash for a standalone project. Identity is the
+//! project path, never the row position, so a refreshed snapshot keeps the cell and its menu on the
+//! same project.
 
 use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::button::Button;
@@ -24,8 +21,8 @@ use gpui_kit::*;
 
 use crate::shell::theme::{design_rems, panel_muted, panel_text, row_hover};
 
-/// Label of the standalone dropdown option (legacy `HomeSeriesOption`
-/// display for `None` in the menu).
+/// Label of the standalone dropdown option (legacy `HomeSeriesOption` display for `None` in the
+/// menu).
 pub(crate) const NO_SERIES_LABEL: &str = "No series";
 /// Footer action that starts the inline new-series editor.
 pub(crate) const CREATE_SERIES_LABEL: &str = "+ New series";
@@ -36,15 +33,14 @@ pub(crate) const SERIES_PLACEHOLDER: &str = "\u{2014}";
 /// Search placeholder inside the dropdown.
 const SEARCH_PLACEHOLDER: &str = "Search series\u{2026}";
 
-/// Stable element id of one row's series cell, derived from the
-/// project path (the row's identity, like `rows::project_row_id`).
+/// Stable element id of one row's series cell, derived from the project path (the row's identity,
+/// like `rows::project_row_id`).
 pub(crate) fn series_cell_selector(path: &str) -> String {
     format!("home-series-cell:{path}")
 }
 
-/// One series dropdown option: `None` = standalone ("No series"),
-/// `Some(name)` = a known series. Mirrors the legacy Iced
-/// `HomeSeriesOption`.
+/// One series dropdown option: `None` = standalone ("No series"), `Some(name)` = a known series.
+/// Mirrors the legacy Iced `HomeSeriesOption`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SeriesOption {
     name: Option<String>,
@@ -65,34 +61,31 @@ impl SearchableListItem for SeriesOption {
     }
 }
 
-/// The cell's combobox state: a searchable list of series options
-/// (standalone first, then the known series).
+/// The cell's combobox state: a searchable list of series options (standalone first, then the known
+/// series).
 type SeriesComboboxState = ComboboxState<SearchableVec<SeriesOption>>;
 
-/// What one cell reports to its owner. The cell owns no index or
-/// snapshot state: HomeView applies the change and owns persistence.
+/// What one cell reports to its owner. The cell owns no index or snapshot state: HomeView applies
+/// the change and owns persistence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SeriesCellEvent {
-    /// The user picked a series (`None` = "No series"). `series` is
-    /// the raw option value; HomeView normalizes it through the
-    /// settings series service before applying.
+    /// The user picked a series (`None` = "No series"). `series` is the raw option value; HomeView
+    /// normalizes it through the settings series service before applying.
     Changed {
         path: SharedString,
         series: Option<String>,
     },
-    /// The user picked the "+ New series" footer: HomeView opens the
-    /// inline editor under this row.
+    /// The user picked the "+ New series" footer: HomeView opens the inline editor under this row.
     CreateRequested { path: SharedString },
 }
 
-/// One retained row cell. Constructed once per visible project path and
-/// reused across frames so an open menu and its search text survive
-/// re-renders.
+/// One retained row cell. Constructed once per visible project path and reused across frames so an
+/// open menu and its search text survive re-renders.
 pub(crate) struct SeriesCell {
     path: SharedString,
     combobox: Entity<SeriesComboboxState>,
-    /// Known series names currently offered, service-normalized at the
-    /// source (HomeSnapshot::series_names).
+    /// Known series names currently offered, service-normalized at the source
+    /// (HomeSnapshot::series_names).
     available: Vec<String>,
     /// The selection the cell last rendered, used to skip no-op syncs.
     selected: Option<String>,
@@ -102,9 +95,8 @@ pub(crate) struct SeriesCell {
 impl EventEmitter<SeriesCellEvent> for SeriesCell {}
 
 impl SeriesCell {
-    /// Create the cell once for `path` with the row's current series and
-    /// the snapshot's known series list. Selecting any option emits
-    /// [`SeriesCellEvent::Changed`]; the footer emits
+    /// Create the cell once for `path` with the row's current series and the snapshot's known
+    /// series list. Selecting any option emits [`SeriesCellEvent::Changed`]; the footer emits
     /// [`SeriesCellEvent::CreateRequested`].
     pub(crate) fn new(
         path: SharedString,
@@ -156,10 +148,9 @@ impl SeriesCell {
         }
     }
 
-    /// Bring the cell in line with the current snapshot row and series
-    /// list. No-op when both already match, so render cannot churn the
-    /// combobox state. Replacing the items preserves the closed cell's
-    /// selection by value and never emits a change event.
+    /// Bring the cell in line with the current snapshot row and series list. No-op when both
+    /// already match, so render cannot churn the combobox state. Replacing the items preserves the
+    /// closed cell's selection by value and never emits a change event.
     pub(crate) fn sync(
         &mut self,
         current: Option<String>,
@@ -256,9 +247,9 @@ impl Render for SeriesCell {
     }
 }
 
-/// Dropdown items: standalone first, then the known series, then the
-/// current series when the snapshot list has not caught up yet (so the
-/// closed cell can always resolve its selection by value).
+/// Dropdown items: standalone first, then the known series, then the current series when the
+/// snapshot list has not caught up yet (so the closed cell can always resolve its selection by
+/// value).
 fn build_items(available: &[String], current: &Option<String>) -> Vec<SeriesOption> {
     let mut items = Vec::with_capacity(available.len() + 2);
     items.push(SeriesOption { name: None });

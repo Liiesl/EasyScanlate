@@ -1,25 +1,20 @@
 //! Canvas feedback for the selected inpaint patch (LY-02,
 //! #400): the selection snapshot the editor forwards, the
-//! panel-relative bbox rect the hosting ViewerPanel paints
-//! the highlight at, and the clipping used before placing
-//! the floating Delete/Repaint toolbar.
+//! panel-relative bbox rect the hosting ViewerPanel paints the highlight at, and the clipping used
+//! before placing the floating Delete/Repaint toolbar.
 //!
-//! Legacy evidence: `ui/src/main_area/viewer/draw.rs`
-//! (draw_inpaint_decorations strokes the selected patch bbox
-//! and anchors the floating toolbar below it), and
-//! `src/app/inpaint.rs` handle_inpaint_clicked owns the
-//! selection, the OCR-overlay hide, and the status line.
+//! Legacy evidence: `ui/src/main_area/viewer/draw.rs` (draw_inpaint_decorations strokes the
+//! selected patch bbox and anchors the floating toolbar below it), and `src/app/inpaint.rs`
+//! handle_inpaint_clicked owns the selection, the OCR-overlay hide, and the status line.
 //!
-//! The selection itself stays editor-owned: the Layers panel
-//! reports the stable InpaintId, the editor resolves the
-//! patch and forwards this snapshot one-way (the
-//! ViewerPanel::set_selected_snapshot pattern), and the
-//! viewer never mirrors it into retained state.
+//! The selection itself stays editor-owned: the Layers panel reports the stable InpaintId, the
+//! editor resolves the patch and forwards this snapshot one-way (the
+//! ViewerPanel::set_selected_snapshot pattern), and the viewer never mirrors it into retained
+//! state.
 //!
-//! display_rect is render-current measurement, like
-//! `inline_editor::editing_rect`: the page snapshot, the last
-//! measured viewport, and the retained scroll offset, so the
-//! highlight follows scroll and zoom without a retained rect.
+//! display_rect is render-current measurement, like `inline_editor::editing_rect`: the page
+//! snapshot, the last measured viewport, and the retained scroll offset, so the highlight follows
+//! scroll and zoom without a retained rect.
 
 use easyscanlate_model::{ImageId, InpaintId};
 use gpui_kit::{Bounds, Pixels, Size, point, px, size};
@@ -30,11 +25,9 @@ use super::element::{PageView, layout_tiles};
 /// Debug selector for the painted patch-bbox highlight.
 pub(crate) const PATCH_HIGHLIGHT_SELECTOR: &str = "viewer-patch-highlight";
 
-/// The patch the editor has selected, as the viewer needs it
-/// for one frame: stable identity (for the toolbar actions)
-/// and the owning page plus pixel bounds (for the highlight
-/// rect). A fresh value per change, never retained in
-/// ViewerState.
+/// The patch the editor has selected, as the viewer needs it for one frame: stable identity (for
+/// the toolbar actions) and the owning page plus pixel bounds (for the highlight rect). A fresh
+/// value per change, never retained in ViewerState.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SelectedPatch {
     pub id: InpaintId,
@@ -42,11 +35,9 @@ pub struct SelectedPatch {
     pub bounds: [f32; 4],
 }
 
-/// Resolve the selected patch's panel-relative AABB in the
-/// current pane: the legacy tile layout plus the source-pixel
-/// scale the page and its inpaint layers paint at. Returns
-/// None before the first measurement, for a page that is not
-/// in this frame's snapshot, or for degenerate geometry.
+/// Resolve the selected patch's panel-relative AABB in the current pane: the legacy tile layout
+/// plus the source-pixel scale the page and its inpaint layers paint at. Returns None before the
+/// first measurement, for a page that is not in this frame's snapshot, or for degenerate geometry.
 pub fn display_rect(
     pages: &[PageView],
     viewport_bounds: Option<Bounds<Pixels>>,
@@ -87,10 +78,9 @@ pub fn display_rect(
     })
 }
 
-/// Clamp a panel-relative rect to the viewer viewport. The
-/// highlight and toolbar only cover the visible part of a
-/// partially scrolled-out patch; a fully off-screen rect
-/// yields None so no stale chrome floats over the page column.
+/// Clamp a panel-relative rect to the viewer viewport. The highlight and toolbar only cover the
+/// visible part of a partially scrolled-out patch; a fully off-screen rect yields None so no stale
+/// chrome floats over the page column.
 pub(crate) fn clip_to_viewport(
     rect: Bounds<Pixels>,
     viewport_size: Size<Pixels>,
@@ -141,10 +131,9 @@ mod tests {
         }
     }
 
-    /// Acceptance (visual, geometry): the patch rect lands on
-    /// the same flush tile the page paints at and scales from
-    /// source pixels by the tile width; scrolling moves it by
-    /// exactly the retained offset.
+    /// Acceptance (visual, geometry): the patch rect lands on the same flush tile the page paints
+    /// at and scales from source pixels by the tile width; scrolling moves it by exactly the
+    /// retained offset.
     #[test]
     fn display_rect_tracks_the_tile_column_and_scroll() {
         let pages = vec![page(0, 100.0, 200.0), page(1, 100.0, 300.0)];
@@ -189,8 +178,8 @@ mod tests {
         );
     }
 
-    /// Compare mode resolves against the current (right) pane,
-    /// where inpaint layers and overlays paint.
+    /// Compare mode resolves against the current (right) pane, where inpaint layers and overlays
+    /// paint.
     #[test]
     fn display_rect_uses_the_current_compare_pane() {
         let pages = vec![page(0, 100.0, 200.0), page(1, 100.0, 300.0)];

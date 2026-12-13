@@ -1,46 +1,36 @@
 //! Series assignment picker for the New Project dialog (issue
 //! #108, plan section 8.4).
 //!
-//! Ownership: [`SeriesPicker`] is a retained entity owned by
-//! `super::dialog::NewProjectDialog`. It owns the series
-//! `ComboboxState`, the inline new-series `InputState`, and the
-//! picker-local creating/error state. Rendering only reads those
-//! handles; no entity is recreated per frame (coding guides:
-//! entity/render docs).
+//! Ownership: [`SeriesPicker`] is a retained entity owned by `super::dialog::NewProjectDialog`. It
+//! owns the series `ComboboxState`, the inline new-series `InputState`, and the picker-local
+//! creating/error state. Rendering only reads those handles; no entity is recreated per frame
+//! (coding guides: entity/render docs).
 //!
-//! Legacy parity (`ui/src/new_project.rs`, `src/app/new_project.rs`
-//! series handlers, unified by the settings series service in
-//! issue #100):
+//! Legacy parity (`ui/src/new_project.rs`, `src/app/new_project.rs` series handlers, unified by the
+//! settings series service in issue #100):
 //!
 //! - The dropdown always offers "No series" (standalone) plus
-//!   every known series; picking one selects it as the pending
-//!   series for the not-yet-created project.
+//! every known series; picking one selects it as the pending series for the not-yet-created
+//! project.
 //! - NP-06: the section starts collapsed behind a divider and a
-//!   muted "+ Add to a series" toggle. Expanding (or any existing
-//!   selection) draws the searchable dropdown
-//!   (ui/src/new_project.rs:423-525).
+//! muted "+ Add to a series" toggle. Expanding (or any existing selection) draws the searchable
+//! dropdown (ui/src/new_project.rs:423-525).
 //! - "+ New series" lives in the dropdown footer, not below the
-//!   trigger: it closes the menu and opens an inline name field
-//!   with Add/Cancel. Add trims through the service and selects the
-//!   new name; Cancel discards the typed name and keeps the
-//!   previous selection.
+//! trigger: it closes the menu and opens an inline name field with Add/Cancel. Add trims through
+//! the service and selects the new name; Cancel discards the typed name and keeps the previous
+//! selection.
 //! - Blank means standalone everywhere, and case is preserved
-//!   and significant (`Solo` and `solo` are different series).
-//!   All of that lives in `easyscanlate_settings::series`
-//!   (`normalize_series` / `create_series_name`); this module
-//!   never trims series names locally. The only comparison here
-//!   is the exact-match duplicate check against the known list,
-//!   applied to names the service already normalized.
+//! and significant (`Solo` and `solo` are different series). All of that lives in
+//! `easyscanlate_settings::series` (`normalize_series` / `create_series_name`); this module never
+//! trims series names locally. The only comparison here is the exact-match duplicate check against
+//! the known list, applied to names the service already normalized.
 //!
-//! Deliberate deviations, surfaced per the issue scope
-//! ("surface conflicts and invalid names"): a blank Add and an
-//! Add naming an already-known series keep the inline field
-//! open with an error instead of silently closing (legacy blank
-//! Add kept the previous selection and closed). No index write
-//! happens here: a project does not exist yet, so the pending
-//! selection is resolved for the dialog's create request and
-//! recorded only when the created project is touched in the
-//! index (settings series module docs).
+//! Deliberate deviations, surfaced per the issue scope ("surface conflicts and invalid names"): a
+//! blank Add and an Add naming an already-known series keep the inline field open with an error
+//! instead of silently closing (legacy blank Add kept the previous selection and closed). No index
+//! write happens here: a project does not exist yet, so the pending selection is resolved for the
+//! dialog's create request and recorded only when the created project is touched in the index
+//! (settings series module docs).
 
 use crate::shell::theme::{TEXT_LABEL, design_rems, panel_border, panel_muted};
 use gpui_kit::base::actions::Cancel;
@@ -57,8 +47,7 @@ use gpui_kit::{
     Subscription, Window, div, px,
 };
 
-/// Label of the standalone dropdown option (legacy `SeriesOption`
-/// display for `None`).
+/// Label of the standalone dropdown option (legacy `SeriesOption` display for `None`).
 const NO_SERIES_LABEL: &str = "No series";
 
 /// Collapsed-section toggle (legacy `new_project.rs:502-518`).
@@ -78,9 +67,8 @@ pub(crate) const SERIES_CREATE_SELECTOR: &str = "new-project-series-create";
 /// Debug selector of the inline new-series name row (NP-06).
 pub(crate) const SERIES_CREATE_ROW_SELECTOR: &str = "new-project-series-create-row";
 
-/// One series dropdown option: `None` = standalone ("No
-/// series"), `Some(name)` = a known series. Mirrors the legacy
-/// Iced `SeriesOption` in `ui/src/new_project.rs`.
+/// One series dropdown option: `None` = standalone ("No series"), `Some(name)` = a known series.
+/// Mirrors the legacy Iced `SeriesOption` in `ui/src/new_project.rs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SeriesOption {
     pub(crate) name: Option<String>,
@@ -111,29 +99,26 @@ impl SearchableListItem for SeriesOption {
     }
 }
 
-/// The picker's combobox state type: searchable list of series
-/// options (standalone first, then known series).
+/// The picker's combobox state type: searchable list of series options (standalone first, then
+/// known series).
 type SeriesComboboxState = ComboboxState<SearchableVec<SeriesOption>>;
 
-/// Retained series picker entity: combobox selection plus the
-/// inline create-series flow. Created once by the dialog's
-/// owner in `SeriesPicker::new`; the known-series list is
-/// caller-supplied (the owner feeds it from the settings series
-/// service, `series_names()`) and refreshed with
+/// Retained series picker entity: combobox selection plus the inline create-series flow. Created
+/// once by the dialog's owner in `SeriesPicker::new`; the known-series list is caller-supplied (the
+/// owner feeds it from the settings series service, `series_names()`) and refreshed with
 /// [`SeriesPicker::set_available_series`].
 pub(crate) struct SeriesPicker {
     combobox: Entity<SeriesComboboxState>,
     create_input: Entity<InputState>,
-    /// Known series names offered in the dropdown, normalized
-    /// by the settings service at the source.
+    /// Known series names offered in the dropdown, normalized by the settings service at the
+    /// source.
     available: Vec<String>,
-    /// Name created through the inline flow in this dialog
-    /// session. It joins the dropdown immediately so it can be
-    /// re-selected and duplicate-checked before any index
-    /// write exists (the project is not created yet).
+    /// Name created through the inline flow in this dialog session. It joins the dropdown
+    /// immediately so it can be re-selected and duplicate-checked before any index write exists
+    /// (the project is not created yet).
     pending_created: Option<String>,
-    /// Whether the collapsed "+ Add to a series" section has been
-    /// expanded (NP-06, legacy `NewProjectState::series_open`).
+    /// Whether the collapsed "+ Add to a series" section has been expanded (NP-06, legacy
+    /// `NewProjectState::series_open`).
     open: bool,
     creating: bool,
     error: Option<SharedString>,
@@ -141,9 +126,8 @@ pub(crate) struct SeriesPicker {
 }
 
 impl SeriesPicker {
-    /// Create the picker once. `available_series` is the known
-    /// series list (see the struct docs); the initial selection
-    /// is standalone ("No series"), as in the legacy dialog.
+    /// Create the picker once. `available_series` is the known series list (see the struct docs);
+    /// the initial selection is standalone ("No series"), as in the legacy dialog.
     pub(crate) fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -210,16 +194,14 @@ impl SeriesPicker {
         self.creating
     }
 
-    /// Whether the section draws the picker: expanded by the user,
-    /// or already carrying a selection (NP-06, legacy
-    /// `series_open || series.is_some()`).
+    /// Whether the section draws the picker: expanded by the user, or already carrying a selection
+    /// (NP-06, legacy `series_open || series.is_some()`).
     pub(crate) fn is_expanded(&self, cx: &App) -> bool {
         self.open || self.selected_series(cx).is_some()
     }
 
-    /// Expand the collapsed section (legacy
-    /// `NewProjectSeriesToggle`, NP-06). The combobox trigger takes
-    /// focus so the keyboard can open the searchable menu directly.
+    /// Expand the collapsed section (legacy `NewProjectSeriesToggle`, NP-06). The combobox trigger
+    /// takes focus so the keyboard can open the searchable menu directly.
     fn expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
             return;
@@ -230,10 +212,9 @@ impl SeriesPicker {
         cx.notify();
     }
 
-    /// Reset the section for a fresh dialog opening: legacy
-    /// `NewProjectState` starts with `series_open: false` and no
-    /// in-flight creator (NP-06). The pending selection is retained,
-    /// as it always was in the port.
+    /// Reset the section for a fresh dialog opening: legacy `NewProjectState` starts with
+    /// `series_open: false` and no in-flight creator (NP-06). The pending selection is retained, as
+    /// it always was in the port.
     pub(crate) fn reset_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let changed = self.open || self.creating || self.error.is_some();
         self.open = false;
@@ -245,26 +226,22 @@ impl SeriesPicker {
         }
     }
 
-    /// Current picker error (blank or duplicate new-series
-    /// name), if any. The dialog mirrors this into its series
-    /// field error on submit so the error blocks creation.
+    /// Current picker error (blank or duplicate new-series name), if any. The dialog mirrors this
+    /// into its series field error on submit so the error blocks creation.
     pub(crate) fn error(&self) -> Option<&SharedString> {
         self.error.as_ref()
     }
 
-    /// The pending series for the create request, resolved
-    /// through the settings series service: `None` means
-    /// standalone (blank always does), case preserved.
+    /// The pending series for the create request, resolved through the settings series service:
+    /// `None` means standalone (blank always does), case preserved.
     pub(crate) fn selected_series(&self, cx: &App) -> Option<String> {
         let raw = self.combobox.read(cx).selected_value();
         easyscanlate_settings::series::normalize_series(raw.flatten())
     }
 
-    /// Replace the known series list (owner refresh when the
-    /// series index changes). The current selection is
-    /// preserved by value; a pending-created or otherwise
-    /// not-yet-listed selection stays in the dropdown. Notifies
-    /// once when the list actually changes.
+    /// Replace the known series list (owner refresh when the series index changes). The current
+    /// selection is preserved by value; a pending-created or otherwise not-yet-listed selection
+    /// stays in the dropdown. Notifies once when the list actually changes.
     pub(crate) fn set_available_series(
         &mut self,
         available: Vec<String>,
@@ -284,10 +261,9 @@ impl SeriesPicker {
         cx.notify();
     }
 
-    /// Select a series programmatically (pending value for the
-    /// not-yet-created project; `None` = standalone). The name
-    /// is normalized through the settings service first. Also
-    /// the shared path behind inline-create confirmation.
+    /// Select a series programmatically (pending value for the not-yet-created project; `None` =
+    /// standalone). The name is normalized through the settings service first. Also the shared path
+    /// behind inline-create confirmation.
     #[cfg(test)]
     pub(crate) fn select_series(
         &mut self,
@@ -302,8 +278,8 @@ impl SeriesPicker {
         self.close_creator(window, cx);
     }
 
-    /// Open the inline new-series field with an empty draft
-    /// (legacy `handle_series_create_start`), then focus it.
+    /// Open the inline new-series field with an empty draft (legacy `handle_series_create_start`),
+    /// then focus it.
     pub(crate) fn start_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.creating {
             return;
@@ -317,10 +293,9 @@ impl SeriesPicker {
         self.focus_create_input(window, cx);
     }
 
-    /// Confirm the inline new-series name: normalize through
-    /// the settings service, then select it as pending. A blank
-    /// name or an already-known series surfaces an error and
-    /// keeps the field open with the previous selection intact.
+    /// Confirm the inline new-series name: normalize through the settings service, then select it
+    /// as pending. A blank name or an already-known series surfaces an error and keeps the field
+    /// open with the previous selection intact.
     pub(crate) fn confirm_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.creating {
             return;
@@ -352,9 +327,8 @@ impl SeriesPicker {
         cx.notify();
     }
 
-    /// Cancel the inline create flow: discard the draft and
-    /// error, keep the previous selection (legacy
-    /// `handle_series_cancel`).
+    /// Cancel the inline create flow: discard the draft and error, keep the previous selection
+    /// (legacy `handle_series_cancel`).
     pub(crate) fn cancel_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.creating && self.error.is_none() {
             return;
@@ -365,9 +339,8 @@ impl SeriesPicker {
         cx.notify();
     }
 
-    /// Focus the control that owns series errors: the inline
-    /// name field while creating, otherwise the combobox
-    /// trigger. The dialog calls this after a blocked submit.
+    /// Focus the control that owns series errors: the inline name field while creating, otherwise
+    /// the combobox trigger. The dialog calls this after a blocked submit.
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
         if self.creating {
             self.create_input
@@ -380,9 +353,8 @@ impl SeriesPicker {
         }
     }
 
-    /// Dropdown items: standalone first, then the known series,
-    /// then a pending-created or preserved selection that is
-    /// not known yet (so `set_selected_values` can resolve it).
+    /// Dropdown items: standalone first, then the known series, then a pending-created or preserved
+    /// selection that is not known yet (so `set_selected_values` can resolve it).
     fn build_items(
         available: &[String],
         pending_created: &Option<String>,
@@ -407,25 +379,22 @@ impl SeriesPicker {
         items
     }
 
-    /// Exact-match membership in the known list. `name` must
-    /// already be service-normalized (callers pass
-    /// `create_series_name` output); case is significant, per
-    /// the settings service.
+    /// Exact-match membership in the known list. `name` must already be service-normalized (callers
+    /// pass `create_series_name` output); case is significant, per the settings service.
     fn is_known_series(&self, name: &str) -> bool {
         self.available.iter().any(|known| known == name)
             || self.pending_created.as_deref() == Some(name)
     }
 
-    /// Combobox `Change` handler body. The combobox state has
-    /// already committed the new selection when it emits, so
-    /// only the legacy select side effects remain here: close
-    /// the inline creator and discard its draft/error.
+    /// Combobox `Change` handler body. The combobox state has already committed the new selection
+    /// when it emits, so only the legacy select side effects remain here: close the inline creator
+    /// and discard its draft/error.
     fn apply_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_creator(window, cx);
     }
 
-    /// Close the inline creator without changing the selection.
-    /// Notifies only when picker state actually changed.
+    /// Close the inline creator without changing the selection. Notifies only when picker state
+    /// actually changed.
     fn close_creator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let changed = self.creating || self.error.is_some();
         self.creating = false;
@@ -641,8 +610,7 @@ mod tests {
         cx.update(|window, cx| picker.update(cx, |picker, cx| picker.cancel_create(window, cx)));
     }
 
-    /// Click the center of a debug-selector target (the Home tests'
-    /// helper shape).
+    /// Click the center of a debug-selector target (the Home tests' helper shape).
     fn click(cx: &mut VisualTestContext, selector: &'static str) {
         let bounds = cx
             .debug_bounds(selector)
@@ -657,10 +625,9 @@ mod tests {
         cx.update(|window, cx| window.render_frame(cx));
     }
 
-    /// NP-06 parity: Iced starts the series section collapsed as
-    /// "+ Add to a series"; expanding reveals the searchable dropdown,
-    /// and "+ New series" lives in that dropdown's footer, not as a
-    /// button under the trigger (ui/src/new_project.rs:423-525).
+    /// NP-06 parity: Iced starts the series section collapsed as "+ Add to a series"; expanding
+    /// reveals the searchable dropdown, and "+ New series" lives in that dropdown's footer, not as
+    /// a button under the trigger (ui/src/new_project.rs:423-525).
     #[gpui_kit::test]
     fn section_starts_collapsed_and_creates_from_the_dropdown_footer(cx: &mut TestAppContext) {
         let (picker, cx) = setup(cx);

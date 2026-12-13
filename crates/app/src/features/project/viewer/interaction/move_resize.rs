@@ -1,35 +1,23 @@
-//! Entry move/resize drags (issue #141, plan 7.4): the
-//! retained drag machine for dragging a selected entry
-//! by its body (move) or one of its eight resize handles,
-//! stored in ViewerState beside PointerInput (input.rs)
-//! and ManualInput (interaction/manual.rs), driven by
-//! the element listeners the same way.
+//! Entry move/resize drags (issue #141, plan 7.4): the retained drag machine for dragging a
+//! selected entry by its body (move) or one of its eight resize handles, stored in ViewerState
+//! beside PointerInput (input.rs) and ManualInput (interaction/manual.rs), driven by the element
+//! listeners the same way.
 //!
-//! The pure motion maths ports the legacy viewer
-//! (ui/src/main_area/viewer/motion.rs drag_grab/drag_quad
-//! and resize_quad, geometry.rs rotated_rect_geometry)
-//! to window-space inputs: the element resolves the
-//! press to a seed (image-space quad, tile rect, source
-//! width) at prepaint, this machine converts every
-//! pointer position back to image space through the tile
-//! scale, so a drag lands on the same image quad at any
-//! zoom. The canvas align snap and its pink guides port
-//! with the maths (P8 visual VW-07, align.rs); the Shift
-//! axis lock and Alt/Shift resize modifiers port as before.
+//! The pure motion maths ports the legacy viewer (ui/src/main_area/viewer/motion.rs
+//! drag_grab/drag_quad and resize_quad, geometry.rs rotated_rect_geometry) to window-space inputs:
+//! the element resolves the press to a seed (image-space quad, tile rect, source width) at
+//! prepaint, this machine converts every pointer position back to image space through the tile
+//! scale, so a drag lands on the same image quad at any zoom. The canvas align snap and its pink
+//! guides port with the maths (P8 visual VW-07, align.rs); the Shift axis lock and Alt/Shift resize
+//! modifiers port as before.
 //!
-//! Commit rule (acceptance): the in-flight quad lives
-//! only here, as a live preview the element substitutes
-//! for the snapshot quad while painting. The model
-//! updates exactly once per drag, at release: finish
-//! hands the outcome out once and the element emits one
-//! MoveResizeEvent, which the editor applies through
-//! ProjectModel::set_view_quad (the domain EntryMoved
-//! event, legacy parity for move and resize alike).
-//! A press released before the drag threshold is a
-//! click (selection), emitting no quad at all. The click
-//! keeps the platform press count, so a body double-click
-//! still reaches the editor's inline-edit subscriber
-//! (P8 visual VW-08).
+//! Commit rule (acceptance): the in-flight quad lives only here, as a live preview the element
+//! substitutes for the snapshot quad while painting. The model updates exactly once per drag, at
+//! release: finish hands the outcome out once and the element emits one MoveResizeEvent, which the
+//! editor applies through ProjectModel::set_view_quad (the domain EntryMoved event, legacy parity
+//! for move and resize alike). A press released before the drag threshold is a click (selection),
+//! emitting no quad at all. The click keeps the platform press count, so a body double-click still
+//! reaches the editor's inline-edit subscriber (P8 visual VW-08).
 
 use easyscanlate_model::{EntryId, Quad};
 use gpui_kit::{Bounds, EventEmitter, Modifiers, Pixels, Point, px};
@@ -39,18 +27,14 @@ use super::super::hit_test::ResizeHandle;
 use super::super::input::DRAG_THRESHOLD;
 use super::super::state::ViewerState;
 
-/// Smallest box edge allowed while resizing, in window
-/// px (legacy MIN_BOX_EDGE). Converted to image px
-/// through the tile scale at resize time, so the floor
-/// is the same physical size at every zoom.
+/// Smallest box edge allowed while resizing, in window px (legacy MIN_BOX_EDGE). Converted to image
+/// px through the tile scale at resize time, so the floor is the same physical size at every zoom.
 pub const MIN_BOX_EDGE: f32 = 6.0;
 
-/// Semantic events emitted by ViewerState for entry
-/// selection and finished move/resize drags (plan 7.4:
-/// events replace the legacy callback closures; the
-/// editor subscribes and owns selection plus the model
-/// commit). EntryMoved/EntryResized fire exactly once
-/// per finished drag, never per move frame.
+/// Semantic events emitted by ViewerState for entry selection and finished move/resize drags (plan
+/// 7.4: events replace the legacy callback closures; the editor subscribes and owns selection plus
+/// the model commit). EntryMoved/EntryResized fire exactly once per finished drag, never per move
+/// frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MoveResizeEvent {
     EntryClicked {
@@ -79,13 +63,10 @@ pub enum MoveResizeKind {
     Resize(ResizeHandle),
 }
 
-/// Press-time seed the element resolves from its
-/// prepaint state: the entry's committed image-space
-/// quad plus the tile rect and source width that map
-/// window points back to image points. Window-space
-/// geometry is re-derived per frame by the element;
-/// this seed is the drag's fixed frame of reference,
-/// so a scroll mid-drag cannot shift the grab point.
+/// Press-time seed the element resolves from its prepaint state: the entry's committed image-space
+/// quad plus the tile rect and source width that map window points back to image points.
+/// Window-space geometry is re-derived per frame by the element; this seed is the drag's fixed
+/// frame of reference, so a scroll mid-drag cannot shift the grab point.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MoveResizeSeed {
     pub page_index: usize,
@@ -95,11 +76,9 @@ pub struct MoveResizeSeed {
     pub source_width: f32,
 }
 
-/// One in-flight move/resize drag in window coordinates
-/// (press point) with image-space quads (original at
-/// press, current preview). The preview quad is what
-/// the element paints and hit-tests mid-drag; it is
-/// committed to the model only by finishing.
+/// One in-flight move/resize drag in window coordinates (press point) with image-space quads
+/// (original at press, current preview). The preview quad is what the element paints and hit-tests
+/// mid-drag; it is committed to the model only by finishing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ActiveMoveResize {
     page_index: usize,
@@ -111,14 +90,13 @@ pub struct ActiveMoveResize {
     original: Quad,
     current: Quad,
     started: bool,
-    /// Platform press count from the mouse-down that started
-    /// this gesture (single click vs double-click second press).
+    /// Platform press count from the mouse-down that started this gesture (single click vs
+    /// double-click second press).
     click_count: usize,
-    /// Canvas snap line (tile-local view x) resolved on
-    /// the last move, None when not snapped (P8 VW-07).
+    /// Canvas snap line (tile-local view x) resolved on the last move, None when not snapped (P8
+    /// VW-07).
     align_guide_x: Option<Pixels>,
-    /// Shift axis lock resolved on the last move, None
-    /// when Shift is not held (P8 VW-07).
+    /// Shift axis lock resolved on the last move, None when Shift is not held (P8 VW-07).
     axis_lock: Option<AxisLockGuide>,
 }
 
@@ -137,27 +115,26 @@ impl ActiveMoveResize {
         self.kind
     }
 
-    /// Live preview quad (image space): the committed
-    /// quad until the threshold crosses, the drag
+    /// Live preview quad (image space): the committed quad until the threshold crosses, the drag
     /// result after.
     pub fn current_quad(&self) -> Quad {
         self.current
     }
 
-    /// Canvas snap guide (tile-local view x) resolved on
-    /// the last move, or None when nothing snapped.
+    /// Canvas snap guide (tile-local view x) resolved on the last move, or None when nothing
+    /// snapped.
     pub fn align_guide(&self) -> Option<Pixels> {
         self.align_guide_x
     }
 
-    /// Shift axis-lock guide (tile-local view) resolved on
-    /// the last move, or None when Shift is not held.
+    /// Shift axis-lock guide (tile-local view) resolved on the last move, or None when Shift is not
+    /// held.
     pub fn axis_lock_guide(&self) -> Option<AxisLockGuide> {
         self.axis_lock
     }
 
-    /// The press-time tile frame (window space): paint
-    /// matches its pane column for the guide segments.
+    /// The press-time tile frame (window space): paint matches its pane column for the guide
+    /// segments.
     pub fn tile_bounds(&self) -> Bounds<Pixels> {
         self.tile_bounds
     }
@@ -168,18 +145,16 @@ impl ActiveMoveResize {
     }
 }
 
-/// The result of one finished press, handed out exactly
-/// once by finish. The element maps it to the emitted
-/// MoveResizeEvent; a finished drag whose quad never
-/// changed hands out None instead (no model write).
+/// The result of one finished press, handed out exactly once by finish. The element maps it to the
+/// emitted MoveResizeEvent; a finished drag whose quad never changed hands out None instead (no
+/// model write).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MoveResizeOutcome {
     Click {
         page_index: usize,
         id: EntryId,
-        /// Platform press count (1 for a single click, 2 for
-        /// the second press of a double-click). The element
-        /// forwards the double-click to the inline editor.
+        /// Platform press count (1 for a single click, 2 for the second press of a double-click).
+        /// The element forwards the double-click to the inline editor.
         click_count: usize,
     },
     Moved {
@@ -223,9 +198,8 @@ impl MoveResizeOutcome {
     }
 }
 
-/// Uniform tile scale (window px per image px) for one
-/// tile rect, or None for an unusable source width or
-/// tile (the resolve_entry_region guard, hit_test.rs).
+/// Uniform tile scale (window px per image px) for one tile rect, or None for an unusable source
+/// width or tile (the resolve_entry_region guard, hit_test.rs).
 pub fn tile_scale(tile_bounds: Bounds<Pixels>, source_width: f32) -> Option<f32> {
     let tile_width = f32::from(tile_bounds.size.width);
     if !source_width.is_finite() || source_width <= 0.0 || tile_width <= 0.0 {
@@ -234,10 +208,9 @@ pub fn tile_scale(tile_bounds: Bounds<Pixels>, source_width: f32) -> Option<f32>
     Some(tile_width / source_width)
 }
 
-/// Window-space point to image space through one tile
-/// rect (legacy drag_grab/drag_quad conversion): tile
-/// origin removed, divided by the uniform scale. The
-/// inverse of hit_test::resolve_entry_region placement.
+/// Window-space point to image space through one tile rect (legacy drag_grab/drag_quad conversion):
+/// tile origin removed, divided by the uniform scale. The inverse of hit_test::resolve_entry_region
+/// placement.
 pub fn window_to_image(
     position: Point<Pixels>,
     tile_bounds: Bounds<Pixels>,
@@ -250,22 +223,18 @@ pub fn window_to_image(
     ])
 }
 
-/// Shift axis-lock orientation (legacy drag_quad): true
-/// when the vertical window travel dominates, so X is
-/// frozen and the drag runs vertically.
+/// Shift axis-lock orientation (legacy drag_quad): true when the vertical window travel dominates,
+/// so X is frozen and the drag runs vertically.
 pub fn shift_locks_vertical(press_window: Point<Pixels>, current_window: Point<Pixels>) -> bool {
     let travel_x = f32::from(current_window.x) - f32::from(press_window.x);
     let travel_y = f32::from(current_window.y) - f32::from(press_window.y);
     travel_y.abs() > travel_x.abs()
 }
 
-/// Move result (legacy drag_quad): the original quad
-/// translated by the image-space press-to-current delta.
-/// Shift locks to the dominant window-space axis measured
-/// from the press point (horizontal travel keeps the press
-/// row, vertical keeps the press column), as legacy. The
-/// canvas align snap is applied by the move update on the
-/// resulting box (align.rs).
+/// Move result (legacy drag_quad): the original quad translated by the image-space press-to-current
+/// delta. Shift locks to the dominant window-space axis measured from the press point (horizontal
+/// travel keeps the press row, vertical keeps the press column), as legacy. The canvas align snap
+/// is applied by the move update on the resulting box (align.rs).
 pub fn moved_quad(
     original: Quad,
     press_image: [f32; 2],
@@ -286,12 +255,10 @@ pub fn moved_quad(
     original.translate(dx, dy)
 }
 
-/// Edge/rotation angle of a true rotated rectangle in
-/// ordered points (legacy geometry::rotated_rect_geometry
-/// validation: opposite edges match within 5% and the
-/// corner dot product is within 5% of orthogonal).
-/// None for skewed/free quads, whose resize falls back
-/// to the average top/bottom edge direction (legacy).
+/// Edge/rotation angle of a true rotated rectangle in ordered points (legacy
+/// geometry::rotated_rect_geometry validation: opposite edges match within 5% and the corner dot
+/// product is within 5% of orthogonal). None for skewed/free quads, whose resize falls back to the
+/// average top/bottom edge direction (legacy).
 fn rotated_rect_angle(ordered: [[f32; 2]; 4]) -> Option<f32> {
     let top = [ordered[1][0] - ordered[0][0], ordered[1][1] - ordered[0][1]];
     let bottom = [ordered[2][0] - ordered[3][0], ordered[2][1] - ordered[3][1]];
@@ -314,15 +281,11 @@ fn rotated_rect_angle(ordered: [[f32; 2]; 4]) -> Option<f32> {
     Some(top[1].atan2(top[0]))
 }
 
-/// Resize result (legacy resize_quad): the dragged
-/// handle edges follow the cursor in the quad-local
-/// (unrotated) frame, every edge floored at
-/// MIN_BOX_EDGE/scale, then the local box maps back
-/// onto the quad points so rotation and skew survive.
-/// Alt resizes from the centre, Shift preserves the
-/// press aspect ratio, both as legacy. Computed from
-/// the press-time quad on every call: repeated moves
-/// never accumulate error.
+/// Resize result (legacy resize_quad): the dragged handle edges follow the cursor in the quad-local
+/// (unrotated) frame, every edge floored at MIN_BOX_EDGE/scale, then the local box maps back onto
+/// the quad points so rotation and skew survive. Alt resizes from the centre, Shift preserves the
+/// press aspect ratio, both as legacy. Computed from the press-time quad on every call: repeated
+/// moves never accumulate error.
 pub fn resized_quad(
     original: Quad,
     handle: ResizeHandle,
@@ -531,10 +494,9 @@ pub fn resized_quad(
     })
 }
 
-/// Retained move/resize drag state: the one drag in
-/// flight, if any. Pure transitions only (the manual
-/// machine pattern); the element applies outcomes
-/// (notify, emit). One gesture at a time, as legacy.
+/// Retained move/resize drag state: the one drag in flight, if any. Pure transitions only (the
+/// manual machine pattern); the element applies outcomes (notify, emit). One gesture at a time, as
+/// legacy.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MoveResizeInput {
     active: Option<ActiveMoveResize>,
@@ -545,8 +507,7 @@ impl MoveResizeInput {
         Self::default()
     }
 
-    /// The drag in flight, if any. The element paints
-    /// its preview quad and substitutes it for the
+    /// The drag in flight, if any. The element paints its preview quad and substitutes it for the
     /// snapshot quad while resolving regions.
     pub fn active(&self) -> Option<ActiveMoveResize> {
         self.active
@@ -579,11 +540,9 @@ impl MoveResizeInput {
         true
     }
 
-    /// Entry-body press: a pending move. `click_count` is
-    /// the platform press count; an unstarted release hands
-    /// it back on the click outcome so a double-click can
-    /// open the inline editor (P8 VW-08). Ignored while a
-    /// drag is already in flight.
+    /// Entry-body press: a pending move. `click_count` is the platform press count; an unstarted
+    /// release hands it back on the click outcome so a double-click can open the inline editor (P8
+    /// VW-08). Ignored while a drag is already in flight.
     pub fn begin_move(
         &mut self,
         seed: MoveResizeSeed,
@@ -593,8 +552,8 @@ impl MoveResizeInput {
         self.begin(seed, MoveResizeKind::Move, position, click_count)
     }
 
-    /// Selected-entry handle press: a pending resize
-    /// of that handle. Ignored while a drag is in flight.
+    /// Selected-entry handle press: a pending resize of that handle. Ignored while a drag is in
+    /// flight.
     pub fn begin_resize(
         &mut self,
         seed: MoveResizeSeed,
@@ -608,15 +567,11 @@ impl MoveResizeInput {
         self.begin(seed, MoveResizeKind::Resize(handle), position, 1)
     }
 
-    /// Drag move: crosses into started once at the
-    /// legacy 3px window threshold, then recomputes the
-    /// preview quad from the press-time original. A move
-    /// also re-resolves the canvas snap and its pink
-    /// guides (P8 VW-07); a resize clears them.
-    /// Returns whether anything painted changed (the
-    /// start transition, a new preview quad, or a new
-    /// guide), so sub-threshold travel stays silent and
-    /// nothing here ever touches the model.
+    /// Drag move: crosses into started once at the legacy 3px window threshold, then recomputes the
+    /// preview quad from the press-time original. A move also re-resolves the canvas snap and its
+    /// pink guides (P8 VW-07); a resize clears them. Returns whether anything painted changed (the
+    /// start transition, a new preview quad, or a new guide), so sub-threshold travel stays silent
+    /// and nothing here ever touches the model.
     pub fn update(&mut self, position: Point<Pixels>, modifiers: Modifiers) -> bool {
         let Some(active) = self.active.as_mut() else {
             return false;
@@ -707,10 +662,8 @@ impl MoveResizeInput {
         }
     }
 
-    /// Left release: takes the finished press out
-    /// exactly once (a repeated release returns None).
-    /// Unstarted presses are clicks; started drags
-    /// whose quad never changed (clamped back to the
+    /// Left release: takes the finished press out exactly once (a repeated release returns None).
+    /// Unstarted presses are clicks; started drags whose quad never changed (clamped back to the
     /// original) commit nothing.
     pub fn finish(&mut self) -> Option<MoveResizeOutcome> {
         let active = self.active.take()?;
@@ -739,8 +692,7 @@ impl MoveResizeInput {
         })
     }
 
-    /// Cancel the in-flight drag without committing
-    /// (the keyboard/escape twin of a release; the
+    /// Cancel the in-flight drag without committing (the keyboard/escape twin of a release; the
     /// keyboard wiring itself is #146).
     pub fn cancel(&mut self) -> bool {
         self.active.take().is_some()
@@ -779,12 +731,9 @@ mod tests {
         }
     }
 
-    /// Acceptance: move lands on the same image quad
-    /// at two zoom levels. The same image-space drag
-    /// (press at image (150,150), current at (170,190))
-    /// through tiles at 0.5x and 2x produces the
-    /// identical translated quad; window travel scales,
-    /// image travel does not.
+    /// Acceptance: move lands on the same image quad at two zoom levels. The same image-space drag
+    /// (press at image (150,150), current at (170,190)) through tiles at 0.5x and 2x produces the
+    /// identical translated quad; window travel scales, image travel does not.
     #[test]
     fn moved_quad_is_zoom_invariant() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
@@ -831,8 +780,7 @@ mod tests {
         );
     }
 
-    /// Shift locks a move to the dominant window axis
-    /// (legacy drag_quad): horizontal travel freezes
+    /// Shift locks a move to the dominant window axis (legacy drag_quad): horizontal travel freezes
     /// the row, vertical travel freezes the column.
     #[test]
     fn moved_quad_shift_locks_the_dominant_axis() {
@@ -861,10 +809,8 @@ mod tests {
         assert_eq!(vertical.bounds(), [100.0, 140.0, 300.0, 240.0]);
     }
 
-    /// Acceptance: resize moves only the dragged
-    /// edges, at two zooms. SE grows right+bottom with
-    /// the top-left anchored; E grows only the right
-    /// edge; NW moves only the top-left corner.
+    /// Acceptance: resize moves only the dragged edges, at two zooms. SE grows right+bottom with
+    /// the top-left anchored; E grows only the right edge; NW moves only the top-left corner.
     #[test]
     fn resized_quad_moves_only_dragged_edges() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
@@ -908,12 +854,9 @@ mod tests {
         );
     }
 
-    /// Acceptance: handles hit-test and resize at
-    /// small sizes. Dragging SE past the opposite
-    /// corner floors every growing edge at
-    /// MIN_BOX_EDGE in window px (6 image px at 1x,
-    /// 12 at 0.5x): the box collapses to the floor,
-    /// never inverts.
+    /// Acceptance: handles hit-test and resize at small sizes. Dragging SE past the opposite corner
+    /// floors every growing edge at MIN_BOX_EDGE in window px (6 image px at 1x, 12 at 0.5x): the
+    /// box collapses to the floor, never inverts.
     #[test]
     fn resized_quad_floors_edges_at_small_sizes() {
         let quad = Quad::from_xyxy(100.0, 100.0, 112.0, 112.0);
@@ -937,8 +880,7 @@ mod tests {
         }
     }
 
-    /// A rotated entry resizes in its local frame:
-    /// dragging SE outward along the quad diagonal
+    /// A rotated entry resizes in its local frame: dragging SE outward along the quad diagonal
     /// grows both local edges and keeps the rotation.
     #[test]
     fn resized_quad_keeps_rotation() {
@@ -974,13 +916,10 @@ mod tests {
         );
     }
 
-    /// Acceptance: model updates once per drag end,
-    /// not per frame. The machine lifecycle: a
-    /// sub-threshold press finishes as a click, a
-    /// crossed press previews without committing,
-    /// finish hands the quad out once (repeated
-    /// release is None), and a second press while a
-    /// drag is active is ignored.
+    /// Acceptance: model updates once per drag end, not per frame. The machine lifecycle: a
+    /// sub-threshold press finishes as a click, a crossed press previews without committing, finish
+    /// hands the quad out once (repeated release is None), and a second press while a drag is
+    /// active is ignored.
     #[test]
     fn drag_lifecycle_commits_once_at_release() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
@@ -1067,12 +1006,10 @@ mod tests {
         assert!(!drag.cancel());
     }
 
-    /// Acceptance (VW-08): an entry-body press carries the
-    /// platform click count into its click outcome, so the
-    /// second press of a real double-click can be told apart
-    /// from the first; a handle press stays single-click
-    /// territory (legacy handle presses never start the
-    /// inline editor).
+    /// Acceptance (VW-08): an entry-body press carries the platform click count into its click
+    /// outcome, so the second press of a real double-click can be told apart from the first; a
+    /// handle press stays single-click territory (legacy handle presses never start the inline
+    /// editor).
     #[test]
     fn click_outcome_carries_the_press_click_count() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
@@ -1101,8 +1038,7 @@ mod tests {
         );
     }
 
-    /// A started drag clamped back onto the original
-    /// quad (resize floored at the press size) emits
+    /// A started drag clamped back onto the original quad (resize floored at the press size) emits
     /// no outcome: the model is never written.
     #[test]
     fn started_drag_back_at_origin_commits_nothing() {
@@ -1134,11 +1070,9 @@ mod tests {
         assert!(!active.is_started());
     }
 
-    /// Acceptance (VW-07): a started move snaps the
-    /// preview's right edge onto the canvas centre within
-    /// the legacy 6px threshold and records the guide; the
-    /// quad is snapped in image space, so release would
-    /// commit the snapped box.
+    /// Acceptance (VW-07): a started move snaps the preview's right edge onto the canvas centre
+    /// within the legacy 6px threshold and records the guide; the quad is snapped in image space,
+    /// so release would commit the snapped box.
     #[test]
     fn move_snaps_to_canvas_and_records_the_guide() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
@@ -1160,11 +1094,9 @@ mod tests {
         assert_eq!(active.axis_lock_guide(), None);
     }
 
-    /// Acceptance (VW-07): Shift records its axis-lock
-    /// guide with the move. Horizontal travel keeps the
-    /// row and reports the horizontal guide; vertical
-    /// travel freezes the column, reports the vertical
-    /// guide, and disables the snap (legacy drag_quad).
+    /// Acceptance (VW-07): Shift records its axis-lock guide with the move. Horizontal travel keeps
+    /// the row and reports the horizontal guide; vertical travel freezes the column, reports the
+    /// vertical guide, and disables the snap (legacy drag_quad).
     #[test]
     fn shift_move_records_the_locked_axis_guide() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
@@ -1206,9 +1138,8 @@ mod tests {
         );
     }
 
-    /// Alt disables the canvas snap on the same drag that
-    /// otherwise lands 3 view px from the centre, and no
-    /// guide is recorded (legacy Alt gate).
+    /// Alt disables the canvas snap on the same drag that otherwise lands 3 view px from the
+    /// centre, and no guide is recorded (legacy Alt gate).
     #[test]
     fn alt_disables_the_canvas_snap() {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);

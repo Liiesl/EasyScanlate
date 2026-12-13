@@ -1,29 +1,25 @@
-//! The one foreground write path for settings UI (issue #119,
-//! ADR-0001 D7, plan section 10.3 as amended): settings tabs
-//! commit through `write_settings` on the shell-owned
+//! The one foreground write path for settings UI (issue #119, ADR-0001 D7, plan section 10.3 as
+//! amended): settings tabs commit through `write_settings` on the shell-owned
 //! `Entity<SettingsState>` handle stored on the view.
 //!
 //! Contract (docs-internal/decisions/settings-notifications.md):
 //!
 //! - A mutation that changes the persisted form persists through
-//!   the store, swaps the entity value, bumps the revision, and
-//!   notifies observers + emits `Changed` exactly once
-//!   (`SettingsState::update_if_changed`).
+//! the store, swaps the entity value, bumps the revision, and notifies observers + emits `Changed`
+//! exactly once (`SettingsState::update_if_changed`).
 //! - A mutation that leaves the persisted form unchanged writes
-//!   nothing: no store write, no revision bump, no notify, so
-//!   the shell's theme sync is not refreshed redundantly.
+//! nothing: no store write, no revision bump, no notify, so the shell's theme sync is not refreshed
+//! redundantly.
 //! - A persist failure swaps nothing and reports `Failed`: the
-//!   entity never claims a change the store did not accept.
+//! entity never claims a change the store did not accept.
 //!
-//! Theme sync is deliberately not done here: the shell observes
-//! the settings entity, and its single notify drives the
-//! settings observer into `Theme::update` (the only theme write
-//! path). Tabs never call `Theme::update` themselves.
+//! Theme sync is deliberately not done here: the shell observes the settings entity, and its single
+//! notify drives the settings observer into `Theme::update` (the only theme write path). Tabs never
+//! call `Theme::update` themselves.
 //!
-//! Background work never calls this helper (it has no GPUI
-//! context): jobs receive a `SettingsSnapshot` taken on the
-//! foreground, and foreground completion handlers apply their
-//! owned results explicitly.
+//! Background work never calls this helper (it has no GPUI context): jobs receive a
+//! `SettingsSnapshot` taken on the foreground, and foreground completion handlers apply their owned
+//! results explicitly.
 
 use gpui_kit::{Context, Entity};
 
@@ -32,31 +28,26 @@ use crate::settings_state::SettingsState;
 /// Outcome of one coherent foreground settings write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SettingsWriteOutcome {
-    /// Persisted, swapped, and notified exactly once; carries the
-    /// new entity revision.
+    /// Persisted, swapped, and notified exactly once; carries the new entity revision.
     Written {
         /// Entity revision after the commit.
         revision: u64,
     },
-    /// The mutation left the persisted form unchanged: nothing
-    /// was written, bumped, or notified.
+    /// The mutation left the persisted form unchanged: nothing was written, bumped, or notified.
     Unchanged,
-    /// The store rejected the write; the entity value and
-    /// revision are unchanged.
+    /// The store rejected the write; the entity value and revision are unchanged.
     Failed {
         /// Persist error from the settings store.
         error: String,
     },
 }
 
-/// Write settings through the shell-owned entity: mutate a
-/// clone, persist + swap + notify/emit once when the persisted
-/// form changed, and report what happened so callers can
-/// surface failures without guessing.
+/// Write settings through the shell-owned entity: mutate a clone, persist + swap + notify/emit once
+/// when the persisted form changed, and report what happened so callers can surface failures
+/// without guessing.
 ///
-/// `cx` is the caller's own context (any view/entity hosting
-/// the write); the entity update runs inside it, like every
-/// other `Entity<SettingsState>` write in the settings UI.
+/// `cx` is the caller's own context (any view/entity hosting the write); the entity update runs
+/// inside it, like every other `Entity<SettingsState>` write in the settings UI.
 pub(crate) fn write_settings<V>(
     settings: &Entity<SettingsState>,
     cx: &mut Context<V>,
@@ -79,10 +70,9 @@ mod tests {
     use super::{SettingsWriteOutcome, write_settings};
     use crate::settings_state::{SettingsState, SettingsStateEvent};
 
-    /// Host entity for writes: subscribes to the settings entity
-    /// and counts `Changed` emissions, so the test pins the
-    /// exactly-one-notify contract instead of inferring it from
-    /// the revision alone.
+    /// Host entity for writes: subscribes to the settings entity and counts `Changed` emissions, so
+    /// the test pins the exactly-one-notify contract instead of inferring it from the revision
+    /// alone.
     struct Probe {
         changed: Rc<Cell<u64>>,
         _subscription: Subscription,

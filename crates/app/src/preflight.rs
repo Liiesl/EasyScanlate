@@ -1,14 +1,11 @@
 //! Framework-independent startup preflight for the GPUI binary.
 //!
-//! Ports the legacy Iced binary's pre-window startup path
-//! (`src/main.rs` + `src/crash.rs` + `src/assoc.rs` +
-//! `src/single_instance.rs`) so the GPUI `application().run()` only
-//! starts after crash reporting, CLI flags, headless mode, the
-//! Velopack lifecycle, and single-instance acquire have been handled.
-//! The legacy binary is untouched; this is a new-package port, not a
-//! shared refactor. Behaviour (help/version text, headless JSON
-//! schema, file-association keys, single-instance port and wire
-//! format) is kept byte-compatible with the old binary.
+//! Ports the legacy Iced binary's pre-window startup path (`src/main.rs` + `src/crash.rs` +
+//! `src/assoc.rs` + `src/single_instance.rs`) so the GPUI `application().run()` only starts after
+//! crash reporting, CLI flags, headless mode, the Velopack lifecycle, and single-instance acquire
+//! have been handled. The legacy binary is untouched; this is a new-package port, not a shared
+//! refactor. Behaviour (help/version text, headless JSON schema, file-association keys,
+//! single-instance port and wire format) is kept byte-compatible with the old binary.
 
 use std::path::PathBuf;
 
@@ -19,23 +16,21 @@ use velopack::VelopackApp;
 
 pub use single_instance::Listener as IpcListener;
 
-/// Result of a preflight that should continue into the GPUI shell.
-/// `None` from [`run`] means preflight already handled the process
-/// (help/version, crash-reporter child, `--headless`, ...): the
-/// caller returns from `main` immediately.
+/// Result of a preflight that should continue into the GPUI shell. `None` from [`run`] means
+/// preflight already handled the process (help/version, crash-reporter child, `--headless`, ...):
+/// the caller returns from `main` immediately.
 pub struct PreflightOutcome {
-    /// First `.mmtl` path from the CLI (double-click association),
-    /// de-quoted; `None` for a plain launch.
+    /// First `.mmtl` path from the CLI (double-click association), de-quoted; `None` for a plain
+    /// launch.
     pub initial_mmtl_path: Option<PathBuf>,
-    /// Primary-instance IPC listener, kept alive for the process
-    /// lifetime. The app shell (P1-03) polls it and opens forwarded
-    /// projects; until then `main` simply holds it.
+    /// Primary-instance IPC listener, kept alive for the process lifetime. The app shell (P1-03)
+    /// polls it and opens forwarded projects; until then `main` simply holds it.
     pub ipc_listener: Option<IpcListener>,
 }
 
-/// Run every pre-GPUI startup step, in the legacy order. Must be
-/// called before `gpui_kit::application().run(...)` (and before
-/// `gpui_kit::init(cx)`), so fast CLI paths never pay GPUI startup.
+/// Run every pre-GPUI startup step, in the legacy order. Must be called before
+/// `gpui_kit::application().run(...)` (and before `gpui_kit::init(cx)`), so fast CLI paths never
+/// pay GPUI startup.
 pub fn run(args: Vec<String>) -> Option<PreflightOutcome> {
     // ---- Crash reporter child (must be first: no hook, no Velopack,
     // no single-instance forwarding — just show the dialog and exit) ----
@@ -254,8 +249,7 @@ fn flag_value(args: &[String], name: &str) -> Option<String> {
     None
 }
 
-/// Byte-stable headless success schema:
-/// `{ok,input,exists,image_count,output,format,version}`.
+/// Byte-stable headless success schema: `{ok,input,exists,image_count,output,format,version}`.
 fn headless_result_json(
     input: &str,
     exists: bool,
@@ -288,11 +282,10 @@ fn headless_error_json(input: &str, error: &str) -> String {
     )
 }
 
-/// Minimal headless mode for external callers: validates the input without
-/// touching single-instance, settings-window, GPUI, GPU, fonts, or update
-/// checks, prints one JSON object on stdout, and exits. Heavy pipeline work
-/// (OCR/translate/export) stays in-process via the library crates when flags
-/// are added later; today this path only inspects the project header fast.
+/// Minimal headless mode for external callers: validates the input without touching
+/// single-instance, settings-window, GPUI, GPU, fonts, or update checks, prints one JSON object on
+/// stdout, and exits. Heavy pipeline work (OCR/translate/export) stays in-process via the library
+/// crates when flags are added later; today this path only inspects the project header fast.
 fn run_headless(args: &[String]) -> ! {
     attach_parent_console();
     // Accept `--input X`, `--input=X`, or a bare `.mmtl` PATH.
@@ -335,27 +328,24 @@ fn run_headless(args: &[String]) -> ! {
 // ---------------------------------------------------------------------------
 
 mod assoc {
-    //! Per-user file association for `.mmtl` → `EasyScanlate.MMTLFile`.
-    //! Mirrors `ManhwaOCR/dev/installer/installer.nsi:109-117` but writes to
-    //! `HKCU\Software\Classes` so no elevation is required. Reuses the original
-    //! ProgID so an existing install upgrades cleanly when the repo is merged.
+    //! Per-user file association for `.mmtl` → `EasyScanlate.MMTLFile`. Mirrors
+    //! `ManhwaOCR/dev/installer/installer.nsi:109-117` but writes to `HKCU\Software\Classes` so no
+    //! elevation is required. Reuses the original ProgID so an existing install upgrades cleanly
+    //! when the repo is merged.
     //!
-    //! Keys written (HKCU\Software\Classes):
-    //!   .mmtl                                   → EasyScanlate.MMTLFile
-    //!   EasyScanlate.MMTLFile                   → "EasyScanlate Project"
-    //!   EasyScanlate.MMTLFile\DefaultIcon       → "\"<exe>\",0"
-    //!   EasyScanlate.MMTLFile\shell\open\command→ "\"<exe>\" \"%1\""
+    //! Keys written (HKCU\Software\Classes): .mmtl → EasyScanlate.MMTLFile EasyScanlate.MMTLFile →
+    //! "EasyScanlate Project" EasyScanlate.MMTLFile\DefaultIcon → "\"<exe>\",0"
+    //! EasyScanlate.MMTLFile\shell\open\command→ "\"<exe>\" \"%1\""
     //!
-    //! Unregister removes the ProgID tree and the `.mmtl` key only when it
-    //! still points at our ProgID.
+    //! Unregister removes the ProgID tree and the `.mmtl` key only when it still points at our
+    //! ProgID.
 
     pub const PROG_ID: &str = "EasyScanlate.MMTLFile";
     // Used in tests + future multi-drop; `dead_code` fires for `cargo clippy`
     // without `--all-targets` since `#[cfg(test)]` is excluded.
     pub const EXT: &str = ".mmtl";
-    /// ProgID description written by the Windows registration
-    /// path; stub builds never read it, and the tests assert it
-    /// (#291).
+    /// ProgID description written by the Windows registration path; stub builds never read it, and
+    /// the tests assert it (#291).
     #[cfg(any(all(windows, feature = "file-assoc"), test))]
     pub const PROG_DESC: &str = "EasyScanlate Project";
 
@@ -536,11 +526,9 @@ mod assoc {
     }
 }
 
-/// Whether `.mmtl` is currently associated with this exe
-/// (the CLI `--check-assoc` seam above). Exposed crate-
-/// wide for the Settings Advanced tab (#116), which
-/// reflects this state in its file-association Switch;
-/// behavior is exactly the assoc port's.
+/// Whether `.mmtl` is currently associated with this exe (the CLI `--check-assoc` seam above).
+/// Exposed crate- wide for the Settings Advanced tab (#116), which reflects this state in its
+/// file-association Switch; behavior is exactly the assoc port's.
 pub fn file_association_registered() -> bool {
     assoc::is_registered()
 }
@@ -560,14 +548,13 @@ pub fn unregister_file_association() -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 mod single_instance {
-    //! Single-instance IPC via localhost TCP.
-    //! Primary instance binds `127.0.0.1:PORT`; secondary connects, sends `.mmtl`
-    //! path(s) newline-delimited, waits for `OK`, then exits. Primary polls the
-    //! listener from the app shell and opens received files.
+    //! Single-instance IPC via localhost TCP. Primary instance binds `127.0.0.1:PORT`; secondary
+    //! connects, sends `.mmtl` path(s) newline-delimited, waits for `OK`, then exits. Primary polls
+    //! the listener from the app shell and opens received files.
     //!
-    //! Port is stable across releases so that old + new builds still
-    //! single-instance together. Chosen high and unlikely to collide.
-    //! HKCU file-assoc ProgID is `EasyScanlate.MMTLFile` (reused).
+    //! Port is stable across releases so that old + new builds still single-instance together.
+    //! Chosen high and unlikely to collide. HKCU file-assoc ProgID is `EasyScanlate.MMTLFile`
+    //! (reused).
 
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -580,9 +567,8 @@ mod single_instance {
     const CONNECT_TIMEOUT: Duration = Duration::from_millis(1200);
     const READ_TIMEOUT: Duration = Duration::from_millis(600);
 
-    /// Holds the primary's `TcpListener`. Kept alive for the process
-    /// lifetime and polled by the app shell. `None` on secondary
-    /// (which exits before the shell exists).
+    /// Holds the primary's `TcpListener`. Kept alive for the process lifetime and polled by the app
+    /// shell. `None` on secondary (which exits before the shell exists).
     pub struct Listener {
         inner: TcpListener,
     }
@@ -592,10 +578,9 @@ mod single_instance {
             Self { inner }
         }
 
-        /// Non-blocking drain of all pending connections. Returns the paths
-        /// (trimmed, de-quoted) sent by secondaries; empty string means "just
-        /// focus the existing window". Consumed by the GPUI shell
-        /// (P1-03); held alive via `PreflightOutcome` until then.
+        /// Non-blocking drain of all pending connections. Returns the paths (trimmed, de-quoted)
+        /// sent by secondaries; empty string means "just focus the existing window". Consumed by
+        /// the GPUI shell (P1-03); held alive via `PreflightOutcome` until then.
         pub fn poll(&mut self) -> Vec<String> {
             let mut out = Vec::new();
             loop {
@@ -666,12 +651,12 @@ mod single_instance {
             .expect("single instance addr must parse")
     }
 
-    /// Try to become primary. If another instance is already bound, forward
-    /// `initial_mmtl` (if any) to it and return `None` (caller should exit).
-    /// Otherwise return `Some(Listener)` for the primary to keep.
+    /// Try to become primary. If another instance is already bound, forward `initial_mmtl` (if any)
+    /// to it and return `None` (caller should exit). Otherwise return `Some(Listener)` for the
+    /// primary to keep.
     ///
-    /// `initial_mmtl` should be the raw CLI path string (already trimmed of
-    /// surrounding quotes) or `None` if no `.mmtl` was passed.
+    /// `initial_mmtl` should be the raw CLI path string (already trimmed of surrounding quotes) or
+    /// `None` if no `.mmtl` was passed.
     pub fn acquire_or_forward(initial_mmtl: Option<String>) -> Option<Listener> {
         match TcpListener::bind(addr()) {
             Ok(l) => {
@@ -732,9 +717,9 @@ mod single_instance {
         Ok(())
     }
 
-    /// Parse CLI args into the first `.mmtl` path (case-insensitive) and the
-    /// filtered flag list. Handles quoted paths with spaces from Explorer:
-    /// `EasyScanlate.exe "C:\My Projects\proj.mmtl"`.
+    /// Parse CLI args into the first `.mmtl` path (case-insensitive) and the filtered flag list.
+    /// Handles quoted paths with spaces from Explorer: `EasyScanlate.exe "C:\My
+    /// Projects\proj.mmtl"`.
     pub fn parse_initial_mmtl(args: &[String]) -> Option<String> {
         for raw in args.iter().skip(1) {
             let t = raw.trim().trim_matches('"').trim();
@@ -748,8 +733,8 @@ mod single_instance {
         None
     }
 
-    /// Also collect *all* .mmtl args (for future multi-drop), but current callers
-    /// only need the first.
+    /// Also collect *all* .mmtl args (for future multi-drop), but current callers only need the
+    /// first.
     pub fn parse_all_mmtl(args: &[String]) -> Vec<String> {
         let mut out = Vec::new();
         for raw in args.iter().skip(1) {
@@ -906,36 +891,33 @@ mod single_instance {
 // ---------------------------------------------------------------------------
 
 mod error_test {
-    //! Hidden "--error-test" self-test: shows the sample non-panic
-    //! error dialog sync, before GPUI starts, and exits (legacy
-    //! "run_error_test_if_requested" with Iced types stripped; the
-    //! in-window error dialogs themselves live in the shell, #160).
-    //! Kept in the legacy position in "run" -- after the
-    //! "--crash-test" panic check, before the CLI fast paths -- so
-    //! precedence matches the old binary exactly. This was the one
-    //! legacy "main" step the #87 port dropped (#161 parity audit).
+    //! Hidden "--error-test" self-test: shows the sample non-panic error dialog sync, before GPUI
+    //! starts, and exits (legacy "run_error_test_if_requested" with Iced types stripped; the
+    //! in-window error dialogs themselves live in the shell, #160). Kept in the legacy position in
+    //! "run" -- after the "--crash-test" panic check, before the CLI fast paths -- so precedence
+    //! matches the old binary exactly. This was the one legacy "main" step the #87 port dropped
+    //! (#161 parity audit).
 
-    /// Hidden self-test flag: "easyscanlate --error-test" shows a sample
-    /// non-panic error dialog (sync, before GPUI starts — safe) and exits.
+    /// Hidden self-test flag: "easyscanlate --error-test" shows a sample non-panic error dialog
+    /// (sync, before GPUI starts — safe) and exits.
     pub const ERROR_TEST_ARG: &str = "--error-test";
     /// "Copy details" custom button label.
     const COPY_BUTTON: &str = "Copy details";
     /// Dismiss button label.
     const DISMISS_BUTTON: &str = "OK";
-    /// Native dialog text must stay short; full details go to stderr.
-    /// Mirrors legacy error.rs (and crash.rs MAX_DIALOG_CHARS).
+    /// Native dialog text must stay short; full details go to stderr. Mirrors legacy error.rs (and
+    /// crash.rs MAX_DIALOG_CHARS).
     const MAX_DIALOG_CHARS: usize = 900;
 
-    /// Whether "--error-test" was passed (pure predicate; the dialog
-    /// itself blocks on a native window and never runs in CI).
+    /// Whether "--error-test" was passed (pure predicate; the dialog itself blocks on a native
+    /// window and never runs in CI).
     pub fn requested(args: &[String]) -> bool {
         args.iter().any(|a| a == ERROR_TEST_ARG)
     }
 
-    /// Early CLI handling for "--error-test". Called in "run" after the
-    /// crash-test check, before GPUI starts (sync dialog is safe there —
-    /// no event loop to deadlock). Returns "Some" when the flag was
-    /// present (the caller then exits without starting the shell).
+    /// Early CLI handling for "--error-test". Called in "run" after the crash-test check, before
+    /// GPUI starts (sync dialog is safe there — no event loop to deadlock). Returns "Some" when the
+    /// flag was present (the caller then exits without starting the shell).
     pub fn run_error_test_if_requested(args: &[String]) -> Option<()> {
         if !requested(args) {
             return None;
@@ -963,9 +945,8 @@ mod error_test {
         Some(())
     }
 
-    /// Dialog body: details only (the title is already in the title
-    /// bar); a truncation note appears only when the text was cut.
-    /// Ported from legacy "src/app/error.rs" dialog_body.
+    /// Dialog body: details only (the title is already in the title bar); a truncation note appears
+    /// only when the text was cut. Ported from legacy "src/app/error.rs" dialog_body.
     fn dialog_body(title: &str, details: &str) -> String {
         let base = if details.trim().is_empty() {
             title

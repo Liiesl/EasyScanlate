@@ -1,50 +1,35 @@
-//! StyleRun: the owned automatic style-classification run
-//! entity (issue #151, plan sections 4.2 and 6.1).
+//! StyleRun: the owned automatic style-classification run entity (issue #151, plan sections 4.2 and
+//! 6.1).
 //!
-//! One classification run at a time per editor. A start
-//! snapshots the jobs (image id, entry id, image path, view
-//! quad) from the project model, mints a run id, and submits
-//! one JobKind::Styling job to the shell EngineDispatch
-//! (#148: weight 2 queue gate, submit-time SettingsSnapshot).
-//! The job's producer runs on a bridge thread, classifies
-//! each job with the injected classifier, stages the result,
-//! and streams one UnitFinished outcome per unit. The run
-//! entity drains the staged inbox on each outcome and commits
-//! per unit: a classified style lands through
-//! ProjectModel::set_entry_style (one EntryStyleUpdated
-//! event, legacy handle_style_detected parity), a failed
-//! unit is retained in failures() and never drops its
-//! siblings (legacy per-unit recoverable errors).
+//! One classification run at a time per editor. A start snapshots the jobs (image id, entry id,
+//! image path, view quad) from the project model, mints a run id, and submits one JobKind::Styling
+//! job to the shell EngineDispatch (#148: weight 2 queue gate, submit-time SettingsSnapshot). The
+//! job's producer runs on a bridge thread, classifies each job with the injected classifier, stages
+//! the result, and streams one UnitFinished outcome per unit. The run entity drains the staged
+//! inbox on each outcome and commits per unit: a classified style lands through
+//! ProjectModel::set_entry_style (one EntryStyleUpdated event, legacy handle_style_detected
+//! parity), a failed unit is retained in failures() and never drops its siblings (legacy per-unit
+//! recoverable errors).
 //!
-//! Skip rules ported from the legacy styling tracker
-//! (engine-pool/styling tracker.rs) and collect_jobs:
-//! entries already classified (the done set) are skipped by
-//! a bulk run, deleted entries never appear (visible_for),
-//! and a manual single-entry run reopens its entry so it
-//! classifies again. The done set is keyed by stable
-//! (ImageId, EntryId) instead of the legacy positional index
-//! (plan section 4.2 stable identity).
+//! Skip rules ported from the legacy styling tracker (engine-pool/styling tracker.rs) and
+//! collect_jobs: entries already classified (the done set) are skipped by a bulk run, deleted
+//! entries never appear (visible_for), and a manual single-entry run reopens its entry so it
+//! classifies again. The done set is keyed by stable (ImageId, EntryId) instead of the legacy
+//! positional index (plan section 4.2 stable identity).
 //!
-//! Cancellation and staleness (plan section 6.1): dropping
-//! the JobGuard cancels the dispatch job (producer flag set,
-//! consumer dropped, queue weight freed); the run clears its
-//! pending plan and staged inbox, so any late result -
-//! streamed, staged, or delivered - is rejected by the
-//! run-id check and never touches the model. Replacing the
-//! owner registration makes the previous sink inert.
+//! Cancellation and staleness (plan section 6.1): dropping the JobGuard cancels the dispatch job
+//! (producer flag set, consumer dropped, queue weight freed); the run clears its pending plan and
+//! staged inbox, so any late result - streamed, staged, or delivered - is rejected by the run-id
+//! check and never touches the model. Replacing the owner registration makes the previous sink
+//! inert.
 //!
-//! The classifier is injected because the GPUI binary links
-//! the engine pool with default-features = false (#148): no
-//! ONNX styling Engine type is available here yet. The
-//! caller (editor/pipeline wiring, #154) supplies a closure
-//! wrapping easyscanlate_styling::Engine::classify_entry
-//! when that feature lands; tests supply fakes. The legacy
-//! queue-while-building PendingSingle stash is superseded by
-//! the dispatch queue: the job payload is snapshotted at
-//! submit and runs when the queue pops it. Pipeline deferred
-//! classification (classify_entry_with_prediction for
-//! bg-aware inpaint) stays with #154; this run commits plain
-//! EntryStyle results.
+//! The classifier is injected because the GPUI binary links the engine pool with default-features =
+//! false (#148): no ONNX styling Engine type is available here yet. The caller (editor/pipeline
+//! wiring, #154) supplies a closure wrapping easyscanlate_styling::Engine::classify_entry when that
+//! feature lands; tests supply fakes. The legacy queue-while-building PendingSingle stash is
+//! superseded by the dispatch queue: the job payload is snapshotted at submit and runs when the
+//! queue pops it. Pipeline deferred classification (classify_entry_with_prediction for bg-aware
+//! inpaint) stays with #154; this run commits plain EntryStyle results.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -58,10 +43,9 @@ use crate::settings_state::SettingsSnapshot;
 
 use super::super::model::ProjectModel;
 
-/// One entry to classify, snapshotted from the project at
-/// dispatch: stable ids, the image file path the classifier
-/// decodes, and the entry's view quad (legacy collect_jobs
-/// tuples, with ImageId replacing the positional index).
+/// One entry to classify, snapshotted from the project at dispatch: stable ids, the image file path
+/// the classifier decodes, and the entry's view quad (legacy collect_jobs tuples, with ImageId
+/// replacing the positional index).
 #[derive(Debug, Clone)]
 pub(crate) struct StyleJob {
     pub(crate) image_id: ImageId,
@@ -70,15 +54,13 @@ pub(crate) struct StyleJob {
     pub(crate) quad: Quad,
 }
 
-/// Blocking classifier for one job: the production closure
-/// wraps the styling engine's classify_entry; tests use
-/// fakes. Runs on the dispatch producer thread, never on the
-/// foreground executor.
+/// Blocking classifier for one job: the production closure wraps the styling engine's
+/// classify_entry; tests use fakes. Runs on the dispatch producer thread, never on the foreground
+/// executor.
 pub(crate) type StyleClassifier =
     Arc<dyn Fn(&StyleJob) -> Result<EntryStyle, String> + Send + Sync + 'static>;
 
-/// One staged unit result travelling from the producer
-/// thread to the foreground commit.
+/// One staged unit result travelling from the producer thread to the foreground commit.
 #[derive(Debug, Clone)]
 struct StyleUnitResult {
     image_id: ImageId,
@@ -86,9 +68,8 @@ struct StyleUnitResult {
     result: Result<EntryStyle, String>,
 }
 
-/// One entry's classification failure, retained after a run
-/// so the editor can surface it and retry exactly that entry.
-/// Test-only: production reports failures as events.
+/// One entry's classification failure, retained after a run so the editor can surface it and retry
+/// exactly that entry. Test-only: production reports failures as events.
 #[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StyleFailure {
@@ -97,11 +78,9 @@ pub(crate) struct StyleFailure {
     pub(crate) reason: String,
 }
 
-/// Explicit run state. The previous outcome stays readable
-/// after completion or failure; a new dispatch replaces it.
-/// Per-unit failures do not flip the run to Failed: the run
-/// completes with counters and the retained failure list
-/// (legacy recoverable per-unit semantics).
+/// Explicit run state. The previous outcome stays readable after completion or failure; a new
+/// dispatch replaces it. Per-unit failures do not flip the run to Failed: the run completes with
+/// counters and the retained failure list (legacy recoverable per-unit semantics).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum StyleRunStatus {
     #[default]
@@ -124,8 +103,8 @@ pub(crate) enum StyleRunStatus {
     },
 }
 
-/// Semantic facts emitted by the run for owners that react
-/// beyond redraws (status line, command policy).
+/// Semantic facts emitted by the run for owners that react beyond redraws (status line, command
+/// policy).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StyleRunEvent {
     Started {
@@ -147,18 +126,15 @@ pub(crate) enum StyleRunEvent {
     },
 }
 
-/// The pending (in-flight) plan: the producer inbox both
-/// sides share for this run only. A fresh inbox per run
-/// means a cancelled run's producer can never contaminate
-/// the next run's staging.
+/// The pending (in-flight) plan: the producer inbox both sides share for this run only. A fresh
+/// inbox per run means a cancelled run's producer can never contaminate the next run's staging.
 struct PendingRun {
     staged: Arc<Mutex<Vec<StyleUnitResult>>>,
 }
 
-/// Collect the bulk-classification jobs from a project
-/// snapshot, legacy collect_jobs parity: images in order,
-/// visible entries per image, entries already in the done
-/// set skipped, image path and view quad snapshotted.
+/// Collect the bulk-classification jobs from a project snapshot, legacy collect_jobs parity: images
+/// in order, visible entries per image, entries already in the done set skipped, image path and
+/// view quad snapshotted.
 pub(crate) fn collect_style_jobs(
     project: &Project,
     done: &HashSet<(ImageId, EntryId)>,
@@ -182,9 +158,8 @@ pub(crate) fn collect_style_jobs(
     jobs
 }
 
-/// The single-entry job for (image_id, entry_id): None when
-/// the entry is missing, deleted, or belongs to another
-/// image (legacy handle_auto_detect validates the same way).
+/// The single-entry job for (image_id, entry_id): None when the entry is missing, deleted, or
+/// belongs to another image (legacy handle_auto_detect validates the same way).
 pub(crate) fn plan_style_job(
     project: &Project,
     image_id: ImageId,
@@ -202,10 +177,9 @@ pub(crate) fn plan_style_job(
     })
 }
 
-/// The automatic style-classification run entity owned by
-/// the project editor. Data-only (no Render): the editor
-/// observes it for the command policy and status, and reads
-/// its counters/failures through the editor handle.
+/// The automatic style-classification run entity owned by the project editor. Data-only (no
+/// Render): the editor observes it for the command policy and status, and reads its
+/// counters/failures through the editor handle.
 pub(crate) struct StyleRun {
     run_id: u64,
     status: StyleRunStatus,
@@ -213,17 +187,15 @@ pub(crate) struct StyleRun {
     failed: usize,
     #[cfg(test)]
     failures: Vec<StyleFailure>,
-    /// Entries already classified (legacy JobTracker done
-    /// set, stable-id keyed): bulk runs skip these, manual
-    /// single runs reopen before classifying.
+    /// Entries already classified (legacy JobTracker done set, stable-id keyed): bulk runs skip
+    /// these, manual single runs reopen before classifying.
     done: HashSet<(ImageId, EntryId)>,
     pending: Option<PendingRun>,
     job_id: Option<u64>,
-    /// The dispatch job handle: dropping it cancels the job
-    /// (plan section 6.1 task-handle rule, #148 JobGuard).
+    /// The dispatch job handle: dropping it cancels the job (plan section 6.1 task-handle rule,
+    /// #148 JobGuard).
     guard: Option<JobGuard>,
-    /// Owner registration: dropping it unregisters the sink
-    /// and cancels the owner's dispatch jobs.
+    /// Owner registration: dropping it unregisters the sink and cancels the owner's dispatch jobs.
     registration: Option<OwnerRegistration>,
 }
 
@@ -250,9 +222,8 @@ impl StyleRun {
         }
     }
 
-    /// The current (or last) run id. Zero before the first
-    /// dispatch; a completion is current only while the run
-    /// is Running under this id. Test-only reader.
+    /// The current (or last) run id. Zero before the first dispatch; a completion is current only
+    /// while the run is Running under this id. Test-only reader.
     #[cfg(test)]
     pub(crate) fn run_id(&self) -> u64 {
         self.run_id
@@ -272,8 +243,8 @@ impl StyleRun {
         self.failed
     }
 
-    /// Per-unit failures of the current/last dispatch.
-    /// Test-only: production reports failures as events.
+    /// Per-unit failures of the current/last dispatch. Test-only: production reports failures as
+    /// events.
     #[cfg(test)]
     pub(crate) fn failures(&self) -> &[StyleFailure] {
         &self.failures
@@ -308,11 +279,9 @@ impl StyleRun {
         }
     }
 
-    /// Begin a bulk classification run over every visible,
-    /// not-yet-classified entry (legacy classify/start_jobs).
-    /// Returns the new run id, or None when a run is already
-    /// in flight or there is nothing to classify (the caller
-    /// reports the busy/empty state; this run keeps owning
+    /// Begin a bulk classification run over every visible, not-yet-classified entry (legacy
+    /// classify/start_jobs). Returns the new run id, or None when a run is already in flight or
+    /// there is nothing to classify (the caller reports the busy/empty state; this run keeps owning
     /// the model).
     pub(crate) fn start_all(
         &mut self,
@@ -334,11 +303,9 @@ impl StyleRun {
         self.start_run(jobs, owner, dispatch, snapshot, classifier, model, cx)
     }
 
-    /// Begin a manual single-entry classification run
-    /// (legacy handle_auto_detect): the entry is reopened
-    /// first so an already-classified entry classifies
-    /// again. Returns None when busy or the entry does not
-    /// exist (missing, deleted, or another image's entry).
+    /// Begin a manual single-entry classification run (legacy handle_auto_detect): the entry is
+    /// reopened first so an already-classified entry classifies again. Returns None when busy or
+    /// the entry does not exist (missing, deleted, or another image's entry).
     pub(crate) fn start_single(
         &mut self,
         image_id: ImageId,
@@ -362,10 +329,8 @@ impl StyleRun {
         self.start_run(vec![job], owner, dispatch, snapshot, classifier, model, cx)
     }
 
-    /// Shared dispatch tail for bulk and single runs: mint
-    /// the run id, snapshot the plan and a fresh staged
-    /// inbox, register as the dispatch owner, and submit
-    /// the threaded producer job.
+    /// Shared dispatch tail for bulk and single runs: mint the run id, snapshot the plan and a
+    /// fresh staged inbox, register as the dispatch owner, and submit the threaded producer job.
     fn start_run(
         &mut self,
         jobs: Vec<StyleJob>,
@@ -436,12 +401,9 @@ impl StyleRun {
         Some(run_id)
     }
 
-    /// Cancel the in-flight run, if any: dropping the guard
-    /// and registration cancels the dispatch job (producer
-    /// flag set, consumer dropped, queue weight freed) and
-    /// clearing the pending plan plus staged inbox makes any
-    /// late result stale. A no-op status-wise when idle or
-    /// completed.
+    /// Cancel the in-flight run, if any: dropping the guard and registration cancels the dispatch
+    /// job (producer flag set, consumer dropped, queue weight freed) and clearing the pending plan
+    /// plus staged inbox makes any late result stale. A no-op status-wise when idle or completed.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         self.guard = None;
         self.registration = None;
@@ -454,11 +416,9 @@ impl StyleRun {
         }
     }
 
-    /// Record a dispatch that never started (classifier
-    /// unavailable in this build, stale selection). While a
-    /// run is in flight this changes nothing: the running
-    /// dispatch owns the state and the caller reports busy
-    /// separately.
+    /// Record a dispatch that never started (classifier unavailable in this build, stale
+    /// selection). While a run is in flight this changes nothing: the running dispatch owns the
+    /// state and the caller reports busy separately.
     pub(crate) fn record_start_failure(&mut self, message: String, cx: &mut Context<Self>) {
         if self.is_running() {
             return;
@@ -474,11 +434,9 @@ impl StyleRun {
         cx.emit(StyleRunEvent::Failed { run_id, message });
     }
 
-    /// Dispatch sink entry point: accept an outcome only for
-    /// this run's job while Running, then commit whatever
-    /// the producer has staged so far (per-unit streaming).
-    /// Stale outcomes (wrong job, cancelled/finished run)
-    /// touch nothing.
+    /// Dispatch sink entry point: accept an outcome only for this run's job while Running, then
+    /// commit whatever the producer has staged so far (per-unit streaming). Stale outcomes (wrong
+    /// job, cancelled/finished run) touch nothing.
     fn on_outcome(
         &mut self,
         outcome: EngineOutcome,
@@ -497,10 +455,9 @@ impl StyleRun {
         self.apply_staged(run_id, model, cx);
     }
 
-    /// Drain the staged inbox and commit each unit iff this
-    /// is still the current run. Returns false (touching
-    /// nothing) for stale, cancelled, or finished runs.
-    /// Finishes the run once every unit has settled.
+    /// Drain the staged inbox and commit each unit iff this is still the current run. Returns false
+    /// (touching nothing) for stale, cancelled, or finished runs. Finishes the run once every unit
+    /// has settled.
     pub(crate) fn apply_staged(
         &mut self,
         run_id: u64,
@@ -522,11 +479,9 @@ impl StyleRun {
         true
     }
 
-    /// Commit one classified unit. Success lands the style
-    /// in the model (legacy handle_style_detected) and marks
-    /// the entry done; a missing entry or a classifier error
-    /// becomes a retained per-unit failure. Siblings are
-    /// never affected.
+    /// Commit one classified unit. Success lands the style in the model (legacy
+    /// handle_style_detected) and marks the entry done; a missing entry or a classifier error
+    /// becomes a retained per-unit failure. Siblings are never affected.
     fn commit_unit(
         &mut self,
         unit: StyleUnitResult,
@@ -568,14 +523,11 @@ impl StyleRun {
         cx.notify();
     }
 
-    /// Complete the run once applied + failed reaches the
-    /// planned total: status, event, and one model status
-    /// line (legacy "Applied auto-detected text style." on a
-    /// clean run). The guard and registration stay in place
-    /// until the next start or cancel: dispatch frees the
-    /// slot itself when the producer channel closes, and
-    /// dropping the guard from inside the delivering
-    /// consumer would cancel that very delivery.
+    /// Complete the run once applied + failed reaches the planned total: status, event, and one
+    /// model status line (legacy "Applied auto-detected text style." on a clean run). The guard and
+    /// registration stay in place until the next start or cancel: dispatch frees the slot itself
+    /// when the producer channel closes, and dropping the guard from inside the delivering consumer
+    /// would cancel that very delivery.
     fn finish_if_settled(&mut self, model: &Entity<ProjectModel>, cx: &mut Context<Self>) {
         let StyleRunStatus::Running { run_id, total } = self.status else {
             return;
@@ -655,9 +607,8 @@ mod tests {
         }
     }
 
-    /// Two images: page1 with entries one/two, page2 with
-    /// entry three. Returns the model, the run entity, and
-    /// (image, entry) ids in order.
+    /// Two images: page1 with entries one/two, page2 with entry three. Returns the model, the run
+    /// entity, and (image, entry) ids in order.
     fn setup(
         cx: &mut TestAppContext,
     ) -> (
@@ -695,8 +646,8 @@ mod tests {
         EngineDispatch::new(EngineHandle::new())
     }
 
-    /// Fake classifier: records every call, returns the
-    /// mapped style per entry, Err("boom") for denied ids.
+    /// Fake classifier: records every call, returns the mapped style per entry, Err("boom") for
+    /// denied ids.
     fn fake_classifier(
         styles: HashMap<EntryId, EntryStyle>,
         denied: &[EntryId],
@@ -715,9 +666,8 @@ mod tests {
         })
     }
 
-    /// Wait (off the GPUI scheduler, so no cross-thread wake
-    /// is ever registered) until the producer thread has
-    /// classified n units. Bounded like the bridge tests.
+    /// Wait (off the GPUI scheduler, so no cross-thread wake is ever registered) until the producer
+    /// thread has classified n units. Bounded like the bridge tests.
     fn wait_for_calls(calls: &Arc<Mutex<Vec<EntryId>>>, n: usize) {
         for _ in 0..500 {
             if calls.lock().expect("calls poisoned").len() >= n {

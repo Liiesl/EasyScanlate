@@ -1,30 +1,22 @@
-//! Native application menus (issue #124; guide: coding-guides
-//! Events section, keybinding.md, component/menu.md).
+//! Native application menus (issue #124; guide: coding-guides Events section, keybinding.md,
+//! component/menu.md).
 //!
-//! Structure: File / Edit / Run / View / Window, holding the
-//! same typed Actions the key bindings and toolbar dispatch
-//! (project_editor::* from features/project/commands.rs,
-//! shell::* from shell/commands.rs), one Action per command.
-//! Installed with cx.set_menus AFTER bind_keys: native menus
-//! read the keymap at build time and bake each item shortcut
-//! into the menu, so a binding registered afterwards would
-//! never show next to its item (coding-guides rule).
-//! AppShell::new binds first, then installs; refresh_menus in
-//! shell/commands.rs reinstalls whenever the derived policies
-//! change.
+//! Structure: File / Edit / Run / View / Window, holding the same typed Actions the key bindings
+//! and toolbar dispatch (project_editor::* from features/project/commands.rs, shell::* from
+//! shell/commands.rs), one Action per command. Installed with cx.set_menus AFTER bind_keys: native
+//! menus read the keymap at build time and bake each item shortcut into the menu, so a binding
+//! registered afterwards would never show next to its item (coding-guides rule). AppShell::new
+//! binds first, then installs; refresh_menus in shell/commands.rs reinstalls whenever the derived
+//! policies change.
 //!
-//! Disabled and checked state come from the one policy
-//! derivation (ProjectCommandPolicy for project commands,
-//! ShellTabPolicy for tab commands): an item is disabled
-//! exactly when its shortcut handler would decline the same
-//! Action, and toggles/view/manual items are checked from the
-//! same snapshot. No menu-local state exists here.
+//! Disabled and checked state come from the one policy derivation (ProjectCommandPolicy for project
+//! commands, ShellTabPolicy for tab commands): an item is disabled exactly when its shortcut
+//! handler would decline the same Action, and toggles/view/manual items are checked from the same
+//! snapshot. No menu-local state exists here.
 //!
-//! The Window project entries are generated for the eight
-//! Ctrl+2..9 document slots and disabled past the current
-//! project count; since P4-03 (#122) that count is the real
-//! open document tab count, fed through ShellTabPolicy
-//! without changing this builder.
+//! The Window project entries are generated for the eight Ctrl+2..9 document slots and disabled
+//! past the current project count; since P4-03 (#122) that count is the real open document tab
+//! count, fed through ShellTabPolicy without changing this builder.
 
 use gpui_kit::*;
 
@@ -39,17 +31,15 @@ use crate::features::project::commands::{
 };
 use crate::features::project::toolbar::ManualToolMode;
 
-/// Install the native menu bar built from the current policies.
-/// Call only after the key bindings are registered (see the
-/// module docs); safe to call again whenever policies change.
+/// Install the native menu bar built from the current policies. Call only after the key bindings
+/// are registered (see the module docs); safe to call again whenever policies change.
 pub(crate) fn install_menus(cx: &App, project: &ProjectCommandPolicy, tabs: &ShellTabPolicy) {
     cx.set_menus(menu_bar(project, tabs));
 }
 
-/// Build the whole menu bar as data. Pure over the two
-/// policies, so tests assert structure, disabled state and
-/// checked state without a window, and the shell reinstalls
-/// identical structure whenever the policies move.
+/// Build the whole menu bar as data. Pure over the two policies, so tests assert structure,
+/// disabled state and checked state without a window, and the shell reinstalls identical structure
+/// whenever the policies move.
 pub(crate) fn menu_bar(project: &ProjectCommandPolicy, tabs: &ShellTabPolicy) -> Vec<Menu> {
     vec![
         file_menu(project, tabs),
@@ -211,10 +201,9 @@ mod tests {
         (ProjectCommandPolicy::default(), ShellTabPolicy::default())
     }
 
-    /// Structure and the empty-state policy: File/Edit/Run/View/
-    /// Window in order, Save disabled with no project, Open
-    /// always enabled, Window project slots disabled past the
-    /// project count - the same derivations the handlers use.
+    /// Structure and the empty-state policy: File/Edit/Run/View/ Window in order, Save disabled
+    /// with no project, Open always enabled, Window project slots disabled past the project count -
+    /// the same derivations the handlers use.
     #[test]
     fn menu_bar_structure_and_empty_policy() {
         let (project, tabs) = empty_policies();
@@ -232,9 +221,8 @@ mod tests {
         assert!(!disabled(&menus, "Window", "Next Tab"));
     }
 
-    /// A loaded, selected, transformed snapshot enables the
-    /// entry commands, and the View checks follow the snapshot
-    /// toggles/mode exactly.
+    /// A loaded, selected, transformed snapshot enables the entry commands, and the View checks
+    /// follow the snapshot toggles/mode exactly.
     #[test]
     fn menu_bar_reflects_the_project_policy() {
         let project = ProjectCommandPolicy::from_snapshot(ProjectCommandSnapshot {
@@ -274,8 +262,8 @@ mod tests {
         assert!(disabled(&menus, "Window", "Project 3"));
     }
 
-    /// Manual-mode snapshot: mode switches lock, the active
-    /// manual item checks, Manual Start/Cancel enable.
+    /// Manual-mode snapshot: mode switches lock, the active manual item checks, Manual Start/Cancel
+    /// enable.
     #[test]
     fn menu_bar_reflects_manual_mode() {
         let project = ProjectCommandPolicy::from_snapshot(ProjectCommandSnapshot {
@@ -293,9 +281,8 @@ mod tests {
         assert!(!disabled(&menus, "View", "Manual Cancel"));
     }
 
-    /// Installing on a real App context (after init) does not
-    /// panic on the test platform; the builder assertions above
-    /// carry the content checks.
+    /// Installing on a real App context (after init) does not panic on the test platform; the
+    /// builder assertions above carry the content checks.
     #[gpui_kit::test]
     fn install_menus_smoke(cx: &mut TestAppContext) {
         cx.update(init_app);

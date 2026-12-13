@@ -1,35 +1,26 @@
-//! Vertical tool rail of the project editor (issue #130, plan
-//! section 8.1; legacy parity: ui/src/toolbar.rs).
+//! Vertical tool rail of the project editor (issue #130, plan section 8.1; legacy parity:
+//! ui/src/toolbar.rs).
 //!
-//! A thin RenderOnce surface: the editor owns every piece of
-//! state (overlay/inpaint visibility, the manual mode, whether a
-//! run is busy) and passes a pure ToolRailSnapshot in; the
-//! rail derives each control's checked, disabled and tooltip
-//! state from that snapshot and reports intents out through the
-//! builder callbacks. No command state is duplicated here.
+//! A thin RenderOnce surface: the editor owns every piece of state (overlay/inpaint visibility, the
+//! manual mode, whether a run is busy) and passes a pure ToolRailSnapshot in; the rail derives each
+//! control's checked, disabled and tooltip state from that snapshot and reports intents out through
+//! the builder callbacks. No command state is duplicated here.
 //!
-//! The callbacks are the rail's dispatch seam: commands.rs
-//! (#124) owns the canonical GPUI Actions, keybindings, and
-//! enabled-state policy, and the editor wires these callbacks
-//! to the same handlers the Actions invoke. Shortcut hints
-//! therefore arrive through the snapshot as already-formatted
-//! text (the Kbd::binding_for_action seam commands.rs owns);
-//! when a binding is absent the hint is None and the tooltip is
-//! the plain legacy label, exactly as in the legacy rail.
+//! The callbacks are the rail's dispatch seam: commands.rs (#124) owns the canonical GPUI Actions,
+//! keybindings, and enabled-state policy, and the editor wires these callbacks to the same handlers
+//! the Actions invoke. Shortcut hints therefore arrive through the snapshot as already-formatted
+//! text (the Kbd::binding_for_action seam commands.rs owns); when a binding is absent the hint is
+//! None and the tooltip is the plain legacy label, exactly as in the legacy rail.
 //!
-//! Icons use the component subset the app's bundled asset source
-//! actually serves (bootstrap installs Assets, the default
-//! component bundle): Eye/EyeOff, Frame, Palette, Search,
-//! Settings, Close. The legacy Lucide names (MessageCircle,
-//! Image, Brush, ScanSearch) are not in that bundle and would
-//! render blank, so the closest bundled equivalents stand in;
-//! the icon swap carries the on/off reading the legacy buttons
-//! drew, and the button keeps the toggle pressed state for
+//! Icons use the component subset the app's bundled asset source actually serves (bootstrap
+//! installs Assets, the default component bundle): Eye/EyeOff, Frame, Palette, Search, Settings,
+//! Close. The legacy Lucide names (MessageCircle, Image, Brush, ScanSearch) are not in that bundle
+//! and would render blank, so the closest bundled equivalents stand in; the icon swap carries the
+//! on/off reading the legacy buttons drew, and the button keeps the toggle pressed state for
 //! assistive technology.
 //!
-//! Layout note: the exclusive manual-mode pair stays two stacked
-//! buttons, keeping the one-column Iced rail. Every rail control is
-//! the legacy filled 36px square with a 16px icon, spaced by the
+//! Layout note: the exclusive manual-mode pair stays two stacked buttons, keeping the one-column
+//! Iced rail. Every rail control is the legacy filled 36px square with a 16px icon, spaced by the
 //! Iced 6px (ED-05).
 
 use std::rc::Rc;
@@ -61,13 +52,12 @@ pub(crate) const TOOL_RAIL_MANUAL_OCR_SELECTOR: &str = "project-editor-tool-rail
 /// Debug selector wrapping the Settings button.
 pub(crate) const TOOL_RAIL_SETTINGS_SELECTOR: &str = "project-editor-tool-rail-settings";
 
-/// Fixed rail width (Iced `TOOLBAR_WIDTH`): the rail is never resizable
-/// and the editor reserves exactly this lane for it.
+/// Fixed rail width (Iced `TOOLBAR_WIDTH`): the rail is never resizable and the editor reserves
+/// exactly this lane for it.
 pub(crate) const TOOL_RAIL_WIDTH: f32 = 36.0;
 
-/// One rail control: the legacy `panel::button_style` filled square
-/// (ui/src/toolbar.rs:24-152) at the rail's own width, with the
-/// Iced 16px icon and the style's zero border.
+/// One rail control: the legacy `panel::button_style` filled square (ui/src/toolbar.rs:24-152) at
+/// the rail's own width, with the Iced 16px icon and the style's zero border.
 fn rail_button(id: &'static str, icon: IconName) -> Button {
     Button::new(id)
         .small()
@@ -77,10 +67,9 @@ fn rail_button(id: &'static str, icon: IconName) -> Button {
         .h(px(TOOL_RAIL_WIDTH))
 }
 
-/// The exclusive manual tool mode the rail edits, one enum so
-/// the two manual entries can never both be active at once.
-/// Mirrors the legacy ManualMode (without its Reset/Start
-/// steps, which belong to the viewer).
+/// The exclusive manual tool mode the rail edits, one enum so the two manual entries can never both
+/// be active at once. Mirrors the legacy ManualMode (without its Reset/Start steps, which belong to
+/// the viewer).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ManualToolMode {
     #[default]
@@ -89,10 +78,9 @@ pub enum ManualToolMode {
     Inpaint,
 }
 
-/// Tooltip text for label, with its formatted shortcut hint
-/// appended in parentheses when the binding owner (#124)
-/// supplied one: the ShellTabBar "Home (Ctrl+1)" shape. An
-/// empty hint reads as no hint.
+/// Tooltip text for label, with its formatted shortcut hint appended in parentheses when the
+/// binding owner (#124) supplied one: the ShellTabBar "Home (Ctrl+1)" shape. An empty hint reads as
+/// no hint.
 pub(crate) fn tooltip_text(label: &str, shortcut: Option<&SharedString>) -> SharedString {
     match shortcut {
         Some(shortcut) if !shortcut.as_str().is_empty() => format!("{label} ({shortcut})").into(),
@@ -100,10 +88,9 @@ pub(crate) fn tooltip_text(label: &str, shortcut: Option<&SharedString>) -> Shar
     }
 }
 
-/// Pure rail state, derived by the editor from the model and
-/// (once they land) the run entities. Busy/empty enter only
-/// through this snapshot, so button, menu and shortcut disabled
-/// state can all read the same derivation.
+/// Pure rail state, derived by the editor from the model and (once they land) the run entities.
+/// Busy/empty enter only through this snapshot, so button, menu and shortcut disabled state can all
+/// read the same derivation.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ToolRailSnapshot {
     pub(crate) has_images: bool,
@@ -140,15 +127,13 @@ impl ToolRailSnapshot {
         }
     }
 
-    /// Legacy parity: both visibility toggles need images;
-    /// busy alone does not gate them.
+    /// Legacy parity: both visibility toggles need images; busy alone does not gate them.
     pub(crate) fn can_toggle_layers(&self) -> bool {
         self.has_images
     }
 
-    /// Entering manual inpaint needs images and no bulk run;
-    /// leaving it (the active entry) is always available, even
-    /// busy or emptied, so the user can always cancel out.
+    /// Entering manual inpaint needs images and no bulk run; leaving it (the active entry) is
+    /// always available, even busy or emptied, so the user can always cancel out.
     pub(crate) fn manual_inpaint_enabled(&self) -> bool {
         self.manual_mode == ManualToolMode::Inpaint || (self.has_images && !self.bulk_busy)
     }
@@ -189,10 +174,9 @@ impl ToolRailSnapshot {
     }
 }
 
-/// The vertical tool rail: overlay/inpaint visibility toggles,
-/// the exclusive manual-mode pair, and Settings, in
-/// legacy column order. Value-like (RenderOnce): controlled
-/// snapshot in, intent callbacks out.
+/// The vertical tool rail: overlay/inpaint visibility toggles, the exclusive manual-mode pair, and
+/// Settings, in legacy column order. Value-like (RenderOnce): controlled snapshot in, intent
+/// callbacks out.
 #[derive(IntoElement)]
 pub(crate) struct ToolRail {
     snapshot: ToolRailSnapshot,
@@ -213,8 +197,7 @@ impl ToolRail {
         }
     }
 
-    /// Intent for the overlay-text toggle; receives the new
-    /// checked (shown) state.
+    /// Intent for the overlay-text toggle; receives the new checked (shown) state.
     pub(crate) fn on_toggle_overlay_text<F>(mut self, handler: F) -> Self
     where
         F: Fn(&bool, &mut Window, &mut App) + 'static,
@@ -223,8 +206,7 @@ impl ToolRail {
         self
     }
 
-    /// Intent for the inpaint-layer toggle; receives the new
-    /// checked (shown) state.
+    /// Intent for the inpaint-layer toggle; receives the new checked (shown) state.
     pub(crate) fn on_toggle_inpaint_layer<F>(mut self, handler: F) -> Self
     where
         F: Fn(&bool, &mut Window, &mut App) + 'static,
@@ -233,9 +215,8 @@ impl ToolRail {
         self
     }
 
-    /// Intent for the manual-mode group; receives the resolved
-    /// next mode (the clicked mode, the other mode on a switch,
-    /// or None when the active entry is clicked to exit).
+    /// Intent for the manual-mode group; receives the resolved next mode (the clicked mode, the
+    /// other mode on a switch, or None when the active entry is clicked to exit).
     pub(crate) fn on_manual_mode_change<F>(mut self, handler: F) -> Self
     where
         F: Fn(&ManualToolMode, &mut Window, &mut App) + 'static,
@@ -417,9 +398,8 @@ mod tests {
         ToolRailSnapshot::new(true, true, true, manual)
     }
 
-    /// Pure derivation (legacy parity): visibility toggles need
-    /// images and ignore busy; manual entry needs images and
-    /// idle, manual exit is always available.
+    /// Pure derivation (legacy parity): visibility toggles need images and ignore busy; manual
+    /// entry needs images and idle, manual exit is always available.
     #[test]
     fn enabled_derivation_matches_legacy_gates() {
         let ready = snapshot(ManualToolMode::None);
@@ -452,9 +432,8 @@ mod tests {
         assert!(!empty_inpaint.manual_ocr_enabled());
     }
 
-    /// Tooltips carry the legacy labels, flip to the exit
-    /// wording for the active manual entry, and append a
-    /// formatted shortcut hint when one is supplied.
+    /// Tooltips carry the legacy labels, flip to the exit wording for the active manual entry, and
+    /// append a formatted shortcut hint when one is supplied.
     #[test]
     fn tooltips_use_legacy_labels_and_append_hints() {
         let idle = snapshot(ManualToolMode::None);
@@ -494,8 +473,8 @@ mod tests {
         assert_eq!(tooltip_text("Label", None).as_str(), "Label");
     }
 
-    /// Test host: renders the rail over a fixed snapshot and
-    /// records every intent the rail reports, in order.
+    /// Test host: renders the rail over a fixed snapshot and records every intent the rail reports,
+    /// in order.
     struct RailHost {
         snapshot: ToolRailSnapshot,
         recorded: Rc<RefCell<Vec<String>>>,
@@ -536,8 +515,8 @@ mod tests {
         cx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
     }
 
-    /// Click one of the two stacked manual-mode buttons by its own
-    /// debug selector (they share no group hit area).
+    /// Click one of the two stacked manual-mode buttons by its own debug selector (they share no
+    /// group hit area).
     fn click_manual_item(cx: &mut VisualTestContext, first: bool) {
         let selector = if first {
             TOOL_RAIL_MANUAL_INPAINT_SELECTOR
@@ -563,10 +542,9 @@ mod tests {
         }
     }
 
-    /// Visual dispatch: every rail control reports the correct
-    /// intent - toggles report their new checked state, the
-    /// single manual group resolves enter/exit modes, Settings
-    /// reports its click. With no images every entry is inert.
+    /// Visual dispatch: every rail control reports the correct intent - toggles report their new
+    /// checked state, the single manual group resolves enter/exit modes, Settings reports its
+    /// click. With no images every entry is inert.
     #[gpui_kit::test]
     fn rail_dispatches_toggles_manual_modes_and_settings(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -620,9 +598,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (ED-05): the rail keeps the Iced metrics - every
-    /// control is the filled 36x36 square that is exactly one rail
-    /// wide, and the column advances by the Iced 6px between controls.
+    /// Acceptance (ED-05): the rail keeps the Iced metrics - every control is the filled 36x36
+    /// square that is exactly one rail wide, and the column advances by the Iced 6px between
+    /// controls.
     #[gpui_kit::test]
     fn rail_controls_keep_the_iced_square_and_spacing(cx: &mut TestAppContext) {
         cx.update(init_app);

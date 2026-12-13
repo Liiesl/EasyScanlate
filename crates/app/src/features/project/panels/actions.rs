@@ -1,28 +1,21 @@
-//! Actions bar of the project editor (issue #130, plan
-//! section 8.1; legacy parity: ui/src/panel/actions.rs).
+//! Actions bar of the project editor (issue #130, plan section 8.1; legacy parity:
+//! ui/src/panel/actions.rs).
 //!
-//! A thin RenderOnce surface across the top of the editor: the
-//! Start/Stop OCR button with its progress readout, plus the
-//! model status line. The editor derives an ActionsBarSnapshot
-//! from the model and the run entities (P6, #250) and
-//! passes it in; the bar derives label, icon, disabled state
-//! and progress from that snapshot and reports Start/Stop
-//! intents out through the builder callbacks. No OCR or busy
-//! state is duplicated here.
+//! A thin RenderOnce surface across the top of the editor: the Start/Stop OCR button with its
+//! progress readout, plus the model status line. The editor derives an ActionsBarSnapshot from the
+//! model and the run entities (P6, #250) and passes it in; the bar derives label, icon, disabled
+//! state and progress from that snapshot and reports Start/Stop intents out through the builder
+//! callbacks. No OCR or busy state is duplicated here.
 //!
-//! The callbacks are the bar's dispatch seam: commands.rs
-//! (#124) owns the canonical GPUI Actions, keybindings, and
-//! enabled-state policy, and the editor wires these callbacks
-//! to the same handlers the Actions invoke. Shortcut hints
-//! arrive through the snapshot as already-formatted text (the
-//! Kbd seam commands.rs owns); when a binding is absent the
-//! hint is None and the tooltip is the plain Start/Stop label,
-//! as in the legacy bar.
+//! The callbacks are the bar's dispatch seam: commands.rs (#124) owns the canonical GPUI Actions,
+//! keybindings, and enabled-state policy, and the editor wires these callbacks to the same handlers
+//! the Actions invoke. Shortcut hints arrive through the snapshot as already-formatted text (the
+//! Kbd seam commands.rs owns); when a binding is absent the hint is None and the tooltip is the
+//! plain Start/Stop label, as in the legacy bar.
 //!
-//! The legacy bar also carried a Settings button; the GPUI
-//! shell title bar already owns Settings (P3-06/#116), and the
-//! tool rail keeps the legacy rail copy, so the bar stays the
-//! Start OCR / progress row section 8.1 specifies.
+//! The legacy bar also carried a Settings button; the GPUI shell title bar already owns Settings
+//! (P3-06/#116), and the tool rail keeps the legacy rail copy, so the bar stays the Start OCR /
+//! progress row section 8.1 specifies.
 
 use std::rc::Rc;
 
@@ -46,21 +39,20 @@ pub(crate) const ACTIONS_BAR_SELECTOR: &str = "project-editor-actions-bar";
 pub(crate) const OCR_BUTTON_SELECTOR: &str = "project-editor-actions-bar-ocr-button";
 /// Debug selector wrapping the OCR progress readout.
 pub(crate) const OCR_PROGRESS_SELECTOR: &str = "project-editor-actions-bar-ocr-progress";
-/// Debug selector wrapping the actions-bar Settings button (the Iced
-/// actions row carries its own gear beside the status line).
+/// Debug selector wrapping the actions-bar Settings button (the Iced actions row carries its own
+/// gear beside the status line).
 pub(crate) const ACTIONS_SETTINGS_SELECTOR: &str = "project-editor-actions-bar-settings";
 
-/// Iced progress bar length (ui/src/panel/actions.rs:38-40). The bar
-/// rides inside the Start/Stop button, in its content row.
+/// Iced progress bar length (ui/src/panel/actions.rs:38-40). The bar rides inside the Start/Stop
+/// button, in its content row.
 const OCR_PROGRESS_LENGTH: Rems = design_rems(60.0);
-/// Fixed percentage lane beside the bar: Iced reserves
-/// `scale::s(38.0)` so 99 -> 100 % cannot resize the Stop button.
+/// Fixed percentage lane beside the bar: Iced reserves `scale::s(38.0)` so 99
+/// -> 100 % cannot resize the Stop button.
 const OCR_PROGRESS_PERCENT_WIDTH: Rems = design_rems(38.0);
 
-/// Pure actions-bar state, derived by the editor from the
-/// model (images, status line) and the run snapshots (busy,
-/// running, progress). Progress is the legacy pipeline
-/// fraction in 0.0..=1.0; derivation clamps it for display.
+/// Pure actions-bar state, derived by the editor from the model (images, status line) and the run
+/// snapshots (busy, running, progress). Progress is the legacy pipeline fraction in 0.0..=1.0;
+/// derivation clamps it for display.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ActionsBarSnapshot {
     pub(crate) has_images: bool,
@@ -68,17 +60,15 @@ pub(crate) struct ActionsBarSnapshot {
     pub(crate) ocr_running: bool,
     pub(crate) progress: Option<f32>,
     pub(crate) status: SharedString,
-    /// This build's OCR availability (#267): a feature-off
-    /// build disables Start and explains the limitation in the
-    /// button tooltip instead of offering a dead action.
+    /// This build's OCR availability (#267): a feature-off build disables Start and explains the
+    /// limitation in the button tooltip instead of offering a dead action.
     pub(crate) ocr_availability: Availability,
     pub(crate) start_shortcut: Option<SharedString>,
     pub(crate) stop_shortcut: Option<SharedString>,
 }
 
 impl ActionsBarSnapshot {
-    /// Idle defaults: nothing running, no progress, no
-    /// shortcut hints bound yet.
+    /// Idle defaults: nothing running, no progress, no shortcut hints bound yet.
     pub(crate) fn new(has_images: bool, status: impl Into<SharedString>) -> Self {
         Self {
             has_images,
@@ -92,15 +82,14 @@ impl ActionsBarSnapshot {
         }
     }
 
-    /// The Start button reads as Stop while a raw OCR run is
-    /// active (legacy: the stop case takes the button over).
+    /// The Start button reads as Stop while a raw OCR run is active (legacy: the stop case takes
+    /// the button over).
     pub(crate) fn is_stop_ocr(&self) -> bool {
         self.ocr_running
     }
 
-    /// Legacy parity: starting needs images and no bulk run
-    /// (pipeline/translate/inpaint/manual work), no run already
-    /// active, and the OCR subsystem in this build (#267).
+    /// Legacy parity: starting needs images and no bulk run (pipeline/translate/inpaint/manual
+    /// work), no run already active, and the OCR subsystem in this build (#267).
     pub(crate) fn can_start_ocr(&self) -> bool {
         self.has_images
             && !self.bulk_busy
@@ -108,10 +97,9 @@ impl ActionsBarSnapshot {
             && self.ocr_availability.is_available()
     }
 
-    /// Stop stays enabled whenever a run is active, even if a
-    /// bulk run is also reported; Start is disabled exactly
-    /// when it cannot start. One derivation for the button,
-    /// and the same one #124's menu/shortcut policy reads.
+    /// Stop stays enabled whenever a run is active, even if a bulk run is also reported; Start is
+    /// disabled exactly when it cannot start. One derivation for the button, and the same one
+    /// #124's menu/shortcut policy reads.
     pub(crate) fn is_ocr_button_disabled(&self) -> bool {
         !self.is_stop_ocr() && !self.can_start_ocr()
     }
@@ -124,9 +112,8 @@ impl ActionsBarSnapshot {
         }
     }
 
-    /// Display percentage for the progress bar and its text:
-    /// the fraction clamped into 0..=100. A non-finite
-    /// fraction reports no progress instead of painting NaN.
+    /// Display percentage for the progress bar and its text: the fraction clamped into 0..=100. A
+    /// non-finite fraction reports no progress instead of painting NaN.
     pub(crate) fn progress_percent(&self) -> Option<f32> {
         self.progress.and_then(|fraction| {
             if fraction.is_finite() {
@@ -148,12 +135,10 @@ impl ActionsBarSnapshot {
     }
 }
 
-/// The actions bar: Start/Stop OCR button (carrying its progress
-/// readout when a run reports one) and the status line.
-/// Value-like (RenderOnce): controlled snapshot in, Start/Stop
-/// intent callbacks out. The click handler is attached only
-/// when the corresponding action is actually available, so a
-/// disabled Start button dispatches nothing by construction.
+/// The actions bar: Start/Stop OCR button (carrying its progress readout when a run reports one)
+/// and the status line. Value-like (RenderOnce): controlled snapshot in, Start/Stop intent
+/// callbacks out. The click handler is attached only when the corresponding action is actually
+/// available, so a disabled Start button dispatches nothing by construction.
 #[derive(IntoElement)]
 pub(crate) struct ActionsBar {
     snapshot: ActionsBarSnapshot,
@@ -172,8 +157,7 @@ impl ActionsBar {
         }
     }
 
-    /// Intent for starting OCR (reported only in Start mode
-    /// while starting is allowed).
+    /// Intent for starting OCR (reported only in Start mode while starting is allowed).
     pub(crate) fn on_start_ocr<F>(mut self, handler: F) -> Self
     where
         F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -237,10 +221,9 @@ impl ActionsBar {
             .child(button)
     }
 
-    /// Legacy progress readout (ui/src/panel/actions.rs:38-51): the
-    /// 60px live bar plus the percentage in its fixed 38px lane, both
-    /// inside the button's content row so the readout cannot resize
-    /// the button as the digits change.
+    /// Legacy progress readout (ui/src/panel/actions.rs:38-51): the 60px live bar plus the
+    /// percentage in its fixed 38px lane, both inside the button's content row so the readout
+    /// cannot resize the button as the digits change.
     fn render_progress(percent: f32) -> impl IntoElement {
         div()
             .debug_selector(|| OCR_PROGRESS_SELECTOR.to_string())
@@ -328,9 +311,8 @@ mod tests {
         ActionsBarSnapshot::new(true, "Ready")
     }
 
-    /// Pure derivation (legacy parity): Start needs images,
-    /// idle and not bulk-busy; the running case turns the
-    /// button into an always-enabled Stop.
+    /// Pure derivation (legacy parity): Start needs images, idle and not bulk-busy; the running
+    /// case turns the button into an always-enabled Stop.
     #[test]
     fn ocr_button_derivation_matches_legacy_gates() {
         let ready = snapshot();
@@ -361,8 +343,8 @@ mod tests {
         );
     }
 
-    /// Progress derivation clamps the legacy fraction into a
-    /// display percentage and drops non-finite readings.
+    /// Progress derivation clamps the legacy fraction into a display percentage and drops
+    /// non-finite readings.
     #[test]
     fn progress_percent_clamps_the_legacy_fraction() {
         let mut bar = snapshot();
@@ -377,8 +359,7 @@ mod tests {
         assert_eq!(bar.progress_percent(), None);
     }
 
-    /// Shortcut hints append to the mode's tooltip, Start and
-    /// Stop each carrying their own hint.
+    /// Shortcut hints append to the mode's tooltip, Start and Stop each carrying their own hint.
     #[test]
     fn ocr_tooltip_appends_the_mode_shortcut() {
         let mut bar = snapshot();
@@ -390,9 +371,8 @@ mod tests {
     }
 
     /// #267 acceptance: a feature-off build disables the
-    /// Start button and puts the legacy "not available in
-    /// this build" sentence in its tooltip, while Stop stays
-    /// usable for a run that can only exist with the feature.
+    /// Start button and puts the legacy "not available in this build" sentence in its tooltip,
+    /// while Stop stays usable for a run that can only exist with the feature.
     #[test]
     fn unavailable_ocr_disables_start_and_explains_the_build_limit() {
         let mut bar = snapshot();
@@ -420,8 +400,7 @@ mod tests {
         assert_eq!(bar.ocr_tooltip().as_str(), "Stop OCR");
     }
 
-    /// Test host: renders the bar over a fixed snapshot and
-    /// records Start/Stop intents in order.
+    /// Test host: renders the bar over a fixed snapshot and records Start/Stop intents in order.
     struct BarHost {
         snapshot: ActionsBarSnapshot,
         recorded: Rc<RefCell<Vec<&'static str>>>,
@@ -459,8 +438,8 @@ mod tests {
     }
 
     /// #267: a feature-off snapshot's Start button is
-    /// disabled at the component level, so a click dispatches
-    /// nothing (the tooltip carries the build limitation).
+    /// disabled at the component level, so a click dispatches nothing (the tooltip carries the
+    /// build limitation).
     #[gpui_kit::test]
     fn unavailable_start_button_dispatches_nothing(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -483,9 +462,8 @@ mod tests {
         );
     }
 
-    /// Visual dispatch: idle+images reports Start, running
-    /// reports Stop and draws the progress readout, and a
-    /// disabled Start (no images) reports nothing.
+    /// Visual dispatch: idle+images reports Start, running reports Stop and draws the progress
+    /// readout, and a disabled Start (no images) reports nothing.
     #[gpui_kit::test]
     fn actions_bar_dispatches_start_stop_and_progress(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -548,9 +526,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (ED-05): the progress readout lives inside the OCR
-    /// button's click surface, so the bar itself stops the run, and the
-    /// fixed percentage lane keeps one button width across 99 -> 100 %.
+    /// Acceptance (ED-05): the progress readout lives inside the OCR button's click surface, so the
+    /// bar itself stops the run, and the fixed percentage lane keeps one button width across 99 ->
+    /// 100 %.
     #[gpui_kit::test]
     fn progress_readout_rides_inside_the_ocr_button(cx: &mut TestAppContext) {
         cx.update(init_app);

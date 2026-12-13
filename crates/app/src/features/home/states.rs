@@ -1,22 +1,17 @@
-//! Explicit list states for Home (issue #105): boot/reload
-//! loading, ready, and a recoverable load failure.
+//! Explicit list states for Home (issue #105): boot/reload loading, ready, and a recoverable load
+//! failure.
 //!
-//! HomeView retains one [`HomeListState`] beside its snapshot.
-//! The synchronous first snapshot from construction means the
-//! very first frame already has rows (P3-01 fast-first-frame
-//! parity), so `Loading` covers the boot-maintenance flight and
-//! every explicit reload: while loading with rows already in
-//! hand the rows stay on screen (stale-while-revalidate), and
-//! only an empty list shows the loading placeholder. `Failed`
-//! replaces the list body with the error and a Retry button -
-//! the recovery path is always one click (or one `retry()` call)
-//! away, and a successful reload lands back in `Ready` through
-//! the same apply path as any snapshot refresh.
+//! HomeView retains one [`HomeListState`] beside its snapshot. The synchronous first snapshot from
+//! construction means the very first frame already has rows (P3-01 fast-first-frame parity), so
+//! `Loading` covers the boot-maintenance flight and every explicit reload: while loading with rows
+//! already in hand the rows stay on screen (stale-while-revalidate), and only an empty list shows
+//! the loading placeholder. `Failed` replaces the list body with the error and a Retry button - the
+//! recovery path is always one click (or one `retry()` call) away, and a successful reload lands
+//! back in `Ready` through the same apply path as any snapshot refresh.
 //!
-//! The empty-list copy itself stays in `rows.rs`
-//! (`HomeEmptyState`, legacy wording from #104); this module owns
-//! only the states #104 did not have. No state here is a second
-//! copy of the snapshot: `Failed` carries only the message.
+//! The empty-list copy itself stays in `rows.rs` (`HomeEmptyState`, legacy wording from #104); this
+//! module owns only the states #104 did not have. No state here is a second copy of the snapshot:
+//! `Failed` carries only the message.
 
 use std::rc::Rc;
 
@@ -28,8 +23,7 @@ use crate::shell::theme::{panel_muted, panel_text};
 
 /// Loading placeholder copy.
 pub(crate) const LOADING_MESSAGE: &str = "Loading projects\u{2026}";
-/// Load-failure heading (legacy error-dialog wording pattern:
-/// "Couldn't <verb> ...").
+/// Load-failure heading (legacy error-dialog wording pattern: "Couldn't <verb> ...").
 pub(crate) const ERROR_TITLE: &str = "Couldn't load projects";
 /// Retry button label.
 pub(crate) const RETRY_LABEL: &str = "Retry";
@@ -39,18 +33,17 @@ pub(crate) const RETRY_ID: &str = "home-retry";
 /// Intent handler for the error state's Retry button.
 pub(crate) type RetryHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// Retained list-load state of the Home surface. Transitions are
-/// HomeView's: construction and `reload()` enter `Loading`, a
-/// completed load enters `Ready`, a failed load enters `Failed`
-/// (from which only `reload()`/`retry()` exits).
+/// Retained list-load state of the Home surface. Transitions are HomeView's: construction and
+/// `reload()` enter `Loading`, a completed load enters `Ready`, a failed load enters `Failed` (from
+/// which only `reload()`/`retry()` exits).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HomeListState {
     /// A snapshot load is in flight (boot maintenance or reload).
     Loading,
     /// The retained snapshot is settled and renderable.
     Ready,
-    /// The last load failed; carries the failure message for the
-    /// error state. Recoverable via retry.
+    /// The last load failed; carries the failure message for the error state. Recoverable via
+    /// retry.
     Failed(SharedString),
 }
 
@@ -78,8 +71,8 @@ impl HomeListState {
     }
 }
 
-/// Loading placeholder: the kit spinner plus copy, centered in
-/// the flexible list area (the same slot as the empty state).
+/// Loading placeholder: the kit spinner plus copy, centered in the flexible list area (the same
+/// slot as the empty state).
 #[derive(IntoElement)]
 pub(crate) struct HomeLoadingState;
 
@@ -105,9 +98,8 @@ impl RenderOnce for HomeLoadingState {
     }
 }
 
-/// Load-failure state: the failure message plus a Retry button
-/// wired to HomeView's reload. Value-like (`RenderOnce`): the
-/// message and handler arrive from the entity each frame.
+/// Load-failure state: the failure message plus a Retry button wired to HomeView's reload.
+/// Value-like (`RenderOnce`): the message and handler arrive from the entity each frame.
 #[derive(IntoElement)]
 pub(crate) struct HomeErrorState {
     message: SharedString,

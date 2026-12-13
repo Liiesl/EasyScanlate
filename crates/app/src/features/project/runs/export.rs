@@ -1,45 +1,30 @@
-//! ExportRun: the owned raster-export entity (issue #153,
-//! plan sections 4.2 and 6.1).
+//! ExportRun: the owned raster-export entity (issue #153, plan sections 4.2 and 6.1).
 //!
-//! One export at a time per run entity. A dispatch snapshots
-//! everything the background work needs into owned data (the
-//! project snapshot, per-page base pixels with inpaint patches
-//! from the PageCache, and the resolved output paths), mints a
-//! run id, and spawns a producer thread feeding per-page
-//! results over the thread-to-async bridge (#148) into a
-//! foreground consumer. Progress is reported per page
-//! (counters, status, and a semantic event per page); dropping
-//! the task handle or calling cancel stops the producer at the
-//! next page boundary. A page result carrying a run id that is
-//! no longer current (cancelled or superseded) is rejected
-//! instead of overwriting newer state — the same staleness
-//! contract as TranslateRun (#133).
+//! One export at a time per run entity. A dispatch snapshots everything the background work needs
+//! into owned data (the project snapshot, per-page base pixels with inpaint patches from the
+//! PageCache, and the resolved output paths), mints a run id, and spawns a producer thread feeding
+//! per-page results over the thread-to-async bridge (#148) into a foreground consumer. Progress is
+//! reported per page (counters, status, and a semantic event per page); dropping the task handle or
+//! calling cancel stops the producer at the next page boundary. A page result carrying a run id
+//! that is no longer current (cancelled or superseded) is rejected instead of overwriting newer
+//! state — the same staleness contract as TranslateRun (#133).
 //!
-//! Cancel safety beats the legacy behaviour here: the legacy
-//! exporter encoded straight to the final path, so a cancel
-//! mid-write left a corrupt file. This port encodes each page
-//! to a sibling temp file and renames it onto the final path
-//! only when the page is complete and the run was not
-//! cancelled in between, so a cancelled page never leaves a
-//! partial final file (completed pages stay, as in legacy).
+//! Cancel safety beats the legacy behaviour here: the legacy exporter encoded straight to the final
+//! path, so a cancel mid-write left a corrupt file. This port encodes each page to a sibling temp
+//! file and renames it onto the final path only when the page is complete and the run was not
+//! cancelled in between, so a cancelled page never leaves a partial final file (completed pages
+//! stay, as in legacy).
 //!
-//! Rasterizer: ported from the legacy src/app/export.rs
-//! tiny-skia rasteriser (premultiply round-trip, inpaint
-//! compositing, the global-offset entry mapping, output-path
-//! resolution, and per-format encoders keep the legacy
-//! semantics), fed from PageCache image data instead of Iced
-//! image handles. Text is laid out and rasterized with
-//! cosmic-text glyph texels mapped through the entry quad
-//! affine; no Iced types cross into this file. Known
-//! deviations from the legacy Iced-backend draw, documented
-//! rather than hidden: strongly non-affine (warp) quads use
-//! the three-corner affine instead of per-glyph perspective,
-//! circular textAlign entries lay out as centered straight
-//! text instead of ellipse chords, shadow feathering is a
-//! single hard offset pass, stroke is an 8-tap halo instead
-//! of a true outline stroke, and entry background radius is
-//! not rounded. Pipeline orchestration that consumes this
-//! entity is issue #154.
+//! Rasterizer: ported from the legacy src/app/export.rs tiny-skia rasteriser (premultiply
+//! round-trip, inpaint compositing, the global-offset entry mapping, output-path resolution, and
+//! per-format encoders keep the legacy semantics), fed from PageCache image data instead of Iced
+//! image handles. Text is laid out and rasterized with cosmic-text glyph texels mapped through the
+//! entry quad affine; no Iced types cross into this file. Known deviations from the legacy
+//! Iced-backend draw, documented rather than hidden: strongly non-affine (warp) quads use the
+//! three-corner affine instead of per-glyph perspective, circular textAlign entries lay out as
+//! centered straight text instead of ellipse chords, shadow feathering is a single hard offset
+//! pass, stroke is an 8-tap halo instead of a true outline stroke, and entry background radius is
+//! not rounded. Pipeline orchestration that consumes this entity is issue #154.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -67,12 +52,10 @@ use crate::services::bridge::spawn_thread_cancellable;
 // Snapshot types (owned, Send: they cross into the producer thread)
 // ---------------------------------------------------------------------
 
-/// One visible entry as the export rasterizer needs it: stable
-/// identity, owning image, the model view quad, display text
-/// (selected profile already resolved), and the per-entry
-/// style. Built from the project at dispatch time (ADR-0001
-/// D7 snapshot rule: the background work never reads the live
-/// model).
+/// One visible entry as the export rasterizer needs it: stable identity, owning image, the model
+/// view quad, display text (selected profile already resolved), and the per-entry style. Built from
+/// the project at dispatch time (ADR-0001 D7 snapshot rule: the background work never reads the
+/// live model).
 #[derive(Clone)]
 pub(crate) struct ExportEntrySnapshot {
     pub(crate) id: EntryId,
@@ -82,11 +65,9 @@ pub(crate) struct ExportEntrySnapshot {
     pub(crate) style: EntryStyle,
 }
 
-/// Project-level snapshot for one export: page order, global
-/// vertical offsets (the stitched-canvas mapping the legacy
-/// exporter used so entries spanning a seam still rasterize
-/// on both neighbouring pages), owner widths, and every
-/// visible entry. Ported from the legacy ExportSnapshot.
+/// Project-level snapshot for one export: page order, global vertical offsets (the stitched-canvas
+/// mapping the legacy exporter used so entries spanning a seam still rasterize on both neighbouring
+/// pages), owner widths, and every visible entry. Ported from the legacy ExportSnapshot.
 #[derive(Clone)]
 pub(crate) struct ExportSnapshot {
     global_offsets: Vec<f32>,
@@ -97,9 +78,8 @@ pub(crate) struct ExportSnapshot {
 }
 
 impl ExportSnapshot {
-    /// Build from the project (legacy build, unchanged:
-    /// visible entries with view quad, display text, and
-    /// entry style resolved here on the foreground).
+    /// Build from the project (legacy build, unchanged: visible entries with view quad, display
+    /// text, and entry style resolved here on the foreground).
     pub(crate) fn build(project: &Project) -> Self {
         let images = project.images();
         let mut global_offsets = Vec::with_capacity(images.len());
@@ -135,14 +115,11 @@ impl ExportSnapshot {
         }
     }
 
-    /// Entries intersecting one page, mapped into page-local
-    /// pixels. Legacy mapping, unchanged: an entry whose
-    /// global bounds intersect the page global interval is
-    /// drawn on that page translated by the offset delta, so
-    /// entries spanning a seam or hanging past their owner
-    /// appear on both pages. X is scaled when the target
-    /// page pixel width differs from the owner model width
-    /// (capped decode tier), exactly as legacy.
+    /// Entries intersecting one page, mapped into page-local pixels. Legacy mapping, unchanged: an
+    /// entry whose global bounds intersect the page global interval is drawn on that page
+    /// translated by the offset delta, so entries spanning a seam or hanging past their owner
+    /// appear on both pages. X is scaled when the target page pixel width differs from the owner
+    /// model width (capped decode tier), exactly as legacy.
     fn entries_for_page(
         &self,
         image_id: ImageId,
@@ -197,11 +174,9 @@ impl ExportSnapshot {
     }
 }
 
-/// One page of work: identity, output destination, base
-/// pixels, and inpaint patches, all snapshotted at dispatch.
-/// A base decode failure is carried as base_error so the page
-/// fails per-page at export time (legacy parity: one bad
-/// source never aborts the whole export).
+/// One page of work: identity, output destination, base pixels, and inpaint patches, all
+/// snapshotted at dispatch. A base decode failure is carried as base_error so the page fails
+/// per-page at export time (legacy parity: one bad source never aborts the whole export).
 #[derive(Clone)]
 pub(crate) struct ExportPageJob {
     pub(crate) idx: usize,
@@ -213,9 +188,8 @@ pub(crate) struct ExportPageJob {
     pub(crate) inpaint: Vec<([f32; 4], RgbaImage)>,
 }
 
-/// A whole export dispatch: destination folder, every page
-/// job in model order, and the project snapshot the
-/// rasterizer maps entries through.
+/// A whole export dispatch: destination folder, every page job in model order, and the project
+/// snapshot the rasterizer maps entries through.
 #[derive(Clone)]
 pub(crate) struct ExportPlan {
     pub(crate) folder: PathBuf,
@@ -243,11 +217,9 @@ pub(crate) struct ExportPageResult {
 // Plan building (foreground seam consumed by editor/pipeline)
 // ---------------------------------------------------------------------
 
-/// Resolve one output path (legacy resolve_out_path,
-/// unchanged): the source extension lowercased (png when
-/// absent), the mmtl extraction id prefix stripped from the
-/// stem, a "_export" suffix, and " (n)" dedup against both
-/// the filesystem and this batch's reservations.
+/// Resolve one output path (legacy resolve_out_path, unchanged): the source extension lowercased
+/// (png when absent), the mmtl extraction id prefix stripped from the stem, a "_export" suffix, and
+/// " (n)" dedup against both the filesystem and this batch's reservations.
 pub(crate) fn resolve_out_path(
     folder: &Path,
     src_path: &str,
@@ -290,9 +262,8 @@ pub(crate) fn resolve_out_path(
     (out_path, ext)
 }
 
-/// Pixels out of a retained RenderImage tier (PageCache data
-/// in place of the legacy Iced handle conversion): frame 0
-/// bytes plus its declared size, validated.
+/// Pixels out of a retained RenderImage tier (PageCache data in place of the legacy Iced handle
+/// conversion): frame 0 bytes plus its declared size, validated.
 fn render_image_to_rgba(image: &RenderImage) -> Option<RgbaImage> {
     let size = image.size(0);
     let w = size.width.0;
@@ -308,11 +279,9 @@ fn render_image_to_rgba(image: &RenderImage) -> Option<RgbaImage> {
     RgbaImage::from_raw(w, h, crate::bgra::bgra_to_rgba(bytes))
 }
 
-/// Base pixels for one page: the PageCache best tier when
-/// decoded, otherwise a fresh decode of the entry source
-/// path through the same pure page-decode the cache uses.
-/// Failures degrade to a per-page error (1x1 placeholder,
-/// never rasterized because base_error short-circuits).
+/// Base pixels for one page: the PageCache best tier when decoded, otherwise a fresh decode of the
+/// entry source path through the same pure page-decode the cache uses. Failures degrade to a
+/// per-page error (1x1 placeholder, never rasterized because base_error short-circuits).
 fn base_pixels_for(meta: &ImageMeta, cache: &PageCache) -> (RgbaImage, Option<String>) {
     let decoded = cache
         .get(meta.id)
@@ -348,11 +317,9 @@ fn base_pixels_for(meta: &ImageMeta, cache: &PageCache) -> (RgbaImage, Option<St
     }
 }
 
-/// Build a dispatch plan from the project plus the page
-/// cache, creating the destination folder first (legacy
-/// handle_export_picked folder semantics). Base pixels and
-/// inpaint patches are snapshotted here on the foreground;
-/// the producer thread only rasterizes and encodes.
+/// Build a dispatch plan from the project plus the page cache, creating the destination folder
+/// first (legacy handle_export_picked folder semantics). Base pixels and inpaint patches are
+/// snapshotted here on the foreground; the producer thread only rasterizes and encodes.
 pub(crate) fn build_export_plan(
     project: &Project,
     cache: &PageCache,
@@ -400,9 +367,8 @@ pub(crate) fn build_export_plan(
 // Rasterizer (tiny-skia; legacy premultiply helpers, sequential)
 // ---------------------------------------------------------------------
 
-/// Stateful rasterizer for one producer thread: owns the
-/// cosmic FontSystem (system fonts load once per export) and
-/// its swash glyph cache.
+/// Stateful rasterizer for one producer thread: owns the cosmic FontSystem (system fonts load once
+/// per export) and its swash glyph cache.
 pub(crate) struct ExportRasterizer {
     font_system: FontSystem,
     swash_cache: SwashCache,
@@ -423,10 +389,9 @@ impl ExportRasterizer {
         }
     }
 
-    /// Rasterize one page: composite inpaint patches onto the
-    /// base (legacy imageops overlay at rounded bounds), then
-    /// draw every mapped entry background and text onto a
-    /// tiny-skia pixmap and demultiply back to straight RGBA.
+    /// Rasterize one page: composite inpaint patches onto the base (legacy imageops overlay at
+    /// rounded bounds), then draw every mapped entry background and text onto a tiny-skia pixmap
+    /// and demultiply back to straight RGBA.
     pub(crate) fn rasterize_page(
         &mut self,
         base: RgbaImage,
@@ -453,13 +418,10 @@ impl ExportRasterizer {
         pixmap_to_rgba(pix)
     }
 
-    /// Draw one entry's text as cosmic glyph texels mapped
-    /// through the quad affine: shadow pass, stroke halo,
-    /// then fill (solid, or per-texel gradient sampling).
-    /// Vertical placement centers the fitted block in the
-    /// box (legacy y_offset); horizontal follows text_align
-    /// (Circular lays out centered-straight, documented
-    /// deviation).
+    /// Draw one entry's text as cosmic glyph texels mapped through the quad affine: shadow pass,
+    /// stroke halo, then fill (solid, or per-texel gradient sampling). Vertical placement centers
+    /// the fitted block in the box (legacy y_offset); horizontal follows text_align (Circular lays
+    /// out centered-straight, documented deviation).
     fn draw_entry_text(&mut self, pix: &mut Pixmap, quad: &Quad, style: &EntryStyle, text: &str) {
         let display = apply_caps(text, style.caps);
         if display.trim().is_empty() {
@@ -547,8 +509,8 @@ impl Default for ExportRasterizer {
     }
 }
 
-/// Affine map from entry box space (0..bw, 0..bh) into page
-/// pixels, solved from the ordered quad corners TL/TR/BL.
+/// Affine map from entry box space (0..bw, 0..bh) into page pixels, solved from the ordered quad
+/// corners TL/TR/BL.
 #[derive(Clone, Copy)]
 struct ExportAffine {
     origin: [f32; 2],
@@ -586,9 +548,8 @@ impl ExportAffine {
     }
 }
 
-/// Shape text into a cosmic buffer wrapped at wrap_w, with
-/// the entry typography (family, weight, style, letter
-/// spacing in EM exactly as legacy converted it).
+/// Shape text into a cosmic buffer wrapped at wrap_w, with the entry typography (family, weight,
+/// style, letter spacing in EM exactly as legacy converted it).
 fn shape_buffer(
     font_system: &mut FontSystem,
     text: &str,
@@ -632,9 +593,8 @@ fn measured_height(
     buffer.layout_runs().count() as f32 * font_size * lh
 }
 
-/// Fitted font size: the legacy fit_font_metrics contract
-/// (largest size whose wrapped height fits the box), done as
-/// a bounded binary search over cosmic measurement.
+/// Fitted font size: the legacy fit_font_metrics contract (largest size whose wrapped height fits
+/// the box), done as a bounded binary search over cosmic measurement.
 fn fit_font_size(
     font_system: &mut FontSystem,
     text: &str,
@@ -661,10 +621,9 @@ fn fit_font_size(
     lo.max(1.0)
 }
 
-/// Gradient parameter t along the unified angle convention
-/// (0 = bottom-to-top, 90 = left-to-right, 180 = top-to-bottom):
-/// flow vector (cos(a-90), sin(a-90)), normalized by the box
-/// extent along that vector.
+/// Gradient parameter t along the unified angle convention (0 = bottom-to-top, 90 = left-to-right,
+/// 180 = top-to-bottom): flow vector (cos(a-90), sin(a-90)), normalized by the box extent along
+/// that vector.
 fn gradient_t(angle_deg: f32, bw: f32, bh: f32, x: f32, y: f32) -> f32 {
     let rad = (angle_deg - 90.0).to_radians();
     let (dx, dy) = (rad.cos(), rad.sin());
@@ -710,9 +669,8 @@ fn stroke_color_at(style: &EntryStyle, bw: f32, bh: f32, x: f32, y: f32) -> [u8;
     }
 }
 
-/// Straight RGBA to a tiny-skia solid color (legacy
-/// into_paint conversion; invalid channels fall back to
-/// transparent instead of panicking on a producer thread).
+/// Straight RGBA to a tiny-skia solid color (legacy into_paint conversion; invalid channels fall
+/// back to transparent instead of panicking on a producer thread).
 fn sk_color(rgba: [u8; 4]) -> tiny_skia::Color {
     tiny_skia::Color::from_rgba(
         rgba[0] as f32 / 255.0,
@@ -723,9 +681,8 @@ fn sk_color(rgba: [u8; 4]) -> tiny_skia::Color {
     .unwrap_or(tiny_skia::Color::TRANSPARENT)
 }
 
-/// Entry background: fill the mapped quad polygon with the
-/// solid bg color or a two-stop linear gradient along the
-/// bg gradient angle (legacy bg_fill_in_rect, in page space).
+/// Entry background: fill the mapped quad polygon with the solid bg color or a two-stop linear
+/// gradient along the bg gradient angle (legacy bg_fill_in_rect, in page space).
 fn draw_entry_background(pix: &mut Pixmap, quad: &Quad, style: &EntryStyle) {
     if !style.bg_gradient && style.bg_color[3] == 0 {
         return;
@@ -788,9 +745,8 @@ fn draw_entry_background(pix: &mut Pixmap, quad: &Quad, style: &EntryStyle) {
     );
 }
 
-/// Blend one texel block (a destination square of about the
-/// affine scale, in page pixels) onto the pixmap with
-/// straight-alpha source-over math on premultiplied pixels.
+/// Blend one texel block (a destination square of about the affine scale, in page pixels) onto the
+/// pixmap with straight-alpha source-over math on premultiplied pixels.
 fn blend_block(pix: &mut Pixmap, cx: f32, cy: f32, scale: f32, color: [u8; 4], coverage: u8) {
     let alpha = (color[3] as u32 * coverage as u32 + 127) / 255;
     if alpha == 0 || !cx.is_finite() || !cy.is_finite() {
@@ -831,8 +787,8 @@ fn blend_block(pix: &mut Pixmap, cx: f32, cy: f32, scale: f32, color: [u8; 4], c
     }
 }
 
-/// Splat texels (box space) through the affine onto the
-/// pixmap; color_at resolves the straight RGBA per texel.
+/// Splat texels (box space) through the affine onto the pixmap; color_at resolves the straight RGBA
+/// per texel.
 fn splat_texels<F: Fn(f32, f32) -> [u8; 4]>(
     pix: &mut Pixmap,
     texels: &[(f32, f32, u8)],
@@ -851,8 +807,7 @@ fn splat_texels<F: Fn(f32, f32) -> [u8; 4]>(
     }
 }
 
-/// Straight RGBA to premultiplied pixmap (legacy
-/// rgba_to_pixmap math, sequential).
+/// Straight RGBA to premultiplied pixmap (legacy rgba_to_pixmap math, sequential).
 fn rgba_to_pixmap(img: &RgbaImage) -> Pixmap {
     let (w, h) = img.dimensions();
     let mut pix = Pixmap::new(w, h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
@@ -868,8 +823,7 @@ fn rgba_to_pixmap(img: &RgbaImage) -> Pixmap {
     pix
 }
 
-/// Premultiplied pixmap back to straight RGBA (legacy
-/// pixmap_to_rgba demultiply math, sequential).
+/// Premultiplied pixmap back to straight RGBA (legacy pixmap_to_rgba demultiply math, sequential).
 fn pixmap_to_rgba(pix: Pixmap) -> RgbaImage {
     let (w, h) = (pix.width(), pix.height());
     let src = pix.pixels();
@@ -889,8 +843,8 @@ fn pixmap_to_rgba(pix: Pixmap) -> RgbaImage {
 // Encoding (temp file + atomic rename; legacy encoders)
 // ---------------------------------------------------------------------
 
-/// Sibling temp path for one page encode: hidden-ish name in
-/// the same folder/filesystem so the final rename is atomic.
+/// Sibling temp path for one page encode: hidden-ish name in the same folder/filesystem so the
+/// final rename is atomic.
 fn temp_path_for(out_path: &Path, run_id: u64, idx: usize) -> PathBuf {
     let name = out_path
         .file_name()
@@ -899,8 +853,8 @@ fn temp_path_for(out_path: &Path, run_id: u64, idx: usize) -> PathBuf {
     out_path.with_file_name(format!(".{name}.part-{run_id}-{idx}"))
 }
 
-/// Encode with the legacy per-extension settings (JPEG q95 to
-/// RGB, png/bmp/tiff/webp native, png fallback).
+/// Encode with the legacy per-extension settings (JPEG q95 to RGB, png/bmp/tiff/webp native, png
+/// fallback).
 fn encode_rgba_to_path(rgba: &RgbaImage, ext: &str, path: &Path) -> Result<(), String> {
     match ext {
         "jpg" | "jpeg" => {
@@ -931,11 +885,9 @@ fn encode_rgba_to_path(rgba: &RgbaImage, ext: &str, path: &Path) -> Result<(), S
     }
 }
 
-/// Export one page: rasterize, encode to the temp sibling,
-/// and rename onto the final path. The cancel flag is
-/// checked before rasterizing, before encoding, and again
-/// before the rename — a page cancelled at any point removes
-/// its temp file and never touches the final path.
+/// Export one page: rasterize, encode to the temp sibling, and rename onto the final path. The
+/// cancel flag is checked before rasterizing, before encoding, and again before the rename — a page
+/// cancelled at any point removes its temp file and never touches the final path.
 pub(crate) fn export_page(
     job: &ExportPageJob,
     snapshot: &ExportSnapshot,
@@ -969,11 +921,9 @@ pub(crate) fn export_page(
     Ok(job.out_path.clone())
 }
 
-/// Producer core loop (runs on the producer thread in
-/// production; driven synchronously in tests): export each
-/// page in order, emitting one result per page, stopping at
-/// the next page boundary once cancelled or once the
-/// consumer goes away (emit returns false).
+/// Producer core loop (runs on the producer thread in production; driven synchronously in tests):
+/// export each page in order, emitting one result per page, stopping at the next page boundary once
+/// cancelled or once the consumer goes away (emit returns false).
 pub(crate) fn export_pages_streaming<F: FnMut(ExportPageResult) -> bool>(
     pages: Vec<ExportPageJob>,
     snapshot: &ExportSnapshot,
@@ -1003,10 +953,9 @@ pub(crate) fn export_pages_streaming<F: FnMut(ExportPageResult) -> bool>(
 // Run entity
 // ---------------------------------------------------------------------
 
-/// Explicit run state. Counters are the legacy export
-/// counters (done counts successes and failures; saved is
-/// done minus failed). The previous outcome stays readable
-/// after completion or failure; a new dispatch replaces it.
+/// Explicit run state. Counters are the legacy export counters (done counts successes and failures;
+/// saved is done minus failed). The previous outcome stays readable after completion or failure; a
+/// new dispatch replaces it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum ExportRunStatus {
     #[default]
@@ -1023,8 +972,8 @@ pub(crate) enum ExportRunStatus {
         total: usize,
         failed: usize,
     },
-    /// message is the full status line (legacy wording:
-    /// "Export failed: ..." or "Nothing to export.").
+    /// message is the full status line (legacy wording: "Export failed: ..." or "Nothing to
+    /// export.").
     Failed {
         run_id: u64,
         message: String,
@@ -1034,8 +983,8 @@ pub(crate) enum ExportRunStatus {
     },
 }
 
-/// Semantic facts emitted by the run for owners that react
-/// beyond redraws (status line, command policy, pipeline).
+/// Semantic facts emitted by the run for owners that react beyond redraws (status line, command
+/// policy, pipeline).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ExportRunEvent {
     Started {
@@ -1075,10 +1024,9 @@ pub(crate) enum ExportRunEvent {
     },
 }
 
-/// Legacy status-line wording for one run state (kept
-/// byte-identical so the GPUI status reads like the Iced
-/// one; the pipeline progress bar in #154 consumes the
-/// counters, this feeds the text status).
+/// Legacy status-line wording for one run state (kept byte-identical so the GPUI status reads like
+/// the Iced one; the pipeline progress bar in #154 consumes the counters, this feeds the text
+/// status).
 pub(crate) fn export_status_line(status: &ExportRunStatus, folder: &Path) -> String {
     match status {
         ExportRunStatus::Idle => String::new(),
@@ -1102,27 +1050,23 @@ pub(crate) fn export_status_line(status: &ExportRunStatus, folder: &Path) -> Str
     }
 }
 
-/// In-flight manual export reading for the shell progress overlay
-/// (SH-02, #324): the legacy `exporting` card's counters and
-/// destination folder. Taken only while the run is Running.
+/// In-flight manual export reading for the shell progress overlay (SH-02,
+/// #324): the legacy `exporting` card's counters and destination folder. Taken
+/// only while the run is Running.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExportOverlayState {
     pub(crate) done: usize,
     pub(crate) total: usize,
     pub(crate) failed: usize,
-    /// Destination folder of the current dispatch (legacy
-    /// `export_folder`); set by `start` before the status flips to
-    /// Running.
+    /// Destination folder of the current dispatch (legacy `export_folder`); set by `start` before
+    /// the status flips to Running.
     pub(crate) folder: Option<PathBuf>,
 }
 
-/// The export-run entity owned by the project editor (or the
-/// pipeline in #154). Data-only (no Render): the editor
-/// observes it for the command policy and status, reads its
-/// counters/errors through accessors, and subscribes to its
-/// events. Dropping the entity sets the producer cancel flag
-/// (see Drop) so a closed tab never leaves a producer thread
-/// rasterizing into a dead consumer.
+/// The export-run entity owned by the project editor (or the pipeline in #154). Data-only (no
+/// Render): the editor observes it for the command policy and status, reads its counters/errors
+/// through accessors, and subscribes to its events. Dropping the entity sets the producer cancel
+/// flag (see Drop) so a closed tab never leaves a producer thread rasterizing into a dead consumer.
 pub(crate) struct ExportRun {
     run_id: u64,
     status: ExportRunStatus,
@@ -1167,9 +1111,8 @@ impl ExportRun {
         self.folder.as_deref()
     }
 
-    /// Per-page failure messages of the current/last
-    /// dispatch, in arrival order (legacy export_errors).
-    /// Test-only reader; the status lines use the field.
+    /// Per-page failure messages of the current/last dispatch, in arrival order (legacy
+    /// export_errors). Test-only reader; the status lines use the field.
     #[cfg(test)]
     pub(crate) fn errors(&self) -> &[String] {
         &self.errors
@@ -1179,10 +1122,9 @@ impl ExportRun {
         matches!(self.status, ExportRunStatus::Running { .. })
     }
 
-    /// The shell progress overlay's reading of the run (SH-02, #324):
-    /// live counters and folder while Running, None otherwise. The
-    /// legacy overlay gated on the tab's `exporting` flag, which only
-    /// covered the in-flight stream.
+    /// The shell progress overlay's reading of the run (SH-02, #324): live counters and folder
+    /// while Running, None otherwise. The legacy overlay gated on the tab's `exporting` flag, which
+    /// only covered the in-flight stream.
     pub(crate) fn overlay_state(&self) -> Option<ExportOverlayState> {
         match self.status {
             ExportRunStatus::Running {
@@ -1200,12 +1142,10 @@ impl ExportRun {
         }
     }
 
-    /// Test-only hold (SH-02 overlay test): drop the consumer task
-    /// and the producer flag without changing the Running status, so
-    /// a test can render and cancel the shell card deterministically
-    /// instead of racing the producer's page results. Dropping the
-    /// task closes the bridge receiver, which stops the producer at
-    /// its next send.
+    /// Test-only hold (SH-02 overlay test): drop the consumer task and the producer flag without
+    /// changing the Running status, so a test can render and cancel the shell card
+    /// deterministically instead of racing the producer's page results. Dropping the task closes
+    /// the bridge receiver, which stops the producer at its next send.
     #[cfg(test)]
     pub(crate) fn hold_for_test(&mut self) {
         self.task = None;
@@ -1220,13 +1160,10 @@ impl ExportRun {
         self.run_id
     }
 
-    /// Begin an export run over the plan. Returns the new run
-    /// id, or None when a run is already in flight (the
-    /// caller reports the busy state; this run keeps owning
-    /// the work). An empty plan records the legacy "Nothing
-    /// to export." failure under a fresh run id and also
-    /// returns Some — no producer is spawned either way the
-    /// caller can tell busy from dispatched by is_running.
+    /// Begin an export run over the plan. Returns the new run id, or None when a run is already in
+    /// flight (the caller reports the busy state; this run keeps owning the work). An empty plan
+    /// records the legacy "Nothing to export." failure under a fresh run id and also returns Some —
+    /// no producer is spawned either way the caller can tell busy from dispatched by is_running.
     pub(crate) fn start(&mut self, plan: ExportPlan, cx: &mut Context<Self>) -> Option<u64> {
         if self.is_running() {
             return None;
@@ -1277,13 +1214,11 @@ impl ExportRun {
         Some(run_id)
     }
 
-    /// Cancel the in-flight run, if any: set the producer
-    /// flag (it stops at the next page boundary and removes
-    /// any temp file for the page in flight), drop the
-    /// consumer task (the bridge receiver closes, so further
-    /// producer sends fail), and clear the pending counters
-    /// into the Cancelled state. Late page results are stale
-    /// and rejected. A no-op status-wise when not running.
+    /// Cancel the in-flight run, if any: set the producer flag (it stops at the next page boundary
+    /// and removes any temp file for the page in flight), drop the consumer task (the bridge
+    /// receiver closes, so further producer sends fail), and clear the pending counters into the
+    /// Cancelled state. Late page results are stale and rejected. A no-op status-wise when not
+    /// running.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(flag) = &self.cancel {
             flag.store(true, Ordering::SeqCst);
@@ -1297,10 +1232,9 @@ impl ExportRun {
         }
     }
 
-    /// Apply one streamed page result iff it belongs to the
-    /// current Running run. Returns whether it was accepted.
-    /// One failure never drops sibling successes (legacy
-    /// envelope): the run finalizes when every page landed.
+    /// Apply one streamed page result iff it belongs to the current Running run. Returns whether it
+    /// was accepted. One failure never drops sibling successes (legacy envelope): the run finalizes
+    /// when every page landed.
     pub(crate) fn record_page_result(
         &mut self,
         item: ExportPageResult,
@@ -1357,13 +1291,10 @@ impl ExportRun {
         true
     }
 
-    /// The producer channel closed (producer finished,
-    /// cancelled itself out, or died). If this run is still
-    /// the Running one, every page that never landed counts
-    /// as failed and the run finalizes — a dropped stream
-    /// never hangs at "Exporting..." (legacy
-    /// handle_export_stream_failed). Returns whether it
-    /// finalized anything.
+    /// The producer channel closed (producer finished, cancelled itself out, or died). If this run
+    /// is still the Running one, every page that never landed counts as failed and the run
+    /// finalizes — a dropped stream never hangs at "Exporting..." (legacy
+    /// handle_export_stream_failed). Returns whether it finalized anything.
     pub(crate) fn finish_stream(&mut self, run_id: u64, cx: &mut Context<Self>) -> bool {
         let (total, done, failed) = match self.status {
             ExportRunStatus::Running {
@@ -1388,10 +1319,9 @@ impl ExportRun {
         true
     }
 
-    /// Terminal transition once every page has landed (or
-    /// the stream ended): legacy finish wording — saved>0
-    /// completes (partial failures stay counters/errors
-    /// only), saved==0 fails with the joined detail.
+    /// Terminal transition once every page has landed (or the stream ended): legacy finish wording
+    /// — saved>0 completes (partial failures stay counters/errors only), saved==0 fails with the
+    /// joined detail.
     fn finalize(&mut self, run_id: u64, total: usize, cx: &mut Context<Self>) {
         let (done, failed) = match self.status {
             ExportRunStatus::Running { done, failed, .. } => (done, failed),
@@ -1521,9 +1451,8 @@ mod tests {
         names
     }
 
-    /// Families of the faces that actually shaped a buffer, deduped in
-    /// paint order. Also returns whether every glyph is a real glyph
-    /// (a missing-glyph `.notdef` is id 0).
+    /// Families of the faces that actually shaped a buffer, deduped in paint order. Also returns
+    /// whether every glyph is a real glyph (a missing-glyph `.notdef` is id 0).
     fn shaped_families(font_system: &FontSystem, buffer: &Buffer) -> (Vec<String>, bool) {
         let mut families = Vec::new();
         let mut all_defined = true;
@@ -1546,9 +1475,9 @@ mod tests {
         (families, all_defined)
     }
 
-    /// Issue #256 acceptance: the export rasterizer registers the bundled
-    /// faces and shapes the default entry style in Anime Ace, while Hangul
-    /// falls back to a non-primary face instead of tofu.
+    /// Issue #256 acceptance: the export rasterizer registers the bundled faces and shapes the
+    /// default entry style in Anime Ace, while Hangul falls back to a non-primary face instead of
+    /// tofu.
     #[test]
     fn export_uses_the_bundled_default_family_and_cjk_fallback() {
         let mut rasterizer = ExportRasterizer::new();
@@ -1923,13 +1852,10 @@ mod tests {
         rec.update(cx, |r, _cx| r.events.clone())
     }
 
-    /// An ExportRun already in Running state, injected
-    /// directly instead of via start(): entity tests must
-    /// not spawn real producer threads (each loads system
-    /// fonts on a detached thread and contends with the
-    /// sibling gated-producer timing tests). The producer
-    /// core loop itself is covered synchronously by the
-    /// streaming tests above.
+    /// An ExportRun already in Running state, injected directly instead of via start(): entity
+    /// tests must not spawn real producer threads (each loads system fonts on a detached thread and
+    /// contends with the sibling gated-producer timing tests). The producer core loop itself is
+    /// covered synchronously by the streaming tests above.
     fn running_run(run_id: u64, total: usize, folder: &Path) -> ExportRun {
         ExportRun {
             run_id,

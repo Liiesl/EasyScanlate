@@ -1,13 +1,10 @@
 //! `test-ui` fake project tab (issue #94, plan section 6.2).
 //!
-//! The shell hosts this view instead of the onboarding gate when
-//! constructed with its test-ui constructor flag
-//! (`AppShell::new_with_test_ui`), which the default
-//! `AppShell::new` enables exactly when the `test-ui` cargo
-//! feature is on. It renders the fake white page and fake OCR
-//! entries built by `features::project::fake` through the
-//! `ProjectModel` event path (`fake::populate_fake_project`),
-//! so UI work (layout, styling, panels) can iterate against a
+//! The shell hosts this view instead of the onboarding gate when constructed with its test-ui
+//! constructor flag (`AppShell::new_with_test_ui`), which the default `AppShell::new` enables
+//! exactly when the `test-ui` cargo feature is on. It renders the fake white page and fake OCR
+//! entries built by `features::project::fake` through the `ProjectModel` event path
+//! (`fake::populate_fake_project`), so UI work (layout, styling, panels) can iterate against a
 //! realistic project without real project IO or any engine.
 //!
 //! Dev command (verification stays CI-only per the issue):
@@ -24,8 +21,8 @@ use gpui_kit::*;
 use crate::features::project::fake::{FAKE_PROJECT_NAME, populate_fake_project};
 use crate::features::project::model::ProjectModel;
 
-/// Whether a build enables the fake tab by default: exactly the
-/// `test-ui` cargo feature (empty, so it links no engine crates).
+/// Whether a build enables the fake tab by default: exactly the `test-ui` cargo feature (empty, so
+/// it links no engine crates).
 pub(crate) fn test_ui_enabled_by_feature() -> bool {
     cfg!(feature = "test-ui")
 }
@@ -36,25 +33,22 @@ pub(crate) const TEST_UI_SELECTOR: &str = "shell-test-ui-view";
 /// Debug selector for the white fake page surface inside the view.
 pub(crate) const TEST_UI_PAGE_SELECTOR: &str = "shell-test-ui-fake-page";
 
-/// Fake project tab view: owns one [`ProjectModel`] entity
-/// populated with the fake project and re-renders when the
-/// model changes (the same observe/subscribe shape the real
-/// editor will use). Retained state lives on this entity; the
-/// frame-local page markup is rebuilt per render from the
+/// Fake project tab view: owns one [`ProjectModel`] entity populated with the fake project and
+/// re-renders when the model changes (the same observe/subscribe shape the real editor will use).
+/// Retained state lives on this entity; the frame-local page markup is rebuilt per render from the
 /// model snapshot (guide: elements are frame-local).
 pub(crate) struct TestUiView {
-    /// The fake project model, populated in `new` before any
-    /// subscription exists (see there) and observed after.
+    /// The fake project model, populated in `new` before any subscription exists (see there) and
+    /// observed after.
     model: Entity<ProjectModel>,
-    /// Typed-event subscription: counts delivered `ModelEvent`s.
-    /// Kept for the view's lifetime; dropping it unsubscribes.
+    /// Typed-event subscription: counts delivered `ModelEvent`s. Kept for the view's lifetime;
+    /// dropping it unsubscribes.
     _event_subscription: Subscription,
-    /// Observer subscription: re-renders this view whenever the
-    /// model notifies. Kept for the view's lifetime.
+    /// Observer subscription: re-renders this view whenever the model notifies. Kept for the view's
+    /// lifetime.
     _observation: Subscription,
-    /// Number of `ModelEvent`s delivered since construction.
-    /// Populate-at-construction events predate the subscription,
-    /// so this counts only post-construction mutations.
+    /// Number of `ModelEvent`s delivered since construction. Populate-at-construction events
+    /// predate the subscription, so this counts only post-construction mutations.
     #[cfg(test)]
     events_received: usize,
 }
@@ -95,9 +89,8 @@ impl TestUiView {
         &self.model
     }
 
-    /// `ModelEvent`s delivered since construction (0 right after
-    /// `new`; the construction-time populate predates the
-    /// subscription by design, see `new`).
+    /// `ModelEvent`s delivered since construction (0 right after `new`; the construction-time
+    /// populate predates the subscription by design, see `new`).
     #[cfg(test)]
     pub(crate) fn events_received(&self) -> usize {
         self.events_received
@@ -173,10 +166,8 @@ mod tests {
         }
     }
 
-    /// GPUI context layer: the view owns a populated, clean
-    /// fake model, and the post-construction subscription is
-    /// live (a later edit increments the delivered-event count
-    /// and is observed).
+    /// GPUI context layer: the view owns a populated, clean fake model, and the post-construction
+    /// subscription is live (a later edit increments the delivered-event count and is observed).
     #[gpui_kit::test]
     fn test_ui_view_owns_populated_clean_fake_model(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -214,10 +205,9 @@ mod tests {
         assert_eq!(view.read_with(cx, |view, _cx| view.events_received()), 1);
     }
 
-    /// Visual layer (guide: VisualTestContext): the shell
-    /// constructed with the test-ui flag hosts the fake tab -
-    /// page surface drawn with positive size below the chrome -
-    /// instead of the gated placeholder views.
+    /// Visual layer (guide: VisualTestContext): the shell constructed with the test-ui flag hosts
+    /// the fake tab - page surface drawn with positive size below the chrome - instead of the gated
+    /// placeholder views.
     #[gpui_kit::test]
     fn shell_with_test_ui_flag_hosts_fake_tab(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -254,9 +244,8 @@ mod tests {
         });
     }
 
-    /// Default construction (no flag, no `test-ui` feature)
-    /// keeps the production gate: no fake view is retained and
-    /// nothing fake is drawn.
+    /// Default construction (no flag, no `test-ui` feature) keeps the production gate: no fake view
+    /// is retained and nothing fake is drawn.
     #[gpui_kit::test]
     fn shell_without_test_ui_flag_hosts_no_fake_tab(cx: &mut TestAppContext) {
         cx.update(init_app);

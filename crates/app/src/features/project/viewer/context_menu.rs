@@ -1,33 +1,20 @@
-//! Viewer context menus (issue #146, plan 7.4; guide:
-//! component/menu.md): the entry context menu and
-//! the save menu, built on the kit PopupMenu.
+//! Viewer context menus (issue #146, plan 7.4; guide: component/menu.md): the entry context menu
+//! and the save menu, built on the kit PopupMenu.
 //!
-//! One logical command, one dispatch (coding-guides):
-//! every item carries the same project_editor Action
-//! its toolbar button and key binding dispatch
-//! (DeleteEntry, RevertTransform, SetViewMode,
-//! ToggleOverlayText, ToggleInpaintLayer, SaveProject,
-//! ExportProject - commands.rs, #124), fired through
-//! the viewer focus handle set as the menu action
-//! context, so shortcut hints resolve against the
-//! viewer and the handler reached is the editor's.
-//! Rename has no Action: its item calls the
-//! panel's inline-editor opener (#145) through the
-//! handler the panel supplies, instead of inventing
-//! a command here.
+//! One logical command, one dispatch (coding-guides): every item carries the same project_editor
+//! Action its toolbar button and key binding dispatch (DeleteEntry, RevertTransform, SetViewMode,
+//! ToggleOverlayText, ToggleInpaintLayer, SaveProject, ExportProject - commands.rs, #124), fired
+//! through the viewer focus handle set as the menu action context, so shortcut hints resolve
+//! against the viewer and the handler reached is the editor's. Rename has no Action: its item calls
+//! the panel's inline-editor opener (#145) through the handler the panel supplies, instead of
+//! inventing a command here.
 //!
-//! The builders are pure menu assembly over a
-//! snapshot: the panel derives the snapshot from the
-//! model + selection at render time (the render-time
-//! snapshot the mode pill uses) and attaches the
-//! entry menu with ContextMenuExt (right-click at
-//! the pointer, Shift+F10 on the focused panel) and
-//! the save menu with the dropdown split button.
-//! A menu with this snapshot never acts on stale
-//! policy: disabled items mirror ProjectCommandPolicy
-//! for the commands they carry (selection for
-//! Delete, a transform override for Revert, images
-//! for Save/Export), and the handlers re-check the
+//! The builders are pure menu assembly over a snapshot: the panel derives the snapshot from the
+//! model + selection at render time (the render-time snapshot the mode pill uses) and attaches the
+//! entry menu with ContextMenuExt (right-click at the pointer, Shift+F10 on the focused panel) and
+//! the save menu with the dropdown split button. A menu with this snapshot never acts on stale
+//! policy: disabled items mirror ProjectCommandPolicy for the commands they carry (selection for
+//! Delete, a transform override for Revert, images for Save/Export), and the handlers re-check the
 //! policy when they run regardless.
 
 use std::rc::Rc;
@@ -42,12 +29,9 @@ use super::super::commands::{
 };
 use super::focus::context_target;
 
-/// What the entry context menu is built from: the
-/// resolved target (hovered entry else selection,
-/// focus::context_target), whether it carries a
-/// transform override, and the presentation switches
-/// the check items mirror. Derived by the panel at
-/// render time from the model and its snapshots.
+/// What the entry context menu is built from: the resolved target (hovered entry else selection,
+/// focus::context_target), whether it carries a transform override, and the presentation switches
+/// the check items mirror. Derived by the panel at render time from the model and its snapshots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EntryMenuSnapshot {
     pub(crate) target: Option<EntryId>,
@@ -58,10 +42,8 @@ pub(crate) struct EntryMenuSnapshot {
 }
 
 impl EntryMenuSnapshot {
-    /// Resolve the target from the live hover region
-    /// and selection (the focus.rs precedence), so
-    /// the panel passes raw inputs, not a pre-picked
-    /// entry.
+    /// Resolve the target from the live hover region and selection (the focus.rs precedence), so
+    /// the panel passes raw inputs, not a pre-picked entry.
     pub(crate) fn new(
         hover: Option<super::input::HitRegion>,
         selected: Option<EntryId>,
@@ -84,12 +66,9 @@ impl EntryMenuSnapshot {
     }
 }
 
-/// Build the entry context menu on the kit PopupMenu
-/// the trigger hands us. The on_rename handler
-/// reports the Rename intent (and restores viewer
-/// focus) - the inline-edit session itself is #145.
-/// Disabled entry items stay visible so the menu
-/// reads the same at the pointer and from Shift+F10.
+/// Build the entry context menu on the kit PopupMenu the trigger hands us. The on_rename handler
+/// reports the Rename intent (and restores viewer focus) - the inline-edit session itself is #145.
+/// Disabled entry items stay visible so the menu reads the same at the pointer and from Shift+F10.
 pub(crate) fn entry_menu(
     menu: PopupMenu,
     snapshot: EntryMenuSnapshot,
@@ -137,12 +116,9 @@ pub(crate) fn entry_menu(
         )
 }
 
-/// Build the viewer save menu (legacy overlay Save
-/// split menu: Save / Image, i.e. save the project /
-/// export it). Both items dispatch their
-/// project_editor Actions through the viewer focus;
-/// disabled on an empty project, mirroring the
-/// command policy.
+/// Build the viewer save menu (legacy overlay Save split menu: Save / Image, i.e. save the project
+/// / export it). Both items dispatch their project_editor Actions through the viewer focus;
+/// disabled on an empty project, mirroring the command policy.
 pub(crate) fn save_menu(menu: PopupMenu, has_images: bool, viewer_focus: FocusHandle) -> PopupMenu {
     menu.accessibility_label("Save")
         .action_context(viewer_focus)

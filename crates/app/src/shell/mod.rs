@@ -1,146 +1,106 @@
-//! Application shell: the single view mounted under the window's one
-//! Root by crate::bootstrap (guide: coding-guides Bootstrap section,
-//! plan section 3.3).
+//! Application shell: the single view mounted under the window's one Root by crate::bootstrap
+//! (guide: coding-guides Bootstrap section, plan section 3.3).
 //!
-//! The shell is a thin composition layer: it owns the P1-02 preflight
-//! outcome for the process lifetime (the primary single-instance listener
-//! must stay alive or a second launch would also become primary), the
-//! active feature view, and the window close guard. Feature logic
-//! stays in the feature views it hosts; today those are Home, the
-//! onboarding wizard, and project-editor document tabs dispatched
-//! from [`ActiveView`].
+//! The shell is a thin composition layer: it owns the P1-02 preflight outcome for the process
+//! lifetime (the primary single-instance listener must stay alive or a second launch would also
+//! become primary), the active feature view, and the window close guard. Feature logic stays in the
+//! feature views it hosts; today those are Home, the onboarding wizard, and project-editor document
+//! tabs dispatched from [`ActiveView`].
 //!
-//! Onboarding gate (P1-08, plan section 4.3): each render reads the
-//! onboarding completion flag from the settings store and maps the
-//! raw active view through [`gated_view`] - incomplete always hosts
-//! the retained onboarding wizard (#118), complete hosts Home unless the editor
-//! is explicitly active. The gate lives in the shell
-//! dispatch only, so the raw active view and its notify-once switch
-//! (P1-04) are unchanged for the document tab bar scaffold.
+//! Onboarding gate (P1-08, plan section 4.3): each render reads the onboarding completion flag from
+//! the settings store and maps the raw active view through [`gated_view`] - incomplete always hosts
+//! the retained onboarding wizard (#118), complete hosts Home unless the editor is explicitly
+//! active. The gate lives in the shell dispatch only, so the raw active view and its notify-once
+//! switch (P1-04) are unchanged for the document tab bar scaffold.
 //!
-//! test-ui fake tab (#94): constructed with the test-ui
-//! constructor flag (the default `new` sets it from the empty
-//! `test-ui` cargo feature, which links no engine crates), the
-//! shell hosts `test_ui::TestUiView` - the fake white page and
-//! fake OCR entries built through the ProjectModel event path
-//! (`features::project::fake`) - instead of the gated views.
+//! test-ui fake tab (#94): constructed with the test-ui constructor flag (the default `new` sets it
+//! from the empty `test-ui` cargo feature, which links no engine crates), the shell hosts
+//! `test_ui::TestUiView` - the fake white page and fake OCR entries built through the ProjectModel
+//! event path (`features::project::fake`) - instead of the gated views.
 //!
-//! Root host: the shell never creates a second Root and never renders
-//! dialog, sheet, or notification layers itself. `gpui_kit::open_window`
-//! mounts the one Root (in bootstrap) above this shell, and the Root
-//! renders those layers; features reach them through the window
+//! Root host: the shell never creates a second Root and never renders dialog, sheet, or
+//! notification layers itself. `gpui_kit::open_window` mounts the one Root (in bootstrap) above
+//! this shell, and the Root renders those layers; features reach them through the window
 //! (`window.open_dialog`, `window.push_notification`).
 //!
-//! Project editor (P4-01, #120): the shell owns the boot
-//! ProjectEditor entity and hosts it for the Editor view
-//! before any document opens; HomeView's OpenProject event
-//! switches to the editor and records the path.
+//! Project editor (P4-01, #120): the shell owns the boot ProjectEditor entity and hosts it for the
+//! Editor view before any document opens; HomeView's OpenProject event switches to the editor and
+//! records the path.
 //!
-//! Document tabs (P4-03, #122): the shell owns the open
-//! document list - one DocumentTab per open project, each
-//! with a stable id, its ProjectModel and its ProjectEditor
+//! Document tabs (P4-03, #122): the shell owns the open document list - one DocumentTab per open
+//! project, each with a stable id, its ProjectModel and its ProjectEditor
 //! - plus the retained active index. Opening a path dedups
-//! against that list (plan section 4.2: dedup stays a shell
-//! method), activates the existing tab instead of reloading,
-//! and otherwise creates a tab (the first adopts the clean
-//! boot editor) and hands the path to the P4-02 loader
-//! (features::project::io::open_path), which loads off-thread
-//! into the tab model. Tab titles and dirty dots are read
-//! live from the tab models at render; clean tabs close
-//! immediately, dirty closes block into close_pending for the
-//! P4-04 (#123) confirm dialog (close_guard.rs). Home subscription
-//! events carry no Window, so their opens are deferred to
-//! the top of the next render, where editors can be built.
+//! against that list (plan section 4.2: dedup stays a shell method), activates the existing tab
+//! instead of reloading, and otherwise creates a tab (the first adopts the clean boot editor) and
+//! hands the path to the P4-02 loader (features::project::io::open_path), which loads off-thread
+//! into the tab model. Tab titles and dirty dots are read live from the tab models at render; clean
+//! tabs close immediately, dirty closes block into close_pending for the P4-04 (#123) confirm
+//! dialog (close_guard.rs). Home subscription events carry no Window, so their opens are deferred
+//! to the top of the next render, where editors can be built.
 //!
-//! Project-open splash (SH-01, #323): while the active document
-//! tab's `.mmtl` load is in flight, the shell layers the legacy
-//! blocking card over the content (loading_splash.rs) instead of
-//! exposing the empty editor: the title strip is dimmed but stays
-//! interactive, and the content area shows a centered
-//! "Opening project..." card with the cycling 11px status line.
-//! Home hides the splash without cancelling the load; the tab
-//! model's loading flag is the one gate.
+//! Project-open splash (SH-01, #323): while the active document tab's `.mmtl` load is in flight,
+//! the shell layers the legacy blocking card over the content (loading_splash.rs) instead of
+//! exposing the empty editor: the title strip is dimmed but stays interactive, and the content area
+//! shows a centered "Opening project..." card with the cycling 11px status line. Home hides the
+//! splash without cancelling the load; the tab model's loading flag is the one gate.
 //!
-//! New Project workflow (P3-03, #251): the shell owns the one
-//! retained `NewProjectDialog` and opens it from Home's New Project
-//! event at render-top (HomeEvent carries no Window), passing the
-//! sidebar button focus for Cancel restoration. CreateRequested
-//! queues a background worker (`features::home::new_project::create`)
-//! that resolves the source images, probes dimensions, assigns the
-//! series, and writes the `.mmtl`; the completion opens it through
-//! the normal `open_document_path` funnel. ProjectDropped on the
-//! dialog routes through the same pending-open funnel. Destination
-//! comes from the dialog's "Save to" field (NP-01, legacy
-//! project_location): the chosen `.mmtl` path, with a ` (n)` suffix
-//! rather than overwriting an existing file.
+//! New Project workflow (P3-03, #251): the shell owns the one retained `NewProjectDialog` and opens
+//! it from Home's New Project event at render-top (HomeEvent carries no Window), passing the
+//! sidebar button focus for Cancel restoration. CreateRequested queues a background worker
+//! (`features::home::new_project::create`) that resolves the source images, probes dimensions,
+//! assigns the series, and writes the `.mmtl`; the completion opens it through the normal
+//! `open_document_path` funnel. ProjectDropped on the dialog routes through the same pending-open
+//! funnel. Destination comes from the dialog's "Save to" field (NP-01, legacy project_location):
+//! the chosen `.mmtl` path, with a ` (n)` suffix rather than overwriting an existing file.
 //!
-//! External file drop (P7-02, #157): the shell root registers
-//! the GPUI ExternalPaths drag listeners (`platform/file_drop.rs`
-//! owns the pure routing). A drop anywhere on the main window
-//! opens every dropped .mmtl through the same pending-open
-//! funnel as HomeEvent::OpenProject (dedup-activate plus the
-//! P4-02 loader); images and folders outside the New Project
-//! dialog are ignored (legacy parity -- the dialog intake owns
-//! them, #107), and the hover state paints a primary drop ring
-//! over the window while an external drag hovers.
+//! External file drop (P7-02, #157): the shell root registers the GPUI ExternalPaths drag listeners
+//! (`platform/file_drop.rs` owns the pure routing). A drop anywhere on the main window opens every
+//! dropped .mmtl through the same pending-open funnel as HomeEvent::OpenProject (dedup-activate
+//! plus the P4-02 loader); images and folders outside the New Project dialog are ignored (legacy
+//! parity -- the dialog intake owns them,
+//! #107), and the hover state paints a primary drop ring over the window while
+//! an external drag hovers.
 //!
-//! Single-instance IPC consumer (P7-01, #156, plan sections
-//! 6.3/11.1): when preflight made this process primary, a
-//! producer thread polling the listener socket
-//! (`platform/single_instance.rs`, the section 6.1 bridge)
-//! forwards parsed second-launch batches over std mpsc to one
-//! retained foreground consumer task. Forwards feed the same
-//! pending-open funnel as the drop and Home opens, and stage
-//! a render-top `window.activate_window()` so a forwarded
-//! .mmtl (or a bare focus launch) opens and focuses here
-//! instead of spawning a second window. Dropping the shell
-//! drops the consumer task and joins the producer thread,
-//! which owns the listener socket: clean shutdown.
+//! Single-instance IPC consumer (P7-01, #156, plan sections 6.3/11.1): when preflight made this
+//! process primary, a producer thread polling the listener socket (`platform/single_instance.rs`,
+//! the section 6.1 bridge) forwards parsed second-launch batches over std mpsc to one retained
+//! foreground consumer task. Forwards feed the same pending-open funnel as the drop and Home opens,
+//! and stage a render-top `window.activate_window()` so a forwarded .mmtl (or a bare focus launch)
+//! opens and focuses here instead of spawning a second window. Dropping the shell drops the
+//! consumer task and joins the producer thread, which owns the listener socket: clean shutdown.
 //!
-//! Commands and menus (P4-05, #124): shell/commands.rs owns
-//! the document-tab Actions and their handlers on the shell
-//! root; shell/menus.rs builds the native File/Edit/Run/View/
-//! Window menus from the one command policies. Bindings are
-//! registered in new() before the first menus install, and
-//! refresh_menus reinstalls when policies change.
+//! Commands and menus (P4-05, #124): shell/commands.rs owns the document-tab Actions and their
+//! handlers on the shell root; shell/menus.rs builds the native File/Edit/Run/View/ Window menus
+//! from the one command policies. Bindings are registered in new() before the first menus install,
+//! and refresh_menus reinstalls when policies change.
 //!
-//! Window lifecycle (P4-04, #123, plan section 3.3): shutdown stays the
-//! framework default (quit when the last window closes), but the guard
-//! registered in [`AppShell::new`] ('window.on_window_should_close')
-//! blocks every dirty close into the shell-owned 'close_pending'
-//! state machine in close_guard.rs - platform closes and per-tab
-//! closes share one Root dialog (Save All / Close Without Saving /
-//! Cancel). The shell also owns the autosave loop
-//! (features/project/autosave.rs: one retained foreground timer task,
-//! legacy 'handle_tick' throttle as a pure function, plan section
-//! 6.3): dirty pathed tabs autosave on the settings interval, a
-//! fresher backup found after load prompts Load/Discard/Later, and
-//! manual saves clear the backup (observed clean on the next tick).
+//! Window lifecycle (P4-04, #123, plan section 3.3): shutdown stays the framework default (quit
+//! when the last window closes), but the guard registered in [`AppShell::new`]
+//! ('window.on_window_should_close') blocks every dirty close into the shell-owned 'close_pending'
+//! state machine in close_guard.rs - platform closes and per-tab closes share one Root dialog (Save
+//! All / Close Without Saving / Cancel). The shell also owns the autosave loop
+//! (features/project/autosave.rs: one retained foreground timer task, legacy 'handle_tick' throttle
+//! as a pure function, plan section 6.3): dirty pathed tabs autosave on the settings interval, a
+//! fresher backup found after load prompts Load/Discard/Later, and manual saves clear the backup
+//! (observed clean on the next tick).
 //!
-//! Update flow (P7-03, #158): the shell owns the one
-//! UpdateFlow entity (platform/updater.rs) built from the
-//! services updater handle; it observes the flow (re-render
-//! on change) and hosts its Root popup from the render-top
-//! dialog pass (update_dialog.rs), below close/autosave/
-//! onboarding precedence. The Advanced tab's Updates card
-//! shares the same flow via SettingsView::set_update_flow.
+//! Update flow (P7-03, #158): the shell owns the one UpdateFlow entity (platform/updater.rs) built
+//! from the services updater handle; it observes the flow (re-render on change) and hosts its Root
+//! popup from the render-top dialog pass (update_dialog.rs), below close/autosave/ onboarding
+//! precedence. The Advanced tab's Updates card shares the same flow via
+//! SettingsView::set_update_flow.
 //!
-//! The shell also owns the settings observer (P1-06): it polls the
-//! persisted aurora/`ui_font_size` snapshot on each render and
-//! re-applies the theme through `Theme::update` only when the
-//! snapshot changed, so theme/zoom edits land without a restart.
+//! The shell also owns the settings observer (P1-06): it polls the persisted aurora/`ui_font_size`
+//! snapshot on each render and re-applies the theme through `Theme::update` only when the snapshot
+//! changed, so theme/zoom edits land without a restart.
 //!
-//! Long-lived services are constructed once here (P2-07):
-//! `AppShell::new` builds the `ShellServices` bundle (engine pool
-//! handle, GPUI-owned settings entity, updater handle,
-//! translation-session entity) and owns it for the process
-//! lifetime. Features receive cloned handles from
-//! [`AppShell::services`] - no feature reconstructs a service or
-//! reads one from a GPUI Global. The shell observes the settings
-//! entity and runs the same theme observer on change; the
-//! render-time poll stays as the convergence safety net for direct
-//! store writes (plan section 10.3), and both paths share the
-//! observer's last-applied guard so a change applies exactly once.
+//! Long-lived services are constructed once here (P2-07): `AppShell::new` builds the
+//! `ShellServices` bundle (engine pool handle, GPUI-owned settings entity, updater handle,
+//! translation-session entity) and owns it for the process lifetime. Features receive cloned
+//! handles from [`AppShell::services`] - no feature reconstructs a service or reads one from a GPUI
+//! Global. The shell observes the settings entity and runs the same theme observer on change; the
+//! render-time poll stays as the convergence safety net for direct store writes (plan section
+//! 10.3), and both paths share the observer's last-applied guard so a change applies exactly once.
 
 pub(crate) mod aurora;
 pub(crate) mod close_guard;
@@ -221,30 +181,27 @@ use crate::platform::updater::UpdateFlow;
 use crate::preflight::PreflightOutcome;
 use state::{ActiveView, ShellState};
 
-/// Whether a stored onboarding flag/version pair counts as complete.
-/// Mirrors the legacy boot gate (`src/app.rs`): the flag must be set
-/// and the stored version must reach the current wizard version, so
-/// a stale completion from an older wizard re-gates on this build.
+/// Whether a stored onboarding flag/version pair counts as complete. Mirrors the legacy boot gate
+/// (`src/app.rs`): the flag must be set and the stored version must reach the current wizard
+/// version, so a stale completion from an older wizard re-gates on this build.
 fn is_onboarding_completed(completed: bool, version: u32) -> bool {
     completed && version >= easyscanlate_settings::CURRENT_ONBOARDING_VERSION
 }
 
-/// Read onboarding completion from the settings store. Called per
-/// render (like the aurora snapshot in `Render`), so a later wizard
-/// flipping the stored flag takes effect on the next frame with no
-/// extra subscription - the D7 settings entity replaces this read
-/// without moving the gate (plan section 4.3).
+/// Read onboarding completion from the settings store. Called per render (like the aurora snapshot
+/// in `Render`), so a later wizard flipping the stored flag takes effect on the next frame with no
+/// extra subscription - the D7 settings entity replaces this read without moving the gate (plan
+/// section 4.3).
 fn onboarding_completed_from_store() -> bool {
     easyscanlate_settings::get(|s| {
         is_onboarding_completed(s.onboarding_completed, s.onboarding_version)
     })
 }
 
-/// Onboarding gate (plan section 4.3): map the raw active view to
-/// the view the shell actually hosts for a stored completion state.
-/// Incomplete always hosts Onboarding (blocking, as legacy); once
-/// complete, a raw Onboarding falls through to Home (there is no
-/// onboarding left to show) and other raw views pass through.
+/// Onboarding gate (plan section 4.3): map the raw active view to the view the shell actually hosts
+/// for a stored completion state. Incomplete always hosts Onboarding (blocking, as legacy); once
+/// complete, a raw Onboarding falls through to Home (there is no onboarding left to show) and other
+/// raw views pass through.
 fn gated_view(active: ActiveView, onboarding_completed: bool) -> ActiveView {
     if !onboarding_completed {
         return ActiveView::Onboarding;
@@ -255,38 +212,35 @@ fn gated_view(active: ActiveView, onboarding_completed: bool) -> ActiveView {
     }
 }
 
-/// One open document: the shell-owned tab record (P4-03, #122,
-/// plan section 4.3). Each tab owns the model and editor handles
-/// for its project; the shell keeps the list in display order
-/// and the retained active index. Subscriptions observe the
-/// model and editor for the tab's whole lifetime so dirty dots,
-/// titles, and menu policies re-render when they change, and
-/// record editor command events like the boot editor does.
+/// One open document: the shell-owned tab record (P4-03, #122, plan section 4.3). Each tab owns the
+/// model and editor handles for its project; the shell keeps the list in display order and the
+/// retained active index. Subscriptions observe the model and editor for the tab's whole lifetime
+/// so dirty dots, titles, and menu policies re-render when they change, and record editor command
+/// events like the boot editor does.
 struct DocumentTab {
     id: DocumentTabId,
     model: Entity<ProjectModel>,
     editor: Entity<ProjectEditor>,
-    /// Normalized path requested at open time, retained until
-    /// the model records its own path (load completion or
-    /// save-as); the dedup key before then. The model path
-    /// always wins once present (see effective_path).
+    /// Normalized path requested at open time, retained until the model records its own path (load
+    /// completion or save-as); the dedup key before then. The model path always wins once present
+    /// (see effective_path).
     open_path: Option<PathBuf>,
     _model_subscription: Subscription,
     _editor_subscription: Subscription,
     _command_subscription: Subscription,
-    /// Last autosave attempt (unix seconds; 0 = never) - the
-    /// throttle input for 'autosave::should_autosave' (P4-04).
+    /// Last autosave attempt (unix seconds; 0 = never) - the throttle input for
+    /// 'autosave::should_autosave' (P4-04).
     last_autosave_unix: i64,
     /// An autosave write for this tab is in flight.
     autosave_busy: bool,
-    /// Path the post-load recovery check already ran for
-    /// (set when the check launches; one launch per load).
+    /// Path the post-load recovery check already ran for (set when the check launches; one launch
+    /// per load).
     autosave_checked_path: Option<PathBuf>,
 }
 
 impl DocumentTab {
-    /// Normalized path this tab is deduped by: the model path
-    /// once set, else the requested open path.
+    /// Normalized path this tab is deduped by: the model path once set, else the requested open
+    /// path.
     fn effective_path(&self, cx: &App) -> Option<PathBuf> {
         self.model
             .read(cx)
@@ -295,9 +249,8 @@ impl DocumentTab {
             .or_else(|| self.open_path.clone())
     }
 
-    /// Display title: the .mmtl file stem of the model path
-    /// (or the requested path while loading), derived through
-    /// the one project_title helper (#121 legacy parity).
+    /// Display title: the .mmtl file stem of the model path (or the requested path while loading),
+    /// derived through the one project_title helper (#121 legacy parity).
     fn title(&self, cx: &App) -> SharedString {
         project_title(
             self.model
@@ -307,189 +260,147 @@ impl DocumentTab {
         )
     }
 
-    /// A tab is dirty when the model has unsaved changes or
-    /// its Styling panel holds a working-copy edit that has not
-    /// reached the model yet (issue #309): the close guard must
-    /// never drop a style edit just because the model is clean.
+    /// A tab is dirty when the model has unsaved changes or its Styling panel holds a working-copy
+    /// edit that has not reached the model yet (issue
+    /// #309): the close guard must never drop a style edit just because the
+    /// model is clean.
     fn is_dirty(&self, cx: &App) -> bool {
         self.model.read(cx).is_dirty() || self.editor.read(cx).has_uncommitted_style_edits(cx)
     }
 }
 
-/// Shell entity: owns startup state and the active feature view,
-/// composes the custom title bar and document tab bar chrome (issue
+/// Shell entity: owns startup state and the active feature view, composes the custom title bar and
+/// document tab bar chrome (issue
 /// #90, tab_bar.rs/title_bar.rs) and the active feature view, and hosts
 /// Root overlays by delegation (see module docs).
 pub(crate) struct AppShell {
     /// Which feature view is active (pure state, see state.rs).
     state: ShellState,
-    /// Single-instance producer bridge (P7-01, #156): owns the
-    /// listener thread polling the preflight primary socket
-    /// off the UI thread (platform/single_instance.rs). Kept
-    /// for the process lifetime so this process stays primary;
-    /// dropping it (shell drop) stops and joins the thread.
-    /// `None` when preflight acquired no listener.
+    /// Single-instance producer bridge (P7-01, #156): owns the listener thread polling the
+    /// preflight primary socket off the UI thread (platform/single_instance.rs). Kept for the
+    /// process lifetime so this process stays primary; dropping it (shell drop) stops and joins the
+    /// thread. `None` when preflight acquired no listener.
     _ipc_bridge: Option<crate::platform::single_instance::ListenerBridge>,
-    /// Foreground consumer task draining the bridge channel
-    /// into apply_ipc_forward (P7-01, #156): one retained task
-    /// for the shell lifetime; dropping the shell cancels it
-    /// (and the bridge drop then disconnects the producer).
+    /// Foreground consumer task draining the bridge channel into apply_ipc_forward (P7-01, #156):
+    /// one retained task for the shell lifetime; dropping the shell cancels it (and the bridge drop
+    /// then disconnects the producer).
     _ipc_task: Option<Task<()>>,
-    /// Staged IPC window activation (P7-01, #156): set by
-    /// apply_ipc_forward for any accepted secondary launch,
-    /// consumed by process_ipc_focus at render-top, where the
-    /// Window is at hand.
+    /// Staged IPC window activation (P7-01, #156): set by apply_ipc_forward for any accepted
+    /// secondary launch, consumed by process_ipc_focus at render-top, where the Window is at hand.
     ipc_focus_requested: bool,
-    /// P1-06 observer: diffs the persisted aurora/font snapshot each
-    /// render and re-applies the theme on change (see
-    /// settings_observer.rs). The D7 settings-entity subscription
-    /// calls the same sync for committed writes; this poll is the
-    /// store backstop for feature-owned readers.
+    /// P1-06 observer: diffs the persisted aurora/font snapshot each render and re-applies the
+    /// theme on change (see settings_observer.rs). The D7 settings-entity subscription calls the
+    /// same sync for committed writes; this poll is the store backstop for feature-owned readers.
     settings_observer: SettingsObserver,
-    /// P1-07 aurora raster cache: retained across frames (elements
-    /// are frame-local), keyed by (config, tiny size, rem_size).
-    /// See aurora.rs.
+    /// P1-07 aurora raster cache: retained across frames (elements are frame-local), keyed by
+    /// (config, tiny size, rem_size). See aurora.rs.
     aurora_cache: AuroraCache,
-    /// Subscription observing the settings entity in `services`:
-    /// applies theme changes through the settings observer when
-    /// the GPUI-owned settings value is replaced. Declared before
-    /// `services` so field drop order unsubscribes before the
-    /// shell releases its service handles at shutdown.
+    /// Subscription observing the settings entity in `services`: applies theme changes through the
+    /// settings observer when the GPUI-owned settings value is replaced. Declared before `services`
+    /// so field drop order unsubscribes before the shell releases its service handles at shutdown.
     _settings_subscription: Subscription,
-    /// P2-07 shell-owned services, constructed once in
-    /// [`AppShell::new`] and cloned (as handles) into features.
-    /// See services.rs for ownership and shutdown order.
+    /// P2-07 shell-owned services, constructed once in [`AppShell::new`] and cloned (as handles)
+    /// into features. See services.rs for ownership and shutdown order.
     services: ShellServices,
-    /// Engine handoff (#250), built once from `services` and
-    /// cloned into every editor (boot and document tabs): the
-    /// dispatch service, the settings entity snapshotted at
-    /// submit time, and the real stage producers.
+    /// Engine handoff (#250), built once from `services` and cloned into every editor (boot and
+    /// document tabs): the dispatch service, the settings entity snapshotted at submit time, and
+    /// the real stage producers.
     engine_wiring: EngineWiring,
-    /// The one HomeView entity (P3-01, #104), constructed once here
-    /// and hosted whenever the gated active view is Home. Its boot
-    /// maintenance task and activation refreshes live in the
-    /// feature; the shell only mounts the entity and asks for a
-    /// refresh when the user switches to Home.
+    /// The one HomeView entity (P3-01, #104), constructed once here and hosted whenever the gated
+    /// active view is Home. Its boot maintenance task and activation refreshes live in the feature;
+    /// the shell only mounts the entity and asks for a refresh when the user switches to Home.
     home_view: Entity<HomeView>,
-    /// The one OnboardingView entity (P3-15, #118), constructed
-    /// once here with the shell-owned settings/session handles
-    /// and hosted by the gate while onboarding is incomplete.
-    /// Its Completed event re-renders the shell so the gate
-    /// read sees the persisted flag flip and unblocks Home.
+    /// The one OnboardingView entity (P3-15, #118), constructed once here with the shell-owned
+    /// settings/session handles and hosted by the gate while onboarding is incomplete. Its
+    /// Completed event re-renders the shell so the gate read sees the persisted flag flip and
+    /// unblocks Home.
     onboarding_view: Entity<OnboardingView>,
-    /// Subscription to OnboardingView semantic events (P3-15):
-    /// Completed notifies the shell through the gate. Declared
-    /// after home_view (before its subscription below-anyway)
-    /// so it drops before onboarding_view.
+    /// Subscription to OnboardingView semantic events (P3-15): Completed notifies the shell through
+    /// the gate. Declared after home_view (before its subscription below-anyway) so it drops before
+    /// onboarding_view.
     _onboarding_subscription: Subscription,
-    /// The one SettingsView entity (P3-06, #109), constructed once
-    /// here with the shell-owned settings entity handle and
-    /// opened through the window's Root dialog layer from the
-    /// title-bar Settings button. The entity is retained across
-    /// openings, so its active tab, per-tab scroll state, and
-    /// search text survive close/reopen.
+    /// The one SettingsView entity (P3-06, #109), constructed once here with the shell-owned
+    /// settings entity handle and opened through the window's Root dialog layer from the title-bar
+    /// Settings button. The entity is retained across openings, so its active tab, per-tab scroll
+    /// state, and search text survive close/reopen.
     settings_view: Entity<SettingsView>,
-    /// Tracked focus handle of the title-bar Settings button:
-    /// the invoking control for the settings dialog, restored
-    /// on close by the Dialog layer (and by SettingsView::close
-    /// for programmatic closes).
+    /// Tracked focus handle of the title-bar Settings button: the invoking control for the settings
+    /// dialog, restored on close by the Dialog layer (and by SettingsView::close for programmatic
+    /// closes).
     settings_focus: FocusHandle,
-    /// Subscription to SettingsView semantic events: the Setup
-    /// Wizard replay card (ST-13) closes the dialog itself after
-    /// resetting the stored completion flag, and this restarts
-    /// the retained wizard at Welcome. Declared after
-    /// settings_view so it drops (unsubscribes) first.
+    /// Subscription to SettingsView semantic events: the Setup Wizard replay card (ST-13) closes
+    /// the dialog itself after resetting the stored completion flag, and this restarts the retained
+    /// wizard at Welcome. Declared after settings_view so it drops (unsubscribes) first.
     _settings_view_subscription: Subscription,
-    /// Subscription to HomeView semantic events (P4-01): a
-    /// HomeEvent::OpenProject records the path and switches
-    /// the gated view to the editor. Declared after home_view
-    /// so it drops (unsubscribes) before home_view.
+    /// Subscription to HomeView semantic events (P4-01): a HomeEvent::OpenProject records the path
+    /// and switches the gated view to the editor. Declared after home_view so it drops
+    /// (unsubscribes) before home_view.
     _home_subscription: Subscription,
-    /// The one retained New Project dialog entity (#251, P3-03),
-    /// constructed here because it owns window-bound InputStates
-    /// and the shell owns the create flow it feeds. Opened from
-    /// HomeEvent::NewProject at render-top, where the Root layer
-    /// is reachable.
+    /// The one retained New Project dialog entity (#251, P3-03), constructed here because it owns
+    /// window-bound InputStates and the shell owns the create flow it feeds. Opened from
+    /// HomeEvent::NewProject at render-top, where the Root layer is reachable.
     new_project_dialog: Entity<NewProjectDialog>,
-    /// Subscription to NewProjectDialogEvent (#251): CreateRequested
-    /// queues project creation, ProjectDropped routes into the
-    /// document-tab open funnel, Cancelled needs no shell state
-    /// (the dialog restores the invoking focus itself). Declared
-    /// after new_project_dialog so it drops first.
+    /// Subscription to NewProjectDialogEvent (#251): CreateRequested queues project creation,
+    /// ProjectDropped routes into the document-tab open funnel, Cancelled needs no shell state (the
+    /// dialog restores the invoking focus itself). Declared after new_project_dialog so it drops
+    /// first.
     _new_project_subscription: Subscription,
-    /// Home asked to open the New Project dialog; consumed at
-    /// render-top (the Home subscription carries no Window).
+    /// Home asked to open the New Project dialog; consumed at render-top (the Home subscription
+    /// carries no Window).
     pending_new_project_open: bool,
-    /// A produced or dropped project consumes the dialog: close it
-    /// at render-top before opening/creating anything.
+    /// A produced or dropped project consumes the dialog: close it at render-top before
+    /// opening/creating anything.
     pending_new_project_close: bool,
     /// Validated create requests awaiting a background worker.
     pending_project_creations: VecDeque<NewProjectCreateRequest>,
-    /// Finished background creations awaiting their render-top
-    /// document-tab open (Ok) or error notification (Err).
+    /// Finished background creations awaiting their render-top document-tab open (Ok) or error
+    /// notification (Err).
     pending_created_projects: Vec<Result<CreatedProject, String>>,
     /// A create worker is in flight; requests queue behind it.
     creating_project: bool,
     /// Retained create worker task (dropping the shell cancels it).
     _new_project_task: Option<Task<()>>,
-    /// The boot ProjectEditor entity (P4-01, #120): the
-    /// three-pane Dock skeleton, constructed once here
-    /// (its DockArea needs the window). It hosts whenever
-    /// the gated active view is Editor and no document tab
-    /// is active, and backs the first document tab while
-    /// its model is clean and pathless (document_tabs
-    /// adoption, P4-03 #122).
+    /// The boot ProjectEditor entity (P4-01, #120): the three-pane Dock skeleton, constructed once
+    /// here (its DockArea needs the window). It hosts whenever the gated active view is Editor and
+    /// no document tab is active, and backs the first document tab while its model is clean and
+    /// pathless (document_tabs adoption, P4-03 #122).
     project_editor: Entity<ProjectEditor>,
-    /// Open document tabs in display order (P4-03, #122):
-    /// one per open project. See DocumentTab above.
+    /// Open document tabs in display order (P4-03, #122): one per open project. See DocumentTab
+    /// above.
     document_tabs: Vec<DocumentTab>,
-    /// Retained active document tab index: set whenever a
-    /// document tab is selected, kept while Home is hosted so
-    /// cycling resumes at the same tab. None before the first
-    /// document opens.
+    /// Retained active document tab index: set whenever a document tab is selected, kept while Home
+    /// is hosted so cycling resumes at the same tab. None before the first document opens.
     active_document_ix: Option<usize>,
-    /// Next stable DocumentTabId to assign (starts at 1, never
-    /// reused within the shell lifetime).
+    /// Next stable DocumentTabId to assign (starts at 1, never reused within the shell lifetime).
     next_document_tab_id: u64,
-    /// Open paths handed over by the HomeEvent subscription,
-    /// which carries no Window; processed into document tabs
-    /// at the top of the next render, where editors can be
-    /// built (P4-03).
+    /// Open paths handed over by the HomeEvent subscription, which carries no Window; processed
+    /// into document tabs at the top of the next render, where editors can be built (P4-03).
     pending_open_paths: Vec<PathBuf>,
-    /// Home footer gear or an editor command requested the
-    /// settings dialog; opened at render-top where the Window is
-    /// available (the subscriptions carry no Window).
+    /// Home footer gear or an editor command requested the settings dialog; opened at render-top
+    /// where the Window is available (the subscriptions carry no Window).
     pending_settings_open: bool,
-    /// Tab named by a pending open-settings request (RES-03; the
-    /// translate bar's not-connected gear asks for Translation).
-    /// None keeps the dialog's retained tab.
+    /// Tab named by a pending open-settings request (RES-03; the translate bar's not-connected gear
+    /// asks for Translation). None keeps the dialog's retained tab.
     pending_settings_tab: Option<SettingsTab>,
-    /// The translate bar's model-dropdown footer requested the
-    /// retained Manage Models dialog (RES-04, #449). Opened at
-    /// render-top above Settings, where the Root layer is
-    /// reachable.
+    /// The translate bar's model-dropdown footer requested the retained Manage Models dialog
+    /// (RES-04, #449). Opened at render-top above Settings, where the Root layer is reachable.
     pending_manage_models_open: bool,
-    /// Series-tag persistence failures from the deferred background
-    /// write (HM-01, #333), surfaced as notifications at render-top
-    /// where the Root layer is reachable.
+    /// Series-tag persistence failures from the deferred background write (HM-01, #333), surfaced
+    /// as notifications at render-top where the Root layer is reachable.
     pending_series_notices: VecDeque<SharedString>,
-    /// App-level Explorer-drop hover highlight (P7-02, #157):
-    /// true while an ExternalPaths drag hovers the shell root.
-    /// Cleared on drop and on file-drop-exit; painted as a
-    /// primary border ring in render.
+    /// App-level Explorer-drop hover highlight (P7-02, #157): true while an ExternalPaths drag
+    /// hovers the shell root. Cleared on drop and on file-drop-exit; painted as a primary border
+    /// ring in render.
     file_drop_hovered: bool,
-    /// Blocked close awaiting the confirm dialog (P4-04,
-    /// plan section 3.3): the shell-owned state machine in
-    /// close_guard.rs. Window closes and per-tab closes land
-    /// here; the dialog opens from the render-top pass.
+    /// Blocked close awaiting the confirm dialog (P4-04, plan section 3.3): the shell-owned state
+    /// machine in close_guard.rs. Window closes and per-tab closes land here; the dialog opens from
+    /// the render-top pass.
     close_pending: Option<close_guard::ClosePending>,
     /// Root dialog id of the open close-confirm dialog.
     close_dialog_id: Option<DialogId>,
-    /// A confirmed window close executing at the next render
-    /// (Save All succeeded, or Close Without Saving chosen):
-    /// the render-top pass closes the dialog and removes the
-    /// window, which needs the live Window the completion
-    /// path does not hold.
+    /// A confirmed window close executing at the next render (Save All succeeded, or Close Without
+    /// Saving chosen): the render-top pass closes the dialog and removes the window, which needs
+    /// the live Window the completion path does not hold.
     ready_close: Option<close_guard::CloseRequest>,
     /// Retained Save All task (dropping the shell cancels it).
     _close_save_task: Option<Task<()>>,
@@ -497,64 +408,52 @@ pub(crate) struct AppShell {
     autosave_prompt: Option<close_guard::AutosavePrompt>,
     /// Root dialog id of the open autosave prompt.
     autosave_dialog_id: Option<DialogId>,
-    /// Observation of the update flow (P7-03, #158): any flow
-    /// change re-renders the shell so the render-top pass can
-    /// open/close the update popup by id. Declared before
-    /// update_flow so it drops (unsubscribes) first.
+    /// Observation of the update flow (P7-03, #158): any flow change re-renders the shell so the
+    /// render-top pass can open/close the update popup by id. Declared before update_flow so it
+    /// drops (unsubscribes) first.
     _update_flow_subscription: Subscription,
-    /// Shell-owned update flow (P7-03): check/download/apply
-    /// state machine plus tasks (platform/updater.rs), built
-    /// once from the services updater handle.
+    /// Shell-owned update flow (P7-03): check/download/apply state machine plus tasks
+    /// (platform/updater.rs), built once from the services updater handle.
     update_flow: Entity<UpdateFlow>,
     /// Root dialog id of the open update popup.
     update_dialog_id: Option<DialogId>,
-    /// Recovery checks finished while a prompt/close dialog
-    /// held precedence; drained when the slot frees (P4-04).
+    /// Recovery checks finished while a prompt/close dialog held precedence; drained when the slot
+    /// frees (P4-04).
     pending_autosave_found: Vec<(DocumentTabId, AutosaveFound)>,
-    /// Retained autosave timer loop (one foreground task for
-    /// the shell lifetime; dropping the shell cancels it -
-    /// plan section 6.3 replaces the legacy 5 s poll with it).
+    /// Retained autosave timer loop (one foreground task for the shell lifetime; dropping the shell
+    /// cancels it - plan section 6.3 replaces the legacy 5 s poll with it).
     _autosave_task: Task<()>,
-    /// Policies the installed native menus were built from;
-    /// refresh_menus reinstalls only when they change.
+    /// Policies the installed native menus were built from; refresh_menus reinstalls only when they
+    /// change.
     installed_menu_policy: Option<(ProjectCommandPolicy, ShellTabPolicy)>,
-    /// Subscription to ProjectEditor command events (P4-05):
-    /// records the latest request above. Declared after
-    /// project_editor like _home_subscription after home_view.
+    /// Subscription to ProjectEditor command events (P4-05): records the latest request above.
+    /// Declared after project_editor like _home_subscription after home_view.
     _project_command_subscription: Subscription,
-    /// Observation of the editor for menu-policy refresh
-    /// (P4-05): editor state changes reinstall menus when the
-    /// derived policies move.
+    /// Observation of the editor for menu-policy refresh (P4-05): editor state changes reinstall
+    /// menus when the derived policies move.
     _project_observe_subscription: Subscription,
-    /// Focus handle tracked on the shell root. It carries the
-    /// tab-bar key context so Ctrl+1 (Home) and Ctrl+2..9
-    /// (document tabs, via SelectTab in commands.rs) dispatch
-    /// while any chrome control - or nothing - has focus;
-    /// focused in new() and never re-requested from render.
+    /// Focus handle tracked on the shell root. It carries the tab-bar key context so Ctrl+1 (Home)
+    /// and Ctrl+2..9 (document tabs, via SelectTab in commands.rs) dispatch while any chrome
+    /// control - or nothing - has focus; focused in new() and never re-requested from render.
     shell_focus: FocusHandle,
-    /// Scroll handle retained for the document tab bar: owned here so
-    /// tab-bar scrolling (overflow) has one lifecycle owner.
+    /// Scroll handle retained for the document tab bar: owned here so tab-bar scrolling (overflow)
+    /// has one lifecycle owner.
     tab_bar_scroll: ScrollHandle,
-    /// Fake project tab view (issue #94, test_ui.rs): retained
-    /// only when constructed with the test-ui flag. While set,
-    /// render dispatch hosts it instead of the gated views; the
-    /// raw active view stays Editor and the construction tail
-    /// creates the fake project as the single document tab so
-    /// the chrome selection lines up when onboarding is
-    /// complete (P4-03).
+    /// Fake project tab view (issue #94, test_ui.rs): retained only when constructed with the
+    /// test-ui flag. While set, render dispatch hosts it instead of the gated views; the raw active
+    /// view stays Editor and the construction tail creates the fake project as the single document
+    /// tab so the chrome selection lines up when onboarding is complete (P4-03).
     test_ui_view: Option<Entity<TestUiView>>,
-    /// Test-only onboarding gate override: the shell tests exercise
-    /// Home-hosted flows (New Project, #251) without writing the
-    /// process-global persisted settings store. Absent in production
+    /// Test-only onboarding gate override: the shell tests exercise Home-hosted flows (New Project,
+    /// #251) without writing the process-global persisted settings store. Absent in production
     /// builds, where the gate always reads the store.
     #[cfg(test)]
     onboarding_completed_override: Option<bool>,
 }
 
 impl AppShell {
-    /// Production construction: the test-ui flag follows the
-    /// `test-ui` cargo feature (empty feature, no engine crates
-    /// linked; see test_ui.rs and crates/app/Cargo.toml).
+    /// Production construction: the test-ui flag follows the `test-ui` cargo feature (empty
+    /// feature, no engine crates linked; see test_ui.rs and crates/app/Cargo.toml).
     pub(crate) fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -563,10 +462,9 @@ impl AppShell {
         Self::new_with_test_ui(window, cx, startup, test_ui::test_ui_enabled_by_feature())
     }
 
-    /// Construction with an explicit test-ui constructor flag
-    /// (issue #94, plan section 6.2): `true` retains the fake
-    /// project tab view and hosts it at boot, bypassing the
-    /// onboarding gate like the legacy `test-ui` boot.
+    /// Construction with an explicit test-ui constructor flag (issue #94, plan section 6.2): `true`
+    /// retains the fake project tab view and hosts it at boot, bypassing the onboarding gate like
+    /// the legacy `test-ui` boot.
     pub(crate) fn new_with_test_ui(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -943,17 +841,16 @@ impl AppShell {
         shell
     }
 
-    /// The shell-owned services bundle. Features clone the
-    /// individual handles from here (settings entity, translation
-    /// session, engine pool, updater) instead of constructing
-    /// their own or reading a Global.
+    /// The shell-owned services bundle. Features clone the individual handles from here (settings
+    /// entity, translation session, engine pool, updater) instead of constructing their own or
+    /// reading a Global.
     #[cfg(test)]
     pub(crate) fn services(&self) -> &ShellServices {
         &self.services
     }
 
-    /// Whether this shell was constructed with the test-ui
-    /// flag and therefore hosts the fake project tab (#94).
+    /// Whether this shell was constructed with the test-ui flag and therefore hosts the fake
+    /// project tab (#94).
     pub(crate) fn is_test_ui(&self) -> bool {
         self.test_ui_view.is_some()
     }
@@ -964,17 +861,15 @@ impl AppShell {
         self.test_ui_view.as_ref()
     }
 
-    /// The ProjectEditor entity to host and read policy from:
-    /// the active document tab editor, or the boot editor when
-    /// no document tab is active (the P4-01 fallback retained
-    /// for the gated Editor view before any document opens).
+    /// The ProjectEditor entity to host and read policy from: the active document tab editor, or
+    /// the boot editor when no document tab is active (the P4-01 fallback retained for the gated
+    /// Editor view before any document opens).
     #[cfg(test)]
     pub(crate) fn project_editor(&self) -> &Entity<ProjectEditor> {
         self.active_project_editor()
     }
 
-    /// Active document editor, else the boot editor. See
-    /// project_editor above.
+    /// Active document editor, else the boot editor. See project_editor above.
     pub(crate) fn active_project_editor(&self) -> &Entity<ProjectEditor> {
         self.active_document_ix
             .and_then(|ix| self.document_tabs.get(ix))
@@ -997,17 +892,16 @@ impl AppShell {
         self.document_tabs.get(ix).map(|tab| tab.id)
     }
 
-    /// Model of the document tab at index, if any (tests and
-    /// dirty inspection read through here; the editor is the
-    /// usual door).
+    /// Model of the document tab at index, if any (tests and dirty inspection read through here;
+    /// the editor is the usual door).
     #[cfg(test)]
     pub(crate) fn document_tab_model(&self, ix: usize) -> Option<Entity<ProjectModel>> {
         self.document_tabs.get(ix).map(|tab| tab.model.clone())
     }
 
-    /// Render snapshots for the tab bar, taken live from each
-    /// tab model (title + dirty) so the chrome never carries a
-    /// second copy of document state (P4-03).
+    /// Render snapshots for the tab bar, taken live from each tab model (title
+    /// + dirty) so the chrome never carries a second copy of document state
+    /// (P4-03).
     pub(crate) fn document_tab_snapshots(&self, cx: &App) -> Vec<DocumentTabSnapshot> {
         self.document_tabs
             .iter()
@@ -1015,11 +909,9 @@ impl AppShell {
             .collect()
     }
 
-    /// First dirty tab blocking the pending close, read from
-    /// the close guard's request (legacy 'pending_close'
-    /// parity; shell tests assert the blocked tab through
-    /// here). The P4-04 (#123) dialog reads the pending
-    /// 'targets' from close_pending() in close_guard.rs.
+    /// First dirty tab blocking the pending close, read from the close guard's request (legacy
+    /// 'pending_close' parity; shell tests assert the blocked tab through here). The P4-04 (#123)
+    /// dialog reads the pending 'targets' from close_pending() in close_guard.rs.
     #[cfg(test)]
     pub(crate) fn pending_close_tab(&self) -> Option<DocumentTabId> {
         self.close_pending
@@ -1027,8 +919,8 @@ impl AppShell {
             .and_then(|pending| pending.request.first_dirty())
     }
 
-    /// Blocked-close state for the confirm dialog builder
-    /// (close_guard.rs reads it on every rebuild).
+    /// Blocked-close state for the confirm dialog builder (close_guard.rs reads it on every
+    /// rebuild).
     pub(crate) fn close_pending(&self) -> Option<&close_guard::ClosePending> {
         self.close_pending.as_ref()
     }
@@ -1038,17 +930,13 @@ impl AppShell {
         self.autosave_prompt.as_ref()
     }
 
-    /// ProjectEditor command events, shared by the boot editor
-    /// and every document-tab editor (P4-05): an OpenProject
-    /// request (#253) enters the same pending-open funnel as a
-    /// Home open, so Ctrl+O opens a tab instead of replacing
-    /// the requesting model; Settings opens the Root dialog.
-    /// RES-04's manage-models request opens that dialog with the
-    /// nested Manage Models dialog. Engine commands run inside
-    /// the editor through its wiring (#250), so no other event
-    /// is staged here. The open funnel is deferred to render
-    /// because the subscription carries no Window for building
-    /// the tab editor.
+    /// ProjectEditor command events, shared by the boot editor and every document-tab editor
+    /// (P4-05): an OpenProject request (#253) enters the same pending-open funnel as a Home open,
+    /// so Ctrl+O opens a tab instead of replacing the requesting model; Settings opens the Root
+    /// dialog. RES-04's manage-models request opens that dialog with the nested Manage Models
+    /// dialog. Engine commands run inside the editor through its wiring (#250), so no other event
+    /// is staged here. The open funnel is deferred to render because the subscription carries no
+    /// Window for building the tab editor.
     fn on_project_command_event(&mut self, event: &ProjectCommandEvent, cx: &mut Context<Self>) {
         match event {
             ProjectCommandEvent::OpenProjectRequested { path } => {
@@ -1067,12 +955,9 @@ impl AppShell {
         cx.notify();
     }
 
-    /// Home semantic events (P4-01): opening a project
-    /// records its path and hosts the editor (P4-03: the
-    /// subscription carries no Window, so the document tab -
-    /// dedup, editor build, P4-02 off-thread load - is
-    /// deferred to process_pending_open_paths at the top of
-    /// the next render).
+    /// Home semantic events (P4-01): opening a project records its path and hosts the editor
+    /// (P4-03: the subscription carries no Window, so the document tab - dedup, editor build, P4-02
+    /// off-thread load - is deferred to process_pending_open_paths at the top of the next render).
     fn on_home_event(&mut self, event: &HomeEvent, cx: &mut Context<Self>) {
         match event {
             HomeEvent::OpenProject(path) => {
@@ -1095,13 +980,11 @@ impl AppShell {
         }
     }
 
-    /// A Home Series cell reassigned a project (HM-01, #333). Home has
-    /// already written the series index and applied its snapshot; the
-    /// shell owns the open-document side: retag a matching tab model
-    /// (dirty and unsaved, exactly like the Project settings tab) or
-    /// persist the tag into the closed project's `.mmtl` on the
-    /// background executor, surfacing failures at render-top. Legacy
-    /// parity: `src/app/home.rs::apply_series_change`.
+    /// A Home Series cell reassigned a project (HM-01, #333). Home has already written the series
+    /// index and applied its snapshot; the shell owns the open-document side: retag a matching tab
+    /// model (dirty and unsaved, exactly like the Project settings tab) or persist the tag into the
+    /// closed project's `.mmtl` on the background executor, surfacing failures at render-top.
+    /// Legacy parity: `src/app/home.rs::apply_series_change`.
     fn apply_home_series_change(
         &mut self,
         path: SharedString,
@@ -1150,20 +1033,18 @@ impl AppShell {
         task.detach();
     }
 
-    /// Drain deferred Series persistence failures into the Root
-    /// notifications (HM-01, #333), at render-top where the Window is
-    /// at hand.
+    /// Drain deferred Series persistence failures into the Root notifications (HM-01, #333), at
+    /// render-top where the Window is at hand.
     fn process_series_notices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         while let Some(message) = self.pending_series_notices.pop_front() {
             window.push_notification(Notification::error(message), cx);
         }
     }
 
-    /// NewProjectDialogEvent consumer (#251). CreateRequested queues
-    /// the blocking create worker and closes the dialog; ProjectDropped
-    /// enters the same pending-open funnel as a Home/drop/CLI open and
-    /// hosts the editor; Cancelled needs no shell state (the dialog
-    /// already restored the New Project button focus).
+    /// NewProjectDialogEvent consumer (#251). CreateRequested queues the blocking create worker and
+    /// closes the dialog; ProjectDropped enters the same pending-open funnel as a Home/drop/CLI
+    /// open and hosts the editor; Cancelled needs no shell state (the dialog already restored the
+    /// New Project button focus).
     fn on_new_project_event(&mut self, event: &NewProjectDialogEvent, cx: &mut Context<Self>) {
         match event {
             NewProjectDialogEvent::CreateRequested(request) => {
@@ -1181,9 +1062,8 @@ impl AppShell {
         }
     }
 
-    /// Set or clear the app-level drop highlight, notifying
-    /// once on a real change (P7-02, #157; the drop_zone
-    /// set_drop_hovered pattern).
+    /// Set or clear the app-level drop highlight, notifying once on a real change (P7-02, #157; the
+    /// drop_zone set_drop_hovered pattern).
     fn set_file_drop_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
         if self.file_drop_hovered != hovered {
             self.file_drop_hovered = hovered;
@@ -1191,23 +1071,19 @@ impl AppShell {
         }
     }
 
-    /// Drag-move over the shell root: highlight exactly while
-    /// an ExternalPaths drag is over the window. The event
-    /// bounds are the root element's bounds; containment
-    /// decides hover (drop_zone::on_drag_move parity).
+    /// Drag-move over the shell root: highlight exactly while an ExternalPaths drag is over the
+    /// window. The event bounds are the root element's bounds; containment decides hover
+    /// (drop_zone::on_drag_move parity).
     fn on_app_drag_move(&mut self, event: &DragMoveEvent<ExternalPaths>, cx: &mut Context<Self>) {
         let hovered = event.bounds.contains(&event.event.position);
         self.set_file_drop_hovered(hovered, cx);
     }
 
-    /// App-level drop (P7-02, #157): open every dropped .mmtl
-    /// through the pending-open funnel process_pending_open_paths
-    /// drains at render-top -- the same dedup-activate plus
-    /// io::open_path load as HomeEvent::OpenProject and the CLI
-    /// initial path. Images/folders and junk extract no project
-    /// and are ignored here (legacy parity: the New Project
-    /// dialog intake owns images, #107). Always clears the
-    /// highlight. Suppressed under test-ui, whose fake model
+    /// App-level drop (P7-02, #157): open every dropped .mmtl through the pending-open funnel
+    /// process_pending_open_paths drains at render-top -- the same dedup-activate plus
+    /// io::open_path load as HomeEvent::OpenProject and the CLI initial path. Images/folders and
+    /// junk extract no project and are ignored here (legacy parity: the New Project dialog intake
+    /// owns images, #107). Always clears the highlight. Suppressed under test-ui, whose fake model
     /// must stay fake (the initial-path guard precedent).
     fn on_app_drop_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         self.set_file_drop_hovered(false, cx);
@@ -1224,16 +1100,13 @@ impl AppShell {
         self.set_active_view(ActiveView::Editor, cx);
     }
 
-    /// Apply one single-instance forward from the IPC consumer
-    /// task (P7-01, #156): projects enter the same pending-open
-    /// funnel as HomeEvent::OpenProject and the Explorer drop
-    /// (process_pending_open_paths drains at render-top into
-    /// open_document_path: dedup-activate plus the P4-02 loader),
-    /// the Editor view hosts, and the focus request is staged
-    /// for process_ipc_focus at the same render-top pass, which
-    /// holds the Window activation needs. Empty forwards are
-    /// no-ops; under test-ui the forward is dropped whole (the
-    /// fake model must stay fake, the CLI/drop precedent).
+    /// Apply one single-instance forward from the IPC consumer task (P7-01,
+    /// #156): projects enter the same pending-open funnel as
+    /// HomeEvent::OpenProject and the Explorer drop (process_pending_open_paths drains at
+    /// render-top into open_document_path: dedup-activate plus the P4-02 loader), the Editor view
+    /// hosts, and the focus request is staged for process_ipc_focus at the same render-top pass,
+    /// which holds the Window activation needs. Empty forwards are no-ops; under test-ui the
+    /// forward is dropped whole (the fake model must stay fake, the CLI/drop precedent).
     fn apply_ipc_forward(
         &mut self,
         forward: crate::platform::single_instance::IpcForward,
@@ -1258,9 +1131,8 @@ impl AppShell {
         self.state.active_view()
     }
 
-    /// Onboarding completion as the gate consumes it: the
-    /// persisted store in production; shell tests may pin a value
-    /// so Home-hosted flows do not mutate the shared settings file.
+    /// Onboarding completion as the gate consumes it: the persisted store in production; shell
+    /// tests may pin a value so Home-hosted flows do not mutate the shared settings file.
     fn onboarding_completed(&self) -> bool {
         #[cfg(test)]
         {
@@ -1271,8 +1143,8 @@ impl AppShell {
         onboarding_completed_from_store()
     }
 
-    /// Test-only gate override (see the field docs): re-renders so
-    /// the gated view switches immediately.
+    /// Test-only gate override (see the field docs): re-renders so the gated view switches
+    /// immediately.
     #[cfg(test)]
     pub(crate) fn set_onboarding_completed_override(
         &mut self,
@@ -1283,16 +1155,15 @@ impl AppShell {
         cx.notify();
     }
 
-    /// Active view after the onboarding gate: the raw switch state
-    /// mapped through the stored completion flag (see [`gated_view`]).
-    /// Render dispatch and the tab-bar selection both read this, so
-    /// the chrome never advertises a view the gate would not host.
+    /// Active view after the onboarding gate: the raw switch state mapped through the stored
+    /// completion flag (see [`gated_view`]). Render dispatch and the tab-bar selection both read
+    /// this, so the chrome never advertises a view the gate would not host.
     fn gated_active_view(&self) -> ActiveView {
         gated_view(self.active_view(), self.onboarding_completed())
     }
 
-    /// Switch the hosted feature view. Notifies exactly once when the
-    /// view actually changes; a same-view switch is a no-op.
+    /// Switch the hosted feature view. Notifies exactly once when the view actually changes; a
+    /// same-view switch is a no-op.
     pub(crate) fn set_active_view(&mut self, view: ActiveView, cx: &mut Context<Self>) {
         if self.state.set_active_view(view) {
             // Activation refresh (P3-01): Home re-reads its
@@ -1310,12 +1181,10 @@ impl AppShell {
         }
     }
 
-    /// Current chrome selection (Home entry vs active document
-    /// tab), derived from the gated active view (P1-08: the tab
-    /// bar reads the same view the dispatch hosts, so incomplete
-    /// onboarding selects no entry) plus the retained active
-    /// document index. This is the value the tab bar renders
-    /// controlled (P4-03, #122).
+    /// Current chrome selection (Home entry vs active document tab), derived from the gated active
+    /// view (P1-08: the tab bar reads the same view the dispatch hosts, so incomplete onboarding
+    /// selects no entry) plus the retained active document index. This is the value the tab bar
+    /// renders controlled (P4-03, #122).
     pub(crate) fn tab_selection(&self) -> ShellTabSelection {
         ShellTabSelection::for_active_view(
             self.gated_active_view(),
@@ -1324,17 +1193,16 @@ impl AppShell {
         )
     }
 
-    /// Select the Home entry: hosts the Home view. A
-    /// same-view selection is a no-op through set_active_view.
+    /// Select the Home entry: hosts the Home view. A same-view selection is a no-op through
+    /// set_active_view.
     pub(crate) fn select_home(&mut self, cx: &mut Context<Self>) {
         self.set_active_view(ActiveView::Home, cx);
     }
 
-    /// Select a document tab by tab-bar index: hosts its editor
-    /// and highlights that tab. Notifies (and refreshes menus,
-    /// whose project policy follows the active editor) exactly
-    /// once when either the view or the tab changes; an unknown
-    /// index or a repeat selection notifies zero times.
+    /// Select a document tab by tab-bar index: hosts its editor and highlights that tab. Notifies
+    /// (and refreshes menus, whose project policy follows the active editor) exactly once when
+    /// either the view or the tab changes; an unknown index or a repeat selection notifies zero
+    /// times.
     pub(crate) fn select_document_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
         let ShellTabSelection::Project(ix) =
             ShellTabSelection::project_for_tab_index(ix, self.document_tabs.len())
@@ -1351,13 +1219,10 @@ impl AppShell {
         }
     }
 
-    /// Open path as a document tab and select it (P4-03):
-    /// dedup-activate the tab already holding that path when
-    /// one exists (legacy dedup_activate stayed a shell method,
-    /// plan section 4.2; the single-model dedup in io.rs only
-    /// sees the model it is handed), otherwise create a new
-    /// tab and hand the path to the P4-02 loader. Returns the
-    /// activated tab index.
+    /// Open path as a document tab and select it (P4-03): dedup-activate the tab already holding
+    /// that path when one exists (legacy dedup_activate stayed a shell method, plan section 4.2;
+    /// the single-model dedup in io.rs only sees the model it is handed), otherwise create a new
+    /// tab and hand the path to the P4-02 loader. Returns the activated tab index.
     pub(crate) fn open_document_path(
         &mut self,
         window: &mut Window,
@@ -1403,9 +1268,8 @@ impl AppShell {
         ix
     }
 
-    /// Create a fresh untitled document tab and select it
-    /// (Ctrl+T / NewTab, legacy parity): an empty clean project
-    /// titled by its future save path.
+    /// Create a fresh untitled document tab and select it (Ctrl+T / NewTab, legacy parity): an
+    /// empty clean project titled by its future save path.
     pub(crate) fn new_document_tab(
         &mut self,
         window: &mut Window,
@@ -1416,14 +1280,11 @@ impl AppShell {
         ix
     }
 
-    /// Append one document tab (model + editor) and return its
-    /// index. The first tab adopts the boot editor while its
-    /// model is still clean and pathless (the P4-01 retained
-    /// editor contract: the first open hosts the editor built
-    /// at startup and discards nothing); every later tab builds
-    /// a fresh editor over a fresh model. Subscriptions keep
-    /// the shell (dirty dots, titles, menu policies) in step
-    /// with each tab model and editor for its whole lifetime.
+    /// Append one document tab (model + editor) and return its index. The first tab adopts the boot
+    /// editor while its model is still clean and pathless (the P4-01 retained editor contract: the
+    /// first open hosts the editor built at startup and discards nothing); every later tab builds a
+    /// fresh editor over a fresh model. Subscriptions keep the shell (dirty dots, titles, menu
+    /// policies) in step with each tab model and editor for its whole lifetime.
     fn add_document_tab(
         &mut self,
         window: &mut Window,
@@ -1483,14 +1344,11 @@ impl AppShell {
         self.document_tabs.len() - 1
     }
 
-    /// Close the document tab with this stable id (tab-bar close
-    /// button, context menu Close, Ctrl+W): a clean tab is
-    /// removed immediately and selection falls to the tab that
-    /// took its place (or the previous tab, or Home when none
-    /// remain). A dirty tab is never silently dropped (plan
-    /// section 3.3): the close blocks into close_pending and
-    /// the one confirm dialog (close_guard.rs) offers Save All
-    /// / Close Without Saving / Cancel for exactly this tab.
+    /// Close the document tab with this stable id (tab-bar close button, context menu Close,
+    /// Ctrl+W): a clean tab is removed immediately and selection falls to the tab that took its
+    /// place (or the previous tab, or Home when none remain). A dirty tab is never silently dropped
+    /// (plan section 3.3): the close blocks into close_pending and the one confirm dialog
+    /// (close_guard.rs) offers Save All / Close Without Saving / Cancel for exactly this tab.
     pub(crate) fn close_document_tab(&mut self, id: DocumentTabId, cx: &mut Context<Self>) {
         let Some(ix) = self.document_tabs.iter().position(|tab| tab.id == id) else {
             return;
@@ -1507,12 +1365,10 @@ impl AppShell {
         cx.notify();
     }
 
-    /// Close every document tab except the kept one (context
-    /// menu Close Others): legacy parity - if any other tab is
-    /// dirty, nothing closes and every dirty other blocks into
-    /// close_pending for the P4-04 (#123) confirm dialog;
-    /// otherwise all others are removed and the kept tab
-    /// becomes the retained active tab.
+    /// Close every document tab except the kept one (context menu Close Others): legacy parity - if
+    /// any other tab is dirty, nothing closes and every dirty other blocks into close_pending for
+    /// the P4-04 (#123) confirm dialog; otherwise all others are removed and the kept tab becomes
+    /// the retained active tab.
     pub(crate) fn close_other_document_tabs(
         &mut self,
         keep: DocumentTabId,
@@ -1539,11 +1395,9 @@ impl AppShell {
         cx.notify();
     }
 
-    /// Close all document tabs (context menu Close All,
-    /// Ctrl+Shift+W): legacy parity - if any tab is dirty,
-    /// nothing closes and every dirty tab blocks into
-    /// close_pending for P4-04 (#123); otherwise every tab
-    /// is removed and Home becomes the hosted view.
+    /// Close all document tabs (context menu Close All, Ctrl+Shift+W): legacy parity - if any tab
+    /// is dirty, nothing closes and every dirty tab blocks into close_pending for P4-04 (#123);
+    /// otherwise every tab is removed and Home becomes the hosted view.
     pub(crate) fn close_all_document_tabs(&mut self, cx: &mut Context<Self>) {
         self.commit_styling_edits(cx);
         let dirty = self.dirty_document_tab_ids(cx);
@@ -1559,10 +1413,9 @@ impl AppShell {
         cx.notify();
     }
 
-    /// Cancel the pending close (dialog Cancel / Escape): clear
-    /// the request and do nothing else - for a window close the
-    /// guard's false already cancelled the platform close (plan
-    /// section 3.3 step 2). Inert while Save All is running.
+    /// Cancel the pending close (dialog Cancel / Escape): clear the request and do nothing else -
+    /// for a window close the guard's false already cancelled the platform close (plan section 3.3
+    /// step 2). Inert while Save All is running.
     pub(crate) fn cancel_close(&mut self, cx: &mut Context<Self>) {
         let Some(pending) = &self.close_pending else {
             return;
@@ -1574,11 +1427,9 @@ impl AppShell {
         cx.notify();
     }
 
-    /// Close Without Saving (plan section 3.3 step 3): execute
-    /// the blocked close now, discarding unsaved work the user
-    /// explicitly chose to drop. Window requests stage
-    /// 'ready_close' for the render-top pass (which holds the
-    /// Window 'remove_window' needs); tab requests execute here.
+    /// Close Without Saving (plan section 3.3 step 3): execute the blocked close now, discarding
+    /// unsaved work the user explicitly chose to drop. Window requests stage 'ready_close' for the
+    /// render-top pass (which holds the Window 'remove_window' needs); tab requests execute here.
     pub(crate) fn confirm_close_without_saving(&mut self, cx: &mut Context<Self>) {
         let Some(pending) = self.close_pending.take() else {
             return;
@@ -1597,13 +1448,11 @@ impl AppShell {
         }
     }
 
-    /// Save All (plan section 3.3 step 4): save every dirty
-    /// target off-thread (a picker per untitled tab, legacy
-    /// parity), then execute the close only when all complete
-    /// clean. Any failure keeps the dialog open with the error
-    /// inline. The retained task applies each result to its
-    /// model (dirty clears only on save success - io.rs
-    /// contract) and finishes through 'finish_save_all'.
+    /// Save All (plan section 3.3 step 4): save every dirty target off-thread (a picker per
+    /// untitled tab, legacy parity), then execute the close only when all complete clean. Any
+    /// failure keeps the dialog open with the error inline. The retained task applies each result
+    /// to its model (dirty clears only on save success - io.rs contract) and finishes through
+    /// 'finish_save_all'.
     pub(crate) fn confirm_save_all(&mut self, cx: &mut Context<Self>) {
         let Some(pending) = self.close_pending.as_mut() else {
             return;
@@ -1718,12 +1567,10 @@ impl AppShell {
         }));
     }
 
-    /// Save All completion: on full success execute the close
-    /// (window via 'ready_close' for the render-top pass, tabs
-    /// here); on any failure keep the dialog open with the
-    /// first error inline. Targets edited back to dirty while
-    /// saving keep the dialog in Confirming instead of closing
-    /// over fresh unsaved work.
+    /// Save All completion: on full success execute the close (window via 'ready_close' for the
+    /// render-top pass, tabs here); on any failure keep the dialog open with the first error
+    /// inline. Targets edited back to dirty while saving keep the dialog in Confirming instead of
+    /// closing over fresh unsaved work.
     fn finish_save_all(&mut self, failures: Vec<(SharedString, String)>, cx: &mut Context<Self>) {
         self._close_save_task = None;
         let Some(mut pending) = self.close_pending.take() else {
@@ -1794,9 +1641,8 @@ impl AppShell {
         }
     }
 
-    /// Execute a confirmed tab-scoped close (Save All clean or
-    /// Close Without Saving): remove exactly what the request
-    /// scoped, resolving selection like the clean paths do.
+    /// Execute a confirmed tab-scoped close (Save All clean or Close Without Saving): remove
+    /// exactly what the request scoped, resolving selection like the clean paths do.
     fn execute_tab_close(&mut self, request: close_guard::CloseRequest, cx: &mut Context<Self>) {
         match request {
             close_guard::CloseRequest::Tab(id) => {
@@ -1823,8 +1669,8 @@ impl AppShell {
         }
     }
 
-    /// Remove one tab now (no dirty check - the caller already
-    /// confirmed), falling selection like a clean close.
+    /// Remove one tab now (no dirty check - the caller already confirmed), falling selection like a
+    /// clean close.
     fn remove_document_tab_now(&mut self, id: DocumentTabId, cx: &mut Context<Self>) {
         let Some(ix) = self.document_tabs.iter().position(|tab| tab.id == id) else {
             return;
@@ -1836,11 +1682,9 @@ impl AppShell {
         cx.notify();
     }
 
-    /// One autosave tick (the retained loop's 5 s heartbeat,
-    /// plan section 6.3): write every due dirty tab off-thread,
-    /// and clear backups for tabs a manual save already cleaned
-    /// (io.rs saves detach, so the tick is where the legacy
-    /// 'clear on save' lands in the GPUI shell).
+    /// One autosave tick (the retained loop's 5 s heartbeat, plan section 6.3): write every due
+    /// dirty tab off-thread, and clear backups for tabs a manual save already cleaned (io.rs saves
+    /// detach, so the tick is where the legacy 'clear on save' lands in the GPUI shell).
     fn autosave_tick(&mut self, cx: &mut Context<Self>) {
         if !easyscanlate_settings::autosave_enabled() {
             return;
@@ -1921,10 +1765,9 @@ impl AppShell {
         }
     }
 
-    /// Autosave write completion: clear busy; on success stamp
-    /// the attempt time and mirror the legacy idle status (only
-    /// when the status line is empty or already an autosave
-    /// note); failures log only (legacy: never modal).
+    /// Autosave write completion: clear busy; on success stamp the attempt time and mirror the
+    /// legacy idle status (only when the status line is empty or already an autosave note);
+    /// failures log only (legacy: never modal).
     fn autosave_write_done(
         &mut self,
         id: DocumentTabId,
@@ -1954,11 +1797,9 @@ impl AppShell {
         }
     }
 
-    /// Launch post-load recovery checks for clean pathed tabs
-    /// not yet checked for their path (render-top pass; one
-    /// launch per load, guarded by 'autosave_checked_path' -
-    /// the pending-opens precedent). Results land in
-    /// 'autosave_check_done' off-thread.
+    /// Launch post-load recovery checks for clean pathed tabs not yet checked for their path
+    /// (render-top pass; one launch per load, guarded by 'autosave_checked_path' - the
+    /// pending-opens precedent). Results land in 'autosave_check_done' off-thread.
     fn process_autosave_checks(&mut self, cx: &mut Context<Self>) {
         if !easyscanlate_settings::autosave_enabled() {
             return;
@@ -1999,10 +1840,9 @@ impl AppShell {
         }
     }
 
-    /// Recovery check completion: prompt only when the tab
-    /// still exists and is clean (fresh load). One prompt at a
-    /// time; a pending close takes precedence (legacy), so a
-    /// found backup queues until both slots free.
+    /// Recovery check completion: prompt only when the tab still exists and is clean (fresh load).
+    /// One prompt at a time; a pending close takes precedence (legacy), so a found backup queues
+    /// until both slots free.
     fn autosave_check_done(
         &mut self,
         id: DocumentTabId,
@@ -2028,8 +1868,8 @@ impl AppShell {
         cx.notify();
     }
 
-    /// Drain one queued recovery find into the prompt slot
-    /// when both dialogs are free (render-top pass).
+    /// Drain one queued recovery find into the prompt slot when both dialogs are free (render-top
+    /// pass).
     fn process_autosave_found(&mut self, cx: &App) {
         if self.autosave_prompt.is_some() || self.close_pending.is_some() {
             return;
@@ -2048,10 +1888,9 @@ impl AppShell {
         }
     }
 
-    /// Load the prompted autosave (dialog Load / Enter): read
-    /// merges onto the tab's live images off-thread; success
-    /// swaps the project in dirty (files kept until the next
-    /// manual save - legacy), failure stays inline.
+    /// Load the prompted autosave (dialog Load / Enter): read merges onto the tab's live images
+    /// off-thread; success swaps the project in dirty (files kept until the next manual save -
+    /// legacy), failure stays inline.
     pub(crate) fn load_autosave(&mut self, cx: &mut Context<Self>) {
         let Some(prompt) = self.autosave_prompt.as_mut() else {
             return;
@@ -2167,8 +2006,8 @@ impl AppShell {
         cx.notify();
     }
 
-    /// Discard the prompted autosave (dialog Discard): delete
-    /// the dir off-thread and note it on the tab status.
+    /// Discard the prompted autosave (dialog Discard): delete the dir off-thread and note it on the
+    /// tab status.
     pub(crate) fn discard_autosave(&mut self, cx: &mut Context<Self>) {
         let Some(prompt) = self.autosave_prompt.take() else {
             return;
@@ -2194,9 +2033,8 @@ impl AppShell {
         cx.notify();
     }
 
-    /// Dismiss the autosave prompt without deleting (dialog
-    /// Later / Escape / overlay): the backup survives for the
-    /// next load's check.
+    /// Dismiss the autosave prompt without deleting (dialog Later / Escape / overlay): the backup
+    /// survives for the next load's check.
     pub(crate) fn dismiss_autosave_prompt(&mut self, cx: &mut Context<Self>) {
         let Some(prompt) = self.autosave_prompt.take() else {
             return;
@@ -2208,10 +2046,9 @@ impl AppShell {
         cx.notify();
     }
 
-    /// Open the close-confirm dialog now, while a Window is at
-    /// hand (guard callback, tab-bar listeners, shell actions).
-    /// No-op when nothing is pending or the dialog is already
-    /// open; an autosave prompt yields (close wins).
+    /// Open the close-confirm dialog now, while a Window is at hand (guard callback, tab-bar
+    /// listeners, shell actions). No-op when nothing is pending or the dialog is already open; an
+    /// autosave prompt yields (close wins).
     fn open_close_dialog_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_pending.is_none() {
             return;
@@ -2230,11 +2067,9 @@ impl AppShell {
         }
     }
 
-    /// Render-top dialog pass (P4-04): execute a staged window
-    /// close, close dialogs whose state cleared, drain queued
-    /// autosave finds, and open the autosave prompt when both
-    /// slots are free. The close dialog opens eagerly from the
-    /// Window-holding entry points (open_close_dialog_now);
+    /// Render-top dialog pass (P4-04): execute a staged window close, close dialogs whose state
+    /// cleared, drain queued autosave finds, and open the autosave prompt when both slots are free.
+    /// The close dialog opens eagerly from the Window-holding entry points (open_close_dialog_now);
     /// a pending close suppresses the autosave prompt here.
     fn process_dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(request) = self.ready_close.take() {
@@ -2325,9 +2160,8 @@ impl AppShell {
             .map(|tab| tab.id)
     }
 
-    /// Prune the pending close against the live tab list:
-    /// targets that vanished drop out, and an emptied request
-    /// clears (its open dialog closes at the render-top pass).
+    /// Prune the pending close against the live tab list: targets that vanished drop out, and an
+    /// emptied request clears (its open dialog closes at the render-top pass).
     fn clear_pending_close_if_gone(&mut self) {
         let Some(mut pending) = self.close_pending.take() else {
             return;
@@ -2339,11 +2173,9 @@ impl AppShell {
         }
     }
 
-    /// Re-resolve the retained active index after a removal:
-    /// the previously active tab keeps selection at its shifted
-    /// position; if it was removed, the tab that took its place
-    /// (or the new last tab) takes over; with no tabs left the
-    /// hosted view falls back to Home.
+    /// Re-resolve the retained active index after a removal: the previously active tab keeps
+    /// selection at its shifted position; if it was removed, the tab that took its place (or the
+    /// new last tab) takes over; with no tabs left the hosted view falls back to Home.
     fn resolve_active_after_removal(
         &mut self,
         active_before: Option<DocumentTabId>,
@@ -2366,9 +2198,8 @@ impl AppShell {
         self.active_document_ix = Some(ix);
     }
 
-    /// Process HomeEvent open requests deferred from the
-    /// subscription (which carries no Window): called at the
-    /// top of render, where editors can be built (P4-03).
+    /// Process HomeEvent open requests deferred from the subscription (which carries no Window):
+    /// called at the top of render, where editors can be built (P4-03).
     fn process_pending_open_paths(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending_open_paths.is_empty() {
             return;
@@ -2379,11 +2210,10 @@ impl AppShell {
         }
     }
 
-    /// Open a settings request raised from Home (which has no Window)
-    /// at render-top, where the Root dialog layer is reachable. A
-    /// manage-models request (RES-04) raises Settings first when it
-    /// is closed, then opens the retained Manage Models dialog as
-    /// its nested dialog, matching the Settings sidebar action.
+    /// Open a settings request raised from Home (which has no Window) at render-top, where the Root
+    /// dialog layer is reachable. A manage-models request (RES-04) raises Settings first when it is
+    /// closed, then opens the retained Manage Models dialog as its nested dialog, matching the
+    /// Settings sidebar action.
     fn process_pending_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending_settings_open {
             self.pending_settings_open = false;
@@ -2405,9 +2235,8 @@ impl AppShell {
         }
     }
 
-    /// Open the retained New Project dialog for HomeEvent::NewProject
-    /// at render-top (#251): refresh its duplicate-name and series
-    /// lists from the store first, then open with the sidebar button
+    /// Open the retained New Project dialog for HomeEvent::NewProject at render-top (#251): refresh
+    /// its duplicate-name and series lists from the store first, then open with the sidebar button
     /// as the invoking focus so Cancel restores it.
     fn process_pending_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.pending_new_project_open {
@@ -2430,12 +2259,10 @@ impl AppShell {
         NewProjectDialog::open(&dialog, Some(invoking_focus), window, cx);
     }
 
-    /// Consume dialog events staged by the subscription (#251): close
-    /// the dialog once a request or dropped project consumes it, and
-    /// start the next background create worker when idle. The worker's
-    /// blocking work (dimension probes + .mmtl write) runs on the
-    /// background executor; its result lands in
-    /// pending_created_projects for the render-top open.
+    /// Consume dialog events staged by the subscription (#251): close the dialog once a request or
+    /// dropped project consumes it, and start the next background create worker when idle. The
+    /// worker's blocking work (dimension probes + .mmtl write) runs on the background executor; its
+    /// result lands in pending_created_projects for the render-top open.
     fn process_new_project_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending_new_project_close {
             self.pending_new_project_close = false;
@@ -2461,10 +2288,9 @@ impl AppShell {
         }));
     }
 
-    /// Open finished project creations as document tabs (#251): the
-    /// save already wrote the .mmtl, so the normal loader / recents /
-    /// series bookkeeping owns the rest. Failures surface through the
-    /// Root notification layer and create no tab.
+    /// Open finished project creations as document tabs (#251): the save already wrote the .mmtl,
+    /// so the normal loader / recents / series bookkeeping owns the rest. Failures surface through
+    /// the Root notification layer and create no tab.
     fn process_created_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         while let Some(result) = self.pending_created_projects.pop() {
             match result {
@@ -2489,12 +2315,10 @@ impl AppShell {
         }
     }
 
-    /// Window activation for IPC forwards (P7-01): a secondary
-    /// launch (project or focus-only) brings the primary window
-    /// forward. Runs at render-top beside the pending-open
-    /// funnel, the first point holding the Window each frame;
-    /// the staged flag clears as it fires, so later frames are
-    /// untouched.
+    /// Window activation for IPC forwards (P7-01): a secondary launch (project or focus-only)
+    /// brings the primary window forward. Runs at render-top beside the pending-open funnel, the
+    /// first point holding the Window each frame; the staged flag clears as it fires, so later
+    /// frames are untouched.
     fn process_ipc_focus(&mut self, window: &mut Window) {
         if self.ipc_focus_requested {
             self.ipc_focus_requested = false;
@@ -2502,14 +2326,11 @@ impl AppShell {
         }
     }
 
-    /// Platform close decision (P4-04, plan section 3.3): invoked
-    /// by the 'on_window_should_close' callback for every platform
-    /// close request. Clean shells close; any dirty tab blocks
-    /// (returns false, which already cancelled the platform
-    /// close) into a Window close request - a newer window close
-    /// replaces a tab-scoped request so the dialog always names
-    /// every dirty tab. An autosave prompt yields to the close
-    /// (legacy: one prompt at a time, close wins).
+    /// Platform close decision (P4-04, plan section 3.3): invoked by the 'on_window_should_close'
+    /// callback for every platform close request. Clean shells close; any dirty tab blocks (returns
+    /// false, which already cancelled the platform close) into a Window close request - a newer
+    /// window close replaces a tab-scoped request so the dialog always names every dirty tab. An
+    /// autosave prompt yields to the close (legacy: one prompt at a time, close wins).
     pub(crate) fn on_should_close(&mut self, cx: &mut Context<Self>) -> bool {
         // Pending Styling edits must be visible to the guard
         // before it decides the window is clean (issue #309).
@@ -2530,10 +2351,9 @@ impl AppShell {
 
     /// Commit every tab editor's Styling working copy (issue
     /// #309) before a close decision or a shell-owned save
-    /// snapshot. The panel's own commit points are selection
-    /// changes and preset applies, so an edit made while the
-    /// selection held still must be flushed here or it never
-    /// reaches the model the save/guard reads.
+    /// snapshot. The panel's own commit points are selection changes and preset applies, so an edit
+    /// made while the selection held still must be flushed here or it never reaches the model the
+    /// save/guard reads.
     fn commit_styling_edits(&self, cx: &mut Context<Self>) {
         for tab in &self.document_tabs {
             tab.editor.update(cx, |editor, cx| {
@@ -2551,10 +2371,9 @@ impl AppShell {
             .collect()
     }
 
-    /// Record a blocked close (plan section 3.3): snapshot the
-    /// dirty targets' titles for the dialog, replace any
-    /// earlier pending request, and notify (the render-top
-    /// pass opens the dialog where a Window is at hand).
+    /// Record a blocked close (plan section 3.3): snapshot the dirty targets' titles for the
+    /// dialog, replace any earlier pending request, and notify (the render-top pass opens the
+    /// dialog where a Window is at hand).
     fn begin_close_request(&mut self, request: close_guard::CloseRequest, cx: &mut Context<Self>) {
         let targets = request
             .dirty_ids()
@@ -2570,21 +2389,17 @@ impl AppShell {
         cx.notify();
     }
 
-    /// Custom title bar (title_bar.rs): the kit TitleBar owns dragging
-    /// and the caption buttons; the shell supplies the retained title,
-    /// the Settings button's tracked focus handle, and its open
-    /// handler (P3-06). This is the only chrome path - the window was
-    /// opened with TitleBar::window_options(), so no native title bar
-    /// exists behind it (ADR-0001 P0-02/D8).
+    /// Custom title bar (title_bar.rs): the kit TitleBar owns dragging and the caption buttons; the
+    /// shell supplies the retained title, the Settings button's tracked focus handle, and its open
+    /// handler (P3-06). This is the only chrome path - the window was opened with
+    /// TitleBar::window_options(), so no native title bar exists behind it (ADR-0001 P0-02/D8).
     ///
-    /// Onboarding gate chrome (ON-02, #348; SH-09, #330): the legacy
-    /// frame was called without title content while setup was
-    /// mandatory (`src/app/view.rs:16-20`), so the tab strip
-    /// disappeared while the title bar itself stayed. The strip
-    /// renders only when the gate hosts a non-onboarding view; the
-    /// fake test-ui tab bypasses the gate and keeps it. The Settings
-    /// gear sits at the end of the strip row, so it hides with the
-    /// strip instead of staying as the only content.
+    /// Onboarding gate chrome (ON-02, #348; SH-09, #330): the legacy frame was called without title
+    /// content while setup was mandatory (`src/app/view.rs:16-20`), so the tab strip disappeared
+    /// while the title bar itself stayed. The strip renders only when the gate hosts a
+    /// non-onboarding view; the fake test-ui tab bypasses the gate and keeps it. The Settings gear
+    /// sits at the end of the strip row, so it hides with the strip instead of staying as the only
+    /// content.
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let strip_visible = self.is_tab_strip_visible();
         let mut title_bar = ShellTitleBar::new(self.settings_focus.clone())
@@ -2598,19 +2413,16 @@ impl AppShell {
         title_bar
     }
 
-    /// Whether the title-bar tab strip is visible. The onboarding
-    /// gate is blocking (see `render_title_bar`); test-ui bypasses
-    /// the gate, so the fake tab keeps the full chrome.
+    /// Whether the title-bar tab strip is visible. The onboarding gate is blocking (see
+    /// `render_title_bar`); test-ui bypasses the gate, so the fake tab keeps the full chrome.
     fn is_tab_strip_visible(&self) -> bool {
         self.is_test_ui() || self.gated_active_view() != ActiveView::Onboarding
     }
 
-    /// Project-open splash state (SH-01, #323): the active editor
-    /// tab's in-flight load as the (status, generation) pair the
-    /// splash renders, or None when no editor load is running.
-    /// Iced gated the splash on the active non-Home tab's own
-    /// loading flag, so switching Home hides it without cancelling
-    /// the load.
+    /// Project-open splash state (SH-01, #323): the active editor tab's in-flight load as the
+    /// (status, generation) pair the splash renders, or None when no editor load is running. Iced
+    /// gated the splash on the active non-Home tab's own loading flag, so switching Home hides it
+    /// without cancelling the load.
     fn open_splash(&self, cx: &App) -> Option<(SharedString, u64)> {
         if self.gated_active_view() != ActiveView::Editor {
             return None;
@@ -2623,12 +2435,10 @@ impl AppShell {
         Some((model.status().clone(), model.load_generation()))
     }
 
-    /// Raster-export progress state (SH-02, #324): the active editor
-    /// tab's in-flight manual export counters and destination, or
-    /// None when nothing is exporting. Iced gated its overlay on the
-    /// active non-Home tab's own `exporting` flag (loading took
-    /// precedence), so switching to Home hides the card without
-    /// cancelling the run.
+    /// Raster-export progress state (SH-02, #324): the active editor tab's in-flight manual export
+    /// counters and destination, or None when nothing is exporting. Iced gated its overlay on the
+    /// active non-Home tab's own `exporting` flag (loading took precedence), so switching to Home
+    /// hides the card without cancelling the run.
     fn export_overlay(&self, cx: &App) -> Option<ExportOverlayState> {
         if self.gated_active_view() != ActiveView::Editor {
             return None;
@@ -2636,18 +2446,14 @@ impl AppShell {
         self.active_project_editor().read(cx).export_overlay(cx)
     }
 
-    /// Open the settings dialog through the window's Root layer
-    /// (P3-06, #109), with the title-bar Settings button as the
-    /// invoking control whose focus is restored on close. The
-    /// dialog entity is retained by the shell; opening while it
-    /// is already open is a no-op in SettingsView::open.
+    /// Open the settings dialog through the window's Root layer (P3-06, #109), with the title-bar
+    /// Settings button as the invoking control whose focus is restored on close. The dialog entity
+    /// is retained by the shell; opening while it is already open is a no-op in SettingsView::open.
     ///
-    /// The Project tab (#261) is bound to the hosted editor's
-    /// model; no project is passed while Home (or the onboarding
-    /// gate) is the active view, so the tab renders its empty
-    /// state instead of the boot editor's model. The Advanced
-    /// tab's translation transfer card (#282) receives the same
-    /// active model through its own set_project seam.
+    /// The Project tab (#261) is bound to the hosted editor's model; no project is passed while
+    /// Home (or the onboarding gate) is the active view, so the tab renders its empty state instead
+    /// of the boot editor's model. The Advanced tab's translation transfer card (#282) receives the
+    /// same active model through its own set_project seam.
     fn open_settings(&self, window: &mut Window, cx: &mut App) {
         // Hand the Advanced tab's translation transfer card the
         // active project model (the settings shell owns none of
@@ -2672,13 +2478,11 @@ impl AppShell {
         );
     }
 
-    /// Document tab bar chrome (tab_bar.rs): a distinct Home entry
-    /// plus the document chip strip with overflow handling (P4-03).
-    /// Controlled: the shell passes live tab snapshots (title +
-    /// dirty from each tab model) and its selection in, and
-    /// applies click and close requests through
-    /// select_document_tab / close_document_tab /
-    /// close_other_document_tabs / close_all_document_tabs.
+    /// Document tab bar chrome (tab_bar.rs): a distinct Home entry plus the document chip strip
+    /// with overflow handling (P4-03). Controlled: the shell passes live tab snapshots (title +
+    /// dirty from each tab model) and its selection in, and applies click and close requests
+    /// through select_document_tab / close_document_tab / close_other_document_tabs /
+    /// close_all_document_tabs.
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         ShellTabBar::new(self.tab_selection(), self.tab_bar_scroll.clone())
             .tabs(self.document_tab_snapshots(cx))
@@ -2705,15 +2509,12 @@ impl AppShell {
             }))
     }
 
-    /// Render dispatch to the feature views. No feature logic
-    /// beyond composition lives here. Onboarding/Editor dispatch goes
-    /// through the onboarding gate (see module docs): Home mounts
-    /// the retained HomeView entity (P3-01), Onboarding the retained
-    /// OnboardingView wizard (P3-15), and Editor mounts the active document tab
-    /// editor (P4-03), falling back to the boot ProjectEditor
-    /// (P4-01) before any document opens. Arms unify as
-    /// AnyElement because each hosted view
-    /// is a distinct type.
+    /// Render dispatch to the feature views. No feature logic beyond composition lives here.
+    /// Onboarding/Editor dispatch goes through the onboarding gate (see module docs): Home mounts
+    /// the retained HomeView entity (P3-01), Onboarding the retained OnboardingView wizard (P3-15),
+    /// and Editor mounts the active document tab editor (P4-03), falling back to the boot
+    /// ProjectEditor (P4-01) before any document opens. Arms unify as AnyElement because each
+    /// hosted view is a distinct type.
     fn render_active_view(&self, _cx: &mut Context<Self>) -> AnyElement {
         // test-ui (#94): the fake tab bypasses the onboarding
         // gate entirely, mirroring the legacy test-ui boot.
@@ -2895,12 +2696,10 @@ mod tests {
         }
     }
 
-    /// Onboarding gate, both stored states (issue #93 acceptance):
-    /// incomplete blocks every raw view onto Onboarding; complete
-    /// falls a raw Onboarding through to Home and passes the rest.
-    /// Pure mapping only - tests must not write the shared settings
-    /// store (process-global, persists to disk; see settings_observer
-    /// tests), so the flag/version pair is fed directly.
+    /// Onboarding gate, both stored states (issue #93 acceptance): incomplete blocks every raw view
+    /// onto Onboarding; complete falls a raw Onboarding through to Home and passes the rest. Pure
+    /// mapping only - tests must not write the shared settings store (process-global, persists to
+    /// disk; see settings_observer tests), so the flag/version pair is fed directly.
     #[test]
     fn onboarding_gate_switches_on_stored_flag() {
         for view in ActiveView::ALL {
@@ -2925,11 +2724,10 @@ mod tests {
         assert!(!is_onboarding_completed(false, current));
     }
 
-    /// Active-view switching through the shell method: starts on
-    /// Onboarding, each real switch notifies observers exactly once, a
-    /// same-view switch notifies zero times, every state renders, and the
-    /// registered close guard stub is invoked by a platform close request
-    /// and allows it.
+    /// Active-view switching through the shell method: starts on Onboarding, each real switch
+    /// notifies observers exactly once, a same-view switch notifies zero times, every state
+    /// renders, and the registered close guard stub is invoked by a platform close request and
+    /// allows it.
     #[gpui_kit::test]
     fn active_view_switching_notifies_once_per_change(cx: &mut TestAppContext) {
         // Production init sequence first (kit init + settings + theme sync
@@ -2989,11 +2787,9 @@ mod tests {
         assert!(cx.simulate_close(), "close guard stub must allow close");
     }
 
-    /// Home OpenProject wiring (P4-01): opening an existing
-    /// project from Home records the path, switches the raw
-    /// view to Editor, and the retained editor entity is the
-    /// same one the shell built at startup. Loading the
-    /// project into the editor is P4-02.
+    /// Home OpenProject wiring (P4-01): opening an existing project from Home records the path,
+    /// switches the raw view to Editor, and the retained editor entity is the same one the shell
+    /// built at startup. Loading the project into the editor is P4-02.
     #[gpui_kit::test]
     fn home_open_project_switches_to_editor(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -3029,11 +2825,10 @@ mod tests {
         let _ = std::fs::remove_dir(&dir);
     }
 
-    /// Project-open splash (SH-01 / #323): an unresolved `.mmtl` load
-    /// blocks the editor with the legacy card instead of exposing the
-    /// empty project. The title strip stays interactive (only the
-    /// content area occludes), Home hides the splash without
-    /// cancelling the load, and the resolved load unmounts it.
+    /// Project-open splash (SH-01 / #323): an unresolved `.mmtl` load blocks the editor with the
+    /// legacy card instead of exposing the empty project. The title strip stays interactive (only
+    /// the content area occludes), Home hides the splash without cancelling the load, and the
+    /// resolved load unmounts it.
     #[gpui_kit::test]
     fn open_splash_covers_the_editor_until_the_load_resolves(cx: &mut TestAppContext) {
         use gpui_kit::component::TITLE_BAR_HEIGHT;
@@ -3140,10 +2935,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Raster-export overlay (SH-02 / #324): while the active tab's
-    /// manual export runs, the shell draws the legacy card (status,
-    /// percent, folder, Cancel) over a blocking scrim. Cancel stops the
-    /// run, unmounts the card and reports the legacy status line.
+    /// Raster-export overlay (SH-02 / #324): while the active tab's manual export runs, the shell
+    /// draws the legacy card (status, percent, folder, Cancel) over a blocking scrim. Cancel stops
+    /// the run, unmounts the card and reports the legacy status line.
     #[gpui_kit::test]
     fn export_overlay_draws_progress_and_cancel_stops_the_run(cx: &mut TestAppContext) {
         use gpui_kit::{Modifiers, MouseButton};
@@ -3250,9 +3044,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Issue #252 acceptance: an Open Project picker result from Home
-    /// routes through the shell's `open_document_path` as a new
-    /// document tab, and an existing dirty tab keeps its identity,
+    /// Issue #252 acceptance: an Open Project picker result from Home routes through the shell's
+    /// `open_document_path` as a new document tab, and an existing dirty tab keeps its identity,
     /// model, and dirty state.
     #[gpui_kit::test]
     fn home_open_project_pick_opens_new_tab_and_keeps_dirty_tab(cx: &mut TestAppContext) {
@@ -3319,9 +3112,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// HM-01 (#333): a Home Series change retags the matching open
-    /// document tab model (dirty and unsaved) instead of writing the
-    /// file underneath the editor.
+    /// HM-01 (#333): a Home Series change retags the matching open document tab model (dirty and
+    /// unsaved) instead of writing the file underneath the editor.
     #[gpui_kit::test]
     fn home_series_change_retags_an_open_document_tab(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -3364,8 +3156,8 @@ mod tests {
         );
     }
 
-    /// HM-01 (#333): with no matching tab, the shell persists the tag
-    /// into the closed project's `.mmtl` on the background executor.
+    /// HM-01 (#333): with no matching tab, the shell persists the tag into the closed project's
+    /// `.mmtl` on the background executor.
     #[gpui_kit::test]
     fn home_series_change_persists_to_a_closed_project(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -3410,10 +3202,9 @@ mod tests {
 
     /// Open Project never replaces the active model (issue
     /// #253): with tab A dirty, the Ctrl+O path (the editor
-    /// picker continuation requesting tab B) opens B alongside
-    /// A; A keeps its stable id, dirty flag, and content.
-    /// Picking A again dedups to its existing tab instead of
-    /// reloading over the edit.
+    /// picker continuation requesting tab B) opens B alongside A; A keeps its stable id, dirty
+    /// flag, and content. Picking A again dedups to its existing tab instead of reloading over the
+    /// edit.
     #[gpui_kit::test]
     fn open_project_request_opens_new_tab_and_keeps_dirty_tab(cx: &mut TestAppContext) {
         use super::tab_bar::DocumentTabId;
@@ -3519,11 +3310,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The shell owns the one services bundle: a bundle cloned out
-    /// of the shell shares its settings and translation-session
-    /// entities, and a replacement through the clone is visible
-    /// through the shell's own handles (features clone from here
-    /// instead of constructing their own services).
+    /// The shell owns the one services bundle: a bundle cloned out of the shell shares its settings
+    /// and translation-session entities, and a replacement through the clone is visible through the
+    /// shell's own handles (features clone from here instead of constructing their own services).
     #[gpui_kit::test]
     fn shell_owns_the_one_services_bundle(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -3569,20 +3358,14 @@ mod tests {
 
     /// Visual/interaction test for the shell chrome (issues
     /// #90/#122): the custom title bar content is drawn at the
-    /// top, the tab row below it renders the Home entry plus one
-    /// chip per open document, clicking a document tab
-    /// selects it, clicking Home selects Home, the close button
-    /// removes a clean tab, a dirty model edit shows the dirty
-    /// dot, the Ctrl-key actions dispatch through the shell
-    /// focus path, and at a narrow window width the Home entry
-    /// stays in the window while tab widths stay capped
-    /// (overflow handling). Tab selection is asserted through
-    /// the onboarding gate (P1-08: selection derives from the
-    /// gated view, and tests never write the shared settings
-    /// store), alongside the store-independent raw view and
-    /// retained active document index the clicks actually move.
-    /// Caption-button behavior itself is the kit TitleBar own
-    /// tested contract.
+    /// top, the tab row below it renders the Home entry plus one chip per open document, clicking a
+    /// document tab selects it, clicking Home selects Home, the close button removes a clean tab, a
+    /// dirty model edit shows the dirty dot, the Ctrl-key actions dispatch through the shell focus
+    /// path, and at a narrow window width the Home entry stays in the window while tab widths stay
+    /// capped (overflow handling). Tab selection is asserted through the onboarding gate (P1-08:
+    /// selection derives from the gated view, and tests never write the shared settings store),
+    /// alongside the store-independent raw view and retained active document index the clicks
+    /// actually move. Caption-button behavior itself is the kit TitleBar own tested contract.
     #[gpui_kit::test]
     fn chrome_renders_and_selects_home_and_document_tabs(cx: &mut TestAppContext) {
         use gpui_kit::component::TITLE_BAR_HEIGHT;
@@ -3847,11 +3630,10 @@ mod tests {
         );
     }
 
-    /// SH-04 / #325: document tabs are the legacy 160x24 chips, not
-    /// kit folder tabs. The inactive chips stay transparent over the
-    /// strip, the selected chip paints the 0.70 panel fill with a
-    /// top-only 6px radius, and every chip keeps the fixed legacy
-    /// width instead of shrinking to its label.
+    /// SH-04 / #325: document tabs are the legacy 160x24 chips, not kit folder tabs. The inactive
+    /// chips stay transparent over the strip, the selected chip paints the 0.70 panel fill with a
+    /// top-only 6px radius, and every chip keeps the fixed legacy width instead of shrinking to its
+    /// label.
     #[gpui_kit::test]
     fn document_tab_chips_use_the_iced_geometry(cx: &mut TestAppContext) {
         use gpui_kit::{Background, px, size};
@@ -3938,13 +3720,11 @@ mod tests {
         );
     }
 
-    /// SH-05 / #326: the title/tab strip is transparent over the
-    /// aurora. Iced used a transparent palette with the aurora stacked
-    /// under the 32px title bar; the kit TitleBar painted an opaque
-    /// title-bar gradient and a 1px bottom border, flattening the top
-    /// 34px. The bar clears both chrome fills the way the editor dock
-    /// skin clears its frames, so no bar-wide opaque fill covers the
-    /// strip and the aurora backdrop shows behind the tabs.
+    /// SH-05 / #326: the title/tab strip is transparent over the aurora. Iced used a transparent
+    /// palette with the aurora stacked under the 32px title bar; the kit TitleBar painted an opaque
+    /// title-bar gradient and a 1px bottom border, flattening the top 34px. The bar clears both
+    /// chrome fills the way the editor dock skin clears its frames, so no bar-wide opaque fill
+    /// covers the strip and the aurora backdrop shows behind the tabs.
     #[gpui_kit::test]
     fn title_strip_is_transparent_over_the_aurora(cx: &mut TestAppContext) {
         use gpui_kit::component::TITLE_BAR_HEIGHT;
@@ -3980,9 +3760,8 @@ mod tests {
         );
     }
 
-    /// SH-03 / #440: the tab-bar overflow menu names document tabs
-    /// with their titles. The menu lists the shell's snapshots; the
-    /// kit label-based menu used to read an unset `Tab.label` and
+    /// SH-03 / #440: the tab-bar overflow menu names document tabs with their titles. The menu
+    /// lists the shell's snapshots; the kit label-based menu used to read an unset `Tab.label` and
     /// render "Unnamed" for every document entry.
     #[gpui_kit::test]
     fn document_tab_overflow_menu_uses_the_document_title(cx: &mut TestAppContext) {
@@ -4049,11 +3828,10 @@ mod tests {
         );
     }
 
-    /// ON-02 / #348 and SH-09 / #330: while setup is mandatory the
-    /// gate hosts the wizard without the title-bar tab strip or its
-    /// Settings gear, matching the legacy frame call that passed no
-    /// title content (`src/app/view.rs:16-20`). Only the title bar
-    /// itself stays, and completing setup brings the full chrome back.
+    /// ON-02 / #348 and SH-09 / #330: while setup is mandatory the gate hosts the wizard without
+    /// the title-bar tab strip or its Settings gear, matching the legacy frame call that passed no
+    /// title content (`src/app/view.rs:16-20`). Only the title bar itself stays, and completing
+    /// setup brings the full chrome back.
     #[gpui_kit::test]
     fn onboarding_gate_hides_tab_strip_and_settings_gear(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -4114,10 +3892,9 @@ mod tests {
         );
     }
 
-    /// Bounds lookup for a formatted document tab selector:
-    /// debug_bounds takes a static str while tab selectors are
-    /// formatted from stable ids, so the (test-only, handful of)
-    /// formatted strings are leaked for the lookup.
+    /// Bounds lookup for a formatted document tab selector: debug_bounds takes a static str while
+    /// tab selectors are formatted from stable ids, so the (test-only, handful of) formatted
+    /// strings are leaked for the lookup.
     fn selector_bounds(
         cx: &mut gpui_kit::VisualTestContext,
         selector: String,
@@ -4125,13 +3902,11 @@ mod tests {
         cx.debug_bounds(Box::leak(selector.into_boxed_str()))
     }
 
-    /// Create one document tab through the NewTab action (the
-    /// Ctrl+T path), rendering afterwards so its editor mounts.
-    /// Open the shell in a real kit window (Root present) for
-    /// dialog-opening flows (P4-04): add_window_view windows
-    /// have no Root layer, so open_dialog panics there
-    /// (gpui-component root.rs). Returns the visual context
-    /// plus the shell entity (settings-dialog test precedent).
+    /// Create one document tab through the NewTab action (the Ctrl+T path), rendering afterwards so
+    /// its editor mounts. Open the shell in a real kit window (Root present) for dialog-opening
+    /// flows (P4-04): add_window_view windows have no Root layer, so open_dialog panics there
+    /// (gpui-component root.rs). Returns the visual context plus the shell entity (settings-dialog
+    /// test precedent).
     fn open_shell_window(
         cx: &mut TestAppContext,
     ) -> (gpui_kit::VisualTestContext, gpui_kit::Entity<AppShell>) {
@@ -4162,8 +3937,8 @@ mod tests {
         (VisualTestContext::from_window(handle, cx), shell)
     }
 
-    /// Draw a just-opened dialog's entrance to rest so its painted
-    /// bounds and accessibility registration are stable (DL-02/DL-03).
+    /// Draw a just-opened dialog's entrance to rest so its painted bounds and accessibility
+    /// registration are stable (DL-02/DL-03).
     fn settle_dialog(vcx: &mut gpui_kit::VisualTestContext, cx: &mut TestAppContext) {
         vcx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
@@ -4175,9 +3950,8 @@ mod tests {
         cx.run_until_parked();
     }
 
-    /// Labels of the dialogs registered in the last painted frame;
-    /// the dialog builder stores its plain-text title there
-    /// (gpui-component dialog.rs accessible_title).
+    /// Labels of the dialogs registered in the last painted frame; the dialog builder stores its
+    /// plain-text title there (gpui-component dialog.rs accessible_title).
     fn dialog_labels(vcx: &mut gpui_kit::VisualTestContext) -> Vec<String> {
         vcx.update(|window, _cx| {
             gpui_kit::base::test_support::snapshots(window)
@@ -4197,8 +3971,8 @@ mod tests {
         cx.update(|window, cx| window.render_frame(cx));
     }
 
-    /// Mark a tab model dirty through the one wrapper path that
-    /// flips the dirty flag on a model event (set_series).
+    /// Mark a tab model dirty through the one wrapper path that flips the dirty flag on a model
+    /// event (set_series).
     fn mark_document_dirty(
         model: &gpui_kit::Entity<crate::features::project::model::ProjectModel>,
         cx: &mut gpui_kit::VisualTestContext,
@@ -4209,12 +3983,10 @@ mod tests {
         cx.run_until_parked();
     }
 
-    /// Topmost non-transparent fill painted exactly over 'bounds'.
-    /// Kit buttons paint their variant background on the root quad,
-    /// and painted quads stay unclipped in scaled pixels, so a
-    /// dialog choice's fill can be asserted without rasterizing
-    /// the frame. The dialog scrim spans the window and never
-    /// matches an individual button's bounds.
+    /// Topmost non-transparent fill painted exactly over 'bounds'. Kit buttons paint their variant
+    /// background on the root quad, and painted quads stay unclipped in scaled pixels, so a dialog
+    /// choice's fill can be asserted without rasterizing the frame. The dialog scrim spans the
+    /// window and never matches an individual button's bounds.
     fn painted_button_fill(
         cx: &mut gpui_kit::VisualTestContext,
         bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
@@ -4231,12 +4003,10 @@ mod tests {
         })
     }
 
-    /// Document tab close actions (P4-03, #122): the tab-bar
-    /// close button, context menu, and keyboard actions land on
-    /// the shell close methods - clean tabs remove immediately
-    /// with selection falling to the tab that took their place,
-    /// Close Others keeps only its tab, and any dirty target
-    /// blocks the whole operation into close_pending (P4-04
+    /// Document tab close actions (P4-03, #122): the tab-bar close button, context menu, and
+    /// keyboard actions land on the shell close methods - clean tabs remove immediately with
+    /// selection falling to the tab that took their place, Close Others keeps only its tab, and any
+    /// dirty target blocks the whole operation into close_pending (P4-04
     /// #123) instead of dropping unsaved work.
     #[gpui_kit::test]
     fn document_tab_close_actions_dispatch_shell_methods(cx: &mut TestAppContext) {
@@ -4388,13 +4158,10 @@ mod tests {
         );
     }
 
-    /// Overflow with many tabs (P4-03 acceptance): at the
-    /// default width every created tab is drawn under its
-    /// stable id; at a narrow width the chip strip keeps the
-    /// fixed chip widths scrollable (the overflow menu and
-    /// truncation configured in tab_bar.rs) instead of clipping
-    /// tabs at the window edge, and the Home entry stays inside
-    /// the window.
+    /// Overflow with many tabs (P4-03 acceptance): at the default width every created tab is drawn
+    /// under its stable id; at a narrow width the chip strip keeps the fixed chip widths scrollable
+    /// (the overflow menu and truncation configured in tab_bar.rs) instead of clipping tabs at the
+    /// window edge, and the Home entry stays inside the window.
     #[gpui_kit::test]
     fn many_document_tabs_render_and_cap_at_narrow_width(cx: &mut TestAppContext) {
         use gpui_kit::{px, size};
@@ -4448,24 +4215,21 @@ mod tests {
         );
     }
 
-    /// Settings dialog from the shell (P3-06, #109): clicking the
-    /// title-bar Settings button opens the Root-hosted settings
-    /// dialog with the search input focused; closing it through
-    /// the entity returns focus to the Settings button.
+    /// Settings dialog from the shell (P3-06, #109): clicking the title-bar Settings button opens
+    /// the Root-hosted settings dialog with the search input focused; closing it through the entity
+    /// returns focus to the Settings button.
     ///
-    /// Uses a real open_window (NewProjectDialog root-test
-    /// precedent): add_window_view does not install the
-    /// component Root entity the dialog layer looks up, so
-    /// window.open_dialog would panic there (gpui-component
-    /// root.rs: "component window state is missing").
+    /// Uses a real open_window (NewProjectDialog root-test precedent): add_window_view does not
+    /// install the component Root entity the dialog layer looks up, so window.open_dialog would
+    /// panic there (gpui-component root.rs: "component window state is missing").
     #[gpui_kit::test]
     fn settings_button_opens_dialog_and_close_restores_focus(cx: &mut TestAppContext) {
         use gpui_kit::AppContext as _;
         use gpui_kit::Focusable as _;
         use gpui_kit::{Modifiers, MouseButton, VisualTestContext, WindowOptions};
 
-        /// The output of a task the test has already run to
-        /// completion (same helper shape as the dialog tests).
+        /// The output of a task the test has already run to completion (same helper shape as the
+        /// dialog tests).
         fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
             use std::future::Future as _;
             let mut task = std::pin::pin!(task);
@@ -4536,12 +4300,10 @@ mod tests {
     }
 
     /// #308 acceptance: opening a project is the Settings
-    /// dialog's production close path. The dialog closes before
-    /// the document tab opens, so a request that arrives while
-    /// Settings is up (Home picker, Ctrl+O, drag-drop, or a
-    /// forwarded CLI launch) never leaves the modal stacked over
-    /// the project it hides, and the close still restores focus
-    /// to the title-bar Settings button.
+    /// dialog's production close path. The dialog closes before the document tab opens, so a
+    /// request that arrives while Settings is up (Home picker, Ctrl+O, drag-drop, or a forwarded
+    /// CLI launch) never leaves the modal stacked over the project it hides, and the close still
+    /// restores focus to the title-bar Settings button.
     #[gpui_kit::test]
     fn opening_a_project_closes_settings_and_restores_focus(cx: &mut TestAppContext) {
         use gpui_kit::Focusable as _;
@@ -4619,9 +4381,8 @@ mod tests {
     }
 
     /// #262: opening Settings hands the Advanced tab's
-    /// translation transfer card the active document project,
-    /// so its export/import actions always act on the project
-    /// the editor is showing (Home/Onboarding pass None).
+    /// translation transfer card the active document project, so its export/import actions always
+    /// act on the project the editor is showing (Home/Onboarding pass None).
     #[gpui_kit::test]
     fn settings_open_wires_the_active_project_into_the_advanced_tab(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -4652,9 +4413,8 @@ mod tests {
         );
     }
 
-    /// Acceptance (RES-03, #448): an editor command that names the
-    /// Translation tab opens the retained dialog there, so the
-    /// not-connected translate bar's gear jumps straight to the
+    /// Acceptance (RES-03, #448): an editor command that names the Translation tab opens the
+    /// retained dialog there, so the not-connected translate bar's gear jumps straight to the
     /// connection controls instead of dead-ending.
     #[gpui_kit::test]
     fn translation_settings_request_opens_settings_on_that_tab(cx: &mut TestAppContext) {
@@ -4690,11 +4450,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (RES-04, #449): the translate bar's model
-    /// dropdown footer reports the manage-models intent; the
-    /// shell raises the retained Settings dialog below the
-    /// retained Manage Models dialog instead of dropping the
-    /// footer action.
+    /// Acceptance (RES-04, #449): the translate bar's model dropdown footer reports the
+    /// manage-models intent; the shell raises the retained Settings dialog below the retained
+    /// Manage Models dialog instead of dropping the footer action.
     #[gpui_kit::test]
     fn manage_models_request_opens_settings_and_the_nested_dialog(cx: &mut TestAppContext) {
         use crate::features::project::panels::results::ResultsPanelEvent;
@@ -4726,11 +4484,10 @@ mod tests {
         );
     }
 
-    /// DL-06 (#431): the update popup follows the Iced
-    /// `update_popup::should_show` precedence over modals. Settings
-    /// (including Manage Models nested above it) and the New Project
-    /// dialog suppress it; the pending request surfaces again once
-    /// the modal closes instead of stacking over it or being lost.
+    /// DL-06 (#431): the update popup follows the Iced `update_popup::should_show` precedence over
+    /// modals. Settings (including Manage Models nested above it) and the New Project dialog
+    /// suppress it; the pending request surfaces again once the modal closes instead of stacking
+    /// over it or being lost.
     #[gpui_kit::test]
     fn update_popup_waits_for_settings_and_new_project(cx: &mut TestAppContext) {
         use gpui_kit::{Modifiers, MouseButton};
@@ -4858,9 +4615,8 @@ mod tests {
         );
     }
 
-    /// DL-06 (#431): a loading project suppresses the popup the same
-    /// way Iced gated on the active tab's `loading` flag; the opening
-    /// splash, not the update card, owns the frame.
+    /// DL-06 (#431): a loading project suppresses the popup the same way Iced gated on the active
+    /// tab's `loading` flag; the opening splash, not the update card, owns the frame.
     #[gpui_kit::test]
     fn update_popup_waits_for_a_loading_project(cx: &mut TestAppContext) {
         use crate::platform::updater::UpdateDescriptor;
@@ -4916,9 +4672,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// DL-06 (#431): an in-flight export suppresses the popup (Iced
-    /// gated `is_exporting` on `!is_loading`); the export card keeps
-    /// the frame.
+    /// DL-06 (#431): an in-flight export suppresses the popup (Iced gated `is_exporting` on
+    /// `!is_loading`); the export card keeps the frame.
     #[gpui_kit::test]
     fn update_popup_waits_for_an_export(cx: &mut TestAppContext) {
         use crate::platform::updater::UpdateDescriptor;
@@ -4984,11 +4739,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Window close guard (P4-04, #123, plan section 3.3): a
-    /// dirty window close blocks (simulate_close false) into a
-    /// Window request naming the tab; Cancel clears it without
-    /// touching the tab; a dirty per-tab close reuses the same
-    /// machine and Close Without Saving removes the tab.
+    /// Window close guard (P4-04, #123, plan section 3.3): a dirty window close blocks
+    /// (simulate_close false) into a Window request naming the tab; Cancel clears it without
+    /// touching the tab; a dirty per-tab close reuses the same machine and Close Without Saving
+    /// removes the tab.
     #[gpui_kit::test]
     fn window_close_guard_blocks_dirty_cancel_and_discard(cx: &mut TestAppContext) {
         use super::tab_bar::DocumentTabId;
@@ -5056,11 +4810,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Acceptance (#309): a Styling edit that never changed the
-    /// selection leaves the model clean until commit, but the
-    /// close guard still blocks the close - the tab is dirty
-    /// through the editor's pending-edit seam, and the guard's
-    /// commit keeps the edit instead of dropping it.
+    /// Acceptance (#309): a Styling edit that never changed the selection leaves the model clean
+    /// until commit, but the close guard still blocks the close - the tab is dirty through the
+    /// editor's pending-edit seam, and the guard's commit keeps the edit instead of dropping it.
     #[gpui_kit::test]
     fn close_guard_blocks_on_uncommitted_styling_edits(cx: &mut TestAppContext) {
         use easyscanlate_model::{EntrySource, NewEntry, Quad};
@@ -5134,9 +4886,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Save All (P4-04): a dirty titled tab saves off-thread,
-    /// dirty clears only on success, the file lands on disk,
-    /// and the blocked per-tab close then executes.
+    /// Save All (P4-04): a dirty titled tab saves off-thread, dirty clears only on success, the
+    /// file lands on disk, and the blocked per-tab close then executes.
     #[gpui_kit::test]
     fn save_all_saves_dirty_tab_then_executes_close(cx: &mut TestAppContext) {
         use super::tab_bar::DocumentTabId;
@@ -5179,9 +4930,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Save All failure (P4-04): the tab stays open and dirty,
-    /// the request stays pending in Failed phase with the error
-    /// inline (dialog state), ready to retry or discard.
+    /// Save All failure (P4-04): the tab stays open and dirty, the request stays pending in Failed
+    /// phase with the error inline (dialog state), ready to retry or discard.
     #[gpui_kit::test]
     fn save_all_failure_keeps_tab_and_failed_phase(cx: &mut TestAppContext) {
         use super::close_guard::ClosePhase;
@@ -5232,10 +4982,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Acceptance (P7-09, #260): a failed Save All keeps the
-    /// close dialog in Failed phase inline *and* raises the
-    /// platform error dialog (Copy details / Retry / OK) on the
-    /// active window; OK returns to the still-open close dialog.
+    /// Acceptance (P7-09, #260): a failed Save All keeps the close dialog in Failed phase inline
+    /// *and* raises the platform error dialog (Copy details / Retry / OK) on the active window; OK
+    /// returns to the still-open close dialog.
     #[gpui_kit::test]
     fn failed_save_all_opens_error_dialog(cx: &mut TestAppContext) {
         use super::close_guard::CLOSE_SAVE_ALL_SELECTOR;
@@ -5297,10 +5046,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Window Save All success stages the window removal
-    /// (ready_close) instead of executing inline - the
-    /// render-top pass owns the Window. No frame is rendered
-    /// here after staging (that would remove the test window).
+    /// Window Save All success stages the window removal (ready_close) instead of executing inline
+    /// - the render-top pass owns the Window. No frame is rendered here after staging (that would
+    /// remove the test window).
     #[gpui_kit::test]
     fn window_save_all_stages_ready_close(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -5352,10 +5100,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Autosave prompt lifecycle (P4-04): a fresher backup
-    /// found for a clean tab prompts; Load recovers dirty with
-    /// the legacy status and keeps the files; a second prompt's
-    /// Discard deletes the backup and notes the tab.
+    /// Autosave prompt lifecycle (P4-04): a fresher backup found for a clean tab prompts; Load
+    /// recovers dirty with the legacy status and keeps the files; a second prompt's Discard deletes
+    /// the backup and notes the tab.
     #[gpui_kit::test]
     fn autosave_prompt_load_recovers_and_discard_clears(cx: &mut TestAppContext) {
         use gpui_kit::component::ActiveTheme as _;
@@ -5573,11 +5320,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Close dialog from a real window (P4-04): a dirty window
-    /// close opens the Root dialog with all three choices
-    /// drawn; Cancel clears the pending close and the tab (and
-    /// window) survive. Real open_window like the settings
-    /// dialog test - add_window_view has no Root layer.
+    /// Close dialog from a real window (P4-04): a dirty window close opens the Root dialog with all
+    /// three choices drawn; Cancel clears the pending close and the tab (and window) survive. Real
+    /// open_window like the settings dialog test - add_window_view has no Root layer.
     #[gpui_kit::test]
     fn close_dialog_opens_on_dirty_window_close_and_cancel_keeps_tab(cx: &mut TestAppContext) {
         use gpui_kit::AppContext as _;
@@ -5688,10 +5433,9 @@ mod tests {
         );
     }
 
-    /// DL-08 (#433): Iced's dirty-close overlay routes a press on the
-    /// dim layer to TabCloseCancel (confirm_close.rs:143-161); the port
-    /// disabled the backdrop, leaving only Escape and Cancel. A press
-    /// below the card must clear the pending close and keep the tab.
+    /// DL-08 (#433): Iced's dirty-close overlay routes a press on the dim layer to TabCloseCancel
+    /// (confirm_close.rs:143-161); the port disabled the backdrop, leaving only Escape and Cancel.
+    /// A press below the card must clear the pending close and keep the tab.
     #[gpui_kit::test]
     fn close_dialog_backdrop_press_cancels_the_pending_close(cx: &mut TestAppContext) {
         use std::path::PathBuf;
@@ -5742,12 +5486,10 @@ mod tests {
         );
     }
 
-    /// DL-03 (#428): the dirty-close dialog keeps Iced's copy
-    /// (confirm_close.rs:74-79) - the question quotes a single tab
-    /// name, a batch counts the blocking tabs and lists one quoted
-    /// row per tab, and the consequence line follows both. The
-    /// dialog's accessibility label pins the question text; the
-    /// painted body pins the listing and the consequence line.
+    /// DL-03 (#428): the dirty-close dialog keeps Iced's copy (confirm_close.rs:74-79) - the
+    /// question quotes a single tab name, a batch counts the blocking tabs and lists one quoted row
+    /// per tab, and the consequence line follows both. The dialog's accessibility label pins the
+    /// question text; the painted body pins the listing and the consequence line.
     #[gpui_kit::test]
     fn close_dialog_quotes_the_tab_and_lists_every_blocking_tab(cx: &mut TestAppContext) {
         use std::path::PathBuf;
@@ -5851,11 +5593,9 @@ mod tests {
         );
     }
 
-    /// App-level Explorer drop (P7-02, #157): a dropped .mmtl
-    /// opens through the pending-open funnel (a second drop of
-    /// the same path dedup-activates instead of a new tab), an
-    /// image-only drop opens nothing, and the hover flag
-    /// toggles and clears on drop.
+    /// App-level Explorer drop (P7-02, #157): a dropped .mmtl opens through the pending-open funnel
+    /// (a second drop of the same path dedup-activates instead of a new tab), an image-only drop
+    /// opens nothing, and the hover flag toggles and clears on drop.
     #[gpui_kit::test]
     fn app_drop_opens_mmtl_and_ignores_images(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -5920,14 +5660,11 @@ mod tests {
         let _ = std::fs::remove_dir(&dir);
     }
 
-    /// Single-instance IPC consumer (P7-01, #156): a forwarded
-    /// .mmtl opens through the pending-open funnel and stages a
-    /// focus activation consumed at render-top; a focus-only
-    /// forward (bare secondary launch) activates without
-    /// opening; malformed forwards open nothing. Constructed
-    /// with no listener (startup()), so no producer thread or
-    /// consumer task exists -- the clean-shutdown state; the
-    /// bridge thread itself is covered in platform tests.
+    /// Single-instance IPC consumer (P7-01, #156): a forwarded .mmtl opens through the pending-open
+    /// funnel and stages a focus activation consumed at render-top; a focus-only forward (bare
+    /// secondary launch) activates without opening; malformed forwards open nothing. Constructed
+    /// with no listener (startup()), so no producer thread or consumer task exists -- the
+    /// clean-shutdown state; the bridge thread itself is covered in platform tests.
     #[gpui_kit::test]
     fn ipc_forward_opens_focuses_and_ignores_junk(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -6007,13 +5744,11 @@ mod tests {
         let _ = std::fs::remove_dir(&dir);
     }
 
-    /// New Project end-to-end (#251 acceptance): click the Home
-    /// sidebar button, fill the retained dialog, submit the form,
-    /// and the created .mmtl opens as a document tab with every
-    /// source image. Verification is the real UI path: the button
-    /// click, the dialog's Load path intake, and submit (the Create
-    /// button's handler body); the background creation and tab load
-    /// then settle through the shell's render-top passes.
+    /// New Project end-to-end (#251 acceptance): click the Home sidebar button, fill the retained
+    /// dialog, submit the form, and the created .mmtl opens as a document tab with every source
+    /// image. Verification is the real UI path: the button click, the dialog's Load path intake,
+    /// and submit (the Create button's handler body); the background creation and tab load then
+    /// settle through the shell's render-top passes.
     #[gpui_kit::test]
     fn new_project_button_creates_saves_and_opens_a_project_tab(cx: &mut TestAppContext) {
         use std::path::{Path, PathBuf};
@@ -6153,9 +5888,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// New Project dialog ownership (#251): Cancel restores focus to
-    /// the sidebar button, and a .mmtl dropped on the dialog is
-    /// handed to the shell, which closes the dialog and opens the
+    /// New Project dialog ownership (#251): Cancel restores focus to the sidebar button, and a
+    /// .mmtl dropped on the dialog is handed to the shell, which closes the dialog and opens the
     /// project through the document-tab funnel.
     #[gpui_kit::test]
     fn new_project_cancel_restores_focus_and_dropped_project_opens_tab(cx: &mut TestAppContext) {
@@ -6246,10 +5980,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// ST-13: the Setup Wizard card in Settings → General replays
-    /// onboarding. The card resets the stored completion flag, the
-    /// Settings dialog closes, the gate hosts the wizard again and
-    /// the retained wizard restarts at Welcome.
+    /// ST-13: the Setup Wizard card in Settings → General replays onboarding. The card resets the
+    /// stored completion flag, the Settings dialog closes, the gate hosts the wizard again and the
+    /// retained wizard restarts at Welcome.
     #[gpui_kit::test]
     fn setup_wizard_replay_closes_settings_and_restarts_onboarding(cx: &mut TestAppContext) {
         use crate::features::onboarding::state::OnboardingStep;

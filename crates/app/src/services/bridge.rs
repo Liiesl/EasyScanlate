@@ -1,30 +1,22 @@
-//! Thread-to-async bridge (issue #148, plan section 6.1): the one
-//! seam from a blocking std thread / std::mpsc channel into a GPUI
-//! foreground consumer task.
+//! Thread-to-async bridge (issue #148, plan section 6.1): the one seam from a blocking std thread /
+//! std::mpsc channel into a GPUI foreground consumer task.
 //!
-//! Shape: a producer closure runs on a dedicated std thread and
-//! sends owned values over a BridgeSender; a BridgeReceiver
-//! awaits those values as a future inside a cx.spawn consumer.
-//! This replaces the onboarding download precedent (producer
-//! thread -> std mpsc -> 100 ms timer poll in a cx.spawn consumer,
-//! downloads.rs) with a waker-driven receiver, so consumers block
-//! on the channel instead of polling it (issue scope: no polling
-//! subscriptions).
+//! Shape: a producer closure runs on a dedicated std thread and sends owned values over a
+//! BridgeSender; a BridgeReceiver awaits those values as a future inside a cx.spawn consumer. This
+//! replaces the onboarding download precedent (producer thread -> std mpsc -> 100 ms timer poll in
+//! a cx.spawn consumer, downloads.rs) with a waker-driven receiver, so consumers block on the
+//! channel instead of polling it (issue scope: no polling subscriptions).
 //!
-//! Cancellation (guide docs/task.md Task ownership): the
-//! consumer is a GPUI Task owned by the caller. Dropping the Task
-//! cancels the consumer and drops the receiver. Run entities also
-//! keep the producer cancel flag from spawn_thread_cancellable so
-//! blocking loops observe cancellation (plan section 6.1
-//! staleness rule). A producer that then tries to send gets a
-//! send error and can stop; a producer that already finished its
-//! synchronous loop finishes it, and the dropped Task simply
-//! never applies its result.
+//! Cancellation (guide docs/task.md Task ownership): the consumer is a GPUI Task owned by the
+//! caller. Dropping the Task cancels the consumer and drops the receiver. Run entities also keep
+//! the producer cancel flag from spawn_thread_cancellable so blocking loops observe cancellation
+//! (plan section 6.1 staleness rule). A producer that then tries to send gets a send error and can
+//! stop; a producer that already finished its synchronous loop finishes it, and the dropped Task
+//! simply never applies its result.
 //!
-//! Shutdown: dropping every sender closes the receiver
-//! (recv() returns None after draining queued items, std mpsc
-//! FIFO order). Dropping the receiver closes the sender side:
-//! later sends fail with the item handed back.
+//! Shutdown: dropping every sender closes the receiver (recv() returns None after draining queued
+//! items, std mpsc FIFO order). Dropping the receiver closes the sender side: later sends fail with
+//! the item handed back.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -32,17 +24,15 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
 use std::task::{Context as TaskContext, Poll, Waker};
 
-/// Shared state between one bridge sender side and its receiver:
-/// the std channel plus the consumer's registered waker and the
-/// receiver-dropped flag.
+/// Shared state between one bridge sender side and its receiver: the std channel plus the
+/// consumer's registered waker and the receiver-dropped flag.
 struct BridgeShared {
     waker: Mutex<Option<Waker>>,
     receiver_dropped: Mutex<bool>,
 }
 
-/// Sending half of a bridge channel. Cloneable: clones feed the
-/// same receiver. send never blocks (std mpsc semantics) and
-/// wakes the consumer if it is parked in recv.
+/// Sending half of a bridge channel. Cloneable: clones feed the same receiver. send never blocks
+/// (std mpsc semantics) and wakes the consumer if it is parked in recv.
 pub(crate) struct BridgeSender<T> {
     tx: mpsc::Sender<T>,
     shared: Arc<BridgeShared>,
@@ -76,10 +66,9 @@ impl<T> Drop for BridgeSender<T> {
 }
 
 impl<T> BridgeSender<T> {
-    /// Queue one item for the consumer, waking it if parked.
-    /// Returns the item back in the error when the receiver has
-    /// been dropped (the consumer handle was cancelled) - the
-    /// producer's cue to stop its loop.
+    /// Queue one item for the consumer, waking it if parked. Returns the item back in the error
+    /// when the receiver has been dropped (the consumer handle was cancelled) - the producer's cue
+    /// to stop its loop.
     pub(crate) fn send(&self, item: T) -> Result<(), mpsc::SendError<T>> {
         if *self
             .shared
@@ -103,18 +92,17 @@ impl<T> BridgeSender<T> {
     }
 }
 
-/// Receiving half of a bridge channel: an async stream of the
-/// producer's items in strict send order. Awaiting recv()
-/// returns None once every sender has dropped and the queue is
-/// drained (closed-channel shutdown).
+/// Receiving half of a bridge channel: an async stream of the producer's items in strict send
+/// order. Awaiting recv() returns None once every sender has dropped and the queue is drained
+/// (closed-channel shutdown).
 pub(crate) struct BridgeReceiver<T> {
     rx: mpsc::Receiver<T>,
     shared: Arc<BridgeShared>,
 }
 
 impl<T> BridgeReceiver<T> {
-    /// Next queued item, or None when the channel is closed and
-    /// drained. Use as: while let Some(item) = rx.recv().await
+    /// Next queued item, or None when the channel is closed and drained. Use as: while let
+    /// Some(item) = rx.recv().await
     pub(crate) async fn recv(&mut self) -> Option<T> {
         std::future::poll_fn(|cx| self.poll_recv(cx)).await
     }
@@ -164,9 +152,8 @@ impl<T> Drop for BridgeReceiver<T> {
     }
 }
 
-/// Create a bridge channel pair without spawning any thread: for
-/// producers that already own their thread (or receiver) and only
-/// need the async consumer side.
+/// Create a bridge channel pair without spawning any thread: for producers that already own their
+/// thread (or receiver) and only need the async consumer side.
 pub(crate) fn channel<T>() -> (BridgeSender<T>, BridgeReceiver<T>) {
     let (tx, rx) = mpsc::channel();
     let shared = Arc::new(BridgeShared {
@@ -182,9 +169,8 @@ pub(crate) fn channel<T>() -> (BridgeSender<T>, BridgeReceiver<T>) {
     )
 }
 
-/// Spawn the producer closure on a dedicated std thread with a
-/// caller-supplied cancel flag (the engine dispatch service
-/// shares one flag between its job guard and the thread).
+/// Spawn the producer closure on a dedicated std thread with a caller-supplied cancel flag (the
+/// engine dispatch service shares one flag between its job guard and the thread).
 pub(crate) fn spawn_thread_with_cancel<T: Send + 'static>(
     producer: impl FnOnce(BridgeSender<T>, Arc<AtomicBool>) + Send + 'static,
     cancel: Arc<AtomicBool>,
@@ -194,11 +180,9 @@ pub(crate) fn spawn_thread_with_cancel<T: Send + 'static>(
     rx
 }
 
-/// Spawn the producer closure on a dedicated std thread and
-/// return its receiver plus the cancel flag handed to the
-/// producer. Setting the flag is the producer loop's cue to
-/// stop; its sends also start failing once the consumer drops
-/// the receiver.
+/// Spawn the producer closure on a dedicated std thread and return its receiver plus the cancel
+/// flag handed to the producer. Setting the flag is the producer loop's cue to stop; its sends also
+/// start failing once the consumer drops the receiver.
 pub(crate) fn spawn_thread_cancellable<T: Send + 'static>(
     producer: impl FnOnce(BridgeSender<T>, Arc<AtomicBool>) + Send + 'static,
 ) -> (BridgeReceiver<T>, Arc<AtomicBool>) {
@@ -238,10 +222,9 @@ mod tests {
         std::pin::Pin::new(future).poll(&mut TaskContext::from_waker(waker))
     }
 
-    /// Drive a recv future to completion with a yield loop: the
-    /// producer runs on a real thread, so items arrive
-    /// asynchronously; bounded so a broken bridge fails the test
-    /// instead of hanging it.
+    /// Drive a recv future to completion with a yield loop: the producer runs on a real thread, so
+    /// items arrive asynchronously; bounded so a broken bridge fails the test instead of hanging
+    /// it.
     fn recv_blocking<T>(rx: &mut super::BridgeReceiver<T>) -> Option<T> {
         let (_counter, waker) = counting_waker();
         let mut future = Box::pin(rx.recv());

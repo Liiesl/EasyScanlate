@@ -1,26 +1,22 @@
-//! Marquee span maths (issue #143, plan 7.2/7.4): pure
-//! conversions between window-space drags, stacked-tile
-//! content coordinates, and per-page image-space rects,
-//! ported from the legacy viewer release path
-//! (ui/src/main_area/viewer/mod.rs marquee arms +
-//! motion::adjust_selection_points + draw marquee clamp).
+//! Marquee span maths (issue #143, plan 7.2/7.4): pure conversions between window-space drags,
+//! stacked-tile content coordinates, and per-page image-space rects, ported from the legacy viewer
+//! release path (ui/src/main_area/viewer/mod.rs marquee arms + motion::adjust_selection_points +
+//! draw marquee clamp).
 //!
 //! Coordinate spaces (guide geometry.md):
 //! - window space: GPUI pointer positions and tile
-//!   bounds (scroll applied).
+//! bounds (scroll applied).
 //! - content space: the stacked page column, x measured
-//!   from the tile left edge, y from the content top -
-//!   the same frame element::layout_tiles stacks spans in
-//!   (pages flush at 0,0 with no inter-page gap).
+//! from the tile left edge, y from the content top - the same frame element::layout_tiles stacks
+//! spans in (pages flush at 0,0 with no inter-page gap).
 //! - image space: source pixels of one page; the rect a
-//!   ManualSpan carries, so a zoom re-derives the display
-//!   rect instead of reusing stale window pixels.
+//! ManualSpan carries, so a zoom re-derives the display rect instead of reusing stale window
+//! pixels.
 
 use gpui_kit::{Bounds, Pixels, Point, point, px, size};
 
-/// Smallest accepted marquee edge in image pixels
-/// (legacy MIN_INPAINT_EDGE / MIN_OCR_EDGE, both 4.0;
-/// app/manual.rs re-checks the same bound on intake).
+/// Smallest accepted marquee edge in image pixels (legacy MIN_INPAINT_EDGE / MIN_OCR_EDGE, both
+/// 4.0; app/manual.rs re-checks the same bound on intake).
 pub const MIN_MARQUEE_EDGE: f32 = 4.0;
 
 /// One selected rect in a page's image (source) pixels.
@@ -33,26 +29,23 @@ pub struct PageRect {
 }
 
 impl PageRect {
-    /// Whether either edge is below the accepted minimum
-    /// (legacy handle_selection intake check).
+    /// Whether either edge is below the accepted minimum (legacy handle_selection intake check).
     pub fn is_too_small(&self) -> bool {
         self.width < MIN_MARQUEE_EDGE || self.height < MIN_MARQUEE_EDGE
     }
 }
 
-/// One page's share of a completed marquee drag: the
-/// image-space rect of the drag inside that page. A drag
-/// crossing a page seam yields one span per intersected
-/// page, sorted by page index (legacy span parity).
+/// One page's share of a completed marquee drag: the image-space rect of the drag inside that page.
+/// A drag crossing a page seam yields one span per intersected page, sorted by page index (legacy
+/// span parity).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ManualSpan {
     pub page_index: usize,
     pub rect: PageRect,
 }
 
-/// One stacked page as the span conversion needs it:
-/// content-space top and display height plus the source
-/// width the display scale derives from.
+/// One stacked page as the span conversion needs it: content-space top and display height plus the
+/// source width the display scale derives from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MarqueeTile {
     pub page_index: usize,
@@ -64,12 +57,10 @@ pub struct MarqueeTile {
     pub source_width: f32,
 }
 
-/// Legacy adjust_selection_points port (motion.rs):
-/// Shift makes the drag square (side = larger axis
-/// travel, direction signs preserved); Alt makes it
-/// centred on the start point (with Shift the larger
-/// axis wins both ways). Applied in any translated
-/// space unchanged, so the element feeds window points.
+/// Legacy adjust_selection_points port (motion.rs): Shift makes the drag square (side = larger axis
+/// travel, direction signs preserved); Alt makes it centred on the start point (with Shift the
+/// larger axis wins both ways). Applied in any translated space unchanged, so the element feeds
+/// window points.
 pub fn adjust_points(
     start: Point<Pixels>,
     current: Point<Pixels>,
@@ -100,8 +91,7 @@ pub fn adjust_points(
     (start, current)
 }
 
-/// Axis-aligned bounds between two points, regardless of
-/// drag direction (the painted rubber band).
+/// Axis-aligned bounds between two points, regardless of drag direction (the painted rubber band).
 pub fn normalized_bounds(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels> {
     let left = f32::from(a.x).min(f32::from(b.x));
     let top = f32::from(a.y).min(f32::from(b.y));
@@ -113,12 +103,9 @@ pub fn normalized_bounds(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels> {
     }
 }
 
-/// Window-space drag bounds to content space: x loses
-/// the viewport origin (the pages start flush at the
-/// viewport leading edge), y loses the viewport origin
-/// and regains the scroll offset, so the result is
-/// independent of where the viewport sits in the window
-/// and how far it scrolled.
+/// Window-space drag bounds to content space: x loses the viewport origin (the pages start flush at
+/// the viewport leading edge), y loses the viewport origin and regains the scroll offset, so the
+/// result is independent of where the viewport sits in the window and how far it scrolled.
 pub fn content_bounds(
     window_rect: Bounds<Pixels>,
     viewport_origin: Point<Pixels>,
@@ -137,15 +124,11 @@ fn finite(value: f32) -> bool {
     value.is_finite()
 }
 
-/// Per-page image-space spans for one content-space drag
-/// rect (legacy release conversion): x clamps to the
-/// tile column, the y range intersects every tile it
-/// crosses (seam spans), each slice scales by
-/// content_width / source_width, and slices below
-/// MIN_MARQUEE_EDGE in image px drop. A zero-width drag
-/// selects nothing, as in legacy. Non-finite inputs and
-/// unusable tiles (no source width, non-positive scale)
-/// yield no span for that tile.
+/// Per-page image-space spans for one content-space drag rect (legacy release conversion): x clamps
+/// to the tile column, the y range intersects every tile it crosses (seam spans), each slice scales
+/// by content_width / source_width, and slices below MIN_MARQUEE_EDGE in image px drop. A
+/// zero-width drag selects nothing, as in legacy. Non-finite inputs and unusable tiles (no source
+/// width, non-positive scale) yield no span for that tile.
 pub fn spans_for_content_bounds(
     tiles: &[MarqueeTile],
     content_width: Pixels,
@@ -200,12 +183,9 @@ pub fn spans_for_content_bounds(
     spans
 }
 
-/// Window-space display rect for one completed span on
-/// its painted tile (the inverse of the release
-/// conversion): image offsets scale by
-/// tile_width / source_width from the tile origin. None
-/// for an unusable tile or non-finite geometry; the
-/// caller intersects with tile and viewport bounds.
+/// Window-space display rect for one completed span on its painted tile (the inverse of the release
+/// conversion): image offsets scale by tile_width / source_width from the tile origin. None for an
+/// unusable tile or non-finite geometry; the caller intersects with tile and viewport bounds.
 pub fn window_rect_for_span(
     span: &ManualSpan,
     tile_bounds: Bounds<Pixels>,
@@ -235,9 +215,8 @@ pub fn window_rect_for_span(
     })
 }
 
-/// Sort spans by (page, y, x) and drop exact duplicates
-/// (legacy handle_selection normalisation, so re-drags
-/// of the same area do not accumulate copies).
+/// Sort spans by (page, y, x) and drop exact duplicates (legacy handle_selection normalisation, so
+/// re-drags of the same area do not accumulate copies).
 pub fn normalize_spans(spans: &mut Vec<ManualSpan>) {
     spans.sort_by(|a, b| {
         a.page_index
@@ -285,9 +264,8 @@ mod tests {
         }
     }
 
-    /// Acceptance: the expected image-space span at two
-    /// zoom levels. The same source area (10,10,50,50 of
-    /// a 100px page) dragged at content width 100 (scale
+    /// Acceptance: the expected image-space span at two zoom levels. The same source area
+    /// (10,10,50,50 of a 100px page) dragged at content width 100 (scale
     /// 1) and at 200 (scale 2) resolves to the same
     /// image rect: zoom changes display px, not selection.
     #[test]
@@ -320,9 +298,8 @@ mod tests {
         assert_eq!(painted, Some(rect(20.0, 20.0, 100.0, 100.0)));
     }
 
-    /// A drag crossing a page seam yields one span per
-    /// page: the part below page 0's bottom lands at the
-    /// top of page 1 (legacy span behaviour).
+    /// A drag crossing a page seam yields one span per page: the part below page 0's bottom lands
+    /// at the top of page 1 (legacy span behaviour).
     #[test]
     fn drag_crossing_seam_splits_per_page() {
         // Pages stack flush at content y 0 and 100, each
@@ -338,9 +315,8 @@ mod tests {
         );
     }
 
-    /// Slices below the 4px image minimum drop (a 3px
-    /// sliver on the next page, a 3px-wide drag), and a
-    /// zero-width drag selects nothing.
+    /// Slices below the 4px image minimum drop (a 3px sliver on the next page, a 3px-wide drag),
+    /// and a zero-width drag selects nothing.
     #[test]
     fn undersized_slices_drop() {
         let tiles = [tile(0, 0.0, 100.0, 100.0), tile(1, 100.0, 100.0, 100.0)];
@@ -365,8 +341,7 @@ mod tests {
         assert!(dead.is_empty());
     }
 
-    /// Legacy adjust parity: Shift squares from the
-    /// start corner, Alt centres on the start, both
+    /// Legacy adjust parity: Shift squares from the start corner, Alt centres on the start, both
     /// combine to the larger axis centred.
     #[test]
     fn adjust_points_matches_legacy() {
@@ -399,8 +374,7 @@ mod tests {
         );
     }
 
-    /// Window-to-content conversion removes viewport
-    /// origin and scroll, and back: normalized rects
+    /// Window-to-content conversion removes viewport origin and scroll, and back: normalized rects
     /// ignore drag direction.
     #[test]
     fn content_bounds_and_normalization() {
@@ -420,8 +394,7 @@ mod tests {
         assert_eq!(content, rect(10.0, 320.0, 40.0, 80.0));
     }
 
-    /// Normalisation sorts by (page, y, x) and drops
-    /// exact duplicates (legacy intake).
+    /// Normalisation sorts by (page, y, x) and drops exact duplicates (legacy intake).
     #[test]
     fn normalize_sorts_and_dedups() {
         let mut spans = vec![

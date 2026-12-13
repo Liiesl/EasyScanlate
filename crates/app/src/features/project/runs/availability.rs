@@ -1,12 +1,9 @@
-//! Feature-flag availability matrix for the GPUI binary
-//! (issue #155, P6-08; wired by #267; plan section 6.1 /
-//! Phase 6): the one
-//! mapping from build features to subsystem availability, so a
-//! disabled subsystem shows the legacy "not available in this
-//! build" state instead of running.
+//! Feature-flag availability matrix for the GPUI binary (issue #155, P6-08; wired by #267; plan
+//! section 6.1 / Phase 6): the one mapping from build features to subsystem availability, so a
+//! disabled subsystem shows the legacy "not available in this build" state instead of running.
 //!
-//! Legacy root-package features (workspace root Cargo.toml)
-//! mapped onto the GPUI app package (crates/app/Cargo.toml):
+//! Legacy root-package features (workspace root Cargo.toml) mapped onto the GPUI app package
+//! (crates/app/Cargo.toml):
 //!
 //! - ocr -> ocr (forwards easyscanlate-engine-pool/ocr)
 //! - segment -> segment (forwards easyscanlate-engine-pool/segment)
@@ -16,36 +13,28 @@
 //! - updates -> updates (optional velopack dep, Windows)
 //! - file-assoc -> file-assoc (optional winreg dep, Windows)
 //! - test-ui -> test-ui (empty in both packages: links no
-//!   engine crates; the fake tab / fake engines still run)
+//! engine crates; the fake tab / fake engines still run)
 //! - translation -> no GPUI feature: the translation crate is
-//!   an unconditional dependency of the GPUI binary, so
-//!   translation is always available in this build graph.
+//! an unconditional dependency of the GPUI binary, so translation is always available in this build
+//! graph.
 //! - directml -> no GPUI feature: the engine pool forwards
-//!   directml to the OCR/segment/inpaint crates, but the GPUI
-//!   binary never enables it, so DirectML acceleration is
-//!   unavailable in the GPUI build today. Pinned by tests so
-//!   adding the switch later is a deliberate matrix change.
+//! directml to the OCR/segment/inpaint crates, but the GPUI binary never enables it, so DirectML
+//! acceleration is unavailable in the GPUI build today. Pinned by tests so adding the switch later
+//! is a deliberate matrix change.
 //!
-//! Unavailable wording follows the legacy status strings where
-//! they exist ("OCR is not available in this build." in legacy
-//! src/app/ocr.rs and pipeline.rs, "Inpaint is not available in
-//! this build." in legacy src/app/inpaint.rs and runs/inpaint.rs,
-//! "Updates are not available in this build." in
-//! platform/updater.rs); subsystems without a legacy status
-//! string (segment/styling were silent no-ops when disabled)
-//! get the same canonical sentence here.
+//! Unavailable wording follows the legacy status strings where they exist ("OCR is not available in
+//! this build." in legacy src/app/ocr.rs and pipeline.rs, "Inpaint is not available in this build."
+//! in legacy src/app/inpaint.rs and runs/inpaint.rs, "Updates are not available in this build." in
+//! platform/updater.rs); subsystems without a legacy status string (segment/styling were silent
+//! no-ops when disabled) get the same canonical sentence here.
 //!
-//! Consumers (#267): the project command policy
-//! (features/project/commands.rs) gates the run commands -
-//! StartOcr, Translate, RetranslateEntry, and ManualStart for
-//! each manual mode - on availability and reports the legacy
-//! sentence on the status line when a dispatch is refused by
-//! the build; the actions bar disables Start OCR and shows the
-//! same sentence as its tooltip in feature-off builds. A
-//! project with no status of its own also names the first
-//! unavailable editor run subsystem (first_unavailable). The
-//! test suite pins the matrix per feature combo, including one
-//! explicit set per subsystem.
+//! Consumers (#267): the project command policy (features/project/commands.rs) gates the run
+//! commands - StartOcr, Translate, RetranslateEntry, and ManualStart for each manual mode - on
+//! availability and reports the legacy sentence on the status line when a dispatch is refused by
+//! the build; the actions bar disables Start OCR and shows the same sentence as its tooltip in
+//! feature-off builds. A project with no status of its own also names the first unavailable editor
+//! run subsystem (first_unavailable). The test suite pins the matrix per feature combo, including
+//! one explicit set per subsystem.
 
 /// One switchable subsystem of the legacy root package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -109,9 +98,8 @@ impl Subsystem {
     }
 }
 
-/// One build's feature switches, independent of how they were
-/// derived: current() reads the compile-time features, tests
-/// construct sets directly to pin every combination.
+/// One build's feature switches, independent of how they were derived: current() reads the
+/// compile-time features, tests construct sets directly to pin every combination.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct FeatureSet {
     pub(crate) ocr: bool,
@@ -126,10 +114,9 @@ pub(crate) struct FeatureSet {
 }
 
 impl FeatureSet {
-    /// Every switch on: the fully enabled reference build the
-    /// availability and command-policy tests flip one subsystem
-    /// off from. Test-only: no shipped build enables DirectML
-    /// today (module docs).
+    /// Every switch on: the fully enabled reference build the availability and command-policy tests
+    /// flip one subsystem off from. Test-only: no shipped build enables DirectML today (module
+    /// docs).
     #[cfg(test)]
     pub(crate) const ALL_ON: FeatureSet = FeatureSet {
         ocr: true,
@@ -143,10 +130,9 @@ impl FeatureSet {
         file_assoc: true,
     };
 
-    /// The running binary's switches. Mirrors crates/app/Cargo.toml:
-    /// engine/model/update/file-assoc switches are real features;
-    /// translation has no switch (unconditional dep); directml is
-    /// never forwarded by the GPUI binary.
+    /// The running binary's switches. Mirrors crates/app/Cargo.toml: engine/model/update/file-assoc
+    /// switches are real features; translation has no switch (unconditional dep); directml is never
+    /// forwarded by the GPUI binary.
     pub(crate) fn current() -> Self {
         Self {
             ocr: cfg!(feature = "ocr"),
@@ -208,9 +194,8 @@ pub(crate) fn availability(set: FeatureSet, subsystem: Subsystem) -> Availabilit
     }
 }
 
-/// The full matrix for set, one row per subsystem, in
-/// Subsystem::ALL order (the settings/shell surface iterates
-/// this to render unavailable states).
+/// The full matrix for set, one row per subsystem, in Subsystem::ALL order (the settings/shell
+/// surface iterates this to render unavailable states).
 pub(crate) fn matrix(set: FeatureSet) -> [(Subsystem, Availability); 9] {
     let mut rows = [(Subsystem::Ocr, Availability::Available); 9];
     for (row, subsystem) in rows.iter_mut().zip(Subsystem::ALL) {
@@ -219,11 +204,9 @@ pub(crate) fn matrix(set: FeatureSet) -> [(Subsystem, Availability); 9] {
     rows
 }
 
-/// The first unavailable subsystem among `subsystems`, with its
-/// status sentence, in Subsystem::ALL order. The project editor
-/// uses this to name one build limitation in an otherwise empty
-/// status line; the command policy keeps consulting
-/// availability() directly at its gates.
+/// The first unavailable subsystem among `subsystems`, with its status sentence, in Subsystem::ALL
+/// order. The project editor uses this to name one build limitation in an otherwise empty status
+/// line; the command policy keeps consulting availability() directly at its gates.
 pub(crate) fn first_unavailable(set: FeatureSet, subsystems: &[Subsystem]) -> Option<&'static str> {
     matrix(set)
         .into_iter()

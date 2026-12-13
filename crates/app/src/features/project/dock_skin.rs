@@ -1,22 +1,18 @@
 //! The editor dock's bare chrome (ED-03 / #376).
 //!
-//! The Iced editor put its floating cards straight on the window: the
-//! pane grid's 12px `GAP` and 10px `OUTER_PADDING` were transparent,
-//! so the aurora showed between and around the cards
-//! (`ui/src/layout.rs:25-31`; `ui/src/shell/mod.rs:174-178`). The kit
-//! `DockSkin` paints a background on two chrome layers the Iced layout
-//! never had: every split container with `theme.tab_bar` (kit
-//! `dock.rs`, `split_frame`) and every tab-group frame with
-//! `theme.background` (kit `tab_panel.rs:773-776`). Both tokens map to
-//! the opaque aurora base (`shell/theme.rs`), so only the editor root's
-//! 4px frame stayed transparent over the backdrop.
+//! The Iced editor put its floating cards straight on the window: the pane grid's 12px `GAP` and
+//! 10px `OUTER_PADDING` were transparent, so the aurora showed between and around the cards
+//! (`ui/src/layout.rs:25-31`; `ui/src/shell/mod.rs:174-178`). The kit `DockSkin` paints a
+//! background on two chrome layers the Iced layout never had: every split container with
+//! `theme.tab_bar` (kit `dock.rs`, `split_frame`) and every tab-group frame with `theme.background`
+//! (kit `tab_panel.rs:773-776`). Both tokens map to the opaque aurora base (`shell/theme.rs`), so
+//! only the editor root's 4px frame stayed transparent over the backdrop.
 //!
-//! The panels already draw their own rounded `panel_bg` cards inside
-//! their slots (Results/Layers/Styling/Viewer), so this wrapper forwards
-//! the whole kit skin and clears exactly those two backgrounds. The
-//! kit's split-divider line stays hidden
-//! (`set_split_divider_line_visible(false)` at construction), and the
-//! cards' 6px dock margin supplies the 12px gutter (Iced `GAP`).
+//! The panels already draw their own rounded `panel_bg` cards inside their slots
+//! (Results/Layers/Styling/Viewer), so this wrapper forwards the whole kit skin and clears exactly
+//! those two backgrounds. The kit's split-divider line stays hidden
+//! (`set_split_divider_line_visible(false)` at construction), and the cards' 6px dock margin
+//! supplies the 12px gutter (Iced `GAP`).
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -33,13 +29,12 @@ use gpui_kit::{
     SharedString, Stateful, Styled as _, Window, div, transparent_black,
 };
 
-/// Debug selector for a dock slot's bare tab-group frame: the slot edge
-/// the panel's 6px card margin is measured from.
+/// Debug selector for a dock slot's bare tab-group frame: the slot edge the panel's 6px card margin
+/// is measured from.
 pub(crate) const EDITOR_GUTTER_SELECTOR: &str = "project-editor-dock-gutter";
 
-/// The editor's dock skin: the kit `DockSkin` with its two chrome
-/// backgrounds cleared, so the window aurora shows through the 12px
-/// gutters between the floating cards (ED-03).
+/// The editor's dock skin: the kit `DockSkin` with its two chrome backgrounds cleared, so the
+/// window aurora shows through the 12px gutters between the floating cards (ED-03).
 pub(crate) struct AuroraDockSkin {
     kit: Rc<DockSkin>,
     /// Test-only: how the chrome frames actually came out.
@@ -48,9 +43,8 @@ pub(crate) struct AuroraDockSkin {
 }
 
 impl AuroraDockSkin {
-    /// Build the editor's DockArea with this skin. Returns the area, the
-    /// skin (the test probe lives on it), and the kit handle whose
-    /// settings the editor tunes.
+    /// Build the editor's DockArea with this skin. Returns the area, the skin (the test probe lives
+    /// on it), and the kit handle whose settings the editor tunes.
     pub(crate) fn dock_area(
         id: impl Into<SharedString>,
         version: Option<usize>,
@@ -79,9 +73,8 @@ impl AuroraDockSkin {
     }
 }
 
-/// Clear the background a kit chrome layer paints: both layers fill with
-/// the opaque aurora base, which would hide the backdrop behind the
-/// cards' gutters.
+/// Clear the background a kit chrome layer paints: both layers fill with the opaque aurora base,
+/// which would hide the backdrop behind the cards' gutters.
 fn clear_background(frame: Stateful<Div>) -> Stateful<Div> {
     frame.bg(transparent_black())
 }
@@ -151,8 +144,8 @@ impl DockAreaRenderer for AuroraDockSkin {
     }
 }
 
-/// The kit tab group with a bare frame (ED-03). Everything else - the
-/// tab bar, the content region, the drop indicator - is the kit's.
+/// The kit tab group with a bare frame (ED-03). Everything else - the tab bar, the content region,
+/// the drop indicator - is the kit's.
 struct AuroraTabGroup {
     kit: Rc<dyn TabGroupRenderer>,
     #[cfg(test)]
@@ -238,9 +231,8 @@ struct FrameProbe {
 
 #[cfg(test)]
 impl FrameProbe {
-    /// Record what one drawn frame actually carries after clearing: this
-    /// reads the style refinement the element paints with, not the value
-    /// the skin meant to set.
+    /// Record what one drawn frame actually carries after clearing: this reads the style refinement
+    /// the element paints with, not the value the skin meant to set.
     fn record(&self, frame: &mut Stateful<Div>) {
         let bare = frame
             .interactivity()

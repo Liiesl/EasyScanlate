@@ -1,26 +1,22 @@
-//! Aurora theme sync: settings -> semantic theme tokens (plan section
-//! 10.1, guide: coding-guides Theme and styling).
+//! Aurora theme sync: settings -> semantic theme tokens (plan section 10.1, guide: coding-guides
+//! Theme and styling).
 //!
-//! This module is the single source of truth that turns the persisted
-//! aurora settings (color, blob count, dark/light, schema) and
-//! `ui_font_size` into GPUI component theme tokens. It ports the pure
-//! color math from the legacy Iced code:
+//! This module is the single source of truth that turns the persisted aurora settings (color, blob
+//! count, dark/light, schema) and `ui_font_size` into GPUI component theme tokens. It ports the
+//! pure color math from the legacy Iced code:
 //!
 //! - `ui/src/background.rs`: `AuroraSchema`, HSV helpers,
-//!   `generate_aurora_palette` hue offsets and saturation/value clamps,
-//!   and the base-color derivation from `generate_aurora_rgba` (dark:
-//!   value scaled to 20%; light: saturation scaled to 10%, value 250).
-//!   Blob x/y placement is deliberately not ported: it belongs to the
-//!   aurora backdrop element, which is out of scope for P1-06.
+//! `generate_aurora_palette` hue offsets and saturation/value clamps, and the base-color derivation
+//! from `generate_aurora_rgba` (dark: value scaled to 20%; light: saturation scaled to 10%, value
+//! 250). Blob x/y placement is deliberately not ported: it belongs to the aurora backdrop element,
+//! which is out of scope for P1-06.
 //! - `ui/src/accent.rs`: brightened-hue accent (keep the aurora hue,
-//!   boost saturation/value), hover lighten/darken, the achromatic
-//!   fallback accent, the progress track (12% white/black over the base),
-//!   and the slate label grays.
+//! boost saturation/value), hover lighten/darken, the achromatic fallback accent, the progress
+//! track (12% white/black over the base), and the slate label grays.
 //! - `ui/src/scale.rs`: the `ui_font_size` clamp range (8..=30,
-//!   default 12). The P1-03 bootstrap stub clamped only a minimum of 1;
-//!   this module replaces that stub rule with the legacy range so a
-//!   stored 0 cannot collapse the rem scale and parity with the Iced
-//!   scaling holds.
+//! default 12). The P1-03 bootstrap stub clamped only a minimum of 1; this module replaces that
+//! stub rule with the legacy range so a stored 0 cannot collapse the rem scale and parity with the
+//! Iced scaling holds.
 //!
 //! Token mapping (legacy derivation -> semantic role):
 //!
@@ -36,31 +32,25 @@
 //! | slate label gray | `muted_foreground` |
 //! | aurora accent at 35% alpha | `selection` (text selection) |
 //!
-//! Everything else (foreground, borders, danger/success/info/warning,
-//! secondary, popover, table, ...) keeps the stock GPUI light/dark
-//! palette for the active mode, matching the legacy Iced theme which
-//! started from `Palette::DARK`/`Palette::LIGHT` and only overrode
-//! the aurora-derived roles. Starting each sync from the stock palette
-//! also makes re-syncs idempotent: no stale aurora tint survives a
-//! color, schema, or mode change.
+//! Everything else (foreground, borders, danger/success/info/warning, secondary, popover, table,
+//! ...) keeps the stock GPUI light/dark palette for the active mode, matching the legacy Iced theme
+//! which started from `Palette::DARK`/`Palette::LIGHT` and only overrode the aurora-derived roles.
+//! Starting each sync from the stock palette also makes re-syncs idempotent: no stale aurora tint
+//! survives a color, schema, or mode change.
 //!
-//! Raw color bytes appear only in this token-definition module (guide
-//! rule: raw colors are acceptable inside the theme definition itself);
-//! shell feature code reads semantic tokens via `cx.theme()` only.
+//! Raw color bytes appear only in this token-definition module (guide rule: raw colors are
+//! acceptable inside the theme definition itself); shell feature code reads semantic tokens via
+//! `cx.theme()` only.
 //!
-//! The theme base font is the application zoom control (guide:
-//! coding-guides "Base font is the application zoom control"): the
-//! component Root plugin copies `theme.font_size` into the window rem
-//! size before rendering, so setting `font_size` here re-scales every
-//! rem-based helper (`p_2`, `gap_3`, `text_sm`, ...) with no
-//! per-view scaling math. This replaces legacy `scale::s(x)`.
+//! The theme base font is the application zoom control (guide: coding-guides "Base font is the
+//! application zoom control"): the component Root plugin copies `theme.font_size` into the window
+//! rem size before rendering, so setting `font_size` here re-scales every rem-based helper (`p_2`,
+//! `gap_3`, `text_sm`, ...) with no per-view scaling math. This replaces legacy `scale::s(x)`.
 //!
-//! All edits go through `Theme::update` only (guide rule), which
-//! reconciles `colors`/`tokens` and the Base projection and
-//! refreshes every window. A mode switch goes through
-//! `Theme::change` first and the aurora colors are applied in a
-//! second `Theme::update`, because `change` reloads the registered
-//! stock theme for the mode (kit `Theme::update` docs).
+//! All edits go through `Theme::update` only (guide rule), which reconciles `colors`/`tokens` and
+//! the Base projection and refreshes every window. A mode switch goes through `Theme::change` first
+//! and the aurora colors are applied in a second `Theme::update`, because `change` reloads the
+//! registered stock theme for the mode (kit `Theme::update` docs).
 
 use gpui_kit::component::{Theme, ThemeColor, ThemeMode, scroll::ScrollbarMode};
 use gpui_kit::*;
@@ -105,8 +95,8 @@ const PANEL_MUTED_RGBA: [u8; 4] = [153, 153, 153, 255];
 const PANEL_BORDER_RGBA: [u8; 4] = [50, 50, 62, 255];
 /// Iced inactive tab text in dark mode: #dcdce1.
 const TAB_INACTIVE_RGBA: [u8; 4] = [220, 220, 225, 255];
-/// Iced inactive tab text in light mode: #28282d (the light strip is
-/// near-white; the dark-mode gray would be ≈1.1:1).
+/// Iced inactive tab text in light mode: #28282d (the light strip is near-white; the dark-mode gray
+/// would be ≈1.1:1).
 const TAB_INACTIVE_LIGHT_RGBA: [u8; 4] = [40, 40, 45, 255];
 /// Iced hover fill for transparent rows: 8% white.
 const ROW_HOVER_RGBA: [u8; 4] = [255, 255, 255, 20];
@@ -116,21 +106,18 @@ const WELL_BG_RGBA: [u8; 4] = [255, 255, 255, 10];
 const MANUAL_BANNER_BORDER_RGBA: [u8; 4] = [80, 85, 110, 153];
 /// Iced manual-mode banner instruction text: rgb(160, 165, 180).
 const MANUAL_BANNER_MUTED_RGBA: [u8; 4] = [160, 165, 180, 255];
-/// Legacy viewer resize-handle fill (Iced `HANDLE_FILL`): solid white,
-/// so a handle reads over any page art; only its frame takes the brand
-/// accent.
+/// Legacy viewer resize-handle fill (Iced `HANDLE_FILL`): solid white, so a handle reads over any
+/// page art; only its frame takes the brand accent.
 const HANDLE_FILL_RGBA: [u8; 4] = [255, 255, 255, 255];
-/// Legacy manual OCR marquee (Iced `OCR_STROKE`, its `OCR_FILL` the same
-/// bytes at 16%). Inpaint instead follows the aurora brand accent.
+/// Legacy manual OCR marquee (Iced `OCR_STROKE`, its `OCR_FILL` the same bytes at 16%). Inpaint
+/// instead follows the aurora brand accent.
 const OCR_MARQUEE_RGBA: [u8; 4] = [120, 220, 120, 255];
-/// Legacy viewer canvas snap / Shift axis-lock guide (Iced
-/// `ALIGN_GUIDE`): the Figma-style pink smart-guide line, fixed
-/// rather than theme-derived (VW-07).
+/// Legacy viewer canvas snap / Shift axis-lock guide (Iced `ALIGN_GUIDE`): the Figma-style pink
+/// smart-guide line, fixed rather than theme-derived (VW-07).
 const ALIGN_GUIDE_RGBA: [u8; 4] = [255, 45, 120, 255];
-/// Legacy viewer quick-action foreground (Iced `TOOLBAR_FG`): the icon and
-/// label ink on the dark Save chip. Its background and hover fill are the
-/// byte-identical `PANEL_BG`/`PANEL_HOVER` above (`TOOLBAR_BG`/`TOOLBAR_HOVER_BG`),
-/// so the chip reads on the page in both theme modes (VW-05).
+/// Legacy viewer quick-action foreground (Iced `TOOLBAR_FG`): the icon and label ink on the dark
+/// Save chip. Its background and hover fill are the byte-identical `PANEL_BG`/`PANEL_HOVER` above
+/// (`TOOLBAR_BG`/`TOOLBAR_HOVER_BG`), so the chip reads on the page in both theme modes (VW-05).
 const VIEWER_CHIP_TEXT_RGBA: [u8; 4] = [215, 220, 235, 255];
 
 /// Card/sidebar surface over the aurora backdrop.
@@ -143,13 +130,11 @@ pub(crate) fn summary_bg() -> Hsla {
     hsla(SUMMARY_BG_RGBA)
 }
 
-/// Iced `INPUT_BG`: #141419, the unfilled input/segmented surface
-/// (ui/src/segmented.rs:19). The Original language pills sit on it
-/// until selected (NP-05).
+/// Iced `INPUT_BG`: #141419, the unfilled input/segmented surface (ui/src/segmented.rs:19). The
+/// Original language pills sit on it until selected (NP-05).
 const INPUT_BG_RGBA: [u8; 4] = [20, 20, 25, 255];
-/// Iced active language pill: rgba(90, 60, 160, 0.25). The legacy
-/// pills tint toward a fixed purple accent rather than the aurora
-/// brand, so the active fill is a token of its own (NP-05).
+/// Iced active language pill: rgba(90, 60, 160, 0.25). The legacy pills tint toward a fixed purple
+/// accent rather than the aurora brand, so the active fill is a token of its own (NP-05).
 const LANGUAGE_PILL_ACTIVE_RGBA: [u8; 4] = [90, 60, 160, 64];
 
 /// Unfilled input/segmented fill.
@@ -197,11 +182,9 @@ pub(crate) fn panel_border() -> Hsla {
     hsla(PANEL_BORDER_RGBA)
 }
 
-/// Preset-tile border at rest (Iced `square_tile`, #5A5A5A:
-/// ui/src/panel/styling.rs:801-806).
+/// Preset-tile border at rest (Iced `square_tile`, #5A5A5A: ui/src/panel/styling.rs:801-806).
 const PRESET_TILE_BORDER_RGBA: [u8; 4] = [90, 90, 90, 255];
-/// Preset-tile border while hovered or pressed (#E6E6E6, the
-/// checkerboard's light cell).
+/// Preset-tile border while hovered or pressed (#E6E6E6, the checkerboard's light cell).
 const PRESET_TILE_BORDER_HOVER_RGBA: [u8; 4] = [230, 230, 230, 255];
 
 /// Styling preset tile hairline at rest.
@@ -209,15 +192,14 @@ pub(crate) fn preset_tile_border() -> Hsla {
     hsla(PRESET_TILE_BORDER_RGBA)
 }
 
-/// Styling preset tile hairline while hovered, pressed or with its
-/// context menu open (legacy `Status::Hovered | Pressed`).
+/// Styling preset tile hairline while hovered, pressed or with its context menu open (legacy
+/// `Status::Hovered | Pressed`).
 pub(crate) fn preset_tile_border_hover() -> Hsla {
     hsla(PRESET_TILE_BORDER_HOVER_RGBA)
 }
 
-/// Iced loading/export splash dim: 45% black over the covered area
-/// (`src/app/view.rs` used the same alpha for the title strip and the
-/// content card backdrop).
+/// Iced loading/export splash dim: 45% black over the covered area (`src/app/view.rs` used the same
+/// alpha for the title strip and the content card backdrop).
 const SPLASH_DIM_RGBA: [u8; 4] = [0, 0, 0, 115];
 
 /// Blocking dim behind the project-open splash card.
@@ -240,9 +222,8 @@ pub(crate) fn splash_warning() -> Hsla {
     hsla(SPLASH_WARNING_RGBA)
 }
 
-/// Iced settings-card warning line (`ui/src/settings.rs:517-521`):
-/// rgb(240, 200, 80) (visual parity ST-17, #370). The Inpaint card
-/// used this amber for its two Mixed-option warnings; the GPUI port
+/// Iced settings-card warning line (`ui/src/settings.rs:517-521`): rgb(240, 200, 80) (visual parity
+/// ST-17, #370). The Inpaint card used this amber for its two Mixed-option warnings; the GPUI port
 /// had painted them with the red `danger` role.
 const SETTINGS_WARNING_RGBA: [u8; 4] = [240, 200, 80, 255];
 
@@ -269,29 +250,26 @@ pub(crate) fn manual_banner_muted() -> Hsla {
     hsla(MANUAL_BANNER_MUTED_RGBA)
 }
 
-/// Selected-entry resize handle centre (legacy viewer `HANDLE_FILL`).
-/// The frame around it is the semantic `primary` brand accent, never the
-/// `accent` row-hover wash (VW-03).
+/// Selected-entry resize handle centre (legacy viewer `HANDLE_FILL`). The frame around it is the
+/// semantic `primary` brand accent, never the `accent` row-hover wash (VW-03).
 pub(crate) fn handle_fill() -> Hsla {
     hsla(HANDLE_FILL_RGBA)
 }
 
-/// Manual OCR marquee colour (legacy `OCR_STROKE`; the fill paints the
-/// same colour at 16%). Inpaint uses the brand accent instead, keeping
-/// the legacy blue/green mode coding.
+/// Manual OCR marquee colour (legacy `OCR_STROKE`; the fill paints the same colour at 16%). Inpaint
+/// uses the brand accent instead, keeping the legacy blue/green mode coding.
 pub(crate) fn ocr_marquee() -> Hsla {
     hsla(OCR_MARQUEE_RGBA)
 }
 
-/// Canvas snap and Shift axis-lock guide line (legacy
-/// `ALIGN_GUIDE`): the one fixed pink smart-guide tone in both
-/// theme modes.
+/// Canvas snap and Shift axis-lock guide line (legacy `ALIGN_GUIDE`): the one fixed pink
+/// smart-guide tone in both theme modes.
 pub(crate) fn align_guide() -> Hsla {
     hsla(ALIGN_GUIDE_RGBA)
 }
 
-/// Viewer quick-action icon/label ink (legacy `TOOLBAR_FG`). The chip
-/// surface reuses `panel_bg`/`panel_hover`, which carry those legacy bytes.
+/// Viewer quick-action icon/label ink (legacy `TOOLBAR_FG`). The chip surface reuses
+/// `panel_bg`/`panel_hover`, which carry those legacy bytes.
 pub(crate) fn viewer_chip_text() -> Hsla {
     hsla(VIEWER_CHIP_TEXT_RGBA)
 }
@@ -306,21 +284,17 @@ pub(crate) fn notes_well_bg() -> Hsla {
     hsla(WELL_BG_RGBA)
 }
 
-/// Iced inner card fill: 6% white (ui/src/onboarding.rs:20,
-/// ui/src/settings.rs:41).
+/// Iced inner card fill: 6% white (ui/src/onboarding.rs:20, ui/src/settings.rs:41).
 const INNER_CARD_BG_RGBA: [u8; 4] = [255, 255, 255, 15];
-/// Iced inner card border and section rule: 8% white
-/// (ui/src/onboarding.rs:21,44-50).
+/// Iced inner card border and section rule: 8% white (ui/src/onboarding.rs:21,44-50).
 const INNER_CARD_BORDER_RGBA: [u8; 4] = [255, 255, 255, 20];
 
-/// Inner card surface on top of a panel (legacy onboarding
-/// `card_style`).
+/// Inner card surface on top of a panel (legacy onboarding `card_style`).
 pub(crate) fn inner_card_bg() -> Hsla {
     hsla(INNER_CARD_BG_RGBA)
 }
 
-/// Inner card hairline border and heading rule (legacy
-/// onboarding `card_style` / `item_separator`).
+/// Inner card hairline border and heading rule (legacy onboarding `card_style` / `item_separator`).
 pub(crate) fn inner_card_border() -> Hsla {
     hsla(INNER_CARD_BORDER_RGBA)
 }
@@ -361,13 +335,12 @@ pub(crate) fn layer_selected_bg() -> Hsla {
     hsla(LAYER_SELECTED_BG_RGBA)
 }
 
-/// Achromatic fallback accents (legacy `accent.rs`): sky blue in dark
-/// mode, darkened sky in light mode.
+/// Achromatic fallback accents (legacy `accent.rs`): sky blue in dark mode, darkened sky in light
+/// mode.
 const FALLBACK_ACCENT_DARK: [u8; 4] = [92, 190, 255, 255];
 const FALLBACK_ACCENT_LIGHT: [u8; 4] = [2, 132, 199, 255];
 
-/// Ink used for text on the accent when the accent is bright
-/// (legacy loading-pair void edge bytes).
+/// Ink used for text on the accent when the accent is bright (legacy loading-pair void edge bytes).
 const ACCENT_INK: [u8; 4] = [17, 24, 39, 255];
 const ACCENT_PAPER: [u8; 4] = [255, 255, 255, 255];
 
@@ -376,26 +349,22 @@ pub(crate) fn clamped_font_size(value: u32) -> u32 {
     value.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
 }
 
-/// Iced `scale::s(base)` as a rem length. Iced design sizes are
-/// authored at the 12pt default (`DEFAULT_FONT_SIZE`), and the
-/// component Root copies `theme.font_size` into the window rem size,
-/// so `base / 12` rem resolves to `base` px at the default zoom and
-/// scales linearly with `ui_font_size` - the same relationship as
-/// `base * font_size / 12` in the legacy scale module. Use this for
-/// ported Iced sizes instead of a literal `px(...)`.
+/// Iced `scale::s(base)` as a rem length. Iced design sizes are authored at the 12pt default
+/// (`DEFAULT_FONT_SIZE`), and the component Root copies `theme.font_size` into the window rem size,
+/// so `base / 12` rem resolves to `base` px at the default zoom and scales linearly with
+/// `ui_font_size` - the same relationship as `base * font_size / 12` in the legacy scale module.
+/// Use this for ported Iced sizes instead of a literal `px(...)`.
 pub(crate) const fn design_rems(base: f32) -> Rems {
     rems(base / DEFAULT_FONT_SIZE as f32)
 }
 
-/// Iced's 11px label/helper role (`scale::s(11)`). The kit's
-/// `text_sm()` is Tailwind's 0.875rem, which resolves to 10.5px at the
-/// port's 12pt base - below the 11-13px Iced used for labels. Ported
-/// UI uses this role instead of the kit helper.
+/// Iced's 11px label/helper role (`scale::s(11)`). The kit's `text_sm()` is Tailwind's 0.875rem,
+/// which resolves to 10.5px at the port's 12pt base - below the 11-13px Iced used for labels.
+/// Ported UI uses this role instead of the kit helper.
 pub(crate) const TEXT_LABEL: Rems = design_rems(11.0);
 
-/// Iced's 10px small/caption role (`scale::s(10)`). The kit's
-/// `text_xs()` is Tailwind's 0.75rem, which resolves to 9px at the
-/// port's 12pt base - below Iced's small text. Ported UI uses this
+/// Iced's 10px small/caption role (`scale::s(10)`). The kit's `text_xs()` is Tailwind's 0.75rem,
+/// which resolves to 9px at the port's 12pt base - below Iced's small text. Ported UI uses this
 /// role instead of the kit helper.
 pub(crate) const TEXT_SMALL: Rems = design_rems(10.0);
 
@@ -421,8 +390,8 @@ impl AuroraSchema {
     }
 }
 
-/// Snapshot of every setting that feeds the theme. Compared by value so
-/// the settings observer can apply a sync only when something changed.
+/// Snapshot of every setting that feeds the theme. Compared by value so the settings observer can
+/// apply a sync only when something changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AuroraSettings {
     /// Main aurora color as RGBA bytes parsed from the stored hex string.
@@ -470,8 +439,8 @@ impl AuroraSettings {
     }
 }
 
-/// Parse a stored hex color ("#rrggbb" or "#rrggbbaa") like the legacy
-/// `AuroraConfig::from_hex`. Returns None for malformed input.
+/// Parse a stored hex color ("#rrggbb" or "#rrggbbaa") like the legacy `AuroraConfig::from_hex`.
+/// Returns None for malformed input.
 pub(crate) fn parse_hex_color(input: &str) -> Option<[u8; 4]> {
     let s = input.trim().trim_start_matches('#');
     let byte = |range: std::ops::Range<usize>| u8::from_str_radix(&s[range], 16).ok();
@@ -548,9 +517,9 @@ pub(crate) fn hsv_to_color(h: i32, s: u8, v: u8) -> [u8; 4] {
 // Aurora palette + accent derivations (byte domain, legacy parity)
 // ---------------------------------------------------------------------------
 
-/// Port of legacy `generate_aurora_palette`: hue offsets per schema and
-/// the dark/light saturation+value clamps. Returns one color per blob;
-/// placement stays with the future backdrop element (out of scope here).
+/// Port of legacy `generate_aurora_palette`: hue offsets per schema and the dark/light
+/// saturation+value clamps. Returns one color per blob; placement stays with the future backdrop
+/// element (out of scope here).
 pub(crate) fn generate_aurora_palette(
     main_color: [u8; 4],
     count: usize,
@@ -615,10 +584,9 @@ pub(crate) fn generate_aurora_palette(
         .collect()
 }
 
-/// Port of the base fill in legacy `generate_aurora_rgba`: the flat
-/// color under the blobs. Dark dims the main color (value * 0.2); light
-/// washes it out (saturation * 0.1, value 250). Used as the opaque
-/// `background` token until the backdrop element lands.
+/// Port of the base fill in legacy `generate_aurora_rgba`: the flat color under the blobs. Dark
+/// dims the main color (value * 0.2); light washes it out (saturation * 0.1, value 250). Used as
+/// the opaque `background` token until the backdrop element lands.
 pub(crate) fn aurora_base_color(main_color: [u8; 4], is_dark: bool) -> [u8; 4] {
     let (h_raw, s_raw, v_raw) = color_to_hsv(main_color);
     let hue = if h_raw == -1 { 0 } else { h_raw };
@@ -630,9 +598,8 @@ pub(crate) fn aurora_base_color(main_color: [u8; 4], is_dark: bool) -> [u8; 4] {
     }
 }
 
-/// Port of legacy `aurora_accent`: brightened-hue accent. Achromatic
-/// auroras (no hue, or saturation < 15) fall back to sky blue, darkened
-/// in light mode for contrast.
+/// Port of legacy `aurora_accent`: brightened-hue accent. Achromatic auroras (no hue, or saturation
+/// < 15) fall back to sky blue, darkened in light mode for contrast.
 pub(crate) fn aurora_accent_color(main_color: [u8; 4], is_dark: bool) -> [u8; 4] {
     let (h_raw, s_raw, _) = color_to_hsv(main_color);
     if h_raw == -1 || s_raw < 15 {
@@ -649,8 +616,7 @@ pub(crate) fn aurora_accent_color(main_color: [u8; 4], is_dark: bool) -> [u8; 4]
     }
 }
 
-/// Port of legacy `aurora_accent_hover`: lighten in dark mode, darken
-/// in light mode.
+/// Port of legacy `aurora_accent_hover`: lighten in dark mode, darken in light mode.
 pub(crate) fn aurora_accent_hover_color(main_color: [u8; 4], is_dark: bool) -> [u8; 4] {
     let accent = aurora_accent_color(main_color, is_dark);
     if is_dark {
@@ -660,15 +626,14 @@ pub(crate) fn aurora_accent_hover_color(main_color: [u8; 4], is_dark: bool) -> [
     }
 }
 
-/// Pressed/active variant derived from the hover color (no legacy
-/// source; kit needs a distinct active role): one more small darken
-/// step from hover in both modes.
+/// Pressed/active variant derived from the hover color (no legacy source; kit needs a distinct
+/// active role): one more small darken step from hover in both modes.
 pub(crate) fn aurora_accent_active_color(main_color: [u8; 4], is_dark: bool) -> [u8; 4] {
     darken(aurora_accent_hover_color(main_color, is_dark), 0.08)
 }
 
-/// Port of legacy `aurora_track` composited over the base color:
-/// 12% white in dark mode, 12% black in light mode.
+/// Port of legacy `aurora_track` composited over the base color: 12% white in dark mode, 12% black
+/// in light mode.
 pub(crate) fn aurora_track_color(base: [u8; 4], is_dark: bool) -> [u8; 4] {
     if is_dark {
         blend(base, [255, 255, 255, 255], 0.12)
@@ -732,8 +697,8 @@ fn on_accent_color(accent: [u8; 4]) -> [u8; 4] {
     }
 }
 
-/// Convert derived RGB bytes to a theme `Hsla`. This helper is the
-/// only color-construction site for the aurora tokens.
+/// Convert derived RGB bytes to a theme `Hsla`. This helper is the only color-construction site for
+/// the aurora tokens.
 pub(crate) fn hsla(color: [u8; 4]) -> Hsla {
     Rgba {
         r: color[0] as f32 / 255.0,
@@ -744,15 +709,14 @@ pub(crate) fn hsla(color: [u8; 4]) -> Hsla {
     .into()
 }
 
-/// Alpha byte for the text-selection wash: Iced's
-/// `accent_translucent(0.35)` (ui/src/panel/results.rs:112,
-/// ui/src/main_area/edit.rs:104), 89/255 ≈ 0.35.
+/// Alpha byte for the text-selection wash: Iced's `accent_translucent(0.35)`
+/// (ui/src/panel/results.rs:112, ui/src/main_area/edit.rs:104), 89/255 ≈ 0.35.
 const TEXT_SELECTION_ALPHA: u8 = 89;
 
-/// Text selection fill: the aurora accent at 35% alpha. Unlike
-/// `selected_bg` (the opaque selected-row slate), a text selection
-/// must tint the glyphs underneath it, exactly like Iced's
-/// `text_editor::Style.selection` (RES-08, #385).
+/// Text selection fill: the aurora accent at 35% alpha. Unlike `selected_bg` (the opaque
+/// selected-row slate), a text selection must tint the glyphs underneath it, exactly like Iced's
+/// `text_editor::Style.selection` (RES-08,
+/// #385).
 fn text_selection(accent: [u8; 4]) -> Hsla {
     hsla([accent[0], accent[1], accent[2], TEXT_SELECTION_ALPHA])
 }
@@ -761,10 +725,9 @@ fn text_selection(accent: [u8; 4]) -> Hsla {
 // Theme application
 // ---------------------------------------------------------------------------
 
-/// Write one aurora snapshot into a theme value. Mode must already match
-/// (see `sync_theme`): this function only edits colors and the base
-/// font size. It resets to the stock palette for the mode first, then
-/// applies the aurora-derived roles from the module mapping table.
+/// Write one aurora snapshot into a theme value. Mode must already match (see `sync_theme`): this
+/// function only edits colors and the base font size. It resets to the stock palette for the mode
+/// first, then applies the aurora-derived roles from the module mapping table.
 pub(crate) fn apply_aurora_theme(theme: &mut Theme, settings: &AuroraSettings) {
     let stock = if settings.is_dark {
         ThemeColor::dark()
@@ -906,11 +869,10 @@ pub(crate) fn apply_aurora_theme(theme: &mut Theme, settings: &AuroraSettings) {
     theme.font_size = px(clamped_font_size(settings.ui_font_size) as f32);
 }
 
-/// Apply an explicit snapshot through `Theme::update` only. If the
-/// mode differs, `Theme::change` loads the stock registered theme
-/// first and the aurora colors land in a second update (kit rule: a
-/// mode load in the same closure would overwrite color edits).
-/// Returns the snapshot that was applied.
+/// Apply an explicit snapshot through `Theme::update` only. If the mode differs, `Theme::change`
+/// loads the stock registered theme first and the aurora colors land in a second update (kit rule:
+/// a mode load in the same closure would overwrite color edits). Returns the snapshot that was
+/// applied.
 pub(crate) fn sync_theme(cx: &mut App, settings: &AuroraSettings) -> AuroraSettings {
     let desired_mode = settings.theme_mode();
     if Theme::global(cx).mode != desired_mode {
@@ -920,10 +882,9 @@ pub(crate) fn sync_theme(cx: &mut App, settings: &AuroraSettings) -> AuroraSetti
     *settings
 }
 
-/// Read the settings store and apply it as the global theme. Called
-/// once at bootstrap before the first view (replaces the P1-03 stub in
-/// `crate::bootstrap`, which now delegates here) and by the settings
-/// observer whenever the snapshot changes.
+/// Read the settings store and apply it as the global theme. Called once at bootstrap before the
+/// first view (replaces the P1-03 stub in `crate::bootstrap`, which now delegates here) and by the
+/// settings observer whenever the snapshot changes.
 pub(crate) fn sync_theme_from_settings(cx: &mut App) -> AuroraSettings {
     let settings = AuroraSettings::from_store();
     sync_theme(cx, &settings)
@@ -988,9 +949,8 @@ mod tests {
         assert_eq!(settings.ui_font_size, 12);
     }
 
-    /// Acceptance (ON-04, #350): the inner card keeps the legacy
-    /// 6% white fill and 8% white border/rule
-    /// (ui/src/onboarding.rs:20-21,44-54).
+    /// Acceptance (ON-04, #350): the inner card keeps the legacy 6% white fill and 8% white
+    /// border/rule (ui/src/onboarding.rs:20-21,44-54).
     #[test]
     fn inner_card_tokens_match_legacy_alphas() {
         assert_eq!(
@@ -1005,8 +965,8 @@ mod tests {
         );
     }
 
-    /// TH-04: the segmented pill's well keeps Iced's `INPUT_BG`
-    /// (#141419) on top of the #32323e group border.
+    /// TH-04: the segmented pill's well keeps Iced's `INPUT_BG` (#141419) on top of the #32323e
+    /// group border.
     #[test]
     fn segmented_group_tokens_match_legacy_input_well() {
         assert_eq!(INPUT_BG_RGBA, [20, 20, 25, 255]);
@@ -1029,9 +989,8 @@ mod tests {
         }
     }
 
-    /// TH-03: the app's label/small roles are Iced's design sizes,
-    /// not the kit's Tailwind ratios. At the 12pt base they are 11px
-    /// and 10px; the kit helpers would be 10.5px and 9px.
+    /// TH-03: the app's label/small roles are Iced's design sizes, not the kit's Tailwind ratios.
+    /// At the 12pt base they are 11px and 10px; the kit helpers would be 10.5px and 9px.
     #[test]
     fn iced_type_roles_match_legacy_label_and_small_sizes() {
         for rem in [12.0f32, 14.0, 18.0, 24.0] {
@@ -1065,9 +1024,9 @@ mod tests {
         }
     }
 
-    /// TH-03 interaction gate: a label painted with the Iced role has a
-    /// line box at the 12pt base and doubles with the 24pt zoom, proving
-    /// the role stays on the rem anchor rather than a literal px.
+    /// TH-03 interaction gate: a label painted with the Iced role has a line box at the 12pt base
+    /// and doubles with the 24pt zoom, proving the role stays on the rem anchor rather than a
+    /// literal px.
     #[gpui_kit::test]
     fn iced_type_role_renders_at_default_and_tracks_zoom(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -1255,9 +1214,8 @@ mod tests {
         }
     }
 
-    /// TH-05 fixture: an overflowing viewport with the shared kit
-    /// scrollbar overlaid exactly like the Home list, Settings body
-    /// and editor panels.
+    /// TH-05 fixture: an overflowing viewport with the shared kit scrollbar overlaid exactly like
+    /// the Home list, Settings body and editor panels.
     const SCROLL_VIEWPORT_SELECTOR: &str = "th05-scroll-viewport";
 
     struct ScrollHost {
@@ -1282,12 +1240,10 @@ mod tests {
         }
     }
 
-    /// TH-05 visual gate (#438): Iced's styled scrollable kept its bar
-    /// visible at rest, so the affordance looked the same on Home,
-    /// Settings and the editor panels. The shared mode is Always, and
-    /// an overflowing viewport therefore answers a track press before
-    /// any scroll event (Scrolling/Hover modes only register it after
-    /// activity).
+    /// TH-05 visual gate (#438): Iced's styled scrollable kept its bar visible at rest, so the
+    /// affordance looked the same on Home, Settings and the editor panels. The shared mode is
+    /// Always, and an overflowing viewport therefore answers a track press before any scroll event
+    /// (Scrolling/Hover modes only register it after activity).
     #[gpui_kit::test]
     fn scrollbar_is_visible_and_clickable_at_rest(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);

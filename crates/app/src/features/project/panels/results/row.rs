@@ -1,51 +1,35 @@
-//! One entry row of the Results panel (issue #125, plan
-//! section 8.1): a RenderOnce value keyed by the stable
-//! EntryId.
+//! One entry row of the Results panel (issue #125, plan section 8.1): a RenderOnce value keyed by
+//! the stable EntryId.
 //!
-//! The retained panel entity owns the row snapshot, the
-//! selection, and the size table; each frame it hands the
-//! current row data to a fresh EntryRow and discards it
-//! (gpui-guide coding-guides: RenderOnce for value-like
-//! elements). The row itself owns no state beyond the
-//! handlers the panel supplies: clicks report back to the
-//! panel entity, which alone decides what a press means. The
-//! Edit-mode current box also carries the legacy single-press
-//! edit handler, so one click starts the panel editor like
-//! Iced's `PanelEntryEdit` (RES-07, #384); the rest of the
-//! row still only selects.
+//! The retained panel entity owns the row snapshot, the selection, and the size table; each frame
+//! it hands the current row data to a fresh EntryRow and discards it (gpui-guide coding-guides:
+//! RenderOnce for value-like elements). The row itself owns no state beyond the handlers the panel
+//! supplies: clicks report back to the panel entity, which alone decides what a press means. The
+//! Edit-mode current box also carries the legacy single-press edit handler, so one click starts the
+//! panel editor like Iced's `PanelEntryEdit` (RES-07,
+//! #384); the rest of the row still only selects.
 //!
-//! Stable identity (issue #125 acceptance, guide: Stable
-//! identity): the element id is the ("entry-row", EntryId)
-//! pair - never the list index - so reordering or refreshing
-//! the model keeps a row's identity and the selection
-//! pointing at its EntryId. The debug selector mirrors the
-//! same stable key for tests.
+//! Stable identity (issue #125 acceptance, guide: Stable identity): the element id is the
+//! ("entry-row", EntryId) pair - never the list index - so reordering or refreshing the model keeps
+//! a row's identity and the selection pointing at its EntryId. The debug selector mirrors the same
+//! stable key for tests.
 //!
-//! Row content is mode-specific, mirroring the legacy results
-//! row (ui/src/panel/results.rs): Edit mode shows the selected
-//! profile's name over the entry's display text (selected-
-//! profile translation, OCR text fallback - resolved by the
-//! panel snapshot through Project::display_text), while
-//! Translate mode shows the base and target profiles side by
-//! side as two labelled text boxes, so a translation stays
-//! visible against its source (RES-01, #380). The per-row
-//! delete/retranslate buttons stay beside the columns; this
-//! row is read-only presentation plus selection and activation
-//! reporting. Profile/model pickers and the translation bar
-//! live in the panel, not here.
+//! Row content is mode-specific, mirroring the legacy results row (ui/src/panel/results.rs): Edit
+//! mode shows the selected profile's name over the entry's display text (selected- profile
+//! translation, OCR text fallback - resolved by the panel snapshot through Project::display_text),
+//! while Translate mode shows the base and target profiles side by side as two labelled text boxes,
+//! so a translation stays visible against its source (RES-01, #380). The per-row delete/retranslate
+//! buttons stay beside the columns; this row is read-only presentation plus selection and
+//! activation reporting. Profile/model pickers and the translation bar live in the panel, not here.
 //!
-//! Heights are content-driven: the panel's VirtualList needs
-//! every row height up front (gpui-guide/base/virtual-list.md),
-//! so each row is measured against the same text system the
-//! row is laid out with - the wrapped line count at the row's
-//! real pixel width and the line heights of the row's own text
-//! styles (issue #377). No character-count estimate remains:
-//! CJK text, a zoomed rem size, and a narrow Dock width all
-//! wrap exactly where the measured layout wraps, so a row is
-//! as tall as its content and long text can never clip into
-//! the next row. The list spaces rows by LIST_GAP (Iced's 8px
-//! results list spacing); the panel reads row_height and
-//! row_gap when it builds the size table.
+//! Heights are content-driven: the panel's VirtualList needs every row height up front
+//! (gpui-guide/base/virtual-list.md), so each row is measured against the same text system the row
+//! is laid out with - the wrapped line count at the row's real pixel width and the line heights of
+//! the row's own text styles (issue #377). No character-count estimate remains: CJK text, a zoomed
+//! rem size, and a narrow Dock width all wrap exactly where the measured layout wraps, so a row is
+//! as tall as its content and long text can never clip into the next row. The list spaces rows by
+//! LIST_GAP (Iced's 8px results list spacing); the panel reads row_height and row_gap when it
+//! builds the size table.
 
 use std::rc::Rc;
 
@@ -65,16 +49,14 @@ use crate::shell::theme::design_rems;
 // height measurement below both read these, so a styling
 // change cannot desynchronise the size table from the row.
 
-/// Horizontal padding inside the row card (Iced
-/// ROW_PADDING left/right).
+/// Horizontal padding inside the row card (Iced ROW_PADDING left/right).
 const ROW_PAD_X: f32 = 16.0;
-/// Vertical padding inside the row card (Iced
-/// ROW_PADDING top/bottom).
+/// Vertical padding inside the row card (Iced ROW_PADDING top/bottom).
 const ROW_PAD_Y: f32 = 14.0;
 /// Gap between a row's text content and its action buttons.
 const CONTENT_GAP: f32 = 8.0;
-/// Gap between the profile label and its shaded text box (Iced's
-/// 2px column spacing, scale::s(2.0)).
+/// Gap between the profile label and its shaded text box (Iced's 2px column spacing,
+/// scale::s(2.0)).
 const COLUMN_GAP: f32 = 2.0;
 /// Padding inside the shaded text box.
 const BOX_PAD: f32 = 6.0;
@@ -91,68 +73,57 @@ const TRANSLATE_COLUMN_GAP: f32 = 8.0;
 /// Gap between list rows (Iced results list spacing, 8px).
 pub(crate) const LIST_GAP: f32 = 8.0;
 
-/// Press report contract: the panel supplies one handler per
-/// row (capturing the row's EntryId and the panel entity)
-/// that forwards the mouse-down to the panel's selection and
-/// activation logic. The row decides nothing about what a
-/// press means.
+/// Press report contract: the panel supplies one handler per row (capturing the row's EntryId and
+/// the panel entity) that forwards the mouse-down to the panel's selection and activation logic.
+/// The row decides nothing about what a press means.
 pub(crate) type EntryMouseDownHandler =
     Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
 
-/// Edit report contract for the Edit-mode current box: the
-/// Iced row wrapped its text box in a press handler
-/// (`UiEvent::PanelEntryEdit`), so one left press opens the
-/// panel editor; the panel owns what the press means
-/// (RES-07, #384). Translate mode's read-only boxes get no
-/// such handler.
+/// Edit report contract for the Edit-mode current box: the Iced row wrapped its text box in a press
+/// handler (`UiEvent::PanelEntryEdit`), so one left press opens the panel editor; the panel owns
+/// what the press means (RES-07, #384). Translate mode's read-only boxes get no such handler.
 pub(crate) type EntryEditHandler = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
 
-/// Per-row retranslate button contract (the panel's payload + run
-/// seam owns what a click means).
+/// Per-row retranslate button contract (the panel's payload + run seam owns what a click means).
 pub(crate) type EntryRetranslateHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// Per-row delete button contract.
 pub(crate) type EntryDeleteHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// Stable debug selector for a row, derived from its
-/// EntryId exactly like the element id: two snapshots that
-/// move the same entry keep the same selector.
+/// Stable debug selector for a row, derived from its EntryId exactly like the element id: two
+/// snapshots that move the same entry keep the same selector.
 pub(crate) fn entry_row_selector(id: EntryId) -> String {
     format!("entry-row-{}", id.0)
 }
 
-/// Stable debug selector for the Translate-mode base column
-/// of a row: the profile label plus its text box.
+/// Stable debug selector for the Translate-mode base column of a row: the profile label plus its
+/// text box.
 pub(crate) fn entry_base_column_selector(id: EntryId) -> String {
     format!("entry-base-{}", id.0)
 }
 
-/// Stable debug selector for the Translate-mode target column
-/// of a row: the profile label plus its text box.
+/// Stable debug selector for the Translate-mode target column of a row: the profile label plus its
+/// text box.
 pub(crate) fn entry_target_column_selector(id: EntryId) -> String {
     format!("entry-target-{}", id.0)
 }
 
-/// Stable debug selector for a row's text content (the Edit
-/// column, or the base/target row in Translate mode). The
-/// content is laid out at its natural height inside the row's
-/// declared height, so a test can assert it never overflows.
+/// Stable debug selector for a row's text content (the Edit column, or the base/target row in
+/// Translate mode). The content is laid out at its natural height inside the row's declared height,
+/// so a test can assert it never overflows.
 pub(crate) fn entry_content_selector(id: EntryId) -> String {
     format!("entry-content-{}", id.0)
 }
 
-/// Stable debug selector for the Edit-mode current box (the
-/// shaded text area the legacy current-box press opened the
-/// editor from, RES-07 #384). It is separate from the column
-/// selector so an interaction test can press the box without
-/// touching the profile label above it.
+/// Stable debug selector for the Edit-mode current box (the shaded text area the legacy current-box
+/// press opened the editor from, RES-07 #384). It is separate from the column selector so an
+/// interaction test can press the box without touching the profile label above it.
 pub(crate) fn entry_text_box_selector(id: EntryId) -> String {
     format!("entry-text-{}", id.0)
 }
 
-/// Stable debug selector for a row's profile label (the line
-/// above the shaded text box). The Edit-mode column carries it so
-/// the RES-08 layout test can pin Iced's 2px label-to-box gap
+/// Stable debug selector for a row's profile label (the line above the shaded text box). The
+/// Edit-mode column carries it so the RES-08 layout test can pin Iced's 2px label-to-box gap
 /// without measuring the whole content column.
 pub(crate) fn entry_label_selector(id: EntryId) -> String {
     format!("entry-label-{}", id.0)
@@ -168,18 +139,16 @@ pub(crate) fn row_gap(rem: Pixels) -> Pixels {
     design_px(LIST_GAP, rem)
 }
 
-/// Colour of a row's profile label: Iced paints it with `MUTED_FG`
-/// whether or not the row is selected (`ui/src/panel/results.rs`),
-/// so selection must never brighten it. Only the text inside the
-/// box follows the selection. The render and the RES-08 test read
-/// this one function (issue #385).
+/// Colour of a row's profile label: Iced paints it with `MUTED_FG` whether or not the row is
+/// selected (`ui/src/panel/results.rs`), so selection must never brighten it. Only the text inside
+/// the box follows the selection. The render and the RES-08 test read this one function (issue
+/// #385).
 pub(super) fn profile_label_color(theme: &Theme) -> Hsla {
     theme.muted_foreground
 }
 
-/// Line height GPUI gives text at `font_size`, converted exactly
-/// like the text element's measurement (gpui `TextMeasure`):
-/// the style's line height against the font size, pixel-snapped
+/// Line height GPUI gives text at `font_size`, converted exactly like the text element's
+/// measurement (gpui `TextMeasure`): the style's line height against the font size, pixel-snapped
 /// against the window scale factor.
 pub(super) fn text_line_height(style: &TextStyle, font_size: Pixels, window: &Window) -> Pixels {
     window.pixel_snap(
@@ -189,11 +158,10 @@ pub(super) fn text_line_height(style: &TextStyle, font_size: Pixels, window: &Wi
     )
 }
 
-/// Wrapped line count of `text` at `font_size`, wrapping at
-/// `width` exactly like the row's text element (normal white
-/// space). Explicit newlines always start a new line; empty
-/// text is one (empty) line. Shaping failures fall back to the
-/// explicit newline count, which never overflows a row.
+/// Wrapped line count of `text` at `font_size`, wrapping at `width` exactly like the row's text
+/// element (normal white space). Explicit newlines always start a new line; empty text is one
+/// (empty) line. Shaping failures fall back to the explicit newline count, which never overflows a
+/// row.
 pub(super) fn wrapped_line_count(
     window: &mut Window,
     text: &str,
@@ -221,9 +189,8 @@ pub(super) fn wrapped_line_count(
         .unwrap_or_else(|_| text.split('\n').count().max(1))
 }
 
-/// Width of the text area shared by the row's content column and
-/// its action buttons: the list width minus the row's own
-/// paddings, the two buttons, and the gaps between them.
+/// Width of the text area shared by the row's content column and its action buttons: the list width
+/// minus the row's own paddings, the two buttons, and the gaps between them.
 fn content_width(list_width: Pixels, rem: Pixels) -> Pixels {
     let chrome = ROW_PAD_X * 2.0 + BUTTON_SIZE * 2.0 + BUTTON_GAP + CONTENT_GAP;
     (list_width - design_px(chrome, rem)).max(px(0.0))
@@ -234,16 +201,15 @@ fn edit_column_width(list_width: Pixels, rem: Pixels) -> Pixels {
     content_width(list_width, rem)
 }
 
-/// Inner width of one Translate-mode column: the content area
-/// split in two, minus the gap between them.
+/// Inner width of one Translate-mode column: the content area split in two, minus the gap between
+/// them.
 fn translate_column_width(list_width: Pixels, rem: Pixels) -> Pixels {
     let columns = content_width(list_width, rem) - design_px(TRANSLATE_COLUMN_GAP, rem);
     (columns * 0.5).max(px(1.0))
 }
 
-/// Height of one labelled text column: the profile label's
-/// wrapped lines, the label-to-box gap, and the shaded box's
-/// padding around the wrapped text lines.
+/// Height of one labelled text column: the profile label's wrapped lines, the label-to-box gap, and
+/// the shaded box's padding around the wrapped text lines.
 #[allow(clippy::too_many_arguments)]
 fn column_height(
     window: &mut Window,
@@ -266,11 +232,10 @@ fn column_height(
         + text_line_height * text_lines as f32
 }
 
-/// Exact laid-out height of one row at `list_width`: the row's
-/// vertical padding plus the tallest column (the two Translate
-/// columns share the row), measured from the row's own text
-/// styles and the wrapped line counts at the real widths
-/// (issue #377, replacing the 26-characters-per-line estimate).
+/// Exact laid-out height of one row at `list_width`: the row's vertical padding plus the tallest
+/// column (the two Translate columns share the row), measured from the row's own text styles and
+/// the wrapped line counts at the real widths (issue #377, replacing the 26-characters-per-line
+/// estimate).
 pub(crate) fn row_height(window: &mut Window, data: &EntryRowData, list_width: Pixels) -> Pixels {
     let rem = window.rem_size();
     let style = window.text_style();
@@ -313,10 +278,8 @@ pub(crate) fn row_height(window: &mut Window, data: &EntryRowData, list_width: P
     design_px(ROW_PAD_Y, rem) * 2.0 + content_height.max(design_px(BUTTON_SIZE, rem))
 }
 
-/// One labelled text column of a Translate-mode row: the
-/// profile's name above an input-like box holding that
-/// profile's text for the entry (the legacy base/target
-/// `input_box` pair).
+/// One labelled text column of a Translate-mode row: the profile's name above an input-like box
+/// holding that profile's text for the entry (the legacy base/target `input_box` pair).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EntryRowColumn {
     pub(crate) name: SharedString,
@@ -332,15 +295,15 @@ impl EntryRowColumn {
     }
 }
 
-/// Mode-specific row content: Edit shows one profile column,
-/// Translate shows the base and target columns side by side.
+/// Mode-specific row content: Edit shows one profile column, Translate shows the base and target
+/// columns side by side.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EntryRowContent {
     Edit {
         /// Selected profile name shown above the text.
         profile_name: SharedString,
-        /// Display text: selected-profile translation with OCR
-        /// fallback, resolved by the panel snapshot.
+        /// Display text: selected-profile translation with OCR fallback, resolved by the panel
+        /// snapshot.
         text: SharedString,
     },
     Translate {
@@ -349,10 +312,9 @@ pub(crate) enum EntryRowContent {
     },
 }
 
-/// One entry's snapshot row, retained by the panel across
-/// frames. All text is `SharedString` (coding-guides: Own
-/// persistent UI text with SharedString): cloning row data
-/// for a frame does not copy the text bytes.
+/// One entry's snapshot row, retained by the panel across frames. All text is `SharedString`
+/// (coding-guides: Own persistent UI text with SharedString): cloning row data for a frame does not
+/// copy the text bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EntryRowData {
     /// Stable entry identity; the row's element-id key.
@@ -409,9 +371,8 @@ impl EntryRowData {
     }
 }
 
-/// A single results row. Value-like: constructed from the
-/// current snapshot row each render and discarded after the
-/// frame.
+/// A single results row. Value-like: constructed from the current snapshot row each render and
+/// discarded after the frame.
 #[derive(IntoElement)]
 pub(crate) struct EntryRow {
     data: EntryRowData,
@@ -610,8 +571,8 @@ mod tests {
         wrapped_line_count,
     };
 
-    /// Minimal host so a test owns a real window (text system and
-    /// rem size); the row measurement is window-scoped.
+    /// Minimal host so a test owns a real window (text system and rem size); the row measurement is
+    /// window-scoped.
     struct Host;
 
     impl Render for Host {
@@ -625,8 +586,8 @@ mod tests {
         vcx.clone()
     }
 
-    /// Draws one real EntryRow each frame, so layout tests measure
-    /// the same element the panel paints.
+    /// Draws one real EntryRow each frame, so layout tests measure the same element the panel
+    /// paints.
     struct RowProbe {
         data: EntryRowData,
         selected: bool,
@@ -651,15 +612,14 @@ mod tests {
         }
     }
 
-    /// `debug_bounds` needs a `'static` selector; row selectors are
-    /// runtime strings, so tests leak one per assertion.
+    /// `debug_bounds` needs a `'static` selector; row selectors are runtime strings, so tests leak
+    /// one per assertion.
     fn leak(selector: String) -> &'static str {
         Box::leak(selector.into_boxed_str())
     }
 
-    /// Issue #377: wrapping is measured by the text system at the
-    /// real width, not guessed from a character count, and explicit
-    /// newlines always break.
+    /// Issue #377: wrapping is measured by the text system at the real width, not guessed from a
+    /// character count, and explicit newlines always break.
     #[gpui_kit::test]
     fn wrapped_line_count_measures_wrapping_and_newlines(cx: &mut TestAppContext) {
         let mut vcx = host(cx);
@@ -680,9 +640,8 @@ mod tests {
         });
     }
 
-    /// Issue #377: a row is as tall as its measured content, so a
-    /// wrapped entry is taller than a one-line entry, the taller
-    /// Translate column sets the row, and zoom re-measures.
+    /// Issue #377: a row is as tall as its measured content, so a wrapped entry is taller than a
+    /// one-line entry, the taller Translate column sets the row, and zoom re-measures.
     #[gpui_kit::test]
     fn row_height_follows_measured_content_and_rem(cx: &mut TestAppContext) {
         let mut vcx = host(cx);
@@ -718,13 +677,10 @@ mod tests {
         });
     }
 
-    /// RES-08 (#385): Iced spaced the profile label 2 design px
-    /// above its shaded box (the column's `scale::s(2.0)` spacing,
-    /// ui/src/panel/results.rs:186-201) and kept the label on
-    /// MUTED_FG on the selected row too. The port used 4px and
-    /// brightened the label with the selection. The drawn row keeps
-    /// the 2px gap (rem-scaled) and selection never reaches the
-    /// label colour.
+    /// RES-08 (#385): Iced spaced the profile label 2 design px above its shaded box (the column's
+    /// `scale::s(2.0)` spacing, ui/src/panel/results.rs:186-201) and kept the label on MUTED_FG on
+    /// the selected row too. The port used 4px and brightened the label with the selection. The
+    /// drawn row keeps the 2px gap (rem-scaled) and selection never reaches the label colour.
     #[gpui_kit::test]
     fn profile_label_sits_two_px_above_its_box_and_stays_muted(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);

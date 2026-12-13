@@ -1,25 +1,18 @@
 //! TranslateRun: the owned translation-run entity (issue
 //! #133, plan sections 4.2 and 6.1).
 //!
-//! One run at a time per editor. A dispatch snapshots
-//! everything the background work needs into owned data
-//! (the target snapshot and the provider snapshot: the pure
-//! provider DTO, the model id, and the API key resolved at
-//! dispatch time, mirroring ADR-0001 D7's rule that background
-//! jobs receive snapshots, never live entities), mints a
-//! run id, and spawns the foreground task that awaits the
-//! pure translation service. Dropping or replacing the task
-//! handle cancels the work; a completion carrying a run id
-//! that is no longer current (cancelled or superseded) is
-//! rejected instead of overwriting newer state.
+//! One run at a time per editor. A dispatch snapshots everything the background work needs into
+//! owned data (the target snapshot and the provider snapshot: the pure provider DTO, the model id,
+//! and the API key resolved at dispatch time, mirroring ADR-0001 D7's rule that background jobs
+//! receive snapshots, never live entities), mints a run id, and spawns the foreground task that
+//! awaits the pure translation service. Dropping or replacing the task handle cancels the work; a
+//! completion carrying a run id that is no longer current (cancelled or superseded) is rejected
+//! instead of overwriting newer state.
 //!
-//! Completion applies through the project translation
-//! glue (super::super::translation): a batch lands in one
-//! coherent model update, per-entry failures are retained
-//! on this entity for display and retry, and successful
-//! entries are never dropped because a sibling failed.
-//! This entity never touches the legacy tree and knows
-//! nothing about pipeline orchestration (issue #154).
+//! Completion applies through the project translation glue (super::super::translation): a batch
+//! lands in one coherent model update, per-entry failures are retained on this entity for display
+//! and retry, and successful entries are never dropped because a sibling failed. This entity never
+//! touches the legacy tree and knows nothing about pipeline orchestration (issue #154).
 
 use easyscanlate_model::{EntryId, ImageId, ProfileId};
 use easyscanlate_translation::{Provider, TranslateItem};
@@ -30,11 +23,9 @@ use super::super::translation::{
     apply_batch_results, apply_retranslate_result, retranslate_status, strip_surrounding_quotes,
 };
 
-/// The dispatch target, snapshotted at click time from the
-/// results-panel payload: provider/model wire ids, the
-/// target language, the resolved target profile name the
-/// results land in, and the base profile the source text
-/// was resolved through (None = the entries' own OCR text).
+/// The dispatch target, snapshotted at click time from the results-panel payload: provider/model
+/// wire ids, the target language, the resolved target profile name the results land in, and the
+/// base profile the source text was resolved through (None = the entries' own OCR text).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TranslateTargetSnapshot {
     pub(crate) provider_id: String,
@@ -44,10 +35,9 @@ pub(crate) struct TranslateTargetSnapshot {
     pub(crate) base: Option<ProfileId>,
 }
 
-/// Owned provider snapshot for one run: the gateway DTO and
-/// credentials resolved from the translation session at
-/// dispatch. Carried into the async work by value; no
-/// session entity handle crosses into the task.
+/// Owned provider snapshot for one run: the gateway DTO and credentials resolved from the
+/// translation session at dispatch. Carried into the async work by value; no session entity handle
+/// crosses into the task.
 #[derive(Debug, Clone)]
 pub(crate) struct ProviderSnapshot {
     pub(crate) provider: Provider,
@@ -55,10 +45,9 @@ pub(crate) struct ProviderSnapshot {
     pub(crate) api_key: Option<String>,
 }
 
-/// One entry to translate, snapshotted from the project at
-/// dispatch: stable ids, the wire filename tag, and the
-/// source text (base-profile resolved). Completion
-/// re-checks all of it before writing (staleness).
+/// One entry to translate, snapshotted from the project at dispatch: stable ids, the wire filename
+/// tag, and the source text (base-profile resolved). Completion re-checks all of it before writing
+/// (staleness).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TranslateJob {
     pub(crate) image_id: ImageId,
@@ -67,18 +56,15 @@ pub(crate) struct TranslateJob {
     pub(crate) source_text: String,
 }
 
-/// A batch dispatch: target snapshot plus every visible
-/// entry job, in model order.
+/// A batch dispatch: target snapshot plus every visible entry job, in model order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BatchPlan {
     pub(crate) target: TranslateTargetSnapshot,
     pub(crate) jobs: Vec<TranslateJob>,
 }
 
-/// A single-entry retranslate dispatch: the job plus the
-/// same-image context window the pure service builds its
-/// prompt from. No PartialEq: the pure TranslateItem
-/// context DTO does not implement it.
+/// A single-entry retranslate dispatch: the job plus the same-image context window the pure service
+/// builds its prompt from. No PartialEq: the pure TranslateItem context DTO does not implement it.
 #[derive(Debug, Clone)]
 pub(crate) struct RetranslatePlan {
     pub(crate) target: TranslateTargetSnapshot,
@@ -86,8 +72,8 @@ pub(crate) struct RetranslatePlan {
     pub(crate) context: Vec<TranslateItem>,
 }
 
-/// One entry's failure, retained after a run so the editor
-/// can surface it and retry exactly that entry.
+/// One entry's failure, retained after a run so the editor can surface it and retry exactly that
+/// entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EntryFailure {
     pub(crate) image_id: ImageId,
@@ -95,8 +81,8 @@ pub(crate) struct EntryFailure {
     pub(crate) reason: String,
 }
 
-/// Explicit run state. The previous outcome stays readable
-/// after completion or failure; a new dispatch replaces it.
+/// Explicit run state. The previous outcome stays readable after completion or failure; a new
+/// dispatch replaces it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum TranslateRunStatus {
     #[default]
@@ -114,16 +100,16 @@ pub(crate) enum TranslateRunStatus {
         run_id: u64,
         message: String,
     },
-    /// Test-only: no production path cancels a translation run
-    /// (the retry/close flows drop the task instead).
+    /// Test-only: no production path cancels a translation run (the retry/close flows drop the task
+    /// instead).
     #[cfg(test)]
     Cancelled {
         run_id: u64,
     },
 }
 
-/// Semantic facts emitted by the run for owners that react
-/// beyond redraws (status line, command policy).
+/// Semantic facts emitted by the run for owners that react beyond redraws (status line, command
+/// policy).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TranslateRunEvent {
     Started {
@@ -151,10 +137,9 @@ enum PendingRun {
     Retranslate(RetranslatePlan),
 }
 
-/// The translation-run entity owned by the project editor.
-/// Data-only (no Render): the editor observes it for the
-/// command policy and status, and reads its failure list
-/// through the editor handle.
+/// The translation-run entity owned by the project editor. Data-only (no Render): the editor
+/// observes it for the command policy and status, and reads its failure list through the editor
+/// handle.
 pub(crate) struct TranslateRun {
     run_id: u64,
     status: TranslateRunStatus,
@@ -182,9 +167,8 @@ impl TranslateRun {
         }
     }
 
-    /// The current (or last) run id. Zero before the first
-    /// dispatch; a completion is current only while the run
-    /// is Running under this id. Test-only reader.
+    /// The current (or last) run id. Zero before the first dispatch; a completion is current only
+    /// while the run is Running under this id. Test-only reader.
     #[cfg(test)]
     pub(crate) fn run_id(&self) -> u64 {
         self.run_id
@@ -200,9 +184,8 @@ impl TranslateRun {
         self.target.as_ref()
     }
 
-    /// Per-entry failures of the current/last dispatch:
-    /// visible through the editor, retryable via a retry
-    /// dispatch over exactly these entries.
+    /// Per-entry failures of the current/last dispatch: visible through the editor, retryable via a
+    /// retry dispatch over exactly these entries.
     pub(crate) fn failures(&self) -> &[EntryFailure] {
         &self.failures
     }
@@ -219,9 +202,8 @@ impl TranslateRun {
         self.run_id
     }
 
-    /// Begin a batch run. Returns the new run id, or None
-    /// when a run is already in flight (the caller reports
-    /// the busy state; this run keeps owning the model).
+    /// Begin a batch run. Returns the new run id, or None when a run is already in flight (the
+    /// caller reports the busy state; this run keeps owning the model).
     pub(crate) fn start_batch(
         &mut self,
         plan: BatchPlan,
@@ -266,8 +248,8 @@ impl TranslateRun {
         Some(run_id)
     }
 
-    /// Begin a single-entry retranslate run for the plan's
-    /// (ImageId, EntryId). Same busy contract as start_batch.
+    /// Begin a single-entry retranslate run for the plan's (ImageId, EntryId). Same busy contract
+    /// as start_batch.
     pub(crate) fn start_retranslate(
         &mut self,
         plan: RetranslatePlan,
@@ -307,11 +289,9 @@ impl TranslateRun {
         Some(run_id)
     }
 
-    /// Cancel the in-flight run, if any: dropping the task
-    /// handle cancels the work and clearing the pending plan
-    /// makes any late completion stale. A no-op status-wise
-    /// when idle/completed (the completed task handle is
-    /// dropped either way). Test-only: no production caller.
+    /// Cancel the in-flight run, if any: dropping the task handle cancels the work and clearing the
+    /// pending plan makes any late completion stale. A no-op status-wise when idle/completed (the
+    /// completed task handle is dropped either way). Test-only: no production caller.
     #[cfg(test)]
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         self.task = None;
@@ -323,10 +303,9 @@ impl TranslateRun {
         }
     }
 
-    /// Record a dispatch that never started (not connected,
-    /// nothing to translate, stale selection). While a run is
-    /// in flight this changes nothing: the running dispatch
-    /// owns the state and the caller reports busy separately.
+    /// Record a dispatch that never started (not connected, nothing to translate, stale selection).
+    /// While a run is in flight this changes nothing: the running dispatch owns the state and the
+    /// caller reports busy separately.
     pub(crate) fn record_start_failure(&mut self, message: String, cx: &mut Context<Self>) {
         if self.is_running() {
             return;
@@ -369,11 +348,9 @@ impl TranslateRun {
         }
     }
 
-    /// Apply a batch completion iff it is still the current
-    /// run. Stale completions return false and touch nothing.
-    /// Successful entries land in one coherent model update;
-    /// per-entry failures (empty, missing, or stale) are
-    /// retained for retry and never drop a sibling success.
+    /// Apply a batch completion iff it is still the current run. Stale completions return false and
+    /// touch nothing. Successful entries land in one coherent model update; per-entry failures
+    /// (empty, missing, or stale) are retained for retry and never drop a sibling success.
     pub(crate) fn finish_batch(
         &mut self,
         run_id: u64,
@@ -430,10 +407,9 @@ impl TranslateRun {
         true
     }
 
-    /// Apply a retranslate completion iff it is still the
-    /// current run and the (ImageId, EntryId) target still
-    /// holds the snapshotted source text. Stale results are
-    /// rejected as a per-entry failure; nothing is written.
+    /// Apply a retranslate completion iff it is still the current run and the (ImageId, EntryId)
+    /// target still holds the snapshotted source text. Stale results are rejected as a per-entry
+    /// failure; nothing is written.
     pub(crate) fn finish_retranslate(
         &mut self,
         run_id: u64,
@@ -534,8 +510,8 @@ mod tests {
         }
     }
 
-    /// One image with two entries, plus a run entity. The
-    /// recorder subscribes before the run is driven.
+    /// One image with two entries, plus a run entity. The recorder subscribes before the run is
+    /// driven.
     fn setup(
         cx: &mut TestAppContext,
     ) -> (

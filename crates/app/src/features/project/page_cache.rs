@@ -1,62 +1,41 @@
-//! PageCache entity for the GPUI editor (issue #135/P5-01,
-//! plan sections 4.2, 6 and 7.3): the retained,
-//! ImageId-keyed cache of decoded page tiers the viewer
-//! paints from. This upgrades the basic #132 seam into the
-//! tiered entity: PageEntry carries thumb/full tiers plus
-//! inpaint layers per page, a DecodeScheduler (see
-//! decode_scheduler.rs) owns settle windows/preload over
-//! the pure page-decode Scheduler policy, decodes run on
-//! background_spawn from this entity's own task handles,
-//! and a generation counter plus per-entry source revision
-//! reject every stale result. Painting a viewer from these
-//! entries is #136; this file owns cache state and decode
-//! scheduling only.
+//! PageCache entity for the GPUI editor (issue #135/P5-01, plan sections 4.2, 6 and 7.3): the
+//! retained, ImageId-keyed cache of decoded page tiers the viewer paints from. This upgrades the
+//! basic #132 seam into the tiered entity: PageEntry carries thumb/full tiers plus inpaint layers
+//! per page, a DecodeScheduler (see decode_scheduler.rs) owns settle windows/preload over the pure
+//! page-decode Scheduler policy, decodes run on background_spawn from this entity's own task
+//! handles, and a generation counter plus per-entry source revision reject every stale result.
+//! Painting a viewer from these entries is #136; this file owns cache state and decode scheduling
+//! only.
 //!
-//! Identity contract: entries are keyed by stable ImageId,
-//! never by position. sync() is the reconciliation point
-//! with the model: entries follow the model's image order
-//! while each surviving entry keeps its tiers and inpaint
-//! layers by id, so a reorder or a delete of another page
-//! never loses or misassigns a page's pixels (the legacy
-//! Vec<LoadedImage> positional coupling). Decodes apply by
-//! id under a job snapshot (path + revision taken at plan
-//! time), so a result that lands after its page moved slots
-//! still paints its own page, and a result for a superseded
-//! source path lands nowhere.
+//! Identity contract: entries are keyed by stable ImageId, never by position. sync() is the
+//! reconciliation point with the model: entries follow the model's image order while each surviving
+//! entry keeps its tiers and inpaint layers by id, so a reorder or a delete of another page never
+//! loses or misassigns a page's pixels (the legacy Vec<LoadedImage> positional coupling). Decodes
+//! apply by id under a job snapshot (path + revision taken at plan time), so a result that lands
+//! after its page moved slots still paints its own page, and a result for a superseded source path
+//! lands nowhere.
 //!
-//! Tier/scheduling contract: thumbs are retained for every
-//! page (the page-decode contract: a whole chapter costs
-//! THUMB_DECODE_EDGE squared x 4 bytes per page) and are
-//! planned up front. Full tiers are planned only for the
-//! settled visible window plus DECODE_PRELOAD padding, in
-//! the pure Scheduler's decode priority order (visible
-//! first, padding outward); a page's full tier is requested
-//! only after its thumb landed. Settling a new window
-//! evicts full tiers outside the pure keep range.
+//! Tier/scheduling contract: thumbs are retained for every page (the page-decode contract: a whole
+//! chapter costs THUMB_DECODE_EDGE squared x 4 bytes per page) and are planned up front. Full tiers
+//! are planned only for the settled visible window plus DECODE_PRELOAD padding, in the pure
+//! Scheduler's decode priority order (visible first, padding outward); a page's full tier is
+//! requested only after its thumb landed. Settling a new window evicts full tiers outside the pure
+//! keep range.
 //!
-//! Memory contract: full tiers are bounded in aggregate by
-//! max_full_bytes. Applying a full tier evicts other fulls
-//! farthest from the settled centre first (oldest first
-//! when nothing is settled) until the bound holds; a single
-//! oversized page is still kept. A bound-evicted page is
-//! suppressed from replanning until the settled window
-//! changes, so the decode loop terminates instead of
-//! re-decoding evicted pages forever. Inpaint layers ride
-//! along per entry (same identity lifetime as the tiers);
-//! they are not counted against the full-tier bound - the
-//! inpaint feature that produces them owns their policy.
+//! Memory contract: full tiers are bounded in aggregate by max_full_bytes. Applying a full tier
+//! evicts other fulls farthest from the settled centre first (oldest first when nothing is settled)
+//! until the bound holds; a single oversized page is still kept. A bound-evicted page is suppressed
+//! from replanning until the settled window changes, so the decode loop terminates instead of
+//! re-decoding evicted pages forever. Inpaint layers ride along per entry (same identity lifetime
+//! as the tiers); they are not counted against the full-tier bound - the inpaint feature that
+//! produces them owns their policy.
 //!
-//! Cancellation/staleness contract: begin_generation mints
-//! the generation decodes apply under; sync changes,
-//! cancellation, and loop restarts mint fresh generations,
-//! orphaning in-flight results. The decode loop re-reads
-//! (generation, job) from the cache before every job, so a
-//! superseded in-flight result is dropped and the loop
-//! replans under the new generation instead of applying
-//! stale pixels. Dropping the task handles (cancel_decode)
-//! cancels the settle timer and the loop; a background
-//! worker already running one decode may finish, but its
-//! result is rejected on arrival.
+//! Cancellation/staleness contract: begin_generation mints the generation decodes apply under; sync
+//! changes, cancellation, and loop restarts mint fresh generations, orphaning in-flight results.
+//! The decode loop re-reads (generation, job) from the cache before every job, so a superseded
+//! in-flight result is dropped and the loop replans under the new generation instead of applying
+//! stale pixels. Dropping the task handles (cancel_decode) cancels the settle timer and the loop; a
+//! background worker already running one decode may finish, but its result is rejected on arrival.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -71,9 +50,8 @@ use gpui_kit::{AppContext as _, Context, RenderImage, Task};
 
 use super::decode_scheduler::DecodeScheduler;
 
-/// Default aggregate bound for retained full tiers: 64 MiB,
-/// roughly a handful of full-resolution pages. Thumbs are
-/// not counted against it (see the module memory contract).
+/// Default aggregate bound for retained full tiers: 64 MiB, roughly a handful of full-resolution
+/// pages. Thumbs are not counted against it (see the module memory contract).
 pub const DEFAULT_MAX_FULL_BYTES: u64 = 64 * 1024 * 1024;
 
 /// One planned decode of a single tier of a single page.
@@ -81,16 +59,13 @@ pub const DEFAULT_MAX_FULL_BYTES: u64 = 64 * 1024 * 1024;
 pub enum DecodeTier {
     /// Low-resolution retained tier (THUMB_DECODE_EDGE).
     Thumb,
-    /// Display-resolution tier (MAX_DECODE_EDGE), decoded
-    /// only after the page's thumb succeeded.
+    /// Display-resolution tier (MAX_DECODE_EDGE), decoded only after the page's thumb succeeded.
     Full,
 }
 
-/// A single page's planned decode: which tier of which page,
-/// from which source path, at which source revision.
-/// Produced by PageCache::decode_plan in execution order;
-/// apply_decode rejects a job whose path or revision no
-/// longer matches the entry it would land on.
+/// A single page's planned decode: which tier of which page, from which source path, at which
+/// source revision. Produced by PageCache::decode_plan in execution order; apply_decode rejects a
+/// job whose path or revision no longer matches the entry it would land on.
 #[derive(Debug, Clone)]
 pub struct DecodeJob {
     /// Stable identity of the page being decoded.
@@ -99,16 +74,14 @@ pub struct DecodeJob {
     pub tier: DecodeTier,
     /// Source image path (snapshot taken at plan time).
     pub path: PathBuf,
-    /// Entry source revision at plan time (bumped whenever
-    /// the source path changes under the same ImageId).
+    /// Entry source revision at plan time (bumped whenever the source path changes under the same
+    /// ImageId).
     pub revision: u64,
 }
 
-/// One inpaint result layered over a page: the GPUI analogue
-/// of the legacy ui::InpaintLayer (bounds + optional quad +
-/// reconstructed pixels), with an Arc<RenderImage> handle in
-/// place of the Iced image Handle. Layers are produced by
-/// the inpaint feature (Phase 6 runs) and retained here per
+/// One inpaint result layered over a page: the GPUI analogue of the legacy ui::InpaintLayer (bounds
+/// + optional quad + reconstructed pixels), with an Arc<RenderImage> handle in place of the Iced
+/// image Handle. Layers are produced by the inpaint feature (Phase 6 runs) and retained here per
 /// page, keyed by the page's ImageId like the tiers.
 #[derive(Debug, Clone)]
 pub struct PageInpaintLayer {
@@ -164,15 +137,14 @@ impl PageInpaintLayer {
         self.height
     }
 
-    /// Copy the patch pixels out as RGBA bytes (the GPU frame
-    /// stores BGRA; persistence payloads are RGBA).
+    /// Copy the patch pixels out as RGBA bytes (the GPU frame stores BGRA; persistence payloads are
+    /// RGBA).
     pub fn to_rgba(&self) -> Option<Vec<u8>> {
         self.image.as_bytes(0).map(crate::bgra::bgra_to_rgba)
     }
 
-    /// Build a layer from owned RGBA pixels (the autosave
-    /// recovery seam); the one channel swap into GPUI's BGRA
-    /// frame format happens here, like the run commit path.
+    /// Build a layer from owned RGBA pixels (the autosave recovery seam); the one channel swap into
+    /// GPUI's BGRA frame format happens here, like the run commit path.
     pub fn from_rgba(
         bounds: [f32; 4],
         quad: Option<Quad>,
@@ -192,9 +164,8 @@ impl PageInpaintLayer {
     }
 }
 
-/// One retained inpaint layer copied out of the cache as owned
-/// RGBA pixels, ready for the save/autosave payload. Fields are
-/// private like `PageInpaintLayer`; readers name the stable
+/// One retained inpaint layer copied out of the cache as owned RGBA pixels, ready for the
+/// save/autosave payload. Fields are private like `PageInpaintLayer`; readers name the stable
 /// ImageId and the patch association explicitly.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InpaintLayerPixels {
@@ -232,19 +203,16 @@ impl InpaintLayerPixels {
     }
 }
 
-/// One cached page: stable identity and source geometry from
-/// the model, plus its decoded tiers and inpaint layers.
-/// The best available tier for drawing is the full tier when
-/// ready, otherwise the thumb (mirrors PageDecode::image in
-/// page-decode).
+/// One cached page: stable identity and source geometry from the model, plus its decoded tiers and
+/// inpaint layers. The best available tier for drawing is the full tier when ready, otherwise the
+/// thumb (mirrors PageDecode::image in page-decode).
 pub struct PageEntry {
     image_id: ImageId,
     path: PathBuf,
     width: f32,
     height: f32,
-    /// Source revision: minted when the entry is created and
-    /// bumped when its source path changes. Decode jobs
-    /// snapshot it; applies must match it exactly.
+    /// Source revision: minted when the entry is created and bumped when its source path changes.
+    /// Decode jobs snapshot it; applies must match it exactly.
     revision: u64,
     thumb: Option<Arc<RenderImage>>,
     thumb_failed: bool,
@@ -252,13 +220,11 @@ pub struct PageEntry {
     full: Option<Arc<RenderImage>>,
     full_failed: bool,
     full_bytes: u64,
-    /// Application order of the full tier (0 when absent);
-    /// the tie-break (after settled-centre distance) for
-    /// bound eviction.
+    /// Application order of the full tier (0 when absent); the tie-break (after settled-centre
+    /// distance) for bound eviction.
     full_seq: u64,
-    /// This full tier was dropped by the aggregate bound (not
-    /// by a window change): suppressed from replanning until
-    /// the settled window changes. See the memory contract.
+    /// This full tier was dropped by the aggregate bound (not by a window change): suppressed from
+    /// replanning until the settled window changes. See the memory contract.
     bound_evicted: bool,
     /// Inpaint layers over this page, oldest first.
     inpaint_layers: Vec<PageInpaintLayer>,
@@ -284,9 +250,8 @@ impl PageEntry {
         }
     }
 
-    /// Forget decoded tiers and inpaint layers (the source
-    /// path changed, so retained pixels no longer describe
-    /// this entry) and adopt the new source revision.
+    /// Forget decoded tiers and inpaint layers (the source path changed, so retained pixels no
+    /// longer describe this entry) and adopt the new source revision.
     fn reset_decode(&mut self, revision: u64) {
         self.revision = revision;
         self.thumb = None;
@@ -335,9 +300,8 @@ impl PageEntry {
         self.full.as_ref()
     }
 
-    /// Whether the thumb decode failed. A failed thumb also
-    /// blocks the full tier (legacy parity: the page is
-    /// broken, no full decode is requested for it).
+    /// Whether the thumb decode failed. A failed thumb also blocks the full tier (legacy parity:
+    /// the page is broken, no full decode is requested for it).
     pub fn thumb_failed(&self) -> bool {
         self.thumb_failed
     }
@@ -362,21 +326,17 @@ impl PageEntry {
         &self.inpaint_layers
     }
 
-    /// The best tier currently available for drawing: full
-    /// when ready, otherwise the thumb.
+    /// The best tier currently available for drawing: full when ready, otherwise the thumb.
     pub fn image(&self) -> Option<&Arc<RenderImage>> {
         self.full().or_else(|| self.thumb())
     }
 }
 
-/// Retained decoded pages, keyed by ImageId, plus the tiered
-/// decode scheduler state. PageCache is a data-only GPUI
-/// entity (no Render): consumers create it with cx.new,
-/// drive it through sync / set_visible_range / ensure_decoded
-/// / cancel_decode, and read entries with read. The decode
-/// loop and settle timer run as this entity's own Task
-/// handles, so dropping the last strong handle cancels all
-/// decode work with the entity.
+/// Retained decoded pages, keyed by ImageId, plus the tiered decode scheduler state. PageCache is a
+/// data-only GPUI entity (no Render): consumers create it with cx.new, drive it through sync /
+/// set_visible_range / ensure_decoded / cancel_decode, and read entries with read. The decode loop
+/// and settle timer run as this entity's own Task handles, so dropping the last strong handle
+/// cancels all decode work with the entity.
 pub struct PageCache {
     entries: Vec<PageEntry>,
     max_full_bytes: u64,
@@ -384,16 +344,14 @@ pub struct PageCache {
     full_clock: u64,
     revision_clock: u64,
     scheduler: DecodeScheduler,
-    /// The running decode loop; replacing or dropping it
-    /// cancels the loop (the entity also mints a generation
-    /// so late background results are rejected).
+    /// The running decode loop; replacing or dropping it cancels the loop (the entity also mints a
+    /// generation so late background results are rejected).
     decode_task: Option<Task<()>>,
-    /// Loop identity of decode_task, so a finishing loop
-    /// clears only its own handle.
+    /// Loop identity of decode_task, so a finishing loop clears only its own handle.
     active_loop: u64,
     loop_clock: u64,
-    /// The running settle-debounce timer, when a settle is
-    /// armed; settle_task_seq is the generation it serves.
+    /// The running settle-debounce timer, when a settle is armed; settle_task_seq is the generation
+    /// it serves.
     settle_task: Option<Task<()>>,
     settle_task_seq: u64,
 }
@@ -405,8 +363,7 @@ impl Default for PageCache {
 }
 
 impl PageCache {
-    /// An empty cache with the DEFAULT_MAX_FULL_BYTES
-    /// full-tier bound.
+    /// An empty cache with the DEFAULT_MAX_FULL_BYTES full-tier bound.
     pub fn new() -> Self {
         Self::with_max_full_bytes(DEFAULT_MAX_FULL_BYTES)
     }
@@ -438,8 +395,7 @@ impl PageCache {
         self.entries.is_empty()
     }
 
-    /// The entry for image_id, wherever it currently sits in
-    /// display order.
+    /// The entry for image_id, wherever it currently sits in display order.
     pub fn get(&self, image_id: ImageId) -> Option<&PageEntry> {
         self.entries.iter().find(|e| e.image_id() == image_id)
     }
@@ -448,12 +404,10 @@ impl PageCache {
         self.entries.iter_mut().find(|e| e.image_id() == image_id)
     }
 
-    /// Append one inpaint layer to a page (the Phase 6 run
-    /// commit path, issue #152): layers stay oldest-first, the
-    /// same order the model's patch list grows in, so per-page
-    /// ordinals line up between the two. Notifies once when a
-    /// layer landed; a missing page is a silent no-op (the
-    /// page was deleted while the run was in flight).
+    /// Append one inpaint layer to a page (the Phase 6 run commit path, issue
+    /// #152): layers stay oldest-first, the same order the model's patch list
+    /// grows in, so per-page ordinals line up between the two. Notifies once when a layer landed; a
+    /// missing page is a silent no-op (the page was deleted while the run was in flight).
     pub fn append_inpaint_layer(
         &mut self,
         image_id: ImageId,
@@ -468,11 +422,9 @@ impl PageCache {
         true
     }
 
-    /// Remove the first layer covering exactly bounds (the
-    /// repaint-replace path, issue #152: the run commits the
-    /// fresh patch, then drops the superseded layer by the
-    /// bounds it captured at dispatch). Notifies once when
-    /// removed.
+    /// Remove the first layer covering exactly bounds (the repaint-replace path, issue #152: the
+    /// run commits the fresh patch, then drops the superseded layer by the bounds it captured at
+    /// dispatch). Notifies once when removed.
     pub fn remove_inpaint_layer_by_bounds(
         &mut self,
         image_id: ImageId,
@@ -494,11 +446,9 @@ impl PageCache {
         true
     }
 
-    /// Replace one page's retained inpaint layers (the autosave
-    /// recovery seam: the recovered project's layers are the
-    /// truth, so the cache adopts exactly that set). Notifies
-    /// once; a missing page is a no-op like the other layer
-    /// operations.
+    /// Replace one page's retained inpaint layers (the autosave recovery seam: the recovered
+    /// project's layers are the truth, so the cache adopts exactly that set). Notifies once; a
+    /// missing page is a no-op like the other layer operations.
     pub fn set_inpaint_layers(
         &mut self,
         image_id: ImageId,
@@ -513,11 +463,9 @@ impl PageCache {
         true
     }
 
-    /// Snapshot every retained inpaint layer as owned RGBA
-    /// pixels, in page order and then per-page commit order
-    /// (the order the model's patch list grows in). The copy is
-    /// taken on the foreground so the blocking save/autosave
-    /// write can move it off-thread.
+    /// Snapshot every retained inpaint layer as owned RGBA pixels, in page order and then per-page
+    /// commit order (the order the model's patch list grows in). The copy is taken on the
+    /// foreground so the blocking save/autosave write can move it off-thread.
     pub fn inpaint_pixels(&self) -> Vec<InpaintLayerPixels> {
         let mut out = Vec::new();
         for entry in &self.entries {
@@ -542,9 +490,8 @@ impl PageCache {
         self.generation
     }
 
-    /// Mint a fresh decode generation. Every previously
-    /// minted generation becomes stale: its late results are
-    /// rejected by apply_decode. Returns the new generation.
+    /// Mint a fresh decode generation. Every previously minted generation becomes stale: its late
+    /// results are rejected by apply_decode. Returns the new generation.
     pub fn begin_generation(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.generation
@@ -555,23 +502,19 @@ impl PageCache {
         self.revision_clock
     }
 
-    /// The visible page ids of the settled window, when any
-    /// settle has landed (identity snapshot, not positions).
+    /// The visible page ids of the settled window, when any settle has landed (identity snapshot,
+    /// not positions).
     pub fn settled_page_ids(&self) -> Option<&[ImageId]> {
         self.scheduler.settled_ids()
     }
 
-    /// Reconcile the cache with the model's image list:
-    /// entries follow the given order, surviving pages keep
-    /// their decoded tiers and inpaint layers by ImageId,
-    /// deleted pages are dropped, new pages start undecoded,
-    /// and a page whose source path changed forgets its
-    /// tiers and layers under a fresh source revision.
-    /// Returns whether any entry was added, reset, or
-    /// deleted (i.e. whether decode-relevant state changed);
-    /// a pure reorder returns false but still reorders.
-    /// A change also mints a new generation, orphaning any
-    /// in-flight decode results for the old membership.
+    /// Reconcile the cache with the model's image list: entries follow the given order, surviving
+    /// pages keep their decoded tiers and inpaint layers by ImageId, deleted pages are dropped, new
+    /// pages start undecoded, and a page whose source path changed forgets its tiers and layers
+    /// under a fresh source revision. Returns whether any entry was added, reset, or deleted (i.e.
+    /// whether decode-relevant state changed); a pure reorder returns false but still reorders. A
+    /// change also mints a new generation, orphaning any in-flight decode results for the old
+    /// membership.
     pub fn sync(&mut self, images: &[ImageMeta]) -> bool {
         let mut old: Vec<Option<PageEntry>> = self.entries.drain(..).map(Some).collect();
         let mut changed = false;
@@ -620,33 +563,31 @@ impl PageCache {
         self.entries.iter().map(PageEntry::full_bytes).sum()
     }
 
-    /// Total decoded tier bytes retained (thumbs + fulls;
-    /// inpaint layers are not counted, see the module docs).
+    /// Total decoded tier bytes retained (thumbs + fulls; inpaint layers are not counted, see the
+    /// module docs).
     pub fn total_bytes(&self) -> u64 {
         self.thumb_bytes() + self.full_bytes()
     }
 
-    /// The ids whose thumbs and fulls take planning priority:
-    /// the settled window while one stands, otherwise the
-    /// pending window being scrolled to.
+    /// The ids whose thumbs and fulls take planning priority: the settled window while one stands,
+    /// otherwise the pending window being scrolled to.
     fn priority_ids(&self) -> Option<&[ImageId]> {
         self.scheduler
             .settled_ids()
             .or_else(|| self.scheduler.pending_ids())
     }
 
-    /// Current positions of the given ids, skipping ids the
-    /// cache no longer holds (deleted since the snapshot).
+    /// Current positions of the given ids, skipping ids the cache no longer holds (deleted since
+    /// the snapshot).
     fn positions_of(&self, ids: &[ImageId]) -> Vec<usize> {
         ids.iter()
             .filter_map(|id| self.entries.iter().position(|e| e.image_id() == *id))
             .collect()
     }
 
-    /// Positions backed with full decodes: the priority
-    /// window's pages plus preload padding around each
-    /// (union of the pure full windows, so a settled set
-    /// scattered by a reorder keeps exactly its neighbourhoods).
+    /// Positions backed with full decodes: the priority window's pages plus preload padding around
+    /// each (union of the pure full windows, so a settled set scattered by a reorder keeps exactly
+    /// its neighbourhoods).
     fn priority_positions(&self) -> BTreeSet<usize> {
         let mut set = BTreeSet::new();
         if let Some(ids) = self.priority_ids() {
@@ -661,8 +602,8 @@ impl PageCache {
         set
     }
 
-    /// Centre (as a fractional position) of the priority
-    /// window, for decode priority and eviction distance.
+    /// Centre (as a fractional position) of the priority window, for decode priority and eviction
+    /// distance.
     fn visible_centre(&self) -> Option<f64> {
         let positions = self.priority_positions();
         let first = positions.first()?;
@@ -670,17 +611,12 @@ impl PageCache {
         Some((*first + *last + 1) as f64 / 2.0)
     }
 
-    /// The planned decodes in execution order: thumbs for the
-    /// priority window first (pure decode order: visible
-    /// centre outward), then full tiers for window pages
-    /// whose thumb is ready, then thumbs for every remaining
-    /// page in page order. Full tiers are planned only inside
-    /// the priority window, never for bound-evicted pages
-    /// (see the memory contract), and a page whose thumb
-    /// failed never gets a full job. The decode loop takes
-    /// one job at a time and replans after each apply, so a
-    /// full tier is only ever requested after its thumb
-    /// landed.
+    /// The planned decodes in execution order: thumbs for the priority window first (pure decode
+    /// order: visible centre outward), then full tiers for window pages whose thumb is ready, then
+    /// thumbs for every remaining page in page order. Full tiers are planned only inside the
+    /// priority window, never for bound-evicted pages (see the memory contract), and a page whose
+    /// thumb failed never gets a full job. The decode loop takes one job at a time and replans
+    /// after each apply, so a full tier is only ever requested after its thumb landed.
     pub fn decode_plan(&self) -> Vec<DecodeJob> {
         let len = self.entries.len();
         let priority = self.priority_positions();
@@ -725,10 +661,9 @@ impl PageCache {
         plan
     }
 
-    /// The next (generation, job) pair for the decode loop:
-    /// the head of the current plan under the current
-    /// generation, read atomically so a loop iteration never
-    /// acts on a superseded generation.
+    /// The next (generation, job) pair for the decode loop: the head of the current plan under the
+    /// current generation, read atomically so a loop iteration never acts on a superseded
+    /// generation.
     fn next_decode_job(&self) -> Option<(u64, DecodeJob)> {
         self.decode_plan()
             .into_iter()
@@ -736,13 +671,10 @@ impl PageCache {
             .map(|job| (self.generation, job))
     }
 
-    /// Apply one finished decode job. page is None for a
-    /// failed decode. Returns false (no change) for a stale
-    /// generation, an unknown or deleted page, a job whose
-    /// path/revision no longer matches the entry (the source
-    /// changed under it), or a full tier whose thumb is not
-    /// ready. Applying a full tier enforces the aggregate
-    /// bound (see the module memory contract).
+    /// Apply one finished decode job. page is None for a failed decode. Returns false (no change)
+    /// for a stale generation, an unknown or deleted page, a job whose path/revision no longer
+    /// matches the entry (the source changed under it), or a full tier whose thumb is not ready.
+    /// Applying a full tier enforces the aggregate bound (see the module memory contract).
     pub fn apply_decode(
         &mut self,
         generation: u64,
@@ -807,13 +739,10 @@ impl PageCache {
         true
     }
 
-    /// Evict full tiers (never `keep`; theirs fall back to
-    /// thumbs) while the aggregate full bytes exceed the
-    /// bound: farthest from the priority window centre
-    /// first, oldest applied first on ties (and for every
-    /// page when no window is settled yet). Bound victims
-    /// are marked bound_evicted so the plan does not
-    /// immediately re-decode them.
+    /// Evict full tiers (never `keep`; theirs fall back to thumbs) while the aggregate full bytes
+    /// exceed the bound: farthest from the priority window centre first, oldest applied first on
+    /// ties (and for every page when no window is settled yet). Bound victims are marked
+    /// bound_evicted so the plan does not immediately re-decode them.
     fn evict_fulls_over_bound(&mut self, keep: ImageId) {
         while self.full_bytes() > self.max_full_bytes {
             let centre = self.visible_centre();
@@ -840,10 +769,9 @@ impl PageCache {
         }
     }
 
-    /// Evict every full tier outside the settled keep range
-    /// (window plus preload plus margin, by current position
-    /// of each settled page). Thumbs are never evicted.
-    /// Returns how many full tiers were dropped.
+    /// Evict every full tier outside the settled keep range (window plus preload plus margin, by
+    /// current position of each settled page). Thumbs are never evicted. Returns how many full
+    /// tiers were dropped.
     fn evict_fulls_outside_keep_range(&mut self) -> usize {
         let Some(settled) = self.scheduler.settled_ids().map(|s| s.to_vec()) else {
             return 0;
@@ -865,14 +793,11 @@ impl PageCache {
         evicted
     }
 
-    /// Record a new visible range (positions in current
-    /// display order) with the scheduler and return the
-    /// settle generation to present after SETTLE_DEBOUNCE of
-    /// quiet, or None when this exact window is already
-    /// settled and nothing is pending. The range is clamped
-    /// to the entry list and translated to an ImageId
-    /// snapshot immediately, so later reorders cannot
-    /// retarget it.
+    /// Record a new visible range (positions in current display order) with the scheduler and
+    /// return the settle generation to present after SETTLE_DEBOUNCE of quiet, or None when this
+    /// exact window is already settled and nothing is pending. The range is clamped to the entry
+    /// list and translated to an ImageId snapshot immediately, so later reorders cannot retarget
+    /// it.
     pub fn note_visible_range(&mut self, range: Range<usize>) -> Option<u64> {
         let len = self.entries.len();
         let start = range.start.min(len);
@@ -897,12 +822,10 @@ impl PageCache {
         Some(self.scheduler.schedule(start..end, &ids))
     }
 
-    /// The settle half of the scheduler flow, without a
-    /// timer: presents `seq` after the debounce quiet period.
-    /// A stale seq (superseded scroll, cancelled settle) is a
-    /// no-op returning false. On promotion, a changed settled
-    /// window clears bound-eviction suppression and evicts
-    /// full tiers outside the new keep range.
+    /// The settle half of the scheduler flow, without a timer: presents `seq` after the debounce
+    /// quiet period. A stale seq (superseded scroll, cancelled settle) is a no-op returning false.
+    /// On promotion, a changed settled window clears bound-eviction suppression and evicts full
+    /// tiers outside the new keep range.
     pub fn accept_elapsed(&mut self, seq: u64) -> bool {
         if !self.scheduler.accept_elapsed(seq) {
             return false;
@@ -920,13 +843,10 @@ impl PageCache {
         true
     }
 
-    /// Report the consumer's visible range (scroll position
-    /// in current display order; the static page list passes
-    /// the whole list, the Phase 5 viewer its real range):
-    /// arms the settle debounce when the window changed and
-    /// starts or keeps the decode loop, which plans the new
-    /// window's thumbs immediately and its fulls once the
-    /// settle lands.
+    /// Report the consumer's visible range (scroll position in current display order; the static
+    /// page list passes the whole list, the Phase 5 viewer its real range): arms the settle
+    /// debounce when the window changed and starts or keeps the decode loop, which plans the new
+    /// window's thumbs immediately and its fulls once the settle lands.
     pub fn set_visible_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         if let Some(seq) = self.note_visible_range(range)
             && self.settle_task_seq != seq
@@ -936,10 +856,9 @@ impl PageCache {
         self.ensure_decoded(cx);
     }
 
-    /// Spawn the settle debounce timer for `seq`: after
-    /// SETTLE_DEBOUNCE of quiet it presents the generation
-    /// (superseded timers are dropped with their Task handle
-    /// here, and would no-op in accept_elapsed anyway).
+    /// Spawn the settle debounce timer for `seq`: after SETTLE_DEBOUNCE of quiet it presents the
+    /// generation (superseded timers are dropped with their Task handle here, and would no-op in
+    /// accept_elapsed anyway).
     fn spawn_settle_timer(&mut self, seq: u64, cx: &mut Context<Self>) {
         self.settle_task_seq = seq;
         self.settle_task = Some(cx.spawn(async move |this, cx| {
@@ -948,10 +867,8 @@ impl PageCache {
         }));
     }
 
-    /// Settle-timer completion: promote the pending window
-    /// when its generation is still current, then make sure
-    /// the decode loop is running so the window's full tiers
-    /// get planned.
+    /// Settle-timer completion: promote the pending window when its generation is still current,
+    /// then make sure the decode loop is running so the window's full tiers get planned.
     fn on_settle_elapsed(&mut self, seq: u64, cx: &mut Context<Self>) {
         if self.accept_elapsed(seq) {
             cx.notify();
@@ -959,15 +876,11 @@ impl PageCache {
         self.ensure_decoded(cx);
     }
 
-    /// Start the decode loop when it is not already running.
-    /// The loop takes one planned job at a time, decodes it
-    /// on background_spawn, applies it back on the foreground
-    /// thread under the generation read with the job, and
-    /// replans - so thumbs land before fulls and a result
-    /// superseded mid-flight is dropped while the loop
-    /// continues under the new generation. A running loop
-    /// picks up sync/settle changes by itself; this only
-    /// (re)starts it.
+    /// Start the decode loop when it is not already running. The loop takes one planned job at a
+    /// time, decodes it on background_spawn, applies it back on the foreground thread under the
+    /// generation read with the job, and replans - so thumbs land before fulls and a result
+    /// superseded mid-flight is dropped while the loop continues under the new generation. A
+    /// running loop picks up sync/settle changes by itself; this only (re)starts it.
     pub fn ensure_decoded(&mut self, cx: &mut Context<Self>) {
         if self.decode_task.is_some() || self.decode_plan().is_empty() {
             return;
@@ -1018,21 +931,18 @@ impl PageCache {
         }));
     }
 
-    /// Orphan in-flight work without touching task handles:
-    /// mint a generation and invalidate the pending settle.
-    /// The cx-taking cancel_decode below is the entity-level
-    /// operation consumers call.
+    /// Orphan in-flight work without touching task handles: mint a generation and invalidate the
+    /// pending settle. The cx-taking cancel_decode below is the entity-level operation consumers
+    /// call.
     fn orphan_inflight(&mut self) {
         self.begin_generation();
         self.scheduler.invalidate_pending();
     }
 
-    /// Cancel the settle timer and the decode loop and orphan
-    /// their generations: in-flight results are rejected on
-    /// arrival and the pages keep their current tiers (or
-    /// placeholders). The settled window survives, so a later
-    /// ensure_decoded / set_visible_range resumes decoding
-    /// the same neighbourhood.
+    /// Cancel the settle timer and the decode loop and orphan their generations: in-flight results
+    /// are rejected on arrival and the pages keep their current tiers (or placeholders). The
+    /// settled window survives, so a later ensure_decoded / set_visible_range resumes decoding the
+    /// same neighbourhood.
     pub fn cancel_decode(&mut self, cx: &mut Context<Self>) {
         self.decode_task = None;
         self.settle_task = None;
@@ -1047,22 +957,20 @@ fn decoded_bytes(page: &DecodedPage) -> u64 {
     u64::from(page.width()) * u64::from(page.height()) * 4
 }
 
-/// Convert a decoded page into a GPU-ready render image
-/// (ownership transfer of the RGBA buffer; the one channel swap into
-/// GPUI's BGRA frame format happens in `bgra::image_from_rgba`).
+/// Convert a decoded page into a GPU-ready render image (ownership transfer of the RGBA buffer; the
+/// one channel swap into GPUI's BGRA frame format happens in `bgra::image_from_rgba`).
 fn to_render_image(page: DecodedPage) -> Option<Arc<RenderImage>> {
     let buffer = crate::bgra::image_from_rgba(page.width(), page.height(), page.into_rgba())?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
-/// Decode the retained thumb tier of path (blocking; call on
-/// the background executor). None on any failure.
+/// Decode the retained thumb tier of path (blocking; call on the background executor). None on any
+/// failure.
 pub fn decode_thumb(path: &Path) -> Option<DecodedPage> {
     decode_page(path, THUMB_DECODE_EDGE).ok()
 }
 
-/// Decode the full tier of path (blocking; call on the
-/// background executor). None on any failure.
+/// Decode the full tier of path (blocking; call on the background executor). None on any failure.
 pub fn decode_full(path: &Path) -> Option<DecodedPage> {
     decode_page(path, MAX_DECODE_EDGE).ok()
 }
@@ -1090,8 +998,8 @@ mod tests {
         cache.entries().iter().map(|e| e.image_id().0).collect()
     }
 
-    /// The job the plan would issue for this page/tier right
-    /// now (path + revision snapshot from the live entry).
+    /// The job the plan would issue for this page/tier right now (path + revision snapshot from the
+    /// live entry).
     fn job_for(cache: &PageCache, id: u64, tier: DecodeTier) -> DecodeJob {
         let entry = cache.get(ImageId(id)).expect("page exists");
         DecodeJob {
@@ -1102,8 +1010,8 @@ mod tests {
         }
     }
 
-    /// Apply a decode of tier for page id under the cache's
-    /// current generation, building the job from live state.
+    /// Apply a decode of tier for page id under the cache's current generation, building the job
+    /// from live state.
     fn apply(cache: &mut PageCache, id: u64, tier: DecodeTier, page: Option<DecodedPage>) -> bool {
         let generation = cache.generation();
         let job = job_for(cache, id, tier);
@@ -1118,8 +1026,8 @@ mod tests {
             .collect()
     }
 
-    /// Note range as the visible window and settle it
-    /// immediately (the pure stand-in for the debounce timer).
+    /// Note range as the visible window and settle it immediately (the pure stand-in for the
+    /// debounce timer).
     fn settle_range(cache: &mut PageCache, range: Range<usize>) -> bool {
         match cache.note_visible_range(range) {
             Some(seq) => cache.accept_elapsed(seq),
@@ -1133,8 +1041,8 @@ mod tests {
         PageInpaintLayer::new([1.0, 2.0, 3.0, 4.0], None, image, 3, 2)
     }
 
-    /// The save snapshot crosses the BGRA frame boundary back
-    /// to RGBA and keeps the page's stable ImageId + bounds.
+    /// The save snapshot crosses the BGRA frame boundary back to RGBA and keeps the page's stable
+    /// ImageId + bounds.
     #[test]
     fn inpaint_pixels_snapshot_returns_rgba_and_stable_identity() {
         let mut cache = PageCache::new();
@@ -1624,10 +1532,9 @@ mod tests {
         path
     }
 
-    /// Entity wiring: rapid visible-range changes before any
-    /// settle elapses settle only the final window - its
-    /// pages get full tiers, the first window's far page
-    /// keeps only its thumb, and every thumb lands.
+    /// Entity wiring: rapid visible-range changes before any settle elapses settle only the final
+    /// window - its pages get full tiers, the first window's far page keeps only its thumb, and
+    /// every thumb lands.
     #[gpui_kit::test]
     fn entity_rapid_scroll_settles_only_the_final_window(cx: &mut TestAppContext) {
         let paths: Vec<PathBuf> = (0..6)
@@ -1681,9 +1588,8 @@ mod tests {
         });
     }
 
-    /// Entity cancellation: cancelling between arm and
-    /// completion orphans the generation and the settle;
-    /// reporting the range again restarts cleanly.
+    /// Entity cancellation: cancelling between arm and completion orphans the generation and the
+    /// settle; reporting the range again restarts cleanly.
     #[gpui_kit::test]
     fn entity_cancel_orphans_in_flight_work_and_restart_recovers(cx: &mut TestAppContext) {
         let path = write_test_png("cancel", 8, 12);

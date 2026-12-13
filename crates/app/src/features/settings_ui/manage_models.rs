@@ -1,51 +1,37 @@
-//! Manage Models dialog entity: nested Root dialog over Settings
-//! with search, a virtualized model list, and visibility toggles
-//! (issue #117, plan section 8.5).
+//! Manage Models dialog entity: nested Root dialog over Settings with search, a virtualized model
+//! list, and visibility toggles (issue #117, plan section 8.5).
 //!
-//! Ownership: this entity belongs to the settings-ui feature and
-//! is retained by SettingsView, which opens it as a nested dialog
-//! above Settings through the window's single Root
-//! (window.open_dialog, the SettingsView/NewProjectDialog
-//! precedent). This module never creates a second Root and never
-//! renders overlay layers itself; close() goes through the stored
-//! DialogId, so it stays targeted while Settings remains open
-//! below it and focus returns to the invoking control (the
-//! "Manage models..." button in Settings).
+//! Ownership: this entity belongs to the settings-ui feature and is retained by SettingsView, which
+//! opens it as a nested dialog above Settings through the window's single Root (window.open_dialog,
+//! the SettingsView/NewProjectDialog precedent). This module never creates a second Root and never
+//! renders overlay layers itself; close() goes through the stored DialogId, so it stays targeted
+//! while Settings remains open below it and focus returns to the invoking control (the "Manage
+//! models..." button in Settings).
 //!
-//! State: the search InputState, the virtual-list scroll handle,
-//! and the item-size table are created once in new() and never
-//! rebuilt by render. The prepared rows (provider headers plus
-//! model rows, filtered by the retained query) live on this
-//! entity and are rebuilt only when the query or the shared
-//! translation session changes (search subscription, session
-//! observation, and a render-time drift guard), so search
-//! filtering never recreates the input or scroll state. Rows are
-//! rendered through base::v_virtual_list with stable per-model /
-//! per-provider switch ids derived from provider and model ids.
+//! State: the search InputState, the virtual-list scroll handle, and the item-size table are
+//! created once in new() and never rebuilt by render. The prepared rows (provider headers plus
+//! model rows, filtered by the retained query) live on this entity and are rebuilt only when the
+//! query or the shared translation session changes (search subscription, session observation, and a
+//! render-time drift guard), so search filtering never recreates the input or scroll state. Rows
+//! are rendered through base::v_virtual_list with stable per-model / per-provider switch ids
+//! derived from provider and model ids.
 //!
-//! Toggles: visibility switches (per model and per-provider
-//! master), the free-only switch, and reset-to-defaults write
-//! through the shared translation session entity
-//! (Entity<TranslationSession>, #99; the pure session rules stay
-//! there) and mirror the same change into the shell-owned
-//! settings entity (Entity<SettingsState> write-through store,
-//! ADR-0001 D7), so the pickers and the persisted settings agree.
-//! A toggle that does not change the session writes nothing.
+//! Toggles: visibility switches (per model and per-provider master), the free-only switch, and
+//! reset-to-defaults write through the shared translation session entity
+//! (Entity<TranslationSession>, #99; the pure session rules stay there) and mirror the same change
+//! into the shell-owned settings entity (Entity<SettingsState> write-through store, ADR-0001 D7),
+//! so the pickers and the persisted settings agree. A toggle that does not change the session
+//! writes nothing.
 //!
-//! Legacy parity (ui/src/manage_models.rs): search matches model
-//! id or display name with `-`, `/`, `.`, `_` as spaces and
-//! all-token containment; each provider header shows
-//! visible/total for the filtered rows and its master switch is
-//! on while any filtered model is visible, acting on the
-//! filtered set; Reset restores the default hidden sets (older
-//! paid family members hidden), not an empty set; empty states
-//! keep the legacy wording. Deprecated/non-text models never
-//! appear because all_model_groups is already filtered at the
-//! provider layer.
+//! Legacy parity (ui/src/manage_models.rs): search matches model id or display name with `-`, `/`,
+//! `.`, `_` as spaces and all-token containment; each provider header shows visible/total for the
+//! filtered rows and its master switch is on while any filtered model is visible, acting on the
+//! filtered set; Reset restores the default hidden sets (older paid family members hidden), not an
+//! empty set; empty states keep the legacy wording. Deprecated/non-text models never appear because
+//! all_model_groups is already filtered at the provider layer.
 //!
-//! Out of scope here, by issue boundary: model downloads and the
-//! onboarding model list (#118). This dialog only toggles
-//! visibility of models the session already lists.
+//! Out of scope here, by issue boundary: model downloads and the onboarding model list (#118). This
+//! dialog only toggles visibility of models the session already lists.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -74,16 +60,13 @@ use super::card::{
     PROVIDER_CARD_RADIUS,
 };
 
-/// Requested width of the manage-models dialog. The Dialog layer
-/// caps it to the viewport minus margins (dialog guide). Iced
-/// drew the same overlay at 540px (ui/src/manage_models.rs:24)
-/// and the virtual list scrolls inside, so the legacy card is
-/// restored exactly (ST-10, #365).
+/// Requested width of the manage-models dialog. The Dialog layer caps it to the viewport minus
+/// margins (dialog guide). Iced drew the same overlay at 540px (ui/src/manage_models.rs:24) and the
+/// virtual list scrolls inside, so the legacy card is restored exactly (ST-10, #365).
 pub(crate) const MANAGE_MODELS_DIALOG_WIDTH: Pixels = px(540.);
 
-/// Requested height of the manage-models dialog (capped to the
-/// viewport by the Dialog layer; the virtual list scrolls inside).
-/// Iced's overlay was 500px tall (ui/src/manage_models.rs:25),
+/// Requested height of the manage-models dialog (capped to the viewport by the Dialog layer; the
+/// virtual list scrolls inside). Iced's overlay was 500px tall (ui/src/manage_models.rs:25),
 /// restored here (ST-10, #365).
 pub(crate) const MANAGE_MODELS_DIALOG_HEIGHT: Pixels = px(500.);
 
@@ -99,28 +82,25 @@ const HEADER_ROW_HEIGHT: Pixels = px(40.);
 /// Fixed height of one model row item in the virtual list.
 const MODEL_ROW_HEIGHT: Pixels = px(36.);
 
-/// Height of the legacy `item_separator` rule (Iced's
-/// `rule::horizontal(1)`): one unscaled pixel.
+/// Height of the legacy `item_separator` rule (Iced's `rule::horizontal(1)`): one unscaled pixel.
 const ITEM_SEPARATOR_HEIGHT: Pixels = px(1.);
 
-/// Semantic events emitted by the manage-models dialog.
-/// Subscribers retain their Subscription for their own lifetime;
-/// payloads are snapshots at emit time.
+/// Semantic events emitted by the manage-models dialog. Subscribers retain their Subscription for
+/// their own lifetime; payloads are snapshots at emit time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ManageModelsDialogEvent {
-    /// The dialog closed (programmatic close, Escape, or overlay
-    /// close). Emitted exactly once per opening.
+    /// The dialog closed (programmatic close, Escape, or overlay close). Emitted exactly once per
+    /// opening.
     Closed,
 }
 
-/// One prepared row of the virtualized list. Built by
-/// refresh_rows from the session's all_model_groups plus the
-/// retained query; the virtual-list render closure only reads
-/// these rows by index (no filtering or sorting in the closure).
+/// One prepared row of the virtualized list. Built by refresh_rows from the session's
+/// all_model_groups plus the retained query; the virtual-list render closure only reads these rows
+/// by index (no filtering or sorting in the closure).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ManageModelsItem {
-    /// Provider header: display name, visible/total counts over
-    /// the filtered rows, and the master visibility switch.
+    /// Provider header: display name, visible/total counts over the filtered rows, and the master
+    /// visibility switch.
     Header {
         provider_id: String,
         provider_name: SharedString,
@@ -136,35 +116,31 @@ pub(crate) enum ManageModelsItem {
     },
 }
 
-/// Retained entity for the Manage Models dialog. Created once by
-/// SettingsView with the shared session/settings handles; the
-/// search input, scroll handle, and size table are created once
-/// in new() and survive re-renders and close/reopen cycles.
+/// Retained entity for the Manage Models dialog. Created once by SettingsView with the shared
+/// session/settings handles; the search input, scroll handle, and size table are created once in
+/// new() and survive re-renders and close/reopen cycles.
 pub(crate) struct ManageModelsDialog {
-    /// The one shared translation-session entity (#99): source of
-    /// the model groups and the target of toggle writes.
+    /// The one shared translation-session entity (#99): source of the model groups and the target
+    /// of toggle writes.
     session: Entity<TranslationSession>,
-    /// The one shell-owned settings entity (ADR-0001 D7): toggle
-    /// writes mirror here so they persist through the store.
+    /// The one shell-owned settings entity (ADR-0001 D7): toggle writes mirror here so they persist
+    /// through the store.
     settings: Entity<SettingsState>,
     /// Retained search input; created once, never rebuilt.
     search_input: Entity<InputState>,
     /// Prepared rows filtered by the retained query.
     items: Vec<ManageModelsItem>,
-    /// Virtual-list size table, one entry per prepared row;
-    /// rebuilt with the rows, never in render.
+    /// Virtual-list size table, one entry per prepared row; rebuilt with the rows, never in render.
     item_sizes: Rc<Vec<Size<Pixels>>>,
     /// Retained virtual-list scroll handle.
     scroll_handle: VirtualListScrollHandle,
-    /// Whether the session lists any provider at all (drives the
-    /// empty-state wording).
+    /// Whether the session lists any provider at all (drives the empty-state wording).
     has_any_provider: bool,
-    /// The trimmed query the prepared rows were built for; the
-    /// render-time drift guard compares against it.
+    /// The trimmed query the prepared rows were built for; the render-time drift guard compares
+    /// against it.
     last_query: String,
-    /// Window rem size the card's design rems were resolved with;
-    /// the render-time drift guard rebuilds the size table when
-    /// the window zoom changes.
+    /// Window rem size the card's design rems were resolved with; the render-time drift guard
+    /// rebuilds the size table when the window zoom changes.
     rem_size: Pixels,
     invoking_focus: Option<FocusHandle>,
     dialog_id: Option<DialogId>,
@@ -174,8 +150,8 @@ pub(crate) struct ManageModelsDialog {
 
 impl EventEmitter<ManageModelsDialogEvent> for ManageModelsDialog {}
 
-/// Legacy search normalization (ui/src/manage_models.rs):
-/// separators become spaces and text is lowercased.
+/// Legacy search normalization (ui/src/manage_models.rs): separators become spaces and text is
+/// lowercased.
 fn normalize_for_search(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -188,9 +164,8 @@ fn normalize_for_search(text: &str) -> String {
     out.to_lowercase()
 }
 
-/// Legacy model matching: every whitespace-separated query token
-/// must appear in the normalized haystack. An empty query matches
-/// everything.
+/// Legacy model matching: every whitespace-separated query token must appear in the normalized
+/// haystack. An empty query matches everything.
 fn text_matches(query: &str, haystack: &str) -> bool {
     if query.trim().is_empty() {
         return true;
@@ -201,11 +176,9 @@ fn text_matches(query: &str, haystack: &str) -> bool {
 }
 
 impl ManageModelsDialog {
-    /// Create the dialog entity exactly once. The session and
-    /// settings handles are the shell-owned shared entities; the
-    /// search subscription and session observation are taken once
-    /// here so query/catalog changes rebuild the prepared rows
-    /// without touching retained state.
+    /// Create the dialog entity exactly once. The session and settings handles are the shell-owned
+    /// shared entities; the search subscription and session observation are taken once here so
+    /// query/catalog changes rebuild the prepared rows without touching retained state.
     pub(crate) fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -243,8 +216,7 @@ impl ManageModelsDialog {
         this
     }
 
-    /// The shared translation-session entity this dialog reads
-    /// and writes.
+    /// The shared translation-session entity this dialog reads and writes.
     #[cfg(test)]
     pub(crate) fn session(&self) -> &Entity<TranslationSession> {
         &self.session
@@ -279,11 +251,9 @@ impl ManageModelsDialog {
         self.search_input.read(cx).value().trim().to_string()
     }
 
-    /// Rebuild the prepared rows and size table from the current
-    /// session catalog and retained query. Reads only; never
-    /// notifies (callers notify), so it is safe from the session
-    /// observer, the search subscription, and the render-time
-    /// drift guard.
+    /// Rebuild the prepared rows and size table from the current session catalog and retained
+    /// query. Reads only; never notifies (callers notify), so it is safe from the session observer,
+    /// the search subscription, and the render-time drift guard.
     fn refresh_rows(&mut self, cx: &mut App) {
         let query = self.trimmed_query(cx);
         self.last_query = query.clone();
@@ -347,11 +317,9 @@ impl ManageModelsDialog {
         self.item_sizes = Rc::new(sizes);
     }
 
-    /// Persist one settings mutation through the shell-owned
-    /// settings entity (write-through store). Persist failures
-    /// are ignored like the legacy store writes; the in-memory
-    /// session mutation that preceded the call stays the picker
-    /// truth for this run.
+    /// Persist one settings mutation through the shell-owned settings entity (write-through store).
+    /// Persist failures are ignored like the legacy store writes; the in-memory session mutation
+    /// that preceded the call stays the picker truth for this run.
     fn persist_settings(
         &self,
         cx: &mut Context<Self>,
@@ -362,9 +330,8 @@ impl ManageModelsDialog {
         });
     }
 
-    /// Show or hide one model in the pickers. Writes the session
-    /// first (it owns the visibility rules) and mirrors a real
-    /// change into the settings store. Returns whether visibility
+    /// Show or hide one model in the pickers. Writes the session first (it owns the visibility
+    /// rules) and mirrors a real change into the settings store. Returns whether visibility
     /// changed; a no-op writes nothing.
     pub(crate) fn set_model_visible(
         &mut self,
@@ -398,8 +365,8 @@ impl ManageModelsDialog {
         true
     }
 
-    /// Set the free-only model filter on the session and mirror
-    /// it into the settings store. Returns whether it changed.
+    /// Set the free-only model filter on the session and mirror it into the settings store. Returns
+    /// whether it changed.
     pub(crate) fn set_free_only(&mut self, free_only: bool, cx: &mut Context<Self>) -> bool {
         let changed = self
             .session
@@ -414,11 +381,9 @@ impl ManageModelsDialog {
         true
     }
 
-    /// Show or hide every currently filtered model of one
-    /// provider (the header master switch, legacy parity). Acts
-    /// on the prepared rows, so an active search scopes the
-    /// toggle to the visible subset. Returns how many models it
-    /// addressed.
+    /// Show or hide every currently filtered model of one provider (the header master switch,
+    /// legacy parity). Acts on the prepared rows, so an active search scopes the toggle to the
+    /// visible subset. Returns how many models it addressed.
     pub(crate) fn set_provider_visible(
         &mut self,
         provider: &str,
@@ -476,11 +441,9 @@ impl ManageModelsDialog {
         count
     }
 
-    /// Reset every listed provider's hidden set to its default
-    /// (older paid family members hidden, free and `*-latest`
-    /// visible) on the session, then mirror the resulting hidden
-    /// sets into the settings store. No-op when no provider is
-    /// connected.
+    /// Reset every listed provider's hidden set to its default (older paid family members hidden,
+    /// free and `*-latest` visible) on the session, then mirror the resulting hidden sets into the
+    /// settings store. No-op when no provider is connected.
     pub(crate) fn reset_all_to_defaults(&mut self, cx: &mut Context<Self>) {
         let provider_ids: Vec<String> = self
             .session
@@ -520,19 +483,14 @@ impl ManageModelsDialog {
         cx.notify();
     }
 
-    /// Open the dialog as a nested dialog over Settings on the
-    /// window's Root layer.
+    /// Open the dialog as a nested dialog over Settings on the window's Root layer.
     ///
-    /// invoking_focus is the control that invoked the dialog
-    /// (Settings' "Manage models..." button); when given, it is
-    /// focused before opening so the Dialog layer remembers it
-    /// for focus restoration, and it is also stored for close().
-    /// The builder captures the entity handle (created before
-    /// opening, per the open_dialog contract) and renders this
-    /// entity as the dialog content; its first invocation moves
-    /// focus to the search input and later rebuilds leave focus
-    /// alone. Re-opening while already open returns the stored
-    /// DialogId and refocuses search.
+    /// invoking_focus is the control that invoked the dialog (Settings' "Manage models..." button);
+    /// when given, it is focused before opening so the Dialog layer remembers it for focus
+    /// restoration, and it is also stored for close(). The builder captures the entity handle
+    /// (created before opening, per the open_dialog contract) and renders this entity as the dialog
+    /// content; its first invocation moves focus to the search input and later rebuilds leave focus
+    /// alone. Re-opening while already open returns the stored DialogId and refocuses search.
     pub(crate) fn open(
         dialog: &Entity<Self>,
         invoking_focus: Option<FocusHandle>,
@@ -577,11 +535,10 @@ impl ManageModelsDialog {
         id
     }
 
-    /// Close the dialog programmatically: emits Closed once,
-    /// closes this dialog by its stored DialogId (Settings below
-    /// stays open), and restores focus to the stored invoking
-    /// control when one was given. Safe to call when not open
-    /// (a no-op; never calls window.close_dialog speculatively).
+    /// Close the dialog programmatically: emits Closed once, closes this dialog by its stored
+    /// DialogId (Settings below stays open), and restores focus to the stored invoking control when
+    /// one was given. Safe to call when not open (a no-op; never calls window.close_dialog
+    /// speculatively).
     pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.dialog_id.take() else {
             return;
@@ -593,20 +550,18 @@ impl ManageModelsDialog {
         }
     }
 
-    /// Emit Closed and forget the stored id without closing
-    /// through the window. The on_cancel dialog callback uses
-    /// this and returns true so the Dialog layer performs the
-    /// close (and its deferred focus restore).
+    /// Emit Closed and forget the stored id without closing through the window. The on_cancel
+    /// dialog callback uses this and returns true so the Dialog layer performs the close (and its
+    /// deferred focus restore).
     fn request_close(&mut self, cx: &mut Context<Self>) {
         if self.dialog_id.take().is_some() {
             cx.emit(ManageModelsDialogEvent::Closed);
         }
     }
 
-    /// Render one prepared row by index. The virtual-list
-    /// closure calls this for the visible range only; all data
-    /// comes from the prepared rows, and switch ids derive from
-    /// the stable provider/model ids.
+    /// Render one prepared row by index. The virtual-list closure calls this for the visible range
+    /// only; all data comes from the prepared rows, and switch ids derive from the stable
+    /// provider/model ids.
     fn render_item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = self.items.get(ix).cloned() else {
             return div().into_any_element();
@@ -910,9 +865,8 @@ mod tests {
 
     use super::*;
 
-    /// Settings with one connected catalog provider (deepseek:
-    /// catalog models deepseek-chat / deepseek-reasoner), the
-    /// same fixture shape as the translation-session tests.
+    /// Settings with one connected catalog provider (deepseek: catalog models deepseek-chat /
+    /// deepseek-reasoner), the same fixture shape as the translation-session tests.
     fn test_settings() -> easyscanlate_settings::Settings {
         let mut settings = easyscanlate_settings::Settings::default();
         settings.connections = BTreeMap::from([(
@@ -926,9 +880,8 @@ mod tests {
         settings
     }
 
-    /// Settings with two connected catalog providers. The catalog
-    /// order is openai then deepseek, so the prepared rows open the
-    /// OpenAI card and continue with the DeepSeek card.
+    /// Settings with two connected catalog providers. The catalog order is openai then deepseek, so
+    /// the prepared rows open the OpenAI card and continue with the DeepSeek card.
     fn two_provider_settings() -> easyscanlate_settings::Settings {
         let mut settings = test_settings();
         settings.connections.insert(
@@ -942,9 +895,8 @@ mod tests {
         settings
     }
 
-    /// Mount the dialog standalone (no Root layer needed for the
-    /// data/seam tests) with fresh session/settings entities
-    /// built from the same explicit settings value.
+    /// Mount the dialog standalone (no Root layer needed for the data/seam tests) with fresh
+    /// session/settings entities built from the same explicit settings value.
     fn mount_dialog(
         cx: &mut TestAppContext,
     ) -> (
@@ -999,9 +951,8 @@ mod tests {
             .collect()
     }
 
-    /// Acceptance: search filters the prepared rows (legacy
-    /// normalization/token rules) without rebuilding the retained
-    /// search input or losing its text.
+    /// Acceptance: search filters the prepared rows (legacy normalization/token rules) without
+    /// rebuilding the retained search input or losing its text.
     #[gpui_kit::test]
     fn search_filters_rows_without_rebuilding_state(cx: &mut TestAppContext) {
         let (dialog, _session, _settings, cx) = mount_dialog(cx);
@@ -1063,9 +1014,8 @@ mod tests {
         assert_eq!(after.1, "");
     }
 
-    /// Acceptance: visibility and free-only toggles persist
-    /// through both the session entity and the settings store,
-    /// and no-op toggles write nothing.
+    /// Acceptance: visibility and free-only toggles persist through both the session entity and the
+    /// settings store, and no-op toggles write nothing.
     #[gpui_kit::test]
     fn toggles_persist_through_session_and_settings(cx: &mut TestAppContext) {
         let (dialog, session, settings, cx) = mount_dialog(cx);
@@ -1140,8 +1090,8 @@ mod tests {
         assert_eq!(revision, 3);
     }
 
-    /// Reset-to-defaults restores the session defaults and the
-    /// settings mirror ends up identical to the session state.
+    /// Reset-to-defaults restores the session defaults and the settings mirror ends up identical to
+    /// the session state.
     #[gpui_kit::test]
     fn reset_to_defaults_mirrors_session_into_settings(cx: &mut TestAppContext) {
         let (dialog, session, settings, cx) = mount_dialog(cx);
@@ -1173,9 +1123,8 @@ mod tests {
         });
     }
 
-    /// Visual parity ST-21 (#373): Iced gave every provider its own
-    /// card -- a 6% white, 6px-radius surface inset by 8px, a 1px 8%
-    /// `item_separator` above every row, and a 10px gap between
+    /// Visual parity ST-21 (#373): Iced gave every provider its own card -- a 6% white, 6px-radius
+    /// surface inset by 8px, a 1px 8% `item_separator` above every row, and a 10px gap between
     /// cards -- instead of one flat column of 40/36px rows.
     #[gpui_kit::test]
     fn provider_cards_keep_the_legacy_grouping(cx: &mut TestAppContext) {

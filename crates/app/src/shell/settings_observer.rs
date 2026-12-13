@@ -1,66 +1,58 @@
-//! Settings observer: re-applies the theme when aurora/font settings
-//! change, without a restart (plan section 10.1; section 10.3 and
-//! ADR-0001 D7 make the shell's settings observer the theme-sync leaf).
+//! Settings observer: re-applies the theme when aurora/font settings change, without a restart
+//! (plan section 10.1; section 10.3 and ADR-0001 D7 make the shell's settings observer the
+//! theme-sync leaf).
 //!
-//! The kept settings crate is a plain process-wide store with
-//! `get`/`modify` and no listener API, so persistence cannot signal a
-//! theme change by itself. The shell therefore owns this observer: it
-//! keeps the last applied [`AuroraSettings`] snapshot, diffs it against
-//! the current store snapshot on each poll, and applies through
-//! [`super::theme::sync_theme`] only on an actual change.
-//! `Theme::update` refreshes every window, so a change lands on the
-//! next frame with no restart and no second theme path.
+//! The kept settings crate is a plain process-wide store with `get`/`modify` and no listener API,
+//! so persistence cannot signal a theme change by itself. The shell therefore owns this observer:
+//! it keeps the last applied [`AuroraSettings`] snapshot, diffs it against the current store
+//! snapshot on each poll, and applies through [`super::theme::sync_theme`] only on an actual
+//! change. `Theme::update` refreshes every window, so a change lands on the next frame with no
+//! restart and no second theme path.
 //!
-//! D7 has landed: the shell observes the `SettingsState` entity and
-//! calls the same `sync_with` from that subscription on committed
-//! changes. The render-time store poll remains the backstop for the
-//! feature-owned store readers inventoried in
-//! `docs-internal/decisions/settings-notifications.md`, mirroring the
-//! legacy Iced behavior where views read the store live each frame
-//! (`accent()`, `AuroraConfig::from_store()`). Polling is a pure
-//! snapshot comparison when nothing changed, and applying on change
-//! converges after one extra frame because the observer records the
-//! applied snapshot before returning.
+//! D7 has landed: the shell observes the `SettingsState` entity and calls the same `sync_with` from
+//! that subscription on committed changes. The render-time store poll remains the backstop for the
+//! feature-owned store readers inventoried in `docs-internal/decisions/settings-notifications.md`,
+//! mirroring the legacy Iced behavior where views read the store live each frame (`accent()`,
+//! `AuroraConfig::from_store()`). Polling is a pure snapshot comparison when nothing changed, and
+//! applying on change converges after one extra frame because the observer records the applied
+//! snapshot before returning.
 
 use gpui_kit::App;
 
 use super::theme::{AuroraSettings, sync_theme};
 
-/// Shell-owned observer that keeps the global theme in step with the
-/// persisted aurora/`ui_font_size` settings.
+/// Shell-owned observer that keeps the global theme in step with the persisted
+/// aurora/`ui_font_size` settings.
 pub(crate) struct SettingsObserver {
-    /// Snapshot last applied to the global theme; `None` until the
-    /// first poll establishes (and applies) the baseline.
+    /// Snapshot last applied to the global theme; `None` until the first poll establishes (and
+    /// applies) the baseline.
     last_applied: Option<AuroraSettings>,
 }
 
 impl SettingsObserver {
     /// Create an observer seeded with the current store snapshot.
     ///
-    /// Bootstrap syncs the theme from settings before the first view
-    /// exists (guide Bootstrap rule; `crate::bootstrap::init_app`), so
-    /// seeding from the store makes the first poll a no-op in the
-    /// normal startup path. If the store changed between bootstrap
-    /// and shell creation, the first poll simply applies the newer
-    /// snapshot.
+    /// Bootstrap syncs the theme from settings before the first view exists (guide Bootstrap rule;
+    /// `crate::bootstrap::init_app`), so seeding from the store makes the first poll a no-op in the
+    /// normal startup path. If the store changed between bootstrap and shell creation, the first
+    /// poll simply applies the newer snapshot.
     pub(crate) fn new() -> Self {
         Self {
             last_applied: Some(AuroraSettings::from_store()),
         }
     }
 
-    /// Diff the store against the last applied snapshot and apply on
-    /// change. Returns true when a sync was applied (the global theme
-    /// changed and every window was refreshed by `Theme::update`).
+    /// Diff the store against the last applied snapshot and apply on change. Returns true when a
+    /// sync was applied (the global theme changed and every window was refreshed by
+    /// `Theme::update`).
     pub(crate) fn poll(&mut self, cx: &mut App) -> bool {
         let current = AuroraSettings::from_store();
         self.sync_with(cx, &current)
     }
 
-    /// Apply an explicit snapshot if it differs from the last applied
-    /// one. This is the testable seam (tests must not write the shared
-    /// settings store, which persists to disk and is process-global)
-    /// and the call future settings handlers use after writing.
+    /// Apply an explicit snapshot if it differs from the last applied one. This is the testable
+    /// seam (tests must not write the shared settings store, which persists to disk and is
+    /// process-global) and the call future settings handlers use after writing.
     pub(crate) fn sync_with(&mut self, cx: &mut App, settings: &AuroraSettings) -> bool {
         if self.last_applied == Some(*settings) {
             return false;

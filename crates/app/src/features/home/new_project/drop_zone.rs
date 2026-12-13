@@ -1,38 +1,29 @@
-//! Explorer drop-zone for the New Project dialog (issue #107,
-//! ADR-0001 D3/P0-05, plan section 11.2).
+//! Explorer drop-zone for the New Project dialog (issue #107, ADR-0001 D3/P0-05, plan section
+//! 11.2).
 //!
-//! External file drop is owner-confirmed available in the
-//! pinned GPUI build, so this module implements it directly
-//! with no fallback branch: GPUI translates a platform file
-//! drag into an internal ExternalPaths drag -- drag-move events
-//! while hovering (highlight), a drop on Submit, and a
-//! window-local exit when the drag leaves. The dialog root
-//! element registers the three listeners (dialog.rs) and this
-//! module owns the hover state and routing:
+//! External file drop is owner-confirmed available in the pinned GPUI build, so this module
+//! implements it directly with no fallback branch: GPUI translates a platform file drag into an
+//! internal ExternalPaths drag -- drag-move events while hovering (highlight), a drop on Submit,
+//! and a window-local exit when the drag leaves. The dialog root element registers the three
+//! listeners (dialog.rs) and this module owns the hover state and routing:
 //!
 //! - Drag-move over the dialog roots sets the highlight when
-//!   the pointer is inside the element bounds (legacy
-//!   FileHovered parity); exit/end clears it.
+//! the pointer is inside the element bounds (legacy FileHovered parity); exit/end clears it.
 //! - A drop carrying image files or folders replaces the
-//!   candidate images (legacy: while the modal is open, image
-//!   drops route into handle_dropped). Folder expansion runs
-//!   on the background executor via intake::spawn_scan.
+//! candidate images (legacy: while the modal is open, image drops route into handle_dropped).
+//! Folder expansion runs on the background executor via intake::spawn_scan.
 //! - A drop carrying only .mmtl project files emits
-//!   NewProjectDialogEvent::ProjectDropped for the owner to
-//!   open the project (legacy .mmtl drag-open parity). When a
-//!   drop mixes images and projects, images win, matching the
-//!   legacy modal-open routing.
+//! NewProjectDialogEvent::ProjectDropped for the owner to open the project (legacy .mmtl drag-open
+//! parity). When a drop mixes images and projects, images win, matching the legacy modal-open
+//! routing.
 //! - Anything else sets a Path field error.
 //!
-//! Drops outside this form belong to the app-level shell
-//! routing (`crate::platform::file_drop`, #157), which shares
-//! the project-path test below and opens dropped .mmtl files
-//! through the document-tab funnel. This module keeps the
-//! dialog-form routing unchanged (#107).
+//! Drops outside this form belong to the app-level shell routing (`crate::platform::file_drop`,
+//! #157), which shares the project-path test below and opens dropped .mmtl files through the
+//! document-tab funnel. This module keeps the dialog-form routing unchanged (#107).
 //!
-//! Classification is pure apart from is_dir probes on the
-//! dropped paths themselves, so routing is unit-testable
-//! without a platform drag session.
+//! Classification is pure apart from is_dir probes on the dropped paths themselves, so routing is
+//! unit-testable without a platform drag session.
 
 use std::path::{Path, PathBuf};
 
@@ -59,20 +50,16 @@ pub(crate) enum DroppedClassification {
     Unusable,
 }
 
-/// Whether a path names an EasyScanlate project file
-/// (case-insensitive .mmtl extension, legacy parity). The
-/// canonical implementation lives in `crate::platform::
-/// file_drop` (#157) so the dialog and the app-level shell
-/// routing share one project-path test.
+/// Whether a path names an EasyScanlate project file (case-insensitive .mmtl extension, legacy
+/// parity). The canonical implementation lives in `crate::platform:: file_drop` (#157) so the
+/// dialog and the app-level shell routing share one project-path test.
 pub(crate) fn is_project_path(path: &Path) -> bool {
     crate::platform::file_drop::is_project_path(path)
 }
 
-/// Classify dropped paths without touching their contents:
-/// directories and supported image files are image sources,
-/// .mmtl files are projects, everything else is ignored.
-/// Image sources win over projects when both are present
-/// (legacy modal-open routing); projects keep drop order.
+/// Classify dropped paths without touching their contents: directories and supported image files
+/// are image sources, .mmtl files are projects, everything else is ignored. Image sources win over
+/// projects when both are present (legacy modal-open routing); projects keep drop order.
 pub(crate) fn classify_dropped_paths(paths: &[PathBuf]) -> DroppedClassification {
     let mut images: Vec<PathBuf> = Vec::new();
     let mut projects: Vec<PathBuf> = Vec::new();
@@ -92,8 +79,8 @@ pub(crate) fn classify_dropped_paths(paths: &[PathBuf]) -> DroppedClassification
     }
 }
 
-/// Set or clear the drop-zone highlight, notifying once on a
-/// real change. Shared by the drag-move and exit handlers.
+/// Set or clear the drop-zone highlight, notifying once on a real change. Shared by the drag-move
+/// and exit handlers.
 pub(crate) fn set_drop_hovered(
     dialog: &mut NewProjectDialog,
     hovered: bool,
@@ -105,9 +92,8 @@ pub(crate) fn set_drop_hovered(
     }
 }
 
-/// Drag-move handler: highlight exactly while an ExternalPaths
-/// drag is over the dialog root. The event bounds are the
-/// root element's bounds; containment decides hover.
+/// Drag-move handler: highlight exactly while an ExternalPaths drag is over the dialog root. The
+/// event bounds are the root element's bounds; containment decides hover.
 pub(crate) fn on_drag_move(
     dialog: &mut NewProjectDialog,
     event: &DragMoveEvent<ExternalPaths>,
@@ -117,15 +103,14 @@ pub(crate) fn on_drag_move(
     set_drop_hovered(dialog, hovered, cx);
 }
 
-/// File-drop-exit handler: the platform drag left the window
-/// while hovering the dialog; clear the highlight.
+/// File-drop-exit handler: the platform drag left the window while hovering the dialog; clear the
+/// highlight.
 pub(crate) fn on_file_drop_exit(dialog: &mut NewProjectDialog, cx: &mut Context<NewProjectDialog>) {
     set_drop_hovered(dialog, false, cx);
 }
 
-/// Drop handler for ExternalPaths payloads (the listener in
-/// dialog.rs passes paths.paths()). Always clears the
-/// highlight, then routes by classification.
+/// Drop handler for ExternalPaths payloads (the listener in dialog.rs passes paths.paths()). Always
+/// clears the highlight, then routes by classification.
 pub(crate) fn on_drop(
     dialog: &mut NewProjectDialog,
     paths: &ExternalPaths,
@@ -134,8 +119,8 @@ pub(crate) fn on_drop(
     on_drop_paths(dialog, paths.paths(), cx);
 }
 
-/// Route one dropped path list. Split from on_drop so tests can
-/// drive routing without constructing GPUI drag events.
+/// Route one dropped path list. Split from on_drop so tests can drive routing without constructing
+/// GPUI drag events.
 pub(crate) fn on_drop_paths(
     dialog: &mut NewProjectDialog,
     paths: &[PathBuf],

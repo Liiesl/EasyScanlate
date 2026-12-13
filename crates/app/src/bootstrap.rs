@@ -1,12 +1,10 @@
-//! GPUI runtime bootstrap (plan section 3.3, guide: coding-guides
-//! Bootstrap section).
+//! GPUI runtime bootstrap (plan section 3.3, guide: coding-guides Bootstrap section).
 //!
-//! Sequence: gpui_kit::init(cx) once, settings init, theme sync - all
-//! before the first view is built - then exactly one open_window whose
-//! view gpui_kit::open_window wraps in exactly one Root. Never add a
-//! second Root around the shell. Shutdown is the framework default
-//! (QuitMode::Default quits when the last window closes on
-//! Windows/Linux), so closing the one window exits run cleanly.
+//! Sequence: gpui_kit::init(cx) once, settings init, theme sync - all before the first view is
+//! built - then exactly one open_window whose view gpui_kit::open_window wraps in exactly one Root.
+//! Never add a second Root around the shell. Shutdown is the framework default (QuitMode::Default
+//! quits when the last window closes on Windows/Linux), so closing the one window exits run
+//! cleanly.
 
 use gpui_kit::assets::AllAssets;
 use gpui_kit::component::TitleBar;
@@ -15,8 +13,8 @@ use gpui_kit::*;
 use crate::preflight::PreflightOutcome;
 use crate::shell::AppShell;
 
-/// Run the GPUI application. startup is the P1-02 preflight outcome;
-/// ownership moves into the shell view for the process lifetime.
+/// Run the GPUI application. startup is the P1-02 preflight outcome; ownership moves into the shell
+/// view for the process lifetime.
 pub fn run(startup: PreflightOutcome) {
     // AllAssets serves the complete Lucide catalog the editor panels
     // reference (text-align, pencil, sparkles, trash, ...). The default
@@ -28,9 +26,9 @@ pub fn run(startup: PreflightOutcome) {
     });
 }
 
-/// One-time app initialization, before any component-backed view exists:
-/// GPUI Kit layers first, then the settings store, then theme sync from
-/// settings so the first frame already uses the configured base font.
+/// One-time app initialization, before any component-backed view exists: GPUI Kit layers first,
+/// then the settings store, then theme sync from settings so the first frame already uses the
+/// configured base font.
 pub fn init_app(cx: &mut App) {
     gpui_kit::init(cx);
     // Bundled entry faces/fallbacks must be registered before anything
@@ -47,9 +45,8 @@ pub fn init_app(cx: &mut App) {
 // above, before the first view). The P1-03 font-size-only stub that
 // was here is deleted; bootstrap delegates to the one theme path.
 
-/// Open the application's one window. gpui_kit::open_window wraps the
-/// returned AppShell in the window's single Root (kit source:
-/// base::Root::new(view, window, cx)); do not wrap again here.
+/// Open the application's one window. gpui_kit::open_window wraps the returned AppShell in the
+/// window's single Root (kit source: base::Root::new(view, window, cx)); do not wrap again here.
 pub fn open_shell_window(
     cx: &mut App,
     startup: PreflightOutcome,
@@ -67,8 +64,8 @@ pub fn open_shell_window(
     open_shell_window_with_bounds(cx, startup, bounds)
 }
 
-/// Open the one shell window at explicit bounds, so tests can pin
-/// the opening geometry without reading the persisted window state.
+/// Open the one shell window at explicit bounds, so tests can pin the opening geometry without
+/// reading the persisted window state.
 fn open_shell_window_with_bounds(
     cx: &mut App,
     startup: PreflightOutcome,
@@ -92,8 +89,8 @@ mod tests {
     use super::{init_app, open_shell_window, open_shell_window_with_bounds};
     use crate::preflight::PreflightOutcome;
 
-    /// The output of a task the test has already run to completion, e.g. an
-    /// open_window request after run_until_parked (kit test fixture).
+    /// The output of a task the test has already run to completion, e.g. an open_window request
+    /// after run_until_parked (kit test fixture).
     fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
         use std::future::Future as _;
         let mut task = std::pin::pin!(task);
@@ -138,11 +135,10 @@ mod tests {
         });
     }
 
-    /// Visual parity SH-07 (#328): first run opens at Iced's legacy
-    /// 1024x600 size centered on the primary display, not GPUI's
-    /// 1536x1095 default. Explicit bounds isolate the opening
-    /// geometry from any window-state.toml on the test machine;
-    /// window_state's unit tests cover the first-run fallback.
+    /// Visual parity SH-07 (#328): first run opens at Iced's legacy 1024x600 size centered on the
+    /// primary display, not GPUI's 1536x1095 default. Explicit bounds isolate the opening geometry
+    /// from any window-state.toml on the test machine; window_state's unit tests cover the
+    /// first-run fallback.
     #[gpui_kit::test]
     fn first_run_window_opens_at_legacy_size(cx: &mut TestAppContext) {
         cx.update(init_app);

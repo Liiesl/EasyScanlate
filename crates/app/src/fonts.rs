@@ -1,20 +1,18 @@
 //! Bundled entry fonts and CJK fallbacks (issue #256, plan section 10.2).
 //!
-//! The styling picker and the viewer address families by the names stored
-//! inside the font files; GPUI resolves those names only after the bytes are
-//! registered with the text system. Registration runs once in
-//! `bootstrap::init_app`, before the first frame, so the first measurement
-//! can already use Anime Ace and the other bundled faces.
+//! The styling picker and the viewer address families by the names stored inside the font files;
+//! GPUI resolves those names only after the bytes are registered with the text system. Registration
+//! runs once in `bootstrap::init_app`, before the first frame, so the first measurement can already
+//! use Anime Ace and the other bundled faces.
 //!
-//! The export rasterizer owns a cosmic-text `FontSystem` on its producer
-//! thread and cannot share GPUI's platform text system. It installs the same
-//! `BUNDLED_FONT_FACES` bytes into its own database, and both renderers use
-//! `entry_font_family` so an entry resolves to one family everywhere.
+//! The export rasterizer owns a cosmic-text `FontSystem` on its producer thread and cannot share
+//! GPUI's platform text system. It installs the same `BUNDLED_FONT_FACES` bytes into its own
+//! database, and both renderers use `entry_font_family` so an entry resolves to one family
+//! everywhere.
 //!
-//! Nanum Pen is the bundled Hangul face, so registering the bundled faces
-//! loads Korean coverage before the first frame even on an OS without a
-//! Korean font. `CJK_FALLBACK_FAMILIES` lists it first, then the OS CJK
-//! families the legacy boot allow-list loaded into cosmic-text; GPUI applies
+//! Nanum Pen is the bundled Hangul face, so registering the bundled faces loads Korean coverage
+//! before the first frame even on an OS without a Korean font. `CJK_FALLBACK_FAMILIES` lists it
+//! first, then the OS CJK families the legacy boot allow-list loaded into cosmic-text; GPUI applies
 //! the list through `Font { fallbacks }` for entry text.
 
 use std::borrow::Cow;
@@ -24,9 +22,9 @@ use std::sync::OnceLock;
 use easyscanlate_model::{DEFAULT_FONT_FAMILY, EntryStyle, NANUM_PEN_FAMILY};
 use gpui_kit::{App, Font, FontFallbacks, TextSystem};
 
-/// Every bundled entry face, embedded at compile time (the same files the
-/// legacy binary registered with iced: Anime Ace regular/bold/italic, Augie,
-/// Komika Boo/Hand/Jam/Slick/Slim, Fuzzy Bubbles regular/bold, Nanum Pen).
+/// Every bundled entry face, embedded at compile time (the same files the legacy binary registered
+/// with iced: Anime Ace regular/bold/italic, Augie, Komika Boo/Hand/Jam/Slick/Slim, Fuzzy Bubbles
+/// regular/bold, Nanum Pen).
 pub const BUNDLED_FONT_FACES: &[&[u8]] = &[
     include_bytes!("../../../assets/fonts/animeace.ttf"),
     include_bytes!("../../../assets/fonts/anime-ace.bold.ttf"),
@@ -48,11 +46,10 @@ pub const BUNDLED_FONT_FACES: &[&[u8]] = &[
     include_bytes!("../../../assets/fonts/NanumPenScript-Regular.ttf"),
 ];
 
-/// Families that cover Hangul/Han/Kana on at least one target OS, in
-/// fallback preference order: the bundled Korean face first, then the Windows,
-/// macOS, and Linux/Noto system families from the legacy
-/// `ui/src/main_area/overlay/fallback.rs` allow-list. Platforms skip entries
-/// whose family is not installed.
+/// Families that cover Hangul/Han/Kana on at least one target OS, in fallback preference order: the
+/// bundled Korean face first, then the Windows, macOS, and Linux/Noto system families from the
+/// legacy `ui/src/main_area/overlay/fallback.rs` allow-list. Platforms skip entries whose family is
+/// not installed.
 pub const CJK_FALLBACK_FAMILIES: &[&str] = &[
     NANUM_PEN_FAMILY,
     // Windows
@@ -85,8 +82,8 @@ pub const CJK_FALLBACK_FAMILIES: &[&str] = &[
     "Noto Sans SC",
 ];
 
-/// Cow-wrapped bundled faces for `TextSystem::add_fonts` (borrowed: the
-/// bytes stay in the binary, so registration adds no copy).
+/// Cow-wrapped bundled faces for `TextSystem::add_fonts` (borrowed: the bytes stay in the binary,
+/// so registration adds no copy).
 fn bundled_font_data() -> Vec<Cow<'static, [u8]>> {
     BUNDLED_FONT_FACES
         .iter()
@@ -94,9 +91,9 @@ fn bundled_font_data() -> Vec<Cow<'static, [u8]>> {
         .collect()
 }
 
-/// Register every bundled face with the text system. Called from
-/// `init_app` before theme sync and `open_window`, so the first layout,
-/// measurement, and styling-picker render already see the bundled families.
+/// Register every bundled face with the text system. Called from `init_app` before theme sync and
+/// `open_window`, so the first layout, measurement, and styling-picker render already see the
+/// bundled families.
 pub fn register_bundled_fonts(cx: &App) {
     add_bundled_fonts(cx.text_system());
 }
@@ -107,8 +104,8 @@ fn add_bundled_fonts(text_system: &TextSystem) {
         .expect("bundled entry fonts must register with the text system");
 }
 
-/// Fallback list for entry text: the same ordered CJK families everywhere
-/// (`FontFallbacks` owns its names, so each call gets an owned list).
+/// Fallback list for entry text: the same ordered CJK families everywhere (`FontFallbacks` owns its
+/// names, so each call gets an owned list).
 pub fn cjk_fallback_families() -> Vec<String> {
     CJK_FALLBACK_FAMILIES
         .iter()
@@ -116,16 +113,15 @@ pub fn cjk_fallback_families() -> Vec<String> {
         .collect()
 }
 
-/// Attach the CJK fallback list to an entry font. The requested family stays
-/// primary; fallbacks apply only after it loads and lacks a glyph (guide:
-/// `fonts.md`), which is exactly the Latin-only decorative-font case.
+/// Attach the CJK fallback list to an entry font. The requested family stays primary; fallbacks
+/// apply only after it loads and lacks a glyph (guide: `fonts.md`), which is exactly the Latin-only
+/// decorative-font case.
 pub fn attach_cjk_fallbacks(font: &mut Font) {
     font.fallbacks = Some(FontFallbacks::from_fonts(cjk_fallback_families()));
 }
 
-/// The family both the viewer and the exporter shape an entry with: the
-/// stored family, or the bundled default when the project predates the field
-/// or stores an empty name.
+/// The family both the viewer and the exporter shape an entry with: the stored family, or the
+/// bundled default when the project predates the field or stores an empty name.
 pub fn entry_font_family(style: &EntryStyle) -> &str {
     style
         .font_family
@@ -134,8 +130,7 @@ pub fn entry_font_family(style: &EntryStyle) -> &str {
         .unwrap_or(DEFAULT_FONT_FAMILY)
 }
 
-/// Per-family Bold/Italic face availability (legacy
-/// `main_area/overlay/style.rs::FontSupport`).
+/// Per-family Bold/Italic face availability (legacy `main_area/overlay/style.rs::FontSupport`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FontSupport {
     pub has_bold: bool,
@@ -152,9 +147,8 @@ impl FontSupport {
         }
     }
 
-    /// True when Bold and Italic exist separately but no combined
-    /// BoldItalic face exists: the two toggles must act as an exclusive
-    /// switcher (enabling one clears the other).
+    /// True when Bold and Italic exist separately but no combined BoldItalic face exists: the two
+    /// toggles must act as an exclusive switcher (enabling one clears the other).
     pub fn is_exclusive(self) -> bool {
         self.has_bold && self.has_italic && !self.has_bold_italic
     }
@@ -162,11 +156,10 @@ impl FontSupport {
 
 /// Bold/Italic availability for a family.
 ///
-/// The bundled faces are scanned once with cosmic-text's font database (the
-/// same bytes registered with GPUI's text system). System families have no
-/// face inventory exposed by GPUI, so they report full support optimistically
-/// (the legacy behavior for not-yet-loaded families). `None` (the generic UI
-/// default) also reports full support.
+/// The bundled faces are scanned once with cosmic-text's font database (the same bytes registered
+/// with GPUI's text system). System families have no face inventory exposed by GPUI, so they report
+/// full support optimistically (the legacy behavior for not-yet-loaded families). `None` (the
+/// generic UI default) also reports full support.
 pub fn font_support(family: Option<&str>) -> FontSupport {
     let Some(family) = family.map(str::trim).filter(|family| !family.is_empty()) else {
         return FontSupport::full();
@@ -234,9 +227,8 @@ mod tests {
         text_system.shape_line(text.into(), px(32.0), &[run], None)
     }
 
-    /// Issue #256 acceptance: every bundled family is registered, the
-    /// default Anime Ace resolves, and Hangul shapes through the fallback
-    /// face instead of the Latin-only primary.
+    /// Issue #256 acceptance: every bundled family is registered, the default Anime Ace resolves,
+    /// and Hangul shapes through the fallback face instead of the Latin-only primary.
     #[test]
     fn bundled_fonts_register_resolve_and_shape() {
         let text_system = real_text_system();
@@ -302,8 +294,8 @@ mod tests {
         assert_eq!(entry_font_family(&style), "Komika Boo");
     }
 
-    /// SP-09/ST-18: the bundled face inventory gates Bold/Italic and the
-    /// exclusive switcher; families without an inventory stay optimistic.
+    /// SP-09/ST-18: the bundled face inventory gates Bold/Italic and the exclusive switcher;
+    /// families without an inventory stay optimistic.
     #[test]
     fn bundled_faces_gate_bold_and_italic_support() {
         let anime = bundled_font_support("Anime Ace").expect("bundled Anime Ace");

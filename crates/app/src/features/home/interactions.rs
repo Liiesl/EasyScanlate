@@ -1,35 +1,27 @@
-//! Home row interactions: click counting, context-menu actions,
-//! and the keyboard navigation model (issue #105, plan section 8.4).
+//! Home row interactions: click counting, context-menu actions, and the keyboard navigation model
+//! (issue #105, plan section 8.4).
 //!
-//! One counting helper serves every Home row: HomeView owns a
-//! single [`ClickCounter`] and each row's mouse-down listener feeds
-//! it the row's path (plan section 8.4: "mouse-down counting in a
-//! listener owned by the row's parent (one implementation,
-//! reused)"). The counter is the legacy algorithm from
-//! `src/app/home.rs::handle_project_click` - a second press on the
-//! same row within [`DOUBLE_CLICK_DELAY`] (400 ms, the legacy
-//! `ui/src/home.rs` value) is a double-click - parameterized over
-//! the press instant so the boundary is unit-testable without a
-//! clock. GPUI's platform `click_count` is honored as well: a
-//! press the platform already counted as a repeat opens even if
-//! the wall-clock helper disagrees.
+//! One counting helper serves every Home row: HomeView owns a single [`ClickCounter`] and each
+//! row's mouse-down listener feeds it the row's path (plan section 8.4: "mouse-down counting in a
+//! listener owned by the row's parent (one implementation, reused)"). The counter is the legacy
+//! algorithm from `src/app/home.rs::handle_project_click` - a second press on the same row within
+//! [`DOUBLE_CLICK_DELAY`] (400 ms, the legacy `ui/src/home.rs` value) is a double-click -
+//! parameterized over the press instant so the boundary is unit-testable without a clock. GPUI's
+//! platform `click_count` is honored as well: a press the platform already counted as a repeat
+//! opens even if the wall-clock helper disagrees.
 //!
-//! Keyboard navigation is one linear model over
-//! [`HomeFocusTarget`] stops, derived from the snapshot by
+//! Keyboard navigation is one linear model over [`HomeFocusTarget`] stops, derived from the
+//! snapshot by
 //! [`focus_stops`]: the Recent sidebar filter, the Series group
-//! header (when series exist), each series filter (while the
-//! group is expanded), then the visible project rows. Arrows move
-//! through the stops and apply them (selection follows focus, as
-//! in the mouse model where clicking selects); Enter activates
-//! the focused stop. The model is pure - HomeView owns the
-//! retained focus target and applies the resolved stop - so the
-//! full traversal is covered by unit tests and the visual test
-//! drives the same code through real keystrokes.
+//! header (when series exist), each series filter (while the group is expanded), then the visible
+//! project rows. Arrows move through the stops and apply them (selection follows focus, as in the
+//! mouse model where clicking selects); Enter activates the focused stop. The model is pure -
+//! HomeView owns the retained focus target and applies the resolved stop - so the full traversal is
+//! covered by unit tests and the visual test drives the same code through real keystrokes.
 //!
-//! Opening a project emits [`HomeEvent::OpenProject`]; the shell
-//! consumes it and the handler additionally validates the path and
-//! confirms to the user through a Root notification. The New Project
-//! button uses the same seam ([`HomeEvent::NewProject`], #251).
+//! Opening a project emits [`HomeEvent::OpenProject`]; the shell consumes it and the handler
+//! additionally validates the path and confirms to the user through a Root notification. The New
+//! Project button uses the same seam ([`HomeEvent::NewProject`], #251).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -39,16 +31,14 @@ use gpui_kit::SharedString;
 use super::home_view::{HomeSelection, HomeSnapshot};
 use super::rows::ProjectRowData;
 
-/// Maximum gap between two presses on the same Home row to count
-/// as a double-click (opens the project). Legacy parity:
-/// `ui/src/home.rs::DOUBLE_CLICK_DELAY`.
+/// Maximum gap between two presses on the same Home row to count as a double-click (opens the
+/// project). Legacy parity: `ui/src/home.rs::DOUBLE_CLICK_DELAY`.
 pub(crate) const DOUBLE_CLICK_DELAY: Duration = Duration::from_millis(400);
 
 /// What one row press means: select the row, or open it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PressKind {
-    /// First press on the row (or a press after the double-click
-    /// window expired): select only.
+    /// First press on the row (or a press after the double-click window expired): select only.
     Single,
     /// Second press on the same row inside the window: open.
     Double,
@@ -56,11 +46,10 @@ pub(crate) enum PressKind {
 
 /// The one mouse-down counting helper reused by all Home rows.
 ///
-/// Retained by HomeView across frames (guide: retained entity
-/// state); rows only report presses. `record` mirrors the legacy
-/// handler exactly: a press opens iff the previous press was on
-/// the same path within [`DOUBLE_CLICK_DELAY`], and opening
-/// resets the counter so a third press starts a fresh pair.
+/// Retained by HomeView across frames (guide: retained entity state); rows only report presses.
+/// `record` mirrors the legacy handler exactly: a press opens iff the previous press was on the
+/// same path within [`DOUBLE_CLICK_DELAY`], and opening resets the counter so a third press starts
+/// a fresh pair.
 #[derive(Debug, Default)]
 pub(crate) struct ClickCounter {
     last: Option<(Instant, SharedString)>,
@@ -81,8 +70,8 @@ impl ClickCounter {
         }
     }
 
-    /// Forget the remembered press (after an open, a removal, or
-    /// any action that makes a stale second press meaningless).
+    /// Forget the remembered press (after an open, a removal, or any action that makes a stale
+    /// second press meaningless).
     pub(crate) fn reset(&mut self) {
         self.last = None;
     }
@@ -99,34 +88,30 @@ impl ClickCounter {
     }
 }
 
-/// Semantic events HomeView emits to its owner. The shell (and,
-/// from Phase 4, the project editor feature) subscribes; feature
-/// logic stays in HomeView and the shell only reacts.
+/// Semantic events HomeView emits to its owner. The shell (and, from Phase 4, the project editor
+/// feature) subscribes; feature logic stays in HomeView and the shell only reacts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HomeEvent {
     /// Open the project at this `.mmtl` path in the editor.
     OpenProject(SharedString),
-    /// Open the shell-owned New Project dialog (Home footer
-    /// button). The dialog itself, its create flow, and the
-    /// document tab it produces are the shell's, not Home's.
+    /// Open the shell-owned New Project dialog (Home footer button). The dialog itself, its create
+    /// flow, and the document tab it produces are the shell's, not Home's.
     NewProject,
     /// Open the shell-owned settings dialog (Home footer gear).
     OpenSettings,
-    /// The user reassigned or created a series for a project from the
-    /// Home Series cell (HM-01, #333). Home has already written the
-    /// series index and applied its snapshot; the shell owns the rest:
-    /// retag an open document model (dirty, unsaved) or persist the
-    /// tag into the closed project's `.mmtl` file.
+    /// The user reassigned or created a series for a project from the Home Series cell (HM-01,
+    /// #333). Home has already written the series index and applied its snapshot; the shell owns
+    /// the rest: retag an open document model (dirty, unsaved) or persist the tag into the closed
+    /// project's `.mmtl` file.
     SeriesChanged {
         path: SharedString,
         series: Option<String>,
     },
 }
 
-/// One context-menu action on a project row. The menu (rows.rs),
-/// the keyboard activation path, and any future toolbar entry all
-/// dispatch the same variant to the same HomeView method - one
-/// logical command, one owner (guide: Events, actions, and focus).
+/// One context-menu action on a project row. The menu (rows.rs), the keyboard activation path, and
+/// any future toolbar entry all dispatch the same variant to the same HomeView method - one logical
+/// command, one owner (guide: Events, actions, and focus).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RowAction {
     Open,
@@ -157,9 +142,8 @@ impl RowAction {
     }
 }
 
-/// One stop in the Home keyboard traversal. Identity is the
-/// sidebar filter / group / project path, never a list index, so
-/// focus survives snapshot reorders like selection does.
+/// One stop in the Home keyboard traversal. Identity is the sidebar filter / group / project path,
+/// never a list index, so focus survives snapshot reorders like selection does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HomeFocusTarget {
     /// The Recent sidebar filter.
@@ -181,12 +165,10 @@ pub(crate) enum FocusMove {
     Last,
 }
 
-/// The ordered keyboard stops for the current Home state:
-/// Recent, the Series group header (when any series exists),
-/// each series filter (only while the group is expanded), then
-/// the visible rows for the active selection. `visible_rows` is
-/// the snapshot's current row list, passed in so this stays a
-/// pure derivation over values HomeView already computed.
+/// The ordered keyboard stops for the current Home state: Recent, the Series group header (when any
+/// series exists), each series filter (only while the group is expanded), then the visible rows for
+/// the active selection. `visible_rows` is the snapshot's current row list, passed in so this stays
+/// a pure derivation over values HomeView already computed.
 pub(crate) fn focus_stops(
     snapshot: &HomeSnapshot,
     series_collapsed: bool,
@@ -208,10 +190,9 @@ pub(crate) fn focus_stops(
     stops
 }
 
-/// The stop the sidebar selection itself represents: Recent for
-/// the recents filter, the series for a series filter, or the
-/// group header when that series is currently hidden inside the
-/// collapsed group. Keyboard focus starts (and Left returns) here.
+/// The stop the sidebar selection itself represents: Recent for the recents filter, the series for
+/// a series filter, or the group header when that series is currently hidden inside the collapsed
+/// group. Keyboard focus starts (and Left returns) here.
 pub(crate) fn selection_stop(selection: &HomeSelection, series_collapsed: bool) -> HomeFocusTarget {
     match selection {
         HomeSelection::Recent => HomeFocusTarget::Recent,
@@ -225,12 +206,10 @@ pub(crate) fn selection_stop(selection: &HomeSelection, series_collapsed: bool) 
     }
 }
 
-/// Resolve one traversal step over `stops`. Movement clamps at
-/// both ends instead of wrapping (the composite-widget model in
-/// the guide: a complete navigation model, not isolated
-/// shortcuts). When `current` is absent or no longer a stop, the
-/// step starts from `fallback` (the selection stop); First/Last
-/// ignore both.
+/// Resolve one traversal step over `stops`. Movement clamps at both ends instead of wrapping (the
+/// composite-widget model in the guide: a complete navigation model, not isolated shortcuts). When
+/// `current` is absent or no longer a stop, the step starts from `fallback` (the selection stop);
+/// First/Last ignore both.
 pub(crate) fn move_in_stops(
     stops: &[HomeFocusTarget],
     current: Option<&HomeFocusTarget>,
@@ -263,12 +242,10 @@ pub(crate) fn move_in_stops(
     stops.get(next).cloned()
 }
 
-/// The snapshot with every trace of `path` removed: its recent
-/// entry and its series-index row. HomeView applies this locally
-/// after the settings writes succeed, so the list, the selection
-/// reconciliation, and the focus reconciliation all see one
-/// consistent snapshot through the existing `apply_snapshot`
-/// path. The project file on disk is never touched.
+/// The snapshot with every trace of `path` removed: its recent entry and its series-index row.
+/// HomeView applies this locally after the settings writes succeed, so the list, the selection
+/// reconciliation, and the focus reconciliation all see one consistent snapshot through the
+/// existing `apply_snapshot` path. The project file on disk is never touched.
 pub(crate) fn snapshot_without_path(snapshot: &HomeSnapshot, path: &str) -> HomeSnapshot {
     HomeSnapshot::new(
         snapshot
@@ -286,8 +263,7 @@ pub(crate) fn snapshot_without_path(snapshot: &HomeSnapshot, path: &str) -> Home
     )
 }
 
-/// Display name for notifications: the file name of `path`, or
-/// the path itself when it has none.
+/// Display name for notifications: the file name of `path`, or the path itself when it has none.
 pub(crate) fn project_display_name(path: &str) -> SharedString {
     Path::new(path)
         .file_name()
@@ -296,14 +272,13 @@ pub(crate) fn project_display_name(path: &str) -> SharedString {
         .into()
 }
 
-/// The platform command that reveals `path` in the file manager
-/// with the file selected where supported. Pure, so each
-/// platform branch is pinned by the shape of its arguments:
+/// The platform command that reveals `path` in the file manager with the file selected where
+/// supported. Pure, so each platform branch is pinned by the shape of its arguments:
 ///
 /// - Windows: `explorer.exe /select,<path>` (selects the file).
 /// - macOS: `open -R <path>` (Reveal in Finder).
 /// - Other Unix: `xdg-open <parent-dir>` (no select variant;
-///   the folder opens, the closest portable equivalent).
+/// the folder opens, the closest portable equivalent).
 pub(crate) fn reveal_command(path: &str) -> (PathBuf, Vec<String>) {
     #[cfg(windows)]
     {
@@ -332,10 +307,9 @@ pub(crate) fn reveal_command(path: &str) -> (PathBuf, Vec<String>) {
     }
 }
 
-/// Reveal `path` in the file manager, spawning detached (the
-/// explorer exits on its own; its exit code carries no useful
-/// failure signal, so only a spawn failure is an error). The
-/// blocking-free spawn keeps the UI thread responsive.
+/// Reveal `path` in the file manager, spawning detached (the explorer exits on its own; its exit
+/// code carries no useful failure signal, so only a spawn failure is an error). The blocking-free
+/// spawn keeps the UI thread responsive.
 pub(crate) fn reveal_in_explorer(path: &str) -> Result<(), String> {
     let (program, args) = reveal_command(path);
     std::process::Command::new(&program)

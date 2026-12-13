@@ -1,52 +1,37 @@
-//! Connect-to-provider dialog: nested Root dialog over Settings
-//! collecting an API key, base URL, and model id for one
-//! translation provider (issue #115, plan section 8.6).
+//! Connect-to-provider dialog: nested Root dialog over Settings collecting an API key, base URL,
+//! and model id for one translation provider (issue #115, plan section 8.6).
 //!
-//! Ownership: this entity belongs to the settings-ui feature
-//! and is retained by the Translation tab (tabs/translation.rs),
-//! which opens it as a nested dialog above Settings through the
-//! window's single Root (window.open_dialog, the
-//! SettingsView/ManageModelsDialog precedent from #109/#117).
-//! This module never creates a second Root and never renders
-//! overlay layers itself; close() goes through the stored
-//! DialogId, so it stays targeted while Settings remains open
-//! below it and focus returns to the invoking provider-row
-//! button.
+//! Ownership: this entity belongs to the settings-ui feature and is retained by the Translation tab
+//! (tabs/translation.rs), which opens it as a nested dialog above Settings through the window's
+//! single Root (window.open_dialog, the SettingsView/ManageModelsDialog precedent from #109/#117).
+//! This module never creates a second Root and never renders overlay layers itself; close() goes
+//! through the stored DialogId, so it stays targeted while Settings remains open below it and focus
+//! returns to the invoking provider-row button.
 //!
-//! The shared translation-session entity (#99) stays data-only
-//! and is only consumed here: submit delegates validation and
-//! storage to TranslationSession::connect (which runs the pure
-//! translation::validate_connection_for rules and returns the
-//! first error as ConnectError::Validation), then mirrors the
-//! connection into the shell-owned Entity<SettingsState>
-//! write-through store (ADR-0001 D7, the ManageModelsDialog
-//! persistence precedent), kicks the session-owned model
-//! refresh task, and closes. A validation failure leaves both
-//! stores untouched, keeps the dialog open, and shows the
-//! message inline under the fields (legacy ConnectModal parity).
+//! The shared translation-session entity (#99) stays data-only and is only consumed here: submit
+//! delegates validation and storage to TranslationSession::connect (which runs the pure
+//! translation::validate_connection_for rules and returns the first error as
+//! ConnectError::Validation), then mirrors the connection into the shell-owned
+//! Entity<SettingsState> write-through store (ADR-0001 D7, the ManageModelsDialog persistence
+//! precedent), kicks the session-owned model refresh task, and closes. A validation failure leaves
+//! both stores untouched, keeps the dialog open, and shows the message inline under the fields
+//! (legacy ConnectModal parity).
 //!
-//! The API-key InputState is masked (guide: component/input.md
-//! password input): while masked the value stays out of the
-//! clipboard and selection, and this module never logs it.
-//! On a successful submit the retained key field is cleared;
-//! the next open re-seeds from the persisted connection, like
-//! the legacy handle_connect seeding.
+//! The API-key InputState is masked (guide: component/input.md password input): while masked the
+//! value stays out of the clipboard and selection, and this module never logs it. On a successful
+//! submit the retained key field is cleared; the next open re-seeds from the persisted connection,
+//! like the legacy handle_connect seeding.
 //!
-//! Field visibility mirrors the legacy modal
-//! (ui/src/connect.rs): cloud providers collect only an API
-//! key; the two custom endpoints collect key + base URL +
-//! model; local providers (Ollama/vLLM/llama.cpp) collect only
-//! a base URL (their stored api_key is the provider id itself,
-//! and models are discovered from the endpoint). The base-URL
-//! placeholder is the provider's own example (ST-19), reseeded
-//! per opening from \`fields_for_provider\`.
+//! Field visibility mirrors the legacy modal (ui/src/connect.rs): cloud providers collect only an
+//! API key; the two custom endpoints collect key + base URL + model; local providers
+//! (Ollama/vLLM/llama.cpp) collect only a base URL (their stored api_key is the provider id itself,
+//! and models are discovered from the endpoint). The base-URL placeholder is the provider's own
+//! example (ST-19), reseeded per opening from \`fields_for_provider\`.
 //!
-//! Reuse seam for onboarding (#118): ConnectDialogContent is
-//! the dialog's field body as a value-like RenderOnce over
-//! caller-owned InputStates, and build_connection is the pure
-//! submit-payload construction, so the onboarding translation
-//! step can render the same fields without opening a dialog.
-//! No onboarding wizard lives here (out of scope, #115).
+//! Reuse seam for onboarding (#118): ConnectDialogContent is the dialog's field body as a
+//! value-like RenderOnce over caller-owned InputStates, and build_connection is the pure
+//! submit-payload construction, so the onboarding translation step can render the same fields
+//! without opening a dialog. No onboarding wizard lives here (out of scope, #115).
 
 use std::cell::Cell;
 
@@ -67,48 +52,39 @@ use easyscanlate_translation_session::{TranslationSession, is_custom, is_local, 
 use crate::settings_state::SettingsState;
 use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
-/// Requested width of the connect dialog. The Dialog layer
-/// caps it to the viewport minus margins (dialog guide). Iced
-/// drew the same modal at 360px (ui/src/connect.rs:19), so the
-/// width is restored exactly (ST-10, #365).
+/// Requested width of the connect dialog. The Dialog layer caps it to the viewport minus margins
+/// (dialog guide). Iced drew the same modal at 360px (ui/src/connect.rs:19), so the width is
+/// restored exactly (ST-10, #365).
 pub(crate) const CONNECT_DIALOG_WIDTH: Pixels = px(360.);
 
-/// Requested height of the connect dialog (capped to the
-/// viewport by the Dialog layer). Iced's card was 250px tall
-/// (ui/src/connect.rs:20), but the kit dialog spends 84px on
-/// chrome (16px paddings, the title row and two 16px gaps) and
-/// the custom form is built from 32px kit inputs, so 250px
-/// would hide the third field and the Connect row behind the
-/// body scrollbar. 340px keeps the three custom fields and
-/// the Cancel/Connect row on screen; the residual height is
-/// the accepted deviation recorded in P8 audit section 4
-/// (ST-10, #365).
+/// Requested height of the connect dialog (capped to the viewport by the Dialog layer). Iced's card
+/// was 250px tall (ui/src/connect.rs:20), but the kit dialog spends 84px on chrome (16px paddings,
+/// the title row and two 16px gaps) and the custom form is built from 32px kit inputs, so 250px
+/// would hide the third field and the Connect row behind the body scrollbar. 340px keeps the three
+/// custom fields and the Cancel/Connect row on screen; the residual height is the accepted
+/// deviation recorded in P8 audit section 4 (ST-10,
+/// #365).
 pub(crate) const CONNECT_DIALOG_HEIGHT: Pixels = px(340.);
 
-/// Debug selector / element id of the dialog's Connect
-/// (submit) button.
+/// Debug selector / element id of the dialog's Connect (submit) button.
 pub(crate) const CONNECT_SUBMIT_SELECTOR: &str = "connect-dialog-connect";
 
 /// Debug selector / element id of the dialog's Cancel button.
 pub(crate) const CONNECT_CANCEL_SELECTOR: &str = "connect-dialog-cancel";
 
 /// The custom OpenAI-compatible connection slot id (mirrors
-/// easyscanlate_translation::CUSTOM_OPENAI; the app crate does
-/// not depend on the pure translation crate directly, and the
-/// session crate re-exports only the catalog helpers listed in
-/// its lib.rs -- the id is pinned by the session connect tests
-/// and by the custom-row tests here).
+/// easyscanlate_translation::CUSTOM_OPENAI; the app crate does not depend on the pure translation
+/// crate directly, and the session crate re-exports only the catalog helpers listed in its lib.rs
+/// -- the id is pinned by the session connect tests and by the custom-row tests here).
 pub(crate) const CUSTOM_OPENAI_ID: &str = "custom-openai";
 
-/// The custom Anthropic-compatible connection slot id (see
-/// CUSTOM_OPENAI_ID).
+/// The custom Anthropic-compatible connection slot id (see CUSTOM_OPENAI_ID).
 pub(crate) const CUSTOM_ANTHROPIC_ID: &str = "custom-anthropic";
 
 /// Both custom connection slot ids, in legacy tab order.
 pub(crate) const CUSTOM_PROVIDER_IDS: [&str; 2] = [CUSTOM_OPENAI_ID, CUSTOM_ANTHROPIC_ID];
 
-/// Local endpoint placeholders (legacy connect modal wording,
-/// keyed by the local provider ids).
+/// Local endpoint placeholders (legacy connect modal wording, keyed by the local provider ids).
 fn local_base_url_placeholder(provider_id: &str) -> &'static str {
     match provider_id {
         "ollama" => "http://localhost:11434",
@@ -118,27 +94,23 @@ fn local_base_url_placeholder(provider_id: &str) -> &'static str {
     }
 }
 
-/// Which fields the connect form shows for one provider, plus
-/// the base-URL placeholder example (legacy ui/src/connect.rs
-/// parity). Pure: derived only from the provider id.
+/// Which fields the connect form shows for one provider, plus the base-URL placeholder example
+/// (legacy ui/src/connect.rs parity). Pure: derived only from the provider id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ProviderFields {
-    /// Cloud and custom providers collect an API key; local
-    /// providers do not.
+    /// Cloud and custom providers collect an API key; local providers do not.
     pub(crate) show_api_key: bool,
     /// Custom endpoints and local providers collect a base URL.
     pub(crate) show_base_url: bool,
-    /// Only custom endpoints collect a model id (local models
-    /// are discovered from the endpoint).
+    /// Only custom endpoints collect a model id (local models are discovered from the endpoint).
     pub(crate) show_model: bool,
-    /// Example base URL shown under the field while it is
-    /// empty (legacy placeholder text per provider kind).
+    /// Example base URL shown under the field while it is empty (legacy placeholder text per
+    /// provider kind).
     pub(crate) base_url_placeholder: &'static str,
 }
 
-/// Field visibility for 'provider_id': local providers show
-/// only the base URL, customs show all three fields, and
-/// every other provider shows only the API key.
+/// Field visibility for 'provider_id': local providers show only the base URL, customs show all
+/// three fields, and every other provider shows only the API key.
 pub(crate) fn fields_for_provider(provider_id: &str) -> ProviderFields {
     let local = is_local(provider_id);
     let custom = is_custom(provider_id);
@@ -154,13 +126,10 @@ pub(crate) fn fields_for_provider(provider_id: &str) -> ProviderFields {
     }
 }
 
-/// Build the stored connection from the raw dialog field text
-/// (legacy handle_connect_modal_submit parity): values are
-/// trimmed; a local provider's api_key is its own id; base URL
-/// is stored only for custom/local providers and the model
-/// only for customs. Pure validation stays with
-/// TranslationSession::connect (the pure
-/// translation::validate_connection_for rules); this fn only
+/// Build the stored connection from the raw dialog field text (legacy handle_connect_modal_submit
+/// parity): values are trimmed; a local provider's api_key is its own id; base URL is stored only
+/// for custom/local providers and the model only for customs. Pure validation stays with
+/// TranslationSession::connect (the pure translation::validate_connection_for rules); this fn only
 /// shapes the payload.
 pub(crate) fn build_connection(
     provider_id: &str,
@@ -181,38 +150,32 @@ pub(crate) fn build_connection(
     }
 }
 
-/// Semantic events emitted by the connect dialog. Subscribers
-/// retain their Subscription for their own lifetime; payloads
-/// are snapshots at emit time.
+/// Semantic events emitted by the connect dialog. Subscribers retain their Subscription for their
+/// own lifetime; payloads are snapshots at emit time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ConnectDialogEvent {
-    /// A connection was stored for this provider (payload:
-    /// provider id). Emitted after Closed on a successful
-    /// submit, once both stores hold the connection and the
-    /// dialog has closed -- so handlers can focus the
-    /// provider's new Connected-row button (its Recommended/
-    /// Available invoker no longer exists after connecting).
+    /// A connection was stored for this provider (payload: provider id). Emitted after Closed on a
+    /// successful submit, once both stores hold the connection and the dialog has closed -- so
+    /// handlers can focus the provider's new Connected-row button (its Recommended/ Available
+    /// invoker no longer exists after connecting).
     Connected(String),
-    /// The dialog closed (programmatic close, Escape, or
-    /// overlay close). Emitted exactly once per opening.
+    /// The dialog closed (programmatic close, Escape, or overlay close). Emitted exactly once per
+    /// opening.
     Closed,
 }
 
-/// Retained entity for the Connect dialog. Created once by the
-/// Translation tab with the shared session/settings handles;
-/// the three InputStates are created once in new() and survive
-/// re-renders and close/reopen cycles -- prepare() reseeds
-/// their values from the persisted connection per opening.
+/// Retained entity for the Connect dialog. Created once by the Translation tab with the shared
+/// session/settings handles; the three InputStates are created once in new() and survive re-renders
+/// and close/reopen cycles -- prepare() reseeds their values from the persisted connection per
+/// opening.
 pub(crate) struct ConnectDialog {
-    /// The one shared translation-session entity (#99): the
-    /// target of connect writes and the source of validation.
+    /// The one shared translation-session entity (#99): the target of connect writes and the source
+    /// of validation.
     session: Entity<TranslationSession>,
-    /// The one shell-owned settings entity (ADR-0001 D7):
-    /// successful submits mirror the connection here so it
-    /// persists through the store.
+    /// The one shell-owned settings entity (ADR-0001 D7): successful submits mirror the connection
+    /// here so it persists through the store.
     settings: Entity<SettingsState>,
-    /// Provider being configured in the current opening
-    /// (empty until the first prepare).
+    /// Provider being configured in the current opening (empty until the first prepare).
     provider_id: String,
     /// Masked API-key input; created once, never rebuilt.
     api_key_input: Entity<InputState>,
@@ -230,10 +193,9 @@ pub(crate) struct ConnectDialog {
 impl EventEmitter<ConnectDialogEvent> for ConnectDialog {}
 
 impl ConnectDialog {
-    /// Create the dialog entity exactly once. The session and
-    /// settings handles are the shell-owned shared entities.
-    /// Field subscriptions are taken once here: edits clear the
-    /// inline error (legacy parity) and Enter submits.
+    /// Create the dialog entity exactly once. The session and settings handles are the shell-owned
+    /// shared entities. Field subscriptions are taken once here: edits clear the inline error
+    /// (legacy parity) and Enter submits.
     pub(crate) fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -330,8 +292,8 @@ impl ConnectDialog {
         self.dialog_id.is_some()
     }
 
-    /// The first field to focus per opening: the API key when
-    /// shown, otherwise the base URL (local providers).
+    /// The first field to focus per opening: the API key when shown, otherwise the base URL (local
+    /// providers).
     fn first_field_input(&self) -> Entity<InputState> {
         if fields_for_provider(&self.provider_id).show_api_key {
             self.api_key_input.clone()
@@ -340,11 +302,9 @@ impl ConnectDialog {
         }
     }
 
-    /// Seed the form for 'provider_id' from the persisted
-    /// connection (legacy handle_connect parity: re-connecting
-    /// starts from the stored key/base URL/model, blank when
-    /// never connected) and clear any inline error. Called by
-    /// open_for before the dialog opens, so the builder's
+    /// Seed the form for 'provider_id' from the persisted connection (legacy handle_connect parity:
+    /// re-connecting starts from the stored key/base URL/model, blank when never connected) and
+    /// clear any inline error. Called by open_for before the dialog opens, so the builder's
     /// one-time focus lands on seeded fields.
     pub(crate) fn prepare(
         &mut self,
@@ -390,11 +350,9 @@ impl ConnectDialog {
         cx.notify();
     }
 
-    /// Persist one settings mutation through the shell-owned
-    /// settings entity (write-through store). Persist failures
-    /// are ignored like the legacy store writes; the in-memory
-    /// session mutation that preceded the call stays the picker
-    /// truth for this run (ManageModelsDialog precedent).
+    /// Persist one settings mutation through the shell-owned settings entity (write-through store).
+    /// Persist failures are ignored like the legacy store writes; the in-memory session mutation
+    /// that preceded the call stays the picker truth for this run (ManageModelsDialog precedent).
     fn persist_settings(
         &self,
         cx: &mut Context<Self>,
@@ -405,13 +363,10 @@ impl ConnectDialog {
         });
     }
 
-    /// Submit the form: build the connection, let the session
-    /// validate and store it, mirror it into the settings
-    /// store, start the session model refresh, and close.
-    /// Validation failures (ConnectError) stay inline and the
-    /// dialog remains open with both stores untouched.
-    /// Returns whether the submit succeeded. Also the
-    /// Enter-key and Connect-button handler.
+    /// Submit the form: build the connection, let the session validate and store it, mirror it into
+    /// the settings store, start the session model refresh, and close. Validation failures
+    /// (ConnectError) stay inline and the dialog remains open with both stores untouched. Returns
+    /// whether the submit succeeded. Also the Enter-key and Connect-button handler.
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.provider_id.is_empty() {
             self.error = Some(SharedString::from("Choose a provider first."));
@@ -458,22 +413,17 @@ impl ConnectDialog {
         true
     }
 
-    /// Open the dialog for 'provider_id' as a nested dialog
-    /// over Settings on the window's Root layer.
+    /// Open the dialog for 'provider_id' as a nested dialog over Settings on the window's Root
+    /// layer.
     ///
-    /// invoking_focus is the provider-row button that invoked
-    /// the dialog; when given, it is focused before opening so
-    /// the Dialog layer remembers it for focus restoration,
-    /// and it is also stored for close(). The form is seeded
-    /// via prepare() first; the builder captures the entity
-    /// handle (created before opening, per the open_dialog
-    /// contract) and renders this entity as the dialog content;
-    /// its first invocation moves focus to the first field and
-    /// later rebuilds leave focus alone. Re-opening while
-    /// already open returns the stored DialogId and refocuses
-    /// the first field (the modal layer blocks other rows, so
-    /// a re-prepare for a different provider cannot race from
-    /// the tab while open).
+    /// invoking_focus is the provider-row button that invoked the dialog; when given, it is focused
+    /// before opening so the Dialog layer remembers it for focus restoration, and it is also stored
+    /// for close(). The form is seeded via prepare() first; the builder captures the entity handle
+    /// (created before opening, per the open_dialog contract) and renders this entity as the dialog
+    /// content; its first invocation moves focus to the first field and later rebuilds leave focus
+    /// alone. Re-opening while already open returns the stored DialogId and refocuses the first
+    /// field (the modal layer blocks other rows, so a re-prepare for a different provider cannot
+    /// race from the tab while open).
     pub(crate) fn open_for(
         dialog: &Entity<Self>,
         invoking_focus: Option<FocusHandle>,
@@ -534,11 +484,10 @@ impl ConnectDialog {
         id
     }
 
-    /// Close the dialog programmatically: emits Closed once,
-    /// closes this dialog by its stored DialogId (Settings below
-    /// stays open), and restores focus to the stored invoking
-    /// control when one was given. Safe to call when not open
-    /// (a no-op; never calls window.close_dialog speculatively).
+    /// Close the dialog programmatically: emits Closed once, closes this dialog by its stored
+    /// DialogId (Settings below stays open), and restores focus to the stored invoking control when
+    /// one was given. Safe to call when not open (a no-op; never calls window.close_dialog
+    /// speculatively).
     pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.dialog_id.take() else {
             return;
@@ -550,10 +499,9 @@ impl ConnectDialog {
         }
     }
 
-    /// Emit Closed and forget the stored id without closing
-    /// through the window. The on_cancel dialog callback uses
-    /// this and returns true so the Dialog layer performs the
-    /// close (and its deferred focus restore).
+    /// Emit Closed and forget the stored id without closing through the window. The on_cancel
+    /// dialog callback uses this and returns true so the Dialog layer performs the close (and its
+    /// deferred focus restore).
     fn request_close(&mut self, cx: &mut Context<Self>) {
         if self.dialog_id.take().is_some() {
             cx.emit(ConnectDialogEvent::Closed);
@@ -610,12 +558,10 @@ impl Render for ConnectDialog {
     }
 }
 
-/// The connect form's field body as a value-like element over
-/// caller-owned InputStates (the #118 onboarding reuse seam):
-/// renders the API-key (masked), base-URL, and model fields
-/// that apply to 'provider_id', the local-endpoint hint, and
-/// the inline error. Owns no retained state; the caller keeps
-/// the inputs, seeding, validation/submit, and buttons.
+/// The connect form's field body as a value-like element over caller-owned InputStates (the #118
+/// onboarding reuse seam): renders the API-key (masked), base-URL, and model fields that apply to
+/// 'provider_id', the local-endpoint hint, and the inline error. Owns no retained state; the caller
+/// keeps the inputs, seeding, validation/submit, and buttons.
 #[derive(IntoElement)]
 pub(crate) struct ConnectDialogContent {
     /// Provider being configured (drives field visibility).
@@ -714,10 +660,9 @@ mod tests {
         settings
     }
 
-    /// Mount the dialog standalone (no Root layer needed for
-    /// the seed/submit tests: submit with no open dialog layer
-    /// is a safe no-op close) with fresh session/settings
-    /// entities built from the same explicit settings value.
+    /// Mount the dialog standalone (no Root layer needed for the seed/submit tests: submit with no
+    /// open dialog layer is a safe no-op close) with fresh session/settings entities built from the
+    /// same explicit settings value.
     fn mount_dialog(
         cx: &mut TestAppContext,
         settings: easyscanlate_settings::Settings,
@@ -819,9 +764,8 @@ mod tests {
         assert_eq!(custom.model.as_deref(), Some("llm"));
     }
 
-    /// Acceptance: a blank cloud key fails validation inline
-    /// (the pure validate_connection_for message via the
-    /// session) and writes nothing to either store.
+    /// Acceptance: a blank cloud key fails validation inline (the pure validate_connection_for
+    /// message via the session) and writes nothing to either store.
     #[gpui_kit::test]
     fn blank_key_submit_shows_inline_error_and_writes_nothing(cx: &mut TestAppContext) {
         let (dialog, session, settings, vcx) =
@@ -841,9 +785,8 @@ mod tests {
         assert_eq!(revision, 0);
     }
 
-    /// Acceptance: a valid submit connects through the shared
-    /// session, mirrors the trimmed connection + last provider
-    /// into settings exactly once, and clears the retained key.
+    /// Acceptance: a valid submit connects through the shared session, mirrors the trimmed
+    /// connection + last provider into settings exactly once, and clears the retained key.
     #[gpui_kit::test]
     fn valid_submit_connects_persists_and_clears_key(cx: &mut TestAppContext) {
         let (dialog, session, settings, vcx) =
@@ -881,8 +824,8 @@ mod tests {
         assert!(dialog.read_with(vcx, |d, _cx| d.error().is_none()));
     }
 
-    /// Custom endpoints validate base URL before model, in
-    /// order, inline; a complete form stores all three fields.
+    /// Custom endpoints validate base URL before model, in order, inline; a complete form stores
+    /// all three fields.
     #[gpui_kit::test]
     fn custom_submit_validates_base_then_model_inline(cx: &mut TestAppContext) {
         let (dialog, session, settings, vcx) =
@@ -924,8 +867,7 @@ mod tests {
         assert_eq!(stored.model.as_deref(), Some("llama-3.1-8b"));
     }
 
-    /// Local providers need only a base URL; the persisted
-    /// api_key is the provider id itself.
+    /// Local providers need only a base URL; the persisted api_key is the provider id itself.
     #[gpui_kit::test]
     fn local_submit_needs_base_url_and_stores_id_key(cx: &mut TestAppContext) {
         let (dialog, session, settings, vcx) =
@@ -951,8 +893,8 @@ mod tests {
         assert_eq!(stored.model, None);
     }
 
-    /// prepare() seeds from the persisted connection for
-    /// re-connect and blanks for a fresh provider.
+    /// prepare() seeds from the persisted connection for re-connect and blanks for a fresh
+    /// provider.
     #[gpui_kit::test]
     fn prepare_reseeds_existing_connection(cx: &mut TestAppContext) {
         let (dialog, _session, _settings, vcx) = mount_dialog(cx, connected_settings());
@@ -969,10 +911,9 @@ mod tests {
         assert_eq!(input_value(vcx, &api_key), "");
     }
 
-    /// ST-19: the base-URL field shows the provider's own
-    /// example (legacy connect modal), not one 11434 value for
-    /// every endpoint; it is reseeded per opening because the
-    /// retained input is created once.
+    /// ST-19: the base-URL field shows the provider's own example (legacy connect modal), not one
+    /// 11434 value for every endpoint; it is reseeded per opening because the retained input is
+    /// created once.
     #[gpui_kit::test]
     fn prepare_sets_provider_specific_base_url_placeholder(cx: &mut TestAppContext) {
         let (dialog, _session, _settings, vcx) =

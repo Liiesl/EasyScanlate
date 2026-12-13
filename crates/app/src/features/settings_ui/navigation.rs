@@ -1,26 +1,21 @@
 //! Settings tab navigation state (issue #109, plan section 8.5).
 //!
-//! The tab set and order mirror the legacy settings modal
-//! (ui/src/settings.rs tab_button list, ui/src/event.rs
-//! SettingsTab): General, Project, Appearance, OCR, Inpaint,
-//! Translation, Advanced, Updates. This module owns only the
-//! shell-stage navigation state: the active tab, the index/label
-//! mapping, and one retained scroll handle per tab so each tab's
-//! body scroll position survives switching away and back.
+//! The tab set and order mirror the legacy settings modal (ui/src/settings.rs tab_button list,
+//! ui/src/event.rs SettingsTab): General, Project, Appearance, OCR, Inpaint, Translation, Advanced,
+//! Updates. This module owns only the shell-stage navigation state: the active tab, the index/label
+//! mapping, and one retained scroll handle per tab so each tab's body scroll position survives
+//! switching away and back.
 //!
-//! Field-descriptor metadata (keywords, labels for filtering) is
-//! issue #110's registry, keyed by this same SettingsTab enum;
-//! tab bodies land with the #110 stubs and the per-tab issues
-//! (#111-#116). Per-tab body entities will be retained by those
-//! tab modules the same way the shell retains the active tab,
-//! the search input, and these scroll handles here.
+//! Field-descriptor metadata (keywords, labels for filtering) is issue #110's registry, keyed by
+//! this same SettingsTab enum; tab bodies land with the #110 stubs and the per-tab issues
+//! (#111-#116). Per-tab body entities will be retained by those tab modules the same way the shell
+//! retains the active tab, the search input, and these scroll handles here.
 
 use gpui_kit::ScrollHandle;
 use gpui_kit::assets::IconName;
 
-/// One settings tab. Order is display order (legacy parity) and
-/// also TabBar/index order; identity is the variant, never a
-/// translated label.
+/// One settings tab. Order is display order (legacy parity) and also TabBar/index order; identity
+/// is the variant, never a translated label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum SettingsTab {
     /// General tunables.
@@ -54,9 +49,8 @@ const TAB_LABELS: [&str; 8] = [
     "Updates",
 ];
 
-/// Stable element ids in display order. The same strings are the
-/// debug selectors for the per-tab button wrappers in view.rs, so
-/// tests click tabs by their stable id, never by position.
+/// Stable element ids in display order. The same strings are the debug selectors for the per-tab
+/// button wrappers in view.rs, so tests click tabs by their stable id, never by position.
 const TAB_ELEMENT_IDS: [&str; 8] = [
     "settings-tab-general",
     "settings-tab-project",
@@ -68,9 +62,8 @@ const TAB_ELEMENT_IDS: [&str; 8] = [
     "settings-tab-updates",
 ];
 
-/// Legacy tab icons, in display order (`ui/src/settings.rs:3653-3665`):
-/// Settings, Folder, Palette, ScanSearch, Brush, Languages, Wrench,
-/// Download.
+/// Legacy tab icons, in display order (`ui/src/settings.rs:3653-3665`): Settings, Folder, Palette,
+/// ScanSearch, Brush, Languages, Wrench, Download.
 const TAB_ICONS: [IconName; 8] = [
     IconName::Settings,
     IconName::Folder,
@@ -82,8 +75,8 @@ const TAB_ICONS: [IconName; 8] = [
     IconName::Download,
 ];
 
-/// Debug selectors of the leading icon wrappers, in display order
-/// (visual parity ST-04 geometry test).
+/// Debug selectors of the leading icon wrappers, in display order (visual parity ST-04 geometry
+/// test).
 const TAB_ICON_SELECTORS: [&str; 8] = [
     "settings-tab-general-icon",
     "settings-tab-project-icon",
@@ -95,9 +88,8 @@ const TAB_ICON_SELECTORS: [&str; 8] = [
     "settings-tab-updates-icon",
 ];
 
-/// Debug selectors of the 3x18 accent bars, in display order. Only the
-/// selected tab attaches its selector, so a test can follow the marker
-/// from tab to tab (visual parity ST-04).
+/// Debug selectors of the 3x18 accent bars, in display order. Only the selected tab attaches its
+/// selector, so a test can follow the marker from tab to tab (visual parity ST-04).
 const TAB_ACCENT_SELECTORS: [&str; 8] = [
     "settings-tab-general-accent",
     "settings-tab-project-accent",
@@ -162,18 +154,15 @@ impl SettingsTab {
         TAB_ICON_SELECTORS[self.index()]
     }
 
-    /// Debug selector of this tab's accent bar; the bar is only
-    /// tagged while the tab is selected.
+    /// Debug selector of this tab's accent bar; the bar is only tagged while the tab is selected.
     pub(crate) fn accent_selector(self) -> &'static str {
         TAB_ACCENT_SELECTORS[self.index()]
     }
 }
 
-/// Retained navigation state for the SettingsView shell: the
-/// active tab plus one scroll handle per tab, created once in
-/// new() and never recreated by render, so per-tab scroll
-/// positions are preserved across tab switches (and across
-/// dialog close/reopen, since the entity is retained).
+/// Retained navigation state for the SettingsView shell: the active tab plus one scroll handle per
+/// tab, created once in new() and never recreated by render, so per-tab scroll positions are
+/// preserved across tab switches (and across dialog close/reopen, since the entity is retained).
 pub(crate) struct SettingsNavigation {
     active: SettingsTab,
     scroll_handles: [ScrollHandle; 8],
@@ -186,8 +175,7 @@ impl Default for SettingsNavigation {
 }
 
 impl SettingsNavigation {
-    /// Navigation starting on General (legacy default), with one
-    /// fresh scroll handle per tab.
+    /// Navigation starting on General (legacy default), with one fresh scroll handle per tab.
     pub(crate) fn new() -> Self {
         Self {
             active: SettingsTab::General,
@@ -200,9 +188,8 @@ impl SettingsNavigation {
         self.active
     }
 
-    /// Switch the active tab. Returns whether the active tab
-    /// changed, so callers notify exactly once per real switch;
-    /// re-selecting the active tab is a no-op.
+    /// Switch the active tab. Returns whether the active tab changed, so callers notify exactly
+    /// once per real switch; re-selecting the active tab is a no-op.
     pub(crate) fn select(&mut self, tab: SettingsTab) -> bool {
         if tab == self.active {
             return false;
@@ -211,10 +198,9 @@ impl SettingsNavigation {
         true
     }
 
-    /// The retained scroll handle for one tab's body. Handles are
-    /// created once per tab in new(); the same handle is returned
-    /// on every render for that tab, which is what preserves its
-    /// scroll position across switches.
+    /// The retained scroll handle for one tab's body. Handles are created once per tab in new();
+    /// the same handle is returned on every render for that tab, which is what preserves its scroll
+    /// position across switches.
     pub(crate) fn scroll_handle_for(&self, tab: SettingsTab) -> ScrollHandle {
         self.scroll_handles[tab.index()].clone()
     }

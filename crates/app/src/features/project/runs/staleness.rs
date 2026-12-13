@@ -1,23 +1,17 @@
-//! Unified run staleness / cancellation matrix (issue #155,
-//! P6-08; plan section 6.1): every run entity, started twice,
-//! must reject the old run's late results while accepting the
-//! current run's, and cancellation must stop producer threads
-//! and free dispatch weight without leaking tasks.
+//! Unified run staleness / cancellation matrix (issue #155, P6-08; plan section 6.1): every run
+//! entity, started twice, must reject the old run's late results while accepting the current run's,
+//! and cancellation must stop producer threads and free dispatch weight without leaking tasks.
 //!
-//! This module is tests-only. Each run module already carries
-//! its own unit tests (issue #149-#154); this file pins the
-//! cross-kind contract from the sibling seam: start -> cancel
+//! This module is tests-only. Each run module already carries its own unit tests (issue #149-#154);
+//! this file pins the cross-kind contract from the sibling seam: start -> cancel
 //! -> restart -> stale rejected, current accepted, asserted
 //! against untouched model state.
 //!
-//! Determinism rules (the #148/#151/#152/#154 producer-thread
-//! lessons, CI Forge): never poll the GPUI test executor while
-//! a producer can send; producers are gated on std channels the
-//! test controls, and completion is proven by blocking on the
-//! producer's done signal (with a generous hang guard), never
-//! by sleeping or bounded polling. Entity state is driven
-//! through the synchronous pub(crate) seams (on_item,
-//! apply_grid_result, apply_staged, record_page_result,
+//! Determinism rules (the #148/#151/#152/#154 producer-thread lessons, CI Forge): never poll the
+//! GPUI test executor while a producer can send; producers are gated on std channels the test
+//! controls, and completion is proven by blocking on the producer's done signal (with a generous
+//! hang guard), never by sleeping or bounded polling. Entity state is driven through the
+//! synchronous pub(crate) seams (on_item, apply_grid_result, apply_staged, record_page_result,
 //! finish_batch, on_outcome) exactly like the in-module tests.
 
 #[cfg(test)]
@@ -76,9 +70,8 @@ mod tests {
         (EngineDispatch::new(handle.clone()), handle)
     }
 
-    /// Signals when its owning producer closure is dropped
-    /// (producer thread finished its loop): the test blocks on
-    /// the receiver instead of polling the producer.
+    /// Signals when its owning producer closure is dropped (producer thread finished its loop): the
+    /// test blocks on the receiver instead of polling the producer.
     struct DoneOnDrop(mpsc::Sender<()>);
 
     impl Drop for DoneOnDrop {
@@ -92,13 +85,10 @@ mod tests {
             .unwrap_or_else(|e| panic!("{what}: producer thread did not finish: {e}"));
     }
 
-    /// Occupy the dispatch pool with a weight-4 Segment job for
-    /// another owner whose producer parks on the gate. Weight-4
-    /// jobs submitted afterwards (segment, OCR, Lama inpaint)
-    /// stay queued: their factories are stored, no producer
-    /// thread ever spawns, and cancellation frees them
-    /// synchronously. Returns the guard, the gate, and the
-    /// producer-done receiver.
+    /// Occupy the dispatch pool with a weight-4 Segment job for another owner whose producer parks
+    /// on the gate. Weight-4 jobs submitted afterwards (segment, OCR, Lama inpaint) stay queued:
+    /// their factories are stored, no producer thread ever spawns, and cancellation frees them
+    /// synchronously. Returns the guard, the gate, and the producer-done receiver.
     fn submit_gated_blocker(
         cx: &mut App,
         dispatch: &EngineDispatch,
@@ -312,9 +302,8 @@ mod tests {
         })
     }
 
-    /// A producer that parks on the gate, then tries one late
-    /// send (which must fail once its consumer was cancelled)
-    /// and signals completion on drop.
+    /// A producer that parks on the gate, then tries one late send (which must fail once its
+    /// consumer was cancelled) and signals completion on drop.
     fn gated_ocr_producer(
         gate: Arc<Mutex<mpsc::Receiver<()>>>,
         done_tx: mpsc::Sender<()>,
@@ -587,12 +576,10 @@ mod tests {
     // StyleRun: stale staged outcomes rejected while gated.
     // -----------------------------------------------------------------
 
-    /// A classifier that parks on the gate before returning a
-    /// default style. The done signal fires when the producer
-    /// closure (and its classifier Arc) is dropped, i.e. after
-    /// the producer loop has pushed its staged result and
-    /// exited: observing it proves staged state is complete
-    /// and the thread is gone, with no polling.
+    /// A classifier that parks on the gate before returning a default style. The done signal fires
+    /// when the producer closure (and its classifier Arc) is dropped, i.e. after the producer loop
+    /// has pushed its staged result and exited: observing it proves staged state is complete and
+    /// the thread is gone, with no polling.
     fn gated_classifier(
         gate: Arc<Mutex<mpsc::Receiver<()>>>,
         done_tx: mpsc::Sender<()>,

@@ -1,56 +1,41 @@
-//! Tiered decode scheduler for the GPUI PageCache entity
-//! (issue #135, plan sections 4.2, 6 and 7.3): the GPUI-side
-//! adapter over the pure `easyscanlate-page-decode` Scheduler
-//! policy, mirroring the legacy Iced `IcedScheduler` wrapper
-//! (ui/src/main_area/decode.rs) with GPUI tasks in place of
+//! Tiered decode scheduler for the GPUI PageCache entity (issue #135, plan sections 4.2, 6 and
+//! 7.3): the GPUI-side adapter over the pure `easyscanlate-page-decode` Scheduler policy, mirroring
+//! the legacy Iced `IcedScheduler` wrapper (ui/src/main_area/decode.rs) with GPUI tasks in place of
 //! iced Tasks.
 //!
-//! The pure Scheduler speaks in page *indices*: a pending or
-//! settled visible range is a Range<usize> into the entry
-//! list. Indices are exactly the positional coupling the
-//! PageCache entity exists to remove (plan section 4.2): a
-//! reorder or delete between scheduling a settle and letting
-//! it elapse would silently retarget the range at whichever
-//! pages now occupy those slots. This adapter therefore
-//! snapshots the visible pages as stable ImageIds at schedule
-//! time (the caller guarantees they are the entries at the
-//! handed range) and promotes that snapshot, by id, at
-//! settle time. PageCache resolves ids back to current
-//! positions only when planning decodes or evicting, so a
-//! rapid scroll across a reorder can never decode or keep
-//! the wrong page.
+//! The pure Scheduler speaks in page *indices*: a pending or settled visible range is a
+//! Range<usize> into the entry list. Indices are exactly the positional coupling the PageCache
+//! entity exists to remove (plan section 4.2): a reorder or delete between scheduling a settle and
+//! letting it elapse would silently retarget the range at whichever pages now occupy those slots.
+//! This adapter therefore snapshots the visible pages as stable ImageIds at schedule time (the
+//! caller guarantees they are the entries at the handed range) and promotes that snapshot, by id,
+//! at settle time. PageCache resolves ids back to current positions only when planning decodes or
+//! evicting, so a rapid scroll across a reorder can never decode or keep the wrong page.
 //!
-//! Ownership split, mirroring the pure crate's flow: this
-//! type is policy state only (no tasks, no timers, no tier
-//! storage). PageCache owns the GPUI Task handles: a settle
-//! timer task that awaits SETTLE_DEBOUNCE of quiet and then
-//! presents its generation here, and the background decode
-//! loop that executes the resulting plan. All range maths
-//! (full window, keep range, decode priority order) stays in
-//! the pure crate and is delegated to below.
+//! Ownership split, mirroring the pure crate's flow: this type is policy state only (no tasks, no
+//! timers, no tier storage). PageCache owns the GPUI Task handles: a settle timer task that awaits
+//! SETTLE_DEBOUNCE of quiet and then presents its generation here, and the background decode loop
+//! that executes the resulting plan. All range maths (full window, keep range, decode priority
+//! order) stays in the pure crate and is delegated to below.
 
 use std::ops::Range;
 
 use easyscanlate_model::ImageId;
 use easyscanlate_page_decode::Scheduler;
 
-/// Settle-window state for one PageCache: the pure index
-/// Scheduler plus the ImageId snapshots that make its ranges
-/// identity-stable. See the module docs.
+/// Settle-window state for one PageCache: the pure index Scheduler plus the ImageId snapshots that
+/// make its ranges identity-stable. See the module docs.
 #[derive(Debug, Default)]
 pub(crate) struct DecodeScheduler {
     inner: Scheduler,
-    /// Visible page ids snapshotted at schedule time; the
-    /// pending settle covers exactly these pages, wherever
-    /// they sit when it elapses.
+    /// Visible page ids snapshotted at schedule time; the pending settle covers exactly these
+    /// pages, wherever they sit when it elapses.
     pending_ids: Option<Vec<ImageId>>,
-    /// Visible page ids snapshotted when the last settle
-    /// promoted. Surviving ids stay authoritative across
-    /// reorders; deleted ids are filtered at plan time.
+    /// Visible page ids snapshotted when the last settle promoted. Surviving ids stay authoritative
+    /// across reorders; deleted ids are filtered at plan time.
     settled_ids: Option<Vec<ImageId>>,
-    /// Generation of the pending settle, mirrored so the
-    /// owner can tell a re-report of the already-timing
-    /// window from a fresh schedule.
+    /// Generation of the pending settle, mirrored so the owner can tell a re-report of the
+    /// already-timing window from a fresh schedule.
     pending_seq: Option<u64>,
 }
 
@@ -59,13 +44,10 @@ impl DecodeScheduler {
         Self::default()
     }
 
-    /// Records the visible range as the pending settle and
-    /// returns its generation. visible_ids must be the ids of
-    /// the cache entries at range right now (PageCache
-    /// translates the consumer's scroll range to ids before
-    /// calling); the snapshot, not the range, is what a later
-    /// settle promotes. A newer schedule supersedes any older
-    /// pending generation.
+    /// Records the visible range as the pending settle and returns its generation. visible_ids must
+    /// be the ids of the cache entries at range right now (PageCache translates the consumer's
+    /// scroll range to ids before calling); the snapshot, not the range, is what a later settle
+    /// promotes. A newer schedule supersedes any older pending generation.
     pub(crate) fn schedule(&mut self, range: Range<usize>, visible_ids: &[ImageId]) -> u64 {
         let seq = self.inner.schedule(range);
         self.pending_ids = Some(visible_ids.to_vec());
@@ -73,15 +55,14 @@ impl DecodeScheduler {
         seq
     }
 
-    /// True when seq is the pending generation (stale
-    /// debounce timers from superseded scrolls no-op).
+    /// True when seq is the pending generation (stale debounce timers from superseded scrolls
+    /// no-op).
     pub(crate) fn accept_elapsed(&self, seq: u64) -> bool {
         self.inner.accept_elapsed(seq)
     }
 
-    /// Promotes the pending snapshot to settled. Returns
-    /// false (settled state unchanged) when nothing is
-    /// pending.
+    /// Promotes the pending snapshot to settled. Returns false (settled state unchanged) when
+    /// nothing is pending.
     pub(crate) fn settle(&mut self) -> bool {
         if self.inner.settle().is_none() {
             return false;
@@ -91,10 +72,9 @@ impl DecodeScheduler {
         true
     }
 
-    /// Drops the pending settle (its timer task is cancelled
-    /// by the owner) while keeping the settled window: the
-    /// pages already settled stay the decode/evict authority
-    /// until the next settle replaces them.
+    /// Drops the pending settle (its timer task is cancelled by the owner) while keeping the
+    /// settled window: the pages already settled stay the decode/evict authority until the next
+    /// settle replaces them.
     pub(crate) fn invalidate_pending(&mut self) {
         self.pending_ids = None;
         self.pending_seq = None;
@@ -128,21 +108,20 @@ impl DecodeScheduler {
         self.settled_ids.as_deref()
     }
 
-    /// The pages a settled visible range gets backed with
-    /// full decodes: the range plus preload padding (pure
-    /// Scheduler policy).
+    /// The pages a settled visible range gets backed with full decodes: the range plus preload
+    /// padding (pure Scheduler policy).
     pub(crate) fn full_window(len: usize, range: &Range<usize>) -> Range<usize> {
         Scheduler::full_window(len, range)
     }
 
-    /// The pages whose full decodes survive a settle on
-    /// range: the full window plus keep margin (pure policy).
+    /// The pages whose full decodes survive a settle on range: the full window plus keep margin
+    /// (pure policy).
     pub(crate) fn keep_range(len: usize, range: &Range<usize>) -> Range<usize> {
         Scheduler::keep_range(len, range)
     }
 
-    /// Full-window indices in decode priority order: closest
-    /// to the visible centre first (pure policy).
+    /// Full-window indices in decode priority order: closest to the visible centre first (pure
+    /// policy).
     pub(crate) fn decode_order(len: usize, range: &Range<usize>) -> Vec<usize> {
         Scheduler::decode_order(len, range)
     }

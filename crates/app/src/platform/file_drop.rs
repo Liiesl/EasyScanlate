@@ -1,50 +1,40 @@
-//! App-level Explorer file-drop routing (issue #157, ADR-0001
-//! D3/P0-05, plan sections 11.2/13 Phase 7).
+//! App-level Explorer file-drop routing (issue #157, ADR-0001 D3/P0-05, plan sections 11.2/13 Phase
+//! 7).
 //!
-//! External file drop is owner-confirmed available in the pinned
-//! GPUI build, so this module implements it directly with no
-//! fallback branch: GPUI translates a platform file drag into an
-//! internal ExternalPaths drag -- drag-move events while hovering
-//! (highlight), a drop on submit, and a window-local exit when
-//! the drag leaves. Two surfaces consume it:
+//! External file drop is owner-confirmed available in the pinned GPUI build, so this module
+//! implements it directly with no fallback branch: GPUI translates a platform file drag into an
+//! internal ExternalPaths drag -- drag-move events while hovering (highlight), a drop on submit,
+//! and a window-local exit when the drag leaves. Two surfaces consume it:
 //!
 //! - The New Project dialog (`features::home::new_project::
-//!   drop_zone`, #107): drops on the dialog form route images and
-//!   folders into intake, and a .mmtl-only drop emits
-//!   `ProjectDropped` for the dialog's owner. There, image
-//!   sources win over projects (legacy modal-open routing).
+//! drop_zone`, #107): drops on the dialog form route images and folders into intake, and a
+//! .mmtl-only drop emits `ProjectDropped` for the dialog's owner. There, image sources win over
+//! projects (legacy modal-open routing).
 //! - The app shell (`shell::AppShell`, this issue): drops
-//!   anywhere on the main window extract every dropped .mmtl in
-//!   drop order and open them through the document-tab funnel
-//!   (dedup-activate, `io::open_path` load) -- the same path as
-//!   `HomeEvent::OpenProject` and the CLI initial .mmtl handoff.
-//!   Images and folders dropped outside the dialog are ignored
-//!   at this level (legacy subscription parity: with no modal
-//!   open they had no intake surface, and unsupported files
-//!   never produced UI).
+//! anywhere on the main window extract every dropped .mmtl in drop order and open them through the
+//! document-tab funnel (dedup-activate, `io::open_path` load) -- the same path as
+//! `HomeEvent::OpenProject` and the CLI initial .mmtl handoff. Images and folders dropped outside
+//! the dialog are ignored at this level (legacy subscription parity: with no modal open they had no
+//! intake surface, and unsupported files never produced UI).
 //!
-//! This module owns only the pure classification both surfaces
-//! share (the project-path test and project extraction), so
-//! routing is unit-testable without a platform drag session. It
-//! depends on no feature module: the supported-image test stays
-//! with the dialog intake that owns it
+//! This module owns only the pure classification both surfaces share (the project-path test and
+//! project extraction), so routing is unit-testable without a platform drag session. It depends on
+//! no feature module: the supported-image test stays with the dialog intake that owns it
 //! (`drop_zone::classify_dropped_paths`).
 
 use std::path::{Path, PathBuf};
 
-/// Whether a path names an EasyScanlate project file
-/// (case-insensitive .mmtl extension, legacy parity).
+/// Whether a path names an EasyScanlate project file (case-insensitive .mmtl extension, legacy
+/// parity).
 pub(crate) fn is_project_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("mmtl"))
 }
 
-/// The .mmtl project files in one dropped path list, in drop
-/// order. Directories are never projects (a folder is an image
-/// source for the dialog intake), and non-project paths are
-/// skipped silently: at app level they belong to the dialog
-/// intake or to nothing (legacy parity).
+/// The .mmtl project files in one dropped path list, in drop order. Directories are never projects
+/// (a folder is an image source for the dialog intake), and non-project paths are skipped silently:
+/// at app level they belong to the dialog intake or to nothing (legacy parity).
 pub(crate) fn project_paths_in(paths: &[PathBuf]) -> Vec<PathBuf> {
     paths
         .iter()

@@ -1,14 +1,11 @@
 //! GPU image byte-order helpers.
 //!
-//! GPUI's `RenderImage` documents its frame data as BGRA
-//! (`gpui/src/assets.rs`: "A cached and processed image, in BGRA
-//! format"), while the `image` crate decodes pages and rasters as
-//! RGBA. Passing the RGBA bytes straight into a frame swaps red and
-//! blue at draw time: the aurora backdrop turns from warm maroon into
-//! navy and comic pages/thumbnails show inverted tints.
+//! GPUI's `RenderImage` documents its frame data as BGRA (`gpui/src/assets.rs`: "A cached and
+//! processed image, in BGRA format"), while the `image` crate decodes pages and rasters as RGBA.
+//! Passing the RGBA bytes straight into a frame swaps red and blue at draw time: the aurora
+//! backdrop turns from warm maroon into navy and comic pages/thumbnails show inverted tints.
 //!
-//! Keep the swap at this one boundary so callers keep using RGBA
-//! buffers everywhere else.
+//! Keep the swap at this one boundary so callers keep using RGBA buffers everywhere else.
 
 /// Swap the red and blue channels of an RGBA byte buffer in place.
 pub(crate) fn swap_rb_in_place(bytes: &mut [u8]) {
@@ -17,8 +14,7 @@ pub(crate) fn swap_rb_in_place(bytes: &mut [u8]) {
     }
 }
 
-/// Convert an RGBA byte buffer into the BGRA bytes `RenderImage`
-/// expects.
+/// Convert an RGBA byte buffer into the BGRA bytes `RenderImage` expects.
 pub(crate) fn rgba_to_bgra(mut bytes: Vec<u8>) -> Vec<u8> {
     swap_rb_in_place(&mut bytes);
     bytes
@@ -31,8 +27,8 @@ pub(crate) fn bgra_to_rgba(bytes: &[u8]) -> Vec<u8> {
     rgba
 }
 
-/// Build the image frame buffer for `RenderImage::new` from an RGBA
-/// page buffer, swapping the channels into BGRA.
+/// Build the image frame buffer for `RenderImage::new` from an RGBA page buffer, swapping the
+/// channels into BGRA.
 pub(crate) fn image_from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Option<image::RgbaImage> {
     image::RgbaImage::from_raw(width, height, rgba_to_bgra(rgba))
 }

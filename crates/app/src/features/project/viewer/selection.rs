@@ -1,29 +1,22 @@
 //! Selection snapshot helpers for the viewer (issue
 //! #141, plan 7.4): the editor owns the one selection
-//! (ProjectEditor::selected_entry, fed by the Results
-//! panel and by viewer EntryClicked events) and hands
-//! the element an EntryId snapshot per frame, the same
-//! one-way push pattern as the manual-mode snapshot
-//! (#143). This module derives the selected-entry hit
-//! context (input::SelectedHit) from the prepaint entry
-//! regions so resolve_hit, handle painting, and handle
-//! hitboxes all read the one window-space quad resolved
-//! that frame - a stale pixel rect can never survive a
-//! zoom or scroll (hit_test.rs coordinate spaces).
+//! (ProjectEditor::selected_entry, fed by the Results panel and by viewer EntryClicked events) and
+//! hands the element an EntryId snapshot per frame, the same one-way push pattern as the
+//! manual-mode snapshot (#143). This module derives the selected-entry hit context
+//! (input::SelectedHit) from the prepaint entry regions so resolve_hit, handle painting, and handle
+//! hitboxes all read the one window-space quad resolved that frame - a stale pixel rect can never
+//! survive a zoom or scroll (hit_test.rs coordinate spaces).
 
 use easyscanlate_model::EntryId;
 
 use super::hit_test::EntryHitRegion;
 use super::input::SelectedHit;
 
-/// The selected entry's window-space hit context from
-/// this frame's resolved entry regions, or None when
-/// nothing is selected or the selected entry paints no
-/// region this frame (off-screen, or its pane strip
-/// carries no overlay layer). Later regions win, the
-/// same paint-order rule as hit_test::hit_entry: a
-/// page repeated across panes keeps its current-pane
-/// region, the last one resolved.
+/// The selected entry's window-space hit context from this frame's resolved entry regions, or None
+/// when nothing is selected or the selected entry paints no region this frame (off-screen, or its
+/// pane strip carries no overlay layer). Later regions win, the same paint-order rule as
+/// hit_test::hit_entry: a page repeated across panes keeps its current-pane region, the last one
+/// resolved.
 pub(crate) fn selected_hit(
     regions: &[EntryHitRegion],
     selected: Option<EntryId>,

@@ -1,60 +1,41 @@
-//! Compare mode layout, variants, and pane painting
-//! (issue #144, plan 7.1/7.3): the GPUI port of the
-//! legacy main-area Compare mode
-//! (ui/src/main_area/view.rs + mode.rs + tiles.rs).
+//! Compare mode layout, variants, and pane painting (issue #144, plan 7.1/7.3): the GPUI port of
+//! the legacy main-area Compare mode (ui/src/main_area/view.rs
+//! + mode.rs + tiles.rs).
 //!
 //! Legacy semantics kept exactly:
 //!
 //! - View is one full-width pane; Compare is two panes
-//!   side by side in a row with the legacy 2px spacing
-//!   (view.rs row spacing), each pane half the width
-//!   (minus the gap).
+//! side by side in a row with the legacy 2px spacing (view.rs row spacing), each pane half the
+//! width (minus the gap).
 //! - The left (original) pane is a pure raster: no
-//!   inpaint layers, no overlay (translated) text, no
-//!   scrollbar, no overlay buttons (tiles.rs strips
-//!   overlays and inpaint for the original pane; view.rs
-//!   sets show_inpaint/show_overlay_text/show_scrollbar
-//!   false on the left TileView).
+//! inpaint layers, no overlay (translated) text, no scrollbar, no overlay buttons (tiles.rs strips
+//! overlays and inpaint for the original pane; view.rs sets
+//! show_inpaint/show_overlay_text/show_scrollbar false on the left TileView).
 //! - The right (current) pane paints the editor's
-//!   current layer toggles: inpaint when
-//!   show_inpaint_layer is on, translated overlay text
-//!   when show_overlay_text is on, and it owns the one
-//!   scrollbar (the left pane had none).
+//! current layer toggles: inpaint when show_inpaint_layer is on, translated overlay text when
+//! show_overlay_text is on, and it owns the one scrollbar (the left pane had none).
 //! - A persistent manual mode forces View (legacy
-//!   effective_mode in view.rs) and replaces the mode
-//!   pill with the manual banner (ManualBanner, #407;
-//!   this module only decides the effective mode and the
-//!   pill hides its tabs, see mode_pill.rs).
+//! effective_mode in view.rs) and replaces the mode pill with the manual banner (ManualBanner,
+//! #407; this module only decides the effective mode and the pill hides its tabs, see
+//! mode_pill.rs).
 //!
-//! Synchronized scroll is structural, not a second
-//! offset to keep in step: both panes are laid out from
-//! the same page list at the same pane width, so their
-//! content heights are identical, and the element
-//! resolves the one retained ViewerState centre anchor
-//! (#137) against that shared geometry. Both panes
-//! therefore always sit at the same offset, through
-//! resize and zoom (the anchor restoration in state.rs
-//! is what survives the View-to-Compare width halving,
-//! exactly as the legacy normalized-anchor publish
-//! did). pane_scroll_offset is that shared resolution
-//! named once, so the sync contract is testable apart
-//! from the element.
+//! Synchronized scroll is structural, not a second offset to keep in step: both panes are laid out
+//! from the same page list at the same pane width, so their content heights are identical, and the
+//! element resolves the one retained ViewerState centre anchor (#137) against that shared geometry.
+//! Both panes therefore always sit at the same offset, through resize and zoom (the anchor
+//! restoration in state.rs is what survives the View-to-Compare width halving, exactly as the
+//! legacy normalized-anchor publish did). pane_scroll_offset is that shared resolution named once,
+//! so the sync contract is testable apart from the element.
 //!
-//! Painting consumes the layers paint_pages (#139)
-//! already paints per tile -- resolved tier image plus
-//! inpaint patches -- filtered per pane by PaneLayers.
-//! Transformed overlay text is sibling #140:
-//! show_translated_overlay is carried on every pane from
-//! here so the text layer can consume it per pane
-//! without revisiting the compare split; no text
-//! shaping lives in this module.
+//! Painting consumes the layers paint_pages (#139) already paints per tile -- resolved tier image
+//! plus inpaint patches -- filtered per pane by PaneLayers. Transformed overlay text is sibling
+//! #140: show_translated_overlay is carried on every pane from here so the text layer can consume
+//! it per pane without revisiting the compare split; no text shaping lives in this module.
 //!
-//! Variant toggles are a fresh value per render on the
-//! element (like the page snapshot): prepaint derives
-//! each pane's layers from the current CompareConfig
-//! every frame and paint filters the snapshot's inpaint
-//! handles through them, so flipping a toggle repaints
-//! the next frame with no stale cached layer set.
+//! Variant toggles are a fresh value per render on the element (like the page snapshot): prepaint
+//! derives each pane's layers from the current CompareConfig every frame and paint filters the
+//! snapshot's inpaint handles through them, so flipping a toggle repaints the next frame with no
+//! stale cached layer set.
 
 use std::sync::Arc;
 
@@ -65,8 +46,7 @@ use super::super::page_cache::PageInpaintLayer;
 use super::paint_pages::{self, PlaceholderTokens};
 use super::scroll;
 
-/// Gap between the two Compare panes, in px: the legacy
-/// row spacing in view.rs (2, unscaled).
+/// Gap between the two Compare panes, in px: the legacy row spacing in view.rs (2, unscaled).
 pub const COMPARE_PANE_GAP: f32 = 2.0;
 
 /// Which side of the split a pane is.
@@ -74,17 +54,14 @@ pub const COMPARE_PANE_GAP: f32 = 2.0;
 pub enum PaneKind {
     /// Left pane in Compare: the page raster only.
     Original,
-    /// The full-width pane in View, the right pane in
-    /// Compare: page raster plus the current toggles.
+    /// The full-width pane in View, the right pane in Compare: page raster plus the current
+    /// toggles.
     Current,
 }
 
-/// The painted layers one pane carries. The original
-/// pane strips every layer; the current pane follows
-/// the editor toggles. show_translated_overlay is the
-/// overlay-text flag the #140 text layer consumes; it is
-/// read here at the paint seam so the split stays the
-/// single place that decides it.
+/// The painted layers one pane carries. The original pane strips every layer; the current pane
+/// follows the editor toggles. show_translated_overlay is the overlay-text flag the #140 text layer
+/// consumes; it is read here at the paint seam so the split stays the single place that decides it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PaneLayers {
     /// Translated overlay text over the page (#140 seam).
@@ -95,9 +72,8 @@ pub struct PaneLayers {
     pub show_scrollbar: bool,
 }
 
-/// One pane of the effective layout: its kind, its
-/// layers, and its window-space bounds (the paint mask
-/// and tile column for everything painted into it).
+/// One pane of the effective layout: its kind, its layers, and its window-space bounds (the paint
+/// mask and tile column for everything painted into it).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaneLayout {
     pub kind: PaneKind,
@@ -105,30 +81,25 @@ pub struct PaneLayout {
     pub bounds: Bounds<Pixels>,
 }
 
-/// The compare-relevant editor state for one frame: the
-/// stored presentation mode, the two layer toggles, and
-/// whether a manual mode is active. A fresh value per
-/// render (built by the hosting panel from the editor,
-/// forwarded through ViewerPanel), never retained
-/// layout state -- the retained scroll anchor stays in
-/// ViewerState (#137).
+/// The compare-relevant editor state for one frame: the stored presentation mode, the two layer
+/// toggles, and whether a manual mode is active. A fresh value per render (built by the hosting
+/// panel from the editor, forwarded through ViewerPanel), never retained layout state -- the
+/// retained scroll anchor stays in ViewerState (#137).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompareConfig {
     /// Stored mode (legacy view_mode).
     pub mode: EditorViewMode,
-    /// Translated overlay text toggle (right/current
-    /// pane; the original pane never shows it).
+    /// Translated overlay text toggle (right/current pane; the original pane never shows it).
     pub show_overlay_text: bool,
-    /// Applied-inpaint toggle (right/current pane; the
-    /// original pane never shows it).
+    /// Applied-inpaint toggle (right/current pane; the original pane never shows it).
     pub show_inpaint_layer: bool,
     /// A persistent manual mode forces View.
     pub manual_active: bool,
 }
 
 impl Default for CompareConfig {
-    /// Legacy/editor defaults: View, both layers shown,
-    /// no manual mode (the ProjectEditor field defaults).
+    /// Legacy/editor defaults: View, both layers shown, no manual mode (the ProjectEditor field
+    /// defaults).
     fn default() -> Self {
         Self {
             mode: EditorViewMode::View,
@@ -140,10 +111,9 @@ impl Default for CompareConfig {
 }
 
 impl CompareConfig {
-    /// The mode this frame actually lays out: manual
-    /// modes force View (legacy effective_mode), whatever
-    /// the stored mode is -- exiting manual restores the
-    /// stored mode, which this never overwrites.
+    /// The mode this frame actually lays out: manual modes force View (legacy effective_mode),
+    /// whatever the stored mode is -- exiting manual restores the stored mode, which this never
+    /// overwrites.
     pub fn effective_mode(self) -> EditorViewMode {
         if self.manual_active {
             EditorViewMode::View
@@ -152,10 +122,9 @@ impl CompareConfig {
         }
     }
 
-    /// Layers for one pane kind under this config: the
-    /// original pane is a pure raster (legacy tiles.rs
-    /// original stripping), the current pane follows
-    /// the editor toggles and owns the scrollbar.
+    /// Layers for one pane kind under this config: the original pane is a pure raster (legacy
+    /// tiles.rs original stripping), the current pane follows the editor toggles and owns the
+    /// scrollbar.
     pub fn layers_for(self, kind: PaneKind) -> PaneLayers {
         match kind {
             PaneKind::Original => PaneLayers {
@@ -171,10 +140,9 @@ impl CompareConfig {
         }
     }
 
-    /// The effective panes for a viewport: one pane in
-    /// View, original|current side by side in Compare,
-    /// each with its layers. Pane bounds are the element
-    /// bounds split by the legacy 2px gap.
+    /// The effective panes for a viewport: one pane in View, original|current side by side in
+    /// Compare, each with its layers. Pane bounds are the element bounds split by the legacy 2px
+    /// gap.
     pub fn panes(self, viewport: Bounds<Pixels>) -> Vec<PaneLayout> {
         split_viewport(viewport, self.effective_mode())
             .into_iter()
@@ -187,13 +155,10 @@ impl CompareConfig {
     }
 }
 
-/// Split a viewport into pane bounds: the whole
-/// viewport in View; in Compare, two equal halves
-/// separated by COMPARE_PANE_GAP (the right pane takes
-/// the odd remainder pixel so the parts sum exactly to
-/// the viewport). Degenerate widths (at most the gap)
-/// yield zero-width panes at the edges, which paint
-/// nothing instead of going negative.
+/// Split a viewport into pane bounds: the whole viewport in View; in Compare, two equal halves
+/// separated by COMPARE_PANE_GAP (the right pane takes the odd remainder pixel so the parts sum
+/// exactly to the viewport). Degenerate widths (at most the gap) yield zero-width panes at the
+/// edges, which paint nothing instead of going negative.
 pub fn split_viewport(
     viewport: Bounds<Pixels>,
     mode: EditorViewMode,
@@ -227,11 +192,9 @@ pub fn split_viewport(
     }
 }
 
-/// The inpaint layers a pane actually paints: all of
-/// the page's layers on a pane whose toggle is on, none
-/// otherwise. The pure form of the paint filter, so a
-/// toggle change is a same-frame filter decision over
-/// the fresh snapshot, never a cached layer set.
+/// The inpaint layers a pane actually paints: all of the page's layers on a pane whose toggle is
+/// on, none otherwise. The pure form of the paint filter, so a toggle change is a same-frame filter
+/// decision over the fresh snapshot, never a cached layer set.
 pub fn active_inpaint_layers<'a>(
     layers: PaneLayers,
     all: &'a [PageInpaintLayer],
@@ -239,31 +202,24 @@ pub fn active_inpaint_layers<'a>(
     if layers.show_inpaint { all } else { &[] }
 }
 
-/// The shared scroll offset both panes sit at: the
-/// retained centre anchor resolved against one pane's
-/// geometry. Both panes have identical geometry (same
-/// pages, same pane width), so resolving the anchor
-/// for either pane yields this same offset -- the
-/// synchronization contract, and the reason a pane
-/// width change (View-to-Compare, resize, zoom) keeps
-/// the same row centred in both panes at once.
+/// The shared scroll offset both panes sit at: the retained centre anchor resolved against one
+/// pane's geometry. Both panes have identical geometry (same pages, same pane width), so resolving
+/// the anchor for either pane yields this same offset -- the synchronization contract, and the
+/// reason a pane width change (View-to-Compare, resize, zoom) keeps the same row centred in both
+/// panes at once.
 pub fn pane_scroll_offset(anchor: f32, content_height: Pixels, viewport_height: Pixels) -> Pixels {
     scroll::offset_from_normalized_anchor(anchor, content_height, viewport_height)
 }
 
-/// Paint one tile into one pane: the #139 tier image
-/// (or placeholder) at the tile rect under the pane
-/// mask, then the pane's active inpaint layers. The
-/// pane bounds are the content mask, so a patch on a
-/// tile straddling the pane edge clips at the pane, not
-/// at the far pane or the neighbouring page.
+/// Paint one tile into one pane: the #139 tier image (or placeholder) at the tile rect under the
+/// pane mask, then the pane's active inpaint layers. The pane bounds are the content mask, so a
+/// patch on a tile straddling the pane edge clips at the pane, not at the far pane or the
+/// neighbouring page.
 ///
-/// The translated-overlay flag is consumed at this seam
-/// for the #140 text layer: when it lands, overlay text
-/// paints here between the tier image/inpaint and the
-/// pane edge, gated on layers.show_translated_overlay
-/// (false on the original pane, the editor toggle on
-/// the current pane). No text is shaped in this module.
+/// The translated-overlay flag is consumed at this seam for the #140 text layer: when it lands,
+/// overlay text paints here between the tier image/inpaint and the pane edge, gated on
+/// layers.show_translated_overlay (false on the original pane, the editor toggle on the current
+/// pane). No text is shaped in this module.
 pub fn paint_pane_tile(
     window: &mut Window,
     cx: &mut App,
@@ -335,9 +291,8 @@ mod tests {
         )
     }
 
-    /// Acceptance: Compare matches the legacy layout --
-    /// two equal panes with the 2px row spacing, original
-    /// left, current right; View is the full viewport.
+    /// Acceptance: Compare matches the legacy layout -- two equal panes with the 2px row spacing,
+    /// original left, current right; View is the full viewport.
     #[test]
     fn split_matches_legacy_pane_layout() {
         let view = split_viewport(viewport(10.0, 20.0, 400.0, 300.0), EditorViewMode::View);
@@ -368,11 +323,9 @@ mod tests {
         assert!(tiny.iter().all(|(_, b)| f32::from(b.size.height) == 100.0));
     }
 
-    /// Acceptance: variant layers match legacy -- the
-    /// original pane strips overlay text and inpaint and
-    /// has no scrollbar; the current pane follows the
-    /// editor toggles and owns the scrollbar. Manual
-    /// mode forces the single View pane.
+    /// Acceptance: variant layers match legacy -- the original pane strips overlay text and inpaint
+    /// and has no scrollbar; the current pane follows the editor toggles and owns the scrollbar.
+    /// Manual mode forces the single View pane.
     #[test]
     fn pane_layers_match_legacy_variants() {
         let panes = config(EditorViewMode::Compare).panes(viewport(0.0, 0.0, 402.0, 300.0));
@@ -424,11 +377,9 @@ mod tests {
         assert_eq!(panes[0].bounds.size.width, px(402.0));
     }
 
-    /// Acceptance: variant toggles filter the fresh
-    /// snapshot's layers per pane -- original never,
-    /// current only while its toggle is on -- so a
-    /// toggle flip changes the next frame's paint set
-    /// with no stale cache.
+    /// Acceptance: variant toggles filter the fresh snapshot's layers per pane
+    /// -- original never, current only while its toggle is on -- so a toggle
+    /// flip changes the next frame's paint set with no stale cache.
     #[test]
     fn inpaint_filter_follows_pane_and_toggle() {
         let all = vec![layer()];
@@ -446,13 +397,10 @@ mod tests {
         assert!(active_inpaint_layers(hidden, &all).is_empty());
     }
 
-    /// Acceptance: scroll stays synchronized -- both
-    /// panes share one geometry (same pages at the same
-    /// pane width), so the shared centre anchor resolves
-    /// to the same offset for either pane, and the same
-    /// anchor survives a View-to-Compare halving (content
-    /// 1200 to 600 at the same viewport keeps the row
-    /// centred, the #137 contract the mode switch rides).
+    /// Acceptance: scroll stays synchronized -- both panes share one geometry (same pages at the
+    /// same pane width), so the shared centre anchor resolves to the same offset for either pane,
+    /// and the same anchor survives a View-to-Compare halving (content 1200 to 600 at the same
+    /// viewport keeps the row centred, the #137 contract the mode switch rides).
     #[test]
     fn shared_anchor_resolves_identically_for_both_panes() {
         // View geometry from #137: offset 400 of content

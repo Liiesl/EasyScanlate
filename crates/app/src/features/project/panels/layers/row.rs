@@ -1,56 +1,38 @@
-//! One inpaint layer row of the Layers panel (issue #129, plan
-//! section 8.1): a RenderOnce value keyed by the stable
-//! InpaintId.
+//! One inpaint layer row of the Layers panel (issue #129, plan section 8.1): a RenderOnce value
+//! keyed by the stable InpaintId.
 //!
-//! The retained panel entity owns the row snapshot, the
-//! selection, the visibility toggle, and the size table; each
-//! frame it hands the current row data to a fresh LayerRow and
-//! discards it (gpui-guide coding-guides: RenderOnce for
-//! value-like elements). The row itself owns no state beyond
-//! the press, delete, and repaint handlers the panel
-//! supplies: clicks report back to the panel entity, which
-//! alone decides what a press means and performs the model
-//! mutation (or forwards the repaint intent to its owner).
+//! The retained panel entity owns the row snapshot, the selection, the visibility toggle, and the
+//! size table; each frame it hands the current row data to a fresh LayerRow and discards it
+//! (gpui-guide coding-guides: RenderOnce for value-like elements). The row itself owns no state
+//! beyond the press, delete, and repaint handlers the panel supplies: clicks report back to the
+//! panel entity, which alone decides what a press means and performs the model mutation (or
+//! forwards the repaint intent to its owner).
 //!
-//! Stable identity (issue #129 acceptance, guide: Stable
-//! identity): the element id is the ("layer-row", InpaintId)
-//! pair - never the list index and never the displayOrdinal -
-//! so reordering, sibling deletes, or renumbering after an
-//! edit keep a row's identity, and the panel selection keeps
-//! pointing at its InpaintId. The debug selector mirrors the
-//! same stable key for tests. The title ordinal ("Inpaint 2")
-//! is display-only text recomputed per snapshot (the legacy
+//! Stable identity (issue #129 acceptance, guide: Stable identity): the element id is the
+//! ("layer-row", InpaintId) pair - never the list index and never the displayOrdinal - so
+//! reordering, sibling deletes, or renumbering after an edit keep a row's identity, and the panel
+//! selection keeps pointing at its InpaintId. The debug selector mirrors the same stable key for
+//! tests. The title ordinal ("Inpaint 2") is display-only text recomputed per snapshot (the legacy
 //! panel's per-image numbering); it is never identity.
 //!
-//! Row content is the legacy layers slice (ui/src/panel/
-//! inpaint.rs): the patch crop when the editor supplies the
-//! runtime PageCache layer (LY-01; a model-only patch keeps
-//! the legacy empty placeholder), the "Inpaint N" title, the
-//! "image • WxH @ X,Y" subtitle, and - only while selected -
-//! the Delete and Repaint actions. Repaint reports intent to
-//! the panel (LayersPanelEvent::RepaintRequested); the editor
-//! owns the engine wiring and the InpaintRun. Repaint dims
-//! and disables while a bulk run owns the project, the legacy
-//! enabled state (issue #293). The eye in the legacy
-//! row only reflected the panel-global show/hide state; here
-//! the same panel-global visibility dims the thumbnail and
-//! title, and the header switch is the one toggle
+//! Row content is the legacy layers slice (ui/src/panel/ inpaint.rs): the patch crop when the
+//! editor supplies the runtime PageCache layer (LY-01; a model-only patch keeps the legacy empty
+//! placeholder), the "Inpaint N" title, the "image • WxH @ X,Y" subtitle, and - only while selected
+//! - the Delete and Repaint actions. Repaint reports intent to the panel
+//! (LayersPanelEvent::RepaintRequested); the editor owns the engine wiring and the InpaintRun.
+//! Repaint dims and disables while a bulk run owns the project, the legacy enabled state (issue
+//! #293). The eye in the legacy row only reflected the panel-global show/hide state; here the same
+//! panel-global visibility dims the thumbnail and title, and the header switch is the one toggle
 //! (controlled value, coding-guides).
 //!
-//! Text wrapping (LY-08, #405): the legacy row lets the
-//! title/subtitle wrap to the width left by the actions
-//! instead of truncating them. The VirtualList needs each
-//! row's height up front (gpui-guide/base/virtual-list.md),
-//! so the panel measures the wrapped line counts at the
-//! row's real width with the same text system the row lays
-//! out with, exactly like the Results rows (#377): a narrow
-//! Dock or a long page name grows the row instead of
-//! clipping the text. The text keeps Iced's default
-//! `LineHeight::Relative(1.3)`, so the 3.5 rem card rhythm
-//! and the measured wrapped lines use the same leading. An
-//! unselected row keeps Iced's trailing ellipsis affordance,
-//! and selecting it swaps that icon for the Delete/Repaint
-//! actions.
+//! Text wrapping (LY-08, #405): the legacy row lets the title/subtitle wrap to the width left by
+//! the actions instead of truncating them. The VirtualList needs each row's height up front
+//! (gpui-guide/base/virtual-list.md), so the panel measures the wrapped line counts at the row's
+//! real width with the same text system the row lays out with, exactly like the Results rows
+//! (#377): a narrow Dock or a long page name grows the row instead of clipping the text. The text
+//! keeps Iced's default `LineHeight::Relative(1.3)`, so the 3.5 rem card rhythm and the measured
+//! wrapped lines use the same leading. An unselected row keeps Iced's trailing ellipsis affordance,
+//! and selecting it swaps that icon for the Delete/Repaint actions.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -67,35 +49,28 @@ use gpui_kit::{ObjectFit, RenderImage};
 
 use crate::shell::theme::design_rems;
 
-/// Press report contract: the panel supplies one handler per
-/// row (capturing the row's InpaintId and the panel entity)
-/// that forwards the mouse-down to the panel's selection
-/// logic. The row decides nothing about what a press means.
+/// Press report contract: the panel supplies one handler per row (capturing the row's InpaintId and
+/// the panel entity) that forwards the mouse-down to the panel's selection logic. The row decides
+/// nothing about what a press means.
 pub(crate) type LayerMouseDownHandler =
     Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
 
-/// Delete report contract: the panel supplies one handler per
-/// selected row that forwards the button click to the panel's
-/// model-backed delete. The row decides nothing about what a
-/// press means.
+/// Delete report contract: the panel supplies one handler per selected row that forwards the button
+/// click to the panel's model-backed delete. The row decides nothing about what a press means.
 pub(crate) type LayerDeleteHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// Repaint report contract: the panel supplies one handler per
-/// selected row that forwards the button click to the panel's
-/// run-backed repaint request. The row decides nothing about
-/// what a press means.
+/// Repaint report contract: the panel supplies one handler per selected row that forwards the
+/// button click to the panel's run-backed repaint request. The row decides nothing about what a
+/// press means.
 pub(crate) type LayerRepaintHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// Minimum row height in rem units (see row_height). A row
-/// with one-line title and subtitle keeps the Iced card
-/// rhythm; a row whose text wraps grows past it.
+/// Minimum row height in rem units (see row_height). A row with one-line title and subtitle keeps
+/// the Iced card rhythm; a row whose text wraps grows past it.
 const ROW_HEIGHT_REM: f32 = 3.5;
 
-/// Row vertical padding at the 12pt design size: Iced
-/// `scale::s(6.0)`.
+/// Row vertical padding at the 12pt design size: Iced `scale::s(6.0)`.
 const ROW_PAD_Y: f32 = 6.0;
-/// Row horizontal padding at the 12pt design size: Iced
-/// `scale::s(8.0)`.
+/// Row horizontal padding at the 12pt design size: Iced `scale::s(8.0)`.
 const ROW_PAD_X: f32 = 8.0;
 /// Eye column width: Iced `scale::s(16.0)`.
 const EYE_WIDTH: f32 = 16.0;
@@ -105,61 +80,48 @@ const ROW_GAP: f32 = 8.0;
 const TITLE_SIZE: f32 = 11.0;
 /// Subtitle type role: Iced `scale::s(10.0)`.
 const SUBTITLE_SIZE: f32 = 10.0;
-/// Gap between the title and subtitle lines: Iced
-/// `column.spacing(scale::s(1.0))`.
+/// Gap between the title and subtitle lines: Iced `column.spacing(scale::s(1.0))`.
 const TITLE_GAP: f32 = 1.0;
-/// Line height of the title/subtitle: Iced's default
-/// `LineHeight::Relative(1.3)` (iced_core::text). The row's
-/// 3.5 rem card rhythm was authored against this leading, so
-/// the wrapped-line measurement and the painted text share it.
+/// Line height of the title/subtitle: Iced's default `LineHeight::Relative(1.3)` (iced_core::text).
+/// The row's 3.5 rem card rhythm was authored against this leading, so the wrapped-line measurement
+/// and the painted text share it.
 const TEXT_LINE_HEIGHT: f32 = 1.3;
-/// Unselected-row ellipsis icon: Iced
-/// `scale::s(14.0)` (`Icon::EllipsisVertical`).
+/// Unselected-row ellipsis icon: Iced `scale::s(14.0)` (`Icon::EllipsisVertical`).
 const ELLIPSIS_SIZE: f32 = 14.0;
-/// Edge of one selected-row action button: the kit's xsmall
-/// icon button is `size_5()`, i.e. 1.25 rem. The measurement
-/// below reserves the same width the Delete/Repaint wrappers
-/// occupy, so a selected row wraps exactly where it paints.
+/// Edge of one selected-row action button: the kit's xsmall icon button is `size_5()`, i.e. 1.25
+/// rem. The measurement below reserves the same width the Delete/Repaint wrappers occupy, so a
+/// selected row wraps exactly where it paints.
 const ACTION_BUTTON_REMS: f32 = 1.25;
 
-/// Thumbnail edge at the 12pt design size: Iced
-/// `scale::s(28.0)` (ui/src/panel/inpaint.rs:126).
+/// Thumbnail edge at the 12pt design size: Iced `scale::s(28.0)` (ui/src/panel/inpaint.rs:126).
 const THUMB_EDGE_PX: f32 = 28.0;
-/// Thumbnail corner radius at the design size: Iced
-/// `scale::s(3.0)`.
+/// Thumbnail corner radius at the design size: Iced `scale::s(3.0)`.
 const THUMB_RADIUS_PX: f32 = 3.0;
-/// Backing behind the runtime crop: Iced
-/// `Color::from_rgba8(20, 20, 25, 0.9)`.
+/// Backing behind the runtime crop: Iced `Color::from_rgba8(20, 20, 25, 0.9)`.
 const THUMB_IMAGE_BG: [u8; 4] = [20, 20, 25, 230];
 /// Thumbnail border: Iced rgba(255, 255, 255, 0.18).
 const THUMB_BORDER: [u8; 4] = [255, 255, 255, 46];
-/// Model-only placeholder backing while the layer is shown:
-/// Iced rgba(90, 110, 140, 0.85).
+/// Model-only placeholder backing while the layer is shown: Iced rgba(90, 110, 140, 0.85).
 const THUMB_PLACEHOLDER_BG: [u8; 4] = [90, 110, 140, 217];
-/// Model-only placeholder backing while the layer is hidden:
-/// Iced rgba(48, 48, 54, 0.6).
+/// Model-only placeholder backing while the layer is hidden: Iced rgba(48, 48, 54, 0.6).
 const THUMB_PLACEHOLDER_HIDDEN_BG: [u8; 4] = [48, 48, 54, 153];
-/// Crop opacity while the panel-global layer is hidden. Iced
-/// dims the preview itself to 0.45; the backing and border
-/// stay opaque (ui/src/panel/inpaint.rs:113-130).
+/// Crop opacity while the panel-global layer is hidden. Iced dims the preview itself to 0.45; the
+/// backing and border stay opaque (ui/src/panel/inpaint.rs:113-130).
 const THUMB_HIDDEN_OPACITY: f32 = 0.45;
 
-/// Opacity of the runtime crop for the current visible state
-/// (Iced 1.0 / 0.45).
+/// Opacity of the runtime crop for the current visible state (Iced 1.0 / 0.45).
 pub(crate) fn thumbnail_opacity(visible: bool) -> f32 {
     if visible { 1.0 } else { THUMB_HIDDEN_OPACITY }
 }
 
-/// Stable debug selector for a row, derived from its
-/// InpaintId exactly like the element id: two snapshots that
-/// move the same patch keep the same selector.
+/// Stable debug selector for a row, derived from its InpaintId exactly like the element id: two
+/// snapshots that move the same patch keep the same selector.
 pub(crate) fn layer_row_selector(id: InpaintId) -> String {
     format!("layer-row-{}", id.0)
 }
 
-/// Stable debug selector for a row's title text, derived from
-/// the same InpaintId. Tests measure the line box to prove the
-/// type tracks the rem base (LY-07).
+/// Stable debug selector for a row's title text, derived from the same InpaintId. Tests measure the
+/// line box to prove the type tracks the rem base (LY-07).
 pub(crate) fn layer_title_selector(id: InpaintId) -> String {
     format!("layer-title-{}", id.0)
 }
@@ -169,51 +131,43 @@ pub(crate) fn layer_subtitle_selector(id: InpaintId) -> String {
     format!("layer-subtitle-{}", id.0)
 }
 
-/// Stable debug selector for an unselected row's trailing
-/// ellipsis affordance (Iced's `Icon::EllipsisVertical`;
-/// LY-08).
+/// Stable debug selector for an unselected row's trailing ellipsis affordance (Iced's
+/// `Icon::EllipsisVertical`; LY-08).
 pub(crate) fn layer_ellipsis_selector(id: InpaintId) -> String {
     format!("layer-ellipsis-{}", id.0)
 }
 
-/// Stable debug selector for a row's Delete button wrapper,
-/// derived from the same InpaintId.
+/// Stable debug selector for a row's Delete button wrapper, derived from the same InpaintId.
 pub(crate) fn layer_delete_selector(id: InpaintId) -> String {
     format!("layer-delete-{}", id.0)
 }
 
-/// Stable debug selector for the Delete button element itself
-/// (inside the wrapper), so fill gates read the chip's own
-/// painted bounds (LY-09).
+/// Stable debug selector for the Delete button element itself (inside the wrapper), so fill gates
+/// read the chip's own painted bounds (LY-09).
 pub(crate) fn layer_delete_chip_selector(id: InpaintId) -> String {
     format!("layer-delete-chip-{}", id.0)
 }
 
-/// Stable debug selector for a row's Repaint button wrapper,
-/// derived from the same InpaintId.
+/// Stable debug selector for a row's Repaint button wrapper, derived from the same InpaintId.
 pub(crate) fn layer_repaint_selector(id: InpaintId) -> String {
     format!("layer-repaint-{}", id.0)
 }
 
-/// Stable debug selector for the runtime crop inside a row
-/// thumbnail. Test-only visibility: the production row always
-/// paints the crop when the PageCache has a matching layer.
+/// Stable debug selector for the runtime crop inside a row thumbnail. Test-only visibility: the
+/// production row always paints the crop when the PageCache has a matching layer.
 pub(crate) fn layer_thumb_image_selector(id: InpaintId) -> String {
     format!("layer-thumb-image-{}", id.0)
 }
 
-/// Stable debug selector for the model-only placeholder tile
-/// (no runtime pixels yet).
+/// Stable debug selector for the model-only placeholder tile (no runtime pixels yet).
 pub(crate) fn layer_thumb_placeholder_selector(id: InpaintId) -> String {
     format!("layer-thumb-placeholder-{}", id.0)
 }
 
-/// Colour of a layer row's title. Iced paints the title with a
-/// fixed light gray on every row (ui/src/panel/inpaint.rs:231);
-/// the panel-global visibility dims it, and selecting a row
-/// changes only the row surface, never the label. The render
-/// and the TH-06 test read this one function, so no selection
-/// branch can reappear here.
+/// Colour of a layer row's title. Iced paints the title with a fixed light gray on every row
+/// (ui/src/panel/inpaint.rs:231); the panel-global visibility dims it, and selecting a row changes
+/// only the row surface, never the label. The render and the TH-06 test read this one function, so
+/// no selection branch can reappear here.
 pub(crate) fn layer_title_color(theme: &Theme, visible: bool) -> Hsla {
     if visible {
         theme.foreground
@@ -222,32 +176,29 @@ pub(crate) fn layer_title_color(theme: &Theme, visible: bool) -> Hsla {
     }
 }
 
-/// Colour of a layer row's subtitle: Iced's `MUTED_FG` on every
-/// row, selected or not (ui/src/panel/inpaint.rs:242).
+/// Colour of a layer row's subtitle: Iced's `MUTED_FG` on every row, selected or not
+/// (ui/src/panel/inpaint.rs:242).
 pub(crate) fn layer_subtitle_color(theme: &Theme) -> Hsla {
     theme.muted_foreground
 }
 
-/// A design size in pixels at the window's current rem size
-/// (Iced `scale::s(base) = base * font_size / 12`).
+/// A design size in pixels at the window's current rem size (Iced `scale::s(base) = base *
+/// font_size / 12`).
 fn design_px(base: f32, rem: Pixels) -> Pixels {
     design_rems(base).to_pixels(rem)
 }
 
-/// Line height GPUI gives text at `font_size` with the row's
-/// `TEXT_LINE_HEIGHT` refinement, converted exactly like the
-/// text element's measurement (gpui `TextMeasure`): the
-/// relative leading against the font size, pixel-snapped
-/// against the window scale factor.
+/// Line height GPUI gives text at `font_size` with the row's `TEXT_LINE_HEIGHT` refinement,
+/// converted exactly like the text element's measurement (gpui `TextMeasure`): the relative leading
+/// against the font size, pixel-snapped against the window scale factor.
 fn text_line_height(font_size: Pixels, window: &Window) -> Pixels {
     window.pixel_snap(font_size * TEXT_LINE_HEIGHT)
 }
 
-/// Wrapped line count of `text` at `font_size`, wrapping at
-/// `width` exactly like the row's text element (normal white
-/// space). Explicit newlines always start a new line; empty
-/// text is one (empty) line. Shaping failures fall back to the
-/// explicit newline count, which never overflows a row.
+/// Wrapped line count of `text` at `font_size`, wrapping at `width` exactly like the row's text
+/// element (normal white space). Explicit newlines always start a new line; empty text is one
+/// (empty) line. Shaping failures fall back to the explicit newline count, which never overflows a
+/// row.
 fn wrapped_line_count(window: &mut Window, text: &str, font_size: Pixels, width: Pixels) -> usize {
     let style = window.text_style();
     let run = style.to_run(text.len());
@@ -270,14 +221,11 @@ fn wrapped_line_count(window: &mut Window, text: &str, font_size: Pixels, width:
         .unwrap_or_else(|_| text.split('\n').count().max(1))
 }
 
-/// Width left for the title/subtitle column at `list_width`:
-/// the row's horizontal padding, eye, thumbnail, trailing
-/// actions, and the children gaps subtracted, mirroring the
-/// element tree in `LayerRow::render`. Selected rows carry two
-/// xsmall action buttons where unselected rows carry the 14px
-/// ellipsis, so the same patch wraps differently once selected -
-/// exactly like the legacy row, whose action group takes the
-/// space of the ellipsis.
+/// Width left for the title/subtitle column at `list_width`: the row's horizontal padding, eye,
+/// thumbnail, trailing actions, and the children gaps subtracted, mirroring the element tree in
+/// `LayerRow::render`. Selected rows carry two xsmall action buttons where unselected rows carry
+/// the 14px ellipsis, so the same patch wraps differently once selected - exactly like the legacy
+/// row, whose action group takes the space of the ellipsis.
 fn text_width(list_width: Pixels, rem: Pixels, selected: bool) -> Pixels {
     let gaps = if selected { 4.0 } else { 3.0 };
     let actions = if selected {
@@ -294,16 +242,12 @@ fn text_width(list_width: Pixels, rem: Pixels, selected: bool) -> Pixels {
         .max(px(1.0))
 }
 
-/// Height of one row at `list_width`: the row's vertical
-/// padding plus the taller of the text column and the
-/// thumbnail, never below the 3.5 rem card rhythm. The title
-/// and subtitle line counts are measured by the same text
-/// system at the same width the row paints with (LY-08, #405;
-/// the Results row measurement, #377), so wrapped text grows
-/// the row instead of truncating. The panel keys its size-table
-/// cache by row count, rem size, measured list width, and the
-/// selection (action widths), so a Dock resize, zoom, or
-/// selection re-measures instead of clipping.
+/// Height of one row at `list_width`: the row's vertical padding plus the taller of the text column
+/// and the thumbnail, never below the 3.5 rem card rhythm. The title and subtitle line counts are
+/// measured by the same text system at the same width the row paints with (LY-08, #405; the Results
+/// row measurement, #377), so wrapped text grows the row instead of truncating. The panel keys its
+/// size-table cache by row count, rem size, measured list width, and the selection (action widths),
+/// so a Dock resize, zoom, or selection re-measures instead of clipping.
 pub(crate) fn row_height(
     window: &mut Window,
     data: &LayerRowData,
@@ -325,44 +269,39 @@ pub(crate) fn row_height(
     (design_px(ROW_PAD_Y, rem) * 2.0 + content_height).max(px(f32::from(rem) * ROW_HEIGHT_REM))
 }
 
-/// One patch's snapshot row, retained by the panel across
-/// frames. All text is SharedString (coding-guides: Own
-/// persistent UI text with SharedString): cloning row data
-/// for a frame does not copy the text bytes.
+/// One patch's snapshot row, retained by the panel across frames. All text is SharedString
+/// (coding-guides: Own persistent UI text with SharedString): cloning row data for a frame does not
+/// copy the text bytes.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LayerRowData {
     /// Stable patch identity; the row's element-id key.
     pub(crate) id: InpaintId,
-    /// Owning page, used to group the flat patch list under the
-    /// Iced per-image headers and to find the page's runtime
-    /// inpaint layers.
+    /// Owning page, used to group the flat patch list under the Iced per-image headers and to find
+    /// the page's runtime inpaint layers.
     pub(crate) image_id: ImageId,
     /// File name of the owning page (header label).
     pub(crate) image_name: SharedString,
-    /// Display title, the legacy per-image ordinal label
-    /// ("Inpaint 2"). Recomputed per snapshot; never identity.
+    /// Display title, the legacy per-image ordinal label ("Inpaint 2"). Recomputed per snapshot;
+    /// never identity.
     pub(crate) title: SharedString,
-    /// Display subtitle: "{image}  •  {w}x{h}  @ {x},{y}" in
-    /// the legacy format (the multiplication sign is U+00D7,
-    /// the separator U+2022), from the patch bounds.
+    /// Display subtitle: "{image} • {w}x{h} @ {x},{y}" in the legacy format (the multiplication
+    /// sign is U+00D7, the separator U+2022), from the patch bounds.
     pub(crate) subtitle: SharedString,
-    /// Pixel bounds [x, y, w, h] in image coordinates. Pairs the
-    /// model patch with its runtime PageCache layer, whose
-    /// bounds are the cache's layer key.
+    /// Pixel bounds [x, y, w, h] in image coordinates. Pairs the model patch with its runtime
+    /// PageCache layer, whose bounds are the cache's layer key.
     pub(crate) bounds: [f32; 4],
 }
 
 impl LayerRowData {
-    /// Build one snapshot row from the patch's stable id, its
-    /// 1-based ordinal within its image, the image file name,
-    /// and its pixel bounds [x, y, w, h].
+    /// Build one snapshot row from the patch's stable id, its 1-based ordinal within its image, the
+    /// image file name, and its pixel bounds [x, y, w, h].
     #[cfg(test)]
     pub(crate) fn new(id: InpaintId, ordinal: usize, image_name: String, bounds: [f32; 4]) -> Self {
         Self::with_image(id, ordinal, ImageId(0), image_name, bounds)
     }
 
-    /// Snapshot constructor used by the panel: keeps the owning page
-    /// id so the list can render the Iced per-image section headers.
+    /// Snapshot constructor used by the panel: keeps the owning page id so the list can render the
+    /// Iced per-image section headers.
     pub(crate) fn with_image(
         id: InpaintId,
         ordinal: usize,
@@ -384,17 +323,15 @@ impl LayerRowData {
     }
 }
 
-/// A single layer row. Value-like: constructed from the
-/// current snapshot row each render and discarded after the
-/// frame.
+/// A single layer row. Value-like: constructed from the current snapshot row each render and
+/// discarded after the frame.
 #[derive(IntoElement)]
 pub(crate) struct LayerRow {
     data: LayerRowData,
     selected: bool,
     visible: bool,
-    /// Runtime patch crop from the viewer's PageCache, when the
-    /// panel has one for this patch. None keeps the legacy
-    /// model-only placeholder tile.
+    /// Runtime patch crop from the viewer's PageCache, when the panel has one for this patch. None
+    /// keeps the legacy model-only placeholder tile.
     thumbnail: Option<Arc<RenderImage>>,
     /// Bulk-run gate pushed by the panel (legacy bulk_busy).
     busy: bool,
@@ -429,8 +366,8 @@ impl LayerRow {
         }
     }
 
-    /// Gate the selected row's Repaint action on the panel's
-    /// bulk-busy mirror (legacy: disabled, tooltip "Busy").
+    /// Gate the selected row's Repaint action on the panel's bulk-busy mirror (legacy: disabled,
+    /// tooltip "Busy").
     pub(crate) fn bulk_busy(mut self, busy: bool) -> Self {
         self.busy = busy;
         self
@@ -671,8 +608,8 @@ mod tests {
         Context, IntoElement, Render, TestAppContext, VisualTestContext, Window, div, px,
     };
 
-    /// Minimal host so a test owns a real window (text system and
-    /// rem size); the row measurement is window-scoped.
+    /// Minimal host so a test owns a real window (text system and rem size); the row measurement is
+    /// window-scoped.
     struct Host;
 
     impl Render for Host {
@@ -716,10 +653,9 @@ mod tests {
         assert_eq!(rounded.bounds, [10.4, 20.6, 30.2, 39.8]);
     }
 
-    /// LY-01: pin the Iced layer-row thumbnail values the row
-    /// paints (ui/src/panel/inpaint.rs:113-163). The render test
-    /// in layers/mod.rs covers the actual crop/placeholder swap;
-    /// this pins the design constants and the hidden opacity.
+    /// LY-01: pin the Iced layer-row thumbnail values the row paints
+    /// (ui/src/panel/inpaint.rs:113-163). The render test in layers/mod.rs covers the actual
+    /// crop/placeholder swap; this pins the design constants and the hidden opacity.
     #[test]
     fn thumbnail_style_matches_the_iced_layer_row() {
         assert_eq!(THUMB_EDGE_PX, 28.0);
@@ -743,9 +679,8 @@ mod tests {
         );
     }
 
-    /// LY-08 (#405): wrapping is measured by the text system at
-    /// the row's real width, so a long title/subtitle grows the
-    /// card exactly like the legacy row instead of truncating.
+    /// LY-08 (#405): wrapping is measured by the text system at the row's real width, so a long
+    /// title/subtitle grows the card exactly like the legacy row instead of truncating.
     #[gpui_kit::test]
     fn row_height_measures_wrapped_text_at_the_list_width(cx: &mut TestAppContext) {
         let mut vcx = host(cx);
@@ -799,12 +734,10 @@ mod tests {
         });
     }
 
-    /// TH-06 (#439): Iced paints the layer row's title with its
-    /// fixed light gray and the subtitle with `MUTED_FG` on every
-    /// row; selecting a row changes only its surface
-    /// (ui/src/panel/inpaint.rs:231,242). The colour helpers take
-    /// no selection, and they resolve to the Iced roles, so a
-    /// selected row cannot brighten either label.
+    /// TH-06 (#439): Iced paints the layer row's title with its fixed light gray and the subtitle
+    /// with `MUTED_FG` on every row; selecting a row changes only its surface
+    /// (ui/src/panel/inpaint.rs:231,242). The colour helpers take no selection, and they resolve to
+    /// the Iced roles, so a selected row cannot brighten either label.
     #[gpui_kit::test]
     fn selected_rows_keep_the_iced_label_roles(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -833,8 +766,7 @@ mod tests {
         });
     }
 
-    /// The wrapping measure counts soft wraps and explicit
-    /// newlines; empty text is still one line.
+    /// The wrapping measure counts soft wraps and explicit newlines; empty text is still one line.
     #[gpui_kit::test]
     fn wrapped_line_count_measures_wrapping_and_newlines(cx: &mut TestAppContext) {
         let mut vcx = host(cx);

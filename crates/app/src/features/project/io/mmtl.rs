@@ -1,29 +1,19 @@
-//! `.mmtl` disk layer for the GPUI editor (issue #134,
-//! plan section 11.1): load/save/save-as serialization
-//! through the kept-verbatim `easyscanlate-mmtl` crate,
-//! moved out of `io.rs` (P4-02, issue #121) so the io
-//! module's orchestration (pickers, dedup, status) and the
-//! translation exchange (`translation_io.rs`) share one
-//! disk seam.
+//! `.mmtl` disk layer for the GPUI editor (issue #134, plan section 11.1): load/save/save-as
+//! serialization through the kept-verbatim `easyscanlate-mmtl` crate, moved out of `io.rs` (P4-02,
+//! issue #121) so the io module's orchestration (pickers, dedup, status) and the translation
+//! exchange (`translation_io.rs`) share one disk seam.
 //!
-//! Inpaint pixels are packaged per patch (stable ImageId +
-//! bounds, issue #254) from the PNG files retained by the last
-//! load and the in-session PageCache layers: see
-//! `InpaintSavePayload` and `resolve_inpaint_payload`.
+//! Inpaint pixels are packaged per patch (stable ImageId + bounds, issue #254) from the PNG files
+//! retained by the last load and the in-session PageCache layers: see `InpaintSavePayload` and
+//! `resolve_inpaint_payload`.
 //!
-//! Save integration for translated entries: the whole
-//! pure `Project` snapshot is serialized by the mmtl
-//! crate - profile translation deltas and per-entry
-//! styles included - so translations stored by the runs
-//! (`translation.rs`, issue #133) and by translation
-//! import (`translation_io.rs`) round-trip through save
-//! and reopen unchanged. The save writes to a temporary
-//! sibling file first and only replaces the destination
-//! once the archive is complete, so a failed save (missing
-//! page image, unwritable folder, undecodable inpaint)
-//! leaves the previous `.mmtl` byte-for-byte intact
-//! (issue #134 acceptance: errors do not corrupt the
-//! project file).
+//! Save integration for translated entries: the whole pure `Project` snapshot is serialized by the
+//! mmtl crate - profile translation deltas and per-entry styles included - so translations stored
+//! by the runs (`translation.rs`, issue #133) and by translation import (`translation_io.rs`)
+//! round-trip through save and reopen unchanged. The save writes to a temporary sibling file first
+//! and only replaces the destination once the archive is complete, so a failed save (missing page
+//! image, unwritable folder, undecodable inpaint) leaves the previous `.mmtl` byte-for-byte intact
+//! (issue #134 acceptance: errors do not corrupt the project file).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -34,11 +24,9 @@ use easyscanlate_model::{ImageId, Project};
 
 use crate::features::project::page_cache::InpaintLayerPixels;
 
-/// Retained sidecar files of a loaded project: the extracted
-/// inpaint PNGs plus the opaque temp-dir guard that keeps the
-/// extracted page images on disk for as long as the model
-/// holds them. The guard is boxed `dyn` so this module never
-/// names the `tempfile` type (the app crate has no direct
+/// Retained sidecar files of a loaded project: the extracted inpaint PNGs plus the opaque temp-dir
+/// guard that keeps the extracted page images on disk for as long as the model holds them. The
+/// guard is boxed `dyn` so this module never names the `tempfile` type (the app crate has no direct
 /// `tempfile` dependency; `mmtl` owns extraction).
 pub(crate) struct LoadedAssets {
     inpaint_files: Vec<(ImageId, [f32; 4], PathBuf)>,
@@ -46,19 +34,16 @@ pub(crate) struct LoadedAssets {
 }
 
 impl LoadedAssets {
-    /// Extracted inpaint PNG files as
-    /// `(image_id, bounds, png_path)`, decoded back to pixels
-    /// when a save packages them.
+    /// Extracted inpaint PNG files as `(image_id, bounds, png_path)`, decoded back to pixels when a
+    /// save packages them.
     pub(crate) fn inpaint_files(&self) -> &[(ImageId, [f32; 4], PathBuf)] {
         &self.inpaint_files
     }
 
     /// Forget the retained PNG belonging to one patch (issue
     /// #255). Save packages every retained file, so a patch
-    /// deleted from the model must drop its pixels here too or
-    /// the next save would write an orphan inpaint entry that
-    /// reload pairs back with a patch. Returns whether a file
-    /// was removed.
+    /// deleted from the model must drop its pixels here too or the next save would write an orphan
+    /// inpaint entry that reload pairs back with a patch. Returns whether a file was removed.
     pub(crate) fn forget_inpaint_file(&mut self, image_id: ImageId, bounds: [f32; 4]) -> bool {
         let before = self.inpaint_files.len();
         self.inpaint_files
@@ -67,24 +52,21 @@ impl LoadedAssets {
     }
 }
 
-/// Inpaint pixels gathered for one save or autosave write: the
-/// PNG files retained from the last `.mmtl` load plus the
-/// PageCache layers created in-session, already copied out as
-/// RGBA on the foreground. The blocking write resolves both
-/// against the project's patch list, so every patch keeps its
-/// own pixels and stable ImageId association.
+/// Inpaint pixels gathered for one save or autosave write: the PNG files retained from the last
+/// `.mmtl` load plus the PageCache layers created in-session, already copied out as RGBA on the
+/// foreground. The blocking write resolves both against the project's patch list, so every patch
+/// keeps its own pixels and stable ImageId association.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct InpaintSavePayload {
-    /// PNG files retained from the last load (decoded on the
-    /// background executor).
+    /// PNG files retained from the last load (decoded on the background executor).
     pub(crate) retained_files: Vec<(ImageId, [f32; 4], PathBuf)>,
     /// In-session layers as RGBA, keyed by ImageId + bounds.
     pub(crate) cache_layers: Vec<InpaintImageData>,
 }
 
 impl InpaintSavePayload {
-    /// Assemble from the model's retained files and a
-    /// foreground `PageCache::inpaint_pixels` snapshot.
+    /// Assemble from the model's retained files and a foreground `PageCache::inpaint_pixels`
+    /// snapshot.
     pub(crate) fn from_cache(
         retained_files: Vec<(ImageId, [f32; 4], PathBuf)>,
         cache_pixels: Vec<InpaintLayerPixels>,
@@ -105,17 +87,16 @@ impl InpaintSavePayload {
     }
 }
 
-/// One `.mmtl` loaded off-thread, ready to swap into a
-/// `ProjectModel` (see `ProjectModel::replace_loaded_project`).
+/// One `.mmtl` loaded off-thread, ready to swap into a `ProjectModel` (see
+/// `ProjectModel::replace_loaded_project`).
 pub(crate) struct LoadedProject {
     pub(crate) project: Project,
     pub(crate) path: PathBuf,
     pub(crate) assets: LoadedAssets,
 }
 
-/// Load and extract `.mmtl` at `path` (blocking; call on the
-/// background executor). The returned project keeps its
-/// extracted temp dir alive inside `assets`.
+/// Load and extract `.mmtl` at `path` (blocking; call on the background executor). The returned
+/// project keeps its extracted temp dir alive inside `assets`.
 pub(crate) fn load_project_from_disk(path: &Path) -> Result<LoadedProject, String> {
     let result = easyscanlate_mmtl::load_mmtl(path)?;
     Ok(LoadedProject {
@@ -128,9 +109,8 @@ pub(crate) fn load_project_from_disk(path: &Path) -> Result<LoadedProject, Strin
     })
 }
 
-/// Append `.mmtl` when the extension is missing, mirroring
-/// `save_mmtl`'s own rule so the path recorded on the model
-/// always names the file actually written.
+/// Append `.mmtl` when the extension is missing, mirroring `save_mmtl`'s own rule so the path
+/// recorded on the model always names the file actually written.
 pub(crate) fn normalize_mmtl_path(path: &Path) -> PathBuf {
     let has_mmtl_ext =
         path.extension().map(|e| e.to_string_lossy().to_lowercase()) == Some("mmtl".to_string());
@@ -143,9 +123,8 @@ pub(crate) fn normalize_mmtl_path(path: &Path) -> PathBuf {
     }
 }
 
-/// Decode retained inpaint PNG files into the pixel payloads
-/// `save_mmtl` packages. Read/decode failures fail the save
-/// (dirty stays set) instead of silently dropping pixels.
+/// Decode retained inpaint PNG files into the pixel payloads `save_mmtl` packages. Read/decode
+/// failures fail the save (dirty stays set) instead of silently dropping pixels.
 fn decode_inpaint_files(
     files: &[(ImageId, [f32; 4], PathBuf)],
 ) -> Result<Vec<InpaintImageData>, String> {
@@ -166,8 +145,8 @@ fn decode_inpaint_files(
     Ok(out)
 }
 
-/// Take the first candidate whose bounds match (per-image
-/// order is the association fallback for duplicate bounds).
+/// Take the first candidate whose bounds match (per-image order is the association fallback for
+/// duplicate bounds).
 fn take_matching(
     candidates: Option<&mut Vec<InpaintImageData>>,
     bounds: [f32; 4],
@@ -179,11 +158,9 @@ fn take_matching(
     Some(candidates.remove(pos))
 }
 
-/// Transparent pixels that keep a metadata-only patch's
-/// per-image slot aligned in the archive: the loader maps PNGs
-/// back to patches by per-image ordinal, so a gap would shift
-/// every later patch's pixels onto the wrong patch. Dimensions
-/// follow the patch bounds.
+/// Transparent pixels that keep a metadata-only patch's per-image slot aligned in the archive: the
+/// loader maps PNGs back to patches by per-image ordinal, so a gap would shift every later patch's
+/// pixels onto the wrong patch. Dimensions follow the patch bounds.
 fn transparent_placeholder(patch: &easyscanlate_model::InpaintPatch) -> InpaintImageData {
     let width = patch.bounds[2].round().max(1.0) as u32;
     let height = patch.bounds[3].round().max(1.0) as u32;
@@ -196,15 +173,12 @@ fn transparent_placeholder(patch: &easyscanlate_model::InpaintPatch) -> InpaintI
     }
 }
 
-/// Resolve the save payload against `project`'s patch list, in
-/// patch order: each patch takes its in-session PageCache layer
-/// (same ImageId + bounds) first, then its retained PNG from the
-/// last load. Retained files no patch claims (a deleted patch)
-/// are not written, so a delete is never resurrected by the next
-/// save. A patch with neither source keeps its metadata only;
-/// when a sibling patch on the same image does have pixels, it
-/// gets a transparent placeholder instead so the loader's
-/// per-image patch/PNG ordinal association stays intact.
+/// Resolve the save payload against `project`'s patch list, in patch order: each patch takes its
+/// in-session PageCache layer (same ImageId + bounds) first, then its retained PNG from the last
+/// load. Retained files no patch claims (a deleted patch) are not written, so a delete is never
+/// resurrected by the next save. A patch with neither source keeps its metadata only; when a
+/// sibling patch on the same image does have pixels, it gets a transparent placeholder instead so
+/// the loader's per-image patch/PNG ordinal association stays intact.
 pub(crate) fn resolve_inpaint_payload(
     project: &Project,
     payload: &InpaintSavePayload,
@@ -254,10 +228,9 @@ pub(crate) fn resolve_inpaint_payload(
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// A unique scratch sibling of `dest` in the same directory
-/// (so the final rename stays on one filesystem), named
-/// `.easyscanlate-save-<pid>-<n>.mmtl`: the `.mmtl` suffix
-/// keeps `save_mmtl` from appending a second extension.
+/// A unique scratch sibling of `dest` in the same directory (so the final rename stays on one
+/// filesystem), named `.easyscanlate-save-<pid>-<n>.mmtl`: the `.mmtl` suffix keeps `save_mmtl`
+/// from appending a second extension.
 fn temp_sibling(dest: &Path, spare: &str) -> PathBuf {
     let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let name = format!(".easyscanlate-{spare}-{}-{n}.mmtl", std::process::id());
@@ -267,11 +240,9 @@ fn temp_sibling(dest: &Path, spare: &str) -> PathBuf {
     }
 }
 
-/// Replace `dest` with the finished archive at `tmp`,
-/// keeping the previous file restorable until the new one
-/// is in place: `dest` is first renamed aside, `tmp` takes
-/// its place, and a failed second rename puts the original
-/// back. The backup is removed on success.
+/// Replace `dest` with the finished archive at `tmp`, keeping the previous file restorable until
+/// the new one is in place: `dest` is first renamed aside, `tmp` takes its place, and a failed
+/// second rename puts the original back. The backup is removed on success.
 fn replace_atomically(tmp: &Path, dest: &Path) -> Result<(), String> {
     if !dest.exists() {
         return std::fs::rename(tmp, dest).map_err(|e| format!("write {}: {e}", dest.display()));
@@ -290,18 +261,14 @@ fn replace_atomically(tmp: &Path, dest: &Path) -> Result<(), String> {
     }
 }
 
-/// Save `project` to `dest` (blocking; call on the background
-/// executor), packaging the inpaint pixels resolved from the
-/// payload's retained files and in-session cache layers.
-/// Returns the normalized destination actually written.
+/// Save `project` to `dest` (blocking; call on the background executor), packaging the inpaint
+/// pixels resolved from the payload's retained files and in-session cache layers. Returns the
+/// normalized destination actually written.
 ///
-/// The archive is built in a temporary sibling file and
-/// atomically replaced over `dest` only when complete, so
-/// any failure (missing page image in the mmtl crate's zip
-/// write, undecodable inpaint, unwritable folder) leaves a
-/// pre-existing `dest` untouched. The snapshot clone
-/// carries the on-disk identity even for legacy files with
-/// no id yet; the model stamps its own copy in
+/// The archive is built in a temporary sibling file and atomically replaced over `dest` only when
+/// complete, so any failure (missing page image in the mmtl crate's zip write, undecodable inpaint,
+/// unwritable folder) leaves a pre-existing `dest` untouched. The snapshot clone carries the
+/// on-disk identity even for legacy files with no id yet; the model stamps its own copy in
 /// `save`/`begin_save_as` before snapshotting.
 pub(crate) fn save_project_to_disk(
     project: &Project,
@@ -339,8 +306,8 @@ mod tests {
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    /// Unique scratch dir per test (parallel tests share the
-    /// process), removed best-effort by the caller at the end.
+    /// Unique scratch dir per test (parallel tests share the process), removed best-effort by the
+    /// caller at the end.
     fn temp_dir(tag: &str) -> PathBuf {
         let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
@@ -358,8 +325,8 @@ mod tests {
             .expect("write tiny png");
     }
 
-    /// One image + one OCR entry with a non-default style
-    /// and a translation delta in its own profile.
+    /// One image + one OCR entry with a non-default style and a translation delta in its own
+    /// profile.
     fn styled_project(png: &Path) -> (Project, EntryId, ProfileId) {
         let mut project = Project::new();
         let image_id = project.add_image(png.to_string_lossy().into_owned(), 2.0, 2.0);
@@ -395,8 +362,8 @@ mod tests {
         (project, entry_id, profile_id)
     }
 
-    /// Acceptance: a saved `.mmtl` reopens with the
-    /// translated text and the entry style (issue #134).
+    /// Acceptance: a saved `.mmtl` reopens with the translated text and the entry style (issue
+    /// #134).
     #[test]
     fn save_then_load_round_trips_translation_and_style() {
         let dir = temp_dir("styleroundtrip");
@@ -436,11 +403,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Acceptance (#254): the save payload keeps each patch's
-    /// own pixels with a stable ImageId + bounds association -
-    /// a retained PNG for a loaded patch, PageCache layers for
-    /// in-session patches, in model patch order - and a
-    /// retained file no surviving patch claims (a deleted
+    /// Acceptance (#254): the save payload keeps each patch's own pixels with a stable ImageId +
+    /// bounds association - a retained PNG for a loaded patch, PageCache layers for in-session
+    /// patches, in model patch order - and a retained file no surviving patch claims (a deleted
     /// patch) is not written back.
     #[test]
     fn save_payload_keeps_patch_association_and_drops_orphans() {
@@ -553,11 +518,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Acceptance: a failed save does not corrupt the
-    /// project file (issue #134). The archive is built in a
-    /// temp sibling, so the missing-image failure leaves the
-    /// previous `.mmtl` byte-for-byte intact and loadable,
-    /// with no scratch files left behind.
+    /// Acceptance: a failed save does not corrupt the project file (issue
+    /// #134). The archive is built in a temp sibling, so the missing-image
+    /// failure leaves the previous `.mmtl` byte-for-byte intact and loadable, with no scratch files
+    /// left behind.
     #[test]
     fn failed_save_leaves_existing_file_intact() {
         let dir = temp_dir("nocorrupt");
@@ -599,9 +563,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The replace step: over an existing file the backup
-    /// dance keeps the original restorable, and a missing
-    /// destination is a plain rename.
+    /// The replace step: over an existing file the backup dance keeps the original restorable, and
+    /// a missing destination is a plain rename.
     #[test]
     fn replace_atomically_swaps_and_preserves() {
         let dir = temp_dir("replace");
@@ -623,8 +586,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Pure layer: the `.mmtl` extension rule matches
-    /// `save_mmtl` (append when missing, case-insensitive keep).
+    /// Pure layer: the `.mmtl` extension rule matches `save_mmtl` (append when missing,
+    /// case-insensitive keep).
     #[test]
     fn normalize_appends_mmtl_only_when_missing() {
         assert_eq!(

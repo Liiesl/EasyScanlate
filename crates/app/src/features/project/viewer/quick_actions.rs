@@ -1,31 +1,25 @@
 //! Bottom-left viewer quick actions (P8 visual VW-05, issue
 //! #412): the GPUI port of Iced's floating page nav
-//! (ui/src/main_area/viewer/interaction.rs, constants.rs,
-//! mod.rs draw_overlay_buttons).
+//! (ui/src/main_area/viewer/interaction.rs, constants.rs, mod.rs draw_overlay_buttons).
 //!
 //! Legacy semantics kept exactly:
 //!
 //! - One 8px-gap column, 12px inset from the current pane's
-//!   bottom-left: a 36px GoTop circle, the 84x32 Save chip
-//!   (14px download icon + 12px label) and a 36px GoBottom
-//!   circle, all on the dark 70% viewer chrome with the 82%
-//!   hover fill (Iced TOOLBAR_BG/TOOLBAR_HOVER_BG, the same
-//!   bytes the theme calls PANEL_BG/PANEL_HOVER).
+//! bottom-left: a 36px GoTop circle, the 84x32 Save chip (14px download icon + 12px label) and a
+//! 36px GoBottom circle, all on the dark 70% viewer chrome with the 82% hover fill (Iced
+//! TOOLBAR_BG/TOOLBAR_HOVER_BG, the same bytes the theme calls PANEL_BG/PANEL_HOVER).
 //! - Up and Down jump to the content ends, not by a viewport
-//!   page (legacy target 0 / content_height - viewport_height).
+//! page (legacy target 0 / content_height - viewport_height).
 //! - Save opens the save/image split menu at the chip's right,
-//!   not below it (kit Anchor::LeftCenter, the legacy
-//!   SAVE_MENU_GAP beside the chip).
+//! not below it (kit Anchor::LeftCenter, the legacy SAVE_MENU_GAP beside the chip).
 //! - No quick actions in a manual mode, and none over
-//!   Compare's original pane: the column belongs to the
-//!   current pane, which is the full viewport in View.
+//! Compare's original pane: the column belongs to the current pane, which is the full viewport in
+//! View.
 //!
-//! A value-like RenderOnce (coding-guides: controlled
-//! values): the hosting panel supplies the jump/menu
-//! callbacks and the current-pane inset, and the component
-//! owns no scroll or menu state. The panel places it, so the
-//! same pure helpers ([current_pane_left], [visible_for])
-//! decide where and whether it paints.
+//! A value-like RenderOnce (coding-guides: controlled values): the hosting panel supplies the
+//! jump/menu callbacks and the current-pane inset, and the component owns no scroll or menu state.
+//! The panel places it, so the same pure helpers ([current_pane_left], [visible_for]) decide where
+//! and whether it paints.
 
 use std::rc::Rc;
 
@@ -52,8 +46,7 @@ pub const QUICK_ACTIONS_SAVE_SELECTOR: &str = "viewer-quick-actions-save";
 /// Debug selector wrapping the GoBottom circle.
 pub const QUICK_ACTIONS_BOTTOM_SELECTOR: &str = "viewer-quick-actions-bottom";
 
-/// Inset from the current pane's left and bottom edges
-/// (legacy OVERLAY_BTN_MARGIN).
+/// Inset from the current pane's left and bottom edges (legacy OVERLAY_BTN_MARGIN).
 pub const QUICK_ACTIONS_INSET: Rems = design_rems(12.0);
 /// Gap between the stacked controls (legacy OVERLAY_BTN_GAP).
 pub const QUICK_ACTIONS_GAP: Rems = design_rems(8.0);
@@ -72,18 +65,15 @@ const QUICK_ACTIONS_LABEL: Rems = design_rems(12.0);
 /// Icon-to-label gap inside the Save chip (legacy 6px).
 const QUICK_ACTIONS_ICON_GAP: Rems = design_rems(6.0);
 
-/// Whether the quick-action column paints for a pane: a manual
-/// mode hides it everywhere (legacy show_overlay_buttons false),
-/// and Compare's original pane is a pure raster with no chrome.
+/// Whether the quick-action column paints for a pane: a manual mode hides it everywhere (legacy
+/// show_overlay_buttons false), and Compare's original pane is a pure raster with no chrome.
 pub fn visible_for(config: CompareConfig, pane: PaneKind) -> bool {
     !config.manual_active && pane == PaneKind::Current
 }
 
-/// Left edge of the current pane relative to the viewer origin. The
-/// element publishes the current pane's bounds, not the full viewport
-/// (element.rs measure_bounds), so View's pane starts at 0 and
-/// Compare's pane starts after the equally wide original pane and the
-/// legacy 2px split gap.
+/// Left edge of the current pane relative to the viewer origin. The element publishes the current
+/// pane's bounds, not the full viewport (element.rs measure_bounds), so View's pane starts at 0 and
+/// Compare's pane starts after the equally wide original pane and the legacy 2px split gap.
 pub fn current_pane_left(pane_bounds: Bounds<Pixels>, mode: EditorViewMode) -> Pixels {
     match mode {
         EditorViewMode::View => px(0.0),
@@ -122,9 +112,8 @@ impl QuickAction {
     }
 }
 
-/// The bottom-left column: Up, Save (menu trigger), Down. The
-/// caller positions the column over the current pane and gates
-/// it with [visible_for].
+/// The bottom-left column: Up, Save (menu trigger), Down. The caller positions the column over the
+/// current pane and gates it with [visible_for].
 #[derive(IntoElement)]
 pub struct QuickActions {
     on_go_top: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
@@ -177,9 +166,8 @@ impl QuickActions {
     }
 }
 
-/// The kit custom variant carries the legacy hover/active fills:
-/// the ghost variant's own hover is the 8% row wash, which would
-/// wash the dark chip out instead of lightening it.
+/// The kit custom variant carries the legacy hover/active fills: the ghost variant's own hover is
+/// the 8% row wash, which would wash the dark chip out instead of lightening it.
 fn chip_variant(cx: &App) -> ButtonCustomVariant {
     ButtonCustomVariant::new(cx)
         .foreground(viewer_chip_text())

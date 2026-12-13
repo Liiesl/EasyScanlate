@@ -1,106 +1,68 @@
-//! Project-owned full custom color picker (issue #128,
-//! plan section 8.7, ADR-0001 D2/D5): `StyleColorField`
-//! is the closed pill (swatch opener plus inline RGB
-//! hex, alpha percent, and gradient-angle editors) and
-//! `ColorPickerView` is the retained popover body with
-//! solid + gradient editing, hex entry, the shared
-//! library/recents, and the Windows eyedropper.
+//! Project-owned full custom color picker (issue #128, plan section 8.7, ADR-0001 D2/D5):
+//! `StyleColorField` is the closed pill (swatch opener plus inline RGB hex, alpha percent, and
+//! gradient-angle editors) and `ColorPickerView` is the retained popover body with solid + gradient
+//! editing, hex entry, the shared library/recents, and the Windows eyedropper.
 //!
-//! Deliberately NOT `gpui_component::ColorPicker`: the
-//! kit picker has no gradient stops/angle and no
-//! library/recents seeding (ADR D5), so the whole
-//! surface is composed here from kit primitives that do
-//! exist: `Popover` (trigger + dismissal/focus),
-//! `Slider` (the invisible interaction layer under the
-//! hue and alpha tracks), `Input` (the panel's retained
-//! hex states), `NumberInput` (gradient angle), and plain
-//! `div` swatches. The gradient preview is a row of
-//! interpolated segments.
+//! Deliberately NOT `gpui_component::ColorPicker`: the kit picker has no gradient stops/angle and
+//! no library/recents seeding (ADR D5), so the whole surface is composed here from kit primitives
+//! that do exist: `Popover` (trigger + dismissal/focus), `Slider` (the invisible interaction layer
+//! under the hue and alpha tracks), `Input` (the panel's retained hex states), `NumberInput`
+//! (gradient angle), and plain `div` swatches. The gradient preview is a row of interpolated
+//! segments.
 //!
-//! Iced parity (SP-02): the legacy 149px saturation/value
-//! square plus the colored hue strip are painted here from
-//! layered linear gradients and flex segments instead of
-//! four flat theme-colored slider tracks. Each strip keeps
-//! a transparent kit `Slider` over it so drag, focus and
-//! keyboard stepping still work; the square keeps the
-//! remembered hue while saturation/value reach zero (iced
+//! Iced parity (SP-02): the legacy 149px saturation/value square plus the colored hue strip are
+//! painted here from layered linear gradients and flex segments instead of four flat theme-colored
+//! slider tracks. Each strip keeps a transparent kit `Slider` over it so drag, focus and keyboard
+//! stepping still work; the square keeps the remembered hue while saturation/value reach zero (iced
 //! never re-derives it there).
 //!
-//! Iced parity (SP-03): the library tab bar keeps iced's set
-//! management — a trailing "+" opens an inline name prompt
-//! (Add/Cancel, Enter submits), and every tab carries a close
-//! "x" while more than one set exists; the last set cannot be
-//! closed (iced `swatch_remove_index`).
+//! Iced parity (SP-03): the library tab bar keeps iced's set management — a trailing "+" opens an
+//! inline name prompt (Add/Cancel, Enter submits), and every tab carries a close "x" while more
+//! than one set exists; the last set cannot be closed (iced `swatch_remove_index`).
 //!
-//! Iced parity (SP-04): the popover footer matches the
-//! legacy picker — Original/New comparison panels at the
-//! top of the body and Reset/OK below it. "Original" is
-//! the value captured when the popover opens; Reset
-//! restores it live and keeps the picker open; OK records
-//! the settled value as a recent and dismisses. Outside
-//! click and Escape stay the cancel path (the legacy
-//! inline picker has no Cancel button either).
+//! Iced parity (SP-04): the popover footer matches the legacy picker — Original/New comparison
+//! panels at the top of the body and Reset/OK below it. "Original" is the value captured when the
+//! popover opens; Reset restores it live and keeps the picker open; OK records the settled value as
+//! a recent and dismisses. Outside click and Escape stay the cancel path (the legacy inline picker
+//! has no Cancel button either).
 //!
-//! Iced parity (SP-05): the picker's channel section has
-//! the legacy RGB/HSV tabs and four rows each (R/G/B/A or
-//! H/S/V/A) with colored tracks, drag/keyboard stepping
-//! and editable value fields. Alpha reads and edits as a
-//! percentage everywhere (the retained slider, the A row
-//! and its field), matching the closed pill rather than a
-//! raw 0-255 byte.
+//! Iced parity (SP-05): the picker's channel section has the legacy RGB/HSV tabs and four rows each
+//! (R/G/B/A or H/S/V/A) with colored tracks, drag/keyboard stepping and editable value fields.
+//! Alpha reads and edits as a percentage everywhere (the retained slider, the A row and its field),
+//! matching the closed pill rather than a raw 0-255 byte.
 //!
-//! Iced parity (SP-06): gradient mode keeps iced's stop
-//! bar with two colored pins, a Rect/HSV/RGBA editor tab
-//! and one continuous angle-aware preview. Dragging a pin
-//! sets that stop's offset (clamped so the stops cannot
-//! cross); clicking a pin (or the bar) selects the stop
-//! the sliders and hex field edit. Offsets are view-local:
-//! the styling model stores only the two stop colors, as
-//! the legacy app did.
+//! Iced parity (SP-06): gradient mode keeps iced's stop bar with two colored pins, a Rect/HSV/RGBA
+//! editor tab and one continuous angle-aware preview. Dragging a pin sets that stop's offset
+//! (clamped so the stops cannot cross); clicking a pin (or the bar) selects the stop the sliders
+//! and hex field edit. Offsets are view-local: the styling model stores only the two stop colors,
+//! as the legacy app did.
 //!
-//! Iced parity (SP-08): the eyedropper button keeps iced's
-//! pipette glyph (an icon-only button, selected while
-//! picking) and, while picking, the cursor carries the
-//! legacy magnifier lens - a 13x13 grid of 12px source
-//! pixels with a crosshair ring on the exact pixel sampled
-//! and a 20px `#RRGGBB` pill below it. The lens is a
-//! deferred window-relative overlay, flipped and clamped
-//! inside the window exactly like iced's
-//! `lens_backdrop_rect`.
+//! Iced parity (SP-08): the eyedropper button keeps iced's pipette glyph (an icon-only button,
+//! selected while picking) and, while picking, the cursor carries the legacy magnifier lens - a
+//! 13x13 grid of 12px source pixels with a crosshair ring on the exact pixel sampled and a 20px
+//! `#RRGGBB` pill below it. The lens is a deferred window-relative overlay, flipped and clamped
+//! inside the window exactly like iced's `lens_backdrop_rect`.
 //!
-//! Iced parity (SP-12): the popover keeps iced's top-level
-//! `[Color | Gradient | Library]` tabs, so the shared library
-//! and recents render on their own page instead of expanding
-//! under every editor, and the 300px column caps at iced's
-//! 700px dialog height (or the current window) with an inner
+//! Iced parity (SP-12): the popover keeps iced's top-level `[Color | Gradient | Library]` tabs, so
+//! the shared library and recents render on their own page instead of expanding under every editor,
+//! and the 300px column caps at iced's 700px dialog height (or the current window) with an inner
 //! scroll instead of clipping against the window/dock.
 //!
-//! Ownership: one `ColorPickerView` entity per field,
-//! created once by the Styling panel alongside its
-//! retained control states. The view holds only a
-//! `WeakEntity` back to the panel (the panel owns the
-//! pickers strongly) plus the shared
-//! `Entity<ColorLibrary>` handle. All edits land in the
-//! panel's working copy through its existing setters
-//! (`apply_hex_input`, gradient toggles), so the #127
-//! commit contract (working copy -> selection change)
-//! is untouched; picker applies additionally request a
-//! control re-sync so the retained hex/number texts
-//! follow. Recents record on discrete commits only
-//! (swatch/library/eyedropper applies and slider
-//! release), never on live drag changes.
+//! Ownership: one `ColorPickerView` entity per field, created once by the Styling panel alongside
+//! its retained control states. The view holds only a `WeakEntity` back to the panel (the panel
+//! owns the pickers strongly) plus the shared `Entity<ColorLibrary>` handle. All edits land in the
+//! panel's working copy through its existing setters (`apply_hex_input`, gradient toggles), so the
+//! #127 commit contract (working copy -> selection change) is untouched; picker applies
+//! additionally request a control re-sync so the retained hex/number texts follow. Recents record
+//! on discrete commits only (swatch/library/eyedropper applies and slider release), never on live
+//! drag changes.
 //!
-//! Eyedropper (D2, kept): on Windows the button arms a
-//! picking loop — a per-frame `on_next_frame` poll
-//! samples the 13x13 pixel neighborhood under the cursor
-//! (GDI `GetPixel` at `GetCursorPos`) for the live lens,
-//! and the next left-button press (`GetAsyncKeyState`)
-//! commits the center pixel. No screenshot or hook
-//! machinery: the OS call reads the desktop pixels
-//! directly, a superset of the legacy window-screenshot
-//! picker. Other platforms render the button disabled
-//! (the capability seam is explicit in
-//! [`eyedropper_available`]).
+//! Eyedropper (D2, kept): on Windows the button arms a picking loop — a per-frame `on_next_frame`
+//! poll samples the 13x13 pixel neighborhood under the cursor (GDI `GetPixel` at `GetCursorPos`)
+//! for the live lens, and the next left-button press (`GetAsyncKeyState`) commits the center pixel.
+//! No screenshot or hook machinery: the OS call reads the desktop pixels directly, a superset of
+//! the legacy window-screenshot picker. Other platforms render the button disabled (the capability
+//! seam is explicit in [`eyedropper_available`]).
 
 use easyscanlate_model::{EntryStyle, format_hex_rgba};
 use gpui_kit::Focusable as _;
@@ -124,34 +86,27 @@ use crate::features::project::color_library::{ColorLibrary, PickedColor};
 use crate::shell::theme::TEXT_SMALL;
 use crate::shell::theme::design_rems;
 
-/// Iced parity (SP-12): the 300px single-column dialog
-/// body (`color_picker/overlay.rs` `CONTENT_WIDTH`).
+/// Iced parity (SP-12): the 300px single-column dialog body (`color_picker/overlay.rs`
+/// `CONTENT_WIDTH`).
 const PICKER_BODY_WIDTH: f32 = 300.0;
-/// Iced's `DIALOG_MAX_SIZE.height`: the tallest picker
-/// content (SP-12).
+/// Iced's `DIALOG_MAX_SIZE.height`: the tallest picker content (SP-12).
 const PICKER_BODY_MAX_HEIGHT: f32 = 700.0;
-/// Window/popover chrome reserved when clamping the picker
-/// body against a short window: title bar, popover padding
-/// and the pinned Reset/OK footer (SP-12).
+/// Window/popover chrome reserved when clamping the picker body against a short window: title bar,
+/// popover padding and the pinned Reset/OK footer (SP-12).
 const PICKER_WINDOW_RESERVE: f32 = 160.0;
-/// Height of the picker's top tab row and its gap, kept
-/// outside the scrolling body (SP-12).
+/// Height of the picker's top tab row and its gap, kept outside the scrolling body (SP-12).
 const PICKER_TAB_ROW_HEIGHT: f32 = 36.0;
-/// Iced parity (SP-02): the 149px saturation/value square
-/// (`color_picker/overlay.rs` `SQUARE_DIM`).
+/// Iced parity (SP-02): the 149px saturation/value square (`color_picker/overlay.rs` `SQUARE_DIM`).
 const SV_SQUARE_DIM: f32 = 149.0;
-/// Height of the colored hue/alpha strips (iced's
-/// `HUE_SLIDER_HEIGHT`).
+/// Height of the colored hue/alpha strips (iced's `HUE_SLIDER_HEIGHT`).
 const TRACK_HEIGHT: f32 = 16.0;
 /// Diameter of a strip handle and of the square indicator.
 const TRACK_HANDLE_DIM: f32 = 16.0;
 
-/// Iced parity (SP-08): the eyedropper magnifier geometry
-/// (legacy `LENS_SRC_RADIUS`, `LENS_CELL`, `LENS_GAP`,
-/// `LENS_PAD`, `LENS_PILL_HEIGHT`, `LENS_CURSOR_MARGIN`).
-/// The lens samples a 13x13 pixel neighborhood around the
-/// hovered pixel, one 12px cell per pixel with a 1px grid
-/// gap, inside a 5px-padded backdrop with a 20px hex pill.
+/// Iced parity (SP-08): the eyedropper magnifier geometry (legacy `LENS_SRC_RADIUS`, `LENS_CELL`,
+/// `LENS_GAP`, `LENS_PAD`, `LENS_PILL_HEIGHT`, `LENS_CURSOR_MARGIN`). The lens samples a 13x13
+/// pixel neighborhood around the hovered pixel, one 12px cell per pixel with a 1px grid gap, inside
+/// a 5px-padded backdrop with a 20px hex pill.
 const LENS_SRC_RADIUS: usize = 6;
 const LENS_GRID: usize = 2 * LENS_SRC_RADIUS + 1;
 const LENS_CELLS: usize = LENS_GRID * LENS_GRID;
@@ -162,24 +117,19 @@ const LENS_GAP: f32 = 1.0;
 const LENS_PAD: f32 = 5.0;
 const LENS_PILL_HEIGHT: f32 = 20.0;
 const LENS_CURSOR_MARGIN: f32 = 18.0;
-/// Total span of the magnifier pixel grid (legacy
-/// `lens_grid_span`).
+/// Total span of the magnifier pixel grid (legacy `lens_grid_span`).
 const LENS_GRID_SPAN: f32 = LENS_GRID as f32 * LENS_CELL + (LENS_GRID as f32 - 1.0) * LENS_GAP;
-/// Full size of the lens backdrop (legacy
-/// `lens_backdrop_size`).
+/// Full size of the lens backdrop (legacy `lens_backdrop_size`).
 const LENS_BACKDROP_WIDTH: f32 = LENS_GRID_SPAN + 2.0 * LENS_PAD;
 const LENS_BACKDROP_HEIGHT: f32 = LENS_PAD + LENS_GRID_SPAN + LENS_PAD + LENS_PILL_HEIGHT;
-/// Iced renders pixels outside the captured frame with its
-/// checkerboard's second tone (#C8C8C8).
+/// Iced renders pixels outside the captured frame with its checkerboard's second tone (#C8C8C8).
 #[cfg(windows)]
 const LENS_MISSING_PIXEL: [u8; 4] = [0xC8, 0xC8, 0xC8, 255];
-/// Deferred-layer priority: above pickers/popovers (`100`),
-/// below tooltips (`200`).
+/// Deferred-layer priority: above pickers/popovers (`100`), below tooltips (`200`).
 const LENS_PRIORITY: usize = 150;
 
-/// Iced parity (SP-06): the gradient stop bar's geometry
-/// (legacy `GRADIENT_BAR_HEIGHT` / `GRADIENT_PIN_*`). The
-/// pins sit in their own row above the 28px color strip.
+/// Iced parity (SP-06): the gradient stop bar's geometry (legacy `GRADIENT_BAR_HEIGHT` /
+/// `GRADIENT_PIN_*`). The pins sit in their own row above the 28px color strip.
 const GRADIENT_BAR_HEIGHT: f32 = 28.0;
 const GRADIENT_PIN_WIDTH: f32 = 22.0;
 const GRADIENT_PIN_HEIGHT: f32 = 20.0;
@@ -189,10 +139,9 @@ const GRADIENT_BAR_TOTAL: f32 = GRADIENT_PIN_ROW + GRADIENT_BAR_HEIGHT;
 /// The two stops cannot cross (legacy `MIN_STOP_GAP`).
 const GRADIENT_MIN_STOP_GAP: f32 = 0.02;
 
-/// The unified value shown by one `StyleColorField`:
-/// a solid RGBA, or a two-stop gradient with its angle
-/// (the domain `EntryStyle` gradient shape). The angle
-/// lives here (field state), not in the library value.
+/// The unified value shown by one `StyleColorField`: a solid RGBA, or a two-stop gradient with its
+/// angle (the domain `EntryStyle` gradient shape). The angle lives here (field state), not in the
+/// library value.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ColorValue {
     Solid([u8; 4]),
@@ -200,8 +149,8 @@ pub(crate) enum ColorValue {
 }
 
 impl ColorValue {
-    /// The library-facing picked value (angle dropped:
-    /// stored gradients carry stops only, legacy parity).
+    /// The library-facing picked value (angle dropped: stored gradients carry stops only, legacy
+    /// parity).
     pub(crate) fn picked(self) -> PickedColor {
         match self {
             ColorValue::Solid(rgba) => PickedColor::Solid(rgba),
@@ -209,9 +158,8 @@ impl ColorValue {
         }
     }
 
-    /// Closed-field button label: the canonical hex
-    /// (model formatting, `"None"` for transparent), or
-    /// `start -> end` for a gradient.
+    /// Closed-field button label: the canonical hex (model formatting, `"None"` for transparent),
+    /// or `start -> end` for a gradient.
     pub(crate) fn label(self) -> String {
         match self {
             ColorValue::Solid(rgba) => format_hex_rgba(rgba),
@@ -222,8 +170,8 @@ impl ColorValue {
     }
 }
 
-/// The working-copy value for `kind` (solid, or its
-/// gradient with angle when the gradient toggle is on).
+/// The working-copy value for `kind` (solid, or its gradient with angle when the gradient toggle is
+/// on).
 pub(crate) fn value_for_kind(kind: ColorKind, style: &EntryStyle) -> ColorValue {
     match kind {
         ColorKind::Fill if style.text_gradient => ColorValue::Gradient {
@@ -248,8 +196,7 @@ pub(crate) fn value_for_kind(kind: ColorKind, style: &EntryStyle) -> ColorValue 
     }
 }
 
-/// RGBA bytes -> HSV (hue `0..360`, saturation and value
-/// `0..1`). Achromatic colors report hue `0`.
+/// RGBA bytes -> HSV (hue `0..360`, saturation and value `0..1`). Achromatic colors report hue `0`.
 pub(crate) fn rgba_to_hsv(rgba: [u8; 4]) -> (f32, f32, f32) {
     let r = f32::from(rgba[0]) / 255.0;
     let g = f32::from(rgba[1]) / 255.0;
@@ -270,9 +217,8 @@ pub(crate) fn rgba_to_hsv(rgba: [u8; 4]) -> (f32, f32, f32) {
     (hue, saturation, max)
 }
 
-/// HSV (hue `0..360`, saturation/value `0..1`) + alpha
-/// byte -> RGBA bytes. Inputs are clamped; channels are
-/// rounded to the nearest byte.
+/// HSV (hue `0..360`, saturation/value `0..1`) + alpha byte -> RGBA bytes. Inputs are clamped;
+/// channels are rounded to the nearest byte.
 pub(crate) fn hsv_to_rgba(hue: f32, saturation: f32, value: f32, alpha: u8) -> [u8; 4] {
     let hue = hue.rem_euclid(360.0);
     let saturation = saturation.clamp(0.0, 1.0);
@@ -293,10 +239,9 @@ pub(crate) fn hsv_to_rgba(hue: f32, saturation: f32, value: f32, alpha: u8) -> [
     [channel(r), channel(g), channel(b), alpha]
 }
 
-/// Per-channel linear interpolation `a -> b` at `t`
-/// (clamped to `0..=1`), rounded to whole bytes. The
-/// angle-aware preview now uses GPUI's native gradient, so
-/// this helper only backs the byte-level tests.
+/// Per-channel linear interpolation `a -> b` at `t` (clamped to `0..=1`), rounded to whole bytes.
+/// The angle-aware preview now uses GPUI's native gradient, so this helper only backs the
+/// byte-level tests.
 #[cfg(test)]
 pub(crate) fn lerp_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
     let t = t.clamp(0.0, 1.0);
@@ -313,9 +258,8 @@ pub(crate) fn lerp_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
     ]
 }
 
-/// Move one gradient stop's offset, keeping the pair in
-/// `0..=1` and `GRADIENT_MIN_STOP_GAP` apart so the pins
-/// cannot cross (legacy `Gradient::set_stop_offset`).
+/// Move one gradient stop's offset, keeping the pair in `0..=1` and `GRADIENT_MIN_STOP_GAP` apart
+/// so the pins cannot cross (legacy `Gradient::set_stop_offset`).
 fn set_gradient_stop_offset(offsets: &mut [f32; 2], stop: GradientStop, offset: f32) {
     let offset = offset.clamp(0.0, 1.0);
     match stop {
@@ -328,9 +272,8 @@ fn set_gradient_stop_offset(offsets: &mut [f32; 2], stop: GradientStop, offset: 
     }
 }
 
-/// The two-stop gradient fill for a bar/preview: the stop
-/// colors at their view-local offsets, along `angle` in the
-/// domain's convention (0 = bottom->top, 90 = left->right).
+/// The two-stop gradient fill for a bar/preview: the stop colors at their view-local offsets, along
+/// `angle` in the domain's convention (0 = bottom->top, 90 = left->right).
 fn gradient_background(a: [u8; 4], b: [u8; 4], angle: f32, offsets: [f32; 2]) -> Background {
     let angle = if angle.is_finite() {
         super::normalize_angle(angle)
@@ -344,17 +287,15 @@ fn gradient_background(a: [u8; 4], b: [u8; 4], angle: f32, offsets: [f32; 2]) ->
     )
 }
 
-/// Whether the eyedropper capture path exists on this
-/// platform (Windows: yes; elsewhere the button renders
-/// disabled rather than silently doing nothing).
+/// Whether the eyedropper capture path exists on this platform (Windows: yes; elsewhere the button
+/// renders disabled rather than silently doing nothing).
 pub(crate) fn eyedropper_available() -> bool {
     cfg!(windows)
 }
 
-/// The 13x13 RGBA pixel grid currently under the mouse
-/// cursor, or `None` when unavailable/capture failed
-/// (legacy `LENS_SRC_RADIUS` neighborhood). Windows
-/// implementation in the `eyedropper` module below.
+/// The 13x13 RGBA pixel grid currently under the mouse cursor, or `None` when unavailable/capture
+/// failed (legacy `LENS_SRC_RADIUS` neighborhood). Windows implementation in the `eyedropper`
+/// module below.
 fn sample_lens_under_cursor() -> Option<[[u8; 4]; LENS_CELLS]> {
     #[cfg(windows)]
     {
@@ -366,10 +307,9 @@ fn sample_lens_under_cursor() -> Option<[[u8; 4]; LENS_CELLS]> {
     }
 }
 
-/// One live eyedropper lens frame: the window-relative
-/// cursor it follows and the sampled 13x13 grid. Rendering
-/// is independent of `picking` so tests can inject a frame
-/// without arming the platform capture loop.
+/// One live eyedropper lens frame: the window-relative cursor it follows and the sampled 13x13
+/// grid. Rendering is independent of `picking` so tests can inject a frame without arming the
+/// platform capture loop.
 #[derive(Clone, Debug)]
 struct PickLens {
     cursor: Point<Pixels>,
@@ -383,8 +323,7 @@ impl PickLens {
     }
 }
 
-/// Whether the left mouse button is currently pressed
-/// (picking-commit edge detection on Windows).
+/// Whether the left mouse button is currently pressed (picking-commit edge detection on Windows).
 fn pick_button_down() -> bool {
     #[cfg(windows)]
     {
@@ -396,10 +335,8 @@ fn pick_button_down() -> bool {
     }
 }
 
-/// Convert a Win32 `COLORREF` (`0x00BBGGRR`) to RGBA
-/// bytes with full alpha. Pure; unit-tested everywhere.
-/// Gate: only the Windows eyedropper and the tests call it
-/// (#291).
+/// Convert a Win32 `COLORREF` (`0x00BBGGRR`) to RGBA bytes with full alpha. Pure; unit-tested
+/// everywhere. Gate: only the Windows eyedropper and the tests call it (#291).
 #[cfg(any(windows, test))]
 fn colorref_to_rgba(value: u32) -> [u8; 4] {
     [
@@ -410,12 +347,9 @@ fn colorref_to_rgba(value: u32) -> [u8; 4] {
     ]
 }
 
-/// Windows eyedropper capture: `GetCursorPos` + GDI
-/// `GetPixel` on the screen DC. Raw FFI (no new crate
-/// dependency), following the `preflight.rs` precedent
-/// for `AttachConsole`. Compiled only on Windows;
-/// CI (Linux) exercises the pure conversion above and
-/// the disabled-button path.
+/// Windows eyedropper capture: `GetCursorPos` + GDI `GetPixel` on the screen DC. Raw FFI (no new
+/// crate dependency), following the `preflight.rs` precedent for `AttachConsole`. Compiled only on
+/// Windows; CI (Linux) exercises the pure conversion above and the disabled-button path.
 #[cfg(windows)]
 mod eyedropper {
     use std::ffi::c_void;
@@ -511,9 +445,8 @@ impl GradientStop {
     }
 }
 
-/// Iced parity (SP-05): the picker's channel sub-tab
-/// (legacy `ActiveTab`). RGB shows R/G/B/A rows, HSV shows
-/// H/S/V/A; the alpha row (and percent field) is shared.
+/// Iced parity (SP-05): the picker's channel sub-tab (legacy `ActiveTab`). RGB shows R/G/B/A rows,
+/// HSV shows H/S/V/A; the alpha row (and percent field) is shared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum ChannelTab {
     #[default]
@@ -537,9 +470,8 @@ impl ChannelTab {
     }
 }
 
-/// Iced parity (SP-06): the gradient editor's sub-tab
-/// (legacy `GradientEditorTab`). Rect is the S/V square
-/// plus hue strip, HSV/RGBA are the four channel rows.
+/// Iced parity (SP-06): the gradient editor's sub-tab (legacy `GradientEditorTab`). Rect is the S/V
+/// square plus hue strip, HSV/RGBA are the four channel rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum GradientEditorTab {
     #[default]
@@ -566,10 +498,9 @@ impl GradientEditorTab {
     }
 }
 
-/// The retained slider backing one channel row. The
-/// subscription carries this so a change recomposes from
-/// the right scale (RGB bytes, HSV fraction, alpha
-/// percent) instead of always treating it as HSVA.
+/// The retained slider backing one channel row. The subscription carries this so a change
+/// recomposes from the right scale (RGB bytes, HSV fraction, alpha percent) instead of always
+/// treating it as HSVA.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChannelSlider {
     Red,
@@ -581,17 +512,15 @@ enum ChannelSlider {
     Alpha,
 }
 
-/// Channel row order for each tab (legacy
-/// `active_tab_channels`: `[R,G,B,A]` / `[H,S,V,A]`) and
-/// the row metadata indexed by channel
-/// `[R,G,B,A,H,S,V]`.
+/// Channel row order for each tab (legacy `active_tab_channels`: `[R,G,B,A]` / `[H,S,V,A]`) and the
+/// row metadata indexed by channel `[R,G,B,A,H,S,V]`.
 const RGB_ROWS: [usize; 4] = [0, 1, 2, 3];
 const HSV_ROWS: [usize; 4] = [4, 5, 6, 3];
 const CHANNEL_KEYS: [&str; 7] = ["r", "g", "b", "a", "h", "s", "v"];
 const CHANNEL_LABELS: [&str; 7] = ["R", "G", "B", "A", "H", "S", "V"];
 
-/// Whether `kind`'s working style currently uses its
-/// gradient (shadows are solid-only, legacy parity).
+/// Whether `kind`'s working style currently uses its gradient (shadows are solid-only, legacy
+/// parity).
 fn gradient_on(kind: ColorKind, style: &EntryStyle) -> bool {
     match kind {
         ColorKind::Fill => style.text_gradient,
@@ -611,8 +540,8 @@ fn solid_hex_field(kind: ColorKind) -> HexField {
     }
 }
 
-/// The panel hex field for one gradient stop of `kind`
-/// (shadows have no stops; their solid is returned).
+/// The panel hex field for one gradient stop of `kind` (shadows have no stops; their solid is
+/// returned).
 fn stop_hex_field(kind: ColorKind, stop: GradientStop) -> HexField {
     match (kind, stop) {
         (ColorKind::Fill, GradientStop::Start) => HexField::GradientA,
@@ -625,9 +554,8 @@ fn stop_hex_field(kind: ColorKind, stop: GradientStop) -> HexField {
     }
 }
 
-/// Toggle `kind`'s gradient mode on the panel (no-op
-/// for shadows). Enabling seeds both stops from the
-/// solid color (the panel setter's legacy parity).
+/// Toggle `kind`'s gradient mode on the panel (no-op for shadows). Enabling seeds both stops from
+/// the solid color (the panel setter's legacy parity).
 fn set_gradient_mode(
     panel: &mut StylingPanel,
     kind: ColorKind,
@@ -642,8 +570,7 @@ fn set_gradient_mode(
     }
 }
 
-/// Muted section caption inside the picker ("Library",
-/// "Recents").
+/// Muted section caption inside the picker ("Library", "Recents").
 fn picker_title(label: &'static str, cx: &App) -> impl IntoElement {
     div()
         .text_size(TEXT_SMALL)
@@ -651,9 +578,8 @@ fn picker_title(label: &'static str, cx: &App) -> impl IntoElement {
         .child(label)
 }
 
-/// The picker popover's page frame (SP-12): the fixed
-/// `[Color | Gradient | Library]` tab row above the scrollable
-/// body, so the tabs stay reachable while a tall page scrolls.
+/// The picker popover's page frame (SP-12): the fixed `[Color | Gradient | Library]` tab row above
+/// the scrollable body, so the tabs stay reachable while a tall page scrolls.
 fn picker_page(top_tabs: AnyElement, body: AnyElement) -> AnyElement {
     div()
         .w(px(PICKER_BODY_WIDTH))
@@ -665,10 +591,9 @@ fn picker_page(top_tabs: AnyElement, body: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
-/// Positions the magnifier backdrop relative to the cursor,
-/// flipping to the opposite quadrant near the right/bottom
-/// edges and clamping so it stays fully inside `viewport`
-/// (legacy `lens_backdrop_rect`).
+/// Positions the magnifier backdrop relative to the cursor, flipping to the opposite quadrant near
+/// the right/bottom edges and clamping so it stays fully inside `viewport` (legacy
+/// `lens_backdrop_rect`).
 fn lens_origin(cursor: Point<Pixels>, viewport: Size<Pixels>) -> Point<Pixels> {
     let cursor_x = f32::from(cursor.x);
     let cursor_y = f32::from(cursor.y);
@@ -691,9 +616,8 @@ fn lens_origin(cursor: Point<Pixels>, viewport: Size<Pixels>) -> Point<Pixels> {
     point(px(x), px(y))
 }
 
-/// Iced's eyedropper magnifier (SP-08): a 13x13 grid of
-/// zoomed source pixels, a crosshair ring on the exact
-/// hovered pixel and a `#RRGGBB` pill below the grid.
+/// Iced's eyedropper magnifier (SP-08): a 13x13 grid of zoomed source pixels, a crosshair ring on
+/// the exact hovered pixel and a `#RRGGBB` pill below the grid.
 fn pick_lens_element(ix: usize, lens: &PickLens, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let black = rgba_to_hsla([0, 0, 0, 255]);
@@ -766,11 +690,9 @@ fn pick_lens_element(ix: usize, lens: &PickLens, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// One library/recents swatch: a bordered 24px tile
-/// (solid fill, or two halves for a gradient) over the
-/// transparency checkerboard that applies its value on
-/// click. Reports through the supplied handler at the UI
-/// boundary.
+/// One library/recents swatch: a bordered 24px tile (solid fill, or two halves for a gradient) over
+/// the transparency checkerboard that applies its value on click. Reports through the supplied
+/// handler at the UI boundary.
 fn swatch(
     key: &'static str,
     index: usize,
@@ -806,10 +728,9 @@ fn swatch(
         .on_click(move |_event, window, cx| on_click(window, cx))
 }
 
-/// Iced parity (SP-04): one Original/New comparison panel
-/// — a 44px checkerboard-backed fill (solid or horizontal
-/// gradient) with the label underneath (legacy
-/// `PREVIEW_HEIGHT` / `preview_placeholder`).
+/// Iced parity (SP-04): one Original/New comparison panel — a 44px checkerboard-backed fill (solid
+/// or horizontal gradient) with the label underneath (legacy `PREVIEW_HEIGHT` /
+/// `preview_placeholder`).
 fn preview_panel(
     key: &'static str,
     ix: usize,
@@ -858,11 +779,9 @@ fn preview_panel(
         )
 }
 
-/// One colored slider strip (SP-02): a gradient track,
-/// a handle at `fraction`, and an invisible kit `Slider`
-/// on top. The slider owns hit testing, drag capture,
-/// focus and keyboard stepping; its track and thumb are
-/// transparent so the gradient below is what shows.
+/// One colored slider strip (SP-02): a gradient track, a handle at `fraction`, and an invisible kit
+/// `Slider` on top. The slider owns hit testing, drag capture, focus and keyboard stepping; its
+/// track and thumb are transparent so the gradient below is what shows.
 fn colored_track_row(
     key: &'static str,
     ix: usize,
@@ -939,9 +858,8 @@ fn colored_track_row(
         )
 }
 
-/// Display text for one channel row (iced's seven value
-/// fields). Alpha and S/V read as whole percentages, hue as
-/// whole degrees, R/G/B as raw bytes.
+/// Display text for one channel row (iced's seven value fields). Alpha and S/V read as whole
+/// percentages, hue as whole degrees, R/G/B as raw bytes.
 fn channel_text(channel: usize, rgba: [u8; 4]) -> String {
     let (hue, saturation, value) = rgba_to_hsv(rgba);
     match channel {
@@ -953,8 +871,7 @@ fn channel_text(channel: usize, rgba: [u8; 4]) -> String {
     }
 }
 
-/// Unit suffix for one channel field (`%` for alpha and
-/// HSV S/V, `°` for hue, none for raw bytes).
+/// Unit suffix for one channel field (`%` for alpha and HSV S/V, `°` for hue, none for raw bytes).
 fn channel_suffix(channel: usize) -> Option<&'static str> {
     match channel {
         3 | 5 | 6 => Some("%"),
@@ -976,19 +893,16 @@ fn channel_accessible_label(channel: usize) -> &'static str {
     }
 }
 
-/// Whole percent alpha -> byte (the picker reads and edits
-/// alpha as a percentage everywhere, matching the closed
-/// pill).
+/// Whole percent alpha -> byte (the picker reads and edits alpha as a percentage everywhere,
+/// matching the closed pill).
 fn alpha_pct_to_byte(percent: f32) -> u8 {
     (percent.clamp(0.0, 100.0) * 2.55).round().clamp(0.0, 255.0) as u8
 }
 
-/// Apply one parsed channel value to `rgba` (iced's
-/// `on_value_input`): byte channels clamp to 0-255, alpha
-/// and S/V to 0-100 %, hue wraps in degrees. Hue edits on
-/// an achromatic color use the reported hue; S/V edits use
-/// the picker's remembered hue so a gray does not snap to
-/// red (iced keeps `state.hue` the same way).
+/// Apply one parsed channel value to `rgba` (iced's `on_value_input`): byte channels clamp to
+/// 0-255, alpha and S/V to 0-100 %, hue wraps in degrees. Hue edits on an achromatic color use the
+/// reported hue; S/V edits use the picker's remembered hue so a gray does not snap to red (iced
+/// keeps `state.hue` the same way).
 fn channel_edit(channel: usize, parsed: f32, rgba: [u8; 4], hue: f32) -> Option<[u8; 4]> {
     if !parsed.is_finite() {
         return None;
@@ -1012,8 +926,7 @@ fn channel_edit(channel: usize, parsed: f32, rgba: [u8; 4], hue: f32) -> Option<
     })
 }
 
-/// The hue strip shared by the picker's hue slider and the
-/// HSV tab's H row (iced's rainbow groove).
+/// The hue strip shared by the picker's hue slider and the HSV tab's H row (iced's rainbow groove).
 fn hue_rainbow_track() -> AnyElement {
     div()
         .flex()
@@ -1052,10 +965,8 @@ fn alpha_track_element(rgba: [u8; 4]) -> AnyElement {
         .into_any_element()
 }
 
-/// The groove for one channel row, built from iced's
-/// `groove_color`: R/G/B ramp between the other channels'
-/// bytes, hue rainbow, S/V ramps at the current hue, alpha
-/// over a checkerboard.
+/// The groove for one channel row, built from iced's `groove_color`: R/G/B ramp between the other
+/// channels' bytes, hue rainbow, S/V ramps at the current hue, alpha over a checkerboard.
 fn channel_track(channel: usize, rgba: [u8; 4], hue: f32) -> AnyElement {
     let (_, saturation, value) = rgba_to_hsv(rgba);
     match channel {
@@ -1094,11 +1005,9 @@ fn channel_track(channel: usize, rgba: [u8; 4], hue: f32) -> AnyElement {
     }
 }
 
-/// One editable channel row (SP-05): centered label, groove
-/// with an invisible kit `Slider` over it, and the retained
-/// number field. The A row keeps iced's alpha groove and
-/// the SP-02 `color-picker-alpha-track` selector; every row
-/// also exposes `color-picker-channel-{key}`.
+/// One editable channel row (SP-05): centered label, groove with an invisible kit `Slider` over it,
+/// and the retained number field. The A row keeps iced's alpha groove and the SP-02
+/// `color-picker-alpha-track` selector; every row also exposes `color-picker-channel-{key}`.
 fn channel_row(
     channel: usize,
     ix: usize,
@@ -1184,96 +1093,77 @@ fn channel_row(
         )
 }
 
-/// Retained popover body for one color field: the S/V
-/// square, colored hue track, RGB/HSV channel tabs and
-/// editable rows, hex input, gradient controls,
-/// library/recents, and the eyedropper state machine.
-/// Created once by the panel; rendered by
-/// `StyleColorField`'s popover.
+/// Retained popover body for one color field: the S/V square, colored hue track, RGB/HSV channel
+/// tabs and editable rows, hex input, gradient controls, library/recents, and the eyedropper state
+/// machine. Created once by the panel; rendered by `StyleColorField`'s popover.
 pub(crate) struct ColorPickerView {
     /// Weak back-reference (the panel owns this view).
     panel: WeakEntity<StylingPanel>,
     kind: ColorKind,
     /// The one shared application library handle.
     library: Entity<ColorLibrary>,
-    /// Retained hex inputs (the panel's, shared with
-    /// its subscriptions/sync): solid + both stops.
+    /// Retained hex inputs (the panel's, shared with its subscriptions/sync): solid + both stops.
     solid_hex: Entity<InputState>,
     gradient_a_hex: Entity<InputState>,
     gradient_b_hex: Entity<InputState>,
-    /// Retained gradient-angle number input (`None` for
-    /// the solid-only shadow field).
+    /// Retained gradient-angle number input (`None` for the solid-only shadow field).
     angle_state: Option<Entity<InputState>>,
     hue: Entity<SliderState>,
     saturation: Entity<SliderState>,
     brightness: Entity<SliderState>,
     alpha: Entity<SliderState>,
-    /// RGB tab channel sliders (bytes 0-255; the square and
-    /// HSV tab own S/V and hue).
+    /// RGB tab channel sliders (bytes 0-255; the square and HSV tab own S/V and hue).
     red: Entity<SliderState>,
     green: Entity<SliderState>,
     blue: Entity<SliderState>,
     /// Active channel sub-tab (iced `ActiveTab`).
     channel_tab: ChannelTab,
-    /// Retained editable channel fields, indexed
-    /// `[R,G,B,A,H,S,V]` (iced's seven value inputs).
+    /// Retained editable channel fields, indexed `[R,G,B,A,H,S,V]` (iced's seven value inputs).
     channel_inputs: [Entity<InputState>; 7],
     active_stop: GradientStop,
-    /// Active gradient editor sub-tab (iced's
-    /// `GradientEditorTab`; Rect is the default).
+    /// Active gradient editor sub-tab (iced's `GradientEditorTab`; Rect is the default).
     gradient_editor: GradientEditorTab,
-    /// View-local positions of the two stop pins. The
-    /// styling model stores only the stop colors, so these
-    /// reset to the ends when a whole gradient is applied
-    /// (legacy parity: iced's app kept no offsets either).
+    /// View-local positions of the two stop pins. The styling model stores only the stop colors, so
+    /// these reset to the ends when a whole gradient is applied (legacy parity: iced's app kept no
+    /// offsets either).
     stop_offsets: [f32; 2],
-    /// Measured stop-bar bounds (written from prepaint,
-    /// read by the pin drag).
+    /// Measured stop-bar bounds (written from prepaint, read by the pin drag).
     gradient_bar_bounds: Option<Bounds<Pixels>>,
     /// The stop being dragged on the stop bar.
     dragging_stop: Option<GradientStop>,
-    /// The value captured when the popover opened: the
-    /// "Original" preview and the Reset target (iced's
-    /// `initial_picked` snapshot; never follows later
-    /// tab switches or live edits).
+    /// The value captured when the popover opened: the "Original" preview and the Reset target
+    /// (iced's `initial_picked` snapshot; never follows later tab switches or live edits).
     initial_value: Option<ColorValue>,
-    /// Measured S/V square bounds (written from prepaint,
-    /// read by the pointer handlers).
+    /// Measured S/V square bounds (written from prepaint, read by the pointer handlers).
     sv_bounds: Option<Bounds<Pixels>>,
     /// Whether a square drag is in progress.
     sv_dragging: bool,
-    /// Retained "new swatch set" name input (iced's inline
-    /// name prompt) and whether that prompt is open.
+    /// Retained "new swatch set" name input (iced's inline name prompt) and whether that prompt is
+    /// open.
     new_set_name: Entity<InputState>,
     naming_new_set: bool,
-    /// Whether the popover shows iced's Library page
-    /// (`[Color | Gradient | Library]` top tabs, SP-12)
-    /// instead of the color/gradient editor. The library and
-    /// recents are therefore not always expanded under the
-    /// editor.
+    /// Whether the popover shows iced's Library page (`[Color | Gradient | Library]` top tabs,
+    /// SP-12) instead of the color/gradient editor. The library and recents are therefore not
+    /// always expanded under the editor.
     showing_library: bool,
-    /// Retained scroll handle for the popover body (SP-12):
-    /// the 300px column caps at iced's dialog height (or the
-    /// window) and scrolls its content instead of clipping.
+    /// Retained scroll handle for the popover body (SP-12): the 300px column caps at iced's dialog
+    /// height (or the window) and scrolls its content instead of clipping.
     body_scroll: ScrollHandle,
     /// Eyedropper picking loop state (Windows).
     picking: bool,
-    /// True once the arming click has been released, so
-    /// the next press commits instead of the arm click.
+    /// True once the arming click has been released, so the next press commits instead of the arm
+    /// click.
     pick_armed: bool,
     pick_sample: Option<[u8; 4]>,
-    /// Latest magnifier frame while picking (SP-08); also
-    /// rendered when tests inject one without the platform
-    /// capture loop.
+    /// Latest magnifier frame while picking (SP-08); also rendered when tests inject one without
+    /// the platform capture loop.
     pick_lens: Option<PickLens>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl ColorPickerView {
-    /// Create the picker once: slider/channel states seeded
-    /// empty (the render-time drift guards sync them to the
-    /// edited color before first paint), subscriptions
-    /// wired to the panel setters.
+    /// Create the picker once: slider/channel states seeded empty (the render-time drift guards
+    /// sync them to the edited color before first paint), subscriptions wired to the panel setters.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         window: &mut Window,
@@ -1428,8 +1318,7 @@ impl ColorPickerView {
         }
     }
 
-    /// Run `apply` against the panel when it still
-    /// lives (it owns this view, so a dead weak handle
+    /// Run `apply` against the panel when it still lives (it owns this view, so a dead weak handle
     /// only happens during teardown).
     fn with_panel(
         &self,
@@ -1441,8 +1330,7 @@ impl ColorPickerView {
         }
     }
 
-    /// Record `picked` in the shared library recents
-    /// (deduped, persisted on change).
+    /// Record `picked` in the shared library recents (deduped, persisted on change).
     fn record_recent(&self, picked: PickedColor, cx: &mut App) {
         self.library.update(cx, |library, cx| {
             if library.record_recent(picked) {
@@ -1452,8 +1340,8 @@ impl ColorPickerView {
         });
     }
 
-    /// Open the inline "new swatch set" name prompt
-    /// (iced's "+" tab): clear and focus the retained input.
+    /// Open the inline "new swatch set" name prompt (iced's "+" tab): clear and focus the retained
+    /// input.
     fn begin_new_set(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.naming_new_set = true;
         let input = self.new_set_name.clone();
@@ -1465,9 +1353,8 @@ impl ColorPickerView {
         cx.notify();
     }
 
-    /// Create + select the named set. A blank name keeps the
-    /// prompt open (iced ignored the submission instead of
-    /// adding an unnamed tab).
+    /// Create + select the named set. A blank name keeps the prompt open (iced ignored the
+    /// submission instead of adding an unnamed tab).
     fn commit_new_set(&mut self, cx: &mut Context<Self>) {
         let name = self.new_set_name.read(cx).value().to_string();
         let added = self.library.update(cx, |library, cx| {
@@ -1491,8 +1378,7 @@ impl ColorPickerView {
         cx.notify();
     }
 
-    /// The rgba currently targeted by sliders/hex: the
-    /// solid, or the active gradient stop.
+    /// The rgba currently targeted by sliders/hex: the solid, or the active gradient stop.
     fn edited_rgba(&self, value: ColorValue) -> [u8; 4] {
         match value {
             ColorValue::Solid(rgba) => rgba,
@@ -1503,15 +1389,11 @@ impl ColorPickerView {
         }
     }
 
-    /// Sync the retained slider states to `rgba` when they
-    /// drift (external edits: hex typing, swatches,
-    /// selection loads). `set_value` emits no event, so
-    /// this cannot feedback into the change handlers; the
-    /// half-step epsilon keeps an active drag stable
-    /// (HSV round-trips land well inside it). Achromatic
-    /// colors report hue 0, so the hue keeps its last
-    /// remembered value instead of snapping the square to
-    /// red (iced keeps `state.hue` the same way).
+    /// Sync the retained slider states to `rgba` when they drift (external edits: hex typing,
+    /// swatches, selection loads). `set_value` emits no event, so this cannot feedback into the
+    /// change handlers; the half-step epsilon keeps an active drag stable (HSV round-trips land
+    /// well inside it). Achromatic colors report hue 0, so the hue keeps its last remembered value
+    /// instead of snapping the square to red (iced keeps `state.hue` the same way).
     fn sync_sliders(&self, window: &mut Window, cx: &mut App, rgba: [u8; 4]) {
         let (hue, saturation, value) = rgba_to_hsv(rgba);
         if saturation > 0.0 && value > 0.0 {
@@ -1538,19 +1420,17 @@ impl ColorPickerView {
         }
     }
 
-    /// Sync the seven retained channel fields to the edited
-    /// color (SP-05). Focused fields keep the user's
-    /// in-progress text, same as the hex/number editors.
+    /// Sync the seven retained channel fields to the edited color (SP-05). Focused fields keep the
+    /// user's in-progress text, same as the hex/number editors.
     fn sync_channel_texts(&self, window: &mut Window, cx: &mut App, rgba: [u8; 4]) {
         for (channel, state) in self.channel_inputs.iter().enumerate() {
             sync_input_text(state, channel_text(channel, rgba), window, cx);
         }
     }
 
-    /// Sync the retained hex/angle texts to `value` when
-    /// they drift (closed-field edits, swatches, selection
-    /// loads). Focused fields keep the user's in-progress
-    /// text; the closed pill has the same guard.
+    /// Sync the retained hex/angle texts to `value` when they drift (closed-field edits, swatches,
+    /// selection loads). Focused fields keep the user's in-progress text; the closed pill has the
+    /// same guard.
     fn sync_texts(&self, window: &mut Window, cx: &mut App, value: ColorValue) {
         match value {
             ColorValue::Solid(rgba) => {
@@ -1566,10 +1446,8 @@ impl ColorPickerView {
         }
     }
 
-    /// Apply one edited rgba to the slot the sliders/hex
-    /// target (solid, or the active gradient stop),
-    /// through the panel's hex setter so working-copy
-    /// semantics stay in one place.
+    /// Apply one edited rgba to the slot the sliders/hex target (solid, or the active gradient
+    /// stop), through the panel's hex setter so working-copy semantics stay in one place.
     fn apply_edited(&mut self, rgba: [u8; 4], cx: &mut Context<Self>) {
         let kind = self.kind;
         let stop = self.active_stop;
@@ -1584,10 +1462,8 @@ impl ColorPickerView {
         });
     }
 
-    /// Apply a whole picked value (library/recents
-    /// swatch, eyedropper commit in solid context):
-    /// solids turn the gradient off, gradients set both
-    /// stops (angle unchanged). Records a recent.
+    /// Apply a whole picked value (library/recents swatch, eyedropper commit in solid context):
+    /// solids turn the gradient off, gradients set both stops (angle unchanged). Records a recent.
     pub(crate) fn apply_picked_color(&mut self, picked: PickedColor, cx: &mut Context<Self>) {
         let kind = self.kind;
         self.with_panel(cx, |panel, cx| {
@@ -1618,12 +1494,9 @@ impl ColorPickerView {
         cx.notify();
     }
 
-    /// Popover open change: capture the pre-open value for
-    /// the "Original" preview and Reset (iced snapshots
-    /// `initial_picked` when the picker opens), and report
-    /// the field to the panel so the viewer gates its
-    /// gradient-angle pair on the open picker (VW-12,
-    /// legacy `style_picker`).
+    /// Popover open change: capture the pre-open value for the "Original" preview and Reset (iced
+    /// snapshots `initial_picked` when the picker opens), and report the field to the panel so the
+    /// viewer gates its gradient-angle pair on the open picker (VW-12, legacy `style_picker`).
     fn on_popover_open_change(&mut self, open: bool, cx: &mut Context<Self>) {
         if open {
             if let Some(panel) = self.panel.upgrade() {
@@ -1643,10 +1516,9 @@ impl ColorPickerView {
         cx.notify();
     }
 
-    /// Apply a whole value through the panel setters: the
-    /// gradient mode, both stop colors and the angle. Used
-    /// by Reset, which must restore the angle too (the
-    /// per-stop hex path cannot carry it).
+    /// Apply a whole value through the panel setters: the gradient mode, both stop colors and the
+    /// angle. Used by Reset, which must restore the angle too (the per-stop hex path cannot carry
+    /// it).
     fn apply_value(&mut self, value: ColorValue, cx: &mut Context<Self>) {
         let kind = self.kind;
         self.with_panel(cx, |panel, cx| {
@@ -1681,11 +1553,9 @@ impl ColorPickerView {
         self.dragging_stop = None;
     }
 
-    /// Iced parity (SP-04): the footer Reset button restores
-    /// the value the picker opened with. Live apply so the
-    /// comparison updates; the picker stays open and no
-    /// recent is recorded (iced's `reset_to_initial` +
-    /// `notify_changed`, then it selects the first stop).
+    /// Iced parity (SP-04): the footer Reset button restores the value the picker opened with. Live
+    /// apply so the comparison updates; the picker stays open and no recent is recorded (iced's
+    /// `reset_to_initial` + `notify_changed`, then it selects the first stop).
     fn reset_to_initial(&mut self, cx: &mut Context<Self>) {
         let Some(initial) = self.initial_value else {
             return;
@@ -1695,10 +1565,9 @@ impl ColorPickerView {
         cx.notify();
     }
 
-    /// Iced parity (SP-04): the footer OK button commits
-    /// the live value — record it as a recent; the caller
-    /// emits the dismissal. Every edit already landed in
-    /// the working copy, so OK itself changes no color.
+    /// Iced parity (SP-04): the footer OK button commits the live value — record it as a recent;
+    /// the caller emits the dismissal. Every edit already landed in the working copy, so OK itself
+    /// changes no color.
     fn commit(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.panel.upgrade() else {
             return;
@@ -1713,8 +1582,8 @@ impl ColorPickerView {
         self.record_recent(value.picked(), cx);
     }
 
-    /// The edited slot's current bytes (solid, or the
-    /// active gradient stop), or `None` without a panel.
+    /// The edited slot's current bytes (solid, or the active gradient stop), or `None` without a
+    /// panel.
     fn current_rgba(&self, cx: &App) -> Option<[u8; 4]> {
         let panel = self.panel.upgrade()?;
         let value = value_for_kind(self.kind, panel.read(cx).working_style());
@@ -1731,10 +1600,9 @@ impl ColorPickerView {
         alpha_pct_to_byte(self.alpha.read(cx).value().start())
     }
 
-    /// Live slider drag (SP-05): recompose from the slider
-    /// that moved — an RGB byte row writes that byte, the A
-    /// row writes the percent alpha, and the HSV rows keep
-    /// the existing HSVA composition.
+    /// Live slider drag (SP-05): recompose from the slider that moved — an RGB byte row writes that
+    /// byte, the A row writes the percent alpha, and the HSV rows keep the existing HSVA
+    /// composition.
     fn on_slider_change(&mut self, which: ChannelSlider, cx: &mut Context<Self>) {
         let Some(current) = self.current_rgba(cx) else {
             return;
@@ -1771,17 +1639,15 @@ impl ColorPickerView {
         self.apply_edited(rgba, cx);
     }
 
-    /// Slider commit (release/keyboard step): record
-    /// the settled color as a recent.
+    /// Slider commit (release/keyboard step): record the settled color as a recent.
     fn on_slider_release(&mut self, cx: &mut Context<Self>) {
         if let Some(rgba) = self.current_rgba(cx) {
             self.record_recent(PickedColor::Solid(rgba), cx);
         }
     }
 
-    /// One channel field edit (SP-05): parse the retained
-    /// text and apply the channel to the edited slot.
-    /// Non-numeric/incomplete text leaves the color alone.
+    /// One channel field edit (SP-05): parse the retained text and apply the channel to the edited
+    /// slot. Non-numeric/incomplete text leaves the color alone.
     fn on_channel_input(&mut self, channel: usize, text: &str, cx: &mut Context<Self>) {
         let Ok(parsed) = text.trim().parse::<f32>() else {
             return;
@@ -1804,9 +1670,8 @@ impl ColorPickerView {
         hsv_to_rgba(hue, saturation, value, self.alpha_slider_byte(cx))
     }
 
-    /// Saturation/value at a window point inside the square,
-    /// clamped to its edges (iced clamps the drag the same
-    /// way). `None` before the square's first measured frame.
+    /// Saturation/value at a window point inside the square, clamped to its edges (iced clamps the
+    /// drag the same way). `None` before the square's first measured frame.
     fn sv_point(&self, position: Point<Pixels>) -> Option<(f32, f32)> {
         let bounds = self.sv_bounds?;
         let width = f32::from(bounds.size.width).max(1.0);
@@ -1816,10 +1681,8 @@ impl ColorPickerView {
         Some((saturation.clamp(0.0, 1.0), value.clamp(0.0, 1.0)))
     }
 
-    /// Apply a saturation/value pair from the square: step
-    /// the retained slider states (the square now owns S/V
-    /// editing), then apply the composed color to the
-    /// edited slot.
+    /// Apply a saturation/value pair from the square: step the retained slider states (the square
+    /// now owns S/V editing), then apply the composed color to the edited slot.
     fn apply_sv(
         &mut self,
         saturation: f32,
@@ -1876,8 +1739,7 @@ impl ColorPickerView {
         }
     }
 
-    /// Square release: end the drag and record the settled
-    /// color as a recent (live drags never do).
+    /// Square release: end the drag and record the settled color as a recent (live drags never do).
     fn on_sv_mouse_up(
         &mut self,
         _event: &MouseUpEvent,
@@ -1892,10 +1754,8 @@ impl ColorPickerView {
         }
     }
 
-    /// Toggle solid/gradient mode (gradient-capable
-    /// fields only; shadows never reach here). The Color and
-    /// Gradient top tabs land here, so they also leave the
-    /// Library page (SP-12).
+    /// Toggle solid/gradient mode (gradient-capable fields only; shadows never reach here). The
+    /// Color and Gradient top tabs land here, so they also leave the Library page (SP-12).
     fn set_mode(&mut self, gradient: bool, cx: &mut Context<Self>) {
         let kind = self.kind;
         self.with_panel(cx, |panel, cx| {
@@ -1910,9 +1770,8 @@ impl ColorPickerView {
         cx.notify();
     }
 
-    /// Switch between the editor and iced's Library page
-    /// (SP-12). The body scroll resets so the new page opens
-    /// at its top.
+    /// Switch between the editor and iced's Library page (SP-12). The body scroll resets so the new
+    /// page opens at its top.
     fn show_library(&mut self, show: bool, cx: &mut Context<Self>) {
         if self.showing_library != show {
             self.showing_library = show;
@@ -1935,10 +1794,8 @@ impl ColorPickerView {
         cx.notify();
     }
 
-    /// One picking-loop tick (registered per frame from
-    /// render while picking): refresh the live sample,
-    /// arm after the arming click releases, and commit
-    /// on the next left-button press.
+    /// One picking-loop tick (registered per frame from render while picking): refresh the live
+    /// sample, arm after the arming click releases, and commit on the next left-button press.
     fn poll_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.picking {
             return;
@@ -1966,9 +1823,8 @@ impl ColorPickerView {
         cx.notify();
     }
 
-    /// Iced parity (SP-06): the stop bar with its two pins.
-    /// The strip is inset by half a pin width so the end
-    /// pins point at its edges (legacy `gradient_strip_rect`).
+    /// Iced parity (SP-06): the stop bar with its two pins. The strip is inset by half a pin width
+    /// so the end pins point at its edges (legacy `gradient_strip_rect`).
     fn gradient_stop_bar(
         &self,
         ix: usize,
@@ -2053,8 +1909,8 @@ impl ColorPickerView {
             .into_any_element()
     }
 
-    /// The pointer's position on the stop strip, clamped to
-    /// `0..=1` (legacy's `(x - strip.x) / strip.width`).
+    /// The pointer's position on the stop strip, clamped to `0..=1` (legacy's `(x - strip.x) /
+    /// strip.width`).
     fn gradient_bar_fraction(&self, position: Point<Pixels>) -> Option<f32> {
         let bounds = self.gradient_bar_bounds?;
         let width = f32::from(bounds.size.width) - GRADIENT_PIN_WIDTH;
@@ -2070,10 +1926,8 @@ impl ColorPickerView {
         set_gradient_stop_offset(&mut self.stop_offsets, stop, offset);
     }
 
-    /// Stop-bar press: select the nearest pin, jump it to
-    /// the click and start the drag (iced selects the
-    /// nearest stop and moves it when the click is on the
-    /// strip).
+    /// Stop-bar press: select the nearest pin, jump it to the click and start the drag (iced
+    /// selects the nearest stop and moves it when the click is on the strip).
     fn on_gradient_bar_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -2131,10 +1985,8 @@ impl ColorPickerView {
         }
     }
 
-    /// The four editable channel rows for one tab (SP-05 /
-    /// SP-06): RGB(A) for the solid RGB tab and the
-    /// gradient RGBA tab, HSV(A) for the solid HSV tab and
-    /// the gradient HSV tab.
+    /// The four editable channel rows for one tab (SP-05 / SP-06): RGB(A) for the solid RGB tab and
+    /// the gradient RGBA tab, HSV(A) for the solid HSV tab and the gradient HSV tab.
     fn channel_rows(
         &self,
         rows: &[usize; 4],
@@ -2897,10 +2749,8 @@ impl Render for ColorPickerView {
     }
 }
 
-/// The retained editors the closed field renders for one
-/// `ColorKind` (issue SP-01): inline RGB hex, inline alpha
-/// percent, and a separate inline gradient angle (None for
-/// solid-only shadows).
+/// The retained editors the closed field renders for one `ColorKind` (issue SP-01): inline RGB hex,
+/// inline alpha percent, and a separate inline gradient angle (None for solid-only shadows).
 #[derive(Clone)]
 pub(crate) struct ColorFieldStates {
     pub(crate) hex: Entity<InputState>,
@@ -2908,10 +2758,8 @@ pub(crate) struct ColorFieldStates {
     pub(crate) angle: Option<Entity<InputState>>,
 }
 
-/// Drift guard for a retained text state: rewrite it only
-/// when the value actually differs and the field is not
-/// being edited (an external apply must not move the
-/// caret mid-typing).
+/// Drift guard for a retained text state: rewrite it only when the value actually differs and the
+/// field is not being edited (an external apply must not move the caret mid-typing).
 fn sync_input_text(state: &Entity<InputState>, text: String, window: &mut Window, cx: &mut App) {
     if state.read(cx).focus_handle(cx).is_focused(window) {
         return;
@@ -2921,8 +2769,8 @@ fn sync_input_text(state: &Entity<InputState>, text: String, window: &mut Window
     }
 }
 
-/// One wheel notch in edit units: `step` normally,
-/// `large` with Shift (legacy alpha 1/10 and angle 1/15).
+/// One wheel notch in edit units: `step` normally, `large` with Shift (legacy alpha 1/10 and angle
+/// 1/15).
 fn wheel_step(event: &ScrollEvent, window: &Window, step: f32, large: f32) -> Option<f32> {
     let y = f32::from(event.delta.pixel_delta(window.line_height()).y);
     if !y.is_finite() || y == 0.0 {
@@ -2932,9 +2780,8 @@ fn wheel_step(event: &ScrollEvent, window: &Window, step: f32, large: f32) -> Op
     Some(if y > 0.0 { magnitude } else { -magnitude })
 }
 
-/// Step `kind`'s solid alpha by `delta` whole percent
-/// points through the panel setter, then re-sync the
-/// retained percent text.
+/// Step `kind`'s solid alpha by `delta` whole percent points through the panel setter, then re-sync
+/// the retained percent text.
 fn step_color_alpha(
     panel: &Entity<StylingPanel>,
     state: &Entity<InputState>,
@@ -2967,8 +2814,8 @@ fn step_color_alpha(
     panel.update(cx, |panel, cx| panel.set_color_alpha(kind, next, cx));
 }
 
-/// Wrap-step `kind`'s gradient angle through the panel
-/// setter, then re-sync the retained angle text.
+/// Wrap-step `kind`'s gradient angle through the panel setter, then re-sync the retained angle
+/// text.
 fn step_color_angle(
     panel: &Entity<StylingPanel>,
     state: &Entity<InputState>,
@@ -3000,14 +2847,11 @@ fn step_color_angle(
     });
 }
 
-/// Closed color field: the Iced-style pill itself is the
-/// editor (issue SP-01) — swatch button opens the full
-/// picker popover, while the inline RGB hex, alpha percent
-/// and gradient angle stay editable in place with
-/// wheel/Shift-wheel and arrow stepping. Value-like
-/// (`RenderOnce`): the caller passes the current value
-/// snapshot, the panel handle (retained states + setters),
-/// and the picker entity created once by the panel.
+/// Closed color field: the Iced-style pill itself is the editor (issue SP-01) — swatch button opens
+/// the full picker popover, while the inline RGB hex, alpha percent and gradient angle stay
+/// editable in place with wheel/Shift-wheel and arrow stepping. Value-like (`RenderOnce`): the
+/// caller passes the current value snapshot, the panel handle (retained states + setters), and the
+/// picker entity created once by the panel.
 #[derive(IntoElement)]
 pub(crate) struct StyleColorField {
     kind: ColorKind,
@@ -3499,9 +3343,8 @@ mod tests {
         draw(vcx);
     }
 
-    /// Acceptance: solid + gradient applies land in the
-    /// working copy (and record recents), and slider
-    /// edits retarget the active gradient stop.
+    /// Acceptance: solid + gradient applies land in the working copy (and record recents), and
+    /// slider edits retarget the active gradient stop.
     #[gpui_kit::test]
     fn picker_applies_solid_gradient_and_slider_edits(cx: &mut TestAppContext) {
         let (model, entry) = model_with_one_entry(cx);
@@ -3563,10 +3406,8 @@ mod tests {
         assert_eq!(working.gradient_b, [0, 0, 255, 255]);
     }
 
-    /// Visual: the closed field draws, and clicking it opens the
-    /// picker popover on iced's Color tab. The library and recents
-    /// live behind the Library top tab (SP-12), not under the
-    /// editor.
+    /// Visual: the closed field draws, and clicking it opens the picker popover on iced's Color
+    /// tab. The library and recents live behind the Library top tab (SP-12), not under the editor.
     #[gpui_kit::test]
     fn field_opens_picker_popover_on_color_tab(cx: &mut TestAppContext) {
         let (model, entry) = model_with_one_entry(cx);
@@ -3611,10 +3452,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (SP-12): the shared library and recents are the
-    /// iced Library top tab instead of always-expanded sections,
-    /// and the 300px picker body caps its height and scrolls its
-    /// content instead of clipping against the window/dock.
+    /// Acceptance (SP-12): the shared library and recents are the iced Library top tab instead of
+    /// always-expanded sections, and the 300px picker body caps its height and scrolls its content
+    /// instead of clipping against the window/dock.
     #[gpui_kit::test]
     fn picker_library_is_tabbed_and_body_scrolls(cx: &mut TestAppContext) {
         let (model, entry) = model_with_one_entry(cx);
@@ -3688,11 +3528,9 @@ mod tests {
         assert!(vcx.debug_bounds("color-picker-library-0").is_none());
     }
 
-    /// Acceptance (SP-03): the library's set tabs manage named
-    /// sets as iced did — "+" opens an inline name prompt that
-    /// creates and selects the set, every tab carries a close
-    /// mark once another set exists, and the last set cannot be
-    /// removed.
+    /// Acceptance (SP-03): the library's set tabs manage named sets as iced did — "+" opens an
+    /// inline name prompt that creates and selects the set, every tab carries a close mark once
+    /// another set exists, and the last set cannot be removed.
     #[gpui_kit::test]
     fn library_tabs_add_and_remove_named_sets(cx: &mut TestAppContext) {
         let (model, entry) = model_with_one_entry(cx);
@@ -3790,10 +3628,8 @@ mod tests {
         );
     }
 
-    /// Acceptance (SP-04): the picker footer draws the
-    /// Original/New comparison, Reset restores the pre-open
-    /// value without closing, and OK records the live value
-    /// and dismisses the popover.
+    /// Acceptance (SP-04): the picker footer draws the Original/New comparison, Reset restores the
+    /// pre-open value without closing, and OK records the live value and dismisses the popover.
     #[gpui_kit::test]
     fn picker_footer_previews_reset_and_ok(cx: &mut TestAppContext) {
         let (model, entry) = model_with_one_entry(cx);
@@ -3889,11 +3725,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (SP-07): every surface that can show a
-    /// semi-transparent color keeps iced's transparency
-    /// checkerboard under it - the picker's Original/New
-    /// previews, the library and recents swatches, and the
-    /// preset strip tiles.
+    /// Acceptance (SP-07): every surface that can show a semi-transparent color keeps iced's
+    /// transparency checkerboard under it - the picker's Original/New previews, the library and
+    /// recents swatches, and the preset strip tiles.
     #[gpui_kit::test]
     fn checkerboards_back_swatches_previews_and_presets(cx: &mut TestAppContext) {
         let (model, entry) = model_with_one_entry(cx);
@@ -3958,10 +3792,8 @@ mod tests {
         }
     }
 
-    /// Acceptance (SP-08): the eyedropper keeps the pipette
-    /// button and, while picking, draws iced's magnifier
-    /// lens - a 13x13 px grid, the crosshair ring and the
-    /// hex pill.
+    /// Acceptance (SP-08): the eyedropper keeps the pipette button and, while picking, draws iced's
+    /// magnifier lens - a 13x13 px grid, the crosshair ring and the hex pill.
     #[gpui_kit::test]
     fn eyedropper_draws_pipette_and_magnifier_lens(cx: &mut TestAppContext) {
         let (model, entry) = model_with_one_entry(cx);
@@ -4064,9 +3896,8 @@ mod tests {
         );
     }
 
-    /// Acceptance (SP-02): the picker draws iced's 149px
-    /// S/V square plus colored hue/alpha tracks, and pointer
-    /// input on the square and strips edits the working color.
+    /// Acceptance (SP-02): the picker draws iced's 149px S/V square plus colored hue/alpha tracks,
+    /// and pointer input on the square and strips edits the working color.
     #[gpui_kit::test]
     fn picker_draws_sv_square_and_colored_tracks(cx: &mut TestAppContext) {
         let (model, entry) = model_with_one_entry(cx);
@@ -4161,10 +3992,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (SP-05): the picker draws iced's RGB/HSV
-    /// channel tabs with four editable value fields each;
-    /// typing a channel (and dragging its track) edits the
-    /// working color, and alpha reads/edits as a percent.
+    /// Acceptance (SP-05): the picker draws iced's RGB/HSV channel tabs with four editable value
+    /// fields each; typing a channel (and dragging its track) edits the working color, and alpha
+    /// reads/edits as a percent.
     #[gpui_kit::test]
     fn picker_channel_tabs_edit_values(cx: &mut TestAppContext) {
         let (model, entry) = model_with_one_entry(cx);
@@ -4287,11 +4117,9 @@ mod tests {
         assert_eq!(texts[2], "100", "value reads as a percent");
     }
 
-    /// Acceptance (SP-06): gradient mode draws iced's stop
-    /// bar with two draggable pins and Rect/HSV/RGBA editor
-    /// tabs. Dragging a pin sets its offset, selecting a
-    /// pin retargets the hex/sliders, and the preview is one
-    /// continuous angle-aware fill.
+    /// Acceptance (SP-06): gradient mode draws iced's stop bar with two draggable pins and
+    /// Rect/HSV/RGBA editor tabs. Dragging a pin sets its offset, selecting a pin retargets the
+    /// hex/sliders, and the preview is one continuous angle-aware fill.
     #[gpui_kit::test]
     fn picker_gradient_pins_and_editor_tabs(cx: &mut TestAppContext) {
         let (model, entry) = model_with_one_entry(cx);
@@ -4425,10 +4253,8 @@ mod tests {
         assert!(vcx.debug_bounds("color-picker-hue-track-0").is_some());
     }
 
-    /// Acceptance (SP-01): the closed pill itself edits hex,
-    /// alpha and gradient angle — typing, arrow stepping and
-    /// wheel stepping land in the working copy without
-    /// opening the picker.
+    /// Acceptance (SP-01): the closed pill itself edits hex, alpha and gradient angle — typing,
+    /// arrow stepping and wheel stepping land in the working copy without opening the picker.
     #[gpui_kit::test]
     fn closed_field_edits_hex_alpha_and_angle_inline(cx: &mut TestAppContext) {
         let (model, entry) = model_with_one_entry(cx);

@@ -1,71 +1,60 @@
-//! Retained text inputs and pure validation for the New Project
-//! dialog (issue #106, plan section 8.4).
+//! Retained text inputs and pure validation for the New Project dialog (issue
+//! #106, plan section 8.4).
 //!
-//! The two InputState entities (name and source path) are created
-//! exactly once, in NewProjectInputs::new, and owned by
-//! super::dialog::NewProjectDialog for its whole lifetime. The
-//! dialog's Render only reads those handles, so re-renders never
-//! reset typed text (the legacy stringly-typed intents collapsed
-//! into this one retained shape; plan section 8.4). The original
-//! language is not a text input: NP-05 restores the legacy pill row
-//! in super::language, selected on the dialog entity.
+//! The two InputState entities (name and source path) are created exactly once, in
+//! NewProjectInputs::new, and owned by super::dialog::NewProjectDialog for its whole lifetime. The
+//! dialog's Render only reads those handles, so re-renders never reset typed text (the legacy
+//! stringly-typed intents collapsed into this one retained shape; plan section 8.4). The original
+//! language is not a text input: NP-05 restores the legacy pill row in super::language, selected on
+//! the dialog entity.
 //!
-//! Validation lives here as a pure function over the field values
-//! plus the two caller-supplied lists (existing project names for
-//! the duplicate check, candidate source images for the
-//! unsupported-image check). Field errors are per-field so the
-//! dialog can show each message under its own control and block
-//! submit until every field passes.
+//! Validation lives here as a pure function over the field values plus the two caller-supplied
+//! lists (existing project names for the duplicate check, candidate source images for the
+//! unsupported-image check). Field errors are per-field so the dialog can show each message under
+//! its own control and block submit until every field passes.
 //!
 //! Boundaries owned by later issues, deliberately not built here:
 //!
 //! - Image/folder/paste intake (#107) fills the candidate image
-//!   list via NewProjectDialog::set_image_paths and validates a
-//!   pasted file-vs-folder path itself; this module only checks
-//!   the typed path is present and every candidate image has a
-//!   supported extension.
+//! list via NewProjectDialog::set_image_paths and validates a pasted file-vs-folder path itself;
+//! this module only checks the typed path is present and every candidate image has a supported
+//! extension.
 //! - Series assignment (#108) lives in super::series: the
-//!   picker entity owns the combobox selection and the inline
-//!   create-series input, and the create request reads its
-//!   pending selection normalized through the unified settings
-//!   series service (easyscanlate_settings::series), never
-//!   through local trimming rules (issue #100). This module
-//!   therefore has no series input.
+//! picker entity owns the combobox selection and the inline create-series input, and the create
+//! request reads its pending selection normalized through the unified settings series service
+//! (easyscanlate_settings::series), never through local trimming rules (issue #100). This module
+//! therefore has no series input.
 
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::input::InputState;
 use gpui_kit::{App, AppContext as _, Entity, SharedString, Window};
 
-/// Original languages offered by the legacy dialog
-/// (ui/src/new_project.rs: the Korean/Japanese/Chinese pills,
-/// default Korean). NP-05 renders them as the legacy pill row
+/// Original languages offered by the legacy dialog (ui/src/new_project.rs: the
+/// Korean/Japanese/Chinese pills, default Korean). NP-05 renders them as the legacy pill row
 /// (super::language) and stores the selected one on the dialog.
 pub(crate) const SUPPORTED_LANGUAGES: [&str; 3] = ["Korean", "Japanese", "Chinese"];
 
 /// Default selected language (legacy default).
 pub(crate) const DEFAULT_LANGUAGE: &str = "Korean";
 
-/// Supported source-image extensions, lower-case without the dot.
-/// Mirrors IMAGE_FILTERS in the legacy UI (ui/src/layout.rs);
-/// the GPUI binary cannot depend on the Iced UI crate, so the
-/// list is restated here with that parity note.
+/// Supported source-image extensions, lower-case without the dot. Mirrors IMAGE_FILTERS in the
+/// legacy UI (ui/src/layout.rs); the GPUI binary cannot depend on the Iced UI crate, so the list is
+/// restated here with that parity note.
 pub(crate) const SUPPORTED_IMAGE_EXTENSIONS: [&str; 8] =
     ["png", "jpg", "jpeg", "gif", "bmp", "webp", "tiff", "avif"];
 
-/// The retained text inputs of the New Project dialog, created
-/// once in NewProjectInputs::new. (The original language is the
-/// pill row in super::language; series assignment is the picker
-/// entity in super::series, issue #108.)
+/// The retained text inputs of the New Project dialog, created once in NewProjectInputs::new. (The
+/// original language is the pill row in super::language; series assignment is the picker entity in
+/// super::series, issue #108.)
 pub(crate) struct NewProjectInputs {
     name: Entity<InputState>,
     path: Entity<InputState>,
 }
 
 impl NewProjectInputs {
-    /// Create the two input states once. Callers retain this
-    /// struct on the dialog entity; rendering must never call
-    /// this again.
+    /// Create the two input states once. Callers retain this struct on the dialog entity; rendering
+    /// must never call this again.
     pub(crate) fn new(window: &mut Window, cx: &mut App) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Project name..."));
         let path = cx.new(|cx| InputState::new(window, cx).placeholder("Image or folder path"));
@@ -77,14 +66,13 @@ impl NewProjectInputs {
         &self.name
     }
 
-    /// Source-path input handle (typed image/folder path; the
-    /// pickers that fill candidate images land in #107).
+    /// Source-path input handle (typed image/folder path; the pickers that fill candidate images
+    /// land in #107).
     pub(crate) fn path(&self) -> &Entity<InputState> {
         &self.path
     }
 
-    /// Current project-name text (untrimmed; validation and
-    /// request building trim it).
+    /// Current project-name text (untrimmed; validation and request building trim it).
     pub(crate) fn name_value(&self, cx: &App) -> SharedString {
         self.name.read(cx).value()
     }
@@ -95,8 +83,8 @@ impl NewProjectInputs {
     }
 }
 
-/// One form field of the dialog, for field-specific errors and
-/// focus targeting after a failed submit.
+/// One form field of the dialog, for field-specific errors and focus targeting after a failed
+/// submit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NewProjectField {
     Name,
@@ -107,10 +95,9 @@ pub(crate) enum NewProjectField {
     Images,
 }
 
-/// Field-specific validation messages. None per field means the
-/// field passed (or has not been validated yet); the dialog only
-/// populates these on a submit attempt, then keeps them current
-/// as the user edits.
+/// Field-specific validation messages. None per field means the field passed (or has not been
+/// validated yet); the dialog only populates these on a submit attempt, then keeps them current as
+/// the user edits.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct NewProjectFieldErrors {
     pub(crate) name: Option<SharedString>,
@@ -144,8 +131,8 @@ impl NewProjectFieldErrors {
         }
     }
 
-    /// Clear one field's error. Returns whether an error was
-    /// actually cleared (so callers notify only on a real change).
+    /// Clear one field's error. Returns whether an error was actually cleared (so callers notify
+    /// only on a real change).
     pub(crate) fn clear(&mut self, field: NewProjectField) -> bool {
         let slot = match field {
             NewProjectField::Name => &mut self.name,
@@ -158,8 +145,7 @@ impl NewProjectFieldErrors {
         slot.take().is_some()
     }
 
-    /// Set one field's error (None clears it). Returns whether
-    /// the stored error changed.
+    /// Set one field's error (None clears it). Returns whether the stored error changed.
     pub(crate) fn set(&mut self, field: NewProjectField, error: Option<SharedString>) -> bool {
         let slot = match field {
             NewProjectField::Name => &mut self.name,
@@ -174,8 +160,7 @@ impl NewProjectFieldErrors {
         changed
     }
 
-    /// First field (in tab order) carrying an error, for focus
-    /// targeting after a blocked submit.
+    /// First field (in tab order) carrying an error, for focus targeting after a blocked submit.
     pub(crate) fn first_error_field(&self) -> Option<NewProjectField> {
         [
             NewProjectField::Name,
@@ -190,9 +175,8 @@ impl NewProjectFieldErrors {
     }
 }
 
-/// Canonical casing of a supported original language, matched
-/// case-insensitively after trimming (legacy parity: the pills
-/// only ever produced these three spellings).
+/// Canonical casing of a supported original language, matched case-insensitively after trimming
+/// (legacy parity: the pills only ever produced these three spellings).
 pub(crate) fn canonical_language(value: &str) -> Option<&'static str> {
     let trimmed = value.trim();
     SUPPORTED_LANGUAGES
@@ -200,9 +184,8 @@ pub(crate) fn canonical_language(value: &str) -> Option<&'static str> {
         .find(|lang| lang.eq_ignore_ascii_case(trimmed))
 }
 
-/// Whether path names a supported image by extension
-/// (case-insensitive). Files without an extension are not
-/// supported images.
+/// Whether path names a supported image by extension (case-insensitive). Files without an extension
+/// are not supported images.
 pub(crate) fn is_supported_image_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -216,21 +199,18 @@ pub(crate) fn is_supported_image_path(path: &Path) -> bool {
 /// Pure validation of the whole form.
 ///
 /// - name: required (after trimming) and not a duplicate of an
-///   existing project name (trimmed, case-insensitive compare:
-///   project names become file stems on case-insensitive
-///   filesystems).
+/// existing project name (trimmed, case-insensitive compare: project names become file stems on
+/// case-insensitive filesystems).
 /// - path: a typed source path is required unless candidate
-///   images were supplied by intake (#107 pickers fill
-///   image_paths without typing a path).
+/// images were supplied by intake (#107 pickers fill image_paths without typing a path).
 /// - destination: a chosen .mmtl save path is required (NP-01:
-///   Iced gated Create until "Save to" had a location).
+/// Iced gated Create until "Save to" had a location).
 /// - language: required and one of SUPPORTED_LANGUAGES.
 /// - images: every candidate image must have a supported
-///   extension; the first offender is named.
+/// extension; the first offender is named.
 /// - series: never an error here -- the picker in super::series
-///   (#108) owns series conflicts and invalid names; a blank
-///   selection means standalone and any other selection is
-///   normalized by the settings series service.
+/// (#108) owns series conflicts and invalid names; a blank selection means standalone and any other
+/// selection is normalized by the settings series service.
 pub(crate) fn validate_new_project(
     name: &str,
     path: &str,

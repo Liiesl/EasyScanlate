@@ -1,93 +1,69 @@
 //! Inpaint settings tab (issue #113, plan section 8.5).
 //!
-//! The real fields behind the #110 stub: two cards ported
-//! from the legacy Inpaint tab in ui/src/settings.rs
-//! ('inpaint_tab_filtered' / 'inpaint_cards', the duplicate
-//! full-feature variants):
+//! The real fields behind the #110 stub: two cards ported from the legacy Inpaint tab in
+//! ui/src/settings.rs ('inpaint_tab_filtered' / 'inpaint_cards', the duplicate full-feature
+//! variants):
 //!
 //! - Auto-Inpaint: 'auto_inpaint' (Switch, immediate
-//!   effect) and 'auto_inpaint_model' (Select). The legacy
-//!   'Mixed (bg-aware)' option only exists while
-//!   'auto_style_detect' is on; with it off, Mixed is
-//!   excluded from the list, a stored Mixed displays as
-//!   Telea, and the two legacy warning lines show. The
-//!   stored value is never rewritten by display fallback
-//!   (legacy parity; the engine resolves Mixed itself).
+//! effect) and 'auto_inpaint_model' (Select). The legacy 'Mixed (bg-aware)' option only exists
+//! while 'auto_style_detect' is on; with it off, Mixed is excluded from the list, a stored Mixed
+//! displays as Telea, and the two legacy warning lines show. The stored value is never rewritten by
+//! display fallback (legacy parity; the engine resolves Mixed itself).
 //! - Inpaint (Manual): 'inpaint_backend' (Select) and
-//!   'inpaint_radius' (NumberInput). Radius only applies
-//!   to Telea/Harmonic, so the input is disabled for the
-//!   other backends (legacy always showed it enabled with
-//!   an "Ignored by..." helper; the GPUI tab greys it out
-//!   instead -- the backend-specific show/hide of the issue
-//!   acceptance).
+//! 'inpaint_radius' (NumberInput). Radius only applies to Telea/Harmonic, so the input is disabled
+//! for the other backends (legacy always showed it enabled with an "Ignored by..." helper; the GPUI
+//! tab greys it out instead -- the backend-specific show/hide of the issue acceptance).
 //!
-//! Parity checklist against ui/src/settings.rs (inpaint
-//! section) and the settings crate (settings/src/lib.rs):
+//! Parity checklist against ui/src/settings.rs (inpaint section) and the settings crate
+//! (settings/src/lib.rs):
 //!
 //! - 'auto_inpaint: bool' (default true) -- Switch. Yes.
 //! - 'auto_inpaint_model: AutoInpaintModel' (default
-//!   Mixed) -- Select over Telea/Harmonic/LaMa/AOT/Mixed
-//!   with the auto_style_detect gate above. Yes.
+//! Mixed) -- Select over Telea/Harmonic/LaMa/AOT/Mixed with the auto_style_detect gate above. Yes.
 //! - 'inpaint_backend: InpaintBackend' (default Harmonic)
 //!   -- Select over Harmonic/Telea/LaMa/AOT/ShiftMap in
-//!   legacy pick-list order. Yes.
+//! legacy pick-list order. Yes.
 //! - 'inpaint_radius: String' (default "5") -- NumberInput
-//!   committed on blur/Enter. Yes.
+//! committed on blur/Enter. Yes.
 //! - 'auto_style_detect: bool' is read (never written
-//!   here) only to gate Mixed, exactly as the legacy card
-//!   reads it; its own control belongs to the OCR/General
-//!   tab issues.
+//! here) only to gate Mixed, exactly as the legacy card reads it; its own control belongs to the
+//! OCR/General tab issues.
 //! - Issue scope words "workers", "patch size", and "mask
-//!   expansion" have no settings backing: the settings
-//!   crate contains no inpaint worker/patch/mask fields
-//!   and the legacy tab has none either (verified by
-//!   search). Sample radius is the patch-size analog and
-//!   is ported above; nothing else exists to port, and no
-//!   inpaint execution or model download lives here (out
-//!   of scope per the issue).
+//! expansion" have no settings backing: the settings crate contains no inpaint worker/patch/mask
+//! fields and the legacy tab has none either (verified by search). Sample radius is the patch-size
+//! analog and is ported above; nothing else exists to port, and no inpaint execution or model
+//! download lives here (out of scope per the issue).
 //! - Feature gates: the legacy cards have styling/
-//!   inpaint/segment cfg variants with a "not available in
-//!   this build" placeholder. The GPUI binary has no such
-//!   per-subsystem features (crates/app/Cargo.toml), and
-//!   the settings fields are unconditional in the settings
-//!   crate, so this tab always renders the full variant.
+//! inpaint/segment cfg variants with a "not available in this build" placeholder. The GPUI binary
+//! has no such per-subsystem features (crates/app/Cargo.toml), and the settings fields are
+//! unconditional in the settings crate, so this tab always renders the full variant.
 //!
-//! Validation matches the legacy parsers: radius is parsed
-//! at use as 'parse::<i32>().unwrap_or(5).max(1)'
-//! (src/app/inpaint.rs, src/app/queue.rs), so commit
-//! canonicalizes through the same parse -- a valid integer
-//! clamps to >= 1 and anything else becomes "5". Legacy
-//! persisted the raw string on every keystroke; here the
-//! canonical value commits on blur/Enter (half-typed text
-//! is never persisted mid-edit).
+//! Validation matches the legacy parsers: radius is parsed at use as
+//! 'parse::<i32>().unwrap_or(5).max(1)' (src/app/inpaint.rs, src/app/queue.rs), so commit
+//! canonicalizes through the same parse -- a valid integer clamps to
+//! >= 1 and anything else becomes "5". Legacy persisted the raw string on every
+//! keystroke; here the canonical value commits on blur/Enter (half-typed text is never persisted
+//! mid-edit).
 //!
-//! Ownership (ADR-0001 D7, plan section 8.5): this is a
-//! retained entity, not the #110 RenderOnce stub -- the
-//! two SelectStates and the radius InputState are created
-//! once in 'new' and survive re-renders. SettingsView
-//! owns the one handle. Values live in the shell-owned
-//! Entity<SettingsState>; every write goes through
-//! 'SettingsState::update' (the #102 write path; adopting the
-//! shared `write_settings` helper is still pending): one call persists once, notifies
-//! the entity once, and emits Changed once. This tab
-//! subscribes to Changed and syncs its controls from the
-//! settings snapshot (skipping the radius input while it
-//! is focused, so external sync never clobbers typing).
+//! Ownership (ADR-0001 D7, plan section 8.5): this is a retained entity, not the #110 RenderOnce
+//! stub -- the two SelectStates and the radius InputState are created once in 'new' and survive
+//! re-renders. SettingsView owns the one handle. Values live in the shell-owned
+//! Entity<SettingsState>; every write goes through 'SettingsState::update' (the #102 write path;
+//! adopting the shared `write_settings` helper is still pending): one call persists once, notifies
+//! the entity once, and emits Changed once. This tab subscribes to Changed and syncs its controls
+//! from the settings snapshot (skipping the radius input while it is focused, so external sync
+//! never clobbers typing).
 //!
-//! Visual parity ST-17 (#370): the two Mixed warnings are the
-//! legacy amber settings-card lines (`settings_warning`, rgb(240,
-//! 200, 80)), not `danger` red. The first warning sits inline in
-//! the model row after the picker and only while auto-inpaint is
-//! on; the second is its own line below. The picker's item list is
-//! rebuilt whenever the auto style detection gate changes, even
-//! when the committed selection happens to stay the same, so a
-//! stale list can never hide or offer Mixed after the gate flips.
+//! Visual parity ST-17 (#370): the two Mixed warnings are the legacy amber settings-card lines
+//! (`settings_warning`, rgb(240, 200, 80)), not `danger` red. The first warning sits inline in the
+//! model row after the picker and only while auto-inpaint is on; the second is its own line below.
+//! The picker's item list is rebuilt whenever the auto style detection gate changes, even when the
+//! committed selection happens to stay the same, so a stale list can never hide or offer Mixed
+//! after the gate flips.
 //!
-//! The #110 'InpaintTabStub' below is retained only so
-//! tabs::render_stub_by_id stays uniform for the modules
-//! that are still stubs; it constructs nothing and reads
-//! nothing. SettingsView renders this entity directly for
-//! the Inpaint tab.
+//! The #110 'InpaintTabStub' below is retained only so tabs::render_stub_by_id stays uniform for
+//! the modules that are still stubs; it constructs nothing and reads nothing. SettingsView renders
+//! this entity directly for the Inpaint tab.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
@@ -133,11 +109,10 @@ const AUTO_MODEL_LABEL: &str = "Auto inpaint model";
 const AUTO_HELPER: &str = "Solid backgrounds keep their color, gradients are filled with Harmonic, and artwork with LaMa. The Mixed option needs auto style detection switched on.";
 /// Auto card footer helper (legacy wording).
 const AUTO_RUNS_HELPER: &str = "Runs once after OCR finishes, as long as the toggles above are on.";
-/// Legacy warning shown when auto-inpaint is on, the
-/// stored model is Mixed, and style detection is off.
+/// Legacy warning shown when auto-inpaint is on, the stored model is Mixed, and style detection is
+/// off.
 const MIXED_WARNING_INLINE: &str = "Mixed isn't available yet \u{2014} using Harmonic instead.";
-/// Legacy warning shown whenever the stored model is
-/// Mixed while style detection is off.
+/// Legacy warning shown whenever the stored model is Mixed while style detection is off.
 const MIXED_WARNING_HINT: &str = "Choose Telea, Harmonic, LaMa or AOT while auto style detection is off \u{2014} Mixed falls back to Harmonic on its own.";
 /// Manual card heading (legacy wording).
 const MANUAL_CARD_TITLE: &str = "Inpaint (Manual)";
@@ -155,38 +130,32 @@ const BACKEND_HELPERS: [&str; 5] = [
 ];
 /// 'inpaint_radius' row label (legacy wording).
 const RADIUS_LABEL: &str = "Sample radius";
-/// Radius helper (legacy wording; also explains the
-/// disabled state for non-Telea/Harmonic backends).
+/// Radius helper (legacy wording; also explains the disabled state for non-Telea/Harmonic
+/// backends).
 const RADIUS_HELPER: &str = "How many pixels around the mask Telea and Harmonic sample. Larger values smooth more but soften the image. Ignored by LaMa, AOT and ShiftMap.";
 
-/// Legacy radius parse, verbatim: the value inpainting
-/// uses is 'parse::<i32>().unwrap_or(5).max(1)' wherever
-/// the stored string is consumed (src/app/inpaint.rs).
-/// No upper clamp exists in the legacy parsers.
+/// Legacy radius parse, verbatim: the value inpainting uses is 'parse::<i32>().unwrap_or(5).max(1)'
+/// wherever the stored string is consumed (src/app/inpaint.rs). No upper clamp exists in the legacy
+/// parsers.
 fn parse_radius(text: &str) -> i32 {
     text.parse::<i32>().unwrap_or(5).max(1)
 }
 
-/// Canonical stored form of a radius edit: the legacy
-/// parse above, stringified. Committing canonicalizes
-/// what the user typed (NumberInput already restricts
-/// typing to numeric text; the parse keeps the stored
-/// value inside the legacy-consumed domain).
+/// Canonical stored form of a radius edit: the legacy parse above, stringified. Committing
+/// canonicalizes what the user typed (NumberInput already restricts typing to numeric text; the
+/// parse keeps the stored value inside the legacy-consumed domain).
 fn canonical_radius(text: &str) -> String {
     parse_radius(text).to_string()
 }
 
-/// Whether the sample radius applies to 'backend'. Only
-/// Telea and Harmonic sample around the mask; LaMa, AOT
-/// and ShiftMap ignore it (legacy helper text), so the
-/// GPUI control is disabled for them.
+/// Whether the sample radius applies to 'backend'. Only Telea and Harmonic sample around the mask;
+/// LaMa, AOT and ShiftMap ignore it (legacy helper text), so the GPUI control is disabled for them.
 fn radius_applies(backend: InpaintBackend) -> bool {
     matches!(backend, InpaintBackend::Telea | InpaintBackend::Harmonic)
 }
 
-/// Auto models offered in the picker. Legacy parity: the
-/// full list (including Mixed) only while auto style
-/// detection is on; without it, Mixed is not offered.
+/// Auto models offered in the picker. Legacy parity: the full list (including Mixed) only while
+/// auto style detection is on; without it, Mixed is not offered.
 fn available_auto_models(auto_style_detect: bool) -> Vec<AutoModelOption> {
     let mut models = vec![
         AutoModelOption(AutoInpaintModel::Telea),
@@ -200,10 +169,9 @@ fn available_auto_models(auto_style_detect: bool) -> Vec<AutoModelOption> {
     models
 }
 
-/// The model the picker displays for a stored value:
-/// legacy falls back to Telea when the stored model is
-/// Mixed but Mixed is unavailable (style detection off).
-/// Display only -- the stored value is left untouched.
+/// The model the picker displays for a stored value: legacy falls back to Telea when the stored
+/// model is Mixed but Mixed is unavailable (style detection off). Display only -- the stored value
+/// is left untouched.
 fn effective_auto_model(model: AutoInpaintModel, auto_style_detect: bool) -> AutoInpaintModel {
     if model == AutoInpaintModel::Mixed && !auto_style_detect {
         AutoInpaintModel::Telea
@@ -212,9 +180,8 @@ fn effective_auto_model(model: AutoInpaintModel, auto_style_detect: bool) -> Aut
     }
 }
 
-/// One manual-backend dropdown option. Wrapper type so
-/// the settings enum can satisfy the kit item trait
-/// locally (orphan rule; SeriesOption precedent).
+/// One manual-backend dropdown option. Wrapper type so the settings enum can satisfy the kit item
+/// trait locally (orphan rule; SeriesOption precedent).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BackendOption(InpaintBackend);
 
@@ -257,8 +224,8 @@ fn backend_options() -> Vec<BackendOption> {
     ]
 }
 
-/// Field descriptors owned by this tab, in render order
-/// (auto card, then manual card -- legacy order).
+/// Field descriptors owned by this tab, in render order (auto card, then manual card -- legacy
+/// order).
 pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
     FieldDescriptor {
         id: "auto_inpaint",
@@ -315,32 +282,28 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
     },
 ];
 
-/// Retained Inpaint tab entity: the backend and
-/// auto-model SelectStates plus the radius InputState,
-/// created once in 'new'. Owned by SettingsView (one
-/// handle, created with the shell); rendering reads the
-/// settings snapshot and these retained controls only.
+/// Retained Inpaint tab entity: the backend and auto-model SelectStates plus the radius InputState,
+/// created once in 'new'. Owned by SettingsView (one handle, created with the shell); rendering
+/// reads the settings snapshot and these retained controls only.
 pub(crate) struct InpaintTab {
     settings: Entity<SettingsState>,
-    /// Global-search filter (#355); `None` renders both
-    /// cards, `Some(query)` only the matching card.
+    /// Global-search filter (#355); `None` renders both cards, `Some(query)` only the matching
+    /// card.
     search_filter: Option<String>,
     backend_select: Entity<SelectState<Vec<BackendOption>>>,
     auto_model_select: Entity<SelectState<Vec<AutoModelOption>>>,
-    /// The options last handed to the auto-model picker. Compared
-    /// on every settings sync so a change to the auto style
-    /// detection gate rebuilds the list even when the committed
-    /// selection stays the same (ST-17).
+    /// The options last handed to the auto-model picker. Compared on every settings sync so a
+    /// change to the auto style detection gate rebuilds the list even when the committed selection
+    /// stays the same (ST-17).
     synced_auto_models: Vec<AutoModelOption>,
     radius_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl InpaintTab {
-    /// Create the tab once from the shell-owned settings
-    /// entity. Initial control values come from the
-    /// current settings snapshot; later external changes
-    /// arrive through the Changed subscription.
+    /// Create the tab once from the shell-owned settings entity. Initial control values come from
+    /// the current settings snapshot; later external changes arrive through the Changed
+    /// subscription.
     pub(crate) fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -438,15 +401,14 @@ impl InpaintTab {
         }
     }
 
-    /// Apply the global-search filter (#355) before a render.
-    /// Notify-free by design: the owning SettingsView renders
-    /// this entity in the same frame.
+    /// Apply the global-search filter (#355) before a render. Notify-free by design: the owning
+    /// SettingsView renders this entity in the same frame.
     pub(crate) fn set_search_filter(&mut self, query: Option<String>) {
         self.search_filter = query;
     }
 
-    /// Whether at least one of `ids` survives the active
-    /// search filter; without one every card stays visible.
+    /// Whether at least one of `ids` survives the active search filter; without one every card
+    /// stays visible.
     fn search_matches(&self, ids: &[&str]) -> bool {
         match &self.search_filter {
             Some(query) => any_field_matches(ids, query),
@@ -466,9 +428,8 @@ impl InpaintTab {
         &self.auto_model_select
     }
 
-    /// The auto-model options the picker currently holds. Lets the
-    /// ST-17 sync test observe the list itself, not just the
-    /// committed selection.
+    /// The auto-model options the picker currently holds. Lets the ST-17 sync test observe the list
+    /// itself, not just the committed selection.
     #[cfg(test)]
     pub(crate) fn auto_model_options(&self) -> &[AutoModelOption] {
         &self.synced_auto_models
@@ -480,11 +441,9 @@ impl InpaintTab {
         &self.radius_input
     }
 
-    /// Write through the settings entity: one update
-    /// call persists once and notifies once. On failure
-    /// the entity value is unchanged (SettingsState
-    /// contract), so re-sync the controls to the stored
-    /// values instead of showing an unsaved pick.
+    /// Write through the settings entity: one update call persists once and notifies once. On
+    /// failure the entity value is unchanged (SettingsState contract), so re-sync the controls to
+    /// the stored values instead of showing an unsaved pick.
     fn write_settings(
         &mut self,
         window: &mut Window,
@@ -498,8 +457,7 @@ impl InpaintTab {
         }
     }
 
-    /// Switch handler: persist 'auto_inpaint'. A
-    /// no-change request (already the stored value) does
+    /// Switch handler: persist 'auto_inpaint'. A no-change request (already the stored value) does
     /// not persist or notify.
     pub(crate) fn set_auto_inpaint(
         &mut self,
@@ -526,8 +484,7 @@ impl InpaintTab {
         self.write_settings(window, cx, |settings| settings.inpaint_backend = backend);
     }
 
-    /// Auto-model select handler: persist
-    /// 'auto_inpaint_model' exactly as picked.
+    /// Auto-model select handler: persist 'auto_inpaint_model' exactly as picked.
     pub(crate) fn select_auto_model(
         &mut self,
         model: AutoInpaintModel,
@@ -540,10 +497,9 @@ impl InpaintTab {
         self.write_settings(window, cx, |settings| settings.auto_inpaint_model = model);
     }
 
-    /// Radius commit (blur/Enter): canonicalize through
-    /// the legacy parse and persist if the stored value
-    /// changes; the input text is reset to the canonical
-    /// form. Inapplicable backends never commit.
+    /// Radius commit (blur/Enter): canonicalize through the legacy parse and persist if the stored
+    /// value changes; the input text is reset to the canonical form. Inapplicable backends never
+    /// commit.
     pub(crate) fn commit_radius(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let backend = self.settings.read(cx).settings().inpaint_backend;
         if !radius_applies(backend) {
@@ -561,12 +517,9 @@ impl InpaintTab {
         }
     }
 
-    /// Rebuild control values from the settings
-    /// snapshot. Programmatic Select/Input sets emit no
-    /// Confirm/commit events, so this cannot loop into
-    /// writes. The radius text is left alone while the
-    /// input is focused (mid-edit text wins; blur will
-    /// commit it).
+    /// Rebuild control values from the settings snapshot. Programmatic Select/Input sets emit no
+    /// Confirm/commit events, so this cannot loop into writes. The radius text is left alone while
+    /// the input is focused (mid-edit text wins; blur will commit it).
     fn sync_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (backend, model, auto_style, radius) = {
             let snapshot = self.settings.read(cx).settings();
@@ -747,10 +700,9 @@ impl Render for InpaintTab {
     }
 }
 
-/// Value-like stub retained for the tabs::render_stub_by_id
-/// dispatch seam (see module docs). SettingsView renders
-/// the InpaintTab entity directly; this stub constructs
-/// no retained state and reads no settings.
+/// Value-like stub retained for the tabs::render_stub_by_id dispatch seam (see module docs).
+/// SettingsView renders the InpaintTab entity directly; this stub constructs no retained state and
+/// reads no settings.
 #[derive(IntoElement)]
 pub(crate) struct InpaintTabStub;
 
@@ -1060,11 +1012,10 @@ mod tests {
         assert_eq!(synced.2, "3");
     }
 
-    /// ST-17 (#370): the picker's item list follows the auto style
-    /// detection gate even when the committed model does not change.
-    /// Previously the list was only replaced alongside a selection
-    /// change, so Mixed could stay hidden after the gate turned on
-    /// (or stay offered after it turned off).
+    /// ST-17 (#370): the picker's item list follows the auto style detection gate even when the
+    /// committed model does not change. Previously the list was only replaced alongside a selection
+    /// change, so Mixed could stay hidden after the gate turned on (or stay offered after it turned
+    /// off).
     #[gpui_kit::test]
     fn auto_style_gate_rebuilds_the_model_list_without_a_selection_change(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
@@ -1159,11 +1110,9 @@ mod tests {
         );
     }
 
-    /// ST-17 (#370): the two Mixed warnings are the legacy amber
-    /// lines -- the first inline beside the picker while
-    /// auto-inpaint is on, the second on its own line -- and the
-    /// restored cards keep their header icon/title/subtitle and the
-    /// manual item separator.
+    /// ST-17 (#370): the two Mixed warnings are the legacy amber lines -- the first inline beside
+    /// the picker while auto-inpaint is on, the second on its own line -- and the restored cards
+    /// keep their header icon/title/subtitle and the manual item separator.
     #[gpui_kit::test]
     fn mixed_warnings_are_inline_and_cards_keep_their_chrome(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);

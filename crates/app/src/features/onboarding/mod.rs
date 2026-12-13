@@ -1,37 +1,25 @@
-//! Onboarding feature (plan section 3.2: module-first inside the
-//! GPUI binary until a crate boundary pays off): the retained
-//! onboarding wizard entity (issue #118, plan section 8.5).
+//! Onboarding feature (plan section 3.2: module-first inside the GPUI binary until a crate boundary
+//! pays off): the retained onboarding wizard entity (issue #118, plan section 8.5).
 //!
-//! `OnboardingView` is the real view behind the shell gate
-//! (shell/mod.rs maps incomplete onboarding to it): a blocking
-//! state machine - welcome, models, preferences, translation,
-//! done - rendered with a display-only `Stepper` (navigation
-//! goes through the Back/Next row so the models gate cannot be
-//! skipped by clicking a step), model rows with `Progress`,
-//! and the shared connect form body reused from Settings.
-//! Step bodies live in steps.rs, the pure step/preference
-//! rules in state.rs, and the per-model download state and
-//! producer-thread bridge in downloads.rs.
+//! `OnboardingView` is the real view behind the shell gate (shell/mod.rs maps incomplete onboarding
+//! to it): a blocking state machine - welcome, models, preferences, translation, done - rendered
+//! with a display-only `Stepper` (navigation goes through the Back/Next row so the models gate
+//! cannot be skipped by clicking a step), model rows with `Progress`, and the shared connect form
+//! body reused from Settings. Step bodies live in steps.rs, the pure step/preference rules in
+//! state.rs, and the per-model download state and producer-thread bridge in downloads.rs.
 //!
-//! Completion semantics: preference and connection writes
-//! persist immediately through the shell-owned
-//! `Entity<SettingsState>` write-through store. The completion
-//! flag itself is persisted ONLY by Finish on the Done step,
-//! after re-validating that every mandatory model is present
-//! (legacy parity); it then emits `OnboardingEvent::Completed`
-//! so the shell re-renders and its per-render gate read sees
-//! the stored flag flip and unblocks Home. The translation
-//! step's Skip advances to Done without connecting (and
-//! without completing). The models step cannot be advanced
+//! Completion semantics: preference and connection writes persist immediately through the
+//! shell-owned `Entity<SettingsState>` write-through store. The completion flag itself is persisted
+//! ONLY by Finish on the Done step, after re-validating that every mandatory model is present
+//! (legacy parity); it then emits `OnboardingEvent::Completed` so the shell re-renders and its
+//! per-render gate read sees the stored flag flip and unblocks Home. The translation step's Skip
+//! advances to Done without connecting (and without completing). The models step cannot be advanced
 //! past until all mandatory downloads are Done.
 //!
-//! Focus: tracked handles for the nav/download/provider
-//! buttons are created once in `new`; step changes focus the
-//! primary nav button, selecting a provider focuses the first
-//! connect field, and a successful connect or form cancel
-//! returns focus to the primary nav button / invoking row
-//! button (guide: coding-guides focus section). Nothing
-//! requests focus from render.
+//! Focus: tracked handles for the nav/download/provider buttons are created once in `new`; step
+//! changes focus the primary nav button, selecting a provider focuses the first connect field, and
+//! a successful connect or form cancel returns focus to the primary nav button / invoking row
+//! button (guide: coding-guides focus section). Nothing requests focus from render.
 
 use std::collections::BTreeMap;
 
@@ -61,8 +49,7 @@ pub(crate) mod steps;
 use downloads::ModelDownloads;
 use state::{AutoPreference, OnboardingStep, mark_completed, next_font_size};
 
-/// Debug selector / element id of the primary nav button
-/// (Get started / Next / Finish per step).
+/// Debug selector / element id of the primary nav button (Get started / Next / Finish per step).
 pub(crate) const NEXT_SELECTOR: &str = "onboarding-next";
 /// Debug selector / element id of the Back button.
 pub(crate) const BACK_SELECTOR: &str = "onboarding-back";
@@ -73,35 +60,33 @@ pub(crate) const CARD_SELECTOR: &str = "onboarding-card";
 /// Debug selector / element id of the scrollable step body.
 pub(crate) const STEP_BODY_SELECTOR: &str = "onboarding-step-body";
 
-/// Wizard card width: the legacy wizard card is a fixed 560px
-/// wide (ui/src/onboarding.rs:1209-1221).
+/// Wizard card width: the legacy wizard card is a fixed 560px wide
+/// (ui/src/onboarding.rs:1209-1221).
 const WIZARD_WIDTH: gpui_kit::Pixels = px(560.);
 /// Wizard card height; the step body scrolls inside.
 const WIZARD_HEIGHT: gpui_kit::Pixels = px(520.);
-/// Wizard card corner radius: the legacy card uses 12, not the
-/// kit theme radius (6).
+/// Wizard card corner radius: the legacy card uses 12, not the kit theme radius (6).
 const WIZARD_RADIUS: f32 = 12.0;
 
-/// Semantic events emitted by the wizard. The shell subscribes
-/// to `Completed` to re-render through its gate.
+/// Semantic events emitted by the wizard. The shell subscribes to `Completed` to re-render through
+/// its gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OnboardingEvent {
-    /// Finish persisted the completion flag; the shell gate
-    /// now unblocks (its read flips on the next frame).
+    /// Finish persisted the completion flag; the shell gate now unblocks (its read flips on the
+    /// next frame).
     Completed,
 }
 
-/// Retained onboarding wizard entity. Constructed once by the
-/// shell with the shared settings/session handles; hosted by
-/// the shell gate while onboarding is incomplete (shell/mod.rs
-/// dispatch). The connect inputs and every focus handle are
-/// created once here and never rebuilt by render.
+/// Retained onboarding wizard entity. Constructed once by the shell with the shared
+/// settings/session handles; hosted by the shell gate while onboarding is incomplete (shell/mod.rs
+/// dispatch). The connect inputs and every focus handle are created once here and never rebuilt by
+/// render.
 pub(crate) struct OnboardingView {
-    /// The one shell-owned settings entity (ADR-0001 D7):
-    /// preference/completion/connect writes persist through it.
+    /// The one shell-owned settings entity (ADR-0001 D7): preference/completion/connect writes
+    /// persist through it.
     settings: Entity<SettingsState>,
-    /// The one shared translation-session entity (#99):
-    /// connect validation/storage and provider partitioning.
+    /// The one shared translation-session entity (#99): connect validation/storage and provider
+    /// partitioning.
     session: Entity<TranslationSession>,
     /// Current wizard step (state.rs machine).
     step: OnboardingStep,
@@ -129,12 +114,10 @@ pub(crate) struct OnboardingView {
 impl EventEmitter<OnboardingEvent> for OnboardingView {}
 
 impl OnboardingView {
-    /// Create the wizard exactly once: retained connect inputs
-    /// (masked key, created like the Connect dialog's), input
-    /// subscriptions (edit clears the inline error, Enter
-    /// submits - ConnectDialog precedent), settings/session
-    /// observation, one tracked focus handle per nav/provider
-    /// button, and the model rows snapshot from disk.
+    /// Create the wizard exactly once: retained connect inputs (masked key, created like the
+    /// Connect dialog's), input subscriptions (edit clears the inline error, Enter submits -
+    /// ConnectDialog precedent), settings/session observation, one tracked focus handle per
+    /// nav/provider button, and the model rows snapshot from disk.
     pub(crate) fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -228,13 +211,11 @@ impl OnboardingView {
         self.step
     }
 
-    /// Restart the wizard at Welcome for the Setup Wizard replay
-    /// card (ST-13; legacy \`handle_replay\` builds a fresh
-    /// \`OnboardingState\`): drop the previous run's step, inline
-    /// errors, expanded connect form and download state, and
-    /// re-snapshot the model rows from disk. The card resets the
-    /// stored completion flag first, so the shell gate hosts this
-    /// entity again; nothing here writes settings.
+    /// Restart the wizard at Welcome for the Setup Wizard replay card (ST-13; legacy
+    /// \`handle_replay\` builds a fresh \`OnboardingState\`): drop the previous run's step, inline
+    /// errors, expanded connect form and download state, and re-snapshot the model rows from disk.
+    /// The card resets the stored completion flag first, so the shell gate hosts this entity again;
+    /// nothing here writes settings.
     pub(crate) fn restart(&mut self, cx: &mut Context<Self>) {
         self.step = OnboardingStep::Welcome;
         self.error = None;
@@ -281,10 +262,9 @@ impl OnboardingView {
         self.connect_error.as_ref()
     }
 
-    /// Persist one settings mutation through the write-through
-    /// store (ConnectDialog/ManageModels precedent). Persist
-    /// failures are ignored: the in-memory session mutation
-    /// that preceded the call stays the picker truth.
+    /// Persist one settings mutation through the write-through store (ConnectDialog/ManageModels
+    /// precedent). Persist failures are ignored: the in-memory session mutation that preceded the
+    /// call stays the picker truth.
     fn persist_settings(
         &self,
         cx: &mut Context<Self>,
@@ -305,9 +285,8 @@ impl OnboardingView {
         self.focus_selector(NEXT_SELECTOR, window, cx);
     }
 
-    /// Advance the wizard. The Done step finishes instead
-    /// (see `finish`). The models step blocks with the legacy
-    /// error line until every mandatory model is Done.
+    /// Advance the wizard. The Done step finishes instead (see `finish`). The models step blocks
+    /// with the legacy error line until every mandatory model is Done.
     pub(crate) fn go_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.step == OnboardingStep::Done {
             self.finish(window, cx);
@@ -335,9 +314,8 @@ impl OnboardingView {
         self.focus_next(window, cx);
     }
 
-    /// Skip the translation step: dismiss any expanded form
-    /// and advance to Done. Does not connect and does not
-    /// persist completion (Finish on Done does that).
+    /// Skip the translation step: dismiss any expanded form and advance to Done. Does not connect
+    /// and does not persist completion (Finish on Done does that).
     pub(crate) fn skip_translation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.step != OnboardingStep::Translation {
             return;
@@ -350,11 +328,9 @@ impl OnboardingView {
         self.focus_next(window, cx);
     }
 
-    /// Finish from the Done step: re-validate downloads, then
-    /// persist completion (flag + current version) through the
-    /// settings entity and emit `OnboardingEvent::Completed`.
-    /// A validation failure keeps the flag unset and shows the
-    /// legacy error inline.
+    /// Finish from the Done step: re-validate downloads, then persist completion (flag + current
+    /// version) through the settings entity and emit `OnboardingEvent::Completed`. A validation
+    /// failure keeps the flag unset and shows the legacy error inline.
     pub(crate) fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.downloads.is_all_done() {
             self.error = Some(SharedString::from("Cannot finish: models still missing"));
@@ -401,13 +377,11 @@ impl OnboardingView {
         cx.notify();
     }
 
-    /// Start (or retry) one model's download: a producer
-    /// thread plus an owned consumer task polling its channel
-    /// on a timer (downloads.rs bridge). In tests the thread
-    /// is not spawned (the row still enters Downloading so
-    /// cancel/state tests stay deterministic - the Connect
-    /// refresh cfg(test) precedent); in no-models builds the
-    /// row fails unavailable instead (legacy stub parity).
+    /// Start (or retry) one model's download: a producer thread plus an owned consumer task polling
+    /// its channel on a timer (downloads.rs bridge). In tests the thread is not spawned (the row
+    /// still enters Downloading so cancel/state tests stay deterministic - the Connect refresh
+    /// cfg(test) precedent); in no-models builds the row fails unavailable instead (legacy stub
+    /// parity).
     pub(crate) fn start_download(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some((generation, flag)) = self.downloads.begin_download(id) else {
             return;
@@ -493,19 +467,17 @@ impl OnboardingView {
         }
     }
 
-    /// Cancel one in-flight download (producer flag +
-    /// generation bump + consumer task drop in downloads.rs).
+    /// Cancel one in-flight download (producer flag + generation bump + consumer task drop in
+    /// downloads.rs).
     pub(crate) fn cancel_download(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.downloads.cancel(id) {
             cx.notify();
         }
     }
 
-    /// Expand the inline connect form for 'provider_id': seed
-    /// the retained inputs from the persisted connection
-    /// (ConnectDialog::prepare parity: local providers start
-    /// with a blank key), clear any inline error, and focus
-    /// the first field. Selecting another provider reseeds.
+    /// Expand the inline connect form for 'provider_id': seed the retained inputs from the
+    /// persisted connection (ConnectDialog::prepare parity: local providers start with a blank
+    /// key), clear any inline error, and focus the first field. Selecting another provider reseeds.
     pub(crate) fn select_provider(
         &mut self,
         provider_id: &str,
@@ -554,9 +526,8 @@ impl OnboardingView {
         first_field.read(cx).focus_handle(cx).focus(window, cx);
     }
 
-    /// Collapse the inline form without connecting, returning
-    /// focus to the invoking row button (or the nav button
-    /// when the invoking row no longer applies).
+    /// Collapse the inline form without connecting, returning focus to the invoking row button (or
+    /// the nav button when the invoking row no longer applies).
     pub(crate) fn cancel_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let provider_id = self.connect_provider.take();
         self.connect_error = None;
@@ -580,13 +551,11 @@ impl OnboardingView {
         }
     }
 
-    /// Disconnect one provider from the wizard row: remove it
-    /// from the session (which reselects its fallback) and from
-    /// the persisted connections, clearing 'last_provider' when
-    /// it pointed at this provider (legacy TranslateDisconnect /
-    /// Translation settings tab parity). Returns whether a
-    /// connection was removed; a disconnected row falls back to
-    /// the Available section with a Connect button.
+    /// Disconnect one provider from the wizard row: remove it from the session (which reselects its
+    /// fallback) and from the persisted connections, clearing 'last_provider' when it pointed at
+    /// this provider (legacy TranslateDisconnect / Translation settings tab parity). Returns
+    /// whether a connection was removed; a disconnected row falls back to the Available section
+    /// with a Connect button.
     pub(crate) fn disconnect_provider(
         &mut self,
         provider_id: &str,
@@ -612,13 +581,10 @@ impl OnboardingView {
         true
     }
 
-    /// Submit the inline form through the shared seam:
-    /// `build_connection` shapes the payload, the session
-    /// validates and stores it, the settings mirror persists
-    /// it (plus last_provider), the session model refresh
-    /// kicks, and the retained key field clears. Validation
-    /// failures stay inline and write nothing (ConnectDialog
-    /// precedent, minus the dialog close).
+    /// Submit the inline form through the shared seam: `build_connection` shapes the payload, the
+    /// session validates and stores it, the settings mirror persists it (plus last_provider), the
+    /// session model refresh kicks, and the retained key field clears. Validation failures stay
+    /// inline and write nothing (ConnectDialog precedent, minus the dialog close).
     pub(crate) fn submit_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(provider_id) = self.connect_provider.clone() else {
             self.connect_error = Some(SharedString::from("Choose a provider first."));
@@ -710,10 +676,9 @@ impl OnboardingView {
     }
 }
 
-/// Display-only Stepper items, one per wizard step in
-/// `OnboardingStep::ALL` order. `OnboardingStep::label` is the
-/// single owner of the step names so the Stepper cannot drift
-/// from the state machine's wording (P8 dead-code audit).
+/// Display-only Stepper items, one per wizard step in `OnboardingStep::ALL` order.
+/// `OnboardingStep::label` is the single owner of the step names so the Stepper cannot drift from
+/// the state machine's wording (P8 dead-code audit).
 fn stepper_items() -> [StepperItem; OnboardingStep::ALL.len()] {
     OnboardingStep::ALL.map(|step| StepperItem::new().child(step.label()))
 }
@@ -843,18 +808,16 @@ mod tests {
         }
     }
 
-    /// Acceptance: the Stepper owns exactly one item per wizard
-    /// step, so its labels and order cannot drift from the
-    /// `OnboardingStep::ALL` state machine.
+    /// Acceptance: the Stepper owns exactly one item per wizard step, so its labels and order
+    /// cannot drift from the `OnboardingStep::ALL` state machine.
     #[test]
     fn stepper_has_one_item_per_step() {
         assert_eq!(stepper_items().len(), OnboardingStep::ALL.len());
     }
 
-    /// Acceptance (ON-03, #349): the wizard card keeps the legacy
-    /// 560x520 fixed surface (ui/src/onboarding.rs:1211-1212),
-    /// centered with the page's 16px padding (ui/src/onboarding.rs:1235),
-    /// so it reads as a panel over the aurora instead of a surface
+    /// Acceptance (ON-03, #349): the wizard card keeps the legacy 560x520 fixed surface
+    /// (ui/src/onboarding.rs:1211-1212), centered with the page's 16px padding
+    /// (ui/src/onboarding.rs:1235), so it reads as a panel over the aurora instead of a surface
     /// that blends into the page background.
     #[gpui_kit::test]
     fn wizard_card_keeps_legacy_size_and_centering(cx: &mut TestAppContext) {
@@ -888,12 +851,10 @@ mod tests {
         );
     }
 
-    /// Acceptance (ON-04, #350): the wizard keeps the legacy inner
-    /// cards - 6% white fill, 8% white 1px border, radius 8, and the
-    /// legacy padding - around the welcome benefits, every model
-    /// row, Appearance/Automation, the translation sections plus
-    /// Tip, and Next steps; translation section headings keep their
-    /// full-width 8% rule (ui/src/onboarding.rs:22-33,44-54,
+    /// Acceptance (ON-04, #350): the wizard keeps the legacy inner cards - 6% white fill, 8% white
+    /// 1px border, radius 8, and the legacy padding - around the welcome benefits, every model row,
+    /// Appearance/Automation, the translation sections plus Tip, and Next steps; translation
+    /// section headings keep their full-width 8% rule (ui/src/onboarding.rs:22-33,44-54,
     /// 566-571,686-691,800-801,856-861,985-1113,1038-1044).
     #[gpui_kit::test]
     fn inner_cards_and_section_rules_match_legacy(cx: &mut TestAppContext) {
@@ -1097,14 +1058,11 @@ mod tests {
         );
     }
 
-    /// Acceptance (ON-05, #352): the wizard keeps the legacy icons
-    /// instead of text bullets and plain headings - the 28px accent
-    /// Sparkles on welcome/done, the 14px accent Download/Palette/
-    /// Languages benefits, the Palette/Sparkles card titles, the
-    /// PlugZap/Star/Globe section icons, the muted 12px Info status,
-    /// and the Check/RefreshCw footer status icons
-    /// (ui/src/onboarding.rs:474,549,557-565,706,720,734,784,830,
-    /// 962,1010,1046,1101).
+    /// Acceptance (ON-05, #352): the wizard keeps the legacy icons instead of text bullets and
+    /// plain headings - the 28px accent Sparkles on welcome/done, the 14px accent Download/Palette/
+    /// Languages benefits, the Palette/Sparkles card titles, the PlugZap/Star/Globe section icons,
+    /// the muted 12px Info status, and the Check/RefreshCw footer status icons
+    /// (ui/src/onboarding.rs:474,549,557-565,706,720,734,784,830, 962,1010,1046,1101).
     #[gpui_kit::test]
     fn wizard_icons_match_legacy(cx: &mut TestAppContext) {
         use gpui_kit::{ScrollDelta, ScrollEvent, point};
@@ -1121,9 +1079,8 @@ mod tests {
             section_icon_selector,
         };
 
-        /// Assert the selector's drawn box is the legacy design size
-        /// resolved through the window rem (Iced scale::s(x) = x/12
-        /// of the UI font size).
+        /// Assert the selector's drawn box is the legacy design size resolved through the window
+        /// rem (Iced scale::s(x) = x/12 of the UI font size).
         fn assert_icon_sized(vcx: &mut VisualTestContext, selector: &'static str, expected: f32) {
             let bounds = vcx
                 .debug_bounds(selector)
@@ -1282,9 +1239,8 @@ mod tests {
         assert_icon_sized(vcx, DONE_SPARKLES_SELECTOR, icon_px(28.0));
     }
 
-    /// Acceptance: the flow walks welcome -> models (gated) ->
-    /// preferences -> translation (skippable) -> done, matching
-    /// the Iced wizard, and Finish persists the completion
+    /// Acceptance: the flow walks welcome -> models (gated) -> preferences -> translation
+    /// (skippable) -> done, matching the Iced wizard, and Finish persists the completion
     /// flag/version the shell gate reads.
     #[gpui_kit::test]
     fn full_flow_gates_models_and_finish_persists_completion(cx: &mut TestAppContext) {
@@ -1366,8 +1322,7 @@ mod tests {
         restore_store(original);
     }
 
-    /// Finish validation: with models missing it must not
-    /// persist completion (legacy parity).
+    /// Finish validation: with models missing it must not persist completion (legacy parity).
     #[gpui_kit::test]
     fn finish_without_models_does_not_complete(cx: &mut TestAppContext) {
         let original = easyscanlate_settings::get(|s| s.clone());
@@ -1384,8 +1339,8 @@ mod tests {
         restore_store(original);
     }
 
-    /// Acceptance: preferences write through the settings
-    /// entity (theme flip, clamped font steps, automation).
+    /// Acceptance: preferences write through the settings entity (theme flip, clamped font steps,
+    /// automation).
     #[gpui_kit::test]
     fn preferences_write_through_settings(cx: &mut TestAppContext) {
         let original = easyscanlate_settings::get(|s| s.clone());
@@ -1415,10 +1370,9 @@ mod tests {
         restore_store(original);
     }
 
-    /// Acceptance: the translation step reuses the shared
-    /// connect seam - a valid submit stores the connection in
-    /// both the session and the settings mirror; an invalid
-    /// one stays inline and writes nothing.
+    /// Acceptance: the translation step reuses the shared connect seam - a valid submit stores the
+    /// connection in both the session and the settings mirror; an invalid one stays inline and
+    /// writes nothing.
     #[gpui_kit::test]
     fn translation_step_connects_through_shared_seam(cx: &mut TestAppContext) {
         let original = easyscanlate_settings::get(|s| s.clone());
@@ -1473,9 +1427,9 @@ mod tests {
         restore_store(original);
     }
 
-    /// Download state transitions through the view surface:
-    /// begin -> progress -> cancel -> retry (no producer
-    /// thread in tests; rows are driven deterministically).
+    /// Download state transitions through the view surface: begin -> progress
+    /// -> cancel -> retry (no producer thread in tests; rows are driven
+    /// deterministically).
     #[gpui_kit::test]
     fn download_lifecycle_cancel_and_retry(cx: &mut TestAppContext) {
         let original = easyscanlate_settings::get(|s| s.clone());
@@ -1511,9 +1465,8 @@ mod tests {
         restore_store(original);
     }
 
-    /// ST-13: replay restarts the wizard at Welcome and drops the
-    /// previous run's errors, expanded connect form and download
-    /// rows, re-snapshotting from disk like a fresh wizard.
+    /// ST-13: replay restarts the wizard at Welcome and drops the previous run's errors, expanded
+    /// connect form and download rows, re-snapshotting from disk like a fresh wizard.
     #[gpui_kit::test]
     fn restart_returns_the_wizard_to_a_fresh_welcome_run(cx: &mut TestAppContext) {
         let (view, _session, _settings, vcx) = mount_view(cx);
@@ -1548,12 +1501,10 @@ mod tests {
         );
     }
 
-    /// Acceptance (ON-06, #353): the translation rows keep the
-    /// legacy controls - a 6px status dot, Disconnect on a
-    /// connected row, Close in place of the row action while the
-    /// inline form is expanded, and the accent "Recommended"
-    /// chip - and Close collapses instead of reseeding
-    /// (ui/src/onboarding.rs:252-292,437-451).
+    /// Acceptance (ON-06, #353): the translation rows keep the legacy controls
+    /// - a 6px status dot, Disconnect on a connected row, Close in place of the
+    /// row action while the inline form is expanded, and the accent "Recommended" chip - and Close
+    /// collapses instead of reseeding (ui/src/onboarding.rs:252-292,437-451).
     #[gpui_kit::test]
     fn translation_rows_keep_legacy_controls(cx: &mut TestAppContext) {
         use gpui_kit::{ScrollDelta, ScrollEvent, point};
@@ -1693,12 +1644,10 @@ mod tests {
         restore_store(original);
     }
 
-    /// Acceptance (ON-07, #354): a failed download row keeps the
-    /// legacy danger tint on its progress bar, while every other
-    /// state keeps the accent bar (ui/src/onboarding.rs:647-670).
-    /// Failure resets the fraction to 0 in both toolkits, so the
-    /// kit Progress paints the tone through the track it derives
-    /// from the same bar color.
+    /// Acceptance (ON-07, #354): a failed download row keeps the legacy danger tint on its progress
+    /// bar, while every other state keeps the accent bar (ui/src/onboarding.rs:647-670). Failure
+    /// resets the fraction to 0 in both toolkits, so the kit Progress paints the tone through the
+    /// track it derives from the same bar color.
     #[gpui_kit::test]
     fn failed_download_row_tints_its_progress_bar(cx: &mut TestAppContext) {
         use gpui_kit::Background;
@@ -1706,9 +1655,8 @@ mod tests {
 
         use super::steps::download_progress_selector;
 
-        /// The topmost non-transparent fill painted at a debug
-        /// target's bounds (the Home and shell tests' read): proves
-        /// the visible surface without rasterizing the frame.
+        /// The topmost non-transparent fill painted at a debug target's bounds (the Home and shell
+        /// tests' read): proves the visible surface without rasterizing the frame.
         fn painted_fill(vcx: &mut VisualTestContext, selector: &'static str) -> Background {
             let bounds = vcx.debug_bounds(selector).expect("fill target is drawn");
             vcx.update(|window, _cx| {

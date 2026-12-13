@@ -1,52 +1,34 @@
-//! SegmentRun: the owned SFX-filter run entity (issue #150,
-//! plan sections 4.2 and 6.1).
+//! SegmentRun: the owned SFX-filter run entity (issue #150, plan sections 4.2 and 6.1).
 //!
-//! One segment run at a time per editor. A dispatch snapshots
-//! everything the work needs from the project (per-page path,
-//! native dims, and visible OCR boxes, mirroring the legacy
-//! snapshot in src/app/segment.rs) plus the submit-time
-//! settings snapshot (ADR-0001 D7), mints a run id, registers
-//! with the EngineDispatch service as a JobKind::Segment owner
-//! (weight 4, legacy queue parity), and submits a threaded job.
-//! The producer thread reuses the pool-cached segment engine
-//! (building and caching it on a miss, like legacy
-//! handle_engine_ready), runs one grid at a time through
-//! engine_pool::run_segment_grid - the unchanged pool body -
-//! and streams each grid outcome back over the bridge. Grid
-//! payloads ride the run-owned inbox the producer and the
-//! dispatch sink share: the producer pushes a grid result
-//! before sending its UnitFinished wake, so delivery order is
-//! the producer order and the sink pops exactly one result per
-//! wake. EngineOutcome itself stays the pool's payload-free
-//! envelope (issue #148).
+//! One segment run at a time per editor. A dispatch snapshots everything the work needs from the
+//! project (per-page path, native dims, and visible OCR boxes, mirroring the legacy snapshot in
+//! src/app/segment.rs) plus the submit-time settings snapshot (ADR-0001 D7), mints a run id,
+//! registers with the EngineDispatch service as a JobKind::Segment owner (weight 4, legacy queue
+//! parity), and submits a threaded job. The producer thread reuses the pool-cached segment engine
+//! (building and caching it on a miss, like legacy handle_engine_ready), runs one grid at a time
+//! through engine_pool::run_segment_grid - the unchanged pool body - and streams each grid outcome
+//! back over the bridge. Grid payloads ride the run-owned inbox the producer and the dispatch sink
+//! share: the producer pushes a grid result before sending its UnitFinished wake, so delivery order
+//! is the producer order and the sink pops exactly one result per wake. EngineOutcome itself stays
+//! the pool's payload-free envelope (issue #148).
 //!
-//! Per-unit commit is the legacy handle_stream_run logic:
-//! a finished grid soft-deletes its entries through
-//! ProjectModel::delete_entry in one coherent model update
-//! (page indexes outside the snapshotted page count are
-//! skipped for the delete but still counted, exactly as
-//! legacy counted them), one grid's failure increments the
-//! failed counter and never drops its siblings, and the run
-//! finishes at zero pending with the legacy final status
-//! strings. A fatal stream failure counts every remaining
-//! grid as failed and finishes once (legacy
-//! handle_stream_failed). The dispatch service reports a
-//! producer that returns or panics before the last grid as
-//! EngineOutcome::StreamClosed, so a closed channel with
-//! grids still pending takes this path instead of leaving the
-//! run Running forever. Cancel drops the dispatch guard and
-//! registration: the producer flag stops the loop between
-//! grids, queued/running weight is freed by the dispatch
+//! Per-unit commit is the legacy handle_stream_run logic: a finished grid soft-deletes its entries
+//! through ProjectModel::delete_entry in one coherent model update (page indexes outside the
+//! snapshotted page count are skipped for the delete but still counted, exactly as legacy counted
+//! them), one grid's failure increments the failed counter and never drops its siblings, and the
+//! run finishes at zero pending with the legacy final status strings. A fatal stream failure counts
+//! every remaining grid as failed and finishes once (legacy handle_stream_failed). The dispatch
+//! service reports a producer that returns or panics before the last grid as
+//! EngineOutcome::StreamClosed, so a closed channel with grids still pending takes this path
+//! instead of leaving the run Running forever. Cancel drops the dispatch guard and registration:
+//! the producer flag stops the loop between grids, queued/running weight is freed by the dispatch
 //! service, and any late outcome is stale-rejected by run id.
 //!
-//! Skip rules are legacy start_segment_filter parity: a busy
-//! run, an empty page list, auto_sfx_filter off (read from
-//! the submit snapshot), or an empty grid plan starts
-//! nothing and touches no status. Without the segment
-//! feature the build has no engine at all and start is a
-//! no-op, matching legacy's Task::none feature-off path.
-//! Pipeline chaining after finish is issue #154's job; this
-//! entity knows nothing about it. Legacy Iced untouched.
+//! Skip rules are legacy start_segment_filter parity: a busy run, an empty page list,
+//! auto_sfx_filter off (read from the submit snapshot), or an empty grid plan starts nothing and
+//! touches no status. Without the segment feature the build has no engine at all and start is a
+//! no-op, matching legacy's Task::none feature-off path. Pipeline chaining after finish is issue
+//! #154's job; this entity knows nothing about it. Legacy Iced untouched.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -65,10 +47,9 @@ use super::super::model::ProjectModel;
 use crate::services::engine_dispatch::{EngineDispatch, JobGuard, OwnerRegistration};
 use crate::settings_state::SettingsSnapshot;
 
-/// One page's dispatch snapshot, captured on the foreground
-/// from the project exactly like legacy start_segment_filter:
-/// the image path, its native dims, and its visible OCR
-/// entries as (page-space bounds, EntryId) pairs.
+/// One page's dispatch snapshot, captured on the foreground from the project exactly like legacy
+/// start_segment_filter: the image path, its native dims, and its visible OCR entries as
+/// (page-space bounds, EntryId) pairs.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SegmentPageInput {
     pub(crate) path: String,
@@ -77,15 +58,14 @@ pub(crate) struct SegmentPageInput {
     pub(crate) ocr_boxes: Vec<([f32; 4], EntryId)>,
 }
 
-/// One finished grid, as the pool body returns it:
-/// (grid index, this grid's (page index, EntryId) deletions).
-/// A grid failure is Err per unit (legacy SegmentStreamItem).
+/// One finished grid, as the pool body returns it: (grid index, this grid's (page index, EntryId)
+/// deletions). A grid failure is Err per unit (legacy SegmentStreamItem).
 pub(crate) type SegmentGridOutcome = Result<(usize, Vec<(usize, EntryId)>), String>;
 
 type SegmentInbox = Arc<Mutex<VecDeque<SegmentGridOutcome>>>;
 
-/// Explicit run state. Counters stay readable after completion
-/// or failure; a new dispatch resets them.
+/// Explicit run state. Counters stay readable after completion or failure; a new dispatch resets
+/// them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum SegmentRunStatus {
     #[default]
@@ -109,8 +89,8 @@ pub(crate) enum SegmentRunStatus {
     },
 }
 
-/// Semantic facts emitted by the run for owners that react
-/// beyond redraws (status line, pipeline chaining in #154).
+/// Semantic facts emitted by the run for owners that react beyond redraws (status line, pipeline
+/// chaining in #154).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SegmentRunEvent {
     Started {
@@ -183,10 +163,9 @@ fn final_status(
     }
 }
 
-/// The SFX-filter run entity owned by the project editor.
-/// Data-only (no Render): the editor observes it for the
-/// filtering flag and status, and the pipeline (#154) reads
-/// its counters through the editor handle.
+/// The SFX-filter run entity owned by the project editor. Data-only (no Render): the editor
+/// observes it for the filtering flag and status, and the pipeline (#154) reads its counters
+/// through the editor handle.
 pub(crate) struct SegmentRun {
     run_id: u64,
     status: SegmentRunStatus,
@@ -228,9 +207,8 @@ impl SegmentRun {
         }
     }
 
-    /// The current (or last) run id. Zero before the first
-    /// dispatch; a result is current only while the run is
-    /// Running under this id. Test-only reader.
+    /// The current (or last) run id. Zero before the first dispatch; a result is current only while
+    /// the run is Running under this id. Test-only reader.
     #[cfg(test)]
     pub(crate) fn run_id(&self) -> u64 {
         self.run_id
@@ -245,9 +223,8 @@ impl SegmentRun {
         matches!(self.status, SegmentRunStatus::Running { .. })
     }
 
-    /// Legacy segment_filtering flag: true exactly while a run
-    /// is in flight (queued behind the pool counts too, as
-    /// legacy set it on enqueue).
+    /// Legacy segment_filtering flag: true exactly while a run is in flight (queued behind the pool
+    /// counts too, as legacy set it on enqueue).
     pub(crate) fn is_filtering(&self) -> bool {
         self.is_running()
     }
@@ -270,8 +247,8 @@ impl SegmentRun {
         self.failed
     }
 
-    /// The most recent grid error of the current/last run.
-    /// Test-only reader; production puts it in the status line.
+    /// The most recent grid error of the current/last run. Test-only reader; production puts it in
+    /// the status line.
     #[cfg(test)]
     pub(crate) fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
@@ -285,10 +262,9 @@ impl SegmentRun {
         self.run_id
     }
 
-    /// Open the Running state for a fresh run: mint the id,
-    /// reset the legacy counters (a fresh run resets when
-    /// nothing is pending, and begin only runs when idle),
-    /// retain the model and a fresh inbox for the sink.
+    /// Open the Running state for a fresh run: mint the id, reset the legacy counters (a fresh run
+    /// resets when nothing is pending, and begin only runs when idle), retain the model and a fresh
+    /// inbox for the sink.
     fn begin(
         &mut self,
         page_count: usize,
@@ -312,12 +288,10 @@ impl SegmentRun {
         run_id
     }
 
-    /// Begin an SFX-filter run over the snapshotted pages.
-    /// Returns the new run id, or None when nothing starts:
-    /// a run is already in flight, there are no pages,
-    /// auto_sfx_filter is off in the submit snapshot, the
-    /// grid plan is empty, or this build has no segment
-    /// feature (all legacy parity, no status touched).
+    /// Begin an SFX-filter run over the snapshotted pages. Returns the new run id, or None when
+    /// nothing starts: a run is already in flight, there are no pages, auto_sfx_filter is off in
+    /// the submit snapshot, the grid plan is empty, or this build has no segment feature (all
+    /// legacy parity, no status touched).
     pub(crate) fn start(
         &mut self,
         pages: Vec<SegmentPageInput>,
@@ -432,11 +406,9 @@ impl SegmentRun {
         }
     }
 
-    /// Cancel the in-flight run, if any: dropping the
-    /// registration and guard cancels the dispatch job (the
-    /// producer flag stops the loop between grids, queue
-    /// weight is freed) and the Cancelled status makes any
-    /// late result stale. Counters stay as historical record.
+    /// Cancel the in-flight run, if any: dropping the registration and guard cancels the dispatch
+    /// job (the producer flag stops the loop between grids, queue weight is freed) and the
+    /// Cancelled status makes any late result stale. Counters stay as historical record.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         self.registration.take();
         self.job_guard.take();
@@ -448,14 +420,11 @@ impl SegmentRun {
         }
     }
 
-    /// Dispatch sink: one outcome from the segment job.
-    /// EngineReady Err is the engine build failing before any
-    /// grid ran (legacy handle_engine_ready Err); UnitFinished
-    /// pops exactly one queued grid result; StreamClosed is the
-    /// producer's channel closing (every threaded job ends with
-    /// it) and fails the run while grids are still pending.
-    /// Outcomes for a job other than the current guard's, or
-    /// while the run is not Running, are stale and dropped.
+    /// Dispatch sink: one outcome from the segment job. EngineReady Err is the engine build failing
+    /// before any grid ran (legacy handle_engine_ready Err); UnitFinished pops exactly one queued
+    /// grid result; StreamClosed is the producer's channel closing (every threaded job ends with
+    /// it) and fails the run while grids are still pending. Outcomes for a job other than the
+    /// current guard's, or while the run is not Running, are stale and dropped.
     pub(crate) fn on_outcome(&mut self, outcome: EngineOutcome, cx: &mut Context<Self>) -> bool {
         if let Some(expected) = self.job_id
             && expected != outcome.job_id()
@@ -491,8 +460,8 @@ impl SegmentRun {
         }
     }
 
-    /// The engine never built: the run fails before any grid,
-    /// the model status is the build error (legacy parity).
+    /// The engine never built: the run fails before any grid, the model status is the build error
+    /// (legacy parity).
     fn fail_start(&mut self, message: String, cx: &mut Context<Self>) -> bool {
         let SegmentRunStatus::Running { run_id, .. } = self.status else {
             return false;
@@ -511,11 +480,9 @@ impl SegmentRun {
         true
     }
 
-    /// Apply one finished grid iff it belongs to the current
-    /// run. Stale results return false and touch nothing.
-    /// Ok deletes commit in one coherent model update with
-    /// the status line; Err counts one failed grid and the
-    /// run continues to its remaining grids (per-unit errors).
+    /// Apply one finished grid iff it belongs to the current run. Stale results return false and
+    /// touch nothing. Ok deletes commit in one coherent model update with the status line; Err
+    /// counts one failed grid and the run continues to its remaining grids (per-unit errors).
     pub(crate) fn apply_grid_result(
         &mut self,
         run_id: u64,
@@ -591,12 +558,10 @@ impl SegmentRun {
         true
     }
 
-    /// Fatal stream failure between grids (legacy
-    /// handle_stream_failed): every remaining grid counts as
-    /// failed, the run finishes once with the running totals,
-    /// and already-committed deletions stay committed. The
-    /// dispatch sink routes a closed producer channel here
-    /// when the run still has pending grids.
+    /// Fatal stream failure between grids (legacy handle_stream_failed): every remaining grid
+    /// counts as failed, the run finishes once with the running totals, and already-committed
+    /// deletions stay committed. The dispatch sink routes a closed producer channel here when the
+    /// run still has pending grids.
     pub(crate) fn fail_stream(
         &mut self,
         run_id: u64,
@@ -909,10 +874,9 @@ mod tests {
         assert!(!again);
     }
 
-    /// Acceptance for #294: the producer returns before its last
-    /// grid, the bridge channel closes, and the run fails with
-    /// the legacy stream-failure status instead of hanging at
-    /// pending > 0 forever.
+    /// Acceptance for #294: the producer returns before its last grid, the bridge channel closes,
+    /// and the run fails with the legacy stream-failure status instead of hanging at pending > 0
+    /// forever.
     #[gpui_kit::test]
     fn producer_exit_before_the_last_grid_fails_the_run(cx: &mut TestAppContext) {
         use std::sync::atomic::{AtomicBool, Ordering};

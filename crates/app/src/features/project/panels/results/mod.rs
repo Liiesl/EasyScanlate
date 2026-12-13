@@ -1,111 +1,75 @@
-//! ResultsPanel: the retained entity behind the Results Dock
-//! panel (issue #125, plan section 8.1; ADR-0001 D4).
+//! ResultsPanel: the retained entity behind the Results Dock panel (issue #125, plan section 8.1;
+//! ADR-0001 D4).
 //!
-//! This replaces the #120 placeholder body in place: same
-//! entity role and same stable persisted panel name
-//! (RESULTS_PANEL_NAME, "ResultsPanel"), so layouts saved by
-//! the skeleton restore into this real panel. Panel-local
-//! state stays here (plan section 4.2 anti-god-entity
-//! guardrail): the ProjectModel handle, the virtual-list
-//! scroll handle, the row snapshot, the selection, and the
-//! item-size cache. The editor keeps only its cross-cutting
-//! handles and learns about this panel through its events.
+//! This replaces the #120 placeholder body in place: same entity role and same stable persisted
+//! panel name (RESULTS_PANEL_NAME, "ResultsPanel"), so layouts saved by the skeleton restore into
+//! this real panel. Panel-local state stays here (plan section 4.2 anti-god-entity guardrail): the
+//! ProjectModel handle, the virtual-list scroll handle, the row snapshot, the selection, and the
+//! item-size cache. The editor keeps only its cross-cutting handles and learns about this panel
+//! through its events.
 //!
 //! Observation (coding-guides: retained panel entity):
 //! - observe(ProjectModel) redraws the panel on every model
-//!   notification, including the notify-only changes
-//!   (status, save state) that carry no ModelEvent.
+//! notification, including the notify-only changes (status, save state) that carry no ModelEvent.
 //! - subscribe(ProjectModel, ModelEvent) rebuilds the row
-//!   snapshot from committed model state on every model
-//!   event, in delivery order, so EntriesAdded /
-//!   EntryTextUpdated / EntryDeleted / EntriesReordered /
-//!   profile changes all land in the same coherent snapshot.
-//! Subscriptions are retained on the panel for its lifetime;
-//! dropping the panel unsubscribes.
+//! snapshot from committed model state on every model event, in delivery order, so EntriesAdded /
+//! EntryTextUpdated / EntryDeleted / EntriesReordered / profile changes all land in the same
+//! coherent snapshot. Subscriptions are retained on the panel for its lifetime; dropping the panel
+//! unsubscribes.
 //!
-//! Virtualization (gpui-guide/base/virtual-list.md): a
-//! v_virtual_list with variable row heights and its own
-//! VirtualListScrollHandle, held on the entity. The size
-//! table is rebuilt only when the snapshot version or the
-//! window rem size changes (the coding-guides invalidation
-//! key for cached layout), never per frame. Only the visible
-//! range is rendered; row elements are RenderOnce values
-//! keyed by ("entry-row", EntryId) - no index-based ids and
-//! no per-row entities. There is no custom scroll-measurement
-//! operation: scrolling to an entry goes through the scroll
-//! handle's scroll_to_item, whose offsets come from the size
-//! table. Revealing a row (scroll_to_entry) centers it only
-//! when it is not fully on screen, the legacy scroll_to_row
-//! policy, so a row the user can already see never jumps.
+//! Virtualization (gpui-guide/base/virtual-list.md): a v_virtual_list with variable row heights and
+//! its own VirtualListScrollHandle, held on the entity. The size table is rebuilt only when the
+//! snapshot version or the window rem size changes (the coding-guides invalidation key for cached
+//! layout), never per frame. Only the visible range is rendered; row elements are RenderOnce values
+//! keyed by ("entry-row", EntryId) - no index-based ids and no per-row entities. There is no custom
+//! scroll-measurement operation: scrolling to an entry goes through the scroll handle's
+//! scroll_to_item, whose offsets come from the size table. Revealing a row (scroll_to_entry)
+//! centers it only when it is not fully on screen, the legacy scroll_to_row policy, so a row the
+//! user can already see never jumps.
 //!
-//! Selection is an Option<EntryId>, never an index, so it is
-//! stable across reorder: the snapshot rebuild keeps the
-//! selected id wherever it moved. When the selected entry is
-//! deleted, the selection advances to the visible entry that
-//! takes its snapshot position (the last entry when the tail
-//! was selected, None when the list empties). Row presses
-//! select on left mouse-down, double-click activates, and a
-//! single press on the Edit-mode current box opens the panel
-//! editor (legacy `PanelEntryEdit`, RES-07 #384); keyboard
-//! arrows/Home/End/Page keys move the selection and keep it
-//! scrolled into view, Enter activates.
-//! SelectionChanged / EntryActivated events report both to
-//! the editor (consumers arrive with #126 and later). The
-//! editor can also mirror a selection it owns (a viewer
-//! click) into the highlight through set_selected_entry,
-//! which never emits, so the two owners cannot loop; a
-//! changed mirror also reveals the row (issue #296), like
+//! Selection is an Option<EntryId>, never an index, so it is stable across reorder: the snapshot
+//! rebuild keeps the selected id wherever it moved. When the selected entry is deleted, the
+//! selection advances to the visible entry that takes its snapshot position (the last entry when
+//! the tail was selected, None when the list empties). Row presses select on left mouse-down,
+//! double-click activates, and a single press on the Edit-mode current box opens the panel editor
+//! (legacy `PanelEntryEdit`, RES-07 #384); keyboard arrows/Home/End/Page keys move the selection
+//! and keep it scrolled into view, Enter activates. SelectionChanged / EntryActivated events report
+//! both to the editor (consumers arrive with #126 and later). The editor can also mirror a
+//! selection it owns (a viewer click) into the highlight through set_selected_entry, which never
+//! emits, so the two owners cannot loop; a changed mirror also reveals the row (issue #296), like
 //! the legacy handle_entry_clicked scroll.
 //!
-//! The controls slice (#126) mounts on this panel: the
-//! header mode switch (Edit/Translate in modes.rs), the
-//! profile picker in Edit mode and base/target pickers in
-//! Translate mode (controls.rs), the "+ New Profile" action
-//! beside the Edit-mode picker (#268), and the translate bar
-//! (translate_bar.rs) pinned under the list in Translate
-//! mode. The create action names, creates, and selects the
-//! profile through the model and reports the legacy status
-//! line. Panel-local state for that slice - mode,
-//! translate_lang, base/target selection, the retained
-//! picker states, and the shared session handle - lives
-//! here; the editor reads it back through the handle when
-//! dispatching Translate/Retranslate (#124 actions, #133
-//! runs). Picker writes go straight through: profile picks
-//! select on the ProjectModel, model picks select on the
-//! shared TranslationSession, each in the same subscription
-//! that reports the pick. Every pick and mode switch reports
-//! the legacy status line through ProjectModel::set_status,
-//! and a base/target collision is refused with Iced's
-//! "Base and target must differ." instead of rewriting the
-//! target (RES-06, #383).
+//! The controls slice (#126) mounts on this panel: the header mode switch (Edit/Translate in
+//! modes.rs), the profile picker in Edit mode and base/target pickers in Translate mode
+//! (controls.rs), the "+ New Profile" action beside the Edit-mode picker (#268), and the translate
+//! bar (translate_bar.rs) pinned under the list in Translate mode. The create action names,
+//! creates, and selects the profile through the model and reports the legacy status line.
+//! Panel-local state for that slice - mode, translate_lang, base/target selection, the retained
+//! picker states, and the shared session handle - lives here; the editor reads it back through the
+//! handle when dispatching Translate/Retranslate (#124 actions, #133 runs). Picker writes go
+//! straight through: profile picks select on the ProjectModel, model picks select on the shared
+//! TranslationSession, each in the same subscription that reports the pick. Every pick and mode
+//! switch reports the legacy status line through ProjectModel::set_status, and a base/target
+//! collision is refused with Iced's "Base and target must differ." instead of rewriting the target
+//! (RES-06, #383).
 //!
-//! Translation failures (#297) land here too: the editor
-//! pushes the run's retained per-entry failures and its
-//! bulk-busy gate down before painting the panel, which
-//! renders a compact failed-count row with a Retry failed
-//! action. The action reports through RetryFailedRequested;
-//! the editor owns the retry dispatch under the failed run's
-//! retained target snapshot. The panel never reads the run
-//! entity (it stays editor-owned).
+//! Translation failures (#297) land here too: the editor pushes the run's retained per-entry
+//! failures and its bulk-busy gate down before painting the panel, which renders a compact
+//! failed-count row with a Retry failed action. The action reports through RetryFailedRequested;
+//! the editor owns the retry dispatch under the failed run's retained target snapshot. The panel
+//! never reads the run entity (it stays editor-owned).
 //!
-//! Translation runs (#381) also drive the panel's busy UI: the
-//! same editor push carries a `translating` flag that appends
-//! the 4px animated loading bar under the list (legacy
-//! `LoadingBar`), while the bulk-busy gate disables the
-//! Translate button and every row Retranslate action, matching
-//! Iced's `!is_bulk_busy()` guards.
+//! Translation runs (#381) also drive the panel's busy UI: the same editor push carries a
+//! `translating` flag that appends the 4px animated loading bar under the list (legacy
+//! `LoadingBar`), while the bulk-busy gate disables the Translate button and every row Retranslate
+//! action, matching Iced's `!is_bulk_busy()` guards.
 //!
-//! Out of scope here: translation execution (#133) and
-//! the per-row action buttons (#130). Inline editing
-//! lands in edit.rs (#131): one retained PanelEditSession
-//! owned by this panel, opened on a single press of the
-//! Edit-mode text box (the legacy current-box press,
-//! RES-07 #384), Enter inserts a newline, Escape or
-//! Ctrl+Enter commit, blur commits, and focus restores to
-//! this panel's handle. The
-//! row shows mode-specific content: the selected profile's
-//! name and display text in Edit mode, and the legacy dual
-//! base/target columns in Translate mode (RES-01, #380).
+//! Out of scope here: translation execution (#133) and the per-row action buttons (#130). Inline
+//! editing lands in edit.rs (#131): one retained PanelEditSession owned by this panel, opened on a
+//! single press of the Edit-mode text box (the legacy current-box press, RES-07 #384), Enter
+//! inserts a newline, Escape or Ctrl+Enter commit, blur commits, and focus restores to this panel's
+//! handle. The row shows mode-specific content: the selected profile's name and display text in
+//! Edit mode, and the legacy dual base/target columns in Translate mode (RES-01, #380).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -158,12 +122,10 @@ pub(crate) use row::{
 pub(crate) use translate_bar::TranslatePayload;
 use translate_bar::{TranslateBar, build_payload};
 
-/// Stable persisted name of the Results panel. Once chosen,
-/// never change it: saved Dock layouts key on it (owned by
-/// the panel now; editor_view re-exports it for its seam).
+/// Stable persisted name of the Results panel. Once chosen, never change it: saved Dock layouts key
+/// on it (owned by the panel now; editor_view re-exports it for its seam).
 pub(crate) const RESULTS_PANEL_NAME: &str = "ResultsPanel";
-/// Debug selector for the Results panel slot (the dock gutter edge,
-/// like the Styling panel).
+/// Debug selector for the Results panel slot (the dock gutter edge, like the Styling panel).
 pub(crate) const RESULTS_PANEL_SELECTOR: &str = "project-editor-results-panel";
 /// Debug selector for the TRANSLATION header label (zoom gate).
 pub(crate) const RESULTS_TRANSLATION_SELECTOR: &str = "project-editor-results-translation";
@@ -173,9 +135,8 @@ pub(crate) const RESULTS_CARD_SELECTOR: &str = "project-editor-results-card";
 const RESULTS_LIST_ID: &str = "results-entries";
 /// Debug selector for the no-images copy (ED-06).
 const RESULTS_EMPTY_SELECTOR: &str = "project-editor-results-empty";
-/// Empty-list copy when the project has no images
-/// (ui/src/panel/results.rs:723-733). A page without visible
-/// entries leaves the list blank, as in Iced.
+/// Empty-list copy when the project has no images (ui/src/panel/results.rs:723-733). A page without
+/// visible entries leaves the list blank, as in Iced.
 const EMPTY_NO_IMAGES: &str = "No images loaded. Open images to begin.";
 /// Debug selector for the Edit-mode profile picker wrapper.
 pub(crate) const PROFILE_PICKER_SELECTOR: &str = "results-profile-picker";
@@ -190,73 +151,61 @@ pub(crate) const FAILURES_ROW_SELECTOR: &str = "results-translation-failures";
 /// Debug selector wrapping the Retry failed action.
 pub(crate) const RETRY_FAILED_BUTTON_SELECTOR: &str = "results-retry-failed";
 
-/// Semantic events the panel reports to its owner (the
-/// editor). Selection is reported by stable EntryId, never
-/// by index.
+/// Semantic events the panel reports to its owner (the editor). Selection is reported by stable
+/// EntryId, never by index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ResultsPanelEvent {
-    /// The selected entry changed (None when the selection
-    /// cleared because its entry left the visible list).
+    /// The selected entry changed (None when the selection cleared because its entry left the
+    /// visible list).
     SelectionChanged(Option<EntryId>),
-    /// The selected entry was activated (double-click or
-    /// keyboard confirm).
+    /// The selected entry was activated (double-click or keyboard confirm).
     EntryActivated(EntryId),
-    /// The translate bar's Translate button was pressed.
-    /// The payload snapshots the session selection and this
-    /// panel's language/base/target at click time; the
-    /// editor forwards it to the translate run (#133).
+    /// The translate bar's Translate button was pressed. The payload snapshots the session
+    /// selection and this panel's language/base/target at click time; the editor forwards it to the
+    /// translate run (#133).
     TranslateRequested(TranslatePayload),
-    /// A single-entry retranslate was requested for a
-    /// visible entry (the seam the per-row actions in #130
-    /// and the editor's RetranslateEntry action in #124
-    /// dispatch through), with the same payload snapshot.
+    /// A single-entry retranslate was requested for a visible entry (the seam the per-row actions
+    /// in #130 and the editor's RetranslateEntry action in
+    /// #124 dispatch through), with the same payload snapshot.
     RetranslateRequested {
         /// The visible entry to retranslate.
         entry: EntryId,
         /// The dispatch snapshot for the run.
         payload: TranslatePayload,
     },
-    /// The failed-count row's Retry failed action was pressed
-    /// (#297). The editor retries exactly the last run's
-    /// retained failures under its retained target snapshot;
-    /// the panel owns no dispatch state for it.
+    /// The failed-count row's Retry failed action was pressed (#297). The editor retries exactly
+    /// the last run's retained failures under its retained target snapshot; the panel owns no
+    /// dispatch state for it.
     RetryFailedRequested,
-    /// The not-connected translate bar's gear was pressed
-    /// (RES-03, #448). The panel owns no settings dialog
-    /// handle; the editor routes the intent to the shell-owned
-    /// Settings dialog on the Translation tab, matching the
-    /// legacy `SettingsOpenTab` jump.
+    /// The not-connected translate bar's gear was pressed (RES-03, #448). The panel owns no
+    /// settings dialog handle; the editor routes the intent to the shell-owned Settings dialog on
+    /// the Translation tab, matching the legacy `SettingsOpenTab` jump.
     TranslationSettingsRequested,
-    /// The model dropdown's "Manage models..." footer was
-    /// pressed (RES-04, #449), the legacy `ManageModelsOpen`
-    /// intent. The panel owns no dialog handle; the editor
-    /// forwards it to the shell-owned Manage Models dialog.
+    /// The model dropdown's "Manage models..." footer was pressed (RES-04,
+    /// #449), the legacy `ManageModelsOpen` intent. The panel owns no dialog
+    /// handle; the editor forwards it to the shell-owned Manage Models dialog.
     ManageModelsRequested,
 }
 
-/// The Results panel entity: retained list state over the
-/// shared ProjectModel.
+/// The Results panel entity: retained list state over the shared ProjectModel.
 pub(crate) struct ResultsPanel {
     model: Entity<ProjectModel>,
     /// The shared shell-owned translation session (#99,
     /// #102): the model picker reads its groups/selection
-    /// and writes picks back through it. Panels built
-    /// without one (skeleton tests) hold an ephemeral empty
-    /// session, which renders as not connected.
+    /// and writes picks back through it. Panels built without one (skeleton tests) hold an
+    /// ephemeral empty session, which renders as not connected.
     session: Entity<TranslationSession>,
-    /// Current panel mode (Edit/Translate). Switching never
-    /// recreates the fields below, so per-mode state is
-    /// preserved across round trips.
+    /// Current panel mode (Edit/Translate). Switching never recreates the fields below, so per-mode
+    /// state is preserved across round trips.
     mode: ResultsPanelMode,
-    /// Retained target language for translate dispatches
-    /// (legacy translate_lang), seeded with the first
-    /// language of the picker list.
+    /// Retained target language for translate dispatches (legacy translate_lang), seeded with the
+    /// first language of the picker list.
     translate_lang: SharedString,
-    /// Stored base profile choice; None means "follow the
-    /// selected profile" (resolved by resolve_base).
+    /// Stored base profile choice; None means "follow the selected profile" (resolved by
+    /// resolve_base).
     base: Option<ProfileId>,
-    /// Stored target selection; an AutoPlaceholder names
-    /// the not-yet-created "{Lang}(auto)" profile.
+    /// Stored target selection; an AutoPlaceholder names the not-yet-created "{Lang}(auto)"
+    /// profile.
     target: TargetProfileSelection,
     /// Retained Edit-mode profile picker state.
     profile_select: Entity<ProfileSelectState>,
@@ -268,16 +217,13 @@ pub(crate) struct ResultsPanel {
     lang_select: Entity<LangSelectState>,
     /// Retained merged model combobox state.
     model_combobox: Entity<ModelComboboxState>,
-    /// Last measured translate-bar content width (RES-05): the
-    /// Iced bar stacks below its 360 design-px breakpoint and
-    /// shares one row above it. The bar writes the width from
-    /// prepaint; render reads it and the bar asks for one more
-    /// frame when the measured width crosses the breakpoint
-    /// (the viewer toolbar's one-frame-lag measurement pattern).
+    /// Last measured translate-bar content width (RES-05): the Iced bar stacks below its 360
+    /// design-px breakpoint and shares one row above it. The bar writes the width from prepaint;
+    /// render reads it and the bar asks for one more frame when the measured width crosses the
+    /// breakpoint (the viewer toolbar's one-frame-lag measurement pattern).
     translate_bar_width: Rc<Cell<Option<Pixels>>>,
-    /// Picker items last pushed to the profile/base selects;
-    /// the sync guard compares against the model so ordinary
-    /// frames write nothing.
+    /// Picker items last pushed to the profile/base selects; the sync guard compares against the
+    /// model so ordinary frames write nothing.
     synced_profiles: Vec<ProfileOption>,
     /// Target options last pushed to the target select.
     synced_target_options: Vec<TargetOption>,
@@ -285,58 +231,49 @@ pub(crate) struct ResultsPanel {
     synced_model_groups: Vec<ModelGroup>,
     /// Model selection last pushed to the combobox.
     synced_model_selection: Option<ModelValue>,
-    /// Set by the session observer (selection changes carry
-    /// no session event) and by refused or base-changing
-    /// picks (no model event re-derives the target options);
-    /// the next frame's sync guard consumes it.
+    /// Set by the session observer (selection changes carry no session event) and by refused or
+    /// base-changing picks (no model event re-derives the target options); the next frame's sync
+    /// guard consumes it.
     controls_dirty: bool,
     focus_handle: FocusHandle,
     scroll_handle: VirtualListScrollHandle,
-    /// Visible-entry snapshot in model order, rebuilt on
-    /// model events. The virtual list indexes into this.
+    /// Visible-entry snapshot in model order, rebuilt on model events. The virtual list indexes
+    /// into this.
     rows: Vec<EntryRowData>,
     /// Selected entry by stable id (never an index).
     selected: Option<EntryId>,
-    /// Per-entry failures of the last translation run,
-    /// pushed by the editor before it paints this panel (the
-    /// run is editor-owned; the panel never reads it). Drives
-    /// the compact failed-count row and its retry action.
+    /// Per-entry failures of the last translation run, pushed by the editor before it paints this
+    /// panel (the run is editor-owned; the panel never reads it). Drives the compact failed-count
+    /// row and its retry action.
     failures: Vec<EntryFailure>,
-    /// Whole-project bulk-busy gate for the retry action,
-    /// pushed alongside the failures: true while any OCR,
-    /// pipeline, translate, segment, style, inpaint, or
-    /// export run owns the project (legacy bulk-action gate).
+    /// Whole-project bulk-busy gate for the retry action, pushed alongside the failures: true while
+    /// any OCR, pipeline, translate, segment, style, inpaint, or export run owns the project
+    /// (legacy bulk-action gate).
     bulk_busy: bool,
-    /// Whether a translation run is currently in flight,
-    /// pushed by the editor beside the bulk gate. Renders
-    /// the animated 4px loading bar under the list (legacy
-    /// `state.translating()`); the bar is independent of the
-    /// button gate, which uses the wider bulk-busy flag.
+    /// Whether a translation run is currently in flight, pushed by the editor beside the bulk gate.
+    /// Renders the animated 4px loading bar under the list (legacy `state.translating()`); the bar
+    /// is independent of the button gate, which uses the wider bulk-busy flag.
     translating: bool,
-    /// Open panel edit session, if any (#131): the single
-    /// draft buffer for this panel, created on open and
-    /// taken out on close (see edit.rs). Never created in
-    /// render; the draft reaches the model only on commit.
+    /// Open panel edit session, if any (#131): the single draft buffer for this panel, created on
+    /// open and taken out on close (see edit.rs). Never created in render; the draft reaches the
+    /// model only on commit.
     edit_session: Option<PanelEditSession>,
-    /// Bumped on every snapshot rebuild; the size-cache key
-    /// half that is not the rem size or the list width.
+    /// Bumped on every snapshot rebuild; the size-cache key half that is not the rem size or the
+    /// list width.
     snapshot_version: u64,
-    /// Width of the list viewport from the last prepaint
-    /// (None before the first frame): rows are measured at
-    /// this width, and a width change invalidates the table.
+    /// Width of the list viewport from the last prepaint (None before the first frame): rows are
+    /// measured at this width, and a width change invalidates the table.
     measured_width: Option<Pixels>,
-    /// Cached VirtualList size table keyed by (snapshot
-    /// version, rem size, list width): rebuilt only when a
-    /// model event changes the snapshot, the application zoom
-    /// changes, or the Dock resizes the panel, never per frame.
-    /// The row heights themselves are measured from the text
+    /// Cached VirtualList size table keyed by (snapshot version, rem size, list width): rebuilt
+    /// only when a model event changes the snapshot, the application zoom changes, or the Dock
+    /// resizes the panel, never per frame. The row heights themselves are measured from the text
     /// system (row::row_height, issue #377).
     cached_sizes: Option<(u64, Pixels, Pixels, Rc<Vec<Size<Pixels>>>)>,
     _subscriptions: Vec<Subscription>,
 }
 
-/// The session's current selection as a combobox value,
-/// when both ids are set and still offered by the groups.
+/// The session's current selection as a combobox value, when both ids are set and still offered by
+/// the groups.
 fn current_model_selection(
     provider_id: &str,
     model_id: &str,
@@ -349,43 +286,38 @@ fn current_model_selection(
     controls::model_value_present(groups, &value).then_some(value)
 }
 
-/// Legacy status line after the "+ New Profile" action
-/// (`src/app/profile.rs` `handle_create`): the new profile is
-/// selected, then reported as `Profile: {name} (created)`.
+/// Legacy status line after the "+ New Profile" action (`src/app/profile.rs` `handle_create`): the
+/// new profile is selected, then reported as `Profile: {name} (created)`.
 pub(crate) fn profile_created_status(name: &str) -> String {
     format!("Profile: {name} (created)")
 }
 
-/// The refusal Iced writes when a pick would make the base and
-/// target the same profile (`handle_base_select` /
-/// `handle_target_select` in `src/app/translation.rs`): the
-/// pick is dropped and the previous selection kept.
+/// The refusal Iced writes when a pick would make the base and target the same profile
+/// (`handle_base_select` / `handle_target_select` in `src/app/translation.rs`): the pick is dropped
+/// and the previous selection kept.
 pub(crate) const BASE_TARGET_CONFLICT_STATUS: &str = "Base and target must differ.";
 
-/// Legacy status line after a successful base pick
-/// (`handle_base_select`): `Base: {name}`.
+/// Legacy status line after a successful base pick (`handle_base_select`): `Base: {name}`.
 pub(crate) fn base_selected_status(name: &str) -> String {
     format!("Base: {name}")
 }
 
-/// Legacy status line after a successful target pick
-/// (`handle_target_select`): `Target: {resolved label}`.
+/// Legacy status line after a successful target pick (`handle_target_select`): `Target: {resolved
+/// label}`.
 pub(crate) fn target_selected_status(label: &str) -> String {
     format!("Target: {label}")
 }
 
-/// Legacy status line after the Edit-mode profile picker
-/// selects (`src/app/profile.rs` `handle_select`):
-/// `Profile: {name}`.
+/// Legacy status line after the Edit-mode profile picker selects (`src/app/profile.rs`
+/// `handle_select`): `Profile: {name}`.
 pub(crate) fn profile_selected_status(name: &str) -> String {
     format!("Profile: {name}")
 }
 
 impl ResultsPanel {
-    /// Build the panel on an ephemeral empty translation
-    /// session (no providers connected). Production panels
-    /// use with_session with the shell-owned session handle;
-    /// this remains the skeleton/test seam from #125.
+    /// Build the panel on an ephemeral empty translation session (no providers connected).
+    /// Production panels use with_session with the shell-owned session handle; this remains the
+    /// skeleton/test seam from #125.
     pub(crate) fn new(
         window: &mut Window,
         model: Entity<ProjectModel>,
@@ -395,11 +327,9 @@ impl ResultsPanel {
         Self::with_session(window, model, session, cx)
     }
 
-    /// Build the panel bound to the shared project model and
-    /// the shell-owned translation session. Retained picker
-    /// states are created once here from the model's initial
-    /// profiles and the session's initial catalog/selection;
-    /// afterwards the sync guard keeps them aligned by value
+    /// Build the panel bound to the shared project model and the shell-owned translation session.
+    /// Retained picker states are created once here from the model's initial profiles and the
+    /// session's initial catalog/selection; afterwards the sync guard keeps them aligned by value
     /// (see sync_controls).
     pub(crate) fn with_session(
         window: &mut Window,
@@ -639,10 +569,9 @@ impl ResultsPanel {
         &self.model_combobox
     }
 
-    /// Effective base profile for translate mode: the stored
-    /// choice while it exists, else the selected profile.
-    /// Legacy renders no base picker without images, so
-    /// this reads None for an empty project.
+    /// Effective base profile for translate mode: the stored choice while it exists, else the
+    /// selected profile. Legacy renders no base picker without images, so this reads None for an
+    /// empty project.
     pub(crate) fn base_profile(&self, cx: &App) -> Option<ProfileId> {
         let state = self.model.read(cx);
         let project = state.project();
@@ -652,8 +581,7 @@ impl ResultsPanel {
         Some(resolve_base(self.base, &project.profiles))
     }
 
-    /// Effective target selection (a matured placeholder
-    /// reads as its real profile).
+    /// Effective target selection (a matured placeholder reads as its real profile).
     pub(crate) fn target_profile(&self, cx: &App) -> TargetProfileSelection {
         let state = self.model.read(cx);
         let project = state.project();
@@ -673,25 +601,21 @@ impl ResultsPanel {
         self.rows.len()
     }
 
-    /// The selected entry, by stable id. None until the user
-    /// (or a caller on the user's behalf) selects one, or
-    /// when the selected entry left the visible list and no
-    /// successor remained.
+    /// The selected entry, by stable id. None until the user (or a caller on the user's behalf)
+    /// selects one, or when the selected entry left the visible list and no successor remained.
     pub(crate) fn selected_entry(&self) -> Option<EntryId> {
         self.selected
             .filter(|id| self.rows.iter().any(|row| row.id == *id))
     }
 
-    /// Mirror a selection owned elsewhere (the editor fans
-    /// viewer clicks and selection clears out here, issue
+    /// Mirror a selection owned elsewhere (the editor fans viewer clicks and selection clears out
+    /// here, issue
     /// #259) without emitting SelectionChanged. The editor
-    /// already owns that update and a second event would
-    /// loop back into it; ids outside the visible snapshot
-    /// are ignored, like select_entry, and None always
-    /// clears the highlight. A changed mirror reveals the
-    /// row too (issue #296): the viewer selected an entry,
-    /// so its Results row must be reachable without the user
-    /// hunting for it, exactly like legacy scroll_to_row.
+    /// already owns that update and a second event would loop back into it; ids outside the visible
+    /// snapshot are ignored, like select_entry, and None always clears the highlight. A changed
+    /// mirror reveals the row too (issue
+    /// #296): the viewer selected an entry, so its Results row must be
+    /// reachable without the user hunting for it, exactly like legacy scroll_to_row.
     pub(crate) fn set_selected_entry(&mut self, selected: Option<EntryId>, cx: &mut Context<Self>) {
         let selected = selected.filter(|id| self.row_ix(*id).is_some());
         if self.selected != selected {
@@ -703,21 +627,18 @@ impl ResultsPanel {
         }
     }
 
-    /// Snapshot position of an entry, if visible. Positions
-    /// are display coordinates only; identity is the EntryId.
+    /// Snapshot position of an entry, if visible. Positions are display coordinates only; identity
+    /// is the EntryId.
     fn row_ix(&self, id: EntryId) -> Option<usize> {
         self.rows.iter().position(|row| row.id == id)
     }
 
-    /// Snapshot rows from committed model state: every
-    /// visible entry in model order. Edit mode carries the
-    /// selected profile's name and display text
-    /// (Project::display_text: profile translation, OCR
-    /// fallback); Translate mode carries the resolved base and
-    /// target columns, mirroring the legacy two-box row
-    /// (ui/src/panel/results.rs:295-312). Base text falls back
-    /// to the OCR text; an untranslated target stays empty so
-    /// the missing translation is visible (RES-01, #380).
+    /// Snapshot rows from committed model state: every visible entry in model order. Edit mode
+    /// carries the selected profile's name and display text (Project::display_text: profile
+    /// translation, OCR fallback); Translate mode carries the resolved base and target columns,
+    /// mirroring the legacy two-box row (ui/src/panel/results.rs:295-312). Base text falls back to
+    /// the OCR text; an untranslated target stays empty so the missing translation is visible
+    /// (RES-01, #380).
     fn build_rows(
         model: &Entity<ProjectModel>,
         mode: ResultsPanelMode,
@@ -810,11 +731,9 @@ impl ResultsPanel {
             }
         }
     }
-    /// Rebuild the snapshot from the model and reconcile the
-    /// selection: a surviving selected id keeps the selection
-    /// wherever it moved (stable across reorder); a deleted
-    /// selection advances to the entry now at its old
-    /// position, else the last entry, else None.
+    /// Rebuild the snapshot from the model and reconcile the selection: a surviving selected id
+    /// keeps the selection wherever it moved (stable across reorder); a deleted selection advances
+    /// to the entry now at its old position, else the last entry, else None.
     fn rebuild(&mut self, cx: &mut App) {
         let old_rows = std::mem::take(&mut self.rows);
         let new_rows = Self::build_rows(&self.model, self.mode, self.base, &self.target, cx);
@@ -842,15 +761,12 @@ impl ResultsPanel {
         }
     }
 
-    /// The VirtualList size table for the current snapshot,
-    /// cached behind Rc and keyed by (snapshot version, rem
-    /// size, list width) so ordinary frames clone the handle
-    /// only. Each row height is measured from the text system
-    /// at the row's real width (row::row_height, issue #377);
-    /// a changed rem size (application zoom) or Dock width
-    /// re-measures. While an edit session is open its row is
-    /// patched with the draft's own content height every frame,
-    /// so the editing row grows with what is typed.
+    /// The VirtualList size table for the current snapshot, cached behind Rc and keyed by (snapshot
+    /// version, rem size, list width) so ordinary frames clone the handle only. Each row height is
+    /// measured from the text system at the row's real width (row::row_height, issue #377); a
+    /// changed rem size (application zoom) or Dock width re-measures. While an edit session is open
+    /// its row is patched with the draft's own content height every frame, so the editing row grows
+    /// with what is typed.
     fn item_sizes(&mut self, window: &mut Window, cx: &App) -> Rc<Vec<Size<Pixels>>> {
         let rem = window.rem_size();
         let list_width = self
@@ -888,11 +804,9 @@ impl ResultsPanel {
         Rc::new(patched)
     }
 
-    /// Select an entry by stable id, emitting
-    /// SelectionChanged when the selection actually changes.
-    /// Ids outside the visible snapshot are ignored: the
-    /// selection can never point at an entry that is not
-    /// rendered.
+    /// Select an entry by stable id, emitting SelectionChanged when the selection actually changes.
+    /// Ids outside the visible snapshot are ignored: the selection can never point at an entry that
+    /// is not rendered.
     pub(crate) fn select_entry(&mut self, id: EntryId, cx: &mut Context<Self>) {
         if self.row_ix(id).is_none() {
             return;
@@ -904,8 +818,7 @@ impl ResultsPanel {
         }
     }
 
-    /// Activate an entry: select it, then emit
-    /// EntryActivated. Double-click and keyboard confirm
+    /// Activate an entry: select it, then emit EntryActivated. Double-click and keyboard confirm
     /// both funnel here.
     pub(crate) fn activate_entry(&mut self, id: EntryId, cx: &mut Context<Self>) {
         if self.row_ix(id).is_none() {
@@ -916,14 +829,11 @@ impl ResultsPanel {
         cx.notify();
     }
 
-    /// Reveal an entry through the scroll handle (offsets
-    /// come from the size table; no custom measurement). A
-    /// fully visible row never moves; an off-screen row
-    /// centers in the viewport. This is the legacy
-    /// scroll_to_row policy (measure, no jump when visible,
-    /// otherwise center), so the viewer can reveal a row
-    /// without disorienting a list the user is reading.
-    /// Unknown ids are silent no-ops.
+    /// Reveal an entry through the scroll handle (offsets come from the size table; no custom
+    /// measurement). A fully visible row never moves; an off-screen row centers in the viewport.
+    /// This is the legacy scroll_to_row policy (measure, no jump when visible, otherwise center),
+    /// so the viewer can reveal a row without disorienting a list the user is reading. Unknown ids
+    /// are silent no-ops.
     pub(crate) fn scroll_to_entry(&self, id: EntryId) {
         let Some(ix) = self.row_ix(id) else {
             return;
@@ -935,11 +845,10 @@ impl ResultsPanel {
             .scroll_to_item(ix, ScrollStrategy::Center);
     }
 
-    /// Content-space geometry of row `ix` in the same size table
-    /// the virtual list scrolls against: its origin (the list's
-    /// 8px gap between preceding rows included, issue #377), its
-    /// card height, and the gap that follows it (zero on the
-    /// last row, exactly like the VirtualList size layout).
+    /// Content-space geometry of row `ix` in the same size table the virtual list scrolls against:
+    /// its origin (the list's 8px gap between preceding rows included, issue #377), its card
+    /// height, and the gap that follows it (zero on the last row, exactly like the VirtualList size
+    /// layout).
     fn row_metrics(&self, ix: usize) -> Option<(Pixels, Pixels, Pixels)> {
         let (_, rem, _, sizes) = self.cached_sizes.as_ref()?;
         let row = sizes.get(ix)?;
@@ -952,12 +861,10 @@ impl ResultsPanel {
         Some((origin, row.height, trailing))
     }
 
-    /// Whether the snapshot row at `ix` is fully inside the
-    /// list viewport. The size table is the same one the
-    /// virtual list scrolls against, so row origin + current
-    /// scroll offset + viewport height is the geometry the
-    /// legacy measurement read from the row and panel bounds.
-    /// Offsets are negative as the list scrolls down.
+    /// Whether the snapshot row at `ix` is fully inside the list viewport. The size table is the
+    /// same one the virtual list scrolls against, so row origin + current scroll offset + viewport
+    /// height is the geometry the legacy measurement read from the row and panel bounds. Offsets
+    /// are negative as the list scrolls down.
     fn row_is_fully_visible(&self, ix: usize) -> bool {
         let Some((top, height, _)) = self.row_metrics(ix) else {
             return false;
@@ -970,11 +877,9 @@ impl ResultsPanel {
         top + offset >= px(0.0) && top + height + offset <= viewport_height
     }
 
-    /// Switch the panel mode. Entering Translate seeds the
-    /// base from the selected profile (legacy
-    /// handle_panel_mode) and normalizes the stored target;
-    /// language, base, and target are retained fields and
-    /// survive the switch unchanged in either direction.
+    /// Switch the panel mode. Entering Translate seeds the base from the selected profile (legacy
+    /// handle_panel_mode) and normalizes the stored target; language, base, and target are retained
+    /// fields and survive the switch unchanged in either direction.
     pub(crate) fn set_mode(&mut self, mode: ResultsPanelMode, cx: &mut Context<Self>) {
         // Legacy handle_panel_mode reports the mode before it
         // checks for a real switch, so re-clicking the active
@@ -1019,10 +924,8 @@ impl ResultsPanel {
         cx.notify();
     }
 
-    /// Set the retained target language. A still-virtual
-    /// target placeholder follows the language (legacy
-    /// handle_translate_lang); an existing-profile target is
-    /// left alone.
+    /// Set the retained target language. A still-virtual target placeholder follows the language
+    /// (legacy handle_translate_lang); an existing-profile target is left alone.
     pub(crate) fn set_translate_lang(
         &mut self,
         lang: impl Into<SharedString>,
@@ -1040,13 +943,11 @@ impl ResultsPanel {
         cx.notify();
     }
 
-    /// Base picker commitment (legacy `handle_base_select` in
-    /// `src/app/translation.rs`): store the choice and report
-    /// `Base: {name}`. A pick that would equal the current
-    /// target is refused with `Base and target must differ.`
-    /// and both selections are kept — a base pick never
-    /// rewrites the target (RES-06, #383). Unknown ids and a
-    /// project without images are silent no-ops, like Iced.
+    /// Base picker commitment (legacy `handle_base_select` in `src/app/translation.rs`): store the
+    /// choice and report `Base: {name}`. A pick that would equal the current target is refused with
+    /// `Base and target must differ.` and both selections are kept — a base pick never rewrites the
+    /// target (RES-06, #383). Unknown ids and a project without images are silent no-ops, like
+    /// Iced.
     pub(crate) fn apply_base_pick(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         // Picker interaction commits any open edit draft
         // first (#131 blur-by-interaction; see edit.rs).
@@ -1092,13 +993,10 @@ impl ResultsPanel {
         cx.notify();
     }
 
-    /// Target picker commitment (legacy `handle_target_select`
-    /// in `src/app/translation.rs`): resolve a virtual
-    /// placeholder that now names a real profile, refuse a
-    /// target that equals the base with the legacy status
-    /// line, and report every accepted pick as
-    /// `Target: {label}` (RES-06, #383). Unknown ids and a
-    /// project without images are silent no-ops, like Iced.
+    /// Target picker commitment (legacy `handle_target_select` in `src/app/translation.rs`):
+    /// resolve a virtual placeholder that now names a real profile, refuse a target that equals the
+    /// base with the legacy status line, and report every accepted pick as `Target: {label}`
+    /// (RES-06, #383). Unknown ids and a project without images are silent no-ops, like Iced.
     pub(crate) fn apply_target_pick(
         &mut self,
         selection: TargetProfileSelection,
@@ -1174,11 +1072,9 @@ impl ResultsPanel {
         cx.notify();
     }
 
-    /// Refuse a pick that would make base and target the same
-    /// profile, as Iced does: report the legacy line, keep both
-    /// selections, and re-align the retained pickers on the
-    /// next frame (a Select confirm has already moved the
-    /// rejected value into its own state).
+    /// Refuse a pick that would make base and target the same profile, as Iced does: report the
+    /// legacy line, keep both selections, and re-align the retained pickers on the next frame (a
+    /// Select confirm has already moved the rejected value into its own state).
     fn refuse_base_target_pick(&mut self, cx: &mut Context<Self>) {
         self.model.update(cx, |model, cx| {
             model.set_status(BASE_TARGET_CONFLICT_STATUS, cx)
@@ -1193,15 +1089,12 @@ impl ResultsPanel {
         self.set_translate_lang(lang, cx);
     }
 
-    /// The Edit-mode "+ New Profile" action (legacy
-    /// `UiEvent::ProfileCreate` -> `profile::handle_create`):
-    /// commit any open edit draft first (it belongs to the
-    /// pre-create selected profile), create a fresh
-    /// empty profile under the model's next available name,
-    /// select it on the shared model, and report the legacy
-    /// status wording. Returns the new profile id; the model
-    /// events rebuild the row snapshot and the sync guard
-    /// re-aligns the picker by value.
+    /// The Edit-mode "+ New Profile" action (legacy `UiEvent::ProfileCreate` ->
+    /// `profile::handle_create`): commit any open edit draft first (it belongs to the pre-create
+    /// selected profile), create a fresh empty profile under the model's next available name,
+    /// select it on the shared model, and report the legacy status wording. Returns the new profile
+    /// id; the model events rebuild the row snapshot and the sync guard re-aligns the picker by
+    /// value.
     pub(crate) fn create_profile(&mut self, cx: &mut Context<Self>) -> ProfileId {
         self.commit_edit_session_deferred(cx);
         let name = self.model.read(cx).project().profiles.next_available_name();
@@ -1215,13 +1108,11 @@ impl ResultsPanel {
         id
     }
 
-    /// Profile picker commitment: commit any open edit
-    /// draft first (it belongs to the pre-pick selected
-    /// profile), then select on the shared model and report
-    /// the legacy `Profile: {name}` status (RES-06, #383).
-    /// The model event rebuilds the row snapshot and the sync
-    /// guard re-aligns this picker by value; unknown ids and a
-    /// project without images are silent no-ops, like Iced.
+    /// Profile picker commitment: commit any open edit draft first (it belongs to the pre-pick
+    /// selected profile), then select on the shared model and report the legacy `Profile: {name}`
+    /// status (RES-06, #383). The model event rebuilds the row snapshot and the sync guard
+    /// re-aligns this picker by value; unknown ids and a project without images are silent no-ops,
+    /// like Iced.
     pub(crate) fn apply_profile_pick(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         self.commit_edit_session_deferred(cx);
         let picked = {
@@ -1246,9 +1137,8 @@ impl ResultsPanel {
         });
     }
 
-    /// Model combobox commitment: select provider+model on
-    /// the shared session in one step (its merged-picker
-    /// behavior; no notification when unchanged).
+    /// Model combobox commitment: select provider+model on the shared session in one step (its
+    /// merged-picker behavior; no notification when unchanged).
     pub(crate) fn apply_model_pick(&mut self, value: ModelValue, cx: &mut Context<Self>) {
         self.commit_edit_session_deferred(cx);
         self.session.update(cx, |session, cx| {
@@ -1256,11 +1146,9 @@ impl ResultsPanel {
         });
     }
 
-    /// The dispatch payload for the current session
-    /// selection and retained language/base/target, or None
-    /// while no provider/model is selected. The editor reads
-    /// this through the handle when its Translate actions
-    /// fire (#124/#133).
+    /// The dispatch payload for the current session selection and retained language/base/target, or
+    /// None while no provider/model is selected. The editor reads this through the handle when its
+    /// Translate actions fire (#124/#133).
     pub(crate) fn translate_payload(&self, cx: &App) -> Option<TranslatePayload> {
         let (provider_id, model_id) = {
             let session = self.session.read(cx);
@@ -1278,19 +1166,16 @@ impl ResultsPanel {
         )
     }
 
-    /// Whether the Translate action and per-row
-    /// Retranslate controls are available: entries exist, a
-    /// dispatch payload can be built, and no bulk run owns
-    /// the project (legacy `has_entries && !is_bulk_busy()`
-    /// for the bar, `!is_bulk_busy()` for the row action).
+    /// Whether the Translate action and per-row Retranslate controls are available: entries exist,
+    /// a dispatch payload can be built, and no bulk run owns the project (legacy `has_entries &&
+    /// !is_bulk_busy()` for the bar, `!is_bulk_busy()` for the row action).
     fn can_translate(&self, cx: &App) -> bool {
         !self.bulk_busy && !self.rows.is_empty() && self.translate_payload(cx).is_some()
     }
 
-    /// Dispatch a batch translate through the panel event
-    /// seam. Silent no-op while no payload can be built or a
-    /// bulk run owns the project (the button is disabled in
-    /// the same state, so this only guards stale calls).
+    /// Dispatch a batch translate through the panel event seam. Silent no-op while no payload can
+    /// be built or a bulk run owns the project (the button is disabled in the same state, so this
+    /// only guards stale calls).
     pub(crate) fn request_translate(&mut self, cx: &mut Context<Self>) {
         if self.bulk_busy {
             return;
@@ -1300,25 +1185,21 @@ impl ResultsPanel {
         }
     }
 
-    /// Report the not-connected translate bar's gear press
-    /// (RES-03): the editor asks the shell to open Settings on
-    /// the Translation tab instead of leaving the sentence as a
-    /// dead end.
+    /// Report the not-connected translate bar's gear press (RES-03): the editor asks the shell to
+    /// open Settings on the Translation tab instead of leaving the sentence as a dead end.
     pub(crate) fn request_translation_settings(&mut self, cx: &mut Context<Self>) {
         cx.emit(ResultsPanelEvent::TranslationSettingsRequested);
     }
 
-    /// Report the model dropdown's "Manage models..." footer
-    /// press (RES-04): the editor asks the shell to open the
-    /// retained Manage Models dialog, matching the legacy
-    /// dropdown footer's `ManageModelsOpen` intent.
+    /// Report the model dropdown's "Manage models..." footer press (RES-04): the editor asks the
+    /// shell to open the retained Manage Models dialog, matching the legacy dropdown footer's
+    /// `ManageModelsOpen` intent.
     pub(crate) fn request_manage_models(&mut self, cx: &mut Context<Self>) {
         cx.emit(ResultsPanelEvent::ManageModelsRequested);
     }
 
-    /// Dispatch a single-entry retranslate for a visible
-    /// entry. Unknown entries and a missing payload are
-    /// silent no-ops, matching the row/selection guards.
+    /// Dispatch a single-entry retranslate for a visible entry. Unknown entries and a missing
+    /// payload are silent no-ops, matching the row/selection guards.
     pub(crate) fn request_retranslate(&mut self, entry: EntryId, cx: &mut Context<Self>) {
         if self.bulk_busy || self.row_ix(entry).is_none() {
             return;
@@ -1328,13 +1209,10 @@ impl ResultsPanel {
         }
     }
 
-    /// Replace the failure snapshot, bulk-busy gate and
-    /// translating flag pushed by the editor before painting
-    /// this panel. `bulk_busy` disables Translate and
-    /// Retranslate; `translating` draws the animated loading
-    /// bar (RES-02). Notifies only on an actual change; the
-    /// editor calls this every frame, so an unchanged run must
-    /// stay write-free.
+    /// Replace the failure snapshot, bulk-busy gate and translating flag pushed by the editor
+    /// before painting this panel. `bulk_busy` disables Translate and Retranslate; `translating`
+    /// draws the animated loading bar (RES-02). Notifies only on an actual change; the editor calls
+    /// this every frame, so an unchanged run must stay write-free.
     pub(crate) fn set_translation_failures(
         &mut self,
         failures: Vec<EntryFailure>,
@@ -1358,25 +1236,23 @@ impl ResultsPanel {
         &self.failures
     }
 
-    /// The Retry failed action is available while the run has
-    /// retained failures and no bulk run owns the project.
+    /// The Retry failed action is available while the run has retained failures and no bulk run
+    /// owns the project.
     pub(crate) fn retry_failed_enabled(&self) -> bool {
         !self.failures.is_empty() && !self.bulk_busy
     }
 
-    /// Dispatch the Retry failed intent through the panel event
-    /// seam. The editor re-checks the run's busy state and
-    /// retained target at dispatch, so a stale click is safe.
+    /// Dispatch the Retry failed intent through the panel event seam. The editor re-checks the
+    /// run's busy state and retained target at dispatch, so a stale click is safe.
     pub(crate) fn request_retry_failed(&mut self, cx: &mut Context<Self>) {
         if self.retry_failed_enabled() {
             cx.emit(ResultsPanelEvent::RetryFailedRequested);
         }
     }
 
-    /// Compact failed-count row: how many lines the last run
-    /// could not store, plus the bulk-busy-gated Retry failed
-    /// action. Rendered whenever failures are retained, in
-    /// either mode, above the list.
+    /// Compact failed-count row: how many lines the last run could not store, plus the
+    /// bulk-busy-gated Retry failed action. Rendered whenever failures are retained, in either
+    /// mode, above the list.
     fn render_failure_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let failed = self.translation_failures().len();
         let retry_enabled = self.retry_failed_enabled();
@@ -1412,10 +1288,9 @@ impl ResultsPanel {
             )
     }
 
-    /// Delete one visible entry through the model (the per-row
-    /// trash button, legacy `EntryToolbar(Delete)`), clearing the
-    /// selection when it pointed at that entry. Unknown ids are
-    /// silent no-ops; the model event rebuilds the row snapshot.
+    /// Delete one visible entry through the model (the per-row trash button, legacy
+    /// `EntryToolbar(Delete)`), clearing the selection when it pointed at that entry. Unknown ids
+    /// are silent no-ops; the model event rebuilds the row snapshot.
     pub(crate) fn delete_entry(&mut self, entry: EntryId, cx: &mut Context<Self>) -> bool {
         if self.row_ix(entry).is_none() {
             return false;
@@ -1433,19 +1308,13 @@ impl ResultsPanel {
         removed
     }
 
-    /// Align the retained picker states with the model and
-    /// session by value. Runs from the model/session
-    /// subscriptions (window in hand) and from the render
-    /// drift guard when controls_dirty is set (event-less
-    /// session selections and refused or base-changing
-    /// picks). Snapshot
-    /// comparisons keep ordinary notifications write-free:
-    /// items are replaced only when the underlying lists
-    /// change, and selections only when the committed value
-    /// actually differs, so the guard cannot feedback into
-    /// the pick subscriptions (programmatic sets emit no
-    /// Confirm/Change, and the kit preserves selections by
-    /// value across set_items).
+    /// Align the retained picker states with the model and session by value. Runs from the
+    /// model/session subscriptions (window in hand) and from the render drift guard when
+    /// controls_dirty is set (event-less session selections and refused or base-changing picks).
+    /// Snapshot comparisons keep ordinary notifications write-free: items are replaced only when
+    /// the underlying lists change, and selections only when the committed value actually differs,
+    /// so the guard cannot feedback into the pick subscriptions (programmatic sets emit no
+    /// Confirm/Change, and the kit preserves selections by value across set_items).
     fn sync_controls(&mut self, window: &mut Window, cx: &mut App) {
         let (options, selected_id, base_id, target_items, target_resolved) = {
             let state = self.model.read(cx);
@@ -1515,14 +1384,11 @@ impl ResultsPanel {
         }
     }
 
-    /// Row press reported by EntryRow: left press selects and
-    /// double-click activates (#125). Pressing a different row
-    /// commits any open draft first. A single press on the
-    /// Edit-mode text box never reaches here: its own handler
-    /// opens the editor (RES-07, #384), and row chrome no
-    /// longer opens it on a double-click - Iced's results row
-    /// only selects, while the editor opens from the current
-    /// box.
+    /// Row press reported by EntryRow: left press selects and double-click activates (#125).
+    /// Pressing a different row commits any open draft first. A single press on the Edit-mode text
+    /// box never reaches here: its own handler opens the editor (RES-07, #384), and row chrome no
+    /// longer opens it on a double-click - Iced's results row only selects, while the editor opens
+    /// from the current box.
     fn handle_row_mouse_down(
         &mut self,
         id: EntryId,
@@ -1540,8 +1406,7 @@ impl ResultsPanel {
         }
     }
 
-    /// Select the snapshot entry at `ix` (clamped) and scroll
-    /// it to the top of the viewport.
+    /// Select the snapshot entry at `ix` (clamped) and scroll it to the top of the viewport.
     fn select_ix(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(ix) else {
             return;
@@ -1551,9 +1416,8 @@ impl ResultsPanel {
         self.scroll_handle.scroll_to_item(ix, ScrollStrategy::Top);
     }
 
-    /// Move the selection by `delta` rows (clamped at both
-    /// ends; with no selection, forward starts at the first
-    /// row and backward at the last).
+    /// Move the selection by `delta` rows (clamped at both ends; with no selection, forward starts
+    /// at the first row and backward at the last).
     fn move_selection(&mut self, delta: i32, cx: &mut Context<Self>) {
         if self.rows.is_empty() {
             return;
@@ -1567,10 +1431,9 @@ impl ResultsPanel {
         self.select_ix(next, cx);
     }
 
-    /// Keyboard contract for the focused panel: arrows and
-    /// Home/End/Page keys move the selection (scrolling with
-    /// it), Enter activates the selected entry. The panel is
-    /// a Tab stop; rows themselves are not focus targets.
+    /// Keyboard contract for the focused panel: arrows and Home/End/Page keys move the selection
+    /// (scrolling with it), Enter activates the selected entry. The panel is a Tab stop; rows
+    /// themselves are not focus targets.
     fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         // While an edit session is open the textarea owns
         // the keyboard (caret keys, Enter newline, Ctrl+Enter
@@ -1631,9 +1494,8 @@ impl Panel for ResultsPanel {
         div().child("Results")
     }
 
-    /// The Iced shell is a card, not a dock tab: the panel draws its
-    /// own TRANSLATION header inside the card, so the dock must not add
-    /// a second title bar (nor its ellipsis menu) above it.
+    /// The Iced shell is a card, not a dock tab: the panel draws its own TRANSLATION header inside
+    /// the card, so the dock must not add a second title bar (nor its ellipsis menu) above it.
     fn title_bar(&self, _cx: &App) -> bool {
         false
     }
@@ -2082,8 +1944,7 @@ mod tests {
         }
     }
 
-    /// A model with one image holding `specs` (text, quad-y)
-    /// appended in the given order.
+    /// A model with one image holding `specs` (text, quad-y) appended in the given order.
     fn model_with_entries(
         cx: &mut TestAppContext,
         specs: &[(&str, f32)],
@@ -2114,8 +1975,8 @@ mod tests {
         (panel, vcx.clone())
     }
 
-    /// A shell-style session with one connected provider
-    /// (catalog fallback models usable immediately).
+    /// A shell-style session with one connected provider (catalog fallback models usable
+    /// immediately).
     fn session_on(
         cx: &mut TestAppContext,
     ) -> Entity<easyscanlate_translation_session::TranslationSession> {
@@ -2151,8 +2012,8 @@ mod tests {
         cx.new(move |cx| Recorder::new(&panel, cx))
     }
 
-    /// (provider id, a model other than the selected one)
-    /// from the session catalog, for pick assertions.
+    /// (provider id, a model other than the selected one) from the session catalog, for pick
+    /// assertions.
     fn other_model(
         cx: &mut TestAppContext,
         session: &Entity<easyscanlate_translation_session::TranslationSession>,
@@ -2194,10 +2055,8 @@ mod tests {
         })
     }
 
-    /// `debug_bounds` requires a `'static` selector; row
-    /// selectors are runtime strings, so tests leak one per
-    /// row assertion (test-only, bounded by the row count
-    /// each test creates).
+    /// `debug_bounds` requires a `'static` selector; row selectors are runtime strings, so tests
+    /// leak one per row assertion (test-only, bounded by the row count each test creates).
     fn row_selector_static(id: easyscanlate_model::EntryId) -> &'static str {
         Box::leak(entry_row_selector(id).into_boxed_str())
     }
@@ -2218,9 +2077,8 @@ mod tests {
         vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
     }
 
-    /// Acceptance: rows render from ProjectModel and update
-    /// on model events (EntryTextUpdated rebuilds the
-    /// snapshot's display text in place).
+    /// Acceptance: rows render from ProjectModel and update on model events (EntryTextUpdated
+    /// rebuilds the snapshot's display text in place).
     #[gpui_kit::test]
     fn rows_render_from_model_and_update_on_model_events(cx: &mut TestAppContext) {
         let (model, _image, ids) = model_with_entries(
@@ -2267,11 +2125,10 @@ mod tests {
         assert!(row_drawn(&mut vcx, ids[0]));
     }
 
-    /// Acceptance (ED-06, #379): the Results list keeps Iced's
-    /// empty-state split. Before any image loads it shows the
-    /// no-images copy; a page without visible entries leaves the
-    /// list blank instead of the port's single "No entries yet."
-    /// catch-all line (ui/src/panel/results.rs:723-733).
+    /// Acceptance (ED-06, #379): the Results list keeps Iced's empty-state split. Before any image
+    /// loads it shows the no-images copy; a page without visible entries leaves the list blank
+    /// instead of the port's single "No entries yet." catch-all line
+    /// (ui/src/panel/results.rs:723-733).
     #[gpui_kit::test]
     fn empty_state_copy_only_covers_the_no_images_case(cx: &mut TestAppContext) {
         let model = cx.new(|_| ProjectModel::new(Project::new()));
@@ -2301,13 +2158,11 @@ mod tests {
         );
     }
 
-    /// Issue #377 (ED-04): rows are sized by their measured
-    /// content instead of a character-count estimate, and the
-    /// list spaces them by Iced's 8px. A wrapped row is taller
-    /// than a short one, adjacent rows leave exactly the gap,
-    /// and each row's declared height equals its laid-out
-    /// content plus the row's own padding - the overflow that
-    /// used to clip long text into the next row.
+    /// Issue #377 (ED-04): rows are sized by their measured content instead of a character-count
+    /// estimate, and the list spaces them by Iced's 8px. A wrapped row is taller than a short one,
+    /// adjacent rows leave exactly the gap, and each row's declared height equals its laid-out
+    /// content plus the row's own padding - the overflow that used to clip long text into the next
+    /// row.
     #[gpui_kit::test]
     fn rows_are_sized_to_content_and_spaced_by_the_list_gap(cx: &mut TestAppContext) {
         let long = "가나다라마바사아자차카타파하".repeat(30);
@@ -2352,8 +2207,8 @@ mod tests {
         }
     }
 
-    /// Issue #377 (ED-04): the in-place editor row grows with
-    /// the draft instead of scrolling inside a fixed slot.
+    /// Issue #377 (ED-04): the in-place editor row grows with the draft instead of scrolling inside
+    /// a fixed slot.
     #[gpui_kit::test]
     fn editing_row_grows_with_the_draft(cx: &mut TestAppContext) {
         let (model, _image, ids) = model_with_entries(cx, &[("alpha", 0.0), ("beta", 20.0)]);
@@ -2403,9 +2258,9 @@ mod tests {
         );
     }
 
-    /// TH-01 zoom gate: the panel's overline label is a design rem, so
-    /// at a 24px base font its laid-out line box is twice the 12px one
-    /// instead of staying at a literal 11px while the row chrome grows.
+    /// TH-01 zoom gate: the panel's overline label is a design rem, so at a 24px base font its
+    /// laid-out line box is twice the 12px one instead of staying at a literal 11px while the row
+    /// chrome grows.
     #[gpui_kit::test]
     fn header_label_tracks_rem_zoom(cx: &mut TestAppContext) {
         let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
@@ -2428,9 +2283,8 @@ mod tests {
         );
     }
 
-    /// TH-04: the Edit|Translate switch keeps Iced's fixed 180px
-    /// pill and renders it as a bordered segmented well (not a bare
-    /// TabBar row).
+    /// TH-04: the Edit|Translate switch keeps Iced's fixed 180px pill and renders it as a bordered
+    /// segmented well (not a bare TabBar row).
     #[gpui_kit::test]
     fn mode_switch_keeps_legacy_pill_width_and_group_surface(cx: &mut TestAppContext) {
         let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
@@ -2459,9 +2313,8 @@ mod tests {
         );
     }
 
-    /// Acceptance: selection is stable across reorder (it is
-    /// an EntryId, not an index), and deleting the selected
-    /// entry advances to the successor at its old position.
+    /// Acceptance: selection is stable across reorder (it is an EntryId, not an index), and
+    /// deleting the selected entry advances to the successor at its old position.
     #[gpui_kit::test]
     fn selection_is_stable_across_reorder_and_delete(cx: &mut TestAppContext) {
         // Append out of vertical order on purpose: reorder by
@@ -2507,8 +2360,8 @@ mod tests {
         );
     }
 
-    /// Row press selects and emits SelectionChanged once;
-    /// activation emits EntryActivated for the same entry.
+    /// Row press selects and emits SelectionChanged once; activation emits EntryActivated for the
+    /// same entry.
     #[gpui_kit::test]
     fn click_selects_and_activation_emits(cx: &mut TestAppContext) {
         let (model, _image, ids) = model_with_entries(cx, &[("alpha", 0.0), ("beta", 20.0)]);
@@ -2544,9 +2397,8 @@ mod tests {
         );
     }
 
-    /// Acceptance: 1,000 entries stay virtualized - only the
-    /// visible range draws - and scroll_to_entry reaches a
-    /// never-rendered row through the size table.
+    /// Acceptance: 1,000 entries stay virtualized - only the visible range draws - and
+    /// scroll_to_entry reaches a never-rendered row through the size table.
     #[gpui_kit::test]
     fn thousand_rows_virtualize_and_scroll(cx: &mut TestAppContext) {
         let specs: Vec<(String, f32)> = (0..1000)
@@ -2576,10 +2428,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (#296): a mirrored viewer selection
-    /// reveals its Results row through scroll_to_entry - an
-    /// off-screen row centers, an already visible row never
-    /// moves - matching the legacy scroll_to_row policy.
+    /// Acceptance (#296): a mirrored viewer selection reveals its Results row through
+    /// scroll_to_entry - an off-screen row centers, an already visible row never moves - matching
+    /// the legacy scroll_to_row policy.
     #[gpui_kit::test]
     fn mirrored_selection_reveals_off_screen_rows_only(cx: &mut TestAppContext) {
         let specs: Vec<(String, f32)> = (0..200)
@@ -2643,8 +2494,7 @@ mod tests {
         assert_eq!(after, offset, "an already-visible row does not jump");
     }
 
-    /// Acceptance (#126): the mode switch preserves the
-    /// retained language/base/target across an
+    /// Acceptance (#126): the mode switch preserves the retained language/base/target across an
     /// Edit -> Translate -> Edit round trip.
     #[gpui_kit::test]
     fn mode_switch_preserves_language_base_and_target(cx: &mut TestAppContext) {
@@ -2694,12 +2544,10 @@ mod tests {
         );
     }
 
-    /// Acceptance (RES-01, #380): Translate mode shows the
-    /// base and target profiles as two labelled columns per
-    /// row, matching the legacy two-box row
-    /// (ui/src/panel/results.rs:295-312); the Base picker
-    /// re-renders the list, base text falls back to OCR, and
-    /// an untranslated target stays empty.
+    /// Acceptance (RES-01, #380): Translate mode shows the base and target profiles as two labelled
+    /// columns per row, matching the legacy two-box row (ui/src/panel/results.rs:295-312); the Base
+    /// picker re-renders the list, base text falls back to OCR, and an untranslated target stays
+    /// empty.
     #[gpui_kit::test]
     fn translate_rows_show_base_and_target_columns(cx: &mut TestAppContext) {
         let (model, _image, ids) =
@@ -2820,13 +2668,10 @@ mod tests {
         assert_eq!(row_texts(cx, &panel)[0], "third alpha");
     }
 
-    /// Acceptance (RES-06, #383): a pick that would make the
-    /// base and target the same profile is refused with Iced's
-    /// status line and keeps both selections instead of
-    /// rewriting the target, and every accepted pick and mode
-    /// switch writes the legacy status line. The retained
-    /// pickers snap back to the committed values after a
-    /// refused pick (a Select confirm already moved the
+    /// Acceptance (RES-06, #383): a pick that would make the base and target the same profile is
+    /// refused with Iced's status line and keeps both selections instead of rewriting the target,
+    /// and every accepted pick and mode switch writes the legacy status line. The retained pickers
+    /// snap back to the committed values after a refused pick (a Select confirm already moved the
     /// rejected value into its own state).
     #[gpui_kit::test]
     fn pickers_refuse_base_target_conflict_and_report_status(cx: &mut TestAppContext) {
@@ -2945,8 +2790,8 @@ mod tests {
         );
     }
 
-    /// Acceptance (#126): a language pick re-points a still
-    /// virtual target placeholder at the new language.
+    /// Acceptance (#126): a language pick re-points a still virtual target placeholder at the new
+    /// language.
     #[gpui_kit::test]
     fn language_pick_updates_the_virtual_placeholder(cx: &mut TestAppContext) {
         let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
@@ -2960,11 +2805,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (#126): pickers reflect the selected
-    /// profile and the session model selection. A profile
-    /// pick writes through to the model and the picker
-    /// follows by value; an external session selection
-    /// lands in the combobox on the next frame.
+    /// Acceptance (#126): pickers reflect the selected profile and the session model selection. A
+    /// profile pick writes through to the model and the picker follows by value; an external
+    /// session selection lands in the combobox on the next frame.
     #[gpui_kit::test]
     fn pickers_reflect_profile_and_session_selection(cx: &mut TestAppContext) {
         let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
@@ -2998,12 +2841,10 @@ mod tests {
         );
     }
 
-    /// Acceptance (#268): the Edit-mode "+ New Profile"
-    /// action creates and selects a fresh profile through
-    /// the model with the legacy status wording, the profile
-    /// picker shows it, and it can be picked as the
-    /// translation target (and lands in the dispatch
-    /// payload) once the base is a different profile.
+    /// Acceptance (#268): the Edit-mode "+ New Profile" action creates and selects a fresh profile
+    /// through the model with the legacy status wording, the profile picker shows it, and it can be
+    /// picked as the translation target (and lands in the dispatch payload) once the base is a
+    /// different profile.
     #[gpui_kit::test]
     fn new_profile_action_creates_selects_and_targets(cx: &mut TestAppContext) {
         let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
@@ -3070,8 +2911,7 @@ mod tests {
         assert_eq!(payload.target, TargetProfileSelection::Existing(created));
     }
 
-    /// Acceptance (#126): a model pick writes provider+model
-    /// through to the shared session.
+    /// Acceptance (#126): a model pick writes provider+model through to the shared session.
     #[gpui_kit::test]
     fn model_pick_writes_through_to_the_session(cx: &mut TestAppContext) {
         let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
@@ -3090,10 +2930,8 @@ mod tests {
         assert_eq!(shown, (provider, other));
     }
 
-    /// Acceptance (#126): the translate bar's Translate
-    /// button dispatches TranslateRequested with the right
-    /// target snapshot (session wire ids, retained language,
-    /// resolved base/target).
+    /// Acceptance (#126): the translate bar's Translate button dispatches TranslateRequested with
+    /// the right target snapshot (session wire ids, retained language, resolved base/target).
     #[gpui_kit::test]
     fn translate_button_dispatches_the_right_payload(cx: &mut TestAppContext) {
         let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
@@ -3128,10 +2966,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (RES-03, #448): the not-connected bar ends
-    /// with the legacy gear, and pressing it reports the
-    /// open-settings intent instead of leaving the sentence as
-    /// a dead end. The editor routes the intent to the shell.
+    /// Acceptance (RES-03, #448): the not-connected bar ends with the legacy gear, and pressing it
+    /// reports the open-settings intent instead of leaving the sentence as a dead end. The editor
+    /// routes the intent to the shell.
     #[gpui_kit::test]
     fn not_connected_gear_requests_translation_settings(cx: &mut TestAppContext) {
         let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
@@ -3163,10 +3000,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (RES-04, #449): the model dropdown keeps the
-    /// Iced "Manage models..." footer. Opening the dropdown
-    /// draws it; pressing it reports the manage-models intent,
-    /// which the editor routes to the shell's retained dialog.
+    /// Acceptance (RES-04, #449): the model dropdown keeps the Iced "Manage models..." footer.
+    /// Opening the dropdown draws it; pressing it reports the manage-models intent, which the
+    /// editor routes to the shell's retained dialog.
     #[gpui_kit::test]
     fn model_dropdown_footer_requests_manage_models(cx: &mut TestAppContext) {
         let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
@@ -3199,11 +3035,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (RES-05, #382): the translate bar follows the
-    /// Iced responsive rule. Below the 360 design-px breakpoint
-    /// the model dropdown takes its own full-width row above
-    /// `To:` + language + translate; at or above it all four
-    /// share one row. The translate action is the compact Send
+    /// Acceptance (RES-05, #382): the translate bar follows the Iced responsive rule. Below the 360
+    /// design-px breakpoint the model dropdown takes its own full-width row above `To:` + language
+    /// + translate; at or above it all four share one row. The translate action is the compact Send
     /// icon button, not a primary text button.
     #[gpui_kit::test]
     fn translate_bar_matches_the_iced_responsive_layout(cx: &mut TestAppContext) {
@@ -3260,9 +3094,8 @@ mod tests {
         );
     }
 
-    /// Acceptance (#381): a translation run appends the 4px
-    /// animated loading bar and disables Translate and
-    /// Retranslate; the bar and the gate clear with the run.
+    /// Acceptance (#381): a translation run appends the 4px animated loading bar and disables
+    /// Translate and Retranslate; the bar and the gate clear with the run.
     #[gpui_kit::test]
     fn translating_shows_the_loading_bar_and_gates_translate(cx: &mut TestAppContext) {
         let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
@@ -3330,9 +3163,8 @@ mod tests {
         );
     }
 
-    /// Acceptance (#126): retranslate dispatches for a
-    /// visible entry with the same payload snapshot, and is
-    /// a no-op for an entry outside the visible list.
+    /// Acceptance (#126): retranslate dispatches for a visible entry with the same payload
+    /// snapshot, and is a no-op for an entry outside the visible list.
     #[gpui_kit::test]
     fn retranslate_dispatches_only_for_visible_entries(cx: &mut TestAppContext) {
         let (model, _image, ids) = model_with_entries(cx, &[("alpha", 0.0)]);
@@ -3364,10 +3196,8 @@ mod tests {
         );
     }
 
-    /// Acceptance (#297): retained failures render a compact
-    /// count row; the Retry failed action is disabled while a
-    /// bulk run owns the project and emits RetryFailedRequested
-    /// when idle.
+    /// Acceptance (#297): retained failures render a compact count row; the Retry failed action is
+    /// disabled while a bulk run owns the project and emits RetryFailedRequested when idle.
     #[gpui_kit::test]
     fn retry_failed_row_gates_on_bulk_busy_and_emits(cx: &mut TestAppContext) {
         let (model, image_id, ids) = model_with_entries(cx, &[("alpha", 0.0)]);

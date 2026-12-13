@@ -1,105 +1,66 @@
-//! Transformed overlay text: shaping, placement, and
-//! painting for viewer entries (issue #140, plan 7.5,
-//! ADR-0001 D6).
+//! Transformed overlay text: shaping, placement, and painting for viewer entries (issue #140, plan
+//! 7.5, ADR-0001 D6).
 //!
-//! Native GPUI glyphs only. Text is shaped with the GPUI
-//! text system in prepaint (this module's
-//! shape_entry_text, behind the text_cache.rs cache) and
-//! painted glyph by glyph in the paint phase under the
-//! entry quad's affine (or, for strongly non-affine
-//! quads, per-glyph perspective) mapping. There is no
-//! tiny-skia (or any other) text raster fallback anywhere
-//! in this module: every glyph on screen is a
-//! Window::paint_glyph / paint_emoji sprite from a
-//! GPUI-shaped line, and backgrounds are native quads /
-//! paths. ADR D6 is a hard constraint (P0-03), and the
-//! plan's named raster fallback is deliberately not
-//! implemented.
+//! Native GPUI glyphs only. Text is shaped with the GPUI text system in prepaint (this module's
+//! shape_entry_text, behind the text_cache.rs cache) and painted glyph by glyph in the paint phase
+//! under the entry quad's affine (or, for strongly non-affine quads, per-glyph perspective)
+//! mapping. There is no tiny-skia (or any other) text raster fallback anywhere in this module:
+//! every glyph on screen is a Window::paint_glyph / paint_emoji sprite from a GPUI-shaped line, and
+//! backgrounds are native quads / paths. ADR D6 is a hard constraint (P0-03), and the plan's named
+//! raster fallback is deliberately not implemented.
 //!
-//! One API limitation is documented honestly rather than
-//! papered over: in the pinned gpui-pre (0.3.16),
-//! Window::paint_glyph inserts glyph sprites with a unit
-//! TransformationMatrix (src/window.rs:5601-5673; the
-//! rasterizer and next-frame scene are pub(crate), and only
-//! SVG elements expose a paint transform), so a glyph
-//! sprite itself cannot be rotated/skewed by the scene.
-//! VW-14 (issue #421) records that as an accepted deviation
-//! in the P8 visual audit. What the mapping DOES
-//! transform natively is glyph placement: each glyph's
-//! baseline origin, the letter-spacing advance, shadow
-//! and stroke-halo offsets, gradient sampling points,
-//! and the background outline all pass through the same
-//! affine/perspective map legacy used
-//! (geometry.rs fit_affine/SVD composition in
-//! ui/src/main_area/geometry.rs, warp.rs per-glyph
-//! perspective). The pure maths below is ported from
-//! those legacy oracles and pinned by unit tests at or
-//! tighter than the legacy assertions; the mounted tests
-//! cover the shaping/painting wiring over rotated,
-//! skewed, gradient, and real CJK entries.
+//! One API limitation is documented honestly rather than papered over: in the pinned gpui-pre
+//! (0.3.16), Window::paint_glyph inserts glyph sprites with a unit TransformationMatrix
+//! (src/window.rs:5601-5673; the rasterizer and next-frame scene are pub(crate), and only SVG
+//! elements expose a paint transform), so a glyph sprite itself cannot be rotated/skewed by the
+//! scene. VW-14 (issue #421) records that as an accepted deviation in the P8 visual audit. What the
+//! mapping DOES transform natively is glyph placement: each glyph's baseline origin, the
+//! letter-spacing advance, shadow and stroke-halo offsets, gradient sampling points, and the
+//! background outline all pass through the same affine/perspective map legacy used (geometry.rs
+//! fit_affine/SVD composition in ui/src/main_area/geometry.rs, warp.rs per-glyph perspective). The
+//! pure maths below is ported from those legacy oracles and pinned by unit tests at or tighter than
+//! the legacy assertions; the mounted tests cover the shaping/painting wiring over rotated, skewed,
+//! gradient, and real CJK entries.
 //!
-//! Pipeline (mirroring legacy overlay draw_entries in
-//! ui/src/main_area/overlay/mod.rs):
+//! Pipeline (mirroring legacy overlay draw_entries in ui/src/main_area/overlay/mod.rs):
 //! - the entry quad is ordered through Quad::ordered
-//!   (the #138 hit_test resolve_entry_region choke point)
-//!   and scaled into its tile (uniform tile_width /
-//!   source_width, the legacy viewer scale);
+//! (the #138 hit_test resolve_entry_region choke point) and scaled into its tile (uniform
+//! tile_width / source_width, the legacy viewer scale);
 //! - the layout plan decides rotated-rect vs fitted
-//!   affine vs warp exactly as legacy: a clean rotated
-//!   rectangle becomes a pure rotation, other quads get
-//!   the SVD affine (R(beta) * S * R(-alpha)), and quads
-//!   whose affine error exceeds the warp threshold are
-//!   painted per glyph through the perspective map;
+//! affine vs warp exactly as legacy: a clean rotated rectangle becomes a pure rotation, other quads
+//! get the SVD affine (R(beta) * S * R(-alpha)), and quads whose affine error exceeds the warp
+//! threshold are painted per glyph through the perspective map;
 //! - fitting runs in image pixels (legacy's
-//!   resolution-independent fit: cosmic/GPUI shaping is
-//!   not scale-linear, so breaks and fitted sizes must
-//!   not depend on zoom), then lines are shaped once at
-//!   display size. Letter spacing is applied as real
-//!   between-glyph advance during painting (GPUI TextRun
-//!   has no tracking field; the legacy corrected width
-//!   subtracts the trailing advance, mirrored here by
-//!   adding spacing * (glyphs - 1) to measured widths);
+//! resolution-independent fit: cosmic/GPUI shaping is not scale-linear, so breaks and fitted sizes
+//! must not depend on zoom), then lines are shaped once at display size. Letter spacing is applied
+//! as real between-glyph advance during painting (GPUI TextRun has no tracking field; the legacy
+//! corrected width subtracts the trailing advance, mirrored here by adding spacing * (glyphs - 1)
+//! to measured widths);
 //! - caps, CJK bold/italic degradation, line-height and
-//!   letter-spacing clamps, circular bubble chords, and
-//!   gradient/shadow/stroke resolution follow the legacy
-//!   overlay modules (fit.rs, circle.rs, gradient.rs,
-//!   shadow.rs, text.rs, style.rs).
+//! letter-spacing clamps, circular bubble chords, and gradient/shadow/stroke resolution follow the
+//! legacy overlay modules (fit.rs, circle.rs, gradient.rs, shadow.rs, text.rs, style.rs).
 //!
-//! Painting order per entry (legacy): background, then
-//! per glyph shadow passes (feather rings at falling
-//! alpha), stroke halo (native 8-tap offset glyphs —
-//! GPUI has no glyph-outline stroke, so this is the accepted
-//! VW-17 deviation), and fill (solid, or
-//! the gradient clipped into cells along the flow: a glyph
-//! sprite takes one solid colour, so Iced's glyph-outline
-//! shader becomes the same 24-step quantization the
-//! background bands use — VW-16). The gradient stroke stays
-//! one sample per glyph, matching Iced's per-outline
-//! StrokePaint::color_at. Emoji glyphs paint through
-//! paint_emoji and keep their own bitmap colours: GPUI
-//! exposes no tint for them, a primitive-limited residual
+//! Painting order per entry (legacy): background, then per glyph shadow passes (feather rings at
+//! falling alpha), stroke halo (native 8-tap offset glyphs — GPUI has no glyph-outline stroke, so
+//! this is the accepted VW-17 deviation), and fill (solid, or the gradient clipped into cells along
+//! the flow: a glyph sprite takes one solid colour, so Iced's glyph-outline shader becomes the same
+//! 24-step quantization the background bands use — VW-16). The gradient stroke stays one sample per
+//! glyph, matching Iced's per-outline StrokePaint::color_at. Emoji glyphs paint through paint_emoji
+//! and keep their own bitmap colours: GPUI exposes no tint for them, a primitive-limited residual
 //! recorded in the P8 visual audit.
 //!
-//! VW-18 (overlay fidelity) keeps the background at Iced's
-//! quality instead of replacing it with a coarse polygon:
-//! an upright entry paints a native PaintQuad, so the
-//! corner radius is a real arc and a background gradient is
-//! the GPU linear-gradient shader (Iced filled
-//! Path::rounded_rectangle with a Linear fill); an
-//! affine-mapped entry paints a cubic-corner path (affine
-//! maps preserve Béziers); the perspective branch clips
-//! 16-segment corner outlines into adaptive strips. The
-//! text gradient and gradient stroke sample the shaped
-//! text block, not the entry box, matching the block_rect
-//! Iced passed to fill_gradient_text/draw_spaced_text.
-//! Entries with empty or whitespace-only text still paint
-//! their background box: Iced filled the box before any
-//! shaping, and GPUI now returns an empty shaped block so
-//! the placement exists.
+//! VW-18 (overlay fidelity) keeps the background at Iced's quality instead of replacing it with a
+//! coarse polygon: an upright entry paints a native PaintQuad, so the corner radius is a real arc
+//! and a background gradient is the GPU linear-gradient shader (Iced filled Path::rounded_rectangle
+//! with a Linear fill); an affine-mapped entry paints a cubic-corner path (affine maps preserve
+//! Béziers); the perspective branch clips 16-segment corner outlines into adaptive strips. The text
+//! gradient and gradient stroke sample the shaped text block, not the entry box, matching the
+//! block_rect Iced passed to fill_gradient_text/draw_spaced_text. Entries with empty or
+//! whitespace-only text still paint their background box: Iced filled the box before any shaping,
+//! and GPUI now returns an empty shaped block so the placement exists.
 //!
-//! The inline editor rect seam (#145) reads placements
-//! from the element prepaint state; this module exposes
-//! the window quad/bounds/plan on EntryPlacement for it.
+//! The inline editor rect seam (#145) reads placements from the element prepaint state; this module
+//! exposes the window quad/bounds/plan on EntryPlacement for it.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -115,13 +76,10 @@ use super::hit_test::EntryHitRegion;
 use super::text_cache::{CachedLine, CachedText, TextCache, TextCacheKey};
 use crate::shell::theme::hsla;
 
-/// One entry as the viewer text layer needs it for one
-/// frame: stable identity, display text (selected
-/// profile translation already resolved by the host
-/// snapshot), the image-space view quad, and the
-/// per-entry style. Built by the hosting panel
-/// (editor_view.rs) alongside PageView; owned Strings so
-/// the snapshot is 'static per frame.
+/// One entry as the viewer text layer needs it for one frame: stable identity, display text
+/// (selected profile translation already resolved by the host snapshot), the image-space view quad,
+/// and the per-entry style. Built by the hosting panel (editor_view.rs) alongside PageView; owned
+/// Strings so the snapshot is 'static per frame.
 #[derive(Debug, Clone)]
 pub struct EntryTextData {
     pub id: EntryId,
@@ -129,9 +87,8 @@ pub struct EntryTextData {
     /// Image-space quad (may be rotated/skewed/distorted).
     pub quad: Quad,
     pub style: EntryStyle,
-    /// True while this entry is being edited inline: the
-    /// floating editor owns the box (#145 sets this; the
-    /// canvas bg/text hide underneath it, legacy parity).
+    /// True while this entry is being edited inline: the floating editor owns the box (#145 sets
+    /// this; the canvas bg/text hide underneath it, legacy parity).
     pub hide_text: bool,
 }
 
@@ -140,8 +97,7 @@ pub struct EntryTextData {
 // window/layout f32 coordinates, y-down like the legacy frame).
 // ---------------------------------------------------------------------
 
-/// 2D affine map [x'] = M [x] + t with M = [[m00, m01],
-/// [m10, m11]] (row-major, matching the legacy
+/// 2D affine map [x'] = M [x] + t with M = [[m00, m01], [m10, m11]] (row-major, matching the legacy
 /// fit_affine tuple order).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Affine2 {
@@ -170,9 +126,8 @@ impl Affine2 {
     }
 }
 
-/// Least-squares affine 2x2 mapping rect corners onto
-/// quad (legacy fit_affine). Returns the linear part
-/// only; callers add the centre translation.
+/// Least-squares affine 2x2 mapping rect corners onto quad (legacy fit_affine). Returns the linear
+/// part only; callers add the centre translation.
 pub fn fit_affine(quad: [[f32; 2]; 4], width: f32, height: f32) -> Option<(f32, f32, f32, f32)> {
     if width <= 0.0 || height <= 0.0 {
         return None;
@@ -225,8 +180,8 @@ pub fn svd2(m00: f32, m01: f32, m10: f32, m11: f32) -> (f32, f32, f32, f32) {
     (s1, s2, beta, alpha)
 }
 
-/// Affine map M = R(angle2) * S * R(angle1) that maps an
-/// axis-aligned rect onto a quad (legacy QuadTransform).
+/// Affine map M = R(angle2) * S * R(angle1) that maps an axis-aligned rect onto a quad (legacy
+/// QuadTransform).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct QuadTransform {
     pub angle1: f32,
@@ -235,10 +190,9 @@ pub struct QuadTransform {
     pub angle2: f32,
 }
 
-/// Affine table for (w, h) onto quad (legacy
-/// quad_transform, including the 1.0005 stretch the
-/// legacy frame relied on to keep transformed edges
-/// pixel-covered, and the identity/degenerate rejects).
+/// Affine table for (w, h) onto quad (legacy quad_transform, including the 1.0005 stretch the
+/// legacy frame relied on to keep transformed edges pixel-covered, and the identity/degenerate
+/// rejects).
 pub fn quad_transform(quad: [[f32; 2]; 4], width: f32, height: f32) -> Option<QuadTransform> {
     let (m00, m01, m10, m11) = fit_affine(quad, width, height)?;
     if m00 * m11 - m01 * m10 <= 0.0 {
@@ -265,9 +219,8 @@ fn rotation_matrix(angle: f32) -> (f32, f32, f32, f32) {
     (cos, -sin, sin, cos)
 }
 
-/// The layout->window affine for a QuadTransform over
-/// the layout rect [pos, pos + (w, h)], matching legacy
-/// apply_quad_transform: translate(center), rotate
+/// The layout->window affine for a QuadTransform over the layout rect [pos, pos
+/// + (w, h)], matching legacy apply_quad_transform: translate(center), rotate
 /// (angle2), scale, rotate(angle1), translate(-center).
 pub fn layout_affine(transform: &QuadTransform, pos: [f32; 2], width: f32, height: f32) -> Affine2 {
     let center = [pos[0] + width / 2.0, pos[1] + height / 2.0];
@@ -288,8 +241,8 @@ pub fn layout_affine(transform: &QuadTransform, pos: [f32; 2], width: f32, heigh
     }
 }
 
-/// The quad's local rect when it is a rotated rectangle:
-/// (tl, w, h, angle). Legacy rotated_rect_geometry.
+/// The quad's local rect when it is a rotated rectangle: (tl, w, h, angle). Legacy
+/// rotated_rect_geometry.
 pub fn rotated_rect_geometry(quad: [[f32; 2]; 4]) -> Option<([f32; 2], f32, f32, f32)> {
     let top = [quad[1][0] - quad[0][0], quad[1][1] - quad[0][1]];
     let bottom = [quad[2][0] - quad[3][0], quad[2][1] - quad[3][1]];
@@ -316,8 +269,8 @@ pub fn rotated_rect_geometry(quad: [[f32; 2]; 4]) -> Option<([f32; 2], f32, f32,
     Some((tl, w, h, angle))
 }
 
-/// Max corner error of the fitted affine rect vs the
-/// quad, in the quad's own units (legacy affine_error).
+/// Max corner error of the fitted affine rect vs the quad, in the quad's own units (legacy
+/// affine_error).
 pub fn affine_error(quad: [[f32; 2]; 4], width: f32, height: f32) -> f32 {
     let Some((m00, m01, m10, m11)) = fit_affine(quad, width, height) else {
         return f32::INFINITY;
@@ -346,14 +299,11 @@ pub fn affine_error(quad: [[f32; 2]; 4], width: f32, height: f32) -> f32 {
     error
 }
 
-/// Warp-vs-affine threshold in image px (legacy
-/// WARP_THRESHOLD_PX): affine errors above this (scaled
-/// to window px by the tile scale) paint per glyph
-/// through the perspective map instead.
+/// Warp-vs-affine threshold in image px (legacy WARP_THRESHOLD_PX): affine errors above this
+/// (scaled to window px by the tile scale) paint per glyph through the perspective map instead.
 pub const WARP_THRESHOLD_PX: f32 = 0.5;
 
-/// Perspective map from box_rect ([x, y, w, h]) onto
-/// quad; identical to legacy geometry/warp
+/// Perspective map from box_rect ([x, y, w, h]) onto quad; identical to legacy geometry/warp
 /// perspective_map.
 pub fn perspective_map(quad: [[f32; 2]; 4], box_rect: [f32; 4], p: [f32; 2]) -> [f32; 2] {
     let u = ((p[0] - box_rect[0]) / box_rect[2].max(1.0)).clamp(0.0, 1.0);
@@ -389,9 +339,8 @@ pub fn perspective_map(quad: [[f32; 2]; 4], box_rect: [f32; 4], p: [f32; 2]) -> 
     [(a * u + b * v + c) / w, (d * u + e * v + f) / w]
 }
 
-/// Layout decision for one window-space quad (legacy
-/// draw_entries): a clean rotated rect keeps its true
-/// rotated rect; everything else fits by averaged edges
+/// Layout decision for one window-space quad (legacy draw_entries): a clean rotated rect keeps its
+/// true rotated rect; everything else fits by averaged edges
 /// + SVD affine; strongly non-affine quads warp.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayoutPlan {
@@ -479,17 +428,15 @@ pub fn lerp_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
     ]
 }
 
-/// Flow vector for an angle gradient under the unified
-/// convention (0 = bottom->top, 90 = left->right):
-/// (angle - 90deg) gives the (cos, sin) stop direction,
-/// y growing downward. Legacy gradient_flow.
+/// Flow vector for an angle gradient under the unified convention (0 = bottom->top, 90 =
+/// left->right): (angle - 90deg) gives the (cos, sin) stop direction, y growing downward. Legacy
+/// gradient_flow.
 pub fn gradient_flow(angle_deg: f32) -> [f32; 2] {
     let internal = angle_deg.to_radians() - std::f32::consts::FRAC_PI_2;
     [internal.cos(), internal.sin()]
 }
 
-/// Gradient endpoints in box coords for an angle
-/// (legacy gradient_start_end_angle).
+/// Gradient endpoints in box coords for an angle (legacy gradient_start_end_angle).
 pub fn gradient_start_end_angle(angle_deg: f32, box_xywh: [f32; 4]) -> ([f32; 2], [f32; 2]) {
     let [rx, ry] = gradient_flow(angle_deg);
     let distance = f32::max(
@@ -506,8 +453,7 @@ pub fn gradient_start_end_angle(angle_deg: f32, box_xywh: [f32; 4]) -> ([f32; 2]
     )
 }
 
-/// Normalized 0..=1 position of p along an angle
-/// gradient over box ([x, y, w, h]). Legacy
+/// Normalized 0..=1 position of p along an angle gradient over box ([x, y, w, h]). Legacy
 /// gradient_t_angle.
 pub fn gradient_t_angle(angle_deg: f32, box_xywh: [f32; 4], p: [f32; 2]) -> f32 {
     let [rx, ry] = gradient_flow(angle_deg);
@@ -526,21 +472,16 @@ pub fn gradient_t_angle(angle_deg: f32, box_xywh: [f32; 4], p: [f32; 2]) -> f32 
 
 /// Gradient fill subdivision for one entry's text (VW-16).
 ///
-/// Iced filled each glyph outline with one linear-gradient
-/// shader (ui/src/main_area/overlay/gradient.rs:248-326), so
-/// the gradient ran continuously through every glyph. A GPUI
-/// glyph sprite takes one solid colour (Window::paint_glyph),
-/// so the fill is quantized into cells over the entry box and
-/// each cell clips the sprite with its own sampled colour
-/// (the same 24-step quantization the VW-15 background bands
-/// use). The dominant flow axis gets 24 steps; the other axis
-/// gets steps proportional to how much it moves t, so an
-/// axis-aligned gradient is a single row/column and a
-/// diagonal keeps both components.
+/// Iced filled each glyph outline with one linear-gradient shader
+/// (ui/src/main_area/overlay/gradient.rs:248-326), so the gradient ran continuously through every
+/// glyph. A GPUI glyph sprite takes one solid colour (Window::paint_glyph), so the fill is
+/// quantized into cells over the entry box and each cell clips the sprite with its own sampled
+/// colour (the same 24-step quantization the VW-15 background bands use). The dominant flow axis
+/// gets 24 steps; the other axis gets steps proportional to how much it moves t, so an axis-aligned
+/// gradient is a single row/column and a diagonal keeps both components.
 const GRADIENT_TEXT_STEPS: usize = 24;
 
-/// One gradient cell: a layout-space rect and the two-stop
-/// sample at its centre.
+/// One gradient cell: a layout-space rect and the two-stop sample at its centre.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct GradientCell {
     /// Layout-space cell rect [x0, y0, x1, y1].
@@ -549,8 +490,8 @@ struct GradientCell {
     color: [u8; 4],
 }
 
-/// Build the gradient cells that tile box_xywh (layout
-/// coords) for the legacy unified angle convention.
+/// Build the gradient cells that tile box_xywh (layout coords) for the legacy unified angle
+/// convention.
 fn gradient_text_cells(
     box_xywh: [f32; 4],
     angle_deg: f32,
@@ -587,8 +528,7 @@ fn gradient_text_cells(
     cells
 }
 
-/// Resolved drop shadow in frame px (legacy
-/// ShadowPaint): base colour/offset plus feather radius.
+/// Resolved drop shadow in frame px (legacy ShadowPaint): base colour/offset plus feather radius.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShadowPaint {
     pub color: [u8; 4],
@@ -597,10 +537,8 @@ pub struct ShadowPaint {
 }
 
 impl ShadowPaint {
-    /// None when toggled off, transparent, or when both
-    /// distance and feather are zero (a feathered
-    /// zero-distance shadow still glows: Photoshop
-    /// distance-0 behaviour).
+    /// None when toggled off, transparent, or when both distance and feather are zero (a feathered
+    /// zero-distance shadow still glows: Photoshop distance-0 behaviour).
     pub fn for_style(style: &EntryStyle, scale: f32) -> Option<Self> {
         if !style.shadow_enabled {
             return None;
@@ -621,10 +559,8 @@ impl ShadowPaint {
         })
     }
 
-    /// Fill passes as (offset, colour): one hard pass at
-    /// blur 0, otherwise the base pass plus concentric
-    /// 8-tap rings of falling, alpha-normalized weight
-    /// (legacy passes()).
+    /// Fill passes as (offset, colour): one hard pass at blur 0, otherwise the base pass plus
+    /// concentric 8-tap rings of falling, alpha-normalized weight (legacy passes()).
     pub fn passes(&self) -> Vec<([f32; 2], [u8; 4])> {
         if self.blur <= 0.0 {
             return vec![(self.offset, self.color)];
@@ -659,8 +595,7 @@ impl ShadowPaint {
     }
 }
 
-/// Text stroke paint: solid, or a two-stop gradient
-/// sampled per glyph (legacy StrokePaint).
+/// Text stroke paint: solid, or a two-stop gradient sampled per glyph (legacy StrokePaint).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StrokePaint {
     Solid([u8; 4]),
@@ -668,8 +603,7 @@ pub enum StrokePaint {
 }
 
 impl StrokePaint {
-    /// None when the (frame-px) stroke width is not
-    /// positive.
+    /// None when the (frame-px) stroke width is not positive.
     pub fn for_style(style: &EntryStyle, width_frame_px: f32) -> Option<(Self, f32)> {
         if width_frame_px <= 0.0 {
             return None;
@@ -688,9 +622,8 @@ impl StrokePaint {
         }
     }
 
-    /// Solid stroke colour at point p in the sampling rect
-    /// (the shaped text block for the viewer overlay,
-    /// matching legacy draw_spaced_text's block_rect).
+    /// Solid stroke colour at point p in the sampling rect (the shaped text block for the viewer
+    /// overlay, matching legacy draw_spaced_text's block_rect).
     pub fn color_at(&self, box_xywh: [f32; 4], p: [f32; 2]) -> [u8; 4] {
         match *self {
             Self::Solid(c) => c,
@@ -705,15 +638,13 @@ impl StrokePaint {
 // (width without letter-spacing, glyph count)).
 // ---------------------------------------------------------------------
 
-/// Effective line width with letter spacing: legacy
-/// spaced_buffer corrected width (tracking adds an
+/// Effective line width with letter spacing: legacy spaced_buffer corrected width (tracking adds an
 /// advance between glyphs only, never trailing).
 pub fn effective_width(width_no_ls: f32, glyphs: usize, ls_img: f32) -> f32 {
     width_no_ls + ls_img * glyphs.saturating_sub(1) as f32
 }
 
-/// One laid-out circular-bubble line (legacy
-/// CircleLine): content, its y offset in image px, and
+/// One laid-out circular-bubble line (legacy CircleLine): content, its y offset in image px, and
 /// its ellipse chord width in image px.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CircleLine {
@@ -722,8 +653,7 @@ pub struct CircleLine {
     pub chord: f32,
 }
 
-/// Ellipse chord width at centre-relative y (legacy
-/// chord_at).
+/// Ellipse chord width at centre-relative y (legacy chord_at).
 pub fn chord_at(rx: f32, ry: f32, yc: f32) -> f32 {
     if ry <= 0.0 {
         return 0.0;
@@ -745,11 +675,9 @@ fn line_fits(
     effective_width(w, glyphs, ls_img) <= max_width + 0.5
 }
 
-/// Greedy word wrap with glyph-breaking for overlong
-/// words (legacy cosmic WordOrGlyph behaviour), per
-/// hard-newline paragraph. Whitespace runs collapse to
-/// single joining spaces (bubble text never relies on
-/// them). Pure given the measure closure.
+/// Greedy word wrap with glyph-breaking for overlong words (legacy cosmic WordOrGlyph behaviour),
+/// per hard-newline paragraph. Whitespace runs collapse to single joining spaces (bubble text never
+/// relies on them). Pure given the measure closure.
 pub fn wrap_text(
     text: &str,
     wrap_width: f32,
@@ -805,8 +733,7 @@ pub fn wrap_text(
     lines
 }
 
-/// Circular bubble layout at a fixed size (legacy
-/// layout_circle_lines): try 1..=max_lines chord
+/// Circular bubble layout at a fixed size (legacy layout_circle_lines): try 1..=max_lines chord
 /// assignments, first that fits every token wins.
 pub fn layout_circle_lines(
     text: &str,
@@ -933,8 +860,7 @@ pub fn layout_circle_lines(
     None
 }
 
-/// Legacy fit binary search: largest size in
-/// [1, max(w, h) * 2] whose layout fits, 14 iterations
+/// Legacy fit binary search: largest size in [1, max(w, h) * 2] whose layout fits, 14 iterations
 /// (legacy fit.rs / circle.rs share this search).
 fn fit_search(bounds: [f32; 2], fits: &dyn Fn(f32) -> bool) -> f32 {
     let mut low = 1.0f32;
@@ -955,11 +881,9 @@ fn fit_search(bounds: [f32; 2], fits: &dyn Fn(f32) -> bool) -> f32 {
 // style.rs ports for the GPUI Font type).
 // ---------------------------------------------------------------------
 
-/// Quick CJK detection for Hangul/Han/Kana blocks
-/// (legacy is_cjk ranges). Used only to degrade
-/// bold/italic like legacy styled_font_for_text: CJK
-/// fallback faces ship Normal-only, so a Bold/Italic
-/// request would miss the glyph entirely.
+/// Quick CJK detection for Hangul/Han/Kana blocks (legacy is_cjk ranges). Used only to degrade
+/// bold/italic like legacy styled_font_for_text: CJK fallback faces ship Normal-only, so a
+/// Bold/Italic request would miss the glyph entirely.
 pub fn contains_cjk(text: &str) -> bool {
     text.chars().any(is_cjk)
 }
@@ -983,14 +907,10 @@ fn is_cjk(c: char) -> bool {
     )
 }
 
-/// GPUI Font for an entry style over display text:
-/// family from the style (defaulting to the bundled
-/// overlay default), Bold/Italic honoured except for
-/// CJK text (legacy degradation above). GPUI font
-/// resolution falls back per glyph when a face part is
-/// missing, so no nearest-weight scan is needed here;
-/// the ordered CJK fallback list travels on the font
-/// itself (#256).
+/// GPUI Font for an entry style over display text: family from the style (defaulting to the bundled
+/// overlay default), Bold/Italic honoured except for CJK text (legacy degradation above). GPUI font
+/// resolution falls back per glyph when a face part is missing, so no nearest-weight scan is needed
+/// here; the ordered CJK fallback list travels on the font itself (#256).
 pub fn gpui_font_for(style: &EntryStyle, display: &str) -> Font {
     let family = crate::fonts::entry_font_family(style);
     let mut font = gpui_font(family);
@@ -1005,11 +925,9 @@ pub fn gpui_font_for(style: &EntryStyle, display: &str) -> Font {
     font
 }
 
-/// Shaping-input fingerprint ("style revision" cache
-/// key): text after caps, font inputs, sizes, line
-/// height, letter spacing, alignment, the image-px box,
-/// and the tile scale. Paint-only colours are excluded
-/// by design (see text_cache docs).
+/// Shaping-input fingerprint ("style revision" cache key): text after caps, font inputs, sizes,
+/// line height, letter spacing, alignment, the image-px box, and the tile scale. Paint-only colours
+/// are excluded by design (see text_cache docs).
 pub fn style_fingerprint(display: &str, style: &EntryStyle, box_img: [f32; 2], scale: f32) -> u64 {
     let mut hasher = DefaultHasher::new();
     display.hash(&mut hasher);
@@ -1061,21 +979,15 @@ fn glyph_count(line: &ShapedLine) -> usize {
     line.runs.iter().map(|run| run.glyphs.len()).sum()
 }
 
-/// Shape one entry's text at its layout box (image px)
-/// and tile scale, through the cache. Returns the
-/// cached shaped lines (cloned handles on a hit — no
-/// per-frame shaping for unchanged entries). None for
-/// hidden text or an unusable scale/box.
+/// Shape one entry's text at its layout box (image px) and tile scale, through the cache. Returns
+/// the cached shaped lines (cloned handles on a hit — no per-frame shaping for unchanged entries).
+/// None for hidden text or an unusable scale/box.
 ///
-/// Empty / whitespace-only text returns an empty shaped
-/// block instead of None: legacy painted the background box
-/// before shaping (overlay/mod.rs fills it for every
-/// entry that is not hide_text), and build_placement must
-/// still produce a placement for that box. Nothing is
-/// cached or shaped for it (no glyphs, and the VW-18 perf
-/// budget keeps zero shaping passes for empty entries); the
-/// metrics mirror inline_editor's fallback so the floating
-/// editor keeps its old caret row.
+/// Empty / whitespace-only text returns an empty shaped block instead of None: legacy painted the
+/// background box before shaping (overlay/mod.rs fills it for every entry that is not hide_text),
+/// and build_placement must still produce a placement for that box. Nothing is cached or shaped for
+/// it (no glyphs, and the VW-18 perf budget keeps zero shaping passes for empty entries); the
+/// metrics mirror inline_editor's fallback so the floating editor keeps its old caret row.
 pub fn shape_entry_text(
     cache: &mut TextCache,
     entry: &EntryTextData,
@@ -1245,11 +1157,9 @@ pub fn shape_entry_text(
 // shaped lines -> window-space mapping.
 // ---------------------------------------------------------------------
 
-/// One entry placed on its tile for this frame: the
-/// window quad/bounds (also the #138 hit region source
-/// and the future #145 inline-editor rect source), the
-/// layout plan, the affine map when applicable, and the
-/// shaped lines to paint.
+/// One entry placed on its tile for this frame: the window quad/bounds (also the #138 hit region
+/// source and the future #145 inline-editor rect source), the layout plan, the affine map when
+/// applicable, and the shaped lines to paint.
 #[derive(Debug, Clone)]
 // quad/bounds/entry_id are the #138/#145 seams
 pub struct EntryPlacement {
@@ -1261,15 +1171,12 @@ pub struct EntryPlacement {
     /// Window-space AABB of the quad.
     pub bounds: Bounds<Pixels>,
     pub plan: LayoutPlan,
-    /// Layout box [x, y, w, h] in window px (gradient and
-    /// perspective reference rect).
+    /// Layout box [x, y, w, h] in window px (gradient and perspective reference rect).
     pub box_rect: [f32; 4],
-    /// Affine layout->window map; None when the plan is
-    /// identity (upright) or warp (perspective per
+    /// Affine layout->window map; None when the plan is identity (upright) or warp (perspective per
     /// glyph). See plan.warp.
     pub affine: Option<Affine2>,
-    /// Text block top in layout window coords (layout pos
-    /// y + vertical centring offset).
+    /// Text block top in layout window coords (layout pos y + vertical centring offset).
     pub block_top: f32,
     /// Tile scale (tile_width / source_width).
     pub scale: f32,
@@ -1289,8 +1196,7 @@ impl EntryPlacement {
         }
     }
 
-    /// Map a layout-space delta (shadow/stroke offset)
-    /// to window space.
+    /// Map a layout-space delta (shadow/stroke offset) to window space.
     pub fn map_delta(&self, d: [f32; 2], at: [f32; 2]) -> [f32; 2] {
         if self.plan.warp {
             let a = self.map_point(at);
@@ -1304,11 +1210,9 @@ impl EntryPlacement {
     }
 }
 
-/// Build the placement for one entry on one tile.
-/// region is the #138 resolve_entry_region output for
-/// the same quad/tile (ordered quad + bounds, one choke
-/// point); None when the tile/scale is unusable or the
-/// text shapes to nothing.
+/// Build the placement for one entry on one tile. region is the #138 resolve_entry_region output
+/// for the same quad/tile (ordered quad + bounds, one choke point); None when the tile/scale is
+/// unusable or the text shapes to nothing.
 pub fn build_placement(
     entry: &EntryTextData,
     region: &EntryHitRegion,
@@ -1360,23 +1264,19 @@ pub fn build_placement(
 // shadow / stroke halo / fill under the placement map.
 // ---------------------------------------------------------------------
 
-/// Corner sampling for the perspective branch and gradient
-/// bands: 16 points per quarter arc, so a large radius
-/// (50 px) has a sub-0.1 px chord error. Legacy warp used 8,
-/// which read as facets at viewer zoom (VW-18). The upright
-/// and affine branches use true cubic arcs instead.
+/// Corner sampling for the perspective branch and gradient bands: 16 points per quarter arc, so a
+/// large radius (50 px) has a sub-0.1 px chord error. Legacy warp used 8, which read as facets at
+/// viewer zoom (VW-18). The upright and affine branches use true cubic arcs instead.
 const ROUNDED_OUTLINE_SEGMENTS: usize = 16;
 
-/// Cubic circle-approximation constant: a quarter arc from
-/// (r, 0) to (0, r) uses controls at kappa * r.
+/// Cubic circle-approximation constant: a quarter arc from (r, 0) to (0, r) uses controls at kappa
+/// * r.
 const ARC_KAPPA: f32 = 0.552_284_8;
 
-/// Sampled rounded-rect outline points in layout coords
-/// (legacy perspective_rounded_rect_path point set, now
-/// 16 segments per corner; plain quad when the radius is
-/// negligible). Used by the perspective fill (a projective
-/// map does not preserve Bezier controls) and by the
-/// gradient band clipper.
+/// Sampled rounded-rect outline points in layout coords (legacy perspective_rounded_rect_path point
+/// set, now 16 segments per corner; plain quad when the radius is negligible). Used by the
+/// perspective fill (a projective map does not preserve Bezier controls) and by the gradient band
+/// clipper.
 fn rounded_rect_points(box_xywh: [f32; 4], radius: f32) -> Vec<[f32; 2]> {
     let (x, y, w, h) = (box_xywh[0], box_xywh[1], box_xywh[2], box_xywh[3]);
     if w <= 0.0 || h <= 0.0 {
@@ -1421,10 +1321,9 @@ fn rounded_rect_points(box_xywh: [f32; 4], radius: f32) -> Vec<[f32; 2]> {
     points
 }
 
-/// One segment of a rounded-rect outline described with
-/// cubic corners (layout coords). Affine maps preserve
-/// Beziers, so a rotated entry's corners stay exact arcs
-/// instead of becoming the sampled polygon (VW-18).
+/// One segment of a rounded-rect outline described with cubic corners (layout coords). Affine maps
+/// preserve Beziers, so a rotated entry's corners stay exact arcs instead of becoming the sampled
+/// polygon (VW-18).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum RectSegment {
     Move([f32; 2]),
@@ -1436,9 +1335,8 @@ enum RectSegment {
     },
 }
 
-/// Rounded-rect outline with cubic quarter arcs, clockwise
-/// from the top edge (layout coords). The radius clamp
-/// matches rounded_rect_points.
+/// Rounded-rect outline with cubic quarter arcs, clockwise from the top edge (layout coords). The
+/// radius clamp matches rounded_rect_points.
 fn rounded_rect_segments(box_xywh: [f32; 4], radius: f32) -> Vec<RectSegment> {
     let (x, y, w, h) = (box_xywh[0], box_xywh[1], box_xywh[2], box_xywh[3]);
     if w <= 0.0 || h <= 0.0 {
@@ -1488,12 +1386,10 @@ fn mapped_point(placement: &EntryPlacement, p: [f32; 2]) -> Point<Pixels> {
     point(px(mapped[0]), px(mapped[1]))
 }
 
-/// Fill or stroke the rounded background outline under the
-/// placement map: cubic arcs for identity/affine (exact
-/// under an affine), sampled 16-segment corners for the
-/// perspective plan (its map is not affine, so control
-/// points cannot be carried through). `stroke_width` None
-/// fills; Some strokes that width in window px.
+/// Fill or stroke the rounded background outline under the placement map: cubic arcs for
+/// identity/affine (exact under an affine), sampled 16-segment corners for the perspective plan
+/// (its map is not affine, so control points cannot be carried through). `stroke_width` None fills;
+/// Some strokes that width in window px.
 fn paint_rounded_outline(
     window: &mut Window,
     placement: &EntryPlacement,
@@ -1564,11 +1460,9 @@ fn paint_polygon(window: &mut Window, points: &[[f32; 2]], color: Hsla) {
     }
 }
 
-/// Sutherland-Hodgman half-plane clip for one gradient
-/// band edge: keeps the half-plane behind `on_line`
-/// (dot(p - on_line, normal) <= 0), so the normal points
-/// away from the kept side (toward increasing t for the
-/// band's exit edge, back along the axis for its entry).
+/// Sutherland-Hodgman half-plane clip for one gradient band edge: keeps the half-plane behind
+/// `on_line` (dot(p - on_line, normal) <= 0), so the normal points away from the kept side (toward
+/// increasing t for the band's exit edge, back along the axis for its entry).
 fn clip_half_plane(poly: &[[f32; 2]], on_line: [f32; 2], normal: [f32; 2]) -> Vec<[f32; 2]> {
     let mut out = Vec::with_capacity(poly.len() + 1);
     if poly.is_empty() {
@@ -1606,14 +1500,11 @@ fn clip_half_plane(poly: &[[f32; 2]], on_line: [f32; 2], normal: [f32; 2]) -> Ve
     out
 }
 
-/// Gradient bands over a background outline (layout
-/// coords): each band is the outline clipped between two
-/// half-planes perpendicular to the gradient axis, plus its
-/// flat colour. The outline is the same rounded-rect point
-/// set the solid fill paints, so rounded backgrounds get
-/// the gradient across the corner arcs instead of one flat
-/// midpoint colour (VW-15); unrounded backgrounds are the
-/// plain rect and stay exact per band.
+/// Gradient bands over a background outline (layout coords): each band is the outline clipped
+/// between two half-planes perpendicular to the gradient axis, plus its flat colour. The outline is
+/// the same rounded-rect point set the solid fill paints, so rounded backgrounds get the gradient
+/// across the corner arcs instead of one flat midpoint colour (VW-15); unrounded backgrounds are
+/// the plain rect and stay exact per band.
 fn gradient_background_bands(
     outline: &[[f32; 2]],
     box_xywh: [f32; 4],
@@ -1673,17 +1564,15 @@ fn gradient_background_bands(
     bands
 }
 
-/// Target band length along the gradient axis in window px:
-/// one 8-bit colour level per step for a two-stop ramp at
-/// the 255 levels Iced's shader resolved.
+/// Target band length along the gradient axis in window px: one 8-bit colour level per step for a
+/// two-stop ramp at the 255 levels Iced's shader resolved.
 const GRADIENT_BAND_TARGET_PX: f32 = 2.0;
-/// Legacy quantization floor (the old fixed 24 bands) and
-/// the paint-cost cap for very large transformed boxes.
+/// Legacy quantization floor (the old fixed 24 bands) and the paint-cost cap for very large
+/// transformed boxes.
 const GRADIENT_BAND_MIN: usize = 24;
 const GRADIENT_BAND_MAX: usize = 128;
 
-/// Number of flat bands needed to draw a `length` px
-/// gradient axis without visible steps.
+/// Number of flat bands needed to draw a `length` px gradient axis without visible steps.
 fn gradient_band_count(length: f32) -> usize {
     if !length.is_finite() || length <= 0.0 {
         return GRADIENT_BAND_MIN;
@@ -1691,8 +1580,8 @@ fn gradient_band_count(length: f32) -> usize {
     ((length / GRADIENT_BAND_TARGET_PX).ceil() as usize).clamp(GRADIENT_BAND_MIN, GRADIENT_BAND_MAX)
 }
 
-/// Squared length of the gradient axis (stop 0 -> stop 1)
-/// over box, matching gradient_start_end_angle.
+/// Squared length of the gradient axis (stop 0 -> stop 1) over box, matching
+/// gradient_start_end_angle.
 fn axis_len_sq(angle_deg: f32, box_xywh: [f32; 4]) -> f32 {
     let (start, end) = gradient_start_end_angle(angle_deg, box_xywh);
     let dx = end[0] - start[0];
@@ -1700,29 +1589,23 @@ fn axis_len_sq(angle_deg: f32, box_xywh: [f32; 4]) -> f32 {
     dx * dx + dy * dy
 }
 
-/// Selected-entry outline width in logical px (legacy
-/// overlay `SELECTED_WIDTH`). Iced strokes the background
-/// path itself, so a rounded bubble keeps its corner cut;
-/// the GPUI text layer paints the same path under the
-/// glyphs (VW-06).
+/// Selected-entry outline width in logical px (legacy overlay `SELECTED_WIDTH`). Iced strokes the
+/// background path itself, so a rounded bubble keeps its corner cut; the GPUI text layer paints the
+/// same path under the glyphs (VW-06).
 const SELECTION_WIDTH: f32 = 2.0;
 
-/// Stroke the selected entry's background outline (the
-/// same rounded outline `paint_background` fills) in the
-/// brand accent. Painted between the background and the
-/// glyphs: Iced draws the selected stroke with the entry
-/// box, so text and its stroke halo stay on top of the
-/// outline (VW-06).
+/// Stroke the selected entry's background outline (the same rounded outline `paint_background`
+/// fills) in the brand accent. Painted between the background and the glyphs: Iced draws the
+/// selected stroke with the entry box, so text and its stroke halo stay on top of the outline
+/// (VW-06).
 fn paint_selection_outline(window: &mut Window, placement: &EntryPlacement, color: Hsla) {
     let radius = placement.style.bg_radius * placement.scale;
     paint_rounded_outline(window, placement, radius, color, Some(SELECTION_WIDTH));
 }
 
-/// True when the layout rect is already window-space: no
-/// rotated/skewed affine and no perspective warp. Only this
-/// branch can use PaintQuad, which gives the background a
-/// native rounded-rect fill (anti-aliased arc corners) and
-/// the GPU linear-gradient shader instead of flat bands.
+/// True when the layout rect is already window-space: no rotated/skewed affine and no perspective
+/// warp. Only this branch can use PaintQuad, which gives the background a native rounded-rect fill
+/// (anti-aliased arc corners) and the GPU linear-gradient shader instead of flat bands.
 fn is_axis_aligned(placement: &EntryPlacement) -> bool {
     !placement.plan.warp && placement.affine.is_none()
 }
@@ -1779,13 +1662,10 @@ fn paint_background(window: &mut Window, placement: &EntryPlacement) {
     paint_rounded_outline(window, placement, radius, hsla(style.bg_color), None);
 }
 
-/// Legacy text gradient / gradient-stroke sampling rect
-/// (overlay/mod.rs block_rect): the shaped text block inside
-/// the entry box, not the whole box. Iced filled gradients
-/// with `gradient_start_end_angle(angle, block_rect)` and
-/// sampled the gradient stroke against the same rect, so
-/// the ramp spans the ink block even when the bubble box is
-/// much taller (VW-18).
+/// Legacy text gradient / gradient-stroke sampling rect (overlay/mod.rs block_rect): the shaped
+/// text block inside the entry box, not the whole box. Iced filled gradients with
+/// `gradient_start_end_angle(angle, block_rect)` and sampled the gradient stroke against the same
+/// rect, so the ramp spans the ink block even when the bubble box is much taller (VW-18).
 pub fn text_block_rect(placement: &EntryPlacement) -> [f32; 4] {
     [
         placement.plan.pos[0],
@@ -1812,20 +1692,18 @@ fn paint_glyph_at(
     }
 }
 
-/// One gradient cell resolved for painting: the layout cell
-/// mapped into a window-space content mask plus its sampled
-/// colour. mask_box is the same rect in f32 so the per-glyph
-/// gate never round-trips through Pixels.
+/// One gradient cell resolved for painting: the layout cell mapped into a window-space content mask
+/// plus its sampled colour. mask_box is the same rect in f32 so the per-glyph gate never
+/// round-trips through Pixels.
 struct GradientCellPaint {
     mask: Bounds<Pixels>,
     mask_box: [f32; 4],
     color: Hsla,
 }
 
-/// Map every gradient cell through the entry plan (identity,
-/// affine or per-glyph perspective). The mask is the mapped
-/// cell's AABB: glyph sprites are axis-aligned (VW-14), so an
-/// axis-aligned clip is the only primitive GPUI exposes.
+/// Map every gradient cell through the entry plan (identity, affine or per-glyph perspective). The
+/// mask is the mapped cell's AABB: glyph sprites are axis-aligned (VW-14), so an axis-aligned clip
+/// is the only primitive GPUI exposes.
 fn gradient_cell_paints(
     placement: &EntryPlacement,
     cells: &[GradientCell],
@@ -1868,11 +1746,9 @@ fn gradient_cell_paints(
         .collect()
 }
 
-/// Window-space footprint of one upright glyph sprite. GPUI
-/// paints the sprite at the mapped origin with no rotation
-/// (VW-14), so the bounds are origin-relative and
-/// axis-aligned even when the entry baseline is transformed;
-/// the margins cover side bearings and overhangs.
+/// Window-space footprint of one upright glyph sprite. GPUI paints the sprite at the mapped origin
+/// with no rotation (VW-14), so the bounds are origin-relative and axis-aligned even when the entry
+/// baseline is transformed; the margins cover side bearings and overhangs.
 fn glyph_sprite_box(mapped: &MappedGlyph<'_>, font_size: f32) -> [f32; 4] {
     let [x, baseline] = mapped.origin;
     let advance = mapped.advance.max(font_size * 0.5);
@@ -1888,15 +1764,11 @@ fn boxes_intersect(a: [f32; 4], b: [f32; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
-/// Paint one glyph's gradient fill cell by cell (VW-16).
-/// Every touched cell clips the same sprite through
-/// with_content_mask (nested inside the entry/tile mask
-/// paint_placement sets) and tints it with that cell's
-/// sampled colour, so a glyph larger than a cell sweeps the
-/// gradient inside its own ink instead of taking one flat
-/// colour from its centre (the old per-glyph sample). Cells
-/// the sprite cannot touch are skipped, so cost scales with
-/// the glyph's size, not the whole grid.
+/// Paint one glyph's gradient fill cell by cell (VW-16). Every touched cell clips the same sprite
+/// through with_content_mask (nested inside the entry/tile mask paint_placement sets) and tints it
+/// with that cell's sampled colour, so a glyph larger than a cell sweeps the gradient inside its
+/// own ink instead of taking one flat colour from its centre (the old per-glyph sample). Cells the
+/// sprite cannot touch are skipped, so cost scales with the glyph's size, not the whole grid.
 fn paint_gradient_glyph(
     window: &mut Window,
     placement: &EntryPlacement,
@@ -1921,15 +1793,11 @@ fn paint_gradient_glyph(
     }
 }
 
-/// Paint one placed entry: background first, then the
-/// selection outline when the entry is selected, then every
-/// glyph's shadow, stroke halo, and fill under the
-/// tile-intersect-viewport mask the caller supplies
-/// (the same mask paint_pages paints the page under, so
-/// text can never bleed into a neighbouring tile).
-/// `selection` is the brand accent for a selected entry and
-/// None otherwise: the outline is a text-layer paint so it
-/// sits under the glyphs, the legacy overlay order (VW-06).
+/// Paint one placed entry: background first, then the selection outline when the entry is selected,
+/// then every glyph's shadow, stroke halo, and fill under the tile-intersect-viewport mask the
+/// caller supplies (the same mask paint_pages paints the page under, so text can never bleed into a
+/// neighbouring tile). `selection` is the brand accent for a selected entry and None otherwise: the
+/// outline is a text-layer paint so it sits under the glyphs, the legacy overlay order (VW-06).
 pub fn paint_placement(
     window: &mut Window,
     placement: &EntryPlacement,
@@ -1948,30 +1816,24 @@ pub fn paint_placement(
     });
 }
 
-/// One glyph's mapped paint inputs for one line: the
-/// shaped glyph and font, the window-space origin the
-/// entry map produces, and the un-mapped layout origin,
-/// advance and glyph centre that shadow offsets, stroke
-/// sampling and the gradient cell grid still need.
-/// GPUI's per-glyph API accepts only this origin
-/// (paint_glyph inserts a unit-matrix sprite), so this is
-/// the complete transform a glyph receives (VW-14
-/// accepted deviation).
+/// One glyph's mapped paint inputs for one line: the shaped glyph and font, the window-space origin
+/// the entry map produces, and the un-mapped layout origin, advance and glyph centre that shadow
+/// offsets, stroke sampling and the gradient cell grid still need. GPUI's per-glyph API accepts
+/// only this origin (paint_glyph inserts a unit-matrix sprite), so this is the complete transform a
+/// glyph receives (VW-14 accepted deviation).
 struct MappedGlyph<'a> {
     font_id: gpui_kit::FontId,
     glyph: &'a gpui_kit::ShapedGlyph,
     layout: [f32; 2],
     origin: [f32; 2],
-    /// Layout-space glyph advance in px (letter-spacing
-    /// included; the last glyph uses half an em).
+    /// Layout-space glyph advance in px (letter-spacing included; the last glyph uses half an em).
     advance: f32,
     center_layout: [f32; 2],
 }
 
-/// Map every glyph of one shaped line through the entry's
-/// affine/perspective plan. The paint loop below and the
-/// VW-14 visual test share this mapping, so the tested
-/// transform cannot drift from the painted one.
+/// Map every glyph of one shaped line through the entry's affine/perspective plan. The paint loop
+/// below and the VW-14 visual test share this mapping, so the tested transform cannot drift from
+/// the painted one.
 fn line_glyph_map<'a>(
     placement: &EntryPlacement,
     cached_line: &'a CachedLine,
@@ -2025,17 +1887,13 @@ fn line_glyph_map<'a>(
         .collect()
 }
 
-/// The eight-tap stroke halo in layout space: offset glyph
-/// copies at half the stroke width. The pinned gpui-pre
-/// 0.3.16 exposes no glyph-outline path - `paint_glyph`
-/// takes a glyph id and one solid colour, and `TextSystem`
-/// exposes raster bounds only - so a true centred vector
-/// stroke with joins is unavailable (VW-17 accepted
-/// deviation, P8 visual audit section 4). The ring is the
-/// whole stroke primitive: one copy per cardinal and
-/// diagonal direction reaches a centred outline's outer
-/// radius along that tap, at the cost of scalloped thick
-/// strokes and no joins at sharp glyph corners.
+/// The eight-tap stroke halo in layout space: offset glyph copies at half the stroke width. The
+/// pinned gpui-pre 0.3.16 exposes no glyph-outline path - `paint_glyph` takes a glyph id and one
+/// solid colour, and `TextSystem` exposes raster bounds only - so a true centred vector stroke with
+/// joins is unavailable (VW-17 accepted deviation, P8 visual audit section 4). The ring is the
+/// whole stroke primitive: one copy per cardinal and diagonal direction reaches a centred outline's
+/// outer radius along that tap, at the cost of scalloped thick strokes and no joins at sharp glyph
+/// corners.
 fn stroke_halo_offsets(stroke_width: f32) -> [[f32; 2]; 8] {
     let d = stroke_width / 2.0;
     const DIAG: f32 = std::f32::consts::FRAC_1_SQRT_2;
@@ -2160,10 +2018,8 @@ mod tests {
         (a - b).abs() <= tol
     }
 
-    /// Oracle: the fitted affine of a rotated rect maps
-    /// the layout rect corners back onto the quad
-    /// (legacy geometry warp oracles), within the
-    /// legacy 1.0005 stretch.
+    /// Oracle: the fitted affine of a rotated rect maps the layout rect corners back onto the quad
+    /// (legacy geometry warp oracles), within the legacy 1.0005 stretch.
     #[test]
     fn affine_of_rotated_rect_maps_corners_onto_quad() {
         let base = quad_xy(0.0, 0.0, 200.0, 80.0);
@@ -2197,10 +2053,8 @@ mod tests {
         }
     }
 
-    /// Oracle: a pure shear is affine-exact (never
-    /// warps); a perspective-distorted quad (one corner
-    /// pulled in) exceeds the warp threshold and plans
-    /// per-glyph perspective painting.
+    /// Oracle: a pure shear is affine-exact (never warps); a perspective-distorted quad (one corner
+    /// pulled in) exceeds the warp threshold and plans per-glyph perspective painting.
     #[test]
     fn plan_distinguishes_shear_from_perspective_warp() {
         // Parallelogram shear: affine maps rect exactly.
@@ -2225,8 +2079,7 @@ mod tests {
         assert!(plan.warp, "perspective quad must warp");
     }
 
-    /// Oracle: perspective_map sends box corners to
-    /// quad corners (legacy warp oracle), including a
+    /// Oracle: perspective_map sends box corners to quad corners (legacy warp oracle), including a
     /// distorted (non-parallelogram) quad.
     #[test]
     fn perspective_map_sends_box_corners_to_quad() {
@@ -2255,9 +2108,8 @@ mod tests {
         assert!(c[0] > 10.0 && c[0] < 180.0 && c[1] > 10.0 && c[1] < 90.0);
     }
 
-    /// Oracle: rotated rect geometry recovers angle,
-    /// size, and centre for a 45-degree square rotated
-    /// with the model's Quad::rotate convention.
+    /// Oracle: rotated rect geometry recovers angle, size, and centre for a 45-degree square
+    /// rotated with the model's Quad::rotate convention.
     #[test]
     fn rotated_rect_geometry_recovers_the_rotation() {
         let q = easyscanlate_model::Quad {
@@ -2276,10 +2128,8 @@ mod tests {
         );
     }
 
-    /// Oracle: gradient sampling follows the legacy
-    /// angle convention (180 = top->bottom, 90 =
-    /// left->right, 0 = bottom->top) and lerp rounds
-    /// like legacy lerp_color.
+    /// Oracle: gradient sampling follows the legacy angle convention (180 = top->bottom, 90 =
+    /// left->right, 0 = bottom->top) and lerp rounds like legacy lerp_color.
     #[test]
     fn gradient_sampling_matches_legacy_oracles() {
         let bx = [0.0, 0.0, 100.0, 50.0];
@@ -2306,13 +2156,10 @@ mod tests {
         assert_eq!(TextGradientDir::TopToBottom.label(), "Top → Bottom");
     }
 
-    /// Acceptance (VW-16): the gradient fill is a cell grid
-    /// over the entry box, not one colour sampled per glyph,
-    /// so a large glyph sweeps the gradient inside its own
-    /// ink. A vertical gradient is 24 full-width rows that
-    /// tile the box and sample their centres; a horizontal
-    /// gradient is 24 full-height columns; a diagonal keeps
-    /// both flow components as a 2D grid.
+    /// Acceptance (VW-16): the gradient fill is a cell grid over the entry box, not one colour
+    /// sampled per glyph, so a large glyph sweeps the gradient inside its own ink. A vertical
+    /// gradient is 24 full-width rows that tile the box and sample their centres; a horizontal
+    /// gradient is 24 full-height columns; a diagonal keeps both flow components as a 2D grid.
     #[test]
     fn gradient_text_cells_sweep_the_box() {
         let box_xywh = [10.0, 20.0, 100.0, 60.0];
@@ -2387,10 +2234,9 @@ mod tests {
         assert_ne!(bottom_left.color, top_right.color);
     }
 
-    /// Acceptance (VW-16): each cell maps to a window-space
-    /// content mask and only the cells a glyph's sprite box
-    /// touches are painted, so a 60 px glyph sweeps most of
-    /// the gradient while a small one stays in a few rows.
+    /// Acceptance (VW-16): each cell maps to a window-space content mask and only the cells a
+    /// glyph's sprite box touches are painted, so a 60 px glyph sweeps most of the gradient while a
+    /// small one stays in a few rows.
     #[test]
     fn gradient_cell_masks_gate_the_glyph_paint_range() {
         let placement = EntryPlacement {
@@ -2451,14 +2297,11 @@ mod tests {
         );
     }
 
-    /// Acceptance (VW-17): GPUI exposes no glyph-outline
-    /// stroke, so the accepted approximation is an eight-tap
-    /// halo of offset glyph copies at half the stroke width.
-    /// The taps form a closed ring at the centred stroke's
-    /// outer radius: four cardinals and four diagonals, each
-    /// with its opposite. Thick strokes grow the ring instead
-    /// of widening one copy, and a zero width paints no
-    /// copies (the caller skips a disabled stroke entirely).
+    /// Acceptance (VW-17): GPUI exposes no glyph-outline stroke, so the accepted approximation is
+    /// an eight-tap halo of offset glyph copies at half the stroke width. The taps form a closed
+    /// ring at the centred stroke's outer radius: four cardinals and four diagonals, each with its
+    /// opposite. Thick strokes grow the ring instead of widening one copy, and a zero width paints
+    /// no copies (the caller skips a disabled stroke entirely).
     #[test]
     fn stroke_halo_offsets_ring_the_glyph_at_half_width() {
         let width = 12.0;
@@ -2534,14 +2377,12 @@ mod tests {
         (dx * dx + dy * dy).sqrt() <= r + eps
     }
 
-    /// Acceptance (VW-15/VW-18): a rounded + gradient background is
-    /// the gradient banding clipped to the rounded outline, not the
-    /// legacy flat midpoint colour. The bands sweep from stop a to
-    /// stop b, every vertex stays inside the corner arcs, and the
-    /// bands tile the outline exactly (no overlap, nothing spilled
-    /// into the corners a rounded fill does not cover). Band count
-    /// now follows the axis length (VW-18) instead of a fixed 24.
-    /// Unrounded backgrounds keep their exact per-band rect fill.
+    /// Acceptance (VW-15/VW-18): a rounded + gradient background is the gradient banding clipped to
+    /// the rounded outline, not the legacy flat midpoint colour. The bands sweep from stop a to
+    /// stop b, every vertex stays inside the corner arcs, and the bands tile the outline exactly
+    /// (no overlap, nothing spilled into the corners a rounded fill does not cover). Band count now
+    /// follows the axis length (VW-18) instead of a fixed 24. Unrounded backgrounds keep their
+    /// exact per-band rect fill.
     #[test]
     fn rounded_gradient_background_bands_are_clipped_strips() {
         let box_xywh = [0.0, 0.0, 100.0, 60.0];
@@ -2631,10 +2472,8 @@ mod tests {
         }
     }
 
-    /// Oracle: shadow resolution mirrors legacy
-    /// ShadowPaint (disabled/transparent/zero is None,
-    /// 180deg points down and scales, feather ring
-    /// counts match the legacy pass counts).
+    /// Oracle: shadow resolution mirrors legacy ShadowPaint (disabled/transparent/zero is None,
+    /// 180deg points down and scales, feather ring counts match the legacy pass counts).
     #[test]
     fn shadow_resolution_matches_legacy_oracles() {
         let mut style = style_with_shadow();
@@ -2666,8 +2505,8 @@ mod tests {
         assert!(passes[0].1[3] > passes[1].1[3], "core stays strongest");
     }
 
-    /// Fake measure: every char is half an em wide, one
-    /// glyph per char (the legacy line_fits contract).
+    /// Fake measure: every char is half an em wide, one glyph per char (the legacy line_fits
+    /// contract).
     fn fake_measure(size: f32) -> impl Fn(&str) -> (f32, usize) {
         move |candidate: &str| {
             (
@@ -2677,9 +2516,8 @@ mod tests {
         }
     }
 
-    /// Wrap oracle: words pack greedily under the width,
-    /// a single overlong CJK run (no spaces) breaks by
-    /// glyph, and hard newlines keep their rows.
+    /// Wrap oracle: words pack greedily under the width, a single overlong CJK run (no spaces)
+    /// breaks by glyph, and hard newlines keep their rows.
     #[test]
     fn wrap_breaks_words_and_cjk_runs_by_glyph() {
         let measure = fake_measure(10.0);
@@ -2702,9 +2540,8 @@ mod tests {
         assert!(approx(effective_width(20.0, 0, 5.0), 20.0, 1e-6));
     }
 
-    /// Circle oracle: chords peak in the middle row and
-    /// shrink at the edges; an impossible single-line
-    /// fit fails so the search shrinks the font.
+    /// Circle oracle: chords peak in the middle row and shrink at the edges; an impossible
+    /// single-line fit fails so the search shrinks the font.
     #[test]
     fn circle_layout_uses_ellipse_chords() {
         let measure = fake_measure(10.0);
@@ -2735,8 +2572,8 @@ mod tests {
         );
     }
 
-    /// CJK detection covers the legacy script ranges and
-    /// rejects Latin/decorative families' glyph sets.
+    /// CJK detection covers the legacy script ranges and rejects Latin/decorative families' glyph
+    /// sets.
     #[test]
     fn cjk_detection_matches_legacy_scripts() {
         assert!(contains_cjk("안녕하세요!"));
@@ -2749,9 +2586,9 @@ mod tests {
         assert!(!contains_cjk("Anime Ace 123"));
     }
 
-    /// Entry fonts request the style family and always carry the ordered
-    /// CJK fallback list (issue #256): the requested family stays primary,
-    /// and Nanum Pen is the first missing-glyph fallback for Hangul.
+    /// Entry fonts request the style family and always carry the ordered CJK fallback list (issue
+    /// #256): the requested family stays primary, and Nanum Pen is the first missing-glyph fallback
+    /// for Hangul.
     #[test]
     fn entry_font_carries_cjk_fallbacks() {
         let mut style = EntryStyle::default();
@@ -2783,11 +2620,9 @@ mod tests {
         );
     }
 
-    /// Mounted acceptance: rotated, skewed, gradient,
-    /// and real CJK entries shape once and paint through
-    /// the viewer element; a second frame at the same
-    /// style/rem/scale shapes nothing (cache hit), and a
-    /// restyle re-shapes exactly the changed entry.
+    /// Mounted acceptance: rotated, skewed, gradient, and real CJK entries shape once and paint
+    /// through the viewer element; a second frame at the same style/rem/scale shapes nothing (cache
+    /// hit), and a restyle re-shapes exactly the changed entry.
     #[gpui_kit::test]
     fn viewer_paints_transformed_cjk_and_gradient_entries_once(cx: &mut gpui_kit::TestAppContext) {
         use std::rc::Rc;
@@ -2916,15 +2751,12 @@ mod tests {
         ]
     }
 
-    /// Acceptance (VW-14, issue #421): the entry transform is applied
-    /// per glyph, not just to the line box. A rotated entry advances
-    /// its glyph origins along the rotated top edge, a sheared entry
-    /// keeps them on the sheared baseline, and a perspective entry
-    /// paints every glyph through the warp map. The sprites themselves
-    /// stay upright because the pinned gpui-pre paints each glyph with
-    /// a unit matrix (accepted deviation, P8 audit section 4); this
-    /// test pins the origin map that is the whole transform the API
-    /// exposes.
+    /// Acceptance (VW-14, issue #421): the entry transform is applied per glyph, not just to the
+    /// line box. A rotated entry advances its glyph origins along the rotated top edge, a sheared
+    /// entry keeps them on the sheared baseline, and a perspective entry paints every glyph through
+    /// the warp map. The sprites themselves stay upright because the pinned gpui-pre paints each
+    /// glyph with a unit matrix (accepted deviation, P8 audit section 4); this test pins the origin
+    /// map that is the whole transform the API exposes.
     #[gpui_kit::test]
     fn transformed_entries_map_every_glyph_origin(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::{Context, IntoElement, Render, Styled as _, Window, div, px, size};
@@ -3060,11 +2892,9 @@ mod tests {
         }
     }
 
-    /// Acceptance (VW-18): the upright/affine background
-    /// outline carries each corner as one cubic quarter arc
-    /// (affine maps preserve Beziers), not as the sampled
-    /// polygon; the perspective branch samples 16 points per
-    /// arc instead of the legacy 8.
+    /// Acceptance (VW-18): the upright/affine background outline carries each corner as one cubic
+    /// quarter arc (affine maps preserve Beziers), not as the sampled polygon; the perspective
+    /// branch samples 16 points per arc instead of the legacy 8.
     #[test]
     fn rounded_rect_segments_use_cubic_arcs() {
         let segments = rounded_rect_segments([0.0, 0.0, 100.0, 60.0], 12.0);
@@ -3103,10 +2933,8 @@ mod tests {
         assert_eq!(square[0], RectSegment::Move([0.0, 0.0]));
     }
 
-    /// Acceptance (VW-18): the transformed-background band
-    /// count follows the gradient axis length at a 2 px
-    /// target instead of a fixed 24, with the legacy floor
-    /// and a paint-cost cap.
+    /// Acceptance (VW-18): the transformed-background band count follows the gradient axis length
+    /// at a 2 px target instead of a fixed 24, with the legacy floor and a paint-cost cap.
     #[test]
     fn gradient_band_count_tracks_the_axis_length() {
         assert_eq!(gradient_band_count(0.0), GRADIENT_BAND_MIN);
@@ -3117,10 +2945,9 @@ mod tests {
         assert_eq!(gradient_band_count(100_000.0), GRADIENT_BAND_MAX);
     }
 
-    /// Acceptance (VW-18): the text gradient and the
-    /// gradient stroke sample the shaped text block, not the
-    /// entry box (legacy block_rect), so a tall bubble keeps
-    /// the full 0..=1 ramp across its ink.
+    /// Acceptance (VW-18): the text gradient and the gradient stroke sample the shaped text block,
+    /// not the entry box (legacy block_rect), so a tall bubble keeps the full 0..=1 ramp across its
+    /// ink.
     #[test]
     fn text_gradient_samples_the_shaped_block() {
         let placement = EntryPlacement {
@@ -3161,9 +2988,8 @@ mod tests {
         assert_eq!(vertical.last().map(|cell| cell.color[2] > 240), Some(true));
     }
 
-    /// Acceptance (VW-18): only an identity layout takes the
-    /// native PaintQuad/linear-gradient background; a rotated
-    /// or perspective layout must keep the mapped path/bands.
+    /// Acceptance (VW-18): only an identity layout takes the native PaintQuad/linear-gradient
+    /// background; a rotated or perspective layout must keep the mapped path/bands.
     #[test]
     fn axis_aligned_backgrounds_take_the_native_quad_branch() {
         let mut placement = EntryPlacement {
@@ -3214,10 +3040,9 @@ mod tests {
         );
     }
 
-    /// Acceptance (VW-18): an entry with empty/whitespace
-    /// text still yields a placement so its background box
-    /// paints (legacy filled the box before shaping), and
-    /// nothing is shaped or cached for it.
+    /// Acceptance (VW-18): an entry with empty/whitespace text still yields a placement so its
+    /// background box paints (legacy filled the box before shaping), and nothing is shaped or
+    /// cached for it.
     #[gpui_kit::test]
     fn empty_text_entry_still_places_its_background(cx: &mut gpui_kit::TestAppContext) {
         use easyscanlate_model::Quad;

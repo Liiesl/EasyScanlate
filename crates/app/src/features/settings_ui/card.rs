@@ -1,26 +1,19 @@
-//! The settings card primitive (visual parity ST-07,
-//! `ui/src/settings.rs:41-42,94-129`).
+//! The settings card primitive (visual parity ST-07, `ui/src/settings.rs:41-42,94-129`).
 //!
-//! Iced grouped every tab's fields in one reused card: a 6% white
-//! `CARD_BG`, a 1px 8% white border, an 8px radius, 10px padding,
-//! a 7px inner gap, a 14px accent Lucide icon, a 13px white title
-//! with an 11px muted subtitle, and 1px 8% white `item_separator`
-//! rules between rows. The GPUI port had drifted to bare `gap_*`
-//! columns (and a border-only General card), which flattened the
-//! hierarchy identically across Advanced, OCR, Inpaint, Styling,
-//! Translation, Project and Manage Models.
+//! Iced grouped every tab's fields in one reused card: a 6% white `CARD_BG`, a 1px 8% white border,
+//! an 8px radius, 10px padding, a 7px inner gap, a 14px accent Lucide icon, a 13px white title with
+//! an 11px muted subtitle, and 1px 8% white `item_separator` rules between rows. The GPUI port had
+//! drifted to bare `gap_*` columns (and a border-only General card), which flattened the hierarchy
+//! identically across Advanced, OCR, Inpaint, Styling, Translation, Project and Manage Models.
 //!
-//! This module owns that one surface so every tab draws the same
-//! card. Metrics are design rems (legacy `scale::s`), so a
-//! `ui_font_size` change scales the padding, radius and icon with
-//! the text (visual parity TH-01). The fill and hairlines are the
-//! legacy white washes; the icon uses the theme's brand accent
-//! (`theme.primary`, VW-03).
+//! This module owns that one surface so every tab draws the same card. Metrics are design rems
+//! (legacy `scale::s`), so a `ui_font_size` change scales the padding, radius and icon with the
+//! text (visual parity TH-01). The fill and hairlines are the legacy white washes; the icon uses
+//! the theme's brand accent (`theme.primary`, VW-03).
 //!
-//! `card` tags the surface, its header icon, title and subtitle
-//! with stable debug selectors (`<id>`, `<id>-icon`, `<id>-title`,
-//! `<id>-subtitle`) so interaction tests can measure the restored
-//! metrics without reaching into styling.
+//! `card` tags the surface, its header icon, title and subtitle with stable debug selectors
+//! (`<id>`, `<id>-icon`, `<id>-title`, `<id>-subtitle`) so interaction tests can measure the
+//! restored metrics without reaching into styling.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
@@ -59,8 +52,8 @@ pub(crate) const PROVIDER_CARD_PADDING: Rems = design_rems(8.);
 /// Manage Models gap between provider cards (`scale::s(10.0)`).
 pub(crate) const PROVIDER_CARD_GAP: Rems = design_rems(10.);
 
-/// The shared card surface (fill, border, radius, padding and
-/// inner gap) without a header, for callers that draw their own.
+/// The shared card surface (fill, border, radius, padding and inner gap) without a header, for
+/// callers that draw their own.
 pub(crate) fn card_surface() -> Div {
     div()
         .flex()
@@ -73,9 +66,8 @@ pub(crate) fn card_surface() -> Div {
         .bg(white().opacity(CARD_FILL_ALPHA))
 }
 
-/// A settings card with the legacy header: accent icon, 13px
-/// title and 11px muted subtitle. The returned `Div` is the
-/// card surface, so callers append their rows with `child`.
+/// A settings card with the legacy header: accent icon, 13px title and 11px muted subtitle. The
+/// returned `Div` is the card surface, so callers append their rows with `child`.
 pub(crate) fn card(
     id: &'static str,
     icon: IconName,
@@ -86,8 +78,8 @@ pub(crate) fn card(
     card_with_trailing(id, icon, title, subtitle, None, cx)
 }
 
-/// A card whose header carries a trailing element on the title
-/// row (the legacy section count, e.g. "3 connected").
+/// A card whose header carries a trailing element on the title row (the legacy section count, e.g.
+/// "3 connected").
 pub(crate) fn card_with_trailing(
     id: &'static str,
     icon: IconName,
@@ -146,9 +138,8 @@ pub(crate) fn card_with_trailing(
         .child(header)
 }
 
-/// The legacy `item_separator` rule: 1px, 8% white, full width.
-/// Callers can chain `.debug_selector(...)` when a test needs to
-/// measure one.
+/// The legacy `item_separator` rule: 1px, 8% white, full width. Callers can chain
+/// `.debug_selector(...)` when a test needs to measure one.
 pub(crate) fn plain_separator() -> Div {
     div()
         .w_full()
@@ -198,11 +189,9 @@ mod tests {
         }
     }
 
-    /// ST-07: the shared card keeps Iced's metrics -- 10px
-    /// padding, 8px radius surface, a 14px accent header icon, a
-    /// 13px title and an 11px muted subtitle -- and the
-    /// `item_separator` rule is a full-width 1px hairline between
-    /// rows.
+    /// ST-07: the shared card keeps Iced's metrics -- 10px padding, 8px radius surface, a 14px
+    /// accent header icon, a 13px title and an 11px muted subtitle -- and the `item_separator` rule
+    /// is a full-width 1px hairline between rows.
     #[gpui_kit::test]
     fn card_keeps_legacy_padding_icon_type_and_separator(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
