@@ -1,0 +1,20 @@
+[package]
+name = "easyscanlate-home"
+version.workspace = true
+edition.workspace = true
+description = "GPUI Home and New Project feature for EasyScanlate"
+publish = false
+
+[dependencies]
+gpui-kit = { workspace = true }
+image = { workspace = true }
+rfd = { workspace = true }
+easyscanlate-model = { workspace = true }
+easyscanlate-settings = { workspace = true }
+easyscanlate-page-decode = { workspace = true }
+easyscanlate-project = { workspace = true, default-features = false }
+easyscanlate-app-kit = { workspace = true }
+easyscanlate-settings-state = { workspace = true }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

@@ -102,13 +102,16 @@
 //! render-time poll stays as the convergence safety net for direct store writes (plan section
 //! 10.3), and both paths share the observer's last-applied guard so a change applies exactly once.
 
+// App-kit modules keep their historical `crate::shell::theme` / `crate::shell::segmented` /
+// `crate::shell::settings_observer` paths for the shell and its tests (#165).
+pub(crate) use easyscanlate_app_kit::{segmented, settings_observer, theme};
+
 pub(crate) mod aurora;
 pub(crate) mod close_guard;
 pub(crate) mod commands;
 pub(crate) mod export_progress;
 pub(crate) mod loading_splash;
 pub(crate) mod menus;
-pub(crate) mod segmented;
 // The services bundle's individual handles are consumed by
 // feature views landing in later issues (#93 home, #103 engine
 // dispatch, #119 settings UI); allow dead code until then so the
@@ -117,11 +120,9 @@ pub(crate) mod segmented;
 #[cfg(test)]
 mod engine_wiring_tests;
 pub(crate) mod services;
-pub(crate) mod settings_observer;
 mod state;
 pub(crate) mod tab_bar;
 pub(crate) mod test_ui;
-pub(crate) mod theme;
 pub(crate) mod title_bar;
 pub(crate) mod update_dialog;
 pub(crate) mod window_state;

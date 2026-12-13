@@ -8,6 +8,8 @@ description = "GPUI translation session entity wrapping the pure translation ser
 gpui-kit = { workspace = true }
 easyscanlate-settings = { workspace = true }
 easyscanlate-translation = { workspace = true }
+easyscanlate-app-kit = { workspace = true }
+easyscanlate-settings-state = { workspace = true }
 
 [dev-dependencies]
 # Entity/Task tests run through gpui-kit's test support; the feature

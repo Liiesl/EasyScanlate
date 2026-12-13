@@ -11,13 +11,16 @@
 //! bootstrap init the suites name; widening is additive and changes no behavior of the shipped
 //! binary.
 
-pub(crate) mod bgra;
 pub mod bootstrap;
 pub mod crash;
 pub mod features;
-pub mod fonts;
 pub mod platform;
 pub mod preflight;
 pub mod services;
-pub mod settings_state;
 pub mod shell;
+
+// The app-kit modules keep their historical `crate::bgra` / `crate::fonts` paths for the shell
+// and its tests while their implementation lives in the app-kit foundation crate (#165).
+pub(crate) use easyscanlate_app_kit::{bgra, fonts};
+// Same for the GPUI-owned settings entity, now a shared downward crate.
+pub(crate) use easyscanlate_settings_state as settings_state;

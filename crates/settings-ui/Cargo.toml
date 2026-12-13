@@ -1,0 +1,26 @@
+[package]
+name = "easyscanlate-settings-ui"
+version.workspace = true
+edition.workspace = true
+description = "GPUI Settings feature for EasyScanlate"
+publish = false
+
+[features]
+ocr = ["easyscanlate-project/ocr"]
+file-assoc = ["easyscanlate-app-kit/file-assoc", "easyscanlate-project/file-assoc"]
+
+[dependencies]
+gpui-kit = { workspace = true }
+image = { workspace = true }
+open = { workspace = true }
+easyscanlate-model = { workspace = true }
+easyscanlate-settings = { workspace = true }
+easyscanlate-translation = { workspace = true }
+easyscanlate-translation-session = { workspace = true }
+easyscanlate-project = { workspace = true, default-features = false }
+easyscanlate-app-kit = { workspace = true }
+easyscanlate-settings-state = { workspace = true }
+easyscanlate-updater = { workspace = true }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

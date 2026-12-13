@@ -1,0 +1,23 @@
+[package]
+name = "easyscanlate-app-kit"
+version.workspace = true
+edition.workspace = true
+description = "App presentation and platform foundation for the EasyScanlate GPUI shell"
+publish = false
+
+[features]
+file-assoc = ["dep:winreg"]
+
+[dependencies]
+gpui-kit = { workspace = true }
+image = { workspace = true }
+cosmic-text = { workspace = true }
+easyscanlate-model = { workspace = true }
+easyscanlate-settings = { workspace = true }
+easyscanlate-settings-state = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+winreg = { version = "0.53", optional = true }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

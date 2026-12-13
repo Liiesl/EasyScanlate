@@ -1,22 +1,10 @@
-//! Feature modules of the GPUI binary (plan section 3.2: module-first inside `crates/app` until a
-//! crate boundary pays off). Each feature owns its entities; the shell in `crate::shell` depends on
-//! features, not the reverse.
+//! Feature crates composed by the shell (plan section 3.2, extraction completed in #165).
+//!
+//! The implementation lives in one crate per capability; this module re-exports them so the
+//! shell's existing `crate::features::<name>` paths stay stable and the shell is a composition
+//! layer only.
 
-// The project model entity is exercised by its own tests from
-// day one, but its editor consumer lands in a later Phase 2/3
-// issue; allow dead code on the feature until then so the
-// check build stays warning-free without fake callers.
-pub mod project;
-
-// P1-08 (#93) placeholder views, hosted by the shell onboarding
-// gate (shell/mod.rs). The real HomeView (#104) and onboarding
-// wizard (#118) land in their own issues behind these boundaries.
-pub mod home;
-pub mod onboarding;
-
-// P3-06 (#109) SettingsView shell: retained entity, Root dialog
-// host, tab navigation, and search. The shell owns the one
-// Entity<SettingsView> and opens it from the title bar; the tab
-// bodies and field descriptors are implemented behind this
-// boundary (#110-#116, #265).
-pub mod settings_ui;
+pub use easyscanlate_home as home;
+pub use easyscanlate_onboarding as onboarding;
+pub use easyscanlate_project as project;
+pub use easyscanlate_settings_ui as settings_ui;
