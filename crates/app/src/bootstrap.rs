@@ -61,10 +61,21 @@ pub fn open_shell_window(
     // Window persistence (P7-05, #160): only the bounds are
     // overridden - the TitleBar options otherwise pass through
     // unchanged. Restored bounds are clamped to the visible
-    // displays; None (no/invalid store) keeps the platform's
-    // centered default placement.
+    // displays; with no usable store the legacy Iced first-run size
+    // applies (SH-07, #328: 1024x600, not GPUI's 1536x1095 default).
+    let bounds = crate::shell::window_state::initial_window_bounds(cx);
+    open_shell_window_with_bounds(cx, startup, bounds)
+}
+
+/// Open the one shell window at explicit bounds, so tests can pin
+/// the opening geometry without reading the persisted window state.
+fn open_shell_window_with_bounds(
+    cx: &mut App,
+    startup: PreflightOutcome,
+    window_bounds: WindowBounds,
+) -> Task<Result<(AnyWindowHandle, Entity<AppShell>)>> {
     let mut options = TitleBar::window_options();
-    options.window_bounds = crate::shell::window_state::restored_window_bounds(cx);
+    options.window_bounds = Some(window_bounds);
     open_window(options, cx, move |window, cx| {
         cx.new(move |cx| AppShell::new(window, cx, startup))
     })
@@ -76,9 +87,9 @@ mod tests {
 
     use gpui_kit::base::Root;
     use gpui_kit::component::Theme;
-    use gpui_kit::{TestAppContext, px};
+    use gpui_kit::{TestAppContext, point, px, size};
 
-    use super::{init_app, open_shell_window};
+    use super::{init_app, open_shell_window, open_shell_window_with_bounds};
     use crate::preflight::PreflightOutcome;
 
     /// The output of a task the test has already run to completion, e.g. an
@@ -129,5 +140,41 @@ mod tests {
         cx.update(|cx| {
             assert!(!shell.read(cx).is_test_ui());
         });
+    }
+
+    /// Visual parity SH-07 (#328): first run opens at Iced's legacy
+    /// 1024x600 size centered on the primary display, not GPUI's
+    /// 1536x1095 default. Explicit bounds isolate the opening
+    /// geometry from any window-state.toml on the test machine;
+    /// window_state's unit tests cover the first-run fallback.
+    #[gpui_kit::test]
+    fn first_run_window_opens_at_legacy_size(cx: &mut TestAppContext) {
+        cx.update(init_app);
+
+        let expected = cx.update(|cx| {
+            crate::shell::window_state::first_run_bounds(
+                &crate::shell::window_state::visible_bounds(cx),
+            )
+        });
+        let startup = PreflightOutcome {
+            initial_mmtl_path: None,
+            ipc_listener: None,
+        };
+        let opening = cx.update(|cx| open_shell_window_with_bounds(cx, startup, expected));
+        cx.run_until_parked();
+        let (handle, _shell) = ready(opening).expect("shell window opens");
+
+        let bounds = handle
+            .update(cx, |_, window, _| window.window_bounds())
+            .expect("the shell window is open");
+        assert_eq!(bounds, expected);
+        assert_eq!(
+            bounds.get_bounds().size,
+            size(px(1024.0), px(600.0)),
+            "the legacy Iced first-run size"
+        );
+        // The test display is 1920x1080, so the 1024x600 window is
+        // centered at (448, 240).
+        assert_eq!(bounds.get_bounds().origin, point(px(448.0), px(240.0)));
     }
 }
