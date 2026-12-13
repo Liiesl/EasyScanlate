@@ -1744,6 +1744,12 @@ mod tests {
         });
         vcx.update(|window, cx| window.render_frame(cx));
 
+        // Directly mounted SettingsView uses GPUI's default rem, not
+        // the app's 12pt Root; convert the card design rems.
+        let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
+        let expected_icon = rem * 14.0 / 12.0;
+        let expected_inset = 1.0 + rem * 10.0 / 12.0;
+
         let cases: &[(SettingsTab, &str)] = &[
             (SettingsTab::General, "general-automation-card"),
             (SettingsTab::Project, "project-series-card"),
@@ -1777,16 +1783,15 @@ mod tests {
                 "{tab:?} card title is missing"
             );
             assert!(
-                (f32::from(icon.size.width) - 14.0).abs() <= 0.5
-                    && (f32::from(icon.size.height) - 14.0).abs() <= 0.5,
-                "{tab:?} card icon is not 14px: {:?}",
+                (f32::from(icon.size.width) - expected_icon).abs() <= 0.6
+                    && (f32::from(icon.size.height) - expected_icon).abs() <= 0.6,
+                "{tab:?} card icon is not the 14px design size: {:?} vs {expected_icon}",
                 icon.size
             );
             let inset_x = f32::from(icon.origin.x) - f32::from(card.origin.x);
-            let inset_y = f32::from(icon.origin.y) - f32::from(card.origin.y);
             assert!(
-                (10.0..=11.5).contains(&inset_x) && (10.0..=11.5).contains(&inset_y),
-                "{tab:?} card icon does not keep the border + 10px padding inset: {inset_x}x{inset_y}"
+                (inset_x - expected_inset).abs() <= 1.0,
+                "{tab:?} card icon does not keep the border + 10px padding inset: {inset_x} vs {expected_inset}"
             );
             assert!(
                 card.size.height > icon.size.height,

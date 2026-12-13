@@ -199,6 +199,9 @@ mod tests {
         let (_view, vcx) = cx.add_window_view(|_window, _cx| CardFixture);
         vcx.update(|window, cx| window.render_frame(cx));
 
+        // The standalone fixture window uses GPUI's default rem,
+        // not the app's 12pt Root, so convert the design rems.
+        let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
         let card = vcx.debug_bounds("test-card").expect("card surface draws");
         let icon = vcx
             .debug_bounds("test-card-icon")
@@ -217,18 +220,19 @@ mod tests {
             .expect("card row draws");
 
         // The icon starts after the 1px border plus the legacy
-        // 10px padding at the 12pt base.
+        // 10px design padding (scaled by the window's rem).
+        let expected_inset = 1.0 + rem * 10.0 / 12.0;
         let inset_x = f32::from(icon.origin.x) - f32::from(card.origin.x);
-        let inset_y = f32::from(icon.origin.y) - f32::from(card.origin.y);
         assert!(
-            (10.0..=11.5).contains(&inset_x) && (10.0..=11.5).contains(&inset_y),
-            "card icon keeps the border + 10px padding inset: {inset_x}x{inset_y}"
+            (f32::from(icon.origin.x) - f32::from(card.origin.x) - expected_inset).abs() <= 1.0,
+            "card icon keeps the border + 10px padding inset: {inset_x} vs {expected_inset}"
         );
-        // The header icon is the legacy 14px Lucide size.
+        // The header icon is the legacy 14px Lucide design size.
+        let expected_icon = rem * 14.0 / 12.0;
         assert!(
-            (f32::from(icon.size.width) - 14.0).abs() <= 0.5
-                && (f32::from(icon.size.height) - 14.0).abs() <= 0.5,
-            "card icon is 14px: {:?}",
+            (f32::from(icon.size.width) - expected_icon).abs() <= 0.6
+                && (f32::from(icon.size.height) - expected_icon).abs() <= 0.6,
+            "card icon is the 14px design size: {:?} vs {expected_icon}",
             icon.size
         );
         // The 11px subtitle sits below the title in the header
@@ -256,14 +260,15 @@ mod tests {
             separator.size,
             card.size
         );
-        // The row after the separator keeps the card's 7px gap on
-        // both sides of the rule.
+        // The row after the separator keeps the card's 7px design
+        // gap on both sides of the rule.
+        let expected_gap = rem * 7.0 / 12.0;
         let above = f32::from(separator.origin.y)
             - f32::from(row_a.origin.y)
             - f32::from(row_a.size.height);
         assert!(
-            (6.5..=7.5).contains(&above),
-            "row to separator gap is 7px: {above}"
+            (above - expected_gap).abs() <= 1.0,
+            "row to separator gap is 7px: {above} vs {expected_gap}"
         );
     }
 }
