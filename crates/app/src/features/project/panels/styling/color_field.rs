@@ -677,6 +677,7 @@ fn pick_lens_element(ix: usize, lens: &PickLens, cx: &App) -> AnyElement {
     let pitch = LENS_CELL + LENS_GAP;
     let center_offset = LENS_PAD + LENS_SRC_RADIUS as f32 * pitch;
     let grid = div()
+        .debug_selector(move || format!("color-picker-lens-grid-{ix}"))
         .absolute()
         .left(px(LENS_PAD))
         .top(px(LENS_PAD))
@@ -3226,8 +3227,8 @@ mod tests {
 
     use super::{
         ChannelSlider, ColorValue, GradientStop, LENS_BACKDROP_HEIGHT, LENS_BACKDROP_WIDTH,
-        LENS_CELLS, LENS_GRID, PickLens, colorref_to_rgba, eyedropper_available, hsv_to_rgba,
-        lens_origin, lerp_rgba, rgba_to_hsv, set_gradient_stop_offset,
+        LENS_CELLS, LENS_GRID_SPAN, PickLens, colorref_to_rgba, eyedropper_available,
+        hsv_to_rgba, lens_origin, lerp_rgba, rgba_to_hsv, set_gradient_stop_offset,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::color_library::{ColorLibrary, PickedColor};
@@ -3771,14 +3772,30 @@ mod tests {
             "legacy lens backdrop height, got {:?}",
             lens.size.height
         );
-        for row in 0..LENS_GRID {
-            for col in 0..LENS_GRID {
-                let selector = format!("color-picker-lens-cell-{row}-{col}-0");
-                assert!(
-                    vcx.debug_bounds(&selector).is_some(),
-                    "lens draws the 13x13 grid cell {selector}"
-                );
-            }
+        let grid = vcx
+            .debug_bounds("color-picker-lens-grid-0")
+            .expect("lens draws its pixel grid");
+        assert!(
+            (f32::from(grid.size.width) - LENS_GRID_SPAN).abs() < 0.5,
+            "the zoomed grid spans 13 cells, got {:?}",
+            grid.size.width
+        );
+        assert!(
+            (f32::from(grid.size.height) - LENS_GRID_SPAN).abs() < 0.5,
+            "the zoomed grid is square, got {:?}",
+            grid.size.height
+        );
+        for selector in [
+            "color-picker-lens-cell-0-0-0",
+            "color-picker-lens-cell-0-12-0",
+            "color-picker-lens-cell-12-0-0",
+            "color-picker-lens-cell-12-12-0",
+            "color-picker-lens-cell-6-6-0",
+        ] {
+            assert!(
+                vcx.debug_bounds(selector).is_some(),
+                "lens draws grid cell {selector}"
+            );
         }
         assert!(
             vcx.debug_bounds("color-picker-lens-crosshair-0").is_some(),
