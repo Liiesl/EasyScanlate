@@ -81,7 +81,7 @@ impl SettingsState {
     pub fn snapshot(&self) -> SettingsSnapshot {
         SettingsSnapshot {
             settings: self.settings.clone(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             revision: self.revision,
         }
     }
@@ -183,14 +183,14 @@ pub struct SettingsSnapshot {
     /// Entity revision the snapshot was taken at (0 for a detached new value): a foreground
     /// completion can compare it against the entity's current revision to tell whether the job ran
     /// against the current settings or a stale copy.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     revision: u64,
 }
 
 impl SettingsSnapshot {
     /// Wrap an explicit settings value as a detached job snapshot. Prefer SettingsState::snapshot
     /// at job start: it stamps the entity revision this constructor cannot know. Test-only.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(settings: easyscanlate_settings::Settings) -> Self {
         Self {
             settings,
@@ -211,13 +211,13 @@ impl SettingsSnapshot {
 
     /// Mutable access to this job's own copy. Never writes through to the entity or the store.
     /// Test-only.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn settings_mut(&mut self) -> &mut easyscanlate_settings::Settings {
         &mut self.settings
     }
 
     /// Consume the snapshot into its owned settings value. Test-only.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn into_settings(self) -> easyscanlate_settings::Settings {
         self.settings
     }
