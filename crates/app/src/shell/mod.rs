@@ -2615,18 +2615,22 @@ impl AppShell {
     /// opened with TitleBar::window_options(), so no native title bar
     /// exists behind it (ADR-0001 P0-02/D8).
     ///
-    /// Onboarding gate chrome (ON-02, #348): the legacy frame was
-    /// called without title content while setup was mandatory
-    /// (`src/app/view.rs:16-20`), so the tab strip disappeared while
-    /// the title bar itself stayed. The strip renders only when the
-    /// gate hosts a non-onboarding view; the fake test-ui tab
-    /// bypasses the gate and keeps it.
+    /// Onboarding gate chrome (ON-02, #348; SH-09, #330): the legacy
+    /// frame was called without title content while setup was
+    /// mandatory (`src/app/view.rs:16-20`), so the tab strip
+    /// disappeared while the title bar itself stayed. The strip
+    /// renders only when the gate hosts a non-onboarding view; the
+    /// fake test-ui tab bypasses the gate and keeps it. The Settings
+    /// gear sits at the end of the strip row, so it hides with the
+    /// strip instead of staying as the only content.
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let strip_visible = self.is_tab_strip_visible();
         let mut title_bar = ShellTitleBar::new(self.settings_focus.clone())
+            .settings(strip_visible)
             .on_settings_click(cx.listener(|this, _event, window, cx| {
                 this.open_settings(window, cx);
             }));
-        if self.is_tab_strip_visible() {
+        if strip_visible {
             title_bar = title_bar.tabs(self.render_tab_bar(cx));
         }
         title_bar
@@ -4070,13 +4074,13 @@ mod tests {
         );
     }
 
-    /// ON-02 / #348: while setup is mandatory the gate hosts the
-    /// wizard without the title-bar tab strip, matching the legacy
-    /// frame call that passed no title content (`src/app/view.rs:16-20`).
-    /// The title bar and its Settings control stay, and completing
-    /// setup brings the strip back.
+    /// ON-02 / #348 and SH-09 / #330: while setup is mandatory the
+    /// gate hosts the wizard without the title-bar tab strip or its
+    /// Settings gear, matching the legacy frame call that passed no
+    /// title content (`src/app/view.rs:16-20`). Only the title bar
+    /// itself stays, and completing setup brings the full chrome back.
     #[gpui_kit::test]
-    fn onboarding_gate_hides_tab_strip_and_keeps_title_bar(cx: &mut TestAppContext) {
+    fn onboarding_gate_hides_tab_strip_and_settings_gear(cx: &mut TestAppContext) {
         cx.update(init_app);
         let (mut vcx, shell) = open_shell_window(cx);
         shell.update(cx, |shell, cx| {
@@ -4098,8 +4102,8 @@ mod tests {
             "the title bar stays visible while setup is mandatory"
         );
         assert!(
-            vcx.debug_bounds(super::title_bar::SETTINGS_BUTTON_SELECTOR).is_some(),
-            "the Settings control stays visible while setup is mandatory"
+            vcx.debug_bounds(super::title_bar::SETTINGS_BUTTON_SELECTOR).is_none(),
+            "the Settings gear is part of the strip row and hides with it while setup is mandatory"
         );
         assert!(
             vcx.debug_bounds(super::tab_bar::TAB_BAR_SELECTOR).is_none(),
@@ -4501,6 +4505,13 @@ mod tests {
         cx.run_until_parked();
         let (handle, shell) = ready(opening).expect("shell window opens");
         let mut vcx = VisualTestContext::from_window(handle, cx);
+        // Ready-state chrome: the Settings gear lives at the end of the
+        // tab strip and is hidden with it while setup is mandatory
+        // (ON-02/SH-09), so pin the gate complete before rendering the
+        // bar this test clicks.
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx);
+        });
 
         let settings_view = shell.read_with(cx, |shell, _cx| shell.settings_view.clone());
         let settings_focus = shell.read_with(cx, |shell, _cx| shell.settings_focus.clone());
@@ -4554,6 +4565,12 @@ mod tests {
 
         cx.update(init_app);
         let (mut vcx, shell) = open_shell_window(cx);
+        // Ready-state chrome: the Settings gear is hidden with the
+        // onboarding strip (ON-02/SH-09), and the close path restores
+        // focus to that button, so pin the completed gate.
+        shell.update(cx, |shell, cx| {
+            shell.set_onboarding_completed_override(true, cx);
+        });
         vcx.update(|window, cx| window.render_frame(cx));
 
         let settings_view = shell.read_with(&vcx, |shell, _cx| shell.settings_view.clone());
