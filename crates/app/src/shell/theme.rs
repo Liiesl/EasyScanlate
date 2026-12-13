@@ -218,6 +218,17 @@ pub(crate) fn splash_warning() -> Hsla {
     hsla(SPLASH_WARNING_RGBA)
 }
 
+/// Iced settings-card warning line (`ui/src/settings.rs:517-521`):
+/// rgb(240, 200, 80) (visual parity ST-17, #370). The Inpaint card
+/// used this amber for its two Mixed-option warnings; the GPUI port
+/// had painted them with the red `danger` role.
+const SETTINGS_WARNING_RGBA: [u8; 4] = [240, 200, 80, 255];
+
+/// Amber warning line inside a settings card.
+pub(crate) fn settings_warning() -> Hsla {
+    hsla(SETTINGS_WARNING_RGBA)
+}
+
 /// Iced export overlay destination line: rgb(100, 116, 139).
 const EXPORT_FOLDER_RGBA: [u8; 4] = [100, 116, 139, 255];
 
