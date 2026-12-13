@@ -3268,6 +3268,7 @@ mod tests {
     #[gpui_kit::test]
     fn empty_text_entry_still_places_its_background(cx: &mut gpui_kit::TestAppContext) {
         use easyscanlate_model::Quad;
+        use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{
             Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
         };
