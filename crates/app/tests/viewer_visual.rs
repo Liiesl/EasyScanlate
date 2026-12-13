@@ -2078,10 +2078,17 @@ fn empty_and_gradient_overlays_paint_native_background_quads(
         b: 0.0,
         a: 1.0,
     });
+    // paint_quad splits a rounded quad into an interior
+    // (zero radii, clipped bounds) plus four border strips that
+    // keep the full bounds and the corner radii, so assert on a
+    // strip.
     let solid = quads
         .iter()
-        .find(|quad| quad.background.as_solid() == Some(green))
-        .expect("the empty entry paints a solid background quad");
+        .find(|quad| {
+            quad.background.as_solid() == Some(green)
+                && quad.corner_radii.top_left.as_f32() > 0.0
+        })
+        .expect("the empty entry paints a rounded solid background quad");
     assert_eq!(
         solid.corner_radii.top_left.as_f32(),
         50.0,
@@ -2096,8 +2103,12 @@ fn empty_and_gradient_overlays_paint_native_background_quads(
 
     let gradient = quads
         .iter()
-        .find(|quad| !quad.background.is_transparent() && quad.background.as_solid().is_none())
-        .expect("the gradient entry paints a linear-gradient background");
+        .find(|quad| {
+            quad.corner_radii.top_left.as_f32() > 0.0
+                && !quad.background.is_transparent()
+                && quad.background.as_solid().is_none()
+        })
+        .expect("the gradient entry paints a rounded linear-gradient background");
     assert_eq!(
         gradient.corner_radii.top_left.as_f32(),
         20.0,
