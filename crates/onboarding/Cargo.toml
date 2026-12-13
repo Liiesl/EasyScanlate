@@ -6,6 +6,7 @@ description = "GPUI onboarding wizard feature for EasyScanlate"
 publish = false
 
 [features]
+default = ["models"]
 test-support = []
 models = ["dep:easyscanlate-models", "dep:tokio"]
 
