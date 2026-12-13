@@ -530,12 +530,18 @@ impl OnboardingView {
         };
         self.api_key_input
             .update(cx, |state, cx| state.set_value(api_key, window, cx));
-        self.base_url_input
-            .update(cx, |state, cx| state.set_value(base_url, window, cx));
+        // Shared ConnectDialogContent parity (ST-19): the
+        // base-URL example is a provider-specific placeholder,
+        // reseeded whenever the selected provider changes.
+        let fields = fields_for_provider(provider_id);
+        self.base_url_input.update(cx, |state, cx| {
+            state.set_placeholder(fields.base_url_placeholder, window, cx);
+            state.set_value(base_url, window, cx);
+        });
         self.model_input
             .update(cx, |state, cx| state.set_value(model, window, cx));
         cx.notify();
-        let first_field = if fields_for_provider(provider_id).show_api_key {
+        let first_field = if fields.show_api_key {
             self.api_key_input.clone()
         } else {
             self.base_url_input.clone()

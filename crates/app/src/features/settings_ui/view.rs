@@ -288,8 +288,9 @@ pub(crate) struct SettingsView {
     styling_tab: Entity<super::tabs::styling::StylingTab>,
     /// Retained Translation tab entity (#115); created once
     /// in new() and rendered directly for the Translation
-    /// tab (it owns the retained ConnectDialog, opened
-    /// nested above this dialog).
+    /// tab (it owns the retained ConnectDialog and opens the
+    /// shell-owned ManageModelsDialog from its Options row,
+    /// both nested above this dialog).
     translation_tab: Entity<TranslationTab>,
     /// Retained Project settings tab entity (#261), rendered
     /// directly for the Project tab. It binds to the active
@@ -344,7 +345,13 @@ impl SettingsView {
             ManageModelsDialog::new(window, cx, translation_session.clone(), settings.clone())
         });
         let translation_tab = cx.new(|cx| {
-            TranslationTab::new(window, cx, settings.clone(), translation_session.clone())
+            TranslationTab::new(
+                window,
+                cx,
+                settings.clone(),
+                translation_session.clone(),
+                manage_models.clone(),
+            )
         });
         let manage_models_focus = cx.focus_handle().tab_stop(true);
         let general_tab = cx.new(|cx| {
