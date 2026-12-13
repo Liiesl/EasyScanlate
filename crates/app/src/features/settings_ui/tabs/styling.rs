@@ -90,9 +90,6 @@
 //! therefore 'SettingsTab::Appearance'. No sidebar entry
 //! is invented and no Appearance field is duplicated.
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
-
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
@@ -119,6 +116,7 @@ use easyscanlate_model::{
     FEATURED_FONTS_LABEL, TextAlign, format_hex_rgba, parse_hex_rgba, partition_featured_fonts,
 };
 
+use crate::fonts::{FontSupport, font_support};
 use crate::settings_state::{SettingsState, SettingsStateEvent};
 
 use super::super::navigation::SettingsTab;
@@ -645,74 +643,6 @@ impl SearchableListItem for FontOption {
     ) -> impl IntoElement {
         self.row(cx)
     }
-}
-
-/// Per-family Bold/Italic face availability.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FontSupport {
-    has_bold: bool,
-    has_italic: bool,
-    has_bold_italic: bool,
-}
-
-impl FontSupport {
-    fn full() -> Self {
-        Self {
-            has_bold: true,
-            has_italic: true,
-            has_bold_italic: true,
-        }
-    }
-
-    /// True when Bold and Italic exist separately but no combined
-    /// BoldItalic face exists: the two toggles act as an exclusive
-    /// switcher (enabling one clears the other), legacy parity.
-    fn is_exclusive(self) -> bool {
-        self.has_bold && self.has_italic && !self.has_bold_italic
-    }
-}
-
-/// Bold/Italic availability for a family. The bundled faces are
-/// scanned once with cosmic-text's font database (the same data the
-/// renderer uses). System families have no face inventory exposed by
-/// GPUI's text system, so they report full support optimistically
-/// (legacy behavior for not-yet-loaded families).
-fn font_support(family: Option<&str>) -> FontSupport {
-    let Some(family) = family.map(str::trim).filter(|family| !family.is_empty()) else {
-        return FontSupport::full();
-    };
-    bundled_font_support(family).unwrap_or_else(FontSupport::full)
-}
-
-fn bundled_font_support(family: &str) -> Option<FontSupport> {
-    use cosmic_text::fontdb::{Database, Style};
-
-    static SUPPORT: OnceLock<HashMap<String, FontSupport>> = OnceLock::new();
-    let support = SUPPORT.get_or_init(|| {
-        let mut database = Database::new();
-        for bytes in crate::fonts::BUNDLED_FONT_FACES {
-            database.load_font_data(bytes.to_vec());
-        }
-        let mut support: HashMap<String, FontSupport> = HashMap::new();
-        for face in database.faces() {
-            let bold = face.weight.0 >= 600;
-            let italic = matches!(face.style, Style::Italic | Style::Oblique);
-            for (name, _) in &face.families {
-                let entry = support
-                    .entry(name.to_lowercase())
-                    .or_insert(FontSupport {
-                        has_bold: false,
-                        has_italic: false,
-                        has_bold_italic: false,
-                    });
-                entry.has_bold |= bold;
-                entry.has_italic |= italic;
-                entry.has_bold_italic |= bold && italic;
-            }
-        }
-        support
-    });
-    support.get(&family.to_lowercase()).copied()
 }
 
 /// Field descriptors owned by this tab, in render order
@@ -2684,6 +2614,8 @@ mod tests {
     use super::super::super::registry::filter_fields;
     use super::*;
 
+    use crate::fonts::font_support;
+
     fn ids() -> Vec<&'static str> {
         DESCRIPTORS.iter().map(|field| field.id).collect()
     }
@@ -2893,26 +2825,6 @@ mod tests {
         assert_eq!(display_font_family(&unset), "Anime Ace");
         assert_eq!(effective_caps(CapsMode::SmallCaps), CapsMode::AllCaps);
         assert_eq!(effective_caps(CapsMode::TitleCase), CapsMode::TitleCase);
-    }
-
-    #[test]
-    fn bundled_faces_gate_bold_and_italic_support() {
-        let anime = bundled_font_support("Anime Ace").expect("bundled Anime Ace");
-        assert!(anime.has_bold && anime.has_italic);
-        assert!(
-            anime.is_exclusive(),
-            "Anime Ace has no combined BoldItalic face"
-        );
-        let augie = bundled_font_support("augie").expect("bundled augie");
-        assert!(!augie.has_bold && !augie.has_italic);
-        let boo = bundled_font_support("Komika Boo").expect("bundled Komika Boo");
-        assert!(!boo.has_bold && !boo.has_italic);
-        let fuzzy = bundled_font_support("Fuzzy Bubbles").expect("bundled Fuzzy Bubbles");
-        assert!(fuzzy.has_bold && !fuzzy.has_italic);
-        let hand = bundled_font_support("Komika Hand").expect("bundled Komika Hand");
-        assert!(hand.has_bold && hand.has_italic && hand.has_bold_italic);
-        assert!(!hand.is_exclusive());
-        assert_eq!(font_support(Some("Arial")), FontSupport::full());
     }
 
     #[test]

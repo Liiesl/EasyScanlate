@@ -32,10 +32,11 @@
 //! inert while it is on, mutually exclusive AllCaps /
 //! TitleCase toggles, and range/stepped number inputs
 //! (ranges live on the retained states; clamping is
-//! repeated in the panel setters). Deliberate deviations:
-//! bold/italic are not gated on per-family face support
-//! (GPUI shaping has no loaded-face inventory here; the
-//! flags are stored and applied). The legacy "Inpaint
+//! repeated in the panel setters). Bold/italic are gated on
+//! the bundled family's faces (SP-09, the settings page's
+//! inventory), with the legacy exclusive switcher; system
+//! families stay optimistic because GPUI exposes no face
+//! list for them. The legacy "Inpaint
 //! Background" split button is rendered here (issue #263)
 //! over the #250 engine wiring: its action half starts the
 //! bound entry's background stitch, and its caret menu
@@ -53,6 +54,7 @@ use gpui_kit::component::input::{InputState, NumberInput};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::*;
 
+use crate::fonts::{entry_font_family, font_support};
 use crate::shell::segmented::{SegmentedGroup, segment_button};
 use crate::shell::theme::design_rems;
 use super::StyleControls;
@@ -133,6 +135,23 @@ pub(crate) const STYLING_FORMAT_GROUP_SELECTOR: &str = "styling-format-segment-g
 pub(crate) const STYLING_ALIGN_GROUP_SELECTOR: &str = "styling-align-segment-group";
 pub(crate) const STYLING_CASE_GROUP_SELECTOR: &str = "styling-case-segment-group";
 
+/// SP-09 interaction selectors for the bold/italic segments: the
+/// disabled-face state must block the click while the stored flag
+/// stays selected.
+pub(crate) const STYLING_BOLD_SLOT_SELECTOR: &str = "styling-bold-slot";
+pub(crate) const STYLING_ITALIC_SLOT_SELECTOR: &str = "styling-italic-slot";
+
+/// Legacy face-availability tooltip (Iced `format_align_row`): explains
+/// a missing Bold/Italic face, and notes when the stored (typically
+/// auto-detected) flag stays selected on the disabled segment.
+pub(crate) fn face_tooltip(face: &str, family: &str, stored: bool) -> String {
+    if stored {
+        format!("{face} not available in {family} — showing detected value")
+    } else {
+        format!("{face} not available in {family}")
+    }
+}
+
 /// Bold/italic toggles beside the four-way alignment
 /// segments (legacy `format_align_row`).
 #[derive(IntoElement)]
@@ -160,6 +179,27 @@ impl RenderOnce for FormatAlignRow {
         // row overflow ("Cen…", "Circ…"); icons keep each cell compact
         // and legible. Both groups use the shared segmented well
         // (TH-04); text segments keep Iced's taller 8px padding.
+        //
+        // SP-09: per-family face availability (legacy font_support).
+        // A family without a Bold/Italic face disables that segment and
+        // explains the missing face on hover. The stored flag is kept,
+        // so an auto-detected value stays accent-selected on the
+        // disabled fill. Bundled families have an accurate inventory;
+        // system families stay optimistic (see fonts::font_support).
+        let family = entry_font_family(&self.style);
+        let support = font_support(Some(family));
+        let can_bold = self.enabled && support.has_bold;
+        let can_italic = self.enabled && support.has_italic;
+        let bold_tooltip = if self.enabled && !support.has_bold {
+            face_tooltip("Bold", family, self.style.bold)
+        } else {
+            "Bold".to_string()
+        };
+        let italic_tooltip = if self.enabled && !support.has_italic {
+            face_tooltip("Italic", family, self.style.italic)
+        } else {
+            "Italic".to_string()
+        };
         let icon_button = |id: &'static str,
                            icon: IconName,
                            tooltip: &'static str,
@@ -179,21 +219,27 @@ impl RenderOnce for FormatAlignRow {
         };
         let text_button = |id: &'static str,
                            label: &'static str,
-                           tooltip: &'static str,
+                           selector: &'static str,
+                           tooltip: String,
                            active: bool,
+                           enabled: bool,
                            panel: Entity<StylingPanel>,
                            set: fn(&mut StylingPanel, &mut Context<StylingPanel>)| {
-            div().flex_1().min_w_0().child(
-                segment_button(id, active, self.enabled, cx)
-                    .h(design_rems(32.0))
-                    .label(label)
-                    .tooltip(tooltip)
-                    .accessibility_label(tooltip)
-                    .on_click(move |_event, _window, cx| {
-                        panel.update(cx, |this, cx| set(this, cx));
-                    })
-                    .w_full(),
-            )
+            div()
+                .flex_1()
+                .min_w_0()
+                .debug_selector(move || selector.to_string())
+                .child(
+                    segment_button(id, active, enabled, cx)
+                        .h(design_rems(32.0))
+                        .label(label)
+                        .tooltip(tooltip.clone())
+                        .accessibility_label(tooltip)
+                        .on_click(move |_event, _window, cx| {
+                            panel.update(cx, |this, cx| set(this, cx));
+                        })
+                        .w_full(),
+                )
         };
         div()
             .flex()
@@ -207,16 +253,20 @@ impl RenderOnce for FormatAlignRow {
                         .child(text_button(
                             "styling-bold",
                             "B",
-                            "Bold",
+                            STYLING_BOLD_SLOT_SELECTOR,
+                            bold_tooltip,
                             self.style.bold,
+                            can_bold,
                             self.panel.clone(),
                             |this, cx| this.toggle_bold(cx),
                         ))
                         .child(text_button(
                             "styling-italic",
                             "I",
-                            "Italic",
+                            STYLING_ITALIC_SLOT_SELECTOR,
+                            italic_tooltip,
                             self.style.italic,
+                            can_italic,
                             self.panel.clone(),
                             |this, cx| this.toggle_italic(cx),
                         )),
