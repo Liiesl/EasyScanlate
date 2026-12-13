@@ -71,6 +71,7 @@
 
 use std::cell::Cell;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Icon;
 use gpui_kit::component::Selectable as _;
@@ -81,8 +82,8 @@ use gpui_kit::component::input::{Input, InputEvent};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    Hsla, InteractiveElement, IntoElement, ParentElement as _, Render, Rems,
-    SharedString, StatefulInteractiveElement, Styled as _, Subscription, Window, div,
+    Hsla, InteractiveElement, IntoElement, ParentElement as _, Render, Rems, SharedString,
+    StatefulInteractiveElement, Styled as _, Subscription, Window, black, div, px,
     transparent_black, white,
 };
 
@@ -130,6 +131,60 @@ pub(crate) const SETTINGS_BODY_SELECTOR: &str = "settings-tab-body";
 /// parity ST-05, #444): the bar fills the body viewport while the
 /// tab content scrolls beneath it, like the Styling panel's.
 pub(crate) const SETTINGS_BODY_SCROLLBAR_SELECTOR: &str = "settings-tab-body-scrollbar";
+
+/// Legacy sidebar chrome (visual parity ST-06, #359): the iced
+/// left rail was a black-50% panel with an 8px left radius, a
+/// 12px inset and a 10px column rhythm
+/// (`ui/src/settings.rs:3674-3693`).
+const SIDEBAR_PANEL_ALPHA: f32 = 0.5;
+const SIDEBAR_PADDING: Rems = design_rems(12.);
+const SIDEBAR_GAP: Rems = design_rems(10.);
+const SIDEBAR_RADIUS: Rems = design_rems(8.);
+/// 4px spacing of the legacy tab-button column.
+const TAB_LIST_GAP: Rems = design_rems(4.);
+
+/// Legacy sidebar search block (`ui/src/settings.rs:3627-3650`):
+/// a 4px inner gap, a 12px Search icon beside the 11px heading,
+/// a 12px field inset 6x8, and a 10px caption. The hairline
+/// under it is iced's 1px, 8% white `rule::horizontal(1)`.
+const SEARCH_BLOCK_GAP: Rems = design_rems(4.);
+const SEARCH_ICON_SIZE: Rems = design_rems(12.);
+const SEARCH_FIELD_TEXT: Rems = design_rems(12.);
+const SEARCH_FIELD_PADDING_X: Rems = design_rems(8.);
+const SEARCH_FIELD_PADDING_Y: Rems = design_rems(6.);
+const SEARCH_RULE_ALPHA: f32 = 0.08;
+
+/// Legacy search empty state (`ui/src/settings.rs:1096-1132`):
+/// the settings card surface with a 14px inset and 6px gap, a
+/// 16px SearchX icon beside the 12px query echo, and an 11px
+/// example hint.
+const EMPTY_STATE_PADDING: Rems = design_rems(14.);
+const EMPTY_STATE_GAP: Rems = design_rems(6.);
+const EMPTY_STATE_ICON_SIZE: Rems = design_rems(16.);
+const EMPTY_STATE_MESSAGE_SIZE: Rems = design_rems(12.);
+/// Iced listed "font, OCR, inpaint, SFX"; the GPUI surface has no
+/// SFX controls, so the examples name the port's real families.
+const EMPTY_STATE_HINT: &str =
+    "Try a different term \u{2014} e.g. font, OCR, inpaint, translation, project.";
+
+/// The legacy no-match copy: the query is echoed back in curly
+/// quotes (iced `format!("No settings match “{query}”.)`).
+fn empty_state_message(query: &str) -> String {
+    format!("No settings match \u{201c}{query}\u{201d}.")
+}
+
+/// Debug selector of the sidebar search block (ST-06 geometry test).
+pub(crate) const SETTINGS_SEARCH_BLOCK_SELECTOR: &str = "settings-sidebar-search";
+/// Debug selector of the sidebar's 12px Search icon (ST-06).
+pub(crate) const SETTINGS_SEARCH_ICON_SELECTOR: &str = "settings-sidebar-search-icon";
+/// Debug selector of the search field frame (ST-06).
+pub(crate) const SETTINGS_SEARCH_FIELD_SELECTOR: &str = "settings-sidebar-search-field";
+/// Debug selector of the 1px rule under the search block (ST-06).
+pub(crate) const SETTINGS_SEARCH_RULE_SELECTOR: &str = "settings-sidebar-search-rule";
+/// Debug selector of the search no-match card (ST-06).
+pub(crate) const SETTINGS_EMPTY_STATE_SELECTOR: &str = "settings-empty-state";
+/// Debug selector of the empty state's 16px SearchX icon (ST-06).
+pub(crate) const SETTINGS_EMPTY_STATE_ICON_SELECTOR: &str = "settings-empty-state-icon";
 
 /// Debug selector / element id of the sidebar "Manage models..."
 /// button that opens the nested Manage Models dialog (#117).
@@ -710,26 +765,44 @@ impl SettingsView {
         if !query.is_empty() {
             let matches = registry::search_tabs(&query);
             if matches.is_empty() {
+                // Visual parity ST-06 (#359): the iced no-match
+                // state was a settings card with a 16px SearchX
+                // icon, the query echoed in curly quotes at 12px,
+                // and an 11px example hint -- not one muted line.
                 body = body.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
+                    super::card::card_surface()
+                        .p(EMPTY_STATE_PADDING)
+                        .gap(EMPTY_STATE_GAP)
+                        .debug_selector(|| SETTINGS_EMPTY_STATE_SELECTOR.to_string())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(EMPTY_STATE_GAP)
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .debug_selector(|| {
+                                            SETTINGS_EMPTY_STATE_ICON_SELECTOR.to_string()
+                                        })
+                                        .child(
+                                            Icon::new(IconName::SearchX)
+                                                .size(EMPTY_STATE_ICON_SIZE)
+                                                .text_color(muted),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(EMPTY_STATE_MESSAGE_SIZE)
+                                        .text_color(muted)
+                                        .child(SharedString::from(empty_state_message(&query))),
+                                ),
+                        )
                         .child(
                             div()
                                 .text_size(TEXT_LABEL)
                                 .text_color(muted)
-                                .child(SharedString::from(format!(
-                                    "No settings match \u{201c}{query}\u{201d}."
-                                ))),
-                        )
-                        .child(
-                            div()
-                                .text_size(TEXT_SMALL)
-                                .text_color(muted)
-                                .child(
-                                    "Try a different term \u{2014} e.g. font, OCR, inpaint, translation, project.",
-                                ),
+                                .child(EMPTY_STATE_HINT),
                         ),
                 );
             } else {
@@ -827,24 +900,88 @@ impl Render for SettingsView {
             .size_full()
             .min_h_0()
             .child(
+                // Visual parity ST-06 (#359): the iced left rail was a
+                // black-50% panel with an 8px left radius, a 12px
+                // inset and a 10px rhythm; the port had flattened it
+                // to a bare column behind a right border. The panel
+                // still stretches with the dialog, so it keeps the
+                // legacy full-height rail.
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .p_3()
+                    .gap(SIDEBAR_GAP)
+                    .p(SIDEBAR_PADDING)
                     .w(SETTINGS_SIDEBAR_WIDTH)
+                    .rounded_l(SIDEBAR_RADIUS)
+                    .bg(black().opacity(SIDEBAR_PANEL_ALPHA))
                     .debug_selector(|| SETTINGS_SIDEBAR_SELECTOR.to_string())
-                    .border_r_1()
-                    .border_color(cx.theme().border)
-                    .child(div().text_size(TEXT_LABEL).text_color(muted).child("Search"))
-                    .child(Input::new(self.search.input()))
+                    .child(
+                        // Legacy search block: icon + heading, the
+                        // 6x8 / 12px field, then the caption.
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(SEARCH_BLOCK_GAP)
+                            .debug_selector(|| SETTINGS_SEARCH_BLOCK_SELECTOR.to_string())
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(SEARCH_BLOCK_GAP)
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .debug_selector(|| {
+                                                SETTINGS_SEARCH_ICON_SELECTOR.to_string()
+                                            })
+                                            .child(
+                                                Icon::new(IconName::Search)
+                                                    .size(SEARCH_ICON_SIZE)
+                                                    .text_color(muted),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(TEXT_LABEL)
+                                            .text_color(muted)
+                                            .child("Search"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .debug_selector(|| SETTINGS_SEARCH_FIELD_SELECTOR.to_string())
+                                    .child(
+                                        Input::new(self.search.input())
+                                            .text_size(SEARCH_FIELD_TEXT)
+                                            .px(SEARCH_FIELD_PADDING_X)
+                                            .py(SEARCH_FIELD_PADDING_Y),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(TEXT_SMALL)
+                                    .text_color(muted)
+                                    .child("Search all settings"),
+                            ),
+                    )
+                    .child(
+                        // iced rule::horizontal(1): 1 logical px of 8% white.
+                        div()
+                            .w_full()
+                            .h(px(1.))
+                            .flex_shrink_0()
+                            .bg(white().opacity(SEARCH_RULE_ALPHA))
+                            .debug_selector(|| SETTINGS_SEARCH_RULE_SELECTOR.to_string()),
+                    )
                     .child(
                         div()
-                            .text_size(TEXT_SMALL)
-                            .text_color(muted)
-                            .child("Search all settings"),
+                            .flex()
+                            .flex_col()
+                            .gap(TAB_LIST_GAP)
+                            .w_full()
+                            .children(tab_buttons),
                     )
-                    .children(tab_buttons)
                     .child(
                         div()
                             .flex()
@@ -876,9 +1013,9 @@ mod tests {
     use gpui_kit::component::button::Button;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, Entity, FocusHandle, Modifiers, MouseButton,
-        ParentElement as _, Render, ScrollDelta, ScrollEvent, Subscription, TestAppContext,
-        VisualTestContext, WindowOptions, div, point, px, size,
+        AppContext as _, Context, Entity, FocusHandle, Modifiers, MouseButton, ParentElement as _,
+        Render, ScrollDelta, ScrollEvent, Subscription, TestAppContext, VisualTestContext,
+        WindowOptions, black, div, point, px, size,
     };
 
     use crate::settings_state::SettingsState;
@@ -1773,6 +1910,231 @@ mod tests {
             (f32::from(inpaint_bar.origin.x - inpaint_row.origin.x) - 8.0).abs() <= 0.5,
             "the moved accent bar keeps the 8px inset"
         );
+    }
+
+    /// Visual parity ST-06 (#359): the settings sidebar keeps the
+    /// iced left rail -- a black-50% panel with an 8px left radius,
+    /// a 12px inset and a 10px rhythm -- the 12px Search icon with
+    /// the 6x8 / 12px field, a 1px 8% rule under the search block,
+    /// and the SearchX no-match card with the query echo.
+    #[gpui_kit::test]
+    fn root_dialog_sidebar_keeps_legacy_panel_search_and_empty_state(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            crate::bootstrap::init_app(cx);
+            // Pin the design base and the resting geometry (the
+            // ST-03 sequence), so the global font-size race cannot
+            // shift the measured rem.
+            gpui_kit::component::Theme::update(cx, |theme| {
+                theme.font_size = px(12.);
+            });
+            cx.set_reduce_motion(true);
+        });
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| HostView::new(window, cx))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, host) = ready(opening).expect("host window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let settings_view = host.read_with(cx, |host, _cx| host.settings_view.clone());
+
+        vcx.update(|window, cx| window.render_frame(cx));
+        click_selector(&mut vcx, "host-open-settings");
+        // Settle the SlideDown entrance (the ST-03 sequence).
+        for _ in 0..3 {
+            cx.run_until_parked();
+            vcx.update(|window, cx| window.render_frame(cx));
+        }
+
+        let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
+        assert!((rem - 12.0).abs() <= 0.5, "the stored rem base is 12pt: {rem}");
+        let padding = rem; // 12 design px
+        let gap = rem * 10.0 / 12.0; // 10 design px
+
+        let sidebar = vcx
+            .debug_bounds(SETTINGS_SIDEBAR_SELECTOR)
+            .expect("the sidebar is painted");
+        let body = vcx
+            .debug_bounds(SETTINGS_BODY_SELECTOR)
+            .expect("the tab body is painted");
+
+        // The panel stretches with the dialog instead of hugging
+        // the tab list: it is as tall as the tab body beside it.
+        assert!(
+            (f32::from(sidebar.size.height) - f32::from(body.size.height)).abs() <= 0.5,
+            "the sidebar panel is not full height: {:?} vs {:?}",
+            sidebar.size,
+            body.size
+        );
+
+        // The panel paints iced's black-50% fill with only the left
+        // corners rounded 8px; the right side stays square.
+        let scale = vcx.update(|window, _cx| window.scale_factor());
+        let fill: gpui_kit::Background = black().opacity(SIDEBAR_PANEL_ALPHA).into();
+        let panel = vcx.update(|window, _cx| {
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.bounds == sidebar.scale(scale) && quad.background == fill)
+                .max_by_key(|quad| quad.order)
+        });
+        let panel = panel.expect("the sidebar paints its black-50% panel");
+        let left_radius = px(8.).scale(scale);
+        assert_eq!(
+            panel.corner_radii.top_left, left_radius,
+            "the panel keeps the legacy 8px top-left radius"
+        );
+        assert_eq!(
+            panel.corner_radii.bottom_left, left_radius,
+            "the panel keeps the legacy 8px bottom-left radius"
+        );
+        assert_eq!(
+            panel.corner_radii.top_right,
+            px(0.).scale(scale),
+            "the panel's right corners stay square"
+        );
+        assert_eq!(
+            panel.corner_radii.bottom_right,
+            px(0.).scale(scale),
+            "the panel's right corners stay square"
+        );
+
+        // 12px inset: the search block starts at the panel padding
+        // and the 12x12 Search icon at the block's start edge.
+        let search = vcx
+            .debug_bounds(SETTINGS_SEARCH_BLOCK_SELECTOR)
+            .expect("the sidebar search block is painted");
+        assert!(
+            (f32::from(search.origin.x - sidebar.origin.x) - padding).abs() <= 0.5,
+            "the search block is not inset by the 12px panel padding"
+        );
+        assert!(
+            (f32::from(search.origin.y - sidebar.origin.y) - padding).abs() <= 0.5,
+            "the search block does not start at the panel's top padding"
+        );
+        let icon = vcx
+            .debug_bounds(SETTINGS_SEARCH_ICON_SELECTOR)
+            .expect("the search icon is painted");
+        assert!(
+            (f32::from(icon.size.width) - 12.0).abs() <= 0.5
+                && (f32::from(icon.size.height) - 12.0).abs() <= 0.5,
+            "the search icon is not the legacy 12px: {:?}",
+            icon.size
+        );
+        assert!(
+            (f32::from(icon.origin.x - search.origin.x)).abs() <= 0.5,
+            "the search icon does not lead the search row"
+        );
+
+        // The field spans the inner width; the 6x8 field inset and
+        // 12px text are the shared Input metrics pinned below.
+        let field = vcx
+            .debug_bounds(SETTINGS_SEARCH_FIELD_SELECTOR)
+            .expect("the search field is painted");
+        let inner_width = f32::from(sidebar.size.width) - 2.0 * padding;
+        assert!(
+            (f32::from(field.size.width) - inner_width).abs() <= 0.5,
+            "the search field is not inset by the panel padding: {:?} vs {inner_width}",
+            field.size.width
+        );
+        assert_eq!(
+            (
+                SEARCH_FIELD_TEXT.0 * 12.0,
+                SEARCH_FIELD_PADDING_X.0 * 12.0,
+                SEARCH_FIELD_PADDING_Y.0 * 12.0,
+            ),
+            (12.0, 8.0, 6.0),
+            "the search field keeps iced's 12px text and 6x8 padding"
+        );
+
+        // 1px rule under the search block, full inner width, one
+        // 10px gap above and below it (the sidebar rhythm).
+        let rule = vcx
+            .debug_bounds(SETTINGS_SEARCH_RULE_SELECTOR)
+            .expect("the search rule is painted");
+        assert!(
+            (f32::from(rule.size.width) - inner_width).abs() <= 0.5,
+            "the rule does not span the sidebar inner width: {:?} vs {inner_width}",
+            rule.size.width
+        );
+        assert!(
+            (f32::from(rule.size.height) - 1.0).abs() <= 0.5,
+            "the rule is not the legacy 1px hairline: {:?}",
+            rule.size.height
+        );
+        assert!(
+            (f32::from(rule.origin.x - sidebar.origin.x) - padding).abs() <= 0.5,
+            "the rule does not start at the panel padding"
+        );
+        assert!(
+            (f32::from(rule.origin.y - search.origin.y - search.size.height) - gap).abs() <= 0.5,
+            "the rule is not one 10px rhythm step under the search block"
+        );
+        let first_tab = vcx
+            .debug_bounds(SettingsTab::General.element_id())
+            .expect("the first tab row is painted");
+        assert!(
+            (f32::from(first_tab.origin.y - rule.origin.y - rule.size.height) - gap).abs() <= 0.5,
+            "the tab list is not one 10px rhythm step under the rule"
+        );
+
+        // ST-06 empty state: a nonsense query draws the settings card
+        // with the 16px SearchX icon and the echoed query, then the
+        // 11px example hint, instead of a single muted line.
+        let search_input = settings_view.read_with(cx, |view, _cx| view.search().input().clone());
+        vcx.update(|window, cx| {
+            search_input.update(cx, |state, cx| {
+                state.set_value("zzzz", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        let empty = vcx
+            .debug_bounds(SETTINGS_EMPTY_STATE_SELECTOR)
+            .expect("the no-match card is painted");
+        let empty_icon = vcx
+            .debug_bounds(SETTINGS_EMPTY_STATE_ICON_SELECTOR)
+            .expect("the no-match card paints the SearchX icon");
+        assert!(
+            (f32::from(empty_icon.size.width) - 16.0).abs() <= 0.5
+                && (f32::from(empty_icon.size.height) - 16.0).abs() <= 0.5,
+            "the SearchX icon is not the legacy 16px: {:?}",
+            empty_icon.size
+        );
+        assert!(
+            empty.size.height > empty_icon.size.height,
+            "the no-match card is only its icon row: {:?}",
+            empty.size
+        );
+        let empty_inset = 1.0 + rem * 14.0 / 12.0;
+        assert!(
+            (f32::from(empty_icon.origin.x - empty.origin.x) - empty_inset).abs() <= 0.5,
+            "the SearchX icon does not keep the card's border + 14px inset"
+        );
+    }
+
+    /// ST-06 (#359): the legacy no-match copy echoes the query in
+    /// curly quotes and lists the searchable setting families.
+    #[test]
+    fn empty_state_echoes_the_query_and_lists_examples() {
+        assert_eq!(
+            super::empty_state_message("aurora"),
+            "No settings match \u{201c}aurora\u{201d}."
+        );
+        assert!(
+            super::EMPTY_STATE_HINT.starts_with("Try a different term"),
+            "the hint keeps the legacy lead-in: {}",
+            super::EMPTY_STATE_HINT
+        );
+        for example in ["font", "OCR", "inpaint"] {
+            assert!(
+                super::EMPTY_STATE_HINT.contains(example),
+                "the hint drops the {example} example"
+            );
+        }
     }
 
     /// Visual parity ST-07: every tab draws its fields inside the
