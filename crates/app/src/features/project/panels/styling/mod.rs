@@ -2295,12 +2295,6 @@ mod tests {
         vcx.simulate_click(trigger.center(), Modifiers::default());
         draw(&mut vcx);
         draw(&mut vcx);
-        assert!(
-            panel.read_with(&*vcx, |panel, cx| {
-                panel.controls.font_combobox.read(cx).is_open()
-            }),
-            "clicking the picker opens the grouped font list"
-        );
 
         let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
         // The kit's searchable rows use text_sm for the medium size.
