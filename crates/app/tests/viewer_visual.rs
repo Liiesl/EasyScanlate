@@ -1897,6 +1897,156 @@ fn rounded_gradient_background_is_not_a_flat_midpoint() {
     // cross-platform in viewer::text's unit suite.
 }
 
+/// Acceptance (VW-16 visual gate): the gradient text fill
+/// sweeps inside one glyph instead of taking one flat colour
+/// sampled at the glyph centre. A single large "A" painted
+/// with a red->blue top-to-bottom gradient must show one R/B
+/// dominance at the top of its ink and the opposite at the
+/// bottom; the old per-glyph sample painted the whole glyph
+/// the centre colour (no dominance anywhere), so the gate
+/// fails on it. Channel order stays unasserted: the test
+/// only compares which side channel wins, at both ends.
+///
+/// Pixel capture needs a real headless renderer (Linux
+/// WGPU), as in the gates above.
+#[cfg(target_os = "linux")]
+#[test]
+fn gradient_text_sweeps_inside_one_glyph() {
+    use gpui_kit::RenderImage;
+
+    let has_renderer = matches!(
+        gpui_kit::platform::current_headless_renderer(),
+        Ok(Some(_renderer))
+    );
+    if !has_renderer {
+        eprintln!("gradient text screenshots skipped: no headless renderer on this runner");
+        return;
+    }
+
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
+    let mut cx = gpui_kit::HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(()),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    // Production bootstrap (not bare gpui_kit::init): registers the
+    // bundled entry faces, so the glyph shapes and paints.
+    cx.update(init_app);
+
+    let raster = Arc::new(RenderImage::new(vec![image::Frame::new(
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([70, 70, 70, 255])),
+    )]));
+    let mut page = blank_page(0, 100.0, 100.0);
+    page.image = Some(Arc::clone(&raster));
+    page.thumb = Some(Arc::clone(&raster));
+    page.entries = vec![EntryTextData {
+        id: EntryId(1),
+        text: "A".to_string(),
+        // 80x48 image px: the fixed 48px line (1.0 line height)
+        // nearly fills the box, so one glyph spans most of the
+        // gradient's 0..1 range.
+        quad: Quad::from_xyxy(10.0, 10.0, 90.0, 58.0),
+        style: EntryStyle {
+            auto_size: false,
+            font_size: 48.0,
+            line_height: 1.0,
+            text_align: easyscanlate_model::TextAlign::Center,
+            bg_color: [0, 0, 0, 0],
+            text_gradient: true,
+            gradient_a: [255, 0, 0, 255],
+            gradient_b: [0, 0, 255, 255],
+            // The unified angle convention: 180 = top -> bottom.
+            gradient_angle: 180.0,
+            ..EntryStyle::default()
+        },
+        hide_text: false,
+    }];
+    let pages = Rc::new(vec![page]);
+    let state = cx.update(|app| app.new(|_| ViewerState::new()));
+    let window = cx
+        .open_window(size(px(260.0), px(300.0)), move |_window, app| {
+            app.new(|_| ViewerChromeHost {
+                pages,
+                state,
+                mode: ManualToolMode::None,
+                spans: Rc::new(Vec::new()),
+                selected: None,
+            })
+        })
+        .expect("headless viewer window opens");
+    let any_window: gpui_kit::AnyWindowHandle = window.into();
+    cx.update_window(any_window, |_, window, app| {
+        window.render_frame(app);
+    })
+    .expect("frame renders");
+    let shot = cx
+        .capture_screenshot(any_window)
+        .expect("screenshot captures with a renderer");
+
+    // Pages fill the 250px content column flush at scale 2.5, so
+    // the 10..90 x 10..58 image quad maps to device 50..450 x
+    // 50..290 at scale factor 2. Gradient ink is strongly
+    // chromatic (one side channel beats the other); the page's
+    // grey raster and the flat midpoint purple (equal channels)
+    // are not. Rows are the ink rows, so a missing glyph fails
+    // on the row count instead of passing vacuously.
+    let mut rows: Vec<(u32, u32)> = Vec::new();
+    for y in 50..290 {
+        let mut first = 0_u32;
+        let mut second = 0_u32;
+        for x in 50..450 {
+            let p = shot.get_pixel(x, y);
+            let side = i32::from(p[0]) - i32::from(p[2]);
+            if side.abs() > 60 && p[1] < 90 {
+                if side > 0 {
+                    first += 1;
+                } else {
+                    second += 1;
+                }
+            }
+        }
+        if first + second >= 3 {
+            rows.push((first, second));
+        }
+    }
+    assert!(
+        rows.len() > 60,
+        "the entry paints a tall gradient glyph ({} ink rows)",
+        rows.len()
+    );
+    let band = rows.len() / 5;
+    let sum = |slice: &[(u32, u32)]| -> (u32, u32) {
+        slice
+            .iter()
+            .fold((0_u32, 0_u32), |(a, b), (first, second)| {
+                (a + first, b + second)
+            })
+    };
+    let (top_first, top_second) = sum(&rows[..band]);
+    let (bottom_first, bottom_second) = sum(&rows[rows.len() - band..]);
+    assert!(
+        top_first.max(top_second) > 100 && top_first != top_second,
+        "top ink rows carry the gradient's first stop: {top_first}/{top_second}"
+    );
+    assert!(
+        bottom_first.max(bottom_second) > 100 && bottom_first != bottom_second,
+        "bottom ink rows carry the gradient's second stop: {bottom_first}/{bottom_second}"
+    );
+    assert!(
+        (top_first > top_second) != (bottom_first > bottom_second),
+        "the gradient flips dominance inside one glyph: top {top_first}/{top_second}, \
+         bottom {bottom_first}/{bottom_second}"
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn gradient_text_sweeps_inside_one_glyph() {
+    // Headless pixel capture needs the Linux WGPU renderer (see
+    // above); the cell grid, mask mapping and glyph gating are
+    // asserted cross-platform in viewer::text's unit suite.
+}
+
 /// Acceptance (VW-04 visual gate): a page with no decoded
 /// tier paints an opaque muted tile with the legacy 16px
 /// centered label, and a failed thumb decode paints the

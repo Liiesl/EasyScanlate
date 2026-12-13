@@ -69,11 +69,15 @@
 //! per glyph shadow passes (feather rings at falling
 //! alpha), stroke halo (native 8-tap offset glyphs —
 //! GPUI has no glyph-outline stroke), and fill (solid, or
-//! per-glyph gradient sampling — GPUI paths/glyphs take
-//! one solid colour, so the legacy warp path's per-glyph
-//! lerp is the native equivalent). Emoji glyphs paint
-//! through paint_emoji and skip shadow/stroke/gradient
-//! tinting, as GPUI exposes no colour for them.
+//! the gradient clipped into cells along the flow: a glyph
+//! sprite takes one solid colour, so Iced's glyph-outline
+//! shader becomes the same 24-step quantization the VW-15
+//! background bands use — VW-16). The gradient stroke stays
+//! one sample per glyph, matching Iced's per-outline
+//! StrokePaint::color_at. Emoji glyphs paint through
+//! paint_emoji and keep their own bitmap colours: GPUI
+//! exposes no tint for them, a primitive-limited residual
+//! recorded in the P8 visual audit.
 //!
 //! The inline editor rect seam (#145) reads placements
 //! from the element prepaint state; this module exposes
@@ -85,7 +89,7 @@ use std::hash::{Hash, Hasher};
 use easyscanlate_model::{EntryId, EntryStyle, Quad, TextAlign, apply_caps};
 use gpui_kit::{
     Bounds, ContentMask, Font, FontStyle, FontWeight, Hsla, PathBuilder, Pixels, Point,
-    ShapedLine, SharedString, TextRun, Window, font as gpui_font, point, px,
+    ShapedLine, SharedString, TextRun, Window, font as gpui_font, point, px, size,
 };
 
 use super::hit_test::EntryHitRegion;
@@ -522,6 +526,69 @@ pub fn gradient_t_angle(
     let center = [box_xywh[0] + box_xywh[2] / 2.0, box_xywh[1] + box_xywh[3] / 2.0];
     let t = 0.5 + ((p[0] - center[0]) * rx + (p[1] - center[1]) * ry) / (2.0 * distance);
     t.clamp(0.0, 1.0)
+}
+
+/// Gradient fill subdivision for one entry's text (VW-16).
+///
+/// Iced filled each glyph outline with one linear-gradient
+/// shader (ui/src/main_area/overlay/gradient.rs:248-326), so
+/// the gradient ran continuously through every glyph. A GPUI
+/// glyph sprite takes one solid colour (Window::paint_glyph),
+/// so the fill is quantized into cells over the entry box and
+/// each cell clips the sprite with its own sampled colour
+/// (the same 24-step quantization the VW-15 background bands
+/// use). The dominant flow axis gets 24 steps; the other axis
+/// gets steps proportional to how much it moves t, so an
+/// axis-aligned gradient is a single row/column and a
+/// diagonal keeps both components.
+const GRADIENT_TEXT_STEPS: usize = 24;
+
+/// One gradient cell: a layout-space rect and the two-stop
+/// sample at its centre.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GradientCell {
+    /// Layout-space cell rect [x0, y0, x1, y1].
+    rect: [f32; 4],
+    /// RGBA sampled at the cell centre (legacy lerp).
+    color: [u8; 4],
+}
+
+/// Build the gradient cells that tile box_xywh (layout
+/// coords) for the legacy unified angle convention.
+fn gradient_text_cells(
+    box_xywh: [f32; 4],
+    angle_deg: f32,
+    a: [u8; 4],
+    b: [u8; 4],
+) -> Vec<GradientCell> {
+    let [rx, ry] = gradient_flow(angle_deg);
+    let x_var = rx.abs() * box_xywh[2];
+    let y_var = ry.abs() * box_xywh[3];
+    let span = x_var.max(y_var);
+    let (nx, ny) = if box_xywh[2] <= 0.0 || box_xywh[3] <= 0.0 || span <= f32::EPSILON {
+        (1, 1)
+    } else {
+        let steps = GRADIENT_TEXT_STEPS as f32;
+        (
+            ((steps * x_var / span).ceil() as usize).clamp(1, GRADIENT_TEXT_STEPS),
+            ((steps * y_var / span).ceil() as usize).clamp(1, GRADIENT_TEXT_STEPS),
+        )
+    };
+    let mut cells = Vec::with_capacity(nx * ny);
+    for iy in 0..ny {
+        let y0 = box_xywh[1] + box_xywh[3] * iy as f32 / ny as f32;
+        let y1 = box_xywh[1] + box_xywh[3] * (iy + 1) as f32 / ny as f32;
+        for ix in 0..nx {
+            let x0 = box_xywh[0] + box_xywh[2] * ix as f32 / nx as f32;
+            let x1 = box_xywh[0] + box_xywh[2] * (ix + 1) as f32 / nx as f32;
+            let center = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
+            cells.push(GradientCell {
+                rect: [x0, y0, x1, y1],
+                color: lerp_rgba(a, b, gradient_t_angle(angle_deg, box_xywh, center)),
+            });
+        }
+    }
+    cells
 }
 
 /// Resolved drop shadow in frame px (legacy
@@ -1552,6 +1619,115 @@ fn paint_glyph_at(
     }
 }
 
+/// One gradient cell resolved for painting: the layout cell
+/// mapped into a window-space content mask plus its sampled
+/// colour. mask_box is the same rect in f32 so the per-glyph
+/// gate never round-trips through Pixels.
+struct GradientCellPaint {
+    mask: Bounds<Pixels>,
+    mask_box: [f32; 4],
+    color: Hsla,
+}
+
+/// Map every gradient cell through the entry plan (identity,
+/// affine or per-glyph perspective). The mask is the mapped
+/// cell's AABB: glyph sprites are axis-aligned (VW-14), so an
+/// axis-aligned clip is the only primitive GPUI exposes.
+fn gradient_cell_paints(
+    placement: &EntryPlacement,
+    cells: &[GradientCell],
+) -> Vec<GradientCellPaint> {
+    cells
+        .iter()
+        .map(|cell| {
+            let [x0, y0, x1, y1] = cell.rect;
+            let corners = [
+                placement.map_point([x0, y0]),
+                placement.map_point([x1, y0]),
+                placement.map_point([x1, y1]),
+                placement.map_point([x0, y1]),
+            ];
+            let min_x = corners
+                .iter()
+                .map(|p| p[0])
+                .fold(f32::INFINITY, |m, v| m.min(v));
+            let max_x = corners
+                .iter()
+                .map(|p| p[0])
+                .fold(f32::NEG_INFINITY, |m, v| m.max(v));
+            let min_y = corners
+                .iter()
+                .map(|p| p[1])
+                .fold(f32::INFINITY, |m, v| m.min(v));
+            let max_y = corners
+                .iter()
+                .map(|p| p[1])
+                .fold(f32::NEG_INFINITY, |m, v| m.max(v));
+            GradientCellPaint {
+                mask: Bounds {
+                    origin: point(px(min_x), px(min_y)),
+                    size: size(px(max_x - min_x), px(max_y - min_y)),
+                },
+                mask_box: [min_x, min_y, max_x, max_y],
+                color: hsla(cell.color),
+            }
+        })
+        .collect()
+}
+
+/// Window-space footprint of one upright glyph sprite. GPUI
+/// paints the sprite at the mapped origin with no rotation
+/// (VW-14), so the bounds are origin-relative and
+/// axis-aligned even when the entry baseline is transformed;
+/// the margins cover side bearings and overhangs.
+fn glyph_sprite_box(mapped: &MappedGlyph<'_>, font_size: f32) -> [f32; 4] {
+    let [x, baseline] = mapped.origin;
+    let advance = mapped.advance.max(font_size * 0.5);
+    [
+        x - font_size * 0.25,
+        baseline - font_size * 1.1,
+        x + advance + font_size * 0.25,
+        baseline + font_size * 0.35,
+    ]
+}
+
+fn boxes_intersect(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+/// Paint one glyph's gradient fill cell by cell (VW-16).
+/// Every touched cell clips the same sprite through
+/// with_content_mask (nested inside the entry/tile mask
+/// paint_placement sets) and tints it with that cell's
+/// sampled colour, so a glyph larger than a cell sweeps the
+/// gradient inside its own ink instead of taking one flat
+/// colour from its centre (the old per-glyph sample). Cells
+/// the sprite cannot touch are skipped, so cost scales with
+/// the glyph's size, not the whole grid.
+fn paint_gradient_glyph(
+    window: &mut Window,
+    placement: &EntryPlacement,
+    mapped: &MappedGlyph<'_>,
+    cells: &[GradientCellPaint],
+) {
+    let sprite = glyph_sprite_box(mapped, f32::from(placement.cached.font_size));
+    for cell in cells {
+        if !boxes_intersect(sprite, cell.mask_box) {
+            continue;
+        }
+        window.with_content_mask(Some(ContentMask { bounds: cell.mask }), |window| {
+            paint_glyph_at(
+                window,
+                mapped.origin,
+                mapped.font_id,
+                mapped.glyph,
+                placement.cached.font_size,
+                cell.color,
+            );
+        });
+    }
+}
+
 /// Paint one placed entry: background first, then the
 /// selection outline when the entry is selected, then every
 /// glyph's shadow, stroke halo, and fill under the
@@ -1581,17 +1757,21 @@ pub fn paint_placement(
 
 /// One glyph's mapped paint inputs for one line: the
 /// shaped glyph and font, the window-space origin the
-/// entry map produces, and the un-mapped layout origin /
-/// glyph centre that shadow offsets and gradient sampling
-/// still need. GPUI's per-glyph API accepts only this
-/// origin (paint_glyph inserts a unit-matrix sprite), so
-/// this is the complete transform a glyph receives
-/// (VW-14 accepted deviation).
+/// entry map produces, and the un-mapped layout origin,
+/// advance and glyph centre that shadow offsets, stroke
+/// sampling and the gradient cell grid still need.
+/// GPUI's per-glyph API accepts only this origin
+/// (paint_glyph inserts a unit-matrix sprite), so this is
+/// the complete transform a glyph receives (VW-14
+/// accepted deviation).
 struct MappedGlyph<'a> {
     font_id: gpui_kit::FontId,
     glyph: &'a gpui_kit::ShapedGlyph,
     layout: [f32; 2],
     origin: [f32; 2],
+    /// Layout-space glyph advance in px (letter-spacing
+    /// included; the last glyph uses half an em).
+    advance: f32,
     center_layout: [f32; 2],
 }
 
@@ -1645,6 +1825,7 @@ fn line_glyph_map<'a>(
                 glyph: *glyph,
                 layout,
                 origin: placement.map_point(layout),
+                advance,
                 center_layout: [layout[0] + advance / 2.0, layout[1] - size_px * 0.35],
             }
         })
@@ -1658,9 +1839,15 @@ fn paint_text(window: &mut Window, placement: &EntryPlacement) {
     let shadow_passes: Vec<([f32; 2], [u8; 4])> =
         shadow.map(|paint| paint.passes()).unwrap_or_default();
     let stroke = StrokePaint::for_style(style, style.stroke_width * scale);
-    let gradient = style
-        .text_gradient
-        .then_some((style.gradient_angle, style.gradient_a, style.gradient_b));
+    let gradient_cells = style.text_gradient.then(|| {
+        let cells = gradient_text_cells(
+            placement.box_rect,
+            style.gradient_angle,
+            style.gradient_a,
+            style.gradient_b,
+        );
+        gradient_cell_paints(placement, &cells)
+    });
 
     for cached_line in &placement.cached.lines {
         for mapped in line_glyph_map(placement, cached_line) {
@@ -1719,25 +1906,31 @@ fn paint_text(window: &mut Window, placement: &EntryPlacement) {
                 }
             }
 
-            let fill = if is_emoji {
-                Hsla::default()
-            } else if let Some((angle, a, b)) = gradient {
-                hsla(lerp_rgba(
-                    a,
-                    b,
-                    gradient_t_angle(angle, placement.box_rect, mapped.center_layout),
-                ))
+            if is_emoji {
+                // Emoji keep their own bitmap colours:
+                // paint_emoji takes no tint (VW-16 audit
+                // residual), so shadow/stroke/gradient stay
+                // skipped exactly as before.
+                paint_glyph_at(
+                    window,
+                    mapped.origin,
+                    mapped.font_id,
+                    mapped.glyph,
+                    placement.cached.font_size,
+                    Hsla::default(),
+                );
+            } else if let Some(cells) = gradient_cells.as_deref() {
+                paint_gradient_glyph(window, placement, &mapped, cells);
             } else {
-                hsla(style.text_color)
-            };
-            paint_glyph_at(
-                window,
-                mapped.origin,
-                mapped.font_id,
-                mapped.glyph,
-                placement.cached.font_size,
-                fill,
-            );
+                paint_glyph_at(
+                    window,
+                    mapped.origin,
+                    mapped.font_id,
+                    mapped.glyph,
+                    placement.cached.font_size,
+                    hsla(style.text_color),
+                );
+            }
         }
     }
 }
@@ -1909,6 +2102,147 @@ mod tests {
         );
         // Legacy dir enum stays the documented labels.
         assert_eq!(TextGradientDir::TopToBottom.label(), "Top → Bottom");
+    }
+
+    /// Acceptance (VW-16): the gradient fill is a cell grid
+    /// over the entry box, not one colour sampled per glyph,
+    /// so a large glyph sweeps the gradient inside its own
+    /// ink. A vertical gradient is 24 full-width rows that
+    /// tile the box and sample their centres; a horizontal
+    /// gradient is 24 full-height columns; a diagonal keeps
+    /// both flow components as a 2D grid.
+    #[test]
+    fn gradient_text_cells_sweep_the_box() {
+        let box_xywh = [10.0, 20.0, 100.0, 60.0];
+        let red = [255, 0, 0, 255];
+        let blue = [0, 0, 255, 255];
+
+        let vertical = gradient_text_cells(box_xywh, 180.0, red, blue);
+        assert_eq!(vertical.len(), 24, "24 steps down a vertical gradient");
+        let area: f32 = vertical
+            .iter()
+            .map(|cell| (cell.rect[2] - cell.rect[0]) * (cell.rect[3] - cell.rect[1]))
+            .sum();
+        assert!(approx(area, 6000.0, 1e-3), "cells tile the box: {area}");
+        for (index, cell) in vertical.iter().enumerate() {
+            assert!(
+                approx(cell.rect[0], 10.0, 1e-3) && approx(cell.rect[2], 110.0, 1e-3),
+                "row {index} spans the box width: {:?}",
+                cell.rect
+            );
+            assert!(
+                approx(cell.rect[1], 20.0 + 60.0 * index as f32 / 24.0, 1e-3),
+                "row {index} starts at its step: {:?}",
+                cell.rect
+            );
+            assert_eq!(
+                cell.color,
+                lerp_rgba(red, blue, (index as f32 + 0.5) / 24.0),
+                "row {index} samples its centre"
+            );
+        }
+        assert_ne!(vertical[0].color, vertical[12].color, "rows never collapse");
+        assert!(
+            vertical[0].color[0] > 240 && vertical[0].color[2] < 16,
+            "the first row is stop a: {:?}",
+            vertical[0].color
+        );
+        assert!(
+            vertical[23].color[2] > 240 && vertical[23].color[0] < 16,
+            "the last row is stop b: {:?}",
+            vertical[23].color
+        );
+
+        // Horizontal: one row of 24 full-height columns.
+        let horizontal = gradient_text_cells(box_xywh, 90.0, red, blue);
+        assert_eq!(horizontal.len(), 24);
+        for cell in &horizontal {
+            assert!(
+                approx(cell.rect[1], 20.0, 1e-3) && approx(cell.rect[3], 80.0, 1e-3),
+                "column spans the box height: {:?}",
+                cell.rect
+            );
+        }
+        assert!(horizontal[0].color[0] > 240, "left column is stop a");
+
+        // Diagonal (45 = bottom-left -> top-right under the
+        // legacy convention): both axes move t, so the grid is
+        // 2D and the ends of the axis keep the stops.
+        let diagonal = gradient_text_cells([0.0, 0.0, 100.0, 100.0], 45.0, red, blue);
+        assert_eq!(diagonal.len(), 24 * 24, "diagonal keeps a 2D grid");
+        let bottom_left = diagonal[23 * 24];
+        let top_right = diagonal[23];
+        assert!(
+            bottom_left.color[0] > bottom_left.color[2],
+            "bottom-left is stop a: {:?}",
+            bottom_left.color
+        );
+        assert!(
+            top_right.color[2] > top_right.color[0],
+            "top-right is stop b: {:?}",
+            top_right.color
+        );
+        assert_ne!(bottom_left.color, top_right.color);
+    }
+
+    /// Acceptance (VW-16): each cell maps to a window-space
+    /// content mask and only the cells a glyph's sprite box
+    /// touches are painted, so a 60 px glyph sweeps most of
+    /// the gradient while a small one stays in a few rows.
+    #[test]
+    fn gradient_cell_masks_gate_the_glyph_paint_range() {
+        let placement = EntryPlacement {
+            entry_id: EntryId(1),
+            quad: [point(px(0.0), px(0.0)); 4],
+            quad_xy: [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]],
+            bounds: Bounds {
+                origin: point(px(0.0), px(0.0)),
+                size: size(px(100.0), px(100.0)),
+            },
+            plan: LayoutPlan {
+                pos: [0.0, 0.0],
+                width: 100.0,
+                height: 100.0,
+                transform: None,
+                warp: false,
+            },
+            box_rect: [0.0, 0.0, 100.0, 100.0],
+            affine: None,
+            block_top: 0.0,
+            scale: 1.0,
+            style: EntryStyle::default(),
+            cached: CachedText {
+                lines: Vec::new(),
+                font_size: px(16.0),
+                line_height: px(19.2),
+                total_height: px(100.0),
+            },
+        };
+
+        let cells =
+            gradient_text_cells(placement.box_rect, 180.0, [255, 0, 0, 255], [0, 0, 255, 255]);
+        let paints = gradient_cell_paints(&placement, &cells);
+        assert_eq!(paints.len(), 24);
+        assert!(approx(paints[0].mask_box[0], 0.0, 1e-3));
+        assert!(approx(paints[0].mask_box[2], 100.0, 1e-3));
+        assert!(approx(paints[0].mask_box[3], 100.0 / 24.0, 1e-3));
+
+        let touches = |box_xy: [f32; 4]| -> usize {
+            paints
+                .iter()
+                .filter(|cell| boxes_intersect(box_xy, cell.mask_box))
+                .count()
+        };
+        assert_eq!(touches([10.0, 0.0, 26.0, 16.0]), 4, "16 px glyph rows");
+        assert!(
+            touches([10.0, 20.0, 60.0, 80.0]) >= 14,
+            "a 60 px glyph sweeps most of the gradient"
+        );
+        assert_eq!(
+            touches([200.0, 200.0, 210.0, 210.0]),
+            0,
+            "glyphs outside the box paint no cells"
+        );
     }
 
     fn polygon_area(points: &[[f32; 2]]) -> f32 {
