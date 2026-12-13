@@ -110,6 +110,18 @@ pub(crate) fn layer_row_selector(id: InpaintId) -> String {
     format!("layer-row-{}", id.0)
 }
 
+/// Stable debug selector for a row's title text, derived from
+/// the same InpaintId. Tests measure the line box to prove the
+/// type tracks the rem base (LY-07).
+pub(crate) fn layer_title_selector(id: InpaintId) -> String {
+    format!("layer-title-{}", id.0)
+}
+
+/// Stable debug selector for a row's subtitle text.
+pub(crate) fn layer_subtitle_selector(id: InpaintId) -> String {
+    format!("layer-subtitle-{}", id.0)
+}
+
 /// Stable debug selector for a row's Delete button wrapper,
 /// derived from the same InpaintId.
 pub(crate) fn layer_delete_selector(id: InpaintId) -> String {
@@ -301,6 +313,8 @@ impl RenderOnce for LayerRow {
         } else {
             crate::shell::theme::hsla(THUMB_PLACEHOLDER_HIDDEN_BG)
         };
+        let title_selector = layer_title_selector(id);
+        let subtitle_selector = layer_subtitle_selector(id);
         let thumb_image_selector = layer_thumb_image_selector(id);
         let thumb_placeholder_selector = layer_thumb_placeholder_selector(id);
         let thumbnail = self.thumbnail;
@@ -372,6 +386,9 @@ impl RenderOnce for LayerRow {
                     .overflow_hidden()
                     .child(thumb_content),
             )
+            // Iced sets the title/subtitle at scale::s(11)/s(10);
+            // design rems keep the type in step with the 3.5 rem
+            // card at every ui_font_size (LY-07).
             .child(
                 div()
                     .flex_1()
@@ -381,6 +398,7 @@ impl RenderOnce for LayerRow {
                     .gap(design_rems(1.0))
                     .child(
                         div()
+                            .debug_selector(move || title_selector.clone())
                             .text_size(design_rems(11.0))
                             .text_color(title_color)
                             .truncate()
@@ -388,6 +406,7 @@ impl RenderOnce for LayerRow {
                     )
                     .child(
                         div()
+                            .debug_selector(move || subtitle_selector.clone())
                             .text_size(design_rems(10.0))
                             .text_color(subtitle_color)
                             .truncate()
