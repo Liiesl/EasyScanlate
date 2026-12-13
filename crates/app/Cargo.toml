@@ -97,7 +97,7 @@ easyscanlate-page-decode = { workspace = true }
 easyscanlate-app-kit = { workspace = true }
 easyscanlate-engine-dispatch = { workspace = true }
 easyscanlate-home = { workspace = true }
-easyscanlate-onboarding = { workspace = true }
+easyscanlate-onboarding = { workspace = true, default-features = false }
 easyscanlate-project = { workspace = true, default-features = false }
 easyscanlate-settings-state = { workspace = true }
 easyscanlate-settings-ui = { workspace = true, default-features = false }
