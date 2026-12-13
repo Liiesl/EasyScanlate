@@ -62,7 +62,7 @@
 //! second `Theme::update`, because `change` reloads the registered
 //! stock theme for the mode (kit `Theme::update` docs).
 
-use gpui_kit::component::{Theme, ThemeColor, ThemeMode};
+use gpui_kit::component::{Theme, ThemeColor, ThemeMode, scroll::ScrollbarMode};
 use gpui_kit::*;
 
 /// Legacy `scale.rs` bounds for `ui_font_size`.
@@ -840,6 +840,14 @@ pub(crate) fn apply_aurora_theme(theme: &mut Theme, settings: &AuroraSettings) {
     theme.muted = hsla(aurora_track_color(base, settings.is_dark));
     theme.muted_foreground = hsla(aurora_label_color(settings.is_dark));
 
+    // TH-05 (#438): Iced wrapped every scroll area in its styled
+    // `scrollable`, so the bar was visible at rest (`ui/src/scroll.rs`).
+    // The kit default only reveals it while scrolling, which left the
+    // Home list/sidebar, the Settings body and the editor panels
+    // disagreeing about the affordance. One shared mode keeps every
+    // overlay bar visible whenever its viewport overflows.
+    theme.scrollbar_mode = ScrollbarMode::Always;
+
     // Rem zoom anchor: the Root plugin copies this into the window rem
     // size, so every rem helper re-scales from this one value.
     theme.font_size = px(clamped_font_size(settings.ui_font_size) as f32);
@@ -874,10 +882,12 @@ mod tests {
     // bring GPUI's `test` macro into scope and shadow Rust's #[test],
     // recursing during expansion (kit lib.rs test-support note).
     use gpui_kit::component::Theme;
+    use gpui_kit::component::scroll::Scrollbar;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        InteractiveElement as _, ParentElement as _, Styled as _, TestAppContext,
-        VisualTestContext, div, px,
+        Context, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Render,
+        ScrollHandle, StatefulInteractiveElement as _, Styled as _, TestAppContext,
+        VisualTestContext, Window, div, point, px, size,
     };
 
     use crate::shell::theme::{
@@ -1205,5 +1215,107 @@ mod tests {
                 assert_eq!(theme.tokens.background.color, theme.background);
             });
         }
+    }
+
+    /// TH-05 fixture: an overflowing viewport with the shared kit
+    /// scrollbar overlaid exactly like the Home list, Settings body
+    /// and editor panels.
+    const SCROLL_VIEWPORT_SELECTOR: &str = "th05-scroll-viewport";
+
+    struct ScrollHost {
+        scroll: ScrollHandle,
+    }
+
+    impl Render for ScrollHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    div()
+                        .id("th05-scroll-viewport")
+                        .debug_selector(|| SCROLL_VIEWPORT_SELECTOR.to_string())
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .child(div().h(px(2_400.)).w_full()),
+                )
+                .child(Scrollbar::vertical(&self.scroll))
+        }
+    }
+
+    /// TH-05 visual gate (#438): Iced's styled scrollable kept its bar
+    /// visible at rest, so the affordance looked the same on Home,
+    /// Settings and the editor panels. The shared mode is Always, and
+    /// an overflowing viewport therefore answers a track press before
+    /// any scroll event (Scrolling/Hover modes only register it after
+    /// activity).
+    #[gpui_kit::test]
+    fn scrollbar_is_visible_and_clickable_at_rest(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        cx.update(|cx| {
+            assert_eq!(
+                gpui_kit::base::Theme::global(cx).scrollbar.mode(),
+                gpui_kit::base::ScrollbarMode::Always,
+                "the synced theme must keep scrollbars visible at rest"
+            );
+        });
+
+        // Both appearances keep the shared mode; a settings sync
+        // reloads the stock theme before the aurora update.
+        for is_dark in [true, false] {
+            let settings = AuroraSettings {
+                color: [0x3b, 0x06, 0x00, 255],
+                blob_count: 2,
+                is_dark,
+                schema: AuroraSchema::Analogous,
+                ui_font_size: 12,
+            };
+            cx.update(|cx| {
+                sync_theme(cx, &settings);
+                assert_eq!(
+                    gpui_kit::base::Theme::global(cx).scrollbar.mode(),
+                    gpui_kit::base::ScrollbarMode::Always,
+                    "{} sync must keep the bar visible",
+                    if is_dark { "dark" } else { "light" }
+                );
+            });
+        }
+
+        // Return to the default dark appearance before the fixture.
+        cx.update(|cx| {
+            sync_theme(cx, &AuroraSettings::default());
+        });
+
+        let (host, mut vcx) = cx.add_window_view(|_window, _cx| ScrollHost {
+            scroll: ScrollHandle::new(),
+        });
+        vcx.simulate_resize(size(px(240.), px(160.)));
+        for _ in 0..2 {
+            vcx.update(|window, cx| window.render_frame(cx));
+            vcx.run_until_parked();
+        }
+
+        let viewport = vcx
+            .debug_bounds(SCROLL_VIEWPORT_SELECTOR)
+            .expect("the scroll viewport is drawn");
+        assert!(
+            host.read_with(&*vcx, |host, _cx| host.scroll.max_offset().y) > px(0.),
+            "the TH-05 fixture must overflow its viewport"
+        );
+
+        // A press on the track only reaches the scroll viewport when
+        // the bar is painted at rest.
+        vcx.simulate_click(
+            point(viewport.right() - px(8.), viewport.center().y),
+            Modifiers::default(),
+        );
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        let offset = host.read_with(&*vcx, |host, _cx| host.scroll.offset().y);
+        assert!(
+            offset < px(0.),
+            "a track press must scroll the viewport at rest, got {offset:?}"
+        );
     }
 }
