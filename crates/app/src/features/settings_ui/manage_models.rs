@@ -70,7 +70,8 @@ use crate::settings_state::SettingsState;
 use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
 use super::card::{
-    CARD_FILL_ALPHA, CARD_LINE_ALPHA, PROVIDER_CARD_PADDING, PROVIDER_CARD_RADIUS,
+    CARD_FILL_ALPHA, CARD_LINE_ALPHA, PROVIDER_CARD_GAP, PROVIDER_CARD_PADDING,
+    PROVIDER_CARD_RADIUS,
 };
 
 /// Requested width of the manage-models dialog. The Dialog layer
@@ -97,6 +98,10 @@ const HEADER_ROW_HEIGHT: Pixels = px(40.);
 
 /// Fixed height of one model row item in the virtual list.
 const MODEL_ROW_HEIGHT: Pixels = px(36.);
+
+/// Height of the legacy `item_separator` rule (Iced's
+/// `rule::horizontal(1)`): one unscaled pixel.
+const ITEM_SEPARATOR_HEIGHT: Pixels = px(1.);
 
 /// Semantic events emitted by the manage-models dialog.
 /// Subscribers retain their Subscription for their own lifetime;
@@ -157,6 +162,10 @@ pub(crate) struct ManageModelsDialog {
     /// The trimmed query the prepared rows were built for; the
     /// render-time drift guard compares against it.
     last_query: String,
+    /// Window rem size the card's design rems were resolved with;
+    /// the render-time drift guard rebuilds the size table when
+    /// the window zoom changes.
+    rem_size: Pixels,
     invoking_focus: Option<FocusHandle>,
     dialog_id: Option<DialogId>,
     _search_subscription: Subscription,
@@ -228,6 +237,7 @@ impl ManageModelsDialog {
             scroll_handle: VirtualListScrollHandle::new(),
             has_any_provider: false,
             last_query: String::new(),
+            rem_size: window.rem_size(),
             invoking_focus: None,
             dialog_id: None,
             _search_subscription: search_subscription,
@@ -283,6 +293,9 @@ impl ManageModelsDialog {
         self.last_query = query.clone();
         let groups = self.session.read(cx).all_model_groups();
         self.has_any_provider = !groups.is_empty();
+        let rem = self.rem_size;
+        let card_padding = PROVIDER_CARD_PADDING.to_pixels(rem);
+        let card_gap = PROVIDER_CARD_GAP.to_pixels(rem);
         let mut items = Vec::new();
         let mut sizes = Vec::new();
         for (provider_id, provider_name, models) in groups {
@@ -299,14 +312,26 @@ impl ManageModelsDialog {
                 .iter()
                 .filter(|(id, _)| !self.session.read(cx).is_model_hidden(&provider_id, id))
                 .count();
+            // Iced wrapped each provider's header and model rows in
+            // its own card: 8px card padding, a 1px separator above
+            // every model row, and 10px between provider cards
+            // (`ui/src/manage_models.rs:199-253`). The virtual-list
+            // rows carry those heights, resolved from the design
+            // rems at the window's current zoom.
+            let first_card = items.is_empty();
             items.push(ManageModelsItem::Header {
                 provider_id: provider_id.clone(),
                 provider_name: SharedString::from(provider_name),
                 visible_count,
                 total_count: filtered.len(),
             });
-            sizes.push(size(px(320.), HEADER_ROW_HEIGHT));
-            for (model_id, model_name) in filtered {
+            let mut header_height = HEADER_ROW_HEIGHT + card_padding;
+            if !first_card {
+                header_height += card_gap;
+            }
+            sizes.push(size(px(320.), header_height));
+            let total = filtered.len();
+            for (index, (model_id, model_name)) in filtered.into_iter().enumerate() {
                 let visible =
                     !self.session.read(cx).is_model_hidden(&provider_id, model_id);
                 items.push(ManageModelsItem::Model {
@@ -315,7 +340,11 @@ impl ManageModelsDialog {
                     model_name: SharedString::from(model_name.clone()),
                     visible,
                 });
-                sizes.push(size(px(320.), MODEL_ROW_HEIGHT));
+                let mut model_height = ITEM_SEPARATOR_HEIGHT + MODEL_ROW_HEIGHT;
+                if index + 1 == total {
+                    model_height += card_padding;
+                }
+                sizes.push(size(px(320.), model_height));
             }
         }
         self.items = items;
@@ -599,53 +628,67 @@ impl ManageModelsDialog {
             } => {
                 let master_on = visible_count > 0;
                 let provider_for_change = provider_id.clone();
-                // Visual parity ST-07/ST-21: the legacy provider
-                // header begins a 6% white card with an 8px inset;
-                // every provider after the first starts with a
-                // hairline so the cards stay distinct.
-                let mut header_row = div()
-                    .h(HEADER_ROW_HEIGHT)
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px(PROVIDER_CARD_PADDING)
-                    .rounded_t(PROVIDER_CARD_RADIUS)
-                    .bg(white().opacity(CARD_FILL_ALPHA));
+                let header_selector = format!("manage-models-provider:{provider_id}");
+                // Visual parity ST-21 (#373): Iced opened each
+                // provider with its own card -- 8px padding, a 6%
+                // white fill and a 6px radius -- and put the legacy
+                // 10px gap between provider cards
+                // (`ui/src/manage_models.rs:199-253`). The header gap
+                // and top rounding belong to the virtual-list item,
+                // so the rows below continue the same card fill.
+                let mut header_item = div().w_full().flex().flex_col();
                 if ix > 0 {
-                    header_row = header_row
-                        .border_t_1()
-                        .border_color(white().opacity(CARD_LINE_ALPHA));
+                    header_item = header_item.child(div().flex_shrink_0().h(PROVIDER_CARD_GAP));
                 }
-                header_row.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(TEXT_LABEL)
-                            .child(provider_name.clone()),
-                    )
+                header_item
                     .child(
                         div()
-                            .text_size(TEXT_SMALL)
-                            .text_color(muted)
-                            .child(SharedString::from(format!(
-                                "{visible_count}/{total_count}"
-                            ))),
-                    )
-                    .child(
-                        Switch::new(format!("manage-models-master:{provider_id}"))
-                            .checked(master_on)
-                            .accessibility_label(format!(
-                                "Toggle all models for {provider_id}"
-                            ))
-                            .on_change(cx.listener(
-                                move |this, checked, _window, cx| {
-                                    this.set_provider_visible(
-                                        &provider_for_change,
-                                        *checked,
-                                        cx,
-                                    );
-                                },
-                            )),
+                            .w_full()
+                            .pt(PROVIDER_CARD_PADDING)
+                            .rounded_t(PROVIDER_CARD_RADIUS)
+                            .bg(white().opacity(CARD_FILL_ALPHA))
+                            .child(
+                                div()
+                                    .debug_selector(move || header_selector.clone())
+                                    .h(HEADER_ROW_HEIGHT)
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .px(PROVIDER_CARD_PADDING)
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(TEXT_LABEL)
+                                            .child(provider_name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(TEXT_SMALL)
+                                            .text_color(muted)
+                                            .child(SharedString::from(format!(
+                                                "{visible_count}/{total_count}"
+                                            ))),
+                                    )
+                                    .child(
+                                        Switch::new(format!(
+                                            "manage-models-master:{provider_id}"
+                                        ))
+                                        .checked(master_on)
+                                        .accessibility_label(format!(
+                                            "Toggle all models for {provider_id}"
+                                        ))
+                                        .on_change(cx.listener(
+                                            move |this, checked, _window, cx| {
+                                                this.set_provider_visible(
+                                                    &provider_for_change,
+                                                    *checked,
+                                                    cx,
+                                                );
+                                            },
+                                        )),
+                                    ),
+                            ),
                     )
                     .into_any_element()
             }
@@ -657,48 +700,68 @@ impl ManageModelsDialog {
             } => {
                 let provider_for_change = provider_id.clone();
                 let model_for_change = model_id.clone();
+                let separator_selector =
+                    format!("manage-models-separator:{provider_id}:{model_id}");
+                let model_selector = format!("manage-models-model:{provider_id}:{model_id}");
                 // The model rows continue the provider card; each
-                // starts with the legacy item_separator hairline and
-                // the last one closes the card's rounded foot.
+                // starts with the legacy 1px item_separator rule inset
+                // by the 8px card padding, and the last one closes
+                // the card's 8px bottom padding and rounded foot.
                 let last_of_provider = self
                     .items
                     .get(ix + 1)
                     .is_none_or(|next| matches!(next, ManageModelsItem::Header { .. }));
-                let mut model_row = div()
-                    .h(MODEL_ROW_HEIGHT)
+                let mut model_item = div()
+                    .w_full()
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .px(PROVIDER_CARD_PADDING)
-                    .border_t_1()
-                    .border_color(white().opacity(CARD_LINE_ALPHA))
+                    .flex_col()
                     .bg(white().opacity(CARD_FILL_ALPHA));
                 if last_of_provider {
-                    model_row = model_row.rounded_b(PROVIDER_CARD_RADIUS);
+                    model_item = model_item
+                        .rounded_b(PROVIDER_CARD_RADIUS)
+                        .pb(PROVIDER_CARD_PADDING);
                 }
-                model_row.child(
+                model_item
+                    .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(TEXT_LABEL)
-                            .child(model_name.clone()),
+                            .debug_selector(move || separator_selector.clone())
+                            .h(ITEM_SEPARATOR_HEIGHT)
+                            .flex_shrink_0()
+                            .mx(PROVIDER_CARD_PADDING)
+                            .bg(white().opacity(CARD_LINE_ALPHA)),
                     )
                     .child(
-                        Switch::new(format!(
-                            "manage-models-toggle:{provider_id}:{model_id}"
-                        ))
-                        .checked(visible)
-                        .accessibility_label(model_name.clone())
-                        .on_change(cx.listener(
-                            move |this, checked, _window, cx| {
-                                this.set_model_visible(
-                                    &provider_for_change,
-                                    &model_for_change,
-                                    *checked,
-                                    cx,
-                                );
-                            },
-                        )),
+                        div()
+                            .debug_selector(move || model_selector.clone())
+                            .h(MODEL_ROW_HEIGHT)
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px(PROVIDER_CARD_PADDING)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(TEXT_LABEL)
+                                    .child(model_name.clone()),
+                            )
+                            .child(
+                                Switch::new(format!(
+                                    "manage-models-toggle:{provider_id}:{model_id}"
+                                ))
+                                .checked(visible)
+                                .accessibility_label(model_name.clone())
+                                .on_change(cx.listener(
+                                    move |this, checked, _window, cx| {
+                                        this.set_model_visible(
+                                            &provider_for_change,
+                                            &model_for_change,
+                                            *checked,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            ),
                     )
                     .into_any_element()
             }
@@ -707,11 +770,19 @@ impl ManageModelsDialog {
 }
 
 impl Render for ManageModelsDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Drift guard: if the query changed without the search
-        // subscription rebuilding the rows first, rebuild the
-        // prepared rows here (reads only, no notify). The common
-        // path is the subscription/observer refresh in new().
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drift guards (reads only, no notify): the virtual-list
+        // item heights are resolved from the design rems, so a
+        // window zoom change rebuilds the size table before the
+        // list measures it, and a query that changed without the
+        // search subscription rebuilding the rows first rebuilds
+        // them here. The common path is the subscription/observer
+        // refresh in new().
+        let rem_size = window.rem_size();
+        if rem_size != self.rem_size {
+            self.rem_size = rem_size;
+            self.refresh_rows(cx);
+        }
         let query = self.trimmed_query(cx);
         if query != self.last_query {
             self.refresh_rows(cx);
@@ -869,6 +940,22 @@ mod tests {
         settings
     }
 
+    /// Settings with two connected catalog providers. The catalog
+    /// order is openai then deepseek, so the prepared rows open the
+    /// OpenAI card and continue with the DeepSeek card.
+    fn two_provider_settings() -> easyscanlate_settings::Settings {
+        let mut settings = test_settings();
+        settings.connections.insert(
+            "openai".to_string(),
+            Connection {
+                api_key: "sk-o".to_string(),
+                base_url: None,
+                model: None,
+            },
+        );
+        settings
+    }
+
     /// Mount the dialog standalone (no Root layer needed for the
     /// data/seam tests) with fresh session/settings entities
     /// built from the same explicit settings value.
@@ -880,11 +967,25 @@ mod tests {
         Entity<SettingsState>,
         &mut VisualTestContext,
     ) {
+        mount_dialog_with(cx, test_settings())
+    }
+
+    /// Mount the dialog standalone from an explicit settings value.
+    fn mount_dialog_with(
+        cx: &mut TestAppContext,
+        settings: easyscanlate_settings::Settings,
+    ) -> (
+        Entity<ManageModelsDialog>,
+        Entity<TranslationSession>,
+        Entity<SettingsState>,
+        &mut VisualTestContext,
+    ) {
         cx.update(crate::bootstrap::init_app);
-        let (dialog, vcx) = cx.add_window_view(|window, cx| {
+        let session_settings = settings.clone();
+        let (dialog, vcx) = cx.add_window_view(move |window, cx| {
             let session =
-                cx.new(|_| TranslationSession::from_settings(&test_settings()));
-            let settings = cx.new(|_| SettingsState::new(test_settings()));
+                cx.new(|_| TranslationSession::from_settings(&session_settings));
+            let settings = cx.new(|_| SettingsState::new(settings));
             ManageModelsDialog::new(window, cx, session, settings)
         });
         let (session, settings) = dialog.read_with(vcx, |dialog, _cx| {
@@ -1089,5 +1190,85 @@ mod tests {
                 "settings mirror must match the reset session state"
             );
         });
+    }
+
+    /// Visual parity ST-21 (#373): Iced gave every provider its own
+    /// card -- a 6% white, 6px-radius surface inset by 8px, a 1px 8%
+    /// `item_separator` above every row, and a 10px gap between
+    /// cards -- instead of one flat column of 40/36px rows.
+    #[gpui_kit::test]
+    fn provider_cards_keep_the_legacy_grouping(cx: &mut TestAppContext) {
+        let (_dialog, _session, _settings, vcx) =
+            mount_dialog_with(cx, two_provider_settings());
+        // Resolve the card's design rems at Iced's 12px base font.
+        vcx.update(|window, _cx| window.set_rem_size(px(12.0)));
+        // The first frame measures the list width; the second lays
+        // the visible rows out at the measured width.
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let list = vcx
+            .debug_bounds(MANAGE_MODELS_LIST_SELECTOR)
+            .expect("the model list draws");
+        let openai_header = vcx
+            .debug_bounds("manage-models-provider:openai")
+            .expect("the OpenAI card header draws");
+        let openai_last = vcx
+            .debug_bounds("manage-models-model:openai:gpt-5-nano")
+            .expect("the last OpenAI model row draws");
+        let deepseek_header = vcx
+            .debug_bounds("manage-models-provider:deepseek")
+            .expect("the DeepSeek card header draws");
+        let first_separator = vcx
+            .debug_bounds("manage-models-separator:openai:gpt-4o-mini")
+            .expect("the first OpenAI separator draws");
+        let first_model = vcx
+            .debug_bounds("manage-models-model:openai:gpt-4o-mini")
+            .expect("the first OpenAI model row draws");
+
+        // The first card starts with Iced's 8px top padding.
+        let top_inset = f32::from(openai_header.top()) - f32::from(list.top());
+        assert!(
+            (top_inset - 8.0).abs() <= 1.0,
+            "the first provider keeps the 8px card padding: {top_inset}"
+        );
+
+        // Each row opens with the legacy item_separator: a 1px 8%
+        // white rule inset by the card's 8px padding.
+        assert!(
+            (f32::from(first_separator.size.height) - 1.0).abs() <= 0.5,
+            "the row separator is Iced's 1px rule: {:?}",
+            first_separator.size
+        );
+        let separator_inset = f32::from(first_separator.left()) - f32::from(list.left());
+        assert!(
+            (separator_inset - 8.0).abs() <= 1.0,
+            "the separator is inset by the card padding: {separator_inset}"
+        );
+        let expected_width = f32::from(list.size.width) - 2.0 * 8.0;
+        assert!(
+            (f32::from(first_separator.size.width) - expected_width).abs() <= 1.5,
+            "the separator spans the card's inner width: {:?} vs {expected_width}",
+            first_separator.size
+        );
+        // The rule sits exactly between the header and its first row.
+        assert!(
+            first_separator.top() >= openai_header.bottom() - px(0.5),
+            "the first separator follows the header"
+        );
+        assert!(
+            (f32::from(first_model.top()) - f32::from(first_separator.bottom())).abs()
+                <= 0.5,
+            "the first model row follows its separator"
+        );
+
+        // The cards are separate surfaces: the legacy 10px gap plus
+        // each card's 8px bottom/top padding sit between them.
+        let between_cards =
+            f32::from(deepseek_header.top()) - f32::from(openai_last.bottom());
+        assert!(
+            (between_cards - 26.0).abs() <= 1.5,
+            "provider cards keep the 8px padding and 10px gap: {between_cards}"
+        );
     }
 }
