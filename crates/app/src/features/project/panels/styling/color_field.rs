@@ -49,6 +49,15 @@
 //! and its field), matching the closed pill rather than a
 //! raw 0-255 byte.
 //!
+//! Iced parity (SP-06): gradient mode keeps iced's stop
+//! bar with two colored pins, a Rect/HSV/RGBA editor tab
+//! and one continuous angle-aware preview. Dragging a pin
+//! sets that stop's offset (clamped so the stops cannot
+//! cross); clicking a pin (or the bar) selects the stop
+//! the sliders and hex field edit. Offsets are view-local:
+//! the styling model stores only the two stop colors, as
+//! the legacy app did.
+//!
 //! Ownership: one `ColorPickerView` entity per field,
 //! created once by the Styling panel alongside its
 //! retained control states. The view holds only a
@@ -105,6 +114,18 @@ const SV_SQUARE_DIM: f32 = 149.0;
 const TRACK_HEIGHT: f32 = 16.0;
 /// Diameter of a strip handle and of the square indicator.
 const TRACK_HANDLE_DIM: f32 = 16.0;
+
+/// Iced parity (SP-06): the gradient stop bar's geometry
+/// (legacy `GRADIENT_BAR_HEIGHT` / `GRADIENT_PIN_*`). The
+/// pins sit in their own row above the 28px color strip.
+const GRADIENT_BAR_HEIGHT: f32 = 28.0;
+const GRADIENT_PIN_WIDTH: f32 = 22.0;
+const GRADIENT_PIN_HEIGHT: f32 = 20.0;
+const GRADIENT_PIN_GAP: f32 = 2.0;
+const GRADIENT_PIN_ROW: f32 = GRADIENT_PIN_HEIGHT + GRADIENT_PIN_GAP;
+const GRADIENT_BAR_TOTAL: f32 = GRADIENT_PIN_ROW + GRADIENT_BAR_HEIGHT;
+/// The two stops cannot cross (legacy `MIN_STOP_GAP`).
+const GRADIENT_MIN_STOP_GAP: f32 = 0.02;
 
 /// The unified value shown by one `StyleColorField`:
 /// a solid RGBA, or a two-stop gradient with its angle
@@ -211,8 +232,10 @@ pub(crate) fn hsv_to_rgba(hue: f32, saturation: f32, value: f32, alpha: u8) -> [
 }
 
 /// Per-channel linear interpolation `a -> b` at `t`
-/// (clamped to `0..=1`), rounded to whole bytes. Used
-/// by the gradient preview strip.
+/// (clamped to `0..=1`), rounded to whole bytes. The
+/// angle-aware preview now uses GPUI's native gradient, so
+/// this helper only backs the byte-level tests.
+#[cfg(test)]
 pub(crate) fn lerp_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
     let t = t.clamp(0.0, 1.0);
     let channel = |x: u8, y: u8| {
@@ -226,6 +249,46 @@ pub(crate) fn lerp_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
         channel(a[2], b[2]),
         channel(a[3], b[3]),
     ]
+}
+
+/// Move one gradient stop's offset, keeping the pair in
+/// `0..=1` and `GRADIENT_MIN_STOP_GAP` apart so the pins
+/// cannot cross (legacy `Gradient::set_stop_offset`).
+fn set_gradient_stop_offset(offsets: &mut [f32; 2], stop: GradientStop, offset: f32) {
+    let offset = offset.clamp(0.0, 1.0);
+    match stop {
+        GradientStop::Start => {
+            offsets[0] = offset
+                .min(offsets[1] - GRADIENT_MIN_STOP_GAP)
+                .max(0.0);
+        }
+        GradientStop::End => {
+            offsets[1] = offset
+                .max(offsets[0] + GRADIENT_MIN_STOP_GAP)
+                .min(1.0);
+        }
+    }
+}
+
+/// The two-stop gradient fill for a bar/preview: the stop
+/// colors at their view-local offsets, along `angle` in the
+/// domain's convention (0 = bottom->top, 90 = left->right).
+fn gradient_background(
+    a: [u8; 4],
+    b: [u8; 4],
+    angle: f32,
+    offsets: [f32; 2],
+) -> Background {
+    let angle = if angle.is_finite() {
+        super::normalize_angle(angle)
+    } else {
+        180.0
+    };
+    linear_gradient(
+        angle,
+        linear_color_stop(rgba_to_hsla(a), offsets[0]),
+        linear_color_stop(rgba_to_hsla(b), offsets[1]),
+    )
 }
 
 /// Whether the eyedropper capture path exists on this
@@ -345,6 +408,29 @@ enum GradientStop {
     End,
 }
 
+impl GradientStop {
+    const fn index(self) -> usize {
+        match self {
+            GradientStop::Start => 0,
+            GradientStop::End => 1,
+        }
+    }
+
+    const fn key(self) -> &'static str {
+        match self {
+            GradientStop::Start => "start",
+            GradientStop::End => "end",
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            GradientStop::Start => "Start",
+            GradientStop::End => "End",
+        }
+    }
+}
+
 /// Iced parity (SP-05): the picker's channel sub-tab
 /// (legacy `ActiveTab`). RGB shows R/G/B/A rows, HSV shows
 /// H/S/V/A; the alpha row (and percent field) is shared.
@@ -367,6 +453,35 @@ impl ChannelTab {
         match self {
             ChannelTab::Rgb => 0,
             ChannelTab::Hsv => 1,
+        }
+    }
+}
+
+/// Iced parity (SP-06): the gradient editor's sub-tab
+/// (legacy `GradientEditorTab`). Rect is the S/V square
+/// plus hue strip, HSV/RGBA are the four channel rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum GradientEditorTab {
+    #[default]
+    Rect,
+    Hsv,
+    Rgba,
+}
+
+impl GradientEditorTab {
+    const fn key(self) -> &'static str {
+        match self {
+            GradientEditorTab::Rect => "rect",
+            GradientEditorTab::Hsv => "hsv",
+            GradientEditorTab::Rgba => "rgba",
+        }
+    }
+
+    const fn ix(self) -> usize {
+        match self {
+            GradientEditorTab::Rect => 0,
+            GradientEditorTab::Hsv => 1,
+            GradientEditorTab::Rgba => 2,
         }
     }
 }
@@ -501,25 +616,21 @@ fn preview_panel(
     key: &'static str,
     ix: usize,
     label: &'static str,
-    picked: PickedColor,
+    value: ColorValue,
     border: Hsla,
     cx: &App,
 ) -> impl IntoElement {
     let theme = cx.theme();
-    let fill: AnyElement = match picked {
-        PickedColor::Solid(rgba) => div()
+    let fill: AnyElement = match value {
+        ColorValue::Solid(rgba) => div()
             .absolute()
             .size_full()
             .bg(rgba_to_hsla(rgba))
             .into_any_element(),
-        PickedColor::Gradient { a, b } => div()
+        ColorValue::Gradient { a, b, angle } => div()
             .absolute()
             .size_full()
-            .bg(linear_gradient(
-                90.0,
-                linear_color_stop(rgba_to_hsla(a), 0.0),
-                linear_color_stop(rgba_to_hsla(b), 1.0),
-            ))
+            .bg(gradient_background(a, b, angle, [0.0, 1.0]))
             .into_any_element(),
     };
     div()
@@ -911,6 +1022,19 @@ pub(crate) struct ColorPickerView {
     /// `[R,G,B,A,H,S,V]` (iced's seven value inputs).
     channel_inputs: [Entity<InputState>; 7],
     active_stop: GradientStop,
+    /// Active gradient editor sub-tab (iced's
+    /// `GradientEditorTab`; Rect is the default).
+    gradient_editor: GradientEditorTab,
+    /// View-local positions of the two stop pins. The
+    /// styling model stores only the stop colors, so these
+    /// reset to the ends when a whole gradient is applied
+    /// (legacy parity: iced's app kept no offsets either).
+    stop_offsets: [f32; 2],
+    /// Measured stop-bar bounds (written from prepaint,
+    /// read by the pin drag).
+    gradient_bar_bounds: Option<Bounds<Pixels>>,
+    /// The stop being dragged on the stop bar.
+    dragging_stop: Option<GradientStop>,
     /// The value captured when the popover opened: the
     /// "Original" preview and the Reset target (iced's
     /// `initial_picked` snapshot; never follows later
@@ -1054,6 +1178,10 @@ impl ColorPickerView {
             channel_tab: ChannelTab::default(),
             channel_inputs,
             active_stop: GradientStop::Start,
+            gradient_editor: GradientEditorTab::default(),
+            stop_offsets: [0.0, 1.0],
+            gradient_bar_bounds: None,
+            dragging_stop: None,
             initial_value: None,
             sv_bounds: None,
             sv_dragging: false,
@@ -1252,6 +1380,8 @@ impl ColorPickerView {
             }
             panel.request_control_sync();
         });
+        self.active_stop = GradientStop::Start;
+        self.stop_offsets = [0.0, 1.0];
         self.record_recent(picked, cx);
         cx.notify();
     }
@@ -1266,6 +1396,8 @@ impl ColorPickerView {
                     Some(value_for_kind(self.kind, panel.read(cx).working_style()));
             }
             self.active_stop = GradientStop::Start;
+            self.stop_offsets = [0.0, 1.0];
+            self.dragging_stop = None;
         }
         cx.notify();
     }
@@ -1308,6 +1440,8 @@ impl ColorPickerView {
             }
             panel.request_control_sync();
         });
+        self.stop_offsets = [0.0, 1.0];
+        self.dragging_stop = None;
     }
 
     /// Iced parity (SP-04): the footer Reset button restores
@@ -1517,6 +1651,9 @@ impl ColorPickerView {
             set_gradient_mode(panel, kind, gradient, cx);
             panel.request_control_sync();
         });
+        self.active_stop = GradientStop::Start;
+        self.stop_offsets = [0.0, 1.0];
+        self.dragging_stop = None;
         cx.notify();
     }
 
@@ -1555,6 +1692,233 @@ impl ColorPickerView {
             }
         }
         cx.notify();
+    }
+
+    /// Iced parity (SP-06): the stop bar with its two pins.
+    /// The strip is inset by half a pin width so the end
+    /// pins point at its edges (legacy `gradient_strip_rect`).
+    fn gradient_stop_bar(
+        &self,
+        ix: usize,
+        value: ColorValue,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ColorValue::Gradient { a, b, .. } = value else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let border = theme.border;
+        let selected_border = theme.primary;
+        let selected_bg = theme.background;
+        let muted_bg = theme.muted;
+        let pin = |stop: GradientStop, color: [u8; 4]| {
+            let selected = self.active_stop == stop;
+            let offset = self.stop_offsets[stop.index()].clamp(0.0, 1.0);
+            div()
+                .debug_selector(move || {
+                    format!("color-picker-gradient-pin-{}-{ix}", stop.key())
+                })
+                .absolute()
+                .top_0()
+                .left(relative(offset))
+                .ml(px(-GRADIENT_PIN_WIDTH / 2.0))
+                .w(px(GRADIENT_PIN_WIDTH))
+                .h(px(GRADIENT_PIN_HEIGHT))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(if selected { selected_border } else { border })
+                .bg(if selected { selected_bg } else { muted_bg })
+                .p(px(3.0))
+                .child(
+                    div()
+                        .size_full()
+                        .rounded(px(2.0))
+                        .bg(rgba_to_hsla(color)),
+                )
+        };
+        let bar_this = cx.entity();
+        div()
+            .id(("color-picker-gradient-bar", ix))
+            .debug_selector(move || format!("color-picker-gradient-bar-{ix}"))
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(px(GRADIENT_BAR_TOTAL))
+            .opacity(if enabled { 1.0 } else { 0.55 })
+            .child(
+                div()
+                    .absolute()
+                    .left(px(GRADIENT_PIN_WIDTH / 2.0))
+                    .right(px(GRADIENT_PIN_WIDTH / 2.0))
+                    .top(px(GRADIENT_PIN_ROW))
+                    .h(px(GRADIENT_BAR_HEIGHT))
+                    .rounded(px(4.0))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(border)
+                    .bg(gradient_background(a, b, 90.0, self.stop_offsets)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(GRADIENT_PIN_WIDTH / 2.0))
+                    .right(px(GRADIENT_PIN_WIDTH / 2.0))
+                    .top_0()
+                    .h(px(GRADIENT_PIN_ROW))
+                    .child(pin(GradientStop::Start, a))
+                    .child(pin(GradientStop::End, b)),
+            )
+            .on_prepaint(move |bounds, _window, cx| {
+                bar_this.update(cx, |this, _| this.gradient_bar_bounds = Some(bounds));
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(Self::on_gradient_bar_mouse_down),
+            )
+            .on_mouse_move(cx.listener(Self::on_gradient_bar_mouse_move))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(Self::on_gradient_bar_mouse_up),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(Self::on_gradient_bar_mouse_up),
+            )
+            .into_any_element()
+    }
+
+    /// The pointer's position on the stop strip, clamped to
+    /// `0..=1` (legacy's `(x - strip.x) / strip.width`).
+    fn gradient_bar_fraction(&self, position: Point<Pixels>) -> Option<f32> {
+        let bounds = self.gradient_bar_bounds?;
+        let width = f32::from(bounds.size.width) - GRADIENT_PIN_WIDTH;
+        if width <= 1.0 {
+            return None;
+        }
+        let x = f32::from(position.x - bounds.origin.x) - GRADIENT_PIN_WIDTH / 2.0;
+        Some((x / width).clamp(0.0, 1.0))
+    }
+
+    /// Move one stop pin, keeping the pair ordered.
+    fn set_stop_offset(&mut self, stop: GradientStop, offset: f32) {
+        set_gradient_stop_offset(&mut self.stop_offsets, stop, offset);
+    }
+
+    /// Stop-bar press: select the nearest pin, jump it to
+    /// the click and start the drag (iced selects the
+    /// nearest stop and moves it when the click is on the
+    /// strip).
+    fn on_gradient_bar_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.panel.upgrade() else {
+            return;
+        };
+        if panel.read(cx).bound_entry().is_none() {
+            return;
+        }
+        let Some(fraction) = self.gradient_bar_fraction(event.position) else {
+            return;
+        };
+        let start_distance = (self.stop_offsets[0] - fraction).abs();
+        let end_distance = (self.stop_offsets[1] - fraction).abs();
+        let stop = if start_distance <= end_distance {
+            GradientStop::Start
+        } else {
+            GradientStop::End
+        };
+        self.active_stop = stop;
+        self.dragging_stop = Some(stop);
+        self.set_stop_offset(stop, fraction);
+        cx.notify();
+    }
+
+    /// Stop-bar drag: move the pressed pin with the pointer.
+    fn on_gradient_bar_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(stop) = self.dragging_stop else {
+            return;
+        };
+        let Some(fraction) = self.gradient_bar_fraction(event.position) else {
+            return;
+        };
+        self.set_stop_offset(stop, fraction);
+        cx.notify();
+    }
+
+    /// Stop-bar release: end the drag.
+    fn on_gradient_bar_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dragging_stop.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The four editable channel rows for one tab (SP-05 /
+    /// SP-06): RGB(A) for the solid RGB tab and the
+    /// gradient RGBA tab, HSV(A) for the solid HSV tab and
+    /// the gradient HSV tab.
+    fn channel_rows(
+        &self,
+        rows: &[usize; 4],
+        ix: usize,
+        enabled: bool,
+        edited: [u8; 4],
+        cx: &App,
+    ) -> impl IntoElement {
+        let hue_value = self.hue.read(cx).value().start();
+        let saturation_value = self.saturation.read(cx).value().start();
+        let brightness_value = self.brightness.read(cx).value().start();
+        let alpha_value = self.alpha.read(cx).value().start();
+        let muted = cx.theme().muted_foreground;
+        let mut body = div().flex().flex_col().gap_2();
+        for &channel in rows {
+            let (slider, fraction) = match channel {
+                0 => (&self.red, f32::from(edited[0]) / 255.0),
+                1 => (&self.green, f32::from(edited[1]) / 255.0),
+                2 => (&self.blue, f32::from(edited[2]) / 255.0),
+                3 => (&self.alpha, alpha_value / 100.0),
+                4 => (&self.hue, hue_value / 360.0),
+                5 => (&self.saturation, saturation_value / 100.0),
+                _ => (&self.brightness, brightness_value / 100.0),
+            };
+            let mut field = NumberInput::new(&self.channel_inputs[channel])
+                .small()
+                .stepper(false)
+                .appearance(false)
+                .accessibility_label(channel_accessible_label(channel))
+                .disabled(!enabled);
+            if let Some(suffix) = channel_suffix(channel) {
+                field = field.suffix(
+                    div()
+                        .text_size(TEXT_SMALL)
+                        .text_color(muted)
+                        .child(suffix),
+                );
+            }
+            body = body.child(channel_row(
+                channel,
+                ix,
+                slider,
+                fraction,
+                channel_track(channel, edited, hue_value),
+                field.into_any_element(),
+                cx,
+            ));
+        }
+        body
     }
 
 }
@@ -1611,7 +1975,7 @@ impl Render for ColorPickerView {
                         "color-picker-preview-original",
                         ix,
                         "Original",
-                        initial.picked(),
+                        initial,
                         border,
                         cx,
                     ))
@@ -1619,7 +1983,7 @@ impl Render for ColorPickerView {
                         "color-picker-preview-new",
                         ix,
                         "New",
-                        value.picked(),
+                        value,
                         border,
                         cx,
                     )),
@@ -1711,7 +2075,6 @@ impl Render for ColorPickerView {
         let hue_value = self.hue.read(cx).value().start();
         let saturation_value = self.saturation.read(cx).value().start();
         let brightness_value = self.brightness.read(cx).value().start();
-        let alpha_value = self.alpha.read(cx).value().start();
         let saturation_fraction = saturation_value / 100.0;
         let value_fraction = brightness_value / 100.0;
         let white = rgba_to_hsla([255, 255, 255, 255]);
@@ -1722,71 +2085,69 @@ impl Render for ColorPickerView {
         let square_move = cx.listener(Self::on_sv_mouse_move);
         let square_up = cx.listener(Self::on_sv_mouse_up);
         let square_up_out = cx.listener(Self::on_sv_mouse_up);
-        body = body
+        let square: AnyElement = div()
+            .id(("color-picker-sv-square", ix))
+            .debug_selector(move || format!("color-picker-sv-square-{ix}"))
+            .relative()
+            .w(px(SV_SQUARE_DIM))
+            .h(px(SV_SQUARE_DIM))
+            .self_center()
+            .flex_none()
+            .rounded(px(4.0))
+            .overflow_hidden()
+            .bg(rgba_to_hsla(hsv_to_rgba(hue_value, 1.0, 1.0, 255)))
+            .child(div().absolute().size_full().bg(linear_gradient(
+                90.0,
+                linear_color_stop(white, 0.0),
+                linear_color_stop(white.opacity(0.0), 1.0),
+            )))
+            .child(div().absolute().size_full().bg(linear_gradient(
+                180.0,
+                linear_color_stop(black.opacity(0.0), 0.0),
+                linear_color_stop(black, 1.0),
+            )))
             .child(
                 div()
-                    .id(("color-picker-sv-square", ix))
-                    .debug_selector(move || format!("color-picker-sv-square-{ix}"))
-                    .relative()
-                    .w(px(SV_SQUARE_DIM))
-                    .h(px(SV_SQUARE_DIM))
-                    .self_center()
-                    .rounded(px(4.0))
-                    .overflow_hidden()
-                    .bg(rgba_to_hsla(hsv_to_rgba(hue_value, 1.0, 1.0, 255)))
-                    .child(div().absolute().size_full().bg(linear_gradient(
-                        90.0,
-                        linear_color_stop(white, 0.0),
-                        linear_color_stop(white.opacity(0.0), 1.0),
-                    )))
-                    .child(div().absolute().size_full().bg(linear_gradient(
-                        180.0,
-                        linear_color_stop(black.opacity(0.0), 0.0),
-                        linear_color_stop(black, 1.0),
-                    )))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(relative(saturation_fraction))
-                            .top(relative(value_fraction))
-                            .ml(px(-6.0))
-                            .mt(px(-6.0))
-                            .w(px(12.0))
-                            .h(px(12.0))
-                            .rounded_full()
-                            .border_2()
-                            .border_color(indicator),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .size_full()
-                            .rounded(px(4.0))
-                            .border_1()
-                            .border_color(border),
-                    )
-                    .on_prepaint(move |bounds, _window, cx| {
-                        square_this.update(cx, |this, _| this.sv_bounds = Some(bounds));
-                    })
-                    .on_mouse_down(MouseButton::Left, square_down)
-                    .on_mouse_move(square_move)
-                    .on_mouse_up(MouseButton::Left, square_up)
-                    .on_mouse_up_out(MouseButton::Left, square_up_out),
+                    .absolute()
+                    .left(relative(saturation_fraction))
+                    .top(relative(value_fraction))
+                    .ml(px(-6.0))
+                    .mt(px(-6.0))
+                    .w(px(12.0))
+                    .h(px(12.0))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(indicator),
             )
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .justify_center()
-                    .gap_3()
-                    .text_size(TEXT_SMALL)
-                    .text_color(muted)
-                    .child(format!("S {}%", saturation_value.round() as i32))
-                    .child(format!("V {}%", brightness_value.round() as i32)),
-            );
+                    .absolute()
+                    .size_full()
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(border),
+            )
+            .on_prepaint(move |bounds, _window, cx| {
+                square_this.update(cx, |this, _| this.sv_bounds = Some(bounds));
+            })
+            .on_mouse_down(MouseButton::Left, square_down)
+            .on_mouse_move(square_move)
+            .on_mouse_up(MouseButton::Left, square_up)
+            .on_mouse_up_out(MouseButton::Left, square_up_out)
+            .into_any_element();
+        let sv_readout: AnyElement = div()
+            .flex()
+            .flex_row()
+            .justify_center()
+            .gap_3()
+            .text_size(TEXT_SMALL)
+            .text_color(muted)
+            .child(format!("S {}%", saturation_value.round() as i32))
+            .child(format!("V {}%", brightness_value.round() as i32))
+            .into_any_element();
 
         // Colored hue strip (iced's 16px rainbow bar).
-        body = body.child(colored_track_row(
+        let hue_row: AnyElement = colored_track_row(
             "color-picker-hue-track",
             ix,
             "Hue",
@@ -1795,73 +2156,98 @@ impl Render for ColorPickerView {
             hue_rainbow_track(),
             format!("{}", hue_value.round() as i32),
             cx,
-        ));
+        )
+        .into_any_element();
 
-        // Iced parity (SP-05): the RGB/HSV channel tabs and
-        // four editable rows. The A row (shared by both tabs)
-        // carries the SP-02 alpha strip: a checkerboard under
-        // a transparent -> opaque ramp of the edited color.
+        // Iced parity (SP-05/SP-06): solid mode keeps the
+        // RGB/HSV channel tabs; gradient mode uses iced's
+        // Rect/HSV/RGBA editor tabs for the selected stop.
+        // The A row (shared by both tabs) carries the SP-02
+        // alpha strip: a checkerboard under a transparent ->
+        // opaque ramp of the edited color.
         let edited = self.edited_rgba(value);
         let mut tab_row = div().flex().flex_row().items_center().gap_1();
-        for (tab, label) in [(ChannelTab::Rgb, "RGB"), (ChannelTab::Hsv, "HSV")] {
-            let tab_this = this.clone();
-            tab_row = tab_row.child(
-                div()
-                    .debug_selector(move || format!("color-picker-tab-{}-{ix}", tab.key()))
-                    .child(
-                        Button::new(("color-picker-tab", tab.ix()))
-                            .small()
-                            .label(label)
-                            .selected(self.channel_tab == tab)
-                            .disabled(!enabled)
-                            .on_click(move |_event, _window, cx| {
-                                tab_this.update(cx, |this, cx| {
-                                    if this.channel_tab != tab {
-                                        this.channel_tab = tab;
-                                        cx.notify();
-                                    }
-                                });
-                            }),
-                    ),
-            );
-        }
-        body = body.child(tab_row);
-        for channel in match self.channel_tab {
-            ChannelTab::Rgb => RGB_ROWS,
-            ChannelTab::Hsv => HSV_ROWS,
-        } {
-            let (slider, fraction) = match channel {
-                0 => (&self.red, f32::from(edited[0]) / 255.0),
-                1 => (&self.green, f32::from(edited[1]) / 255.0),
-                2 => (&self.blue, f32::from(edited[2]) / 255.0),
-                3 => (&self.alpha, alpha_value / 100.0),
-                4 => (&self.hue, hue_value / 360.0),
-                5 => (&self.saturation, saturation_value / 100.0),
-                _ => (&self.brightness, brightness_value / 100.0),
-            };
-            let mut field = NumberInput::new(&self.channel_inputs[channel])
-                .small()
-                .stepper(false)
-                .appearance(false)
-                .accessibility_label(channel_accessible_label(channel))
-                .disabled(!enabled);
-            if let Some(suffix) = channel_suffix(channel) {
-                field = field.suffix(
+        if gradient {
+            for (tab, label) in [
+                (GradientEditorTab::Rect, "Rect"),
+                (GradientEditorTab::Hsv, "HSV"),
+                (GradientEditorTab::Rgba, "RGBA"),
+            ] {
+                let tab_this = this.clone();
+                tab_row = tab_row.child(
                     div()
-                        .text_size(TEXT_SMALL)
-                        .text_color(muted)
-                        .child(suffix),
+                        .debug_selector(move || {
+                            format!("color-picker-gradient-tab-{}-{ix}", tab.key())
+                        })
+                        .child(
+                            Button::new(("color-picker-gradient-tab", tab.ix()))
+                                .small()
+                                .label(label)
+                                .selected(self.gradient_editor == tab)
+                                .disabled(!enabled)
+                                .on_click(move |_event, _window, cx| {
+                                    tab_this.update(cx, |this, cx| {
+                                        if this.gradient_editor != tab {
+                                            this.gradient_editor = tab;
+                                            cx.notify();
+                                        }
+                                    });
+                                }),
+                        ),
                 );
             }
-            body = body.child(channel_row(
-                channel,
-                ix,
-                slider,
-                fraction,
-                channel_track(channel, edited, hue_value),
-                field.into_any_element(),
-                cx,
-            ));
+        } else {
+            for (tab, label) in [(ChannelTab::Rgb, "RGB"), (ChannelTab::Hsv, "HSV")] {
+                let tab_this = this.clone();
+                tab_row = tab_row.child(
+                    div()
+                        .debug_selector(move || {
+                            format!("color-picker-tab-{}-{ix}", tab.key())
+                        })
+                        .child(
+                            Button::new(("color-picker-tab", tab.ix()))
+                                .small()
+                                .label(label)
+                                .selected(self.channel_tab == tab)
+                                .disabled(!enabled)
+                                .on_click(move |_event, _window, cx| {
+                                    tab_this.update(cx, |this, cx| {
+                                        if this.channel_tab != tab {
+                                            this.channel_tab = tab;
+                                            cx.notify();
+                                        }
+                                    });
+                                }),
+                        ),
+                );
+            }
+        }
+        let tab_row = tab_row.into_any_element();
+        let rows: Option<&[usize; 4]> = if gradient {
+            match self.gradient_editor {
+                GradientEditorTab::Rect => None,
+                GradientEditorTab::Hsv => Some(&HSV_ROWS),
+                GradientEditorTab::Rgba => Some(&RGB_ROWS),
+            }
+        } else {
+            Some(match self.channel_tab {
+                ChannelTab::Rgb => &RGB_ROWS,
+                ChannelTab::Hsv => &HSV_ROWS,
+            })
+        };
+
+        if gradient {
+            body = body.child(self.gradient_stop_bar(ix, value, enabled, cx));
+            body = body.child(tab_row);
+            if self.gradient_editor == GradientEditorTab::Rect {
+                body = body.child(square).child(sv_readout).child(hue_row);
+            }
+        } else {
+            body = body.child(square).child(sv_readout).child(hue_row);
+            body = body.child(tab_row);
+        }
+        if let Some(rows) = rows {
+            body = body.child(self.channel_rows(rows, ix, enabled, edited, cx));
         }
 
         // Hex entry for the edited slot (+ stop picker).
@@ -1875,42 +2261,28 @@ impl Render for ColorPickerView {
         };
         let mut hex_row = div().flex().flex_row().items_center().gap_2();
         if gradient {
-            for (stop, label) in [
-                (GradientStop::Start, "Start"),
-                (GradientStop::End, "End"),
-            ] {
-                let stop_this = this.clone();
-                let color = match (stop, value) {
-                    (GradientStop::Start, ColorValue::Gradient { a, .. }) => a,
-                    (_, ColorValue::Gradient { b, .. }) => b,
-                    _ => [0, 0, 0, 255],
-                };
-                let stop_ix = ix * 2 + usize::from(stop == GradientStop::End);
-                hex_row = hex_row
-                    .child(
-                        div()
-                            .w(px(16.0))
-                            .h(px(16.0))
-                            .flex_none()
-                            .rounded(px(4.0))
-                            .border_1()
-                            .border_color(border)
-                            .bg(rgba_to_hsla(color)),
-                    )
-                    .child(
-                        Button::new(("color-picker-stop", stop_ix))
-                            .small()
-                            .label(label)
-                            .selected(self.active_stop == stop)
-                            .disabled(!enabled)
-                            .on_click(move |_event, _window, cx| {
-                                stop_this.update(cx, |this, cx| {
-                                    this.active_stop = stop;
-                                    cx.notify();
-                                });
-                            }),
-                    );
-            }
+            let color = match (self.active_stop, value) {
+                (GradientStop::Start, ColorValue::Gradient { a, .. }) => a,
+                (GradientStop::End, ColorValue::Gradient { b, .. }) => b,
+                _ => [0, 0, 0, 255],
+            };
+            hex_row = hex_row
+                .child(
+                    div()
+                        .w(px(16.0))
+                        .h(px(16.0))
+                        .flex_none()
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(border)
+                        .bg(rgba_to_hsla(color)),
+                )
+                .child(
+                    div()
+                        .text_size(TEXT_SMALL)
+                        .text_color(muted)
+                        .child(self.active_stop.label()),
+                );
         }
         hex_row = hex_row
             .child(
@@ -1927,24 +2299,19 @@ impl Render for ColorPickerView {
             );
         body = body.child(hex_row);
 
-        // Gradient preview strip + angle.
-        if let ColorValue::Gradient { a, b, .. } = value {
-            let segments: Vec<_> = (0..28)
-                .map(|i| {
-                    let t = i as f32 / 27.0;
-                    div()
-                        .flex_1()
-                        .h(px(16.0))
-                        .bg(rgba_to_hsla(lerp_rgba(a, b, t)))
-                })
-                .collect();
+        // Gradient preview + angle (SP-06): one continuous
+        // fill oriented by the stored angle instead of the
+        // legacy port's fixed 28-band horizontal strip.
+        if let ColorValue::Gradient { a, b, angle } = value {
             body = body.child(
                 div()
+                    .debug_selector(move || format!("color-picker-gradient-preview-{ix}"))
+                    .h(px(28.0))
                     .rounded(px(4.0))
                     .overflow_hidden()
                     .border_1()
                     .border_color(border)
-                    .child(div().flex().flex_row().children(segments)),
+                    .bg(gradient_background(a, b, angle, self.stop_offsets)),
             );
             if let Some(angle_state) = &self.angle_state {
                 body = body.child(
@@ -2384,7 +2751,7 @@ impl RenderOnce for StyleColorField {
                 .border_color(border)
                 .bg(rgba_to_hsla(rgba))
                 .into_any_element(),
-            ColorValue::Gradient { a, b, .. } => div()
+            ColorValue::Gradient { a, b, angle } => div()
                 .debug_selector(move || format!("style-color-swatch-{ix}"))
                 .w(px(20.0))
                 .h(px(20.0))
@@ -2393,12 +2760,7 @@ impl RenderOnce for StyleColorField {
                 .overflow_hidden()
                 .border_1()
                 .border_color(border)
-                .child(
-                    div().flex().flex_row()
-                        .size_full()
-                        .child(div().flex_1().h_full().bg(rgba_to_hsla(a)))
-                        .child(div().flex_1().h_full().bg(rgba_to_hsla(b))),
-                )
+                .bg(gradient_background(a, b, angle, [0.0, 1.0]))
                 .into_any_element(),
         };
         let swatch_button = Button::new(("style-color-swatch-button", ix))
@@ -2658,8 +3020,8 @@ mod tests {
     };
 
     use super::{
-        ChannelSlider, ColorValue, colorref_to_rgba, eyedropper_available, hsv_to_rgba,
-        lerp_rgba, rgba_to_hsv,
+        ChannelSlider, ColorValue, GradientStop, colorref_to_rgba, eyedropper_available,
+        hsv_to_rgba, lerp_rgba, rgba_to_hsv, set_gradient_stop_offset,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::color_library::{ColorLibrary, PickedColor};
@@ -2720,6 +3082,25 @@ mod tests {
         assert_eq!(lerp_rgba(a, b, 0.5), [128, 50, 25, 128]);
         assert_eq!(lerp_rgba(a, b, -1.0), a);
         assert_eq!(lerp_rgba(a, b, 2.0), b);
+    }
+
+    #[test]
+    fn gradient_stop_offsets_clamp_and_cannot_cross() {
+        let mut offsets = [0.0, 1.0];
+        set_gradient_stop_offset(&mut offsets, GradientStop::Start, 0.4);
+        assert!((offsets[0] - 0.4).abs() < f32::EPSILON);
+        // The start pin cannot reach or pass the end pin.
+        set_gradient_stop_offset(&mut offsets, GradientStop::Start, 1.0);
+        assert!((offsets[0] - (1.0 - 0.02)).abs() < f32::EPSILON);
+        // The end pin cannot reach or pass the start pin.
+        let mut offsets = [0.0, 1.0];
+        set_gradient_stop_offset(&mut offsets, GradientStop::End, 0.0);
+        assert!((offsets[1] - 0.02).abs() < f32::EPSILON);
+        // Out-of-range pointers clamp to the bar.
+        let mut offsets = [0.0, 1.0];
+        set_gradient_stop_offset(&mut offsets, GradientStop::Start, -2.0);
+        set_gradient_stop_offset(&mut offsets, GradientStop::End, 3.0);
+        assert_eq!(offsets, [0.0, 1.0]);
     }
 
     #[test]
@@ -3297,6 +3678,148 @@ mod tests {
         assert_eq!(texts[0], "120", "hue reads 120 degrees");
         assert_eq!(texts[1], "100", "saturation reads as a percent");
         assert_eq!(texts[2], "100", "value reads as a percent");
+    }
+
+    /// Acceptance (SP-06): gradient mode draws iced's stop
+    /// bar with two draggable pins and Rect/HSV/RGBA editor
+    /// tabs. Dragging a pin sets its offset, selecting a
+    /// pin retargets the hex/sliders, and the preview is one
+    /// continuous angle-aware fill.
+    #[gpui_kit::test]
+    fn picker_gradient_pins_and_editor_tabs(cx: &mut TestAppContext) {
+        let (model, entry) = model_with_one_entry(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(entry), cx));
+        draw(&mut vcx);
+
+        let picker = panel.update(cx, |panel, _cx| panel.color_picker(ColorKind::Fill));
+        picker.update(cx, |picker, cx| {
+            picker.apply_picked_color(
+                PickedColor::Gradient {
+                    a: [255, 0, 0, 255],
+                    b: [0, 0, 255, 255],
+                },
+                cx,
+            );
+        });
+        let swatch = vcx
+            .debug_bounds("style-color-swatch-0")
+            .expect("fill color field swatch is drawn");
+        vcx.simulate_click(swatch.center(), Modifiers::default());
+        draw(&mut vcx);
+
+        for selector in [
+            "color-picker-gradient-bar-0",
+            "color-picker-gradient-pin-start-0",
+            "color-picker-gradient-pin-end-0",
+            "color-picker-gradient-tab-rect-0",
+            "color-picker-gradient-tab-hsv-0",
+            "color-picker-gradient-tab-rgba-0",
+            "color-picker-gradient-preview-0",
+            "color-picker-sv-square-0",
+            "color-picker-hue-track-0",
+        ] {
+            assert!(
+                vcx.debug_bounds(selector).is_some(),
+                "gradient mode draws {selector}"
+            );
+        }
+
+        // Drag the start pin a quarter of the way along the
+        // bar: only the view-local offset moves; the style
+        // stops stay put (the domain stores colors only).
+        let bar = vcx
+            .debug_bounds("color-picker-gradient-bar-0")
+            .expect("stop bar is drawn");
+        let pin = vcx
+            .debug_bounds("color-picker-gradient-pin-start-0")
+            .expect("start pin is drawn");
+        let target = point(
+            bar.origin.x + bar.size.width * 0.25,
+            pin.center().y,
+        );
+        vcx.simulate_mouse_down(pin.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+        draw(&mut vcx);
+        let (offsets, active) = picker.update(cx, |picker, _cx| {
+            (picker.stop_offsets, picker.active_stop)
+        });
+        assert!(
+            (offsets[0] - 0.25).abs() < 0.04,
+            "the start pin moved to its pointer, got {offsets:?}"
+        );
+        assert_eq!(active, GradientStop::Start);
+        let working = panel.update(cx, |panel, _cx| panel.working_style().clone());
+        assert_eq!(working.gradient_a, [255, 0, 0, 255]);
+        assert_eq!(working.gradient_b, [0, 0, 255, 255]);
+
+        // Clicking the end pin selects the end stop for the
+        // hex field and channel rows.
+        let end_pin = vcx
+            .debug_bounds("color-picker-gradient-pin-end-0")
+            .expect("end pin is drawn");
+        vcx.simulate_click(end_pin.center(), Modifiers::default());
+        draw(&mut vcx);
+        let active = picker.update(cx, |picker, _cx| picker.active_stop);
+        assert_eq!(active, GradientStop::End);
+
+        // HSV tab swaps Rect's square for H/S/V/A rows.
+        let hsv_tab = vcx
+            .debug_bounds("color-picker-gradient-tab-hsv-0")
+            .expect("HSV tab is drawn");
+        vcx.simulate_click(hsv_tab.center(), Modifiers::default());
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds("color-picker-sv-square-0").is_none(),
+            "HSV replaces the Rect square"
+        );
+        for selector in [
+            "color-picker-channel-h-0",
+            "color-picker-channel-s-0",
+            "color-picker-channel-v-0",
+            "color-picker-channel-a-0",
+        ] {
+            assert!(
+                vcx.debug_bounds(selector).is_some(),
+                "gradient HSV draws {selector}"
+            );
+        }
+
+        // RGBA tab swaps to R/G/B/A rows.
+        let rgba_tab = vcx
+            .debug_bounds("color-picker-gradient-tab-rgba-0")
+            .expect("RGBA tab is drawn");
+        vcx.simulate_click(rgba_tab.center(), Modifiers::default());
+        draw(&mut vcx);
+        for selector in [
+            "color-picker-channel-r-0",
+            "color-picker-channel-g-0",
+            "color-picker-channel-b-0",
+            "color-picker-channel-a-0",
+        ] {
+            assert!(
+                vcx.debug_bounds(selector).is_some(),
+                "gradient RGBA draws {selector}"
+            );
+        }
+        assert!(
+            vcx.debug_bounds("color-picker-channel-h-0").is_none(),
+            "RGBA replaces the HSV rows"
+        );
+
+        // Rect returns the S/V square + hue strip.
+        let rect_tab = vcx
+            .debug_bounds("color-picker-gradient-tab-rect-0")
+            .expect("Rect tab is drawn");
+        vcx.simulate_click(rect_tab.center(), Modifiers::default());
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds("color-picker-sv-square-0").is_some(),
+            "Rect restores the S/V square"
+        );
+        assert!(vcx.debug_bounds("color-picker-hue-track-0").is_some());
     }
 
     /// Acceptance (SP-01): the closed pill itself edits hex,
