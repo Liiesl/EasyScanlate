@@ -135,8 +135,8 @@ use super::viewer::patch::{
 use super::viewer::quick_actions::{self, QuickActions};
 use super::viewer::text::EntryTextData;
 use super::viewer::toolbar::{
-    ENTRY_TOOLBAR_HEIGHT_REM, ENTRY_TOOLBAR_WIDTH_REM, EntryToolbar, EntryToolbarButton,
-    PATCH_TOOLBAR_HEIGHT_REM, PATCH_TOOLBAR_WIDTH_REM, PatchToolbar, PatchToolbarButton,
+    ENTRY_TOOLBAR_HEIGHT, EntryToolbar, EntryToolbarButton, PATCH_TOOLBAR_HEIGHT_REM,
+    PATCH_TOOLBAR_WIDTH_REM, PatchToolbar, PatchToolbarButton, entry_toolbar_width,
     placement as toolbar_placement,
 };
 use super::viewer::{
@@ -589,7 +589,16 @@ impl ViewerPanel {
             &state,
             window,
             |this, _state, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                // Enter inserts a newline (Iced edit.rs), so
+                // only the secondary PressEnter (Ctrl+Enter)
+                // commits; blur commits as before.
+                if matches!(
+                    event,
+                    InputEvent::PressEnter {
+                        secondary: true,
+                        ..
+                    } | InputEvent::Blur
+                ) {
                     this.commit_inline_edit(window, cx);
                 }
             },
@@ -611,29 +620,18 @@ impl ViewerPanel {
         cx.notify();
     }
 
-    /// Commit the open overlay session (Enter /
-    /// PressEnter / blur): restore focus to the viewer
-    /// panel handle, write the draft through the
-    /// ProjectModel once, close the session. No-op when
-    /// no session is open (late signals after an
-    /// Escape/Enter close land here harmlessly).
+    /// Commit the open overlay session (Ctrl+Enter /
+    /// secondary PressEnter / Escape / blur): restore
+    /// focus to the viewer panel handle, write the draft
+    /// through the ProjectModel once, close the session.
+    /// No-op when no session is open (late signals after
+    /// a close land here harmlessly).
     pub(crate) fn commit_inline_edit(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.close_inline_edit_session(window, cx, true);
-    }
-
-    /// Cancel the open overlay session (Escape):
-    /// restore focus to the viewer panel handle and
-    /// drop the draft uncommitted.
-    pub(crate) fn cancel_inline_edit(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.close_inline_edit_session(window, cx, false);
     }
 
     /// The one close path: take the session out first
@@ -656,10 +654,13 @@ impl ViewerPanel {
         cx.notify();
     }
 
-    /// Overlay wrapper keys: Escape cancels, Enter
-    /// commits. All other keys (caret movement,
-    /// typing, IME composition handled by the kit
-    /// TextareaState) belong to the textarea; the
+    /// Overlay wrapper keys: Escape commits, matching the
+    /// Iced binding (ui/src/main_area/edit.rs:88-93).
+    /// Enter belongs to the textarea and inserts a newline;
+    /// Ctrl+Enter commits through the secondary
+    /// InputEvent::PressEnter subscription. All other keys
+    /// (caret movement, typing, IME composition handled by
+    /// the kit TextareaState) belong to the textarea; the
     /// wrapper stops propagation for every key while
     /// editing (see render_overlay).
     pub(crate) fn on_inline_edit_key_down(
@@ -669,8 +670,7 @@ impl ViewerPanel {
         cx: &mut Context<Self>,
     ) {
         match event.keystroke.key.as_str() {
-            "escape" => self.cancel_inline_edit(window, cx),
-            "enter" | "return" => self.commit_inline_edit(window, cx),
+            "escape" => self.commit_inline_edit(window, cx),
             _ => {}
         }
     }
@@ -1111,16 +1111,16 @@ impl Render for ViewerPanel {
             && let Some(entry_bounds) = self.viewer_state.read(cx).selected_entry_bounds()
             && let Some(viewport) = self.viewer_state.read(cx).viewport_bounds()
         {
-            let rem = f32::from(window.rem_size());
-            let bar_size = size(
-                px(ENTRY_TOOLBAR_WIDTH_REM * rem),
-                px(ENTRY_TOOLBAR_HEIGHT_REM * rem),
-            );
-            let origin = toolbar_placement(entry_bounds, viewport.size, bar_size);
+            let rem = window.rem_size();
             // Revert (VW-06): the legacy canvas chip appeared only
             // while a transform override existed; the bar mirrors
             // that gate through the project's view-quad check.
             let show_revert = self.model.read(cx).project().has_view_quad(entry_id);
+            let bar_size = size(
+                entry_toolbar_width(show_revert).to_pixels(rem),
+                ENTRY_TOOLBAR_HEIGHT.to_pixels(rem),
+            );
+            let origin = toolbar_placement(entry_bounds, viewport.size, bar_size);
             let panel = cx.entity();
             let focus_handle = self.focus_handle.clone();
             card = card.child(

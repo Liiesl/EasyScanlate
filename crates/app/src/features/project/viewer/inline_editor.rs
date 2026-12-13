@@ -39,22 +39,23 @@
 //! Session lifecycle is not reimplemented here: the
 //! panel holds the shared edit_session PanelEditSession
 //! (#131, one session per surface, created on open,
-//! taken out on close), whose open/commit/cancel
-//! contract the overlay reuses verbatim (seed selected
-//! all, Enter/PressEnter/blur commit through
-//! ProjectModel exactly once, Escape cancels, focus
-//! restores to the owning panel handle on every close
-//! path). This module owns only the pure rect, the
-//! overlay element, and its selector.
+//! taken out on close), whose open/commit contract the
+//! overlay reuses verbatim (seed selected all; Enter
+//! inserts a newline; Ctrl+Enter / secondary PressEnter,
+//! Escape, or blur commit through ProjectModel exactly
+//! once; focus restores to the owning panel handle on
+//! every close path). This module owns only the pure
+//! rect, the overlay element, and its selector.
 //!
 //! IME composition is the kit TextareaState native
 //! path: the overlay is a plain Textarea over that
 //! retained state (the same state type the panel
 //! editor uses), so platform IME preedit/commit is
 //! handled by gpui-kit's input stack, never by
-//! application key handling. Enter submits through
-//! submit_on_enter (PressEnter) exactly like the
-//! panel session.
+//! application key handling. The session leaves
+//! submit_on_enter off, so Enter edits like Iced; a
+//! secondary PressEnter (Ctrl+Enter) is the submit
+//! gesture, exactly like the panel session.
 
 use std::rc::Rc;
 
@@ -329,10 +330,11 @@ pub fn editor_layout(rect: Bounds<Pixels>, metrics: EditorMetrics) -> EditorLayo
 /// TextareaState over the same text viewport the canvas
 /// entry occupies.
 ///
-/// Keydowns route to the owner (Enter commits, Escape
-/// cancels via the session close paths) and stop
-/// propagation so caret keys never reach the viewer or
-/// editor command handlers; mouse presses inside the
+/// Keydowns route to the owner (Escape commits via the
+/// session close path; Enter inserts a newline in the
+/// textarea) and stop propagation so caret keys never
+/// reach the viewer or editor command handlers; mouse
+/// presses inside the
 /// box stop propagation too (caret placement belongs
 /// to the session, never to a viewer press or a
 /// click-away blur commit from the element below).
@@ -705,11 +707,15 @@ mod tests {
     /// opens over the correct entry, its rect follows
     /// a scroll in the same frame, settles to the new
     /// geometry by the second frame after a window
-    /// resize, and Enter commits through the shared
-    /// session (model written once, focus restored to
-    /// the viewer panel).
+    /// resize, plain Enter inserts a newline without
+    /// committing, and Ctrl+Enter commits through the
+    /// shared session (model written once, focus restored
+    /// to the viewer panel; VW-11 / Iced edit.rs key
+    /// semantics).
     #[gpui_kit::test]
-    fn overlay_rect_follows_scroll_and_resize_then_enter_commits(cx: &mut TestAppContext) {
+    fn overlay_rect_follows_scroll_and_resize_then_ctrl_enter_commits(
+        cx: &mut TestAppContext,
+    ) {
         let (model, id) = model_with_entry(cx);
         cx.update(init_app);
         let (panel, mut vcx) =
@@ -923,7 +929,8 @@ mod tests {
             f32::from(settled_layout.text_bounds.size.width)
         );
 
-        // Enter commits through the shared session.
+        // Enter edits: the Iced binding inserts a newline
+        // and leaves the session open (VW-11).
         vcx.update(|window, cx| {
             editor_state.update(cx, |state, cx| {
                 state.set_value("alpha edited".to_string(), window, cx);
@@ -933,7 +940,38 @@ mod tests {
         vcx.run_until_parked();
         draw(vcx);
 
-        assert_eq!(display_text(vcx, &model, id), "alpha edited", "Enter committed");
+        assert_eq!(
+            editing(vcx, &panel),
+            Some(id),
+            "plain Enter kept the session open"
+        );
+        assert_eq!(
+            display_text(vcx, &model, id),
+            "alpha",
+            "plain Enter did not commit"
+        );
+        let draft = editor_state.read_with(vcx, |state, _cx| state.value().to_string());
+        assert!(
+            draft.contains('\n'),
+            "plain Enter inserted a newline: {draft:?}"
+        );
+
+        // Ctrl+Enter (secondary PressEnter) commits through
+        // the shared session, exactly like Iced.
+        vcx.update(|window, cx| {
+            editor_state.update(cx, |state, cx| {
+                state.set_value("alpha edited".to_string(), window, cx);
+            });
+        });
+        vcx.simulate_keystrokes("ctrl-enter");
+        vcx.run_until_parked();
+        draw(vcx);
+
+        assert_eq!(
+            display_text(vcx, &model, id),
+            "alpha edited",
+            "Ctrl+Enter committed"
+        );
         assert_eq!(editing(vcx, &panel), None, "session closed on commit");
         let panel_focused = vcx.update(|window, cx| {
             panel.update(cx, |panel, cx| panel.focus_handle(cx).is_focused(window))
@@ -946,11 +984,11 @@ mod tests {
     /// press; entry presses go through the move/resize
     /// machine, whose click outcome carries the count)
     /// opens the overlay through the ProjectEditor
-    /// subscription (plan 7.4), and Escape cancels
-    /// without touching the model, restoring focus to
-    /// the viewer panel.
+    /// subscription (plan 7.4), and Escape commits the
+    /// draft (Iced edit.rs binds Escape to submit),
+    /// restoring focus to the viewer panel.
     #[gpui_kit::test]
-    fn double_click_opens_and_escape_cancels(cx: &mut TestAppContext) {
+    fn double_click_opens_and_escape_commits(cx: &mut TestAppContext) {
         let (model, id) = model_with_entry(cx);
         cx.update(init_app);
         let (editor, mut vcx) = cx.add_window_view(|window, cx| {
@@ -1019,8 +1057,12 @@ mod tests {
         vcx.run_until_parked();
         draw(vcx);
 
-        assert_eq!(display_text(vcx, &model, id), "alpha", "Escape left the model untouched");
-        assert_eq!(editing(vcx, &viewer_panel), None, "session closed on cancel");
+        assert_eq!(
+            display_text(vcx, &model, id),
+            "discard me",
+            "Escape committed the draft"
+        );
+        assert_eq!(editing(vcx, &viewer_panel), None, "session closed on commit");
         let panel_focused = vcx.update(|window, cx| {
             viewer_panel.update(cx, |panel, cx| panel.focus_handle(cx).is_focused(window))
         });
