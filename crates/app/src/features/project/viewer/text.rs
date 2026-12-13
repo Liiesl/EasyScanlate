@@ -68,7 +68,8 @@
 //! Painting order per entry (legacy): background, then
 //! per glyph shadow passes (feather rings at falling
 //! alpha), stroke halo (native 8-tap offset glyphs —
-//! GPUI has no glyph-outline stroke), and fill (solid, or
+//! GPUI has no glyph-outline stroke, so this is the accepted
+//! VW-17 deviation), and fill (solid, or
 //! the gradient clipped into cells along the flow: a glyph
 //! sprite takes one solid colour, so Iced's glyph-outline
 //! shader becomes the same 24-step quantization the VW-15
@@ -1832,6 +1833,32 @@ fn line_glyph_map<'a>(
         .collect()
 }
 
+/// The eight-tap stroke halo in layout space: offset glyph
+/// copies at half the stroke width. The pinned gpui-pre
+/// 0.3.16 exposes no glyph-outline path - `paint_glyph`
+/// takes a glyph id and one solid colour, and `TextSystem`
+/// exposes raster bounds only - so a true centred vector
+/// stroke with joins is unavailable (VW-17 accepted
+/// deviation, P8 visual audit section 4). The ring is the
+/// whole stroke primitive: one copy per cardinal and
+/// diagonal direction reaches a centred outline's outer
+/// radius along that tap, at the cost of scalloped thick
+/// strokes and no joins at sharp glyph corners.
+fn stroke_halo_offsets(stroke_width: f32) -> [[f32; 2]; 8] {
+    let d = stroke_width / 2.0;
+    const DIAG: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    [
+        [d, 0.0],
+        [-d, 0.0],
+        [0.0, d],
+        [0.0, -d],
+        [d * DIAG, d * DIAG],
+        [-d * DIAG, d * DIAG],
+        [-d * DIAG, -d * DIAG],
+        [d * DIAG, -d * DIAG],
+    ]
+}
+
 fn paint_text(window: &mut Window, placement: &EntryPlacement) {
     let style = &placement.style;
     let scale = placement.scale;
@@ -1878,18 +1905,7 @@ fn paint_text(window: &mut Window, placement: &EntryPlacement) {
                 if let Some((paint, stroke_width)) = &stroke {
                     let stroke_color =
                         hsla(paint.color_at(placement.box_rect, mapped.center_layout));
-                    let d = stroke_width / 2.0;
-                    const DIAG: f32 = std::f32::consts::FRAC_1_SQRT_2;
-                    for off in [
-                        [d, 0.0],
-                        [-d, 0.0],
-                        [0.0, d],
-                        [0.0, -d],
-                        [d * DIAG, d * DIAG],
-                        [-d * DIAG, d * DIAG],
-                        [-d * DIAG, -d * DIAG],
-                        [d * DIAG, -d * DIAG],
-                    ] {
+                    for off in stroke_halo_offsets(*stroke_width) {
                         let mapped_delta = placement.map_delta(off, mapped.layout);
                         paint_glyph_at(
                             window,
@@ -2242,6 +2258,66 @@ mod tests {
             touches([200.0, 200.0, 210.0, 210.0]),
             0,
             "glyphs outside the box paint no cells"
+        );
+    }
+
+    /// Acceptance (VW-17): GPUI exposes no glyph-outline
+    /// stroke, so the accepted approximation is an eight-tap
+    /// halo of offset glyph copies at half the stroke width.
+    /// The taps form a closed ring at the centred stroke's
+    /// outer radius: four cardinals and four diagonals, each
+    /// with its opposite. Thick strokes grow the ring instead
+    /// of widening one copy, and a zero width paints no
+    /// copies (the caller skips a disabled stroke entirely).
+    #[test]
+    fn stroke_halo_offsets_ring_the_glyph_at_half_width() {
+        let width = 12.0;
+        let offsets = stroke_halo_offsets(width);
+        assert_eq!(offsets.len(), 8, "one copy per cardinal and diagonal");
+        let half = width / 2.0;
+        for off in offsets {
+            assert!(
+                approx(off[0].hypot(off[1]), half, 1e-5),
+                "tap {off:?} sits at the centred stroke's outer radius {half}"
+            );
+        }
+        for off in offsets {
+            assert!(
+                offsets.iter().any(|other| {
+                    approx(other[0], -off[0], 1e-5) && approx(other[1], -off[1], 1e-5)
+                }),
+                "tap {off:?} has its opposite, so the ring has no gap"
+            );
+        }
+        assert_eq!(
+            offsets
+                .iter()
+                .filter(|off| off[0] == 0.0 || off[1] == 0.0)
+                .count(),
+            4,
+            "four cardinal taps"
+        );
+        assert_eq!(
+            offsets
+                .iter()
+                .filter(|off| {
+                    off[0] != 0.0 && off[1] != 0.0 && approx(off[0].abs(), off[1].abs(), 1e-5)
+                })
+                .count(),
+            4,
+            "four diagonal taps"
+        );
+
+        let thick = stroke_halo_offsets(30.0);
+        assert!(
+            approx(thick[0][0], 15.0, 1e-5) && approx(thick[4][0], 15.0 / 2.0_f32.sqrt(), 1e-5),
+            "the ring grows with the stroke: {thick:?}"
+        );
+        assert!(
+            stroke_halo_offsets(0.0)
+                .iter()
+                .all(|off| off == &[0.0, 0.0]),
+            "a zero width paints no offset copies"
         );
     }
 

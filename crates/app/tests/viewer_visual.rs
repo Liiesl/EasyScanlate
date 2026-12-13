@@ -2047,6 +2047,193 @@ fn gradient_text_sweeps_inside_one_glyph() {
     // asserted cross-platform in viewer::text's unit suite.
 }
 
+/// Acceptance (VW-17 visual gate): Iced stroked the glyph
+/// outline, giving a centred stroke; the pinned gpui-pre has
+/// no glyph-outline API, so the port paints the accepted
+/// eight-tap halo instead (P8 audit section 4). A large "H"
+/// with a 12-image-px magenta stroke over a green fill must
+/// therefore show stroke ink on all four sides of the fill's
+/// ink box, roughly half the stroke width away: a halo copy
+/// per cardinal direction, not a shadow or a fill tint. The
+/// test does not assert joins or scalloping; those are the
+/// recorded primitive residual. Colours are channel-order
+/// safe (magenta keeps R=B under an R/B swap, green is
+/// symmetric).
+///
+/// Pixel capture needs a real headless renderer (Linux
+/// WGPU), as in the gates above.
+#[cfg(target_os = "linux")]
+#[test]
+fn outline_stroke_halo_rings_glyph_ink() {
+    use gpui_kit::RenderImage;
+
+    let has_renderer = matches!(
+        gpui_kit::platform::current_headless_renderer(),
+        Ok(Some(_renderer))
+    );
+    if !has_renderer {
+        eprintln!("outline stroke screenshots skipped: no headless renderer on this runner");
+        return;
+    }
+
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
+    let mut cx = gpui_kit::HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(()),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    // Production bootstrap (not bare gpui_kit::init): registers the
+    // bundled entry faces, so the glyph shapes and paints.
+    cx.update(init_app);
+
+    let raster = Arc::new(RenderImage::new(vec![image::Frame::new(
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([70, 70, 70, 255])),
+    )]));
+    let mut page = blank_page(0, 100.0, 100.0);
+    page.image = Some(Arc::clone(&raster));
+    page.thumb = Some(Arc::clone(&raster));
+    page.entries = vec![EntryTextData {
+        id: EntryId(1),
+        text: "H".to_string(),
+        // 80x80 image px at scale 2.5: a 100 px line, centred
+        // with room for the 30 px halo on every side.
+        quad: Quad::from_xyxy(10.0, 10.0, 90.0, 90.0),
+        style: EntryStyle {
+            auto_size: false,
+            font_size: 40.0,
+            line_height: 1.0,
+            text_align: easyscanlate_model::TextAlign::Center,
+            bg_color: [0, 0, 0, 0],
+            text_color: [0, 255, 0, 255],
+            stroke_color: [255, 0, 255, 255],
+            stroke_width: 12.0,
+            ..EntryStyle::default()
+        },
+        hide_text: false,
+    }];
+    let pages = Rc::new(vec![page]);
+    let state = cx.update(|app| app.new(|_| ViewerState::new()));
+    let window = cx
+        .open_window(size(px(260.0), px(300.0)), move |_window, app| {
+            app.new(|_| ViewerChromeHost {
+                pages,
+                state,
+                mode: ManualToolMode::None,
+                spans: Rc::new(Vec::new()),
+                selected: None,
+            })
+        })
+        .expect("headless viewer window opens");
+    let any_window: gpui_kit::AnyWindowHandle = window.into();
+    cx.update_window(any_window, |_, window, app| {
+        window.render_frame(app);
+    })
+    .expect("frame renders");
+    let shot = cx
+        .capture_screenshot(any_window)
+        .expect("screenshot captures with a renderer");
+
+    // Pages fill the 250 px content column flush at scale 2.5, so
+    // the 10..90 image quad maps to device 50..450 at scale
+    // factor 2. The 12 image-px stroke is 30 logical px wide, so
+    // its halo copies sit 15 logical px (30 device px) from the
+    // fill.
+    let is_fill = |p: [u8; 4]| p[1] > 180 && p[0] < 120 && p[2] < 120;
+    let is_stroke = |p: [u8; 4]| p[0] > 180 && p[2] > 180 && p[1] < 120;
+    let mut fill_pixels = 0_u64;
+    let mut stroke_pixels = 0_u64;
+    let (mut min_x, mut min_y, mut max_x, mut max_y) =
+        (u32::MAX, u32::MAX, 0_u32, 0_u32);
+    for y in 50..450 {
+        for x in 50..450 {
+            let p = shot.get_pixel(x, y);
+            let p = [p[0], p[1], p[2], p[3]];
+            if is_fill(p) {
+                fill_pixels += 1;
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+            if is_stroke(p) {
+                stroke_pixels += 1;
+            }
+        }
+    }
+    assert!(
+        fill_pixels > 500,
+        "the glyph fill paints ({fill_pixels} px)"
+    );
+    assert!(
+        stroke_pixels > 1000,
+        "the stroke halo paints around the fill ({stroke_pixels} px)"
+    );
+    assert!(
+        min_x < max_x && min_y < max_y,
+        "the fill has an ink box: {min_x},{min_y}..{max_x},{max_y}"
+    );
+
+    // Halo copies at +-d put stroke ink outside every edge of the
+    // fill box (d = 30 device px); sample the 28 px just outside
+    // each edge, skipping the 2 px adjacent to the fill.
+    let band = 28_u32;
+    let mut above = 0_u64;
+    let mut below = 0_u64;
+    let mut left = 0_u64;
+    let mut right = 0_u64;
+    let stroke_at = |x: u32, y: u32| {
+        let p = shot.get_pixel(x, y);
+        is_stroke([p[0], p[1], p[2], p[3]])
+    };
+    for y in min_y.saturating_sub(band)..min_y.saturating_sub(2) {
+        for x in min_x..=max_x {
+            if stroke_at(x, y) {
+                above += 1;
+            }
+        }
+    }
+    for y in (max_y + 2)..(max_y + band).min(450) {
+        for x in min_x..=max_x {
+            if stroke_at(x, y) {
+                below += 1;
+            }
+        }
+    }
+    for x in min_x.saturating_sub(band)..min_x.saturating_sub(2) {
+        for y in min_y..=max_y {
+            if stroke_at(x, y) {
+                left += 1;
+            }
+        }
+    }
+    for x in (max_x + 2)..(max_x + band).min(450) {
+        for y in min_y..=max_y {
+            if stroke_at(x, y) {
+                right += 1;
+            }
+        }
+    }
+    for (side, count) in [
+        ("above", above),
+        ("below", below),
+        ("left", left),
+        ("right", right),
+    ] {
+        assert!(
+            count > 50,
+            "the stroke halo covers the {side} edge of the fill: {count} px"
+        );
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn outline_stroke_halo_rings_glyph_ink() {
+    // Headless pixel capture needs the Linux WGPU renderer (see
+    // above); the eight-tap ring is asserted cross-platform in
+    // viewer::text's unit suite.
+}
+
 /// Acceptance (VW-04 visual gate): a page with no decoded
 /// tier paints an opaque muted tile with the legacy 16px
 /// centered label, and a failed thumb decode paints the
