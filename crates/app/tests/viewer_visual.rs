@@ -1168,6 +1168,166 @@ fn manual_marquee_with_stored_compare_uses_view_pane(cx: &mut gpui_kit::TestAppC
     );
 }
 
+/// Acceptance (VW-09 interaction): a manual mode owns the
+/// canvas. A press over the selected entry starts the marquee
+/// (Iced's hit_tile runs before every entry affordance), never
+/// move/resize or a selection; a press over its SE handle does
+/// the same; the element publishes no toolbar bounds, so the
+/// outline, the eight handles and the hosted Rename/Delete bar
+/// paint nothing. Leaving the mode restores the normal entry
+/// press and chrome on the same mounted element.
+#[gpui_kit::test]
+fn manual_mode_gates_entry_hit_testing_and_chrome(cx: &mut gpui_kit::TestAppContext) {
+    use std::cell::RefCell;
+
+    use gpui_kit::{Modifiers, MouseButton, point};
+
+    cx.update(init_app);
+    let pages: Rc<Vec<PageView>> = Rc::new({
+        let mut page = blank_page(0, 100.0, 100.0);
+        page.entries = vec![entry_data(7, Quad::from_xyxy(30.0, 30.0, 70.0, 70.0))];
+        vec![page]
+    });
+    let state = cx.new(|_| ViewerState::new());
+
+    let move_events = Rc::new(RefCell::new(Vec::new()));
+    let seen_move = move_events.clone();
+    let _move_subscription = cx.update(|app| {
+        app.subscribe(&state, move |_entity, event: &MoveResizeEvent, _app| {
+            seen_move.borrow_mut().push(*event);
+        })
+    });
+    let manual_events = Rc::new(RefCell::new(Vec::new()));
+    let seen_manual = manual_events.clone();
+    let _manual_subscription = cx.update(|app| {
+        app.subscribe(&state, move |_entity, event: &ManualEvent, _app| {
+            seen_manual.borrow_mut().push(event.clone());
+        })
+    });
+
+    let host_pages = pages.clone();
+    let host_state = state.clone();
+    let (host, mut vcx) = cx.add_window_view(move |_window, _cx| ViewerHost {
+        pages: host_pages,
+        state: host_state,
+        manual_mode: ManualToolMode::Ocr,
+        compare: CompareConfig::default(),
+        selected: Some(EntryId(7)),
+        overlay_text_hidden: false,
+    });
+    vcx.update(|window, cx| window.render_frame(cx));
+
+    let viewport = state
+        .read_with(vcx, |state, _cx| state.viewport_bounds())
+        .expect("prepaint publishes viewport bounds");
+    let scale = (124.0 - 10.0) / 100.0;
+    let at_image = |x: f32, y: f32| {
+        point(
+            viewport.origin.x + px(x * scale),
+            viewport.origin.y + px(y * scale),
+        )
+    };
+    let centre = at_image(50.0, 50.0);
+    let se_handle = at_image(70.0, 70.0);
+
+    // The stale selected-entry snapshot never publishes toolbar
+    // bounds, so the outline, handles and Rename/Delete bar stay
+    // off while the mode owns the canvas.
+    assert!(
+        state
+            .read_with(vcx, |state, _cx| state.selected_entry_bounds())
+            .is_none(),
+        "manual mode paints no selection chrome"
+    );
+
+    // Entry press and drag: a marquee, never move/resize or an
+    // EntryClicked/EntryMoved.
+    vcx.simulate_mouse_down(centre, MouseButton::Left, Modifiers::default());
+    assert!(
+        state.read_with(vcx, |state, _cx| state.move_resize().active().is_none()),
+        "manual mode starts no move/resize on an entry press"
+    );
+    let dragged = point(centre.x + px(8.0), centre.y + px(6.0));
+    vcx.simulate_mouse_move(dragged, Some(MouseButton::Left), Modifiers::default());
+    vcx.simulate_mouse_up(dragged, MouseButton::Left, Modifiers::default());
+    vcx.run_until_parked();
+    assert!(
+        move_events.borrow().is_empty(),
+        "no move/resize event in manual mode: {:?}",
+        move_events.borrow()
+    );
+    {
+        let events = manual_events.borrow();
+        assert_eq!(events.len(), 1, "the entry press became one marquee: {events:?}");
+        let ManualEvent::SelectionCompleted { mode, spans } = &events[0] else {
+            panic!("expected SelectionCompleted, got {:?}", events[0]);
+        };
+        assert_eq!(*mode, ManualToolMode::Ocr);
+        assert_eq!(spans.len(), 1, "single-page drag, one span: {spans:?}");
+        let rect = spans[0].rect;
+        for (actual, want) in [
+            (rect.x, 50.0),
+            (rect.y, 50.0),
+            (rect.width, 8.0 / scale),
+            (rect.height, 6.0 / scale),
+        ] {
+            assert!(
+                (actual - want).abs() <= 0.1,
+                "marquee started on the entry: {rect:?} vs ({want})"
+            );
+        }
+    }
+
+    // SE handle press: still the page marquee, never a resize.
+    vcx.simulate_mouse_down(se_handle, MouseButton::Left, Modifiers::default());
+    assert!(
+        state.read_with(vcx, |state, _cx| state.move_resize().active().is_none()),
+        "manual mode starts no resize on a handle press"
+    );
+    vcx.simulate_mouse_up(se_handle, MouseButton::Left, Modifiers::default());
+    vcx.run_until_parked();
+    assert!(
+        move_events.borrow().is_empty(),
+        "handle press emitted no resize: {:?}",
+        move_events.borrow()
+    );
+
+    // Leaving the mode restores the normal press path: the same
+    // entry press starts move/resize and clicks once, and the
+    // chrome bounds publish again.
+    vcx.update(|_window, cx| {
+        host.update(cx, |host, cx| {
+            host.manual_mode = ManualToolMode::None;
+            cx.notify();
+        });
+    });
+    vcx.update(|window, cx| window.render_frame(cx));
+    vcx.update(|window, cx| window.render_frame(cx));
+    assert!(
+        state
+            .read_with(vcx, |state, _cx| state.selected_entry_bounds())
+            .is_some(),
+        "idle selection publishes toolbar bounds again"
+    );
+    let manual_before = manual_events.borrow().len();
+    vcx.simulate_mouse_down(centre, MouseButton::Left, Modifiers::default());
+    vcx.simulate_mouse_up(centre, MouseButton::Left, Modifiers::default());
+    vcx.run_until_parked();
+    assert_eq!(
+        move_events.borrow().as_slice(),
+        [MoveResizeEvent::EntryClicked {
+            page_index: 0,
+            id: EntryId(7)
+        }],
+        "the entry press selects again outside a manual mode"
+    );
+    assert_eq!(
+        manual_events.borrow().len(),
+        manual_before,
+        "no marquee outside a manual mode"
+    );
+}
+
 /// Acceptance (light/dark screenshots, guide test.md
 /// "Verify rendering independently"): the mounted viewer
 /// renders deterministically (two captures of the same frame
