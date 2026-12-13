@@ -619,12 +619,12 @@ impl UpdateFlow {
         };
         // Test builds return before the producer spawn below.
         let _ = &info;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             cx.notify();
             return true;
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         {
             use std::sync::mpsc::TryRecvError;
             let (progress_tx, progress_rx) = mpsc::channel::<i16>();
@@ -707,12 +707,12 @@ impl UpdateFlow {
         };
         // Test builds return before the apply spawn below.
         let _ = &info;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             cx.notify();
             return true;
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         {
             let updater = self.updater;
             self.task = Some(cx.spawn(async move |this, cx| {
