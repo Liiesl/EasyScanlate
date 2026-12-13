@@ -233,37 +233,52 @@ pub fn editor_metrics(
     }
 }
 
-/// The visible floating-editor box, matching Iced
-/// edit.rs's geometry: the fitted text block plus
-/// `pad = (size * 0.2).clamp(4, 8)` on every side and an
-/// extra right reserve `(size * 0.12).clamp(2, 5)` for
-/// the caret/selection, with the block vertically centred
-/// in the entry rect.
+/// The floating editor's layout: the visible Iced box,
+/// the absolute Textarea element inside it, and where
+/// the text viewport is expected to land.
 ///
-/// GPUI's multi-line Textarea adds its own editor padding
-/// (Size::XSmall in render_overlay: 4px left/right, 0
-/// top/bottom), so the wrapper padding subtracts that,
-/// which makes the text viewport land exactly on the
-/// entry rect (`text_bounds`): the editor wraps at the
-/// same width the canvas text was fitted to.
+/// The box matches Iced edit.rs: the fitted text block
+/// plus `pad = (size * 0.2).clamp(4, 8)` on every side
+/// and an extra right reserve `(size * 0.12).clamp(2, 5)`
+/// for the caret/selection, with the block vertically
+/// centred in the entry rect.
+///
+/// Two kit details are compensated so the editor wraps
+/// where the canvas text was fitted:
+/// - the component Textarea's Size::XSmall editor
+///   padding (4px left/right, 0 top/bottom);
+/// - gpui-base's soft-wrap width, which is the element
+///   width minus its 10px RIGHT_MARGIN, plus the 0.5
+///   image-px slack in the canvas fit (2 window px).
+/// The text viewport therefore starts on the entry rect
+/// and wraps at `entry width + 2`, which no canvas line
+/// can exceed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EditorLayout {
     /// Visible box including padding (the 2px accent
     /// border is painted over the outer edge, as Iced's
     /// border was painted inside its bounds).
     pub bounds: Bounds<Pixels>,
-    pub padding_top: Pixels,
-    pub padding_right: Pixels,
-    pub padding_bottom: Pixels,
-    pub padding_left: Pixels,
+    /// The Textarea element (absolutely placed inside
+    /// bounds; it may extend into the clipped right
+    /// padding so its wrap width can reach the entry
+    /// rect).
+    pub textarea_bounds: Bounds<Pixels>,
     /// Where the text viewport lands: the raw entry rect,
-    /// vertically centred when the fitted block is shorter.
+    /// vertically centred when the fitted block is shorter,
+    /// plus the wrapping compensation.
     pub text_bounds: Bounds<Pixels>,
 }
 
 /// Textarea's XSmall editor padding (Size::input_px):
 /// 4px left and right, none vertically.
 const TEXTAREA_INTERNAL_PADDING_X: f32 = 4.0;
+
+/// gpui-base TextElement's soft-wrap right margin (10px)
+/// plus the canvas fit's 0.5-image-px slack (2 window px
+/// at typical zoom), so a line the canvas accepted cannot
+/// wrap again inside the editor.
+const TEXTAREA_WRAP_COMPENSATION: f32 = 12.0;
 
 pub fn editor_layout(rect: Bounds<Pixels>, metrics: EditorMetrics) -> EditorLayout {
     let font_px = f32::from(metrics.font_size);
@@ -283,15 +298,26 @@ pub fn editor_layout(rect: Bounds<Pixels>, metrics: EditorMetrics) -> EditorLayo
             px(content_height + pad * 2.0),
         ),
     };
+    // The textarea's own content is wider than the visible
+    // box; the wrapper clips the surplus right padding.
+    let textarea_width = f32::from(rect.size.width)
+        + TEXTAREA_INTERNAL_PADDING_X * 2.0
+        + TEXTAREA_WRAP_COMPENSATION;
     EditorLayout {
         bounds,
-        padding_top: px(pad),
-        padding_right: px((right_pad - TEXTAREA_INTERNAL_PADDING_X).max(0.0)),
-        padding_bottom: px(pad),
-        padding_left: px((pad - TEXTAREA_INTERNAL_PADDING_X).max(0.0)),
+        textarea_bounds: Bounds {
+            origin: point(
+                px(f32::from(rect.origin.x) - TEXTAREA_INTERNAL_PADDING_X),
+                px(text_top),
+            ),
+            size: size(px(textarea_width), px(content_height)),
+        },
         text_bounds: Bounds {
             origin: point(rect.origin.x, px(text_top)),
-            size: size(rect.size.width, px(content_height)),
+            size: size(
+                px(f32::from(rect.size.width) + TEXTAREA_WRAP_COMPENSATION),
+                px(content_height),
+            ),
         },
     }
 }
@@ -337,6 +363,13 @@ pub fn render_overlay(
     let background: Hsla = hsla(data.style.bg_color);
     let border_color = cx.theme().primary;
     let selector = inline_editor_selector(entry);
+    // Absolute placement inside the visible box: the
+    // textarea is wider than the box so its own soft-wrap
+    // margin cannot narrow the entry's wrap width.
+    let textarea_left = f32::from(layout.textarea_bounds.origin.x)
+        - f32::from(layout.bounds.origin.x);
+    let textarea_top = f32::from(layout.textarea_bounds.origin.y)
+        - f32::from(layout.bounds.origin.y);
     let textarea = Textarea::new(&state)
         .xsmall()
         .appearance(false)
@@ -356,10 +389,6 @@ pub fn render_overlay(
         .h(layout.bounds.size.height)
         .overflow_hidden()
         .bg(background)
-        .pl(layout.padding_left)
-        .pr(layout.padding_right)
-        .pt(layout.padding_top)
-        .pb(layout.padding_bottom)
         .font(font)
         .text_size(metrics.font_size)
         .line_height(metrics.line_height)
@@ -371,7 +400,15 @@ pub fn render_overlay(
         .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
             cx.stop_propagation();
         })
-        .child(textarea)
+        .child(
+            div()
+                .absolute()
+                .left(px(textarea_left))
+                .top(px(textarea_top))
+                .w(layout.textarea_bounds.size.width)
+                .h(layout.textarea_bounds.size.height)
+                .child(textarea),
+        )
         // Paint-only accent border: absolute so it does
         // not consume layout (Iced painted its border
         // inside the box, over the padding).
@@ -565,13 +602,17 @@ mod tests {
         assert!(approx(f32::from(layout.bounds.origin.y), 50.0));
         assert!(approx(f32::from(layout.bounds.size.width), 210.4));
         assert!(approx(f32::from(layout.bounds.size.height), 80.0));
-        assert!(approx(f32::from(layout.padding_left), 0.0));
-        assert!(approx(f32::from(layout.padding_right), 2.4));
-        assert!(approx(f32::from(layout.padding_top), 4.0));
+        // Textarea element: 4px editor padding left/right
+        // plus the 10px wrap margin and 2px fit slack.
+        let area = layout.textarea_bounds;
+        assert!(approx(f32::from(area.origin.x), 96.0));
+        assert!(approx(f32::from(area.origin.y), 54.0));
+        assert!(approx(f32::from(area.size.width), 220.0));
+        assert!(approx(f32::from(area.size.height), 72.0));
         let text = layout.text_bounds;
         assert!(approx(f32::from(text.origin.x), 100.0));
         assert!(approx(f32::from(text.origin.y), 54.0));
-        assert!(approx(f32::from(text.size.width), 200.0));
+        assert!(approx(f32::from(text.size.width), 212.0));
         assert!(approx(f32::from(text.size.height), 72.0));
 
         // Large type clamps the padding at 8 and the
@@ -589,8 +630,8 @@ mod tests {
         assert!(approx(f32::from(large.bounds.origin.y), 42.0));
         assert!(approx(f32::from(large.bounds.size.width), 220.8));
         assert!(approx(f32::from(large.bounds.size.height), 96.0));
-        assert!(approx(f32::from(large.padding_left), 4.0));
-        assert!(approx(f32::from(large.padding_right), 8.8));
+        assert!(approx(f32::from(large.textarea_bounds.origin.x), 96.0));
+        assert!(approx(f32::from(large.textarea_bounds.origin.y), 50.0));
         assert!(approx(f32::from(large.text_bounds.origin.y), 50.0));
     }
 
@@ -760,7 +801,10 @@ mod tests {
         );
         // The text viewport lands exactly on the entry
         // rect (the canvas text's wrap box and origin),
-        // at the entry's fitted line height.
+        // at the entry's fitted line height. The extra
+        // frame lets the textarea's auto-grow settle to
+        // the now-known wrap width.
+        draw(vcx);
         draw(vcx);
         let text_box = editor_state
             .read_with(vcx, |state, _cx| state.text_bounds())
@@ -779,7 +823,7 @@ mod tests {
         );
         assert!(
             close(f32::from(text_box.size.width), f32::from(layout.text_bounds.size.width)),
-            "text wraps at the entry width: {} vs {}",
+            "text viewport keeps the entry wrap width: {} vs {}",
             f32::from(text_box.size.width),
             f32::from(layout.text_bounds.size.width)
         );
@@ -872,11 +916,11 @@ mod tests {
         assert!(
             close(
                 f32::from(settled_text.size.width),
-                f32::from(settled_rect.size.width)
+                f32::from(settled_layout.text_bounds.size.width)
             ),
-            "text wraps at the new entry width: {} vs {}",
+            "text keeps the entry wrap width after resize: {} vs {}",
             f32::from(settled_text.size.width),
-            f32::from(settled_rect.size.width)
+            f32::from(settled_layout.text_bounds.size.width)
         );
 
         // Enter commits through the shared session.
