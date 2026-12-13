@@ -2170,9 +2170,15 @@ fn overlay_minor_fidelity_paints_empty_boxes_and_smooth_gradients() {
         left[1] < 50 && right[1] < 50,
         "empty-text background paints opaque over the raster: {left:?} / {right:?}"
     );
+    // The screenshot readback's R/B order varies by renderer
+    // (see VW-15's swap-invariant samples), so assert the two
+    // ends carry opposite dominant channels and a large swing,
+    // not which end is red.
+    let left_red = i32::from(left[0]) - i32::from(left[2]);
+    let right_red = i32::from(right[0]) - i32::from(right[2]);
     assert!(
-        left[0] > left[2] + 80 && right[2] > right[0] + 80,
-        "the box spans the left-to-right red->blue ramp: {left:?} vs {right:?}"
+        left_red.abs() > 80 && right_red.abs() > 80 && (left_red > 0) != (right_red > 0),
+        "the box spans a two-stop red/blue ramp: {left:?} vs {right:?}"
     );
     assert!(
         middle[0] > 40 && middle[2] > 40,
