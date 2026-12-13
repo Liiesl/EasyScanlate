@@ -797,7 +797,35 @@ impl LayersPanel {
             self.clear_selection(cx);
         } else {
             self.select_patch(id, cx);
+            self.reveal_wrapped_row(id);
         }
+    }
+
+    /// A wrapped row can be taller than the Layers viewport; its
+    /// vertically centered actions would then sit below the
+    /// visible content mask, out of reach of the press that
+    /// selected it. Center such a row so Delete/Repaint stay
+    /// reachable (LY-08). Short rows and rows already within
+    /// the viewport keep their scroll position.
+    fn reveal_wrapped_row(&self, id: InpaintId) {
+        let Some(row_ix) = self.row_ix(id) else {
+            return;
+        };
+        let Some(item_ix) = self.item_ix(row_ix) else {
+            return;
+        };
+        let Some((_, _, _, _, sizes)) = &self.cached_sizes else {
+            return;
+        };
+        let Some(slot) = sizes.get(item_ix) else {
+            return;
+        };
+        let viewport = self.scroll_handle.bounds().size.height;
+        if viewport <= px(0.0) || slot.height <= viewport {
+            return;
+        }
+        self.scroll_handle
+            .scroll_to_item(item_ix, ScrollStrategy::Center);
     }
 
     /// Select the snapshot row at `ix` (clamped) and scroll
