@@ -99,6 +99,7 @@ use super::navigation::{SettingsNavigation, SettingsTab};
 use super::registry;
 use super::search::SettingsSearch;
 use super::tabs;
+use super::tabs::general::GeneralTabEvent;
 use super::tabs::inpaint::InpaintTab;
 use super::tabs::project::ProjectTab;
 use super::tabs::translation::TranslationTab;
@@ -183,6 +184,11 @@ pub(crate) enum SettingsViewEvent {
     /// The dialog closed (programmatic close, Escape, or
     /// overlay close). Emitted exactly once per opening.
     Closed,
+    /// The General tab's Setup Wizard card asked to replay
+    /// onboarding (ST-13, legacy \`UiEvent::OnboardingReplay\`).
+    /// Emitted before \`Closed\` so the owner can restart the
+    /// retained wizard; the completion flag is already reset.
+    OnboardingReplay,
 }
 
 /// Retained entity for the settings dialog shell. Created
@@ -238,6 +244,10 @@ pub(crate) struct SettingsView {
     invoking_focus: Option<FocusHandle>,
     dialog_id: Option<DialogId>,
     _search_subscription: Subscription,
+    /// Forwards the General tab's Setup Wizard replay request
+    /// (ST-13) as \`SettingsViewEvent::OnboardingReplay\` and
+    /// closes this dialog, so the gate can host the wizard.
+    _general_subscription: Subscription,
 }
 
 impl EventEmitter<SettingsViewEvent> for SettingsView {}
@@ -285,6 +295,20 @@ impl SettingsView {
         let general_tab = cx.new(|cx| {
             super::tabs::general::GeneralTab::new(window, cx, settings.clone())
         });
+        // Setup Wizard replay (ST-13): the tab has already reset
+        // the stored completion flag; close this dialog with
+        // focus restoration (the window is available here) and
+        // tell the shell to restart the retained wizard.
+        let general_subscription = cx.subscribe_in(
+            &general_tab,
+            window,
+            |this, _tab, event: &GeneralTabEvent, window, cx| {
+                if matches!(event, GeneralTabEvent::OnboardingReplay) {
+                    cx.emit(SettingsViewEvent::OnboardingReplay);
+                    this.close(window, cx);
+                }
+            },
+        );
         let styling_tab = cx.new(|cx| {
             super::tabs::styling::StylingTab::new(window, cx, settings.clone())
         });
@@ -304,6 +328,7 @@ impl SettingsView {
             invoking_focus: None,
             dialog_id: None,
             _search_subscription: search_subscription,
+            _general_subscription: general_subscription,
         }
     }
 
@@ -339,6 +364,13 @@ impl SettingsView {
     /// for the Advanced and Updates navigation tabs.
     pub(crate) fn advanced_tab(&self) -> &Entity<tabs::advanced::AdvancedTab> {
         &self.advanced_tab
+    }
+
+    /// The retained General/Appearance tab entity (ST-13 replay
+    /// test hooks).
+    #[cfg(test)]
+    pub(crate) fn general_tab(&self) -> &Entity<tabs::general::GeneralTab> {
+        &self.general_tab
     }
 
     /// The retained Translation tab entity (#115), rendered
@@ -1884,5 +1916,92 @@ mod tests {
         });
         let host_events = host.read_with(cx, |host, _cx| host.events.clone());
         assert_eq!(host_events, vec![SettingsViewEvent::Closed]);
+    }
+
+    /// ST-13: the General tab's Setup Wizard replay resets the
+    /// stored completion flag and forwards as
+    /// `OnboardingReplay`, so the shell can restart the wizard
+    /// and the gate can host it again.
+    #[gpui_kit::test]
+    fn setup_wizard_replay_forwards_from_general_tab(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        cx.update(crate::bootstrap::init_app);
+        let original = easyscanlate_settings::get(|s| s.clone());
+        let settings = cx.new(|_| {
+            SettingsState::new(easyscanlate_settings::Settings {
+                onboarding_completed: true,
+                onboarding_version: easyscanlate_settings::CURRENT_ONBOARDING_VERSION,
+                ..easyscanlate_settings::Settings::default()
+            })
+        });
+        let settings_for_view = settings.clone();
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let translation_session = default_translation_session(cx);
+            SettingsView::new(
+                window,
+                cx,
+                settings_for_view,
+                translation_session,
+                UpdaterHandle::new(),
+            )
+        });
+
+        let replays = Rc::new(Cell::new(0usize));
+        let counter = replays.clone();
+        let _subscription = vcx.update(|_window, cx| {
+            cx.subscribe(&view, move |_, event: &SettingsViewEvent, _| {
+                if matches!(event, SettingsViewEvent::OnboardingReplay) {
+                    counter.set(counter.get() + 1);
+                }
+            })
+        });
+
+        // Legacy `matches_any` terms find the card in global search
+        // (the module matches through its extra_search hook).
+        let search_input = view.read_with(vcx, |view, _cx| view.search().input().clone());
+        vcx.update(|window, cx| {
+            search_input.update(cx, |state, cx| {
+                state.set_value("wizard", window, cx);
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds(tabs::general::SETUP_WIZARD_CARD_SELECTOR)
+                .is_some(),
+            "searching a legacy term draws the Setup Wizard card"
+        );
+        assert!(
+            vcx.debug_bounds("general-autosave-enabled").is_none(),
+            "unrelated General cards stay filtered out"
+        );
+        vcx.update(|window, cx| {
+            search_input.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let general = view.read_with(vcx, |view, _cx| view.general_tab().clone());
+        vcx.update(|window, cx| {
+            assert!(general.update(cx, |tab, cx| tab.replay_onboarding(cx)));
+            window.render_frame(cx);
+        });
+
+        assert_eq!(replays.get(), 1, "the shell is told to replay once");
+        assert!(
+            !settings.read_with(vcx, |state, _cx| state.settings().onboarding_completed),
+            "the replay resets the stored completion flag"
+        );
+        assert_eq!(
+            settings.read_with(vcx, |state, _cx| state.settings().onboarding_version),
+            0
+        );
+
+        // The write persisted through the process store; restore it.
+        settings.update(vcx, |state, cx| {
+            let _ = state.update(|s| *s = original, cx);
+        });
     }
 }

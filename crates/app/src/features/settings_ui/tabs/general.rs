@@ -35,8 +35,10 @@
 //! - \`ocr_language\` is the OCR tab (#112).
 //! - \`auto_check_updates\` is the Updates tab (#116, served
 //!   by advanced.rs); legacy also places it there.
-//! - The Setup Wizard replay card is onboarding, out of
-//!   scope for #111.
+//! - The Setup Wizard replay card (ST-13) resets the stored
+//!   completion flag through the same write funnel and emits
+//!   `GeneralTabEvent::OnboardingReplay`; SettingsView closes
+//!   itself and the shell restarts the retained wizard.
 //! - The aurora color is edited as validated hex text (the
 //!   legacy hex row) plus the legacy 180x180 hue wheel
 //!   (aurora_wheel.rs), which writes the same setting on
@@ -55,7 +57,7 @@ use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
 };
 
@@ -91,6 +93,26 @@ const FEATURE_URL: &str =
     "https://github.com/Liiesl/EasyScanlate/issues/new?template=feature_request.yml";
 const BUG_URL: &str =
     "https://github.com/Liiesl/EasyScanlate/issues/new?template=bug_report.yml";
+
+/// Debug selector of the Setup Wizard replay card (ST-13;
+/// legacy `ui/src/settings.rs:1019-1035`).
+pub(crate) const SETUP_WIZARD_CARD_SELECTOR: &str = "general-setup-wizard";
+/// Debug selector / element id of its "Start setup again…"
+/// button (legacy `UiEvent::OnboardingReplay`).
+pub(crate) const SETUP_WIZARD_BUTTON_SELECTOR: &str = "general-setup-replay";
+
+/// Global-search terms of the Setup Wizard card, joined the way
+/// Iced's `matches_any` did (the card is chrome, so no field
+/// descriptor carries them).
+const SETUP_WIZARD_SEARCH_TERMS: &str = "onboarding setup wizard replay general";
+
+/// Whether the Setup Wizard card survives a global query
+/// (legacy `matches_any(query, &["onboarding", "setup", "wizard",
+/// "replay", "general"])`): the module-level matcher
+/// `tabs::REGISTERED_TABS` consults when no descriptor matches.
+pub(crate) fn extra_search_matches(query: &str) -> bool {
+    matches_query(query, SETUP_WIZARD_SEARCH_TERMS)
+}
 
 /// Clamp a persisted aurora schema index to a label (legacy
 /// \`from_index\` wraps modulo 4).
@@ -227,6 +249,18 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         validation: FieldValidation::None,
     },
 ];
+
+/// Semantic events emitted by the General/Appearance tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GeneralTabEvent {
+    /// The Setup Wizard card asked to replay onboarding (ST-13,
+    /// legacy \`UiEvent::OnboardingReplay\`). The completion flag
+    /// is already reset through the settings entity; the owner
+    /// closes Settings and restarts the retained wizard.
+    OnboardingReplay,
+}
+
+impl EventEmitter<GeneralTabEvent> for GeneralTab {}
 
 /// Retained General/Appearance tab entity. Created once by
 /// \`SettingsView\` with the shell-owned settings handle; owns
@@ -440,6 +474,24 @@ impl GeneralTab {
                 false
             }
         }
+    }
+
+    /// Replay onboarding from the Setup Wizard card (ST-13):
+    /// reset the persisted completion flag through the one write
+    /// funnel (legacy \`reset_onboarding\`: flag false, version 0,
+    /// so the next boot re-gates too), then ask the owner to
+    /// close Settings and restart the wizard. A failed write
+    /// changes nothing and shows the usual inline error; the
+    /// owner is never asked to replay a flag the store rejected.
+    pub(crate) fn replay_onboarding(&mut self, cx: &mut Context<Self>) -> bool {
+        let written = self.apply(cx, |s| {
+            s.onboarding_completed = false;
+            s.onboarding_version = 0;
+        });
+        if written {
+            cx.emit(GeneralTabEvent::OnboardingReplay);
+        }
+        written
     }
 
     pub(crate) fn set_auto_style_detect(&mut self, value: bool, cx: &mut Context<Self>) -> bool {
@@ -808,6 +860,12 @@ impl GeneralTab {
         if self.search_matches(&["auto_style_detect", "auto_sfx_filter", "auto_inpaint"]) {
             body = body.child(automation);
         }
+        // Legacy order: the onboarding card sits between the
+        // automation and autosave cards and follows the same
+        // card-level search terms (\`matches_any\`).
+        if self.search_text_matches(SETUP_WIZARD_SEARCH_TERMS) {
+            body = body.child(self.render_setup_wizard_card(cx));
+        }
         if self.search_matches(&["autosave_enabled", "autosave_interval_secs"]) {
             body = body.child(autosave);
         }
@@ -865,6 +923,34 @@ impl GeneralTab {
                     .on_click(cx.listener(move |_this, _event, _window, _cx| {
                         let _ = open::that(url);
                     })),
+            )
+    }
+
+    /// Setup Wizard replay card (ST-13; legacy \`ui/src/settings.rs:1019-1035\`):
+    /// the walkthrough copy plus the \`Start setup again…\` button
+    /// that resets the completion flag (\`replay_onboarding\`).
+    fn render_setup_wizard_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.card(cx, "Setup Wizard", "Replay the first-run walkthrough")
+            .debug_selector(|| SETUP_WIZARD_CARD_SELECTOR.to_string())
+            .child(
+                div()
+                    .text_size(TEXT_LABEL)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "Walk through setup again to reinstall models or change your \
+                         preferences. The wizard waits until every required model is \
+                         downloaded before you continue.",
+                    ),
+            )
+            .child(
+                div().flex().child(
+                    Button::new(SETUP_WIZARD_BUTTON_SELECTOR)
+                        .label("Start setup again\u{2026}")
+                        .debug_selector(|| SETUP_WIZARD_BUTTON_SELECTOR.to_string())
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            this.replay_onboarding(cx);
+                        })),
+                ),
             )
     }
 
@@ -1540,6 +1626,82 @@ mod tests {
             Modifiers::default(),
         );
         assert_eq!(stored(vcx, &settings).aurora_color, dragged);
+
+        restore_store(vcx, &settings, original);
+    }
+
+    /// ST-13: the Setup Wizard card's module-level search hook
+    /// covers Iced's `matches_any` keywords, so the card stays
+    /// reachable from global search.
+    #[test]
+    fn setup_wizard_extra_search_covers_legacy_keywords() {
+        for query in ["onboarding", "setup", "wizard", "replay", "general", "Wizard"] {
+            assert!(extra_search_matches(query), "{query} must find the card");
+        }
+        assert!(extra_search_matches("   "), "a blank query matches everything");
+        assert!(!extra_search_matches("ocr"));
+    }
+
+    /// ST-13: the Setup Wizard card returns to General, follows
+    /// the legacy search keywords, and its button resets the
+    /// stored completion flag and asks the owner to replay.
+    #[gpui_kit::test]
+    fn setup_wizard_card_resets_completion_and_requests_replay(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let original = easyscanlate_settings::get(|s| s.clone());
+        let mut sample = sample_settings();
+        sample.onboarding_completed = true;
+        sample.onboarding_version = easyscanlate_settings::CURRENT_ONBOARDING_VERSION;
+        let (settings, tab, vcx) = setup(cx, sample);
+
+        let replays = Rc::new(Cell::new(0usize));
+        let counter = replays.clone();
+        let _subscription = vcx.update(|_window, cx| {
+            cx.subscribe(&tab, move |_, _event: &GeneralTabEvent, _| {
+                counter.set(counter.get() + 1);
+            })
+        });
+
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds(SETUP_WIZARD_CARD_SELECTOR).is_some(),
+            "the Setup Wizard card draws on General"
+        );
+
+        // Legacy matches_any keywords keep the card searchable;
+        // an unrelated query filters it out.
+        tab.update(vcx, |tab, _cx| {
+            tab.set_search_filter(Some("wizard".to_string()));
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            vcx.debug_bounds(SETUP_WIZARD_CARD_SELECTOR).is_some(),
+            "the card matches its legacy search keywords"
+        );
+        tab.update(vcx, |tab, _cx| {
+            tab.set_search_filter(Some("ocr".to_string()));
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(vcx.debug_bounds(SETUP_WIZARD_CARD_SELECTOR).is_none());
+
+        tab.update(vcx, |tab, _cx| tab.set_search_filter(None));
+        vcx.update(|window, cx| window.render_frame(cx));
+        let bounds = vcx
+            .debug_bounds(SETUP_WIZARD_BUTTON_SELECTOR)
+            .expect("Start setup again is drawn");
+        vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let stored = stored(vcx, &settings);
+        assert!(!stored.onboarding_completed, "the card resets the completion flag");
+        assert_eq!(
+            stored.onboarding_version, 0,
+            "legacy reset_onboarding clears the stored version"
+        );
+        assert_eq!(replays.get(), 1, "the owner is asked to replay exactly once");
 
         restore_store(vcx, &settings, original);
     }
