@@ -1859,8 +1859,8 @@ fn rounded_gradient_background_is_not_a_flat_midpoint() {
         // Un-swap BGRA readback into paint order (diagnostics only).
         [p[2], p[1], p[0]]
     };
-    // Device 110/390 = logical 55/195: band interiors at t = 0.15
-    // and 0.85, clear of the 8.33px (logical) band boundaries.
+    // Device 110/390 = logical 55/195: t = 0.15 and 0.85 along
+    // the left-to-right ramp (the native gradient shader).
     let left = sample(110, 250);
     let right = sample(390, 250);
     let corner = sample(54, 54);
@@ -1894,6 +1894,464 @@ fn rounded_gradient_background_is_not_a_flat_midpoint() {
 fn rounded_gradient_background_is_not_a_flat_midpoint() {
     // Headless pixel capture needs the Linux WGPU renderer (see
     // above); the clipped-band geometry itself is asserted
+    // cross-platform in viewer::text's unit suite.
+}
+
+/// Acceptance (VW-18 visual gate): an entry whose text is
+/// empty or whitespace-only still paints its background box.
+/// Iced filled the box before shaping; the old port keyed the
+/// whole placement (background included) on non-empty shaped
+/// text, so these entries vanished. Both entries use the
+/// swap-invariant green fill, and the first one keeps its
+/// rounded corner cut (the pixel just inside the box corner
+/// stays on the page raster).
+///
+/// Pixel capture needs a real headless renderer (Linux
+/// WGPU), as in the gates above.
+#[cfg(target_os = "linux")]
+#[test]
+fn empty_text_overlay_still_paints_its_background() {
+    use gpui_kit::RenderImage;
+
+    let has_renderer = matches!(
+        gpui_kit::platform::current_headless_renderer(),
+        Ok(Some(_renderer))
+    );
+    if !has_renderer {
+        eprintln!("empty text overlay screenshots skipped: no headless renderer on this runner");
+        return;
+    }
+
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
+    let mut cx = gpui_kit::HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(()),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(init_app);
+
+    let solid = |rgba: [u8; 4]| {
+        Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::from_pixel(4, 4, image::Rgba(rgba)),
+        )]))
+    };
+    let page_raster = solid([70, 70, 70, 255]);
+    let mut page = blank_page(0, 100.0, 100.0);
+    page.image = Some(Arc::clone(&page_raster));
+    page.thumb = Some(Arc::clone(&page_raster));
+    let green_bubble = |id: u64, text: &str, quad: Quad| EntryTextData {
+        id: EntryId(id),
+        text: text.to_string(),
+        quad,
+        style: EntryStyle {
+            bg_color: [0, 255, 0, 255],
+            bg_radius: 10.0,
+            ..EntryStyle::default()
+        },
+        hide_text: false,
+    };
+    page.entries = vec![
+        green_bubble(1, "", Quad::from_xyxy(10.0, 10.0, 90.0, 45.0)),
+        green_bubble(2, "   ", Quad::from_xyxy(10.0, 55.0, 90.0, 90.0)),
+    ];
+    let pages = Rc::new(vec![page]);
+    let state = cx.update(|app| app.new(|_| ViewerState::new()));
+    let window = cx
+        .open_window(size(px(260.0), px(300.0)), move |_window, app| {
+            app.new(|_| ViewerChromeHost {
+                pages,
+                state,
+                mode: ManualToolMode::None,
+                spans: Rc::new(Vec::new()),
+                selected: None,
+            })
+        })
+        .expect("headless viewer window opens");
+    let any_window: gpui_kit::AnyWindowHandle = window.into();
+    cx.update_window(any_window, |_, window, app| {
+        window.render_frame(app);
+    })
+    .expect("frame renders");
+    let shot = cx
+        .capture_screenshot(any_window)
+        .expect("screenshot captures with a renderer");
+
+    // Pages fill the 250 px content column at scale 2.5, so the
+    // first box (image y 10..45) maps to device y 50..225 and
+    // the second (55..90) to 275..450; x is 50..450 for both.
+    let sample = |x: u32, y: u32| -> [u8; 3] {
+        let p = shot.get_pixel(x, y);
+        [p[0], p[1], p[2]]
+    };
+    let green = |c: [u8; 3]| c[1] > 180 && c[0] < 100 && c[2] < 100;
+    let grey = |c: [u8; 3]| c.iter().all(|channel| (i32::from(*channel) - 70).abs() <= 8);
+    let empty_center = sample(250, 135);
+    let whitespace_center = sample(250, 360);
+    assert!(
+        green(empty_center),
+        "empty text paints its background box: {empty_center:?}"
+    );
+    assert!(
+        green(whitespace_center),
+        "whitespace text paints its background box: {whitespace_center:?}"
+    );
+    let corner = sample(54, 54);
+    assert!(
+        grey(corner),
+        "the empty entry keeps its rounded corner cut: {corner:?}"
+    );
+    let gap = sample(250, 250);
+    assert!(
+        grey(gap),
+        "the page raster shows between the two boxes: {gap:?}"
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn empty_text_overlay_still_paints_its_background() {
+    // Headless pixel capture needs the Linux WGPU renderer (see
+    // above); the empty placement is asserted cross-platform in
+    // viewer::text's empty_text_entry_still_places_its_background.
+}
+
+/// Acceptance (VW-18, cross-platform): empty/whitespace
+/// entries emit their background as native PaintQuads: a
+/// solid quad carrying the entry's corner radius, and a
+/// linear-gradient Background for the gradient entry rather
+/// than a solid colour or clipped path bands. The quad bounds
+/// also prove the empty entry got a placement at all (no
+/// placement, no background).
+#[gpui_kit::test]
+fn empty_and_gradient_overlays_paint_native_background_quads(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::{Hsla, Rgba, ScaledPixels};
+
+    cx.update(init_app);
+    let mut page = blank_page(0, 100.0, 200.0);
+    page.entries = vec![
+        EntryTextData {
+            id: EntryId(1),
+            text: String::new(),
+            quad: Quad::from_xyxy(10.0, 10.0, 90.0, 45.0),
+            style: EntryStyle {
+                bg_color: [0, 255, 0, 255],
+                bg_radius: 10.0,
+                ..EntryStyle::default()
+            },
+            hide_text: false,
+        },
+        EntryTextData {
+            id: EntryId(2),
+            text: "   ".to_string(),
+            quad: Quad::from_xyxy(10.0, 55.0, 90.0, 90.0),
+            style: EntryStyle {
+                bg_gradient: true,
+                bg_gradient_a: [255, 0, 0, 255],
+                bg_gradient_b: [0, 0, 255, 255],
+                bg_gradient_angle: 90.0,
+                bg_radius: 4.0,
+                ..EntryStyle::default()
+            },
+            hide_text: false,
+        },
+    ];
+    let pages = Rc::new(vec![page]);
+    let state = cx.new(|_| ViewerState::new());
+    let (_host, vcx) = cx.add_window_view(move |_window, _cx| ViewerChromeHost {
+        pages,
+        state,
+        mode: ManualToolMode::None,
+        spans: Rc::new(Vec::new()),
+        selected: None,
+    });
+    vcx.update(|window, cx| window.render_frame(cx));
+
+    // The 100 px page fills the 250 px content column at tile
+    // scale 2.5; the window scale factor (2 in the test
+    // platform) makes the painted quads device-space.
+    let quads = vcx.update(|window, _cx| window.painted_quads());
+    let green = Hsla::from(Rgba {
+        r: 0.0,
+        g: 1.0,
+        b: 0.0,
+        a: 1.0,
+    });
+    let solid = quads
+        .iter()
+        .find(|quad| quad.background.as_solid() == Some(green))
+        .expect("the empty entry paints a solid background quad");
+    assert_eq!(
+        solid.corner_radii.top_left.as_f32(),
+        50.0,
+        "10 image px radius at 2.5 tile x 2 window scale"
+    );
+    assert_eq!(solid.corner_radii.bottom_right.as_f32(), 50.0);
+    let expected = |y: f32| gpui_kit::Bounds {
+        origin: point(ScaledPixels(50.0), ScaledPixels(y)),
+        size: size(ScaledPixels(400.0), ScaledPixels(175.0)),
+    };
+    assert_eq!(solid.bounds, expected(50.0), "the empty entry's box");
+
+    let gradient = quads
+        .iter()
+        .find(|quad| !quad.background.is_transparent() && quad.background.as_solid().is_none())
+        .expect("the gradient entry paints a linear-gradient background");
+    assert_eq!(
+        gradient.corner_radii.top_left.as_f32(),
+        20.0,
+        "4 image px radius at 2.5 tile x 2 window scale"
+    );
+    assert_eq!(gradient.bounds, expected(275.0), "the whitespace entry's box");
+}
+
+/// Acceptance (VW-18 visual gate): an upright background
+/// gradient is the GPU linear-gradient shader, not 24 flat
+/// bands. A red->blue left-to-right ramp across a 200 device
+/// px bubble must step at most a few channel levels per pixel;
+/// the old 24-band fill stepped ~21 levels at every band edge.
+/// Channel order stays unasserted (the step of R-B is
+/// swap-invariant).
+///
+/// Pixel capture needs a real headless renderer (Linux
+/// WGPU), as in the gates above.
+#[cfg(target_os = "linux")]
+#[test]
+fn background_gradient_is_smooth_not_banded() {
+    use gpui_kit::RenderImage;
+
+    let has_renderer = matches!(
+        gpui_kit::platform::current_headless_renderer(),
+        Ok(Some(_renderer))
+    );
+    if !has_renderer {
+        eprintln!("background gradient screenshots skipped: no headless renderer on this runner");
+        return;
+    }
+
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
+    let mut cx = gpui_kit::HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(()),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(init_app);
+
+    let raster = Arc::new(RenderImage::new(vec![image::Frame::new(
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([70, 70, 70, 255])),
+    )]));
+    let mut page = blank_page(0, 100.0, 100.0);
+    page.image = Some(Arc::clone(&raster));
+    page.thumb = Some(Arc::clone(&raster));
+    page.entries = vec![EntryTextData {
+        id: EntryId(1),
+        // Empty text still places the box (VW-18); the gradient
+        // itself is the assertion here.
+        text: String::new(),
+        quad: Quad::from_xyxy(10.0, 10.0, 90.0, 90.0),
+        style: EntryStyle {
+            bg_radius: 0.0,
+            bg_gradient: true,
+            bg_gradient_a: [255, 0, 0, 255],
+            bg_gradient_b: [0, 0, 255, 255],
+            bg_gradient_angle: 90.0,
+            ..EntryStyle::default()
+        },
+        hide_text: false,
+    }];
+    let pages = Rc::new(vec![page]);
+    let state = cx.update(|app| app.new(|_| ViewerState::new()));
+    let window = cx
+        .open_window(size(px(260.0), px(300.0)), move |_window, app| {
+            app.new(|_| ViewerChromeHost {
+                pages,
+                state,
+                mode: ManualToolMode::None,
+                spans: Rc::new(Vec::new()),
+                selected: None,
+            })
+        })
+        .expect("headless viewer window opens");
+    let any_window: gpui_kit::AnyWindowHandle = window.into();
+    cx.update_window(any_window, |_, window, app| {
+        window.render_frame(app);
+    })
+    .expect("frame renders");
+    let shot = cx
+        .capture_screenshot(any_window)
+        .expect("screenshot captures with a renderer");
+
+    // Device x 50..450 is the 80 image-px box at scale 2.5/2;
+    // stay clear of the 2 px edge AA and walk the ramp.
+    let y = 250;
+    let side = |x: u32| -> i32 {
+        let p = shot.get_pixel(x, y);
+        i32::from(p[0]) - i32::from(p[2])
+    };
+    let mut max_step = 0_i32;
+    let mut previous = side(60);
+    for x in 61..440 {
+        let current = side(x);
+        max_step = max_step.max((current - previous).abs());
+        previous = current;
+    }
+    let swing = (side(60) - side(439)).abs();
+    assert!(
+        swing > 300,
+        "the ramp spans the stops ({swing} R/B levels)"
+    );
+    assert!(
+        max_step <= 8,
+        "the gradient is a continuous ramp, not 24 hard bands (max adjacent step {max_step})"
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn background_gradient_is_smooth_not_banded() {
+    // Headless pixel capture needs the Linux WGPU renderer (see
+    // above); the native-gradient branch is selected cross-platform
+    // in viewer::text's is_axis_aligned unit suite.
+}
+
+/// Acceptance (VW-18 visual gate): the text gradient is
+/// sampled over the shaped text block, not the entry box. A
+/// 14 px glyph centred in a 180 image-px-tall box must still
+/// show the full red->blue ramp across its own ink; sampling
+/// the box compressed the glyph's 16.8 px block into the
+/// middle ~9% of the ramp (near-purple everywhere), so every
+/// ink pixel failed the dominance check. Channel order stays
+/// unasserted.
+///
+/// Pixel capture needs a real headless renderer (Linux
+/// WGPU), as in the gates above.
+#[cfg(target_os = "linux")]
+#[test]
+fn text_gradient_spans_the_shaped_block_in_a_tall_box() {
+    use gpui_kit::RenderImage;
+
+    let has_renderer = matches!(
+        gpui_kit::platform::current_headless_renderer(),
+        Ok(Some(_renderer))
+    );
+    if !has_renderer {
+        eprintln!("text block gradient screenshots skipped: no headless renderer on this runner");
+        return;
+    }
+
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
+    let mut cx = gpui_kit::HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(()),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(init_app);
+
+    let raster = Arc::new(RenderImage::new(vec![image::Frame::new(
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([70, 70, 70, 255])),
+    )]));
+    let mut page = blank_page(0, 100.0, 200.0);
+    page.image = Some(Arc::clone(&raster));
+    page.thumb = Some(Arc::clone(&raster));
+    page.entries = vec![EntryTextData {
+        id: EntryId(1),
+        text: "H".to_string(),
+        quad: Quad::from_xyxy(10.0, 10.0, 90.0, 190.0),
+        style: EntryStyle {
+            auto_size: false,
+            font_size: 14.0,
+            line_height: 1.2,
+            text_align: easyscanlate_model::TextAlign::Center,
+            bg_color: [0, 0, 0, 0],
+            text_gradient: true,
+            gradient_a: [255, 0, 0, 255],
+            gradient_b: [0, 0, 255, 255],
+            gradient_angle: 180.0,
+            ..EntryStyle::default()
+        },
+        hide_text: false,
+    }];
+    let pages = Rc::new(vec![page]);
+    let state = cx.update(|app| app.new(|_| ViewerState::new()));
+    let window = cx
+        .open_window(size(px(260.0), px(300.0)), move |_window, app| {
+            app.new(|_| ViewerChromeHost {
+                pages,
+                state,
+                mode: ManualToolMode::None,
+                spans: Rc::new(Vec::new()),
+                selected: None,
+            })
+        })
+        .expect("headless viewer window opens");
+    let any_window: gpui_kit::AnyWindowHandle = window.into();
+    cx.update_window(any_window, |_, window, app| {
+        window.render_frame(app);
+    })
+    .expect("frame renders");
+    let shot = cx
+        .capture_screenshot(any_window)
+        .expect("screenshot captures with a renderer");
+
+    // The 100x200 page is 250x500 logical at scale 2.5; the
+    // 16.8 image-px line block is 42 logical (84 device) px,
+    // centred at image y 100 (device y 500). Grey raster has
+    // R=B, so a strong |R-B| marks gradient ink.
+    let mut rows: Vec<(u32, u32)> = Vec::new();
+    for y in 430..580 {
+        let mut first = 0_u32;
+        let mut second = 0_u32;
+        for x in 60..440 {
+            let p = shot.get_pixel(x, y);
+            let side = i32::from(p[0]) - i32::from(p[2]);
+            if side.abs() > 60 {
+                if side > 0 {
+                    first += 1;
+                } else {
+                    second += 1;
+                }
+            }
+        }
+        if first + second >= 3 {
+            rows.push((first, second));
+        }
+    }
+    assert!(
+        rows.len() > 30,
+        "the small glyph paints gradient ink rows ({} rows)",
+        rows.len()
+    );
+    let band = (rows.len() / 4).max(1);
+    let sum = |slice: &[(u32, u32)]| -> (u32, u32) {
+        slice
+            .iter()
+            .fold((0_u32, 0_u32), |(a, b), (first, second)| {
+                (a + first, b + second)
+            })
+    };
+    let (top_first, top_second) = sum(&rows[..band]);
+    let (bottom_first, bottom_second) = sum(&rows[rows.len() - band..]);
+    assert!(
+        top_first.max(top_second) > 50,
+        "top ink rows carry the first stop: {top_first}/{top_second}"
+    );
+    assert!(
+        bottom_first.max(bottom_second) > 50,
+        "bottom ink rows carry the second stop: {bottom_first}/{bottom_second}"
+    );
+    assert!(
+        top_first > top_second && bottom_second > bottom_first,
+        "the block-width ramp flips inside the small glyph: top {top_first}/{top_second}, \
+         bottom {bottom_first}/{bottom_second}"
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn text_gradient_spans_the_shaped_block_in_a_tall_box() {
+    // Headless pixel capture needs the Linux WGPU renderer (see
+    // above); text_block_rect and the sampled cells are asserted
     // cross-platform in viewer::text's unit suite.
 }
 
