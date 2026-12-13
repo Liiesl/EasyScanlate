@@ -650,9 +650,10 @@ impl ViewerPanel {
     }
 
     /// An entry-toolbar or context-menu intent
-    /// (#146): report it to the editor, which owns
-    /// the model effect (the mode-pill pattern). The
-    /// caller restores viewer focus after reporting.
+    /// (#146, VW-06 Revert): report it to the editor,
+    /// which owns the model effect (the mode-pill
+    /// pattern). The caller restores viewer focus
+    /// after reporting.
     fn request_entry_action(
         &mut self,
         button: EntryToolbarButton,
@@ -682,9 +683,10 @@ pub(crate) enum ViewerPanelEvent {
     ManualCancelRequested,
     /// The floating entry toolbar requested an
     /// action on an entry (#146). The editor applies
-    /// Delete here; Rename is handled panel-side
-    /// (the #145 inline session), kept in the match
-    /// so the intent vocabulary stays exhaustive.
+    /// Delete and Revert here; Rename is handled
+    /// panel-side (the #145 inline session), kept in
+    /// the match so the intent vocabulary stays
+    /// exhaustive.
     EntryActionRequested {
         button: EntryToolbarButton,
         id: EntryId,
@@ -1070,6 +1072,10 @@ impl Render for ViewerPanel {
                 px(ENTRY_TOOLBAR_HEIGHT_REM * rem),
             );
             let origin = toolbar_placement(entry_bounds, viewport.size, bar_size);
+            // Revert (VW-06): the legacy canvas chip appeared only
+            // while a transform override existed; the bar mirrors
+            // that gate through the project's view-quad check.
+            let show_revert = self.model.read(cx).project().has_view_quad(entry_id);
             let panel = cx.entity();
             let focus_handle = self.focus_handle.clone();
             card = card.child(
@@ -1078,25 +1084,28 @@ impl Render for ViewerPanel {
                     .left(origin.x)
                     .top(origin.y)
                     .child(
-                        EntryToolbar::new(entry_id).on_action(move |button, window, cx| {
-                            match button {
-                                // Rename opens the inline editor
-                                // (#145): the session takes focus
-                                // and its close path restores the
-                                // viewer handle, so no restore here.
-                                EntryToolbarButton::Rename => {
-                                    panel.update(cx, |this, cx| {
-                                        this.start_inline_edit(entry_id, window, cx);
-                                    });
+                        EntryToolbar::new(entry_id)
+                            .show_revert(show_revert)
+                            .on_action(move |button, window, cx| {
+                                match button {
+                                    // Rename opens the inline editor
+                                    // (#145): the session takes focus
+                                    // and its close path restores the
+                                    // viewer handle, so no restore here.
+                                    EntryToolbarButton::Rename => {
+                                        panel.update(cx, |this, cx| {
+                                            this.start_inline_edit(entry_id, window, cx);
+                                        });
+                                    }
+                                    EntryToolbarButton::Delete
+                                    | EntryToolbarButton::Revert => {
+                                        panel.update(cx, |this, cx| {
+                                            this.request_entry_action(button, entry_id, cx);
+                                        });
+                                        restore_focus(&focus_handle, window, cx);
+                                    }
                                 }
-                                EntryToolbarButton::Delete => {
-                                    panel.update(cx, |this, cx| {
-                                        this.request_entry_action(button, entry_id, cx);
-                                    });
-                                    restore_focus(&focus_handle, window, cx);
-                                }
-                            }
-                        }),
+                            }),
                     ),
             );
         }
@@ -1665,6 +1674,13 @@ fn subscribe_viewer_mode(
                         {
                             this.set_selected_entry(None, cx);
                         }
+                    }
+                    // Revert (VW-06): the model drops the view-quad
+                    // override and emits EntryMoved, the same path
+                    // the RevertTransform command takes.
+                    EntryToolbarButton::Revert => {
+                        this.model()
+                            .update(cx, |model, cx| model.revert_transform(id, cx));
                     }
                     EntryToolbarButton::Rename => {
                         let resolved = this
@@ -6432,6 +6448,57 @@ mod tests {
             assert_eq!(editor.results_panel().read(cx).selected_entry(), None);
             assert_eq!(editor.styling_panel().read(cx).bound_entry(), None);
         });
+    }
+
+    /// Acceptance (VW-06): the entry toolbar's Revert action
+    /// restores the OCR shape at the current position, the
+    /// effect the legacy on-canvas chip had (the right-click
+    /// menu keeps the same intent for keyboard users).
+    #[gpui_kit::test]
+    fn entry_toolbar_revert_restores_the_ocr_quad(cx: &mut TestAppContext) {
+        use easyscanlate_model::Quad;
+
+        use crate::features::project::viewer::toolbar::EntryToolbarButton;
+
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let fake = model.update(cx, |model, cx| populate_fake_project(model, cx));
+        let (editor, vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        let id = fake.entry_ids[1];
+        let ocr = model.read_with(vcx, |model, _cx| {
+            model.project().entry(id).expect("fake entry exists").quad
+        });
+        let [x0, y0, x1, y1] = ocr.bounds();
+        // A transform override that keeps the TL corner: revert
+        // rebuilds the OCR shape there, so the result equals the
+        // original quad exactly.
+        let resized = Quad::from_xyxy(x0, y0, x1 + 30.0, y1 + 20.0);
+        model.update(vcx, |model, cx| model.set_view_quad(id, resized, cx));
+        assert!(model.read_with(vcx, |model, _cx| model.project().has_view_quad(id)));
+
+        // The viewer panel reports the bar's Revert intent to
+        // the editor, which owns the model effect.
+        let viewer_panel = editor.read_with(vcx, |editor, _cx| editor.viewer_panel().clone());
+        viewer_panel.update(vcx, |_panel, cx| {
+            cx.emit(ViewerPanelEvent::EntryActionRequested {
+                button: EntryToolbarButton::Revert,
+                id,
+            });
+        });
+        vcx.run_until_parked();
+
+        let reverted = model.read_with(vcx, |model, _cx| {
+            model
+                .project()
+                .entry(id)
+                .expect("Revert keeps the entry")
+                .quad
+        });
+        assert_eq!(reverted, ocr, "Revert restores the OCR shape in place");
     }
 
     /// Acceptance (#310): a manual export whose every page fails

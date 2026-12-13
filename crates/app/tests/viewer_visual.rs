@@ -2293,3 +2293,182 @@ fn quick_actions_paint_current_pane_only() {
     // above); the geometry, visibility and menu anchor are asserted
     // cross-platform in the interaction gates above.
 }
+
+/// Acceptance (VW-06 visual gate): the selected-entry outline
+/// strokes the entry's rounded background path at the legacy 2px
+/// width, under the glyphs (the text layer paints background ->
+/// outline -> text), and every decoration disappears while the
+/// inline editor hides the entry: no handle centres, no accent
+/// frame, no outline. Iced drew the 2px rounded stroke with the
+/// entry box and returned from draw_selection_decorations for
+/// hide_text; the pre-fix GPUI painted a sharp 1px quad over the
+/// text and kept the eight handles during editing. Pixel capture
+/// needs a real headless renderer (Linux WGPU), as in the gates
+/// above.
+#[cfg(target_os = "linux")]
+#[test]
+fn selection_outline_is_rounded_two_px_and_hides_with_editing() {
+    use gpui_kit::RenderImage;
+
+    let has_renderer = matches!(
+        gpui_kit::platform::current_headless_renderer(),
+        Ok(Some(_renderer))
+    );
+    if !has_renderer {
+        eprintln!("selection chrome screenshots skipped: no headless renderer on this runner");
+        return;
+    }
+
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
+    let mut cx = gpui_kit::HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(()),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(init_app);
+
+    // Pure green brand accent (R/B-swap invariant), like the
+    // VW-03 gate; the page is a flat mid grey.
+    let primary: gpui_kit::Hsla = gpui_kit::Rgba {
+        r: 0.0,
+        g: 1.0,
+        b: 0.0,
+        a: 1.0,
+    }
+    .into();
+    cx.update(|app| {
+        gpui_kit::component::Theme::update(app, |theme| {
+            theme.primary = primary;
+        });
+    });
+    let page_raster = Arc::new(RenderImage::new(vec![image::Frame::new(
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([70, 70, 70, 255])),
+    )]));
+
+    let page = |hide_text: bool| {
+        let mut page = blank_page(0, 100.0, 100.0);
+        page.image = Some(Arc::clone(&page_raster));
+        page.thumb = Some(Arc::clone(&page_raster));
+        page.entries = vec![EntryTextData {
+            id: EntryId(1),
+            text: "A".to_string(),
+            quad: Quad::from_xyxy(10.0, 10.0, 90.0, 90.0),
+            style: EntryStyle {
+                auto_size: false,
+                font_size: 14.0,
+                text_align: easyscanlate_model::TextAlign::Center,
+                bg_radius: 12.0,
+                ..EntryStyle::default()
+            },
+            hide_text,
+        }];
+        page
+    };
+
+    let mut capture = |cx: &mut gpui_kit::HeadlessAppContext,
+                       hide_text: bool|
+     -> image::RgbaImage {
+        let pages = Rc::new(vec![page(hide_text)]);
+        let state = cx.update(|app| app.new(|_| ViewerState::new()));
+        let window = cx
+            .open_window(size(px(260.0), px(300.0)), move |_window, app| {
+                app.new(|_| ViewerChromeHost {
+                    pages,
+                    state,
+                    mode: ManualToolMode::None,
+                    spans: Rc::new(Vec::new()),
+                    selected: Some(EntryId(1)),
+                })
+            })
+            .expect("headless viewer window opens");
+        let any_window: gpui_kit::AnyWindowHandle = window.into();
+        cx.update_window(any_window, |_, window, app| {
+            window.render_frame(app);
+        })
+        .expect("frame renders");
+        cx.capture_screenshot(any_window)
+            .expect("screenshot captures with a renderer")
+    };
+
+    let selected = capture(&mut cx, false);
+    let editing = capture(&mut cx, true);
+
+    // The 250px content column scales the 100px page 2.5x, so the
+    // 10..90 image quad maps to logical 25..225 (device 50..450
+    // at the 2x headless scale factor).
+    let sample = |img: &image::RgbaImage, x: u32, y: u32| -> [u8; 3] {
+        let p = img.get_pixel(x, y);
+        // Un-swap BGRA readback into paint order (diagnostics only).
+        [p[2], p[1], p[0]]
+    };
+    let brand_green = |c: [u8; 3]| {
+        i32::from(c[1]) > 200 && i32::from(c[0]) < 80 && i32::from(c[2]) < 80
+    };
+    let white = |c: [u8; 3]| c.iter().all(|channel| *channel > 230);
+    let page_grey = |c: [u8; 3]| c.iter().all(|channel| (i32::from(*channel) - 70).abs() <= 8);
+
+    // Straight bottom edge: a 2px centered stroke spans logical
+    // 224..226 (device 448..452), so both 449 and 451 are accent.
+    // The pre-fix 1px stroke reached only device 450.
+    for y in [449u32, 451] {
+        let edge = sample(&selected, 300, y);
+        assert!(
+            brand_green(edge),
+            "outline is the legacy 2px stroke at device y {y}: {edge:?}"
+        );
+    }
+    let outside = sample(&selected, 300, 455);
+    assert!(
+        page_grey(outside),
+        "the stroke stops after 2 logical px: {outside:?}"
+    );
+
+    // Rounded corner: the 12 image-px radius is 30 logical px at
+    // this zoom, so the background path's NW arc passes through
+    // device ~(68,68) - outside the 8px handle square - while the
+    // pre-fix sharp quad would leave the point page grey.
+    let arc = sample(&selected, 68, 68);
+    assert!(
+        brand_green(arc),
+        "the outline follows the rounded background path: {arc:?}"
+    );
+    // Just past the arc the page raster shows through, so the
+    // stroke is a path, not a filled box.
+    let outside_arc = sample(&selected, 62, 62);
+    assert!(
+        page_grey(outside_arc),
+        "the rounded corner cut keeps the page raster: {outside_arc:?}"
+    );
+
+    // Handles: the NW square is brand-accent framed with the legacy
+    // white centre (VW-03), while the entry is idle. Device 43 is
+    // the frame's outer column, clear of the white background box.
+    let handle_frame = sample(&selected, 43, 50);
+    assert!(
+        brand_green(handle_frame),
+        "idle selection paints the accent handle frame: {handle_frame:?}"
+    );
+    let handle = sample(&selected, 50, 50);
+    assert!(white(handle), "idle selection paints the white handle: {handle:?}");
+
+    // Inline editing: the canvas hides the outline and every
+    // decoration (legacy hide_text early return).
+    let green_pixels = editing
+        .pixels()
+        .filter(|p| brand_green([p[2], p[1], p[0]]))
+        .count();
+    assert_eq!(green_pixels, 0, "no selection chrome while inline-editing");
+    let hidden_handle = sample(&editing, 43, 50);
+    assert!(
+        page_grey(hidden_handle),
+        "no handle frame while inline-editing: {hidden_handle:?}"
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn selection_outline_is_rounded_two_px_and_hides_with_editing() {
+    // Headless pixel capture needs the Linux WGPU renderer (see
+    // above); the visibility predicate is asserted cross-platform
+    // in element.rs's unit gate.
+}
