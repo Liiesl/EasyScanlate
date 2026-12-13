@@ -605,8 +605,10 @@ mod tests {
 
     use easyscanlate_model::EntryId;
     use gpui_kit::component::ActiveTheme as _;
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        Context, IntoElement, Render, TestAppContext, VisualTestContext, Window, div, px,
+        Context, IntoElement, Render, Styled as _, TestAppContext, VisualTestContext, Window,
+        div, px,
     };
 
     use super::{
@@ -766,7 +768,7 @@ mod tests {
             "the label gap tracks the rem zoom: {zoomed}"
         );
 
-        let (label, muted, bright) = cx.update(|_window, cx| {
+        let (label, muted, bright) = cx.update(|cx| {
             let theme = cx.theme();
             (
                 profile_label_color(theme),
