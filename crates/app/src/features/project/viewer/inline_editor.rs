@@ -189,15 +189,14 @@ mod tests {
     use gpui_kit::component::input::TextareaState;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Bounds, Entity, Focusable as _, TestAppContext, VisualTestContext, point,
-        px, size,
+        AppContext as _, Bounds, Entity, Focusable as _, Modifiers, MouseButton, MouseDownEvent,
+        TestAppContext, VisualTestContext, point, px, size,
     };
 
     use super::{editing_rect, inline_editor_selector};
     use crate::bootstrap::init_app;
     use crate::features::project::editor_view::ViewerPanel;
     use crate::features::project::model::ProjectModel;
-    use crate::features::project::viewer::input::ViewerEvent;
     use crate::features::project::viewer::text::EntryTextData;
     use crate::features::project::viewer::{CompareConfig, PageView};
 
@@ -532,15 +531,16 @@ mod tests {
         assert!(panel_focused, "focus restored to the viewer panel");
     }
 
-    /// Acceptance (visual): a double-click EntryClicked
-    /// (platform click_count 2; the pure input tests pin
-    /// click_count propagation from real mouse presses)
+    /// Acceptance (visual, VW-08): a real entry double-click
+    /// (the platform reports click_count 2 on the second
+    /// press; entry presses go through the move/resize
+    /// machine, whose click outcome carries the count)
     /// opens the overlay through the ProjectEditor
     /// subscription (plan 7.4), and Escape cancels
     /// without touching the model, restoring focus to
     /// the viewer panel.
     #[gpui_kit::test]
-    fn double_click_event_opens_and_escape_cancels(cx: &mut TestAppContext) {
+    fn double_click_opens_and_escape_cancels(cx: &mut TestAppContext) {
         let (model, id) = model_with_entry(cx);
         cx.update(init_app);
         let (editor, mut vcx) = cx.add_window_view(|window, cx| {
@@ -552,16 +552,40 @@ mod tests {
         let viewer_panel =
             vcx.update(|_window, cx| editor.update(cx, |editor, _cx| editor.viewer_panel().clone()));
         let viewer_state = viewer_state_of(vcx, &viewer_panel);
-        vcx.update(|_window, cx| {
-            viewer_state.update(cx, |_state, cx| {
-                cx.emit(ViewerEvent::EntryClicked {
-                    page_index: 0,
-                    id,
-                    click_count: 2,
-                });
-            });
+        let viewport = viewer_state
+            .read_with(vcx, |state, _cx| state.viewport_bounds())
+            .expect("prepaint published viewport bounds");
+        // The entry quad is 20..120 x 40..80 on the 200px
+        // page; VW-02 flush layout maps it through content
+        // width (viewport minus the 10px scrollbar gutter).
+        let scale = (f32::from(viewport.size.width) - 10.0) / 200.0;
+        let centre = point(
+            viewport.origin.x + px(70.0 * scale),
+            viewport.origin.y + px(60.0 * scale),
+        );
+
+        // First press: a normal single click selects but
+        // must not open the editor.
+        vcx.simulate_mouse_down(centre, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(centre, MouseButton::Left, Modifiers::default());
+        draw(vcx);
+        assert_eq!(
+            editing(vcx, &viewer_panel),
+            None,
+            "a single click only selects"
+        );
+
+        // Second press: the platform reports click_count 2
+        // and the move/resize click outcome forwards it to
+        // the editor's inline-edit subscriber.
+        vcx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: centre,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
         });
-        vcx.run_until_parked();
+        vcx.simulate_mouse_up(centre, MouseButton::Left, Modifiers::default());
         draw(vcx);
         draw(vcx);
 

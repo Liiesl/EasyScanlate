@@ -95,8 +95,8 @@ use super::hit_test::{
     EntryHitRegion, ResizeHandle, handle_anchors, handle_rect, resolve_entry_region,
 };
 use super::input::{
-    HitContext, HitRegion, ScrollDragGeometry, SelectedHit, cursor_for_region, resolve_hit,
-    wheel_scroll_delta,
+    HitContext, HitRegion, ScrollDragGeometry, SelectedHit, ViewerEvent, cursor_for_region,
+    resolve_hit, wheel_scroll_delta,
 };
 use super::interaction::manual::ManualEvent;
 use super::handles::{
@@ -104,7 +104,7 @@ use super::handles::{
     hit_rotate_handle,
     paint_gradient_handles, paint_rotate_handle, resolve_gradient_handles, rotate_handle,
 };
-use super::interaction::move_resize::MoveResizeSeed;
+use super::interaction::move_resize::{MoveResizeOutcome, MoveResizeSeed};
 use super::interaction::transform::{HandleTransform, TransformSeed, handle_transform};
 use super::selection;
 use super::marquee::{ManualSpan, MarqueeTile};
@@ -1465,7 +1465,7 @@ impl Element for ViewerElement {
                                 .begin_resize(seed, handle, event.position),
                             None => state
                                 .move_resize_mut()
-                                .begin_move(seed, event.position),
+                                .begin_move(seed, event.position, event.click_count),
                         };
                     if begun {
                         return;
@@ -1649,6 +1649,24 @@ impl Element for ViewerElement {
                 // so there is no second release to consume.
                 if let Some(outcome) = state.move_resize_mut().finish() {
                     cx.emit(outcome.event());
+                    // VW-08: entry presses bypass the pointer
+                    // machine, so forward the click it would
+                    // have emitted. The count lets the editor's
+                    // inline-edit subscriber open the overlay on
+                    // the second press of a real double-click.
+                    if let MoveResizeOutcome::Click {
+                        page_index,
+                        id,
+                        click_count,
+                    } = outcome
+                        && click_count >= 2
+                    {
+                        cx.emit(ViewerEvent::EntryClicked {
+                            page_index,
+                            id,
+                            click_count,
+                        });
+                    }
                     cx.notify();
                     return;
                 }

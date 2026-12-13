@@ -1013,7 +1013,7 @@ fn canvas_snap_guide_paints_the_legacy_pink() {
     };
     cx.update(|app| {
         state.update(app, |state, _cx| {
-            assert!(state.move_resize_mut().begin_move(seed, press));
+            assert!(state.move_resize_mut().begin_move(seed, press, 1));
             assert!(
                 state.move_resize_mut().update(target, Modifiers::default()),
                 "the drag starts and snaps"

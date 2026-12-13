@@ -26,7 +26,10 @@
 //! ProjectModel::set_view_quad (the domain EntryMoved
 //! event, legacy parity for move and resize alike).
 //! A press released before the drag threshold is a
-//! click (selection), emitting no quad at all.
+//! click (selection), emitting no quad at all. The click
+//! keeps the platform press count, so a body double-click
+//! still reaches the editor's inline-edit subscriber
+//! (P8 visual VW-08).
 
 use easyscanlate_model::{EntryId, Quad};
 use gpui_kit::{Bounds, EventEmitter, Modifiers, Point, Pixels, px};
@@ -108,6 +111,9 @@ pub struct ActiveMoveResize {
     original: Quad,
     current: Quad,
     started: bool,
+    /// Platform press count from the mouse-down that started
+    /// this gesture (single click vs double-click second press).
+    click_count: usize,
     /// Canvas snap line (tile-local view x) resolved on
     /// the last move, None when not snapped (P8 VW-07).
     align_guide_x: Option<Pixels>,
@@ -171,6 +177,10 @@ pub enum MoveResizeOutcome {
     Click {
         page_index: usize,
         id: EntryId,
+        /// Platform press count (1 for a single click, 2 for
+        /// the second press of a double-click). The element
+        /// forwards the double-click to the inline editor.
+        click_count: usize,
     },
     Moved {
         page_index: usize,
@@ -188,7 +198,7 @@ pub enum MoveResizeOutcome {
 impl MoveResizeOutcome {
     pub fn event(self) -> MoveResizeEvent {
         match self {
-            Self::Click { page_index, id } => {
+            Self::Click { page_index, id, .. } => {
                 MoveResizeEvent::EntryClicked { page_index, id }
             }
             Self::Moved { page_index, id, quad } => {
@@ -546,6 +556,7 @@ impl MoveResizeInput {
         seed: MoveResizeSeed,
         kind: MoveResizeKind,
         position: Point<Pixels>,
+        click_count: usize,
     ) -> bool {
         if self.active.is_some() {
             return false;
@@ -560,16 +571,25 @@ impl MoveResizeInput {
             original: seed.quad,
             current: seed.quad,
             started: false,
+            click_count,
             align_guide_x: None,
             axis_lock: None,
         });
         true
     }
 
-    /// Entry-body press: a pending move. Ignored while
-    /// a drag is already in flight.
-    pub fn begin_move(&mut self, seed: MoveResizeSeed, position: Point<Pixels>) -> bool {
-        self.begin(seed, MoveResizeKind::Move, position)
+    /// Entry-body press: a pending move. `click_count` is
+    /// the platform press count; an unstarted release hands
+    /// it back on the click outcome so a double-click can
+    /// open the inline editor (P8 VW-08). Ignored while a
+    /// drag is already in flight.
+    pub fn begin_move(
+        &mut self,
+        seed: MoveResizeSeed,
+        position: Point<Pixels>,
+        click_count: usize,
+    ) -> bool {
+        self.begin(seed, MoveResizeKind::Move, position, click_count)
     }
 
     /// Selected-entry handle press: a pending resize
@@ -580,7 +600,11 @@ impl MoveResizeInput {
         handle: ResizeHandle,
         position: Point<Pixels>,
     ) -> bool {
-        self.begin(seed, MoveResizeKind::Resize(handle), position)
+        // Handle presses never open the editor: a double
+        // click that lands on a selected entry's handle is a
+        // resize attempt, not a text edit (legacy handle
+        // presses return before the click bookkeeping).
+        self.begin(seed, MoveResizeKind::Resize(handle), position, 1)
     }
 
     /// Drag move: crosses into started once at the
@@ -700,6 +724,7 @@ impl MoveResizeInput {
             return Some(MoveResizeOutcome::Click {
                 page_index: active.page_index,
                 id: active.id,
+                click_count: active.click_count,
             });
         }
         if active.current == active.original {
@@ -938,20 +963,21 @@ mod tests {
         assert!(!drag.update(point(px(85.0), px(70.0)), Modifiers::default()));
 
         // Click: press and release under threshold.
-        assert!(drag.begin_move(seed(quad, tile, 1000.0), point(px(85.0), px(95.0))));
+        assert!(drag.begin_move(seed(quad, tile, 1000.0), point(px(85.0), px(95.0)), 1));
         assert!(!drag.update(point(px(86.0), px(95.0)), Modifiers::default()), "1px stays pending");
         assert_eq!(
             drag.finish(),
             Some(MoveResizeOutcome::Click {
                 page_index: 0,
-                id: EntryId(7)
+                id: EntryId(7),
+                click_count: 1,
             })
         );
         assert_eq!(drag.finish(), None, "finish hands out exactly once");
 
         // Move: cross threshold, preview twice, commit
         // once at release with the final quad.
-        assert!(drag.begin_move(seed(quad, tile, 1000.0), point(px(85.0), px(95.0))));
+        assert!(drag.begin_move(seed(quad, tile, 1000.0), point(px(85.0), px(95.0)), 1));
         assert!(
             !drag.begin_resize(seed(quad, tile, 1000.0), ResizeHandle::SE, point(px(85.0), px(95.0))),
             "second press ignored mid-gesture"
@@ -996,10 +1022,44 @@ mod tests {
         );
 
         // Cancel twin: drops without an outcome.
-        assert!(drag.begin_move(seed(quad, tile, 1000.0), point(px(85.0), px(95.0))));
+        assert!(drag.begin_move(seed(quad, tile, 1000.0), point(px(85.0), px(95.0)), 1));
         assert!(drag.cancel());
         assert_eq!(drag.finish(), None);
         assert!(!drag.cancel());
+    }
+
+    /// Acceptance (VW-08): an entry-body press carries the
+    /// platform click count into its click outcome, so the
+    /// second press of a real double-click can be told apart
+    /// from the first; a handle press stays single-click
+    /// territory (legacy handle presses never start the
+    /// inline editor).
+    #[test]
+    fn click_outcome_carries_the_press_click_count() {
+        let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
+        let tile = bounds(10.0, 20.0, 500.0, 500.0);
+        let press = point(px(85.0), px(95.0));
+        let mut drag = MoveResizeInput::new();
+        assert!(drag.begin_move(seed(quad, tile, 1000.0), press, 2));
+        assert_eq!(
+            drag.finish(),
+            Some(MoveResizeOutcome::Click {
+                page_index: 0,
+                id: EntryId(7),
+                click_count: 2,
+            }),
+            "the second press of a double-click reports count 2"
+        );
+        assert!(drag.begin_resize(seed(quad, tile, 1000.0), ResizeHandle::SE, press));
+        assert_eq!(
+            drag.finish(),
+            Some(MoveResizeOutcome::Click {
+                page_index: 0,
+                id: EntryId(7),
+                click_count: 1,
+            }),
+            "a handle click never seeds the inline editor"
+        );
     }
 
     /// A started drag clamped back onto the original
@@ -1027,7 +1087,7 @@ mod tests {
         let quad = Quad::from_xyxy(100.0, 100.0, 300.0, 200.0);
         let tile = bounds(10.0, 20.0, 500.0, 500.0);
         let mut drag = MoveResizeInput::new();
-        assert!(drag.begin_move(seed(quad, tile, 1000.0), point(px(85.0), px(95.0))));
+        assert!(drag.begin_move(seed(quad, tile, 1000.0), point(px(85.0), px(95.0)), 1));
         let active: ActiveMoveResize = drag.active().expect("drag in flight");
         assert_eq!(active.page_index(), 0);
         assert_eq!(active.id(), EntryId(7));
@@ -1050,7 +1110,7 @@ mod tests {
         // (image 294 + width 200 -> right 247 of 250).
         let press = point(px(110.0), px(95.0));
         let target = point(px(207.0), px(115.0));
-        assert!(drag.begin_move(seed(quad, tile, 1000.0), press));
+        assert!(drag.begin_move(seed(quad, tile, 1000.0), press, 1));
         assert!(drag.update(target, Modifiers::default()));
         let active = drag.active().expect("drag in flight");
         // Image delta (194, 40); the 3 view px snap moves
@@ -1078,7 +1138,7 @@ mod tests {
 
         // Horizontal: +40px window x, +5px y.
         let mut drag = MoveResizeInput::new();
-        assert!(drag.begin_move(seed(quad, tile, 1000.0), press));
+        assert!(drag.begin_move(seed(quad, tile, 1000.0), press, 1));
         assert!(drag.update(point(px(150.0), px(100.0)), shift));
         let active = drag.active().expect("drag in flight");
         assert_eq!(active.current_quad().bounds(), [180.0, 100.0, 380.0, 200.0]);
@@ -1091,7 +1151,7 @@ mod tests {
 
         // Vertical: +5px window x, +40px y freezes X.
         let mut drag = MoveResizeInput::new();
-        assert!(drag.begin_move(seed(quad, tile, 1000.0), press));
+        assert!(drag.begin_move(seed(quad, tile, 1000.0), press, 1));
         assert!(drag.update(point(px(115.0), px(135.0)), shift));
         let active = drag.active().expect("drag in flight");
         assert_eq!(active.current_quad().bounds(), [100.0, 180.0, 300.0, 280.0]);
@@ -1121,7 +1181,8 @@ mod tests {
         let mut drag = MoveResizeInput::new();
         assert!(drag.begin_move(
             seed(quad, tile, 1000.0),
-            point(px(110.0), px(95.0))
+            point(px(110.0), px(95.0)),
+            1
         ));
         assert!(drag.update(point(px(207.0), px(115.0)), alt));
         let active = drag.active().expect("drag in flight");
