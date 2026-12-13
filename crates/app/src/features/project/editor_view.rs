@@ -1399,8 +1399,11 @@ fn subscribe_viewer_move_resize(
 /// Forward viewer double-clicks (#145, plan 7.4: the
 /// editor subscribes ViewerState events, like the
 /// marquee forwarding above) into the overlay edit
-/// session on the Viewer panel. Single clicks stay
-/// selection/drag territory (#141); a manual mode
+/// session on the Viewer panel. Entry presses go through
+/// the move/resize machine (#141), whose click outcome
+/// the element forwards here with the platform click
+/// count (P8 VW-08); single clicks stay
+/// selection/drag territory, and a manual mode
 /// blocks the open (legacy exclusivity, mirrored by
 /// the panel guard). Windowed because opening creates
 /// the TextareaState. Re-created whenever a dock load
@@ -4918,7 +4921,7 @@ mod tests {
         // drops it, and the release has nothing left to commit.
         vcx.update(|_window, cx| {
             viewer_state.update(cx, |state, cx| {
-                assert!(state.move_resize_mut().begin_move(seed, press));
+                assert!(state.move_resize_mut().begin_move(seed, press, 1));
                 assert!(state.move_resize_mut().update(moved, Modifiers::default()));
                 assert_ne!(
                     state.move_resize().active().map(|active| active.current_quad()),

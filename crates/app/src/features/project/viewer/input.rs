@@ -58,6 +58,10 @@ pub(crate) const DRAG_THRESHOLD: f32 = 3.0;
 /// DragEnded once on release of a started drag; a press
 /// released before starting emits EntryClicked instead
 /// for entry regions and nothing for other regions.
+/// Entry presses normally go to the move/resize machine
+/// (#141), so the element forwards that machine's click
+/// outcome here with its platform click count; the editor
+/// opens the inline editor on a count of 2 (P8 VW-08).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ViewerEvent {
     EntryClicked {
