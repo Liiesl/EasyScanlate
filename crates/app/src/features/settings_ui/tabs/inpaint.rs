@@ -95,6 +95,7 @@ use easyscanlate_settings::{AutoInpaintModel, InpaintBackend};
 use crate::settings_state::{SettingsState, SettingsStateEvent};
 
 use super::super::card::{card, plain_separator};
+use super::super::form::{field_row, helper_text};
 use super::super::navigation::SettingsTab;
 use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
@@ -659,38 +660,32 @@ impl Render for InpaintTab {
             MANUAL_CARD_SUBTITLE,
             cx,
         )
-        .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().text_size(TEXT_LABEL).child(BACKEND_LABEL))
-                    .child(
-                        Select::new(&self.backend_select)
-                            .accessibility_label(BACKEND_LABEL)
-                            .w(px(280.)),
-                    ),
-            );
-        for helper in BACKEND_HELPERS {
-            manual_card =
-                manual_card.child(div().text_size(TEXT_LABEL).text_color(muted).child(helper));
+        .child(field_row(
+            "inpaint-backend-row",
+            BACKEND_LABEL,
+            Select::new(&self.backend_select)
+                .accessibility_label(BACKEND_LABEL)
+                .w(px(280.)),
+        ));
+        for (ix, helper) in BACKEND_HELPERS.into_iter().enumerate() {
+            manual_card = manual_card.child(helper_text(
+                format!("inpaint-backend-helper-{ix}"),
+                helper,
+                cx,
+            ));
         }
         manual_card = manual_card
             .child(plain_separator())
-            .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(div().text_size(TEXT_LABEL).child(RADIUS_LABEL))
-                .child(div().w(px(140.)).child(
+            .child(field_row(
+                "inpaint-radius-row",
+                RADIUS_LABEL,
+                div().w(px(140.)).child(
                     NumberInput::new(&self.radius_input)
                         .accessibility_label(RADIUS_LABEL)
                         .disabled(!radius_applies(backend)),
-                )),
-        );
-        manual_card =
-            manual_card.child(div().text_size(TEXT_LABEL).text_color(muted).child(RADIUS_HELPER));
+                ),
+            ))
+            .child(helper_text("inpaint-radius-helper", RADIUS_HELPER, cx));
 
         let mut body = div().flex().flex_col().gap_4();
         if !searching {

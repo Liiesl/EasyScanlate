@@ -49,6 +49,7 @@ use crate::features::project::model::ProjectModel;
 use crate::features::project::project_settings::{ProjectSettings, project_title};
 
 use super::super::card::card;
+use super::super::form::{field_row, helper_text};
 use super::super::navigation::SettingsTab;
 use super::super::registry::{ControlKind, FieldDescriptor, FieldValidation};
 use crate::shell::theme::TEXT_LABEL;
@@ -587,35 +588,39 @@ impl Render for ProjectTab {
             "Group this project with others on the home screen",
             cx,
         )
-        .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .debug_selector(|| PROJECT_TAB_SERIES_SELECTOR.to_string())
-                            .child(
-                                Select::new(&self.series_select)
-                                    .placeholder(NO_SERIES_LABEL)
-                                    .accessibility_label("Series")
-                                    .w_full(),
-                            ),
-                    )
-                    .child(
-                        Button::new("settings-project-new-series")
-                            .ghost()
-                            .label("+ New series")
-                            .on_click(cx.listener(|this, _event, window, cx| {
-                                this.start_create(window, cx);
-                            })),
-                    ),
-            )
-            .child(div().text_size(TEXT_LABEL).text_color(muted).child(
-                "Saved with your project when you save.",
-            ));
+        .child(field_row(
+            "project-series-row",
+            "Series",
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .debug_selector(|| PROJECT_TAB_SERIES_SELECTOR.to_string())
+                        .child(
+                            Select::new(&self.series_select)
+                                .placeholder(NO_SERIES_LABEL)
+                                .accessibility_label("Series")
+                                .w_full(),
+                        ),
+                )
+                .child(
+                    Button::new("settings-project-new-series")
+                        .ghost()
+                        .label("+ New series")
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            this.start_create(window, cx);
+                        })),
+                ),
+        ))
+        .child(helper_text(
+            "project-series-helper",
+            "Saved with your project when you save.",
+            cx,
+        ));
         if self.creating {
             let mut create_row = div()
                 .flex()

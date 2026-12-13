@@ -143,6 +143,7 @@ use crate::settings_state::{SettingsState, SettingsStateEvent};
 use crate::shell::services::UpdaterHandle;
 
 use super::super::card::{card, plain_separator};
+use super::super::form::{field_row, helper_text};
 use super::super::navigation::SettingsTab;
 use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
@@ -1291,8 +1292,9 @@ impl AdvancedTab {
         let has_target = self.import_select.read(cx).selected_value().is_some();
         let can_import = !typed_name.trim().is_empty() || has_target;
         card = card
-            .child(div().text_size(TEXT_LABEL).child(EXPORT_PROFILE_LABEL))
-            .child(
+            .child(field_row(
+                "advanced-export-profile-row",
+                EXPORT_PROFILE_LABEL,
                 div()
                     .w_full()
                     .debug_selector(|| EXPORT_PROFILE_SELECTOR.to_string())
@@ -1302,8 +1304,12 @@ impl AdvancedTab {
                             .accessibility_label(EXPORT_PROFILE_LABEL)
                             .w_full(),
                     ),
-            )
-            .child(div().text_size(TEXT_LABEL).text_color(muted).child(description))
+            ))
+            .child(helper_text(
+                "advanced-export-profile-helper",
+                description,
+                cx,
+            ))
             .child(
                 div().flex().justify_end().child(
                     Button::new(EXPORT_TRANSLATION_SELECTOR)
@@ -1316,8 +1322,9 @@ impl AdvancedTab {
                 ),
             )
             .child(plain_separator())
-            .child(div().text_size(TEXT_LABEL).child(IMPORT_TARGET_LABEL))
-            .child(
+            .child(field_row(
+                "advanced-import-target-row",
+                IMPORT_TARGET_LABEL,
                 div()
                     .w_full()
                     .debug_selector(|| IMPORT_TARGET_SELECTOR.to_string())
@@ -1328,20 +1335,23 @@ impl AdvancedTab {
                             .cleanable(true)
                             .w_full(),
                     ),
-            )
+            ))
             .child(
                 div()
                     .w_full()
                     .debug_selector(|| IMPORT_NAME_SELECTOR.to_string())
                     .child(Input::new(&self.import_name)),
             )
-            .child(div().text_size(TEXT_LABEL).text_color(muted).child(IMPORT_HELPER))
-            .child(
-                div()
-                    .text_size(TEXT_LABEL)
-                    .text_color(muted)
-                    .child(IMPORT_OVERWRITE_HELPER),
-            )
+            .child(helper_text(
+                "advanced-import-helper",
+                IMPORT_HELPER,
+                cx,
+            ))
+            .child(helper_text(
+                "advanced-import-overwrite-helper",
+                IMPORT_OVERWRITE_HELPER,
+                cx,
+            ))
             .child(
                 div().flex().justify_end().child(
                     Button::new(IMPORT_TRANSLATION_SELECTOR)

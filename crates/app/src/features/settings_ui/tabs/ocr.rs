@@ -97,7 +97,8 @@ use easyscanlate_settings::{OcrLanguage, Settings};
 
 use crate::settings_state::SettingsState;
 
-use super::super::card::{card, plain_separator};
+use super::super::card::{CARD_GAP, card, plain_separator};
+use super::super::form::{field_row, helper_text};
 use super::super::navigation::SettingsTab;
 use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
@@ -664,36 +665,27 @@ impl OcrTab {
         }
     }
 
-    /// Language row: label + helper (legacy copy) with
-    /// the select on the right.
+    /// Language row: the legacy 160px label column, the select and
+    /// the 11px helper (legacy copy) on the next line.
     fn render_language_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .items_center()
-                    .child(div().flex_1().child("Language"))
-                    .child(
-                        div()
-                            .w(CONTROL_WIDTH)
-                            .child(
-                                Select::new(&self.language)
-                                    .small()
-                                    .accessibility_label("Language"),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(TEXT_LABEL)
-                    .text_color(muted)
-                    .child("Korean uses its dedicated model; Chinese and Japanese share the multilingual PP-OCRv6 model."),
-            )
+            .gap(CARD_GAP)
+            .child(field_row(
+                "ocr_language",
+                "Language",
+                div().w(CONTROL_WIDTH).child(
+                    Select::new(&self.language)
+                        .small()
+                        .accessibility_label("Language"),
+                ),
+            ))
+            .child(helper_text(
+                "ocr_language-helper",
+                "Korean uses its dedicated model; Chinese and Japanese share the multilingual PP-OCRv6 model.",
+                cx,
+            ))
     }
 
     /// One numeric row: label + helper (legacy copy)
@@ -729,26 +721,24 @@ impl OcrTab {
                 "Images with a side longer than this (in pixels) are scaled down first. Larger values keep more detail but use more memory.",
             ),
         };
-        let muted = cx.theme().muted_foreground;
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .items_center()
-                    .child(div().flex_1().child(label))
-                    .child(
-                        div().w(CONTROL_WIDTH).child(
-                            NumberInput::new(self.input_for(field))
-                                .small()
-                                .accessibility_label(label),
-                        ),
-                    ),
-            )
-            .child(div().text_size(TEXT_LABEL).text_color(muted).child(helper))
+            .gap(CARD_GAP)
+            .child(field_row(
+                field.descriptor_id(),
+                label,
+                div().w(CONTROL_WIDTH).child(
+                    NumberInput::new(self.input_for(field))
+                        .small()
+                        .accessibility_label(label),
+                ),
+            ))
+            .child(helper_text(
+                format!("{}-helper", field.descriptor_id()),
+                helper,
+                cx,
+            ))
     }
 }
 
