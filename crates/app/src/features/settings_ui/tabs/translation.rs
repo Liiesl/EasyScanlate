@@ -15,13 +15,14 @@
 //!   then the custom slots) with its masked status and
 //!   Reconnect/Disconnect buttons.
 //! - Recommended: the RECOMMENDED providers not yet connected,
-//!   with their docs link and Connect button (connected
-//!   providers are deduped into the Connected section).
+//!   each with the legacy accent "Recommended" chip, its docs
+//!   link and Connect button (connected providers are deduped
+//!   into the Connected section).
 //! - Available: every supported provider not yet connected,
 //!   plus the two custom endpoints, with Connect buttons.
-//! - Options: the free-models-only filter switch and the
-//!   saved-locally note (the Manage Models row of the legacy
-//!   card lives on the settings sidebar button, #117).
+//! - Options: the free-models-only filter switch, the legacy
+//!   Manage Models row (helper + button opening the retained
+//!   dialog, ST-19) and the saved-locally note.
 //!
 //! Connect/Reconnect open the retained ConnectDialog
 //! (super::super::connect, nested Root dialog) seeded from
@@ -90,11 +91,12 @@ use crate::settings_state::SettingsState;
 
 use super::super::card::{card, card_with_trailing, plain_separator};
 use super::super::connect::{CUSTOM_PROVIDER_IDS, ConnectDialog, ConnectDialogEvent};
+use super::super::manage_models::ManageModelsDialog;
 use super::super::navigation::SettingsTab;
 use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches, matches_query,
 };
-use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
+use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL, design_rems};
 
 /// Tab heading (legacy stub title, kept).
 pub(crate) const TAB_TITLE: &str = "Translation";
@@ -130,6 +132,13 @@ const RECOMMENDED_EMPTY: &str = "You've connected every recommended provider.";
 const AVAILABLE_EMPTY: &str = "You've connected every available provider.";
 /// Unconnected row status (legacy wording).
 const NOT_CONNECTED: &str = "Not connected";
+/// Recommended chip label (legacy accent badge).
+const RECOMMENDED_CHIP: &str = "Recommended";
+/// Options-card Manage Models helper (legacy wording).
+const MANAGE_MODELS_HELPER: &str =
+    "Hide models you never use from the model picker. Deprecated models are always hidden.";
+/// Options-card Manage Models button label (legacy wording).
+const MANAGE_MODELS_LABEL: &str = "Manage models\u{2026}";
 
 /// Stable selector / focus key for an Available row's Connect
 /// button for provider 'id'.
@@ -161,6 +170,20 @@ pub(crate) fn recommended_row_selector(id: &str) -> String {
 /// Stable selector of the Options section (free-only switch +
 /// Manage Models row), the legacy Options card search target.
 pub(crate) const TRANSLATION_OPTIONS_SELECTOR: &str = "translation-options";
+
+/// Stable selector / focus key of the Options card's Manage
+/// Models action (legacy \`UiEvent::ManageModelsOpen\`).
+pub(crate) const TRANSLATION_MANAGE_MODELS_SELECTOR: &str = "translation-manage-models";
+
+/// Stable selector of the Manage Models row helper copy (the
+/// legacy options row text), for the ST-19 visual test.
+pub(crate) const TRANSLATION_MANAGE_MODELS_HELPER_SELECTOR: &str =
+    "translation-manage-models-helper";
+
+/// Stable selector of one Recommended row's accent chip.
+pub(crate) fn recommended_chip_selector(id: &str) -> String {
+    format!("translation-recommended-chip:{id}")
+}
 
 /// Stable selector / focus key for a Connected row's
 /// Disconnect button for provider 'id'.
@@ -405,6 +428,13 @@ pub(crate) struct TranslationTab {
     search_filter: Option<String>,
     session: Entity<TranslationSession>,
     connect_dialog: Entity<ConnectDialog>,
+    /// The shell-owned Manage Models dialog (ST-19): the
+    /// Options card's Manage Models row opens the same
+    /// retained dialog as the sidebar button.
+    manage_models: Entity<ManageModelsDialog>,
+    /// Tracked focus handle of the Options card's Manage
+    /// Models button (the nested dialog's invoking control).
+    manage_models_focus: FocusHandle,
     /// Tracked focus handle per row button, keyed by the
     /// stable selector strings above; the ConnectDialog
     /// restores focus to the invoking button on close.
@@ -423,6 +453,7 @@ impl TranslationTab {
         cx: &mut Context<Self>,
         settings: Entity<SettingsState>,
         session: Entity<TranslationSession>,
+        manage_models: Entity<ManageModelsDialog>,
     ) -> Self {
         let mut focus_handles = BTreeMap::new();
         for id in all_provider_ids() {
@@ -471,6 +502,8 @@ impl TranslationTab {
             search_filter: None,
             session,
             connect_dialog,
+            manage_models,
+            manage_models_focus: cx.focus_handle().tab_stop(true),
             focus_handles,
             _subscriptions: subscriptions,
         }
@@ -510,6 +543,18 @@ impl TranslationTab {
         &self.connect_dialog
     }
 
+    /// The shell-owned Manage Models dialog the Options row opens.
+    #[cfg(test)]
+    pub(crate) fn manage_models(&self) -> &Entity<ManageModelsDialog> {
+        &self.manage_models
+    }
+
+    /// The Options Manage Models button's tracked focus handle.
+    #[cfg(test)]
+    pub(crate) fn manage_models_button_focus(&self) -> FocusHandle {
+        self.manage_models_focus.clone()
+    }
+
     /// The tracked focus handle for a row-button selector key.
     #[cfg(test)]
     pub(crate) fn focus_handle_for(&self, key: &str) -> Option<FocusHandle> {
@@ -530,6 +575,19 @@ impl TranslationTab {
             &self.connect_dialog,
             self.focus_handles.get(focus_key).cloned(),
             provider_id,
+            window,
+            cx,
+        );
+    }
+
+    /// Open the shell-owned Manage Models dialog above Settings
+    /// from the Options card's Manage Models row (ST-19; the
+    /// sidebar button opens the same retained dialog). The row
+    /// button is the invoking focus, restored on close.
+    pub(crate) fn open_manage_models(&self, window: &mut Window, cx: &mut App) {
+        ManageModelsDialog::open(
+            &self.manage_models,
+            Some(self.manage_models_focus.clone()),
             window,
             cx,
         );
@@ -789,6 +847,7 @@ impl TranslationTab {
             connect = connect.track_focus(handle);
         }
         let row_selector = recommended_row_selector(&row.id);
+        let chip_selector = recommended_chip_selector(&row.id);
         div()
             .debug_selector(move || row_selector.clone())
             .flex()
@@ -805,9 +864,23 @@ impl TranslationTab {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap(design_rems(6.0))
                             .child(div().text_size(TEXT_LABEL).child(row.name.clone()))
-                            .child(div().text_size(TEXT_SMALL).text_color(muted).child("Recommended")),
+                            // Legacy accent "Recommended" chip
+                            // (ui/src/settings.rs:329-343): 9px
+                            // accent label on a 15% accent fill,
+                            // 4px radius, 2x6 padding.
+                            .child(
+                                div()
+                                    .debug_selector(move || chip_selector.clone())
+                                    .px(design_rems(6.0))
+                                    .py(design_rems(2.0))
+                                    .rounded(design_rems(4.0))
+                                    .bg(cx.theme().primary.opacity(0.15))
+                                    .text_size(design_rems(9.0))
+                                    .text_color(cx.theme().primary)
+                                    .child(RECOMMENDED_CHIP),
+                            ),
                     )
                     .child(
                         div()
@@ -1110,6 +1183,43 @@ impl Render for TranslationTab {
                         ),
                 )
                 .child(plain_separator())
+                // Legacy Manage Models row (ui/src/settings.rs:2822-2845):
+                // helper copy + button opening the same retained
+                // dialog as the sidebar action.
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(design_rems(6.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .debug_selector(|| {
+                                    TRANSLATION_MANAGE_MODELS_HELPER_SELECTOR.to_string()
+                                })
+                                .text_size(TEXT_SMALL)
+                                .text_color(muted)
+                                .child(MANAGE_MODELS_HELPER),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| {
+                                    TRANSLATION_MANAGE_MODELS_SELECTOR.to_string()
+                                })
+                                .child(
+                                    Button::new(TRANSLATION_MANAGE_MODELS_SELECTOR)
+                                        .label(MANAGE_MODELS_LABEL)
+                                        .track_focus(&self.manage_models_focus)
+                                        .on_click(cx.listener(
+                                            |this, _event, window, cx| {
+                                                this.open_manage_models(window, cx);
+                                            },
+                                        )),
+                                ),
+                        ),
+                )
+                .child(plain_separator())
                 .child(div().text_size(TEXT_SMALL).text_color(muted).child(OPTIONS_FOOTER)),
             );
         }
@@ -1294,6 +1404,49 @@ mod tests {
         );
     }
 
+    /// ST-19: the Translation cards keep their legacy section
+    /// icons, every Recommended row carries the 9px accent
+    /// "Recommended" chip, and the Options card keeps the
+    /// Manage Models helper row and action.
+    #[gpui_kit::test]
+    fn cards_keep_section_icons_recommended_chip_and_manage_models_row(
+        cx: &mut TestAppContext,
+    ) {
+        let (_tab, _session, _settings, vcx) = mount_tab(cx, Settings::default());
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        for selector in [
+            "translation-connected-card-icon",
+            "translation-recommended-card-icon",
+            "translation-available-card-icon",
+            "translation-options-icon",
+        ] {
+            assert!(
+                vcx.debug_bounds(selector).is_some(),
+                "the {selector} section icon must draw"
+            );
+        }
+
+        let chip = vcx
+            .debug_bounds(selector_static(recommended_chip_selector("kilo")))
+            .expect("the Recommended row accent chip draws");
+        assert!(
+            f32::from(chip.size.width) > 0.0 && f32::from(chip.size.height) > 0.0,
+            "the chip is a drawn pill, not bare text: {:?}",
+            chip.size
+        );
+
+        assert!(
+            vcx.debug_bounds(TRANSLATION_MANAGE_MODELS_HELPER_SELECTOR)
+                .is_some(),
+            "the Manage Models helper copy draws in the Options card"
+        );
+        assert!(
+            vcx.debug_bounds(TRANSLATION_MANAGE_MODELS_SELECTOR).is_some(),
+            "the Manage Models action draws in the Options card"
+        );
+    }
+
     /// Mount the tab standalone with fresh session/settings
     /// entities built from the same explicit settings value.
     fn mount_tab(
@@ -1311,7 +1464,10 @@ mod tests {
         let (tab, vcx) = cx.add_window_view(|window, cx| {
             let session = cx.new(|_| TranslationSession::from_settings(&for_session));
             let settings = cx.new(|_| SettingsState::new(for_settings.clone()));
-            TranslationTab::new(window, cx, settings, session)
+            let manage_models = cx.new(|cx| {
+                ManageModelsDialog::new(window, cx, session.clone(), settings.clone())
+            });
+            TranslationTab::new(window, cx, settings, session, manage_models)
         });
         let (session, settings) = tab.read_with(vcx, |tab, _cx| {
             (tab.session().clone(), tab.settings().clone())
@@ -1631,6 +1787,74 @@ mod tests {
             assert!(
                 kilo_reconnect_focus.is_focused(window),
                 "re-connect also focuses the Connected row button"
+            );
+        });
+        assert!(settings_view.read_with(cx, |view, _cx| view.is_open()));
+    }
+
+    /// ST-19: the Options card's Manage Models row opens the
+    /// shell-owned Manage Models dialog nested above Settings,
+    /// and closing it restores focus to the row button.
+    #[gpui_kit::test]
+    fn options_manage_models_row_opens_shell_dialog(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| HostView::new(window, cx))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, host) = ready(opening).expect("host window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let settings_view = host.read_with(cx, |host, _cx| host.settings_view.clone());
+        let tab = settings_view.read_with(cx, |view, _cx| view.translation_tab().clone());
+        let manage_dialog = tab.read_with(cx, |tab, _cx| tab.manage_models().clone());
+        let button_focus = tab.read_with(cx, |tab, _cx| tab.manage_models_button_focus());
+
+        vcx.update(|window, cx| window.render_frame(cx));
+        click_selector(&mut vcx, "host-open-settings");
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        click_selector(&mut vcx, SettingsTab::Translation.element_id());
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            settings_view.read_with(cx, |view, _cx| view.active_tab()),
+            SettingsTab::Translation
+        );
+        assert!(!manage_dialog.read_with(cx, |dialog, _cx| dialog.is_open()));
+
+        // The Options card is the last card on a long tab; the
+        // legacy search term "manage" filters the body to that
+        // card so the row under test is in the viewport.
+        let search_input =
+            settings_view.read_with(cx, |view, _cx| view.search().input().clone());
+        vcx.update(|window, cx| {
+            search_input.update(cx, |state, cx| state.set_value("manage", window, cx));
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        click_selector(&mut vcx, TRANSLATION_MANAGE_MODELS_SELECTOR);
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            manage_dialog.read_with(cx, |dialog, _cx| dialog.is_open()),
+            "the Options row opens the retained Manage Models dialog nested"
+        );
+        assert!(
+            settings_view.read_with(cx, |view, _cx| view.is_open()),
+            "Settings stays open below the nested dialog"
+        );
+
+        vcx.update(|window, cx| {
+            manage_dialog.update(cx, |dialog, cx| dialog.close(window, cx));
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(!manage_dialog.read_with(cx, |dialog, _cx| dialog.is_open()));
+        vcx.update(|window, _cx| {
+            assert!(
+                button_focus.is_focused(window),
+                "closing the dialog restores focus to the Options row button"
             );
         });
         assert!(settings_view.read_with(cx, |view, _cx| view.is_open()));

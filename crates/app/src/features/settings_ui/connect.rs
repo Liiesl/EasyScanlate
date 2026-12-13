@@ -37,7 +37,9 @@
 //! key; the two custom endpoints collect key + base URL +
 //! model; local providers (Ollama/vLLM/llama.cpp) collect only
 //! a base URL (their stored api_key is the provider id itself,
-//! and models are discovered from the endpoint).
+//! and models are discovered from the endpoint). The base-URL
+//! placeholder is the provider's own example (ST-19), reseeded
+//! per opening from \`fields_for_provider\`.
 //!
 //! Reuse seam for onboarding (#118): ConnectDialogContent is
 //! the dialog's field body as a value-like RenderOnce over
@@ -368,8 +370,16 @@ impl ConnectDialog {
         };
         self.api_key_input
             .update(cx, |state, cx| state.set_value(api_key, window, cx));
-        self.base_url_input
-            .update(cx, |state, cx| state.set_value(base_url, window, cx));
+        // The base-URL placeholder is provider-specific (legacy
+        // ui/src/connect.rs:70-89: ollama 11434, vLLM 8000,
+        // llama.cpp 8080, customs 11434/v1). The input is
+        // created once, so reseed the placeholder per opening
+        // instead of collapsing to one example.
+        let base_url_placeholder = fields_for_provider(provider_id).base_url_placeholder;
+        self.base_url_input.update(cx, |state, cx| {
+            state.set_placeholder(base_url_placeholder, window, cx);
+            state.set_value(base_url, window, cx);
+        });
         self.model_input
             .update(cx, |state, cx| state.set_value(model, window, cx));
         cx.notify();
@@ -638,17 +648,12 @@ impl RenderOnce for ConnectDialogContent {
                 );
         }
         if fields.show_base_url {
+            // The example lives inside the input as its
+            // provider-specific placeholder (legacy text_input
+            // parity); no extra helper line under the field.
             body = body
                 .child(div().text_size(TEXT_LABEL).text_color(muted).child("Base URL"))
                 .child(Input::new(&self.base_url_input));
-            if self.base_url_input.read(cx).value().trim().is_empty() {
-                body = body.child(
-                    div()
-                        .text_size(TEXT_SMALL)
-                        .text_color(muted)
-                        .child(fields.base_url_placeholder),
-                );
-            }
             if is_local(&self.provider_id) {
                 body = body.child(
                     div()
@@ -756,6 +761,15 @@ mod tests {
         input: &Entity<InputState>,
     ) -> String {
         input.read_with(vcx, |state, _cx| state.value().to_string())
+    }
+
+    fn input_placeholder(
+        vcx: &VisualTestContext,
+        input: &Entity<InputState>,
+    ) -> String {
+        input.read_with(vcx, |state, _cx| {
+            state.presentation().placeholder().to_string()
+        })
     }
 
     #[test]
@@ -943,5 +957,32 @@ mod tests {
         );
         prepare(vcx, &dialog, "openai");
         assert_eq!(input_value(vcx, &api_key), "");
+    }
+
+    /// ST-19: the base-URL field shows the provider's own
+    /// example (legacy connect modal), not one 11434 value for
+    /// every endpoint; it is reseeded per opening because the
+    /// retained input is created once.
+    #[gpui_kit::test]
+    fn prepare_sets_provider_specific_base_url_placeholder(cx: &mut TestAppContext) {
+        let (dialog, _session, _settings, vcx) =
+            mount_dialog(cx, easyscanlate_settings::Settings::default());
+        let base_url = dialog.read_with(vcx, |d, _cx| d.base_url_input().clone());
+
+        let cases = [
+            ("ollama", "http://localhost:11434"),
+            ("vllm", "http://localhost:8000/v1"),
+            ("llama cpp", "http://localhost:8080/v1"),
+            (CUSTOM_OPENAI_ID, "http://localhost:11434/v1"),
+            (CUSTOM_ANTHROPIC_ID, "http://localhost:11434/v1"),
+        ];
+        for (provider, expected) in cases {
+            prepare(vcx, &dialog, provider);
+            assert_eq!(
+                input_placeholder(vcx, &base_url),
+                expected,
+                "{provider} keeps its own base-URL example"
+            );
+        }
     }
 }
