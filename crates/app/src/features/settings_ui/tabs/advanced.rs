@@ -1388,7 +1388,7 @@ impl AdvancedTab {
         let can_import = self.import_ready(cx);
         card = card
             .child(field_row(
-                "advanced-export-profile-row",
+                "advanced-export-profile",
                 EXPORT_PROFILE_LABEL,
                 div()
                     .w_full()
@@ -1418,7 +1418,7 @@ impl AdvancedTab {
             )
             .child(plain_separator())
             .child(field_row(
-                "advanced-import-target-row",
+                "advanced-import-target",
                 IMPORT_TARGET_LABEL,
                 div()
                     .w_full()

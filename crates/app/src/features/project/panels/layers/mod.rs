@@ -142,9 +142,10 @@ mod row;
 
 #[allow(unused_imports)]
 pub(crate) use row::{
-    LayerRow, LayerRowData, layer_delete_selector, layer_ellipsis_selector,
-    layer_repaint_selector, layer_row_selector, layer_subtitle_selector,
-    layer_thumb_image_selector, layer_thumb_placeholder_selector, layer_title_selector,
+    LayerRow, LayerRowData, layer_delete_chip_selector, layer_delete_selector,
+    layer_ellipsis_selector, layer_repaint_selector, layer_row_selector,
+    layer_subtitle_selector, layer_thumb_image_selector, layer_thumb_placeholder_selector,
+    layer_title_selector,
 };
 use row::{LayerDeleteHandler, LayerMouseDownHandler, LayerRepaintHandler, row_height};
 
@@ -1197,8 +1198,9 @@ mod tests {
         LAYERS_EMPTY_PRIMARY_SELECTOR, LAYERS_EMPTY_SELECTOR, LAYERS_EMPTY_TIP_SELECTOR,
         LAYERS_FOOTER_SELECTOR, LAYERS_HEADER_LABEL_SELECTOR, LAYERS_INSET_SELECTOR,
         LAYERS_PANEL_SELECTOR, LAYERS_VISIBILITY_BUTTON_SELECTOR, LAYERS_VISIBILITY_SELECTOR,
-        LayerItem, LayersPanel, LayersPanelEvent, layer_delete_selector,
-        layer_ellipsis_selector, layer_image_header_selector, layer_repaint_selector,
+        LayerItem, LayersPanel, LayersPanelEvent, layer_delete_chip_selector,
+        layer_delete_selector, layer_ellipsis_selector, layer_image_header_selector,
+        layer_repaint_selector,
         layer_row_selector, layer_subtitle_selector, layer_thumb_image_selector,
         layer_thumb_placeholder_selector, layer_title_selector,
     };
@@ -1317,6 +1319,10 @@ mod tests {
 
     fn delete_selector_static(id: InpaintId) -> &'static str {
         Box::leak(layer_delete_selector(id).into_boxed_str())
+    }
+
+    fn delete_chip_selector_static(id: InpaintId) -> &'static str {
+        Box::leak(layer_delete_chip_selector(id).into_boxed_str())
     }
 
     fn repaint_selector_static(id: InpaintId) -> &'static str {
@@ -2147,6 +2153,42 @@ mod tests {
         let (label, checked) = visibility_button(&mut vcx);
         assert_eq!(label.as_deref(), Some("Show inpaint layer"));
         assert_eq!(checked, Some(false));
+    }
+
+    /// LY-09 visual gate: Iced paints the selected row's Delete
+    /// action with the shared neutral panel-button chip
+    /// (`ui/src/panel/mod.rs::button_style`, used at
+    /// `ui/src/panel/inpaint.rs:179-203`), not a red danger
+    /// button. The selected title/subtitle half of the finding is
+    /// already pinned by TH-06
+    /// (`row.rs::selected_rows_keep_the_iced_label_roles`).
+    #[gpui_kit::test]
+    fn delete_is_a_neutral_panel_chip_not_a_danger_button(cx: &mut TestAppContext) {
+        let (model, _image1, _image2, ids) = model_with_patches(cx);
+        let (panel, mut vcx) = panel_on(cx, model);
+        draw(&mut vcx);
+
+        click_row(&mut vcx, ids[0]);
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.selected_patch()),
+            Some(ids[0])
+        );
+
+        let neutral_fill: gpui_kit::Background =
+            vcx.update(|_window, cx| cx.theme().tokens.button.into());
+        let danger_fill: gpui_kit::Background =
+            vcx.update(|_window, cx| cx.theme().tokens.button_danger.into());
+        assert_ne!(
+            neutral_fill, danger_fill,
+            "the neutral and danger fills are distinct"
+        );
+        assert_eq!(
+            painted_fill(&mut vcx, delete_chip_selector_static(ids[0])),
+            neutral_fill,
+            "Delete keeps Iced's neutral panel chip, not the danger fill"
+        );
     }
 
     /// Acceptance (LY-01): a row whose page has a runtime

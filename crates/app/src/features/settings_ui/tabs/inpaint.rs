@@ -661,7 +661,7 @@ impl Render for InpaintTab {
             cx,
         )
         .child(field_row(
-            "inpaint-backend-row",
+            "inpaint-backend",
             BACKEND_LABEL,
             Select::new(&self.backend_select)
                 .accessibility_label(BACKEND_LABEL)
@@ -677,7 +677,7 @@ impl Render for InpaintTab {
         manual_card = manual_card
             .child(plain_separator())
             .child(field_row(
-                "inpaint-radius-row",
+                "inpaint-radius",
                 RADIUS_LABEL,
                 div().w(px(140.)).child(
                     NumberInput::new(&self.radius_input)

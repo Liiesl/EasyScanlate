@@ -589,7 +589,7 @@ impl Render for ProjectTab {
             cx,
         )
         .child(field_row(
-            "project-series-row",
+            "project-series",
             "Series",
             div()
                 .flex()

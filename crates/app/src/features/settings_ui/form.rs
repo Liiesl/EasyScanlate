@@ -14,9 +14,9 @@
 //! helper. Both are design rems (legacy `scale::s`), so a
 //! `ui_font_size` change scales the column, gap and type together
 //! (visual parity TH-01). The row, label and control slots carry
-//! stable debug selectors (`<id>`, `<id>-label`, `<id>-control`)
-//! so interaction tests can measure the restored columns without
-//! reaching into styling.
+//! stable debug selectors (`<id>-row`, `<id>-label`,
+//! `<id>-control`) so interaction tests can measure the restored
+//! columns without reaching into styling.
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
@@ -45,7 +45,7 @@ pub(crate) fn field_row(
 ) -> Div {
     let id: SharedString = id.into();
     let label: SharedString = label.into();
-    let row_id = String::from(&*id);
+    let row_id = format!("{}-row", &*id);
     let label_id = format!("{}-label", &*id);
     let control_id = format!("{}-control", &*id);
     div()
@@ -111,10 +111,10 @@ mod tests {
                 .flex_col()
                 .gap(px(8.))
                 .child(field_row(
-                    "st08-row",
+                    "st08",
                     "Detection workers",
                     div()
-                        .debug_selector(|| "st08-control".to_string())
+                        .debug_selector(|| "st08-control-box".to_string())
                         .w(px(80.))
                         .h(px(24.))
                         .bg(white().opacity(0.12)),
@@ -156,13 +156,13 @@ mod tests {
         // not the app's 12pt Root, so convert the design rems.
         let row = vcx.debug_bounds("st08-row").expect("row draws");
         let label = vcx
-            .debug_bounds("st08-row-label")
+            .debug_bounds("st08-label")
             .expect("label column draws");
         let slot = vcx
-            .debug_bounds("st08-row-control")
+            .debug_bounds("st08-control")
             .expect("control slot draws");
         let control = vcx
-            .debug_bounds("st08-control")
+            .debug_bounds("st08-control-box")
             .expect("control draws");
         let helper = vcx
             .debug_bounds("st08-helper")
@@ -257,10 +257,10 @@ mod tests {
             vcx.update(|window, cx| window.render_frame(cx));
             vcx.run_until_parked();
             let label = vcx
-                .debug_bounds("st08-row-label")
+                .debug_bounds("st08-label")
                 .expect("label column draws");
             let slot = vcx
-                .debug_bounds("st08-row-control")
+                .debug_bounds("st08-control")
                 .expect("control slot draws");
             let helper = vcx
                 .debug_bounds("st08-helper")
