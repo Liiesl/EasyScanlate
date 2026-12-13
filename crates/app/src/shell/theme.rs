@@ -197,6 +197,24 @@ pub(crate) fn panel_border() -> Hsla {
     hsla(PANEL_BORDER_RGBA)
 }
 
+/// Preset-tile border at rest (Iced `square_tile`, #5A5A5A:
+/// ui/src/panel/styling.rs:801-806).
+const PRESET_TILE_BORDER_RGBA: [u8; 4] = [90, 90, 90, 255];
+/// Preset-tile border while hovered or pressed (#E6E6E6, the
+/// checkerboard's light cell).
+const PRESET_TILE_BORDER_HOVER_RGBA: [u8; 4] = [230, 230, 230, 255];
+
+/// Styling preset tile hairline at rest.
+pub(crate) fn preset_tile_border() -> Hsla {
+    hsla(PRESET_TILE_BORDER_RGBA)
+}
+
+/// Styling preset tile hairline while hovered, pressed or with its
+/// context menu open (legacy `Status::Hovered | Pressed`).
+pub(crate) fn preset_tile_border_hover() -> Hsla {
+    hsla(PRESET_TILE_BORDER_HOVER_RGBA)
+}
+
 /// Iced loading/export splash dim: 45% black over the covered area
 /// (`src/app/view.rs` used the same alpha for the title strip and the
 /// content card backdrop).
