@@ -40,7 +40,7 @@ use gpui_kit::{
 };
 
 use super::super::commands::EditorViewMode;
-use super::compare::{CompareConfig, PaneKind, split_viewport};
+use super::compare::{COMPARE_PANE_GAP, CompareConfig, PaneKind};
 use crate::shell::theme::{
     design_rems, panel_bg, panel_hover, panel_pressed, viewer_chip_text,
 };
@@ -81,16 +81,16 @@ pub fn visible_for(config: CompareConfig, pane: PaneKind) -> bool {
     !config.manual_active && pane == PaneKind::Current
 }
 
-/// Left edge of the current pane relative to the viewer origin:
-/// 0 in View (one full-width pane), the original pane width plus
-/// the 2px split gap in Compare - the legacy right-pane inset.
-pub fn current_pane_left(viewport: Bounds<Pixels>, mode: EditorViewMode) -> Pixels {
-    split_viewport(viewport, mode)
-        .into_iter()
-        .find_map(|(kind, bounds)| {
-            (kind == PaneKind::Current).then_some(bounds.origin.x - viewport.origin.x)
-        })
-        .unwrap_or_else(|| px(0.0))
+/// Left edge of the current pane relative to the viewer origin. The
+/// element publishes the current pane's bounds, not the full viewport
+/// (element.rs measure_bounds), so View's pane starts at 0 and
+/// Compare's pane starts after the equally wide original pane and the
+/// legacy 2px split gap.
+pub fn current_pane_left(pane_bounds: Bounds<Pixels>, mode: EditorViewMode) -> Pixels {
+    match mode {
+        EditorViewMode::View => px(0.0),
+        EditorViewMode::Compare => pane_bounds.size.width + px(COMPARE_PANE_GAP),
+    }
 }
 
 /// The three legacy overlay controls, in Iced's column order.

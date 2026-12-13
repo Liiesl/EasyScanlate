@@ -1897,6 +1897,9 @@ fn quick_actions_match_the_legacy_column(cx: &mut gpui_kit::TestAppContext) {
         height: 300.0,
         recorded: host_recorded,
     });
+    // Production Root copies the theme base font (12pt) into the
+    // window rem; the bare test host must set it explicitly.
+    vcx.update(|window, _cx| window.set_rem_size(px(12.0)));
     for _ in 0..2 {
         vcx.update(|window, cx| window.render_frame(cx));
         vcx.run_until_parked();
@@ -2059,14 +2062,16 @@ fn quick_actions_hide_in_manual_and_compare_original(cx: &mut gpui_kit::TestAppC
         !visible_for(manual, PaneKind::Current),
         "a manual mode hides the quick actions"
     );
-    let viewport = bounds(0.0, 0.0, 300.0, 300.0);
+    // The element publishes the current pane's bounds: the whole
+    // viewport in View, the right 149px pane at a 300px viewer in
+    // Compare (so its left edge is 149 + 2 = 151).
     assert_eq!(
-        current_pane_left(viewport, EditorViewMode::View),
+        current_pane_left(bounds(0.0, 0.0, 300.0, 300.0), EditorViewMode::View),
         px(0.0),
         "View's current pane starts at the viewer origin"
     );
     assert_eq!(
-        current_pane_left(viewport, EditorViewMode::Compare),
+        current_pane_left(bounds(151.0, 0.0, 149.0, 300.0), EditorViewMode::Compare),
         px(151.0),
         "Compare's current pane follows the 149px original plus the 2px gap"
     );
@@ -2086,6 +2091,7 @@ fn quick_actions_hide_in_manual_and_compare_original(cx: &mut gpui_kit::TestAppC
             height: 300.0,
             recorded: Rc::new(RefCell::new(Vec::new())),
         });
+        vcx.update(|window, _cx| window.set_rem_size(px(12.0)));
         for _ in 0..2 {
             vcx.update(|window, cx| window.render_frame(cx));
             vcx.run_until_parked();
@@ -2175,6 +2181,10 @@ fn quick_actions_paint_current_pane_only() {
             })
             .expect("headless viewer window opens");
         let any_window: gpui_kit::AnyWindowHandle = window.into();
+        // The production Root resolves the 12pt theme base into the
+        // window rem; the bare headless host sets it explicitly.
+        cx.update_window(any_window, |_, window, _| window.set_rem_size(px(12.0)))
+            .expect("window rem sets");
         // Two frames: the first measures the viewer, the second
         // places the column from that measurement.
         for _ in 0..2 {
