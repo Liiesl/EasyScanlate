@@ -100,9 +100,9 @@ use super::input::{
 };
 use super::interaction::manual::ManualEvent;
 use super::handles::{
-    ResolvedGradientHandles, RotateHandle, gradient_hit_rect, gradient_spec_for,
-    hit_rotate_handle,
-    paint_gradient_handles, paint_rotate_handle, resolve_gradient_handles, rotate_handle,
+    GradientHandleSource, ResolvedGradientHandles, RotateHandle, gradient_hit_rect,
+    hit_rotate_handle, paint_gradient_handles, paint_rotate_handle, resolve_gradient_handles,
+    rotate_handle,
 };
 use super::interaction::move_resize::{MoveResizeOutcome, MoveResizeSeed};
 use super::interaction::transform::{HandleTransform, TransformSeed, handle_transform};
@@ -265,7 +265,9 @@ pub struct ViewerPrepaint {
     rotate_handle: Option<RotateHandle>,
     rotate_hitbox: Option<Hitbox>,
     /// Gradient stop handles resolved for the selected
-    /// entry (#142), when its style enables a gradient.
+    /// entry (#142) while its picker-gated source is present
+    /// (VW-12), or during its held drag after the picker
+    /// closed.
     gradient_handles: Option<ResolvedGradientHandles>,
     /// Padded stop-square hitboxes in endpoint order,
     /// carrying the grabbing cursor in paint.
@@ -510,6 +512,13 @@ pub struct ViewerElement {
     /// SelectedHit the resolver, handle painting, and
     /// handle hitboxes share.
     selected_entry: Option<EntryId>,
+    /// Picker-gated gradient handle source for this frame
+    /// (VW-12): the Styling panel's open picker field with
+    /// its working angle and stops, forwarded by the
+    /// hosting panel. None while no picker is open, so no
+    /// resting gradient pair paints for a gradient-styled
+    /// entry (legacy `gradient_handle_spec`).
+    gradient_handle_source: Option<GradientHandleSource>,
     /// Whether a selected inpaint patch hides the OCR
     /// overlay text this frame (LY-02, legacy tiles.rs
     /// hide_ocr): text shaping and the entry hit regions
@@ -533,6 +542,7 @@ impl ViewerElement {
             manual_selections,
             compare: CompareConfig::default(),
             selected_entry: None,
+            gradient_handle_source: None,
             overlay_text_hidden: false,
         }
     }
@@ -544,6 +554,20 @@ impl ViewerElement {
     /// ViewerState. Handles paint and route from it.
     pub fn with_selected_entry(mut self, selected: Option<EntryId>) -> Self {
         self.selected_entry = selected;
+        self
+    }
+
+    /// Set this frame's picker-gated gradient handle source
+    /// (VW-12): the Styling panel's open picker field and
+    /// working angle/stops, forwarded by the hosting panel.
+    /// The element paints a pair only for that field, from
+    /// this snapshot (legacy `gradient_handle_spec` read the
+    /// working copy while the picker was open).
+    pub(crate) fn with_gradient_handle_source(
+        mut self,
+        source: Option<GradientHandleSource>,
+    ) -> Self {
+        self.gradient_handle_source = source;
         self
     }
 
@@ -912,9 +936,28 @@ impl Element for ViewerElement {
                 rotate_geom = Some(geom);
                 rotate_hitbox = Some(hitbox);
             }
-            if let Some(mut spec) =
-                gradient_spec_for(hit.page_index, hit.id, &selected_data.style)
-            {
+            // VW-12: only the field whose styling picker is
+            // open on its Gradient tab paints a pair. The kit
+            // popover dismisses on the canvas press that starts
+            // a held drag, so once the gradient machine owns
+            // the entry its field keeps painting until release.
+            let source = self
+                .gradient_handle_source
+                .filter(|source| source.id == hit.id)
+                .or_else(|| {
+                    let active = transform_active?;
+                    let (preview_id, field, _) = active.gradient_preview()?;
+                    if preview_id != hit.id {
+                        return None;
+                    }
+                    Some(GradientHandleSource::for_style(
+                        hit.id,
+                        field,
+                        &selected_data.style,
+                    ))
+                });
+            let spec = source.and_then(|source| source.spec_for(hit.page_index, hit.id));
+            if let Some(mut spec) = spec {
                 if let Some((preview_id, _field, angle)) = gradient_preview
                     && preview_id == hit.id
                 {
@@ -2695,6 +2738,8 @@ mod tests {
         pages: Rc<Vec<PageView>>,
         state: Entity<ViewerState>,
         selected: Option<easyscanlate_model::EntryId>,
+        /// Styling-picker-gated gradient source (VW-12).
+        gradient_source: Option<super::super::handles::GradientHandleSource>,
     }
 
     impl Render for SelectionHost {
@@ -2709,7 +2754,8 @@ mod tests {
                         ManualToolMode::None,
                         Rc::new(Vec::new()),
                     )
-                    .with_selected_entry(self.selected),
+                    .with_selected_entry(self.selected)
+                    .with_gradient_handle_source(self.gradient_source),
                 )
         }
     }
@@ -2769,6 +2815,7 @@ mod tests {
             pages: host_pages,
             state: host_state,
             selected: Some(EntryId(7)),
+            gradient_source: None,
         });
         vcx.update(|window, cx| window.render_frame(cx));
 
@@ -2888,7 +2935,7 @@ mod tests {
         use easyscanlate_model::{EntryId, Quad};
         use gpui_kit::{Modifiers, MouseButton, point};
 
-        use super::super::handles::GradientField;
+        use super::super::handles::{GradientField, GradientHandleSource};
         use super::super::interaction::transform::TransformEvent;
         use super::super::text::EntryTextData;
 
@@ -2900,6 +2947,11 @@ mod tests {
         let mut style = easyscanlate_model::EntryStyle::default();
         style.text_gradient = true;
         style.gradient_angle = 180.0;
+        // The styling picker is open on the Fill tab, so
+        // the pair paints (VW-12).
+        let gradient_source =
+            GradientHandleSource::from_style(EntryId(7), GradientField::Fill, &style)
+                .expect("fill gradient source");
         let pages: Rc<Vec<PageView>> = Rc::new(vec![PageView {
             image_id: ImageId(0),
             width: 1000.0,
@@ -2931,6 +2983,7 @@ mod tests {
             pages: host_pages,
             state: host_state,
             selected: Some(EntryId(7)),
+            gradient_source: Some(gradient_source),
         });
         vcx.update(|window, cx| window.render_frame(cx));
 
@@ -3096,5 +3149,142 @@ mod tests {
             state.read_with(vcx, |state, _cx| state.transform().active().is_none()),
             "transform machine idle after release"
         );
+    }
+
+    /// Acceptance (VW-12, visual/interaction): the canvas
+    /// pair follows the Styling picker's open field, not the
+    /// first gradient field. Fill (90°) and Stroke (180°) are
+    /// both gradients, but only the Stroke source is
+    /// forwarded: the bottom stop (Stroke 180) starts and
+    /// commits a Stroke drag, while a press on Fill's right
+    /// stop (90) never starts a gradient transform. Clearing
+    /// the source (picker closed) hides both.
+    #[gpui_kit::test]
+    fn viewer_gradient_handles_follow_the_open_picker_field(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+
+        use easyscanlate_model::{EntryId, Quad};
+        use gpui_kit::{Modifiers, MouseButton, point};
+
+        use super::super::handles::{GradientField, GradientHandleSource};
+        use super::super::interaction::transform::TransformEvent;
+        use super::super::text::EntryTextData;
+
+        cx.update(init_app);
+        let image: Arc<RenderImage> = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([200, 30, 90, 255])),
+        )]));
+        let entry_quad = Quad::from_xyxy(100.0, 300.0, 500.0, 500.0);
+        let mut style = easyscanlate_model::EntryStyle::default();
+        style.text_gradient = true;
+        style.gradient_angle = 90.0;
+        style.stroke_gradient = true;
+        style.stroke_gradient_angle = 180.0;
+        let source = GradientHandleSource::from_style(EntryId(7), GradientField::Stroke, &style)
+            .expect("stroke gradient source");
+        let pages: Rc<Vec<PageView>> = Rc::new(vec![PageView {
+            image_id: ImageId(0),
+            width: 1000.0,
+            height: 1000.0,
+            image: Some(Arc::clone(&image)),
+            thumb: Some(Arc::clone(&image)),
+            full: None,
+            thumb_failed: false,
+            inpaint_layers: Vec::new(),
+            entries: vec![EntryTextData {
+                id: EntryId(7),
+                text: "hello".to_string(),
+                quad: entry_quad,
+                style,
+                hide_text: false,
+            }],
+        }]);
+        let state = cx.new(|_| ViewerState::new());
+        let seen_events = Rc::new(RefCell::new(Vec::new()));
+        let seen = seen_events.clone();
+        let _subscription = cx.update(|app| {
+            app.subscribe(&state, move |_entity, event: &TransformEvent, _app| {
+                seen.borrow_mut().push(*event);
+            })
+        });
+        let host_pages = pages.clone();
+        let host_state = state.clone();
+        let (host, vcx) = cx.add_window_view(move |_window, _cx| SelectionHost {
+            pages: host_pages,
+            state: host_state,
+            selected: Some(EntryId(7)),
+            gradient_source: Some(source),
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let viewport = state
+            .read_with(vcx, |state, _cx| state.viewport_bounds())
+            .expect("prepaint publishes viewport bounds");
+        let tile_width = 124.0 - 10.0;
+        let scale = tile_width / 1000.0;
+        let at_image = |x: f32, y: f32| {
+            point(
+                viewport.origin.x + px(x * scale),
+                viewport.origin.y + px(y * scale),
+            )
+        };
+
+        // Fill's 90° end stop sits on the right-edge
+        // midpoint; with only the Stroke source gated, that
+        // press is the E resize handle, never a gradient
+        // transform.
+        let fill_stop = at_image(500.0, 400.0);
+        vcx.simulate_mouse_down(fill_stop, MouseButton::Left, Modifiers::default());
+        assert!(
+            state.read_with(vcx, |state, _cx| state.transform().active().is_none()),
+            "a gradient the open picker does not edit paints no handle"
+        );
+        vcx.simulate_mouse_up(fill_stop, MouseButton::Left, Modifiers::default());
+
+        // Stroke's 180° end stop sits on the bottom-edge
+        // midpoint; the held drag commits Stroke, not Fill.
+        let stroke_stop = at_image(300.0, 500.0);
+        let swing_to = at_image(500.0, 400.0);
+        vcx.simulate_mouse_down(stroke_stop, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(swing_to, Some(MouseButton::Left), Modifiers::default());
+        let preview = state
+            .read_with(vcx, |state, _cx| {
+                state.transform().active().and_then(|a| a.gradient_preview())
+            })
+            .expect("the open Stroke picker gates its drag");
+        assert_eq!(preview.1, GradientField::Stroke);
+        assert!(
+            (preview.2 - 90.0).abs() <= 0.01,
+            "stroke preview angle {}",
+            preview.2
+        );
+        vcx.simulate_mouse_up(swing_to, MouseButton::Left, Modifiers::default());
+        {
+            let events = seen_events.borrow();
+            assert_eq!(events.len(), 1, "one stroke commit: {events:?}");
+            match events[0] {
+                TransformEvent::GradientAngleChanged { id, field, angle, .. } => {
+                    assert_eq!((id, field), (EntryId(7), GradientField::Stroke));
+                    assert!((angle - 90.0).abs() <= 0.01, "committed stroke angle {angle}");
+                }
+                other => panic!("expected GradientAngleChanged, got {other:?}"),
+            }
+        }
+
+        // Closing the picker clears the source: the bottom
+        // midpoint is a plain edge-resize press again.
+        vcx.update(|_window, cx| {
+            host.update(cx, |host, cx| {
+                host.gradient_source = None;
+                cx.notify();
+            });
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.simulate_mouse_down(stroke_stop, MouseButton::Left, Modifiers::default());
+        assert!(
+            state.read_with(vcx, |state, _cx| state.transform().active().is_none()),
+            "no resting pair once the picker closes"
+        );
+        vcx.simulate_mouse_up(stroke_stop, MouseButton::Left, Modifiers::default());
     }
 }
