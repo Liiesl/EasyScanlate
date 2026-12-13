@@ -148,6 +148,7 @@ pub(crate) mod commands;
 pub(crate) mod export_progress;
 pub(crate) mod loading_splash;
 pub(crate) mod menus;
+pub(crate) mod segmented;
 // The services bundle's individual handles are consumed by
 // feature views landing in later issues (#93 home, #103 engine
 // dispatch, #119 settings UI); allow dead code until then so the

@@ -1969,6 +1969,7 @@ mod tests {
 
     use super::controls::ModelValue;
     use super::loading_bar::TRANSLATE_LOADING_BAR_SELECTOR;
+    use super::modes::{MODE_SWITCH_GROUP_SELECTOR, MODE_SWITCH_SELECTOR, MODE_SWITCH_WIDTH};
     use super::translate_bar::{
         TRANSLATE_BUTTON_SELECTOR, TRANSLATE_MANAGE_MODELS_SELECTOR,
         TRANSLATE_MODEL_COMBOBOX_SELECTOR, TRANSLATE_SETTINGS_BUTTON_SELECTOR, TranslatePayload,
@@ -2326,6 +2327,37 @@ mod tests {
         assert!(
             (ratio - 2.0).abs() < 0.05,
             "24px base font should double the label box: {zoomed} vs {base}"
+        );
+    }
+
+    /// TH-04: the Edit|Translate switch keeps Iced's fixed 180px
+    /// pill and renders it as a bordered segmented well (not a bare
+    /// TabBar row).
+    #[gpui_kit::test]
+    fn mode_switch_keeps_legacy_pill_width_and_group_surface(cx: &mut TestAppContext) {
+        let (model, _image, _ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let (_panel, mut vcx) = panel_on(cx, model);
+        vcx.update(|window, _cx| window.set_rem_size(px(12.0)));
+        draw(&mut vcx);
+
+        let switch = vcx
+            .debug_bounds(MODE_SWITCH_SELECTOR)
+            .expect("mode switch is drawn");
+        let group = vcx
+            .debug_bounds(MODE_SWITCH_GROUP_SELECTOR)
+            .expect("mode switch group well is drawn");
+        let legacy_width = MODE_SWITCH_WIDTH.0 * 12.0;
+        assert!(
+            (f32::from(switch.size.width) - legacy_width).abs() < 1.0,
+            "Edit|Translate is the legacy scale::s(180) pill: {switch:?}"
+        );
+        assert!(
+            (f32::from(group.size.width) - legacy_width).abs() < 1.0,
+            "the group well fills the fixed pill width: {group:?}"
+        );
+        assert!(
+            f32::from(group.size.height) > f32::from(group.size.width) * 0.1,
+            "the well has the segmented row's height: {group:?}"
         );
     }
 

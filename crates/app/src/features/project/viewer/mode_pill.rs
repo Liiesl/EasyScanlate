@@ -47,10 +47,13 @@ use gpui_kit::*;
 
 use super::super::commands::EditorViewMode;
 use super::compare::CompareConfig;
+use crate::shell::segmented::SegmentedGroup;
 use crate::shell::theme::design_rems;
 
 /// Debug selector for the pill surface.
 pub const MODE_PILL_SELECTOR: &str = "viewer-mode-pill";
+/// Debug selector for the bordered segmented well inside the pill.
+pub const MODE_PILL_GROUP_SELECTOR: &str = "viewer-mode-pill-group";
 
 /// Pill width as a rem (legacy scale::s(180) container).
 pub const MODE_PILL_WIDTH: Rems = design_rems(180.0);
@@ -122,19 +125,36 @@ impl RenderOnce for ModePill {
             .w(MODE_PILL_WIDTH)
             .p(MODE_PILL_PADDING)
             .child(
-                TabBar::new("viewer-mode-pill")
-                    .segmented()
-                    .selected_index(active_ix)
-                    .on_click(move |ix, window, cx| {
-                        if let Some(mode) = mode_for_index(*ix) {
-                            handler(mode, window, cx);
-                        }
-                    })
-                    .child(Tab::new().aria_label("View").child(tab_label(0, "View")))
+                SegmentedGroup::new()
+                    .debug_selector(MODE_PILL_GROUP_SELECTOR)
                     .child(
-                        Tab::new()
-                            .aria_label("Compare")
-                            .child(tab_label(1, "Compare")),
+                        TabBar::new("viewer-mode-pill")
+                            .w_full()
+                            .segmented()
+                            // Iced's segmented_group is the only
+                            // surface: the bar itself is transparent
+                            // inside the shared INPUT_BG well.
+                            .bg(cx.theme().transparent)
+                            .px(px(0.0))
+                            .last_empty_space(div())
+                            .selected_index(active_ix)
+                            .on_click(move |ix, window, cx| {
+                                if let Some(mode) = mode_for_index(*ix) {
+                                    handler(mode, window, cx);
+                                }
+                            })
+                            .child(
+                                Tab::new()
+                                    .flex_1()
+                                    .aria_label("View")
+                                    .child(tab_label(0, "View")),
+                            )
+                            .child(
+                                Tab::new()
+                                    .flex_1()
+                                    .aria_label("Compare")
+                                    .child(tab_label(1, "Compare")),
+                            ),
                     ),
             )
             .into_any_element()
@@ -153,7 +173,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
 
     use super::{
-        MODE_PILL_SELECTOR, ModePill, mode_for_index, mode_index,
+        MODE_PILL_GROUP_SELECTOR, MODE_PILL_SELECTOR, ModePill, mode_for_index, mode_index,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::commands::EditorViewMode;
@@ -238,6 +258,19 @@ mod tests {
         assert!(
             f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0,
             "pill has positive size: {bounds:?}"
+        );
+        // TH-04: the pill holds the bordered segmented well, inset by
+        // the legacy 6px container padding.
+        let group = vcx
+            .debug_bounds(MODE_PILL_GROUP_SELECTOR)
+            .expect("pill group well is drawn");
+        assert!(
+            f32::from(group.size.width) > 0.0 && f32::from(group.size.height) > 0.0,
+            "group well has positive size: {group:?}"
+        );
+        assert!(
+            f32::from(group.size.width) < f32::from(bounds.size.width),
+            "the well sits inside the pill's padding: {group:?} in {bounds:?}"
         );
         click_pill_segment(vcx, true);
         click_pill_segment(vcx, false);
