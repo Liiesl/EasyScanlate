@@ -3,16 +3,20 @@
 //! the sections, mirroring the legacy panel
 //! (`ui/src/panel/styling.rs` presets grid).
 //!
-//! Tiles: a filled slot shows the preset's background over
-//! the shared transparency checkerboard with "Aa" in its
-//! text color (bold/italic carried by the font style); an
-//! empty slot is a muted tile; a trailing
-//! "+" tile captures the current working style. Left click
-//! applies a preset to the bound entry (disabled while
-//! nothing is bound); clicking a tile's menu affordance
-//! (right click, or a plain click on an empty slot) opens
-//! the per-slot actions the panel renders under the grid:
-//! replace with the current style, or remove the preset.
+//! Tiles keep iced's layered look: a filled slot shows the
+//! preset's background over the shared transparency
+//! checkerboard with an "Aa" in its text colour and its
+//! bold/italic face; an empty slot is the checkerboard with
+//! a muted ring; a trailing "+" tile captures the current
+//! working style. Every tile draws iced's 1px border, which
+//! brightens on hover/press (and while its menu is open).
+//! Left click applies a preset to the bound entry (disabled
+//! while nothing is bound); an empty slot is inert to a left
+//! click, as iced's `empty_square` was. Right click on a slot
+//! opens the kit context menu - replacing the style or
+//! removing the preset - as an overlay: it does not move the
+//! grid and dismisses on an outside click, Escape or item
+//! activation (SP-10).
 //!
 //! The slot list itself is the settings store's
 //! `StylePresets` (persisted per user in settings, five
@@ -22,17 +26,29 @@
 //! RenderOnce strip.
 
 use easyscanlate_model::EntryStyle;
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::Disableable as _;
-use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::*;
 
+use crate::features::project::viewer::text::gpui_font_for;
 use crate::shell::theme::design_rems;
-use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
+use crate::shell::theme::{preset_tile_border, preset_tile_border_hover};
 
 /// Tile side in pixels (legacy reduced 56pt square).
 const TILE_SIDE: f32 = 36.0;
+/// Tile corner radius (legacy `PRESET_RADIUS`).
+const TILE_RADIUS: f32 = 5.0;
+/// "Aa" size as a fraction of the tile side (legacy
+/// `PRESET_SIDE * 0.36`).
+const GLYPH_SCALE: f32 = 0.36;
+/// Empty-slot ring size (legacy `Icon::Ellipse` at 30%).
+const EMPTY_GLYPH_SCALE: f32 = 0.3;
+/// "+" size (legacy `Icon::Plus` at 50%).
+const ADD_GLYPH_SCALE: f32 = 0.5;
+
+/// Context-menu labels (legacy `preset_menu`).
+const MENU_REPLACE: &str = "Replace with current style";
+const MENU_REMOVE: &str = "Remove preset";
 
 /// Stable debug selector for one preset tile, by slot index.
 pub(crate) fn preset_tile_selector(index: usize) -> String {
@@ -87,6 +103,8 @@ pub(crate) fn rgba_to_hsla(rgba: [u8; 4]) -> Hsla {
 pub(crate) struct PresetsGrid {
     presets: Vec<Option<EntryStyle>>,
     can_apply: bool,
+    /// Slot whose context menu is open (legacy pressed look
+    /// and the test's dismissal check).
     menu_index: Option<usize>,
     panel: Entity<super::StylingPanel>,
     scroll_handle: ScrollHandle,
@@ -109,54 +127,150 @@ impl PresetsGrid {
         }
     }
 
+    /// One preset slot: iced's bordered square with the checkerboard
+    /// underlay, the preset fill and its "Aa" (empty slots keep the
+    /// checkerboard and a muted ring). Right click opens the slot menu.
     fn tile(&self, index: usize, slot: &Option<EntryStyle>, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
         let selector = preset_tile_selector(index);
-        let (background, glyph_color, glyph) = match slot {
-            Some(style) => (
-                rgba_to_hsla(style.bg_color),
-                rgba_to_hsla(style.text_color),
-                SharedString::from("Aa"),
-            ),
-            None => {
-                let mut muted = theme.muted;
-                muted.a = 0.35;
-                (muted, theme.muted_foreground, SharedString::from("·"))
-            }
-        };
-        let can_apply = self.can_apply;
         let filled = slot.is_some();
-        let apply_panel = self.panel.clone();
-        let menu_panel = self.panel.clone();
+        let open = self.menu_index == Some(index);
+        let glyph_color = slot
+            .as_ref()
+            .map_or(theme.muted_foreground, |style| rgba_to_hsla(style.text_color));
+        let fill = slot.as_ref().map(|style| rgba_to_hsla(style.bg_color));
+        let glyph_font = slot.as_ref().map(|style| gpui_font_for(style, "Aa"));
+        let can_apply = self.can_apply;
+        let panel = self.panel.clone();
+        let menu_panel = self.panel.downgrade();
+        let border = if open {
+            preset_tile_border_hover()
+        } else {
+            preset_tile_border()
+        };
         let checker_selector = format!("{selector}-checker");
+
+        // The underlay and fill fill the rounded tile (clipped by it);
+        // the hairline is the last child painted, so the fill never
+        // covers it (legacy drew both on one rounded button surface).
+        let mut content = div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .size_full()
+            .overflow_hidden()
+            .rounded(px(TILE_RADIUS))
+            .child(checkerboard_layer(checker_selector));
+        if let Some(fill) = fill {
+            content = content.child(div().absolute().size_full().bg(fill));
+        }
+
+        let glyph = match glyph_font {
+            Some(font) => div()
+                .font(font)
+                .text_size(px(TILE_SIDE * GLYPH_SCALE))
+                .text_color(glyph_color)
+                .child("Aa")
+                .into_any_element(),
+            None => Icon::new(IconName::Circle)
+                .with_size(px(TILE_SIDE * EMPTY_GLYPH_SCALE))
+                .text_color(glyph_color)
+                .into_any_element(),
+        };
+
+        // The hairline overlay is the pointer feedback surface (iced's
+        // rest/hover/pressed border); the tile keeps the click and
+        // context-menu trigger.
+        let hairline = div()
+            .id(("styling-preset-hairline", index))
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .size_full()
+            .rounded(px(TILE_RADIUS))
+            .border_1()
+            .border_color(border)
+            .hover(|style| style.border_color(preset_tile_border_hover()))
+            .active(|style| style.border_color(preset_tile_border_hover()));
+
         div()
             .id(("styling-preset", index))
             .debug_selector(move || selector.clone())
             .relative()
-            .overflow_hidden()
             .w(px(TILE_SIDE))
             .h(px(TILE_SIDE))
             .flex_none()
-            .rounded(px(5.0))
-            .text_color(glyph_color)
+            .rounded(px(TILE_RADIUS))
             .flex()
             .items_center()
             .justify_center()
-            .child(checkerboard_layer(checker_selector))
-            .child(div().absolute().size_full().bg(background))
+            .child(content)
+            .child(glyph)
+            .child(hairline)
             .on_click(move |_event, _window, cx| {
-                apply_panel.update(cx, |this, cx| {
-                    if filled && can_apply {
-                        this.apply_preset(index, cx);
-                    } else {
-                        this.show_preset_menu(index, cx);
-                    }
-                });
+                if filled && can_apply {
+                    panel.update(cx, |this, cx| this.apply_preset(index, cx));
+                }
             })
-            .on_mouse_down(MouseButton::Right, move |_event, _window, cx| {
-                menu_panel.update(cx, |this, cx| this.show_preset_menu(index, cx));
+            .context_menu(move |menu, _window, cx| {
+                let popup = cx.entity();
+                _ = menu_panel.update(cx, |this, cx| this.on_preset_menu_opened(index, popup, cx));
+                let replace_panel = menu_panel.clone();
+                let menu = menu.accessibility_label(format!("Preset {} actions", index + 1));
+                let mut menu = menu.item(
+                    PopupMenuItem::new(MENU_REPLACE).on_click(move |_event, _window, cx| {
+                        replace_panel.update(cx, |this, cx| this.replace_preset(index, cx));
+                    }),
+                );
+                if filled {
+                    let remove_panel = menu_panel.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(MENU_REMOVE).on_click(move |_event, _window, cx| {
+                            remove_panel.update(cx, |this, cx| this.remove_preset(index, cx));
+                        }),
+                    );
+                }
+                menu
             })
-            .child(div().text_size(TEXT_LABEL).child(glyph))
+    }
+
+    /// The "+" add tile: iced's plain fill with a muted plus.
+    fn add_tile(&self, cx: &App) -> impl IntoElement {
+        let theme = cx.theme();
+        let panel = self.panel.clone();
+        div()
+            .id("styling-preset-add")
+            .debug_selector(|| "styling-preset-add".to_string())
+            .relative()
+            .w(px(TILE_SIDE))
+            .h(px(TILE_SIDE))
+            .flex_none()
+            .rounded(px(TILE_RADIUS))
+            .bg(theme.muted)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(move |_event, _window, cx| {
+                panel.update(cx, |this, cx| this.add_preset_from_working(cx));
+            })
+            .child(
+                Icon::new(IconName::Plus)
+                    .with_size(px(TILE_SIDE * ADD_GLYPH_SCALE))
+                    .text_color(theme.muted_foreground),
+            )
+            .child(
+                div()
+                    .id("styling-preset-add-hairline")
+                    .absolute()
+                    .top(px(0.0))
+                    .left(px(0.0))
+                    .size_full()
+                    .rounded(px(TILE_RADIUS))
+                    .border_1()
+                    .border_color(preset_tile_border())
+                    .hover(|style| style.border_color(preset_tile_border_hover()))
+                    .active(|style| style.border_color(preset_tile_border_hover())),
+            )
     }
 }
 
@@ -170,26 +284,7 @@ impl RenderOnce for PresetsGrid {
             .map(|(index, slot)| self.tile(index, slot, cx).into_any_element())
             .collect();
         // The "+" add tile captures the current working style.
-        let panel = self.panel.clone();
-        tiles.push(
-            div()
-                .id("styling-preset-add")
-                .debug_selector(|| "styling-preset-add".to_string())
-                .w(px(TILE_SIDE))
-                .h(px(TILE_SIDE))
-                .flex_none()
-                .rounded(px(5.0))
-                .bg(theme.muted)
-                .text_color(theme.muted_foreground)
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_click(move |_event, _window, cx| {
-                    panel.update(cx, |this, cx| this.add_preset_from_working(cx));
-                })
-                .child(div().text_size(TEXT_LABEL).child("+"))
-                .into_any_element(),
-        );
+        tiles.push(self.add_tile(cx).into_any_element());
         // Iced lays the presets out as two rows of columns inside a
         // horizontal scroller (ui/src/panel/styling.rs presets_grid).
         // One long wrapping row overflowed the panel and clipped the
@@ -213,7 +308,7 @@ impl RenderOnce for PresetsGrid {
                     .into_any_element(),
             );
         }
-        let mut root = div()
+        div()
             .flex()
             .flex_col()
             .gap_2()
@@ -226,64 +321,14 @@ impl RenderOnce for PresetsGrid {
             .child(
                 div()
                     .id("styling-presets-scroll")
+                    .debug_selector(|| "styling-presets-scroll".to_string())
                     .flex()
                     .flex_row()
                     .gap(px(4.0))
                     .overflow_x_scroll()
                     .track_scroll(&self.scroll_handle)
                     .children(columns),
-            );
-        if let Some(index) = self.menu_index {
-            let replace_panel = self.panel.clone();
-            let remove_panel = self.panel.clone();
-            let close_panel = self.panel.clone();
-            root = root.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(TEXT_SMALL)
-                            .text_color(theme.muted_foreground)
-                            .child(format!("Preset {}", index + 1)),
-                    )
-                    .child(
-                        Button::new("styling-preset-replace")
-                            .small()
-                            .label("Replace with current style")
-                            .on_click(move |_event, _window, cx| {
-                                replace_panel
-                                    .update(cx, |this, cx| this.replace_preset(index, cx));
-                            }),
-                    )
-                    .child(
-                        Button::new("styling-preset-remove")
-                            .small()
-                            .danger()
-                            .label("Remove preset")
-                            .disabled(
-                                self.presets.get(index).is_none_or(Option::is_none),
-                            )
-                            .on_click(move |_event, _window, cx| {
-                                remove_panel
-                                    .update(cx, |this, cx| this.remove_preset(index, cx));
-                            }),
-                    )
-                    .child(
-                        Button::new("styling-preset-menu-close")
-                            .small()
-                            .ghost()
-                            .label("Close")
-                            .on_click(move |_event, _window, cx| {
-                                close_panel
-                                    .update(cx, |this, cx| this.hide_preset_menu(cx));
-                            }),
-                    ),
-            );
-        }
-        root
+            )
     }
 }
 

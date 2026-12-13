@@ -67,6 +67,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::combobox::ComboboxEvent;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::*;
 
@@ -329,9 +330,14 @@ pub(crate) struct StylingPanel {
     /// Preset slots, loaded from and persisted to the
     /// settings store's `style_presets`.
     presets: StylePresets,
-    /// Slot whose Replace/Remove actions are shown under
-    /// the grid (right-click, or click on an empty slot).
+    /// Slot whose context menu is open; the tile keeps iced's
+    /// pressed border while the kit popup overlay is up (SP-10).
     preset_menu_index: Option<usize>,
+    /// Dismiss subscription for the open slot context menu: an
+    /// outside click, Escape or item activation clears the slot.
+    /// Held only to keep the observer alive (the next menu replaces
+    /// it and the entity release drops it).
+    _preset_menu_subscription: Option<Subscription>,
     /// Inpaint Background control state (issue #263), pushed
     /// by the editor before it renders the dock: the default
     /// backend and whether a bulk run gates the action. The
@@ -642,6 +648,7 @@ impl StylingPanel {
             fonts_cache: fonts,
             presets: easyscanlate_settings::get(|s| s.style_presets.clone()),
             preset_menu_index: None,
+            _preset_menu_subscription: None,
             inpaint_backend: easyscanlate_settings::get(|s| s.inpaint_backend),
             inpaint_busy: false,
             settings: None,
@@ -1389,6 +1396,7 @@ impl StylingPanel {
     pub(crate) fn replace_preset(&mut self, index: usize, cx: &mut Context<Self>) {
         self.presets.replace(index, self.working.clone());
         self.preset_menu_index = None;
+        self._preset_menu_subscription = None;
         self.persist_presets();
         cx.notify();
     }
@@ -1397,27 +1405,33 @@ impl StylingPanel {
     pub(crate) fn remove_preset(&mut self, index: usize, cx: &mut Context<Self>) {
         self.presets.remove(index);
         self.preset_menu_index = None;
+        self._preset_menu_subscription = None;
         self.persist_presets();
         cx.notify();
     }
 
-    /// Toggle the per-slot action row for `index`.
-    pub(crate) fn show_preset_menu(&mut self, index: usize, cx: &mut Context<Self>) {
-        let next = if self.preset_menu_index == Some(index) {
-            None
-        } else {
-            Some(index)
-        };
-        if next != self.preset_menu_index {
-            self.preset_menu_index = next;
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn hide_preset_menu(&mut self, cx: &mut Context<Self>) {
-        if self.preset_menu_index.take().is_some() {
-            cx.notify();
-        }
+    /// A slot's context menu opened (SP-10): keep iced's pressed
+    /// border on that tile and subscribe to the popup's dismissal,
+    /// which is how an outside click, Escape or item activation
+    /// clears the slot (the menu is an overlay, not an inline row).
+    pub(crate) fn on_preset_menu_opened(
+        &mut self,
+        index: usize,
+        popup: Entity<PopupMenu>,
+        cx: &mut Context<Self>,
+    ) {
+        self.preset_menu_index = Some(index);
+        self._preset_menu_subscription = Some(cx.subscribe(
+            &popup,
+            |this, _popup, _event: &DismissEvent, cx| {
+                // The subscription stays until the next menu replaces
+                // it; dropping it inside its own callback would mutate
+                // the popup's observer list mid-dispatch.
+                this.preset_menu_index = None;
+                cx.notify();
+            },
+        ));
+        cx.notify();
     }
 }
 
@@ -1630,8 +1644,8 @@ mod tests {
     use easyscanlate_model::{EntrySource, EntryStyle, ImageId, ModelEvent, NewEntry, Project, Quad};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Entity, Modifiers, Subscription, TestAppContext, TextRun, VisualTestContext,
-        font, hsla, px,
+        AppContext as _, Entity, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent,
+        Subscription, TestAppContext, TextRun, VisualTestContext, font, hsla, point, px,
     };
 
     use easyscanlate_settings::InpaintBackend;
@@ -1641,7 +1655,9 @@ mod tests {
         STYLING_ALIGN_GROUP_SELECTOR, STYLING_BOLD_SLOT_SELECTOR, STYLING_CASE_GROUP_SELECTOR,
         STYLING_FORMAT_GROUP_SELECTOR, STYLING_ITALIC_SLOT_SELECTOR, face_tooltip,
     };
-    use super::{HexField, NumberField, StylingPanel, fmt_num, normalize_angle};
+    use super::{
+        HexField, NumberField, STYLING_PANEL_SELECTOR, StylingPanel, fmt_num, normalize_angle,
+    };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
     use crate::settings_state::SettingsState;
@@ -2026,6 +2042,127 @@ mod tests {
         );
         panel.update(cx, |panel, cx| panel.remove_preset(first_empty, cx));
         assert_eq!(panel.update(cx, |panel, _cx| panel.presets.get(first_empty)), None);
+    }
+
+    /// Acceptance (SP-10): a preset slot opens iced's right-click
+    /// context menu as a kit overlay - the strip does not move, an
+    /// empty slot stays inert to a left click, and an outside click
+    /// dismisses the menu (the old inline action row never did).
+    #[gpui_kit::test]
+    fn preset_slot_menu_opens_as_an_overlay_and_dismisses_on_outside_click(
+        cx: &mut TestAppContext,
+    ) {
+        let (model, _image, ids) = model_with_two_entries(cx);
+        let (panel, mut vcx) = panel_on(cx, model);
+        draw(&mut vcx);
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[0]), cx));
+        draw(&mut vcx);
+
+        let right_click = |vcx: &mut VisualTestContext, at: Point<Pixels>| {
+            // The context-menu trigger opens when its hitbox is hovered,
+            // so move the pointer there and paint the hit test first.
+            vcx.simulate_mouse_move(at, None::<MouseButton>, Modifiers::default());
+            draw(vcx);
+            vcx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+            vcx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+            vcx.run_until_parked();
+            // The kit builds the menu in a deferred callback and paints
+            // it on the following frame.
+            draw(vcx);
+            draw(vcx);
+        };
+
+        // The sections push the preset strip to the bottom of the panel
+        // body; scroll it into the viewport so the tiles take the pointer.
+        let panel_bounds = vcx
+            .debug_bounds(STYLING_PANEL_SELECTOR)
+            .expect("the panel is drawn");
+        let wheel_at = point(panel_bounds.center().x, panel_bounds.bottom() - px(12.0));
+        let mut tile = vcx
+            .debug_bounds("styling-preset-0")
+            .expect("preset tile is drawn");
+        for _ in 0..3 {
+            vcx.simulate_event(ScrollEvent {
+                position: wheel_at,
+                delta: ScrollDelta::Lines(point(0.0, -200.0)),
+                ..Default::default()
+            });
+            draw(&mut vcx);
+            tile = vcx
+                .debug_bounds("styling-preset-0")
+                .expect("preset tile is drawn");
+            if panel_bounds.contains(&tile.center()) {
+                break;
+            }
+        }
+        assert!(
+            panel_bounds.contains(&tile.center()),
+            "the preset tile is scrolled into the panel: {tile:?} in {panel_bounds:?}"
+        );
+        let strip = vcx
+            .debug_bounds("styling-presets-scroll")
+            .expect("preset strip is drawn");
+        right_click(&mut vcx, tile.center());
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.preset_menu_index),
+            Some(0),
+            "right click opens the slot's context menu"
+        );
+        assert_eq!(
+            vcx.debug_bounds("styling-presets-scroll"),
+            Some(strip),
+            "the menu is an overlay: it does not move the preset strip"
+        );
+        assert_eq!(
+            vcx.debug_bounds("styling-preset-0"),
+            Some(tile),
+            "nor the tile that owns it"
+        );
+
+        // An outside click dismisses the overlay (the old inline row
+        // stayed up until Close). The panel's 6px dock margin is inert.
+        let outside = panel_bounds.origin + point(px(2.0), px(2.0));
+        vcx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+        draw(&mut vcx);
+        draw(&mut vcx);
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.preset_menu_index),
+            None,
+            "an outside click dismisses the menu"
+        );
+
+        // Empty slots stay inert to a left click (legacy empty_square
+        // had no press action) but still open the menu on right click.
+        let saved = panel
+            .update(cx, |panel, _cx| panel.presets.get(0))
+            .expect("the seeded first slot is filled");
+        panel.update(cx, |panel, cx| panel.remove_preset(0, cx));
+        draw(&mut vcx);
+        let empty_tile = vcx
+            .debug_bounds("styling-preset-0")
+            .expect("the emptied tile is drawn");
+        let working = panel.update(cx, |panel, _cx| panel.working_style().clone());
+        vcx.simulate_click(empty_tile.center(), Modifiers::default());
+        draw(&mut vcx);
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.working_style().clone()),
+            working,
+            "a left click on an empty slot applies nothing"
+        );
+        right_click(&mut vcx, empty_tile.center());
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.preset_menu_index),
+            Some(0),
+            "the empty slot still offers its context menu"
+        );
+
+        // Restore the seeded first slot: the settings store is shared
+        // with the other panel tests.
+        panel.update(cx, |panel, _cx| {
+            panel.presets.replace(0, saved);
+            panel.persist_presets();
+        });
     }
 
     /// Acceptance (#263): the Inpaint Background action half
