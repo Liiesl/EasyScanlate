@@ -87,7 +87,11 @@
 //!   file pickers and the off-thread XML read/write stay in
 //!   'project::io::translation_io'; its model status line
 //!   (success, refusal, cancel, or failure) is shown inside
-//!   this card.
+//!   this card. It renders first under the page heading, ahead
+//!   of the GPUI-only Paths / File association / Diagnostics
+//!   cards: Iced's Advanced page held only this card, and the
+//!   additions must not push the legacy control below the
+//!   initial viewport (ST-09, #363).
 //!
 //! Ownership (ADR-0001 D7, plan section 8.5): 'AdvancedTab'
 //! is a retained entity, not the #110 RenderOnce stub --
@@ -1338,6 +1342,14 @@ impl AdvancedTab {
         if !searching {
             body = body.child(div().text_xl().child(TAB_TITLE));
         }
+        // ST-09 (#363): Iced's Advanced page held only the
+        // Translation transfer card. Keep it first under the
+        // heading so the legacy control stays in the initial
+        // viewport, and let the GPUI-only Paths / association /
+        // Diagnostics cards follow it.
+        if self.search_matches(&["export_translation", "import_translation"]) {
+            body = body.child(self.render_transfer_card(cx));
+        }
         if self.search_matches(&["models_dir", "autosave_root", "config_file_path"]) {
             body = body.child(paths_card);
         }
@@ -1349,9 +1361,6 @@ impl AdvancedTab {
             // descriptor; it belongs to the full Advanced page,
             // not to filtered search results.
             body = body.child(diagnostics_card);
-        }
-        if self.search_matches(&["export_translation", "import_translation"]) {
-            body = body.child(self.render_transfer_card(cx));
         }
         body
     }
