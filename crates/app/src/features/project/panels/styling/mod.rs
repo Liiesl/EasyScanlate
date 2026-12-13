@@ -2303,6 +2303,16 @@ mod tests {
             ("Anime Ace", "styling-font-row-Anime Ace"),
             ("augie", "styling-font-row-augie"),
         ] {
+            // The unfiltered list virtualizes rows below the selected
+            // one, so filter to put each family at the top of the popup.
+            vcx.update(|window, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.controls.font_combobox.update(cx, |state, cx| {
+                        state.set_query(family, window, cx);
+                    });
+                });
+            });
+            draw(&mut vcx);
             let row = vcx
                 .debug_bounds(selector)
                 .unwrap_or_else(|| panic!("{family} preview row is drawn"));
