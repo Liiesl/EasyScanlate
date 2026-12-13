@@ -74,13 +74,17 @@ use super::card::{
 };
 
 /// Requested width of the manage-models dialog. The Dialog layer
-/// caps it to the viewport minus margins (dialog guide); the
-/// legacy overlay was 540px wide.
-pub(crate) const MANAGE_MODELS_DIALOG_WIDTH: Pixels = px(560.);
+/// caps it to the viewport minus margins (dialog guide). Iced
+/// drew the same overlay at 540px (ui/src/manage_models.rs:24)
+/// and the virtual list scrolls inside, so the legacy card is
+/// restored exactly (ST-10, #365).
+pub(crate) const MANAGE_MODELS_DIALOG_WIDTH: Pixels = px(540.);
 
 /// Requested height of the manage-models dialog (capped to the
 /// viewport by the Dialog layer; the virtual list scrolls inside).
-pub(crate) const MANAGE_MODELS_DIALOG_HEIGHT: Pixels = px(540.);
+/// Iced's overlay was 500px tall (ui/src/manage_models.rs:25),
+/// restored here (ST-10, #365).
+pub(crate) const MANAGE_MODELS_DIALOG_HEIGHT: Pixels = px(500.);
 
 /// Element id / debug selector of the virtualized model list.
 pub(crate) const MANAGE_MODELS_LIST_SELECTOR: &str = "manage-models-list";
