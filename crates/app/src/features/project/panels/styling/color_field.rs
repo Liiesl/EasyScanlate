@@ -32,6 +32,15 @@
 //! "x" while more than one set exists; the last set cannot be
 //! closed (iced `swatch_remove_index`).
 //!
+//! Iced parity (SP-04): the popover footer matches the
+//! legacy picker — Original/New comparison panels at the
+//! top of the body and Reset/OK below it. "Original" is
+//! the value captured when the popover opens; Reset
+//! restores it live and keeps the picker open; OK records
+//! the settled value as a recent and dismisses. Outside
+//! click and Escape stay the cancel path (the legacy
+//! inline picker has no Cancel button either).
+//!
 //! Ownership: one `ColorPickerView` entity per field,
 //! created once by the Styling panel alongside its
 //! retained control states. The view holds only a
@@ -68,7 +77,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
 use gpui_kit::base::ElementExt as _;
-use gpui_kit::component::popover::Popover;
+use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::*;
 
@@ -426,6 +435,68 @@ fn swatch(
         .on_click(move |_event, window, cx| on_click(window, cx))
 }
 
+/// Iced parity (SP-04): one Original/New comparison panel
+/// — a 44px checkerboard-backed fill (solid or horizontal
+/// gradient) with the label underneath (legacy
+/// `PREVIEW_HEIGHT` / `preview_placeholder`).
+fn preview_panel(
+    key: &'static str,
+    ix: usize,
+    label: &'static str,
+    picked: PickedColor,
+    border: Hsla,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let fill: AnyElement = match picked {
+        PickedColor::Solid(rgba) => div()
+            .absolute()
+            .size_full()
+            .bg(rgba_to_hsla(rgba))
+            .into_any_element(),
+        PickedColor::Gradient { a, b } => div()
+            .absolute()
+            .size_full()
+            .bg(linear_gradient(
+                90.0,
+                linear_color_stop(rgba_to_hsla(a), 0.0),
+                linear_color_stop(rgba_to_hsla(b), 1.0),
+            ))
+            .into_any_element(),
+    };
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .debug_selector(move || format!("{key}-{ix}"))
+                .h(px(44.0))
+                .relative()
+                .rounded(px(4.0))
+                .overflow_hidden()
+                .border_1()
+                .border_color(border)
+                .bg(rgba_to_hsla([255, 255, 255, 255]))
+                .child(
+                    div()
+                        .absolute()
+                        .size_full()
+                        .bg(checkerboard(rgba_to_hsla([0, 0, 0, 31]), 10.0)),
+                )
+                .child(fill),
+        )
+        .child(
+            div()
+                .text_size(TEXT_SMALL)
+                .text_color(theme.muted_foreground)
+                .text_center()
+                .child(label),
+        )
+}
+
 /// One colored slider strip (SP-02): a gradient track,
 /// a handle at `fraction`, and an invisible kit `Slider`
 /// on top. The slider owns hit testing, drag capture,
@@ -531,6 +602,11 @@ pub(crate) struct ColorPickerView {
     brightness: Entity<SliderState>,
     alpha: Entity<SliderState>,
     active_stop: GradientStop,
+    /// The value captured when the popover opened: the
+    /// "Original" preview and the Reset target (iced's
+    /// `initial_picked` snapshot; never follows later
+    /// tab switches or live edits).
+    initial_value: Option<ColorValue>,
     /// Measured S/V square bounds (written from prepaint,
     /// read by the pointer handlers).
     sv_bounds: Option<Bounds<Pixels>>,
@@ -620,6 +696,7 @@ impl ColorPickerView {
             brightness,
             alpha,
             active_stop: GradientStop::Start,
+            initial_value: None,
             sv_bounds: None,
             sv_dragging: false,
             picking: false,
@@ -807,6 +884,92 @@ impl ColorPickerView {
         });
         self.record_recent(picked, cx);
         cx.notify();
+    }
+
+    /// Popover open change: capture the pre-open value for
+    /// the "Original" preview and Reset (iced snapshots
+    /// `initial_picked` when the picker opens).
+    fn on_popover_open_change(&mut self, open: bool, cx: &mut Context<Self>) {
+        if open {
+            if let Some(panel) = self.panel.upgrade() {
+                self.initial_value =
+                    Some(value_for_kind(self.kind, panel.read(cx).working_style()));
+            }
+            self.active_stop = GradientStop::Start;
+        }
+        cx.notify();
+    }
+
+    /// Apply a whole value through the panel setters: the
+    /// gradient mode, both stop colors and the angle. Used
+    /// by Reset, which must restore the angle too (the
+    /// per-stop hex path cannot carry it).
+    fn apply_value(&mut self, value: ColorValue, cx: &mut Context<Self>) {
+        let kind = self.kind;
+        self.with_panel(cx, |panel, cx| {
+            match value {
+                ColorValue::Solid(rgba) => {
+                    set_gradient_mode(panel, kind, false, cx);
+                    panel.apply_hex_input(
+                        solid_hex_field(kind),
+                        &format_hex_rgba(rgba),
+                        cx,
+                    );
+                }
+                ColorValue::Gradient { a, b, angle } => {
+                    set_gradient_mode(panel, kind, true, cx);
+                    panel.apply_hex_input(
+                        stop_hex_field(kind, GradientStop::Start),
+                        &format_hex_rgba(a),
+                        cx,
+                    );
+                    panel.apply_hex_input(
+                        stop_hex_field(kind, GradientStop::End),
+                        &format_hex_rgba(b),
+                        cx,
+                    );
+                    match kind {
+                        ColorKind::Fill => panel.set_gradient_angle(angle, cx),
+                        ColorKind::Stroke => panel.set_stroke_gradient_angle(angle, cx),
+                        ColorKind::Background => panel.set_bg_gradient_angle(angle, cx),
+                        ColorKind::Shadow => {}
+                    }
+                }
+            }
+            panel.request_control_sync();
+        });
+    }
+
+    /// Iced parity (SP-04): the footer Reset button restores
+    /// the value the picker opened with. Live apply so the
+    /// comparison updates; the picker stays open and no
+    /// recent is recorded (iced's `reset_to_initial` +
+    /// `notify_changed`, then it selects the first stop).
+    fn reset_to_initial(&mut self, cx: &mut Context<Self>) {
+        let Some(initial) = self.initial_value else {
+            return;
+        };
+        self.apply_value(initial, cx);
+        self.active_stop = GradientStop::Start;
+        cx.notify();
+    }
+
+    /// Iced parity (SP-04): the footer OK button commits
+    /// the live value — record it as a recent; the caller
+    /// emits the dismissal. Every edit already landed in
+    /// the working copy, so OK itself changes no color.
+    fn commit(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self.panel.upgrade() else {
+            return;
+        };
+        let value = {
+            let panel = panel.read(cx);
+            if panel.bound_entry().is_none() {
+                return;
+            }
+            value_for_kind(self.kind, panel.working_style())
+        };
+        self.record_recent(value.picked(), cx);
     }
 
     /// Live slider drag: recompose HSVA from the retained
@@ -1007,6 +1170,34 @@ impl Render for ColorPickerView {
             .flex()
             .flex_col()
             .gap_2();
+
+        // Iced parity (SP-04): Original vs New comparison at
+        // the top of the picker (the pre-open snapshot next
+        // to the live value).
+        if let Some(initial) = self.initial_value {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_1()
+                    .child(preview_panel(
+                        "color-picker-preview-original",
+                        ix,
+                        "Original",
+                        initial.picked(),
+                        border,
+                        cx,
+                    ))
+                    .child(preview_panel(
+                        "color-picker-preview-new",
+                        ix,
+                        "New",
+                        value.picked(),
+                        border,
+                        cx,
+                    )),
+            );
+        }
 
         // Mode toggle + eyedropper.
         let mut mode_row = div().flex().flex_row().items_center().gap_2();
@@ -1882,11 +2073,96 @@ impl RenderOnce for StyleColorField {
             .border_1()
             .border_color(if focused { focus_border } else { border })
             .bg(pill_bg)
-            .child(
+            .child({
+                let picker = self.picker.clone();
+                let open_picker = picker.clone();
+                let body_picker = picker.clone();
+                let reset_picker = picker.clone();
+                let ok_picker = picker.clone();
                 Popover::new(("style-color-popover", ix))
                     .trigger(swatch_button)
-                    .child(self.picker.clone()),
-            )
+                    .on_open_change(move |open, _window, cx| {
+                        open_picker.update(cx, |picker, cx| {
+                            picker.on_popover_open_change(*open, cx);
+                        });
+                    })
+                    .content(
+                        move |_state: &mut PopoverState,
+                              _window: &mut Window,
+                              cx: &mut Context<PopoverState>| {
+                            // Iced parity (SP-04): Reset restores the
+                            // pre-open value and OK commits the live one;
+                            // both sit under the picker body.
+                            let reset_picker = reset_picker.clone();
+                            let ok_picker = ok_picker.clone();
+                            div()
+                                .w(px(300.0))
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(body_picker.clone())
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .debug_selector(move || {
+                                                    format!("color-picker-reset-{ix}")
+                                                })
+                                                .child(
+                                                    Button::new(("color-picker-reset", ix))
+                                                        .ghost()
+                                                        .small()
+                                                        .icon(IconName::RotateCcw)
+                                                        .tooltip("Reset to original")
+                                                        .accessibility_label("Reset to original")
+                                                        .disabled(!enabled)
+                                                        .on_click(move |_event, _window, cx| {
+                                                            reset_picker.update(
+                                                                cx,
+                                                                |picker, cx| {
+                                                                    picker.reset_to_initial(cx)
+                                                                },
+                                                            );
+                                                        }),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .debug_selector(move || {
+                                                    format!("color-picker-ok-{ix}")
+                                                })
+                                                .child(
+                                                    Button::new(("color-picker-ok", ix))
+                                                        .small()
+                                                        .w_full()
+                                                        .label("OK")
+                                                        .disabled(!enabled)
+                                                        .on_click(cx.listener(
+                                                            move |_state,
+                                                                  _event,
+                                                                  _window,
+                                                                  cx| {
+                                                                ok_picker.update(
+                                                                    cx,
+                                                                    |picker, cx| {
+                                                                        picker.commit(cx)
+                                                                    },
+                                                                );
+                                                                cx.emit(DismissEvent);
+                                                            },
+                                                        )),
+                                                ),
+                                        ),
+                                )
+                        },
+                    )
+            })
             .child(hex_editor);
         if enabled && !focused {
             pill = pill.hover(move |this| this.border_color(hover_border));
@@ -2241,6 +2517,105 @@ mod tests {
         assert!(
             vcx.debug_bounds("color-picker-set-close-0").is_none(),
             "the last remaining set cannot be closed"
+        );
+    }
+
+    /// Acceptance (SP-04): the picker footer draws the
+    /// Original/New comparison, Reset restores the pre-open
+    /// value without closing, and OK records the live value
+    /// and dismisses the popover.
+    #[gpui_kit::test]
+    fn picker_footer_previews_reset_and_ok(cx: &mut TestAppContext) {
+        let (model, entry) = model_with_one_entry(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(entry), cx));
+        draw(&mut vcx);
+
+        // Isolate the test from the developer's persisted
+        // library: the fill picker reads a fresh one-set
+        // library on a throwaway path.
+        let picker = panel.update(cx, |panel, _cx| panel.color_picker(ColorKind::Fill));
+        let library = cx.new(|_| {
+            ColorLibrary::with_stored(
+                StoredLibrary::default(),
+                std::env::temp_dir().join(format!(
+                    "sp-04-color-library-test-{}.json",
+                    std::process::id()
+                )),
+            )
+        });
+        picker.update(cx, |picker, _cx| picker.library = library);
+
+        let red = [255, 0, 0, 255];
+        picker.update(cx, |picker, cx| {
+            picker.apply_picked_color(PickedColor::Solid(red), cx)
+        });
+        draw(&mut vcx);
+
+        // Open the popover: the footer snapshots red as
+        // "Original" and shows the live "New".
+        let swatch = vcx
+            .debug_bounds("style-color-swatch-0")
+            .expect("fill color swatch is drawn");
+        vcx.simulate_click(swatch.center(), Modifiers::default());
+        draw(&mut vcx);
+        for selector in [
+            "color-picker-preview-original-0",
+            "color-picker-preview-new-0",
+            "color-picker-reset-0",
+            "color-picker-ok-0",
+        ] {
+            assert!(
+                vcx.debug_bounds(selector).is_some(),
+                "picker footer draws {selector}"
+            );
+        }
+
+        // Live edit, then Reset: the working copy returns to
+        // the pre-open value and the popover stays open.
+        let blue = [0, 0, 255, 255];
+        picker.update(cx, |picker, cx| picker.apply_edited(blue, cx));
+        draw(&mut vcx);
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.working_style().text_color),
+            blue
+        );
+        let reset = vcx
+            .debug_bounds("color-picker-reset-0")
+            .expect("footer reset button is drawn");
+        vcx.simulate_click(reset.center(), Modifiers::default());
+        draw(&mut vcx);
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.working_style().text_color),
+            red,
+            "reset restores the color captured when the picker opened"
+        );
+        assert!(
+            vcx.debug_bounds("color-picker-library-0").is_some(),
+            "reset keeps the picker open"
+        );
+
+        // Edit again, then OK: the popover dismisses and the
+        // committed value lands in the shared recents.
+        picker.update(cx, |picker, cx| picker.apply_edited(blue, cx));
+        draw(&mut vcx);
+        let ok = vcx
+            .debug_bounds("color-picker-ok-0")
+            .expect("footer OK button is drawn");
+        vcx.simulate_click(ok.center(), Modifiers::default());
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds("color-picker-library-0").is_none(),
+            "OK dismisses the picker popover"
+        );
+        let recents = picker.update(cx, |picker, cx| {
+            picker.library.read(cx).stored().recents.clone()
+        });
+        assert_eq!(
+            recents.first(),
+            Some(&PickedColor::Solid(blue).to_stored()),
+            "OK records the settled color as a recent"
         );
     }
 
