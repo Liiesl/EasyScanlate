@@ -41,6 +41,14 @@
 //! click and Escape stay the cancel path (the legacy
 //! inline picker has no Cancel button either).
 //!
+//! Iced parity (SP-05): the picker's channel section has
+//! the legacy RGB/HSV tabs and four rows each (R/G/B/A or
+//! H/S/V/A) with colored tracks, drag/keyboard stepping
+//! and editable value fields. Alpha reads and edits as a
+//! percentage everywhere (the retained slider, the A row
+//! and its field), matching the closed pill rather than a
+//! raw 0-255 byte.
+//!
 //! Ownership: one `ColorPickerView` entity per field,
 //! created once by the Styling panel alongside its
 //! retained control states. The view holds only a
@@ -337,6 +345,56 @@ enum GradientStop {
     End,
 }
 
+/// Iced parity (SP-05): the picker's channel sub-tab
+/// (legacy `ActiveTab`). RGB shows R/G/B/A rows, HSV shows
+/// H/S/V/A; the alpha row (and percent field) is shared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ChannelTab {
+    #[default]
+    Rgb,
+    Hsv,
+}
+
+impl ChannelTab {
+    const fn key(self) -> &'static str {
+        match self {
+            ChannelTab::Rgb => "rgb",
+            ChannelTab::Hsv => "hsv",
+        }
+    }
+
+    const fn ix(self) -> usize {
+        match self {
+            ChannelTab::Rgb => 0,
+            ChannelTab::Hsv => 1,
+        }
+    }
+}
+
+/// The retained slider backing one channel row. The
+/// subscription carries this so a change recomposes from
+/// the right scale (RGB bytes, HSV fraction, alpha
+/// percent) instead of always treating it as HSVA.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChannelSlider {
+    Red,
+    Green,
+    Blue,
+    Hue,
+    Saturation,
+    Value,
+    Alpha,
+}
+
+/// Channel row order for each tab (legacy
+/// `active_tab_channels`: `[R,G,B,A]` / `[H,S,V,A]`) and
+/// the row metadata indexed by channel
+/// `[R,G,B,A,H,S,V]`.
+const RGB_ROWS: [usize; 4] = [0, 1, 2, 3];
+const HSV_ROWS: [usize; 4] = [4, 5, 6, 3];
+const CHANNEL_KEYS: [&str; 7] = ["r", "g", "b", "a", "h", "s", "v"];
+const CHANNEL_LABELS: [&str; 7] = ["R", "G", "B", "A", "H", "S", "V"];
+
 /// Whether `kind`'s working style currently uses its
 /// gradient (shadows are solid-only, legacy parity).
 fn gradient_on(kind: ColorKind, style: &EntryStyle) -> bool {
@@ -578,10 +636,251 @@ fn colored_track_row(
         )
 }
 
+/// Display text for one channel row (iced's seven value
+/// fields). Alpha and S/V read as whole percentages, hue as
+/// whole degrees, R/G/B as raw bytes.
+fn channel_text(channel: usize, rgba: [u8; 4]) -> String {
+    let (hue, saturation, value) = rgba_to_hsv(rgba);
+    match channel {
+        0..=2 => rgba[channel].to_string(),
+        3 => super::alpha_pct(rgba[3]).to_string(),
+        4 => format!("{}", hue.round() as i32 % 360),
+        5 => format!("{}", (saturation * 100.0).round() as i32),
+        _ => format!("{}", (value * 100.0).round() as i32),
+    }
+}
+
+/// Unit suffix for one channel field (`%` for alpha and
+/// HSV S/V, `°` for hue, none for raw bytes).
+fn channel_suffix(channel: usize) -> Option<&'static str> {
+    match channel {
+        3 | 5 | 6 => Some("%"),
+        4 => Some("°"),
+        _ => None,
+    }
+}
+
+/// Accessible name for one channel field.
+fn channel_accessible_label(channel: usize) -> &'static str {
+    match channel {
+        0 => "Red channel",
+        1 => "Green channel",
+        2 => "Blue channel",
+        3 => "Alpha percent",
+        4 => "Hue degrees",
+        5 => "Saturation percent",
+        _ => "Value percent",
+    }
+}
+
+/// Whole percent alpha -> byte (the picker reads and edits
+/// alpha as a percentage everywhere, matching the closed
+/// pill).
+fn alpha_pct_to_byte(percent: f32) -> u8 {
+    (percent.clamp(0.0, 100.0) * 2.55).round().clamp(0.0, 255.0) as u8
+}
+
+/// Apply one parsed channel value to `rgba` (iced's
+/// `on_value_input`): byte channels clamp to 0-255, alpha
+/// and S/V to 0-100 %, hue wraps in degrees. Hue edits on
+/// an achromatic color use the reported hue; S/V edits use
+/// the picker's remembered hue so a gray does not snap to
+/// red (iced keeps `state.hue` the same way).
+fn channel_edit(channel: usize, parsed: f32, rgba: [u8; 4], hue: f32) -> Option<[u8; 4]> {
+    if !parsed.is_finite() {
+        return None;
+    }
+    let byte = |value: f32| value.round().clamp(0.0, 255.0) as u8;
+    let percent = |value: f32| value.clamp(0.0, 100.0);
+    let (_, saturation, value) = rgba_to_hsv(rgba);
+    Some(match channel {
+        0 => [byte(parsed), rgba[1], rgba[2], rgba[3]],
+        1 => [rgba[0], byte(parsed), rgba[2], rgba[3]],
+        2 => [rgba[0], rgba[1], byte(parsed), rgba[3]],
+        3 => [rgba[0], rgba[1], rgba[2], alpha_pct_to_byte(percent(parsed))],
+        4 => hsv_to_rgba(parsed.rem_euclid(360.0), saturation, value, rgba[3]),
+        5 => hsv_to_rgba(hue, percent(parsed) / 100.0, value, rgba[3]),
+        _ => hsv_to_rgba(hue, saturation, percent(parsed) / 100.0, rgba[3]),
+    })
+}
+
+/// The hue strip shared by the picker's hue slider and the
+/// HSV tab's H row (iced's rainbow groove).
+fn hue_rainbow_track() -> AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .size_full()
+        .children((0..60).map(|step| {
+            let hue = step as f32 / 60.0 * 360.0;
+            div()
+                .flex_1()
+                .h_full()
+                .bg(rgba_to_hsla(hsv_to_rgba(hue, 1.0, 1.0, 255)))
+        }))
+        .into_any_element()
+}
+
+/// Alpha groove: checkerboard under the color's transparent
+/// -> opaque ramp.
+fn alpha_track_element(rgba: [u8; 4]) -> AnyElement {
+    let color = rgba_to_hsla(rgba);
+    let black = rgba_to_hsla([0, 0, 0, 255]);
+    div()
+        .relative()
+        .size_full()
+        .bg(rgba_to_hsla([255, 255, 255, 255]))
+        .child(
+            div()
+                .absolute()
+                .size_full()
+                .bg(checkerboard(black.opacity(0.12), 6.0)),
+        )
+        .child(div().absolute().size_full().bg(linear_gradient(
+            90.0,
+            linear_color_stop(color.opacity(0.0), 0.0),
+            linear_color_stop(color, 1.0),
+        )))
+        .into_any_element()
+}
+
+/// The groove for one channel row, built from iced's
+/// `groove_color`: R/G/B ramp between the other channels'
+/// bytes, hue rainbow, S/V ramps at the current hue, alpha
+/// over a checkerboard.
+fn channel_track(channel: usize, rgba: [u8; 4], hue: f32) -> AnyElement {
+    let (_, saturation, value) = rgba_to_hsv(rgba);
+    match channel {
+        0..=2 => {
+            let mut lo = rgba;
+            let mut hi = rgba;
+            lo[channel] = 0;
+            hi[channel] = 255;
+            div()
+                .size_full()
+                .bg(linear_gradient(
+                    90.0,
+                    linear_color_stop(rgba_to_hsla(lo), 0.0),
+                    linear_color_stop(rgba_to_hsla(hi), 1.0),
+                ))
+                .into_any_element()
+        }
+        3 => alpha_track_element(rgba),
+        4 => hue_rainbow_track(),
+        5 => div()
+            .size_full()
+            .bg(linear_gradient(
+                90.0,
+                linear_color_stop(rgba_to_hsla(hsv_to_rgba(hue, 0.0, value, 255)), 0.0),
+                linear_color_stop(rgba_to_hsla(hsv_to_rgba(hue, 1.0, value, 255)), 1.0),
+            ))
+            .into_any_element(),
+        _ => div()
+            .size_full()
+            .bg(linear_gradient(
+                90.0,
+                linear_color_stop(rgba_to_hsla(hsv_to_rgba(hue, saturation, 0.0, 255)), 0.0),
+                linear_color_stop(rgba_to_hsla(hsv_to_rgba(hue, saturation, 1.0, 255)), 1.0),
+            ))
+            .into_any_element(),
+    }
+}
+
+/// One editable channel row (SP-05): centered label, groove
+/// with an invisible kit `Slider` over it, and the retained
+/// number field. The A row keeps iced's alpha groove and
+/// the SP-02 `color-picker-alpha-track` selector; every row
+/// also exposes `color-picker-channel-{key}`.
+fn channel_row(
+    channel: usize,
+    ix: usize,
+    state: &Entity<SliderState>,
+    fraction: f32,
+    track: AnyElement,
+    value: AnyElement,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let transparent = theme.transparent;
+    let handle_bg = theme.foreground;
+    let handle_border = theme.background;
+    let key = CHANNEL_KEYS[channel.min(CHANNEL_KEYS.len() - 1)];
+    let row_selector = format!("color-picker-channel-{key}-{ix}");
+    let track_selector = if channel == 3 {
+        format!("color-picker-alpha-track-{ix}")
+    } else {
+        format!("color-picker-channel-track-{key}-{ix}")
+    };
+    let value_selector = format!("color-picker-channel-value-{key}-{ix}");
+    div()
+        .debug_selector(move || row_selector.clone())
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .h(px(24.0))
+        .child(
+            div()
+                .w(px(24.0))
+                .flex_none()
+                .text_size(TEXT_SMALL)
+                .text_color(muted)
+                .child(CHANNEL_LABELS[channel.min(CHANNEL_LABELS.len() - 1)]),
+        )
+        .child(
+            div()
+                .debug_selector(move || track_selector.clone())
+                .flex_1()
+                .min_w_0()
+                .h(px(24.0))
+                .relative()
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px((24.0 - TRACK_HEIGHT) / 2.0))
+                        .h(px(TRACK_HEIGHT))
+                        .rounded(px(4.0))
+                        .overflow_hidden()
+                        .child(track),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px((24.0 - TRACK_HANDLE_DIM) / 2.0))
+                        .left(relative(fraction.clamp(0.0, 1.0)))
+                        .ml(px(-TRACK_HANDLE_DIM / 2.0))
+                        .w(px(TRACK_HANDLE_DIM))
+                        .h(px(TRACK_HANDLE_DIM))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(handle_border)
+                        .bg(handle_bg),
+                )
+                .child(
+                    Slider::new(state)
+                        .h(px(24.0))
+                        .bg(transparent)
+                        .text_color(transparent)
+                        .accessibility_label(CHANNEL_LABELS[channel.min(CHANNEL_LABELS.len() - 1)]),
+                ),
+        )
+        .child(
+            div()
+                .debug_selector(move || value_selector.clone())
+                .w(px(48.0))
+                .flex_none()
+                .child(value),
+        )
+}
+
 /// Retained popover body for one color field: the S/V
-/// square, colored hue/alpha tracks, hex input, gradient
-/// controls, library/recents, and the eyedropper state
-/// machine. Created once by the panel; rendered by
+/// square, colored hue track, RGB/HSV channel tabs and
+/// editable rows, hex input, gradient controls,
+/// library/recents, and the eyedropper state machine.
+/// Created once by the panel; rendered by
 /// `StyleColorField`'s popover.
 pub(crate) struct ColorPickerView {
     /// Weak back-reference (the panel owns this view).
@@ -601,6 +900,16 @@ pub(crate) struct ColorPickerView {
     saturation: Entity<SliderState>,
     brightness: Entity<SliderState>,
     alpha: Entity<SliderState>,
+    /// RGB tab channel sliders (bytes 0-255; the square and
+    /// HSV tab own S/V and hue).
+    red: Entity<SliderState>,
+    green: Entity<SliderState>,
+    blue: Entity<SliderState>,
+    /// Active channel sub-tab (iced `ActiveTab`).
+    channel_tab: ChannelTab,
+    /// Retained editable channel fields, indexed
+    /// `[R,G,B,A,H,S,V]` (iced's seven value inputs).
+    channel_inputs: [Entity<InputState>; 7],
     active_stop: GradientStop,
     /// The value captured when the popover opened: the
     /// "Original" preview and the Reset target (iced's
@@ -626,10 +935,10 @@ pub(crate) struct ColorPickerView {
 }
 
 impl ColorPickerView {
-    /// Create the picker once: slider states seeded at
-    /// black (the render-time drift guard syncs them to
-    /// the edited color before first paint), slider
-    /// subscriptions wired to the panel setters.
+    /// Create the picker once: slider/channel states seeded
+    /// empty (the render-time drift guards sync them to the
+    /// edited color before first paint), subscriptions
+    /// wired to the panel setters.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         window: &mut Window,
@@ -652,19 +961,63 @@ impl ColorPickerView {
             SliderState::new().min(0.0).max(100.0).step(1.0).default_value(0.0)
         });
         let alpha = cx.new(|_| {
-            SliderState::new().min(0.0).max(255.0).step(1.0).default_value(255.0)
+            SliderState::new().min(0.0).max(100.0).step(1.0).default_value(100.0)
+        });
+        let red = cx.new(|_| {
+            SliderState::new().min(0.0).max(255.0).step(1.0).default_value(0.0)
+        });
+        let green = cx.new(|_| {
+            SliderState::new().min(0.0).max(255.0).step(1.0).default_value(0.0)
+        });
+        let blue = cx.new(|_| {
+            SliderState::new().min(0.0).max(255.0).step(1.0).default_value(0.0)
+        });
+        // Retained channel fields (SP-05): each row keeps its
+        // own number state so switching tabs preserves text.
+        let channel_inputs = std::array::from_fn(|channel| {
+            let (min, max) = match channel {
+                0 | 1 | 2 => (0.0, 255.0),
+                4 => (0.0, 360.0),
+                _ => (0.0, 100.0),
+            };
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .step(1.0)
+                    .min(min)
+                    .max(max)
+            })
         });
         let new_set_name = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Set name\u{2026}")
         });
         let mut subscriptions = Vec::new();
-        for slider in [&hue, &saturation, &brightness, &alpha] {
-            subscriptions.push(cx.subscribe(slider, |this, _state, event: &SliderEvent, cx| {
+        for (slider, channel) in [
+            (&hue, ChannelSlider::Hue),
+            (&saturation, ChannelSlider::Saturation),
+            (&brightness, ChannelSlider::Value),
+            (&alpha, ChannelSlider::Alpha),
+            (&red, ChannelSlider::Red),
+            (&green, ChannelSlider::Green),
+            (&blue, ChannelSlider::Blue),
+        ] {
+            subscriptions.push(cx.subscribe(slider, move |this, _state, event: &SliderEvent, cx| {
                 match event {
-                    SliderEvent::Change(_) => this.on_slider_change(cx),
+                    SliderEvent::Change(_) => this.on_slider_change(channel, cx),
                     SliderEvent::Release(_) => this.on_slider_release(cx),
                 }
             }));
+        }
+        for (channel, input) in channel_inputs.iter().enumerate() {
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                move |this, state, event, _window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let text = state.read(cx).value();
+                        this.on_channel_input(channel, &text, cx);
+                    }
+                },
+            ));
         }
         // Every picker's library section follows the one
         // shared library, including changes made in another
@@ -695,6 +1048,11 @@ impl ColorPickerView {
             saturation,
             brightness,
             alpha,
+            red,
+            green,
+            blue,
+            channel_tab: ChannelTab::default(),
+            channel_inputs,
             active_stop: GradientStop::Start,
             initial_value: None,
             sv_bounds: None,
@@ -799,10 +1157,13 @@ impl ColorPickerView {
                 });
             }
         }
-        let targets: [(&Entity<SliderState>, f32); 3] = [
+        let targets: [(&Entity<SliderState>, f32); 6] = [
             (&self.saturation, saturation * 100.0),
             (&self.brightness, value * 100.0),
-            (&self.alpha, f32::from(rgba[3])),
+            (&self.alpha, f32::from(super::alpha_pct(rgba[3]))),
+            (&self.red, f32::from(rgba[0])),
+            (&self.green, f32::from(rgba[1])),
+            (&self.blue, f32::from(rgba[2])),
         ];
         for (state, target) in targets {
             if (state.read(cx).value().start() - target).abs() > 0.5 {
@@ -810,6 +1171,15 @@ impl ColorPickerView {
                     slider.set_value(target, window, cx);
                 });
             }
+        }
+    }
+
+    /// Sync the seven retained channel fields to the edited
+    /// color (SP-05). Focused fields keep the user's
+    /// in-progress text, same as the hex/number editors.
+    fn sync_channel_texts(&self, window: &mut Window, cx: &mut App, rgba: [u8; 4]) {
+        for (channel, state) in self.channel_inputs.iter().enumerate() {
+            sync_input_text(state, channel_text(channel, rgba), window, cx);
         }
     }
 
@@ -972,18 +1342,75 @@ impl ColorPickerView {
         self.record_recent(value.picked(), cx);
     }
 
-    /// Live slider drag: recompose HSVA from the retained
-    /// slider values and apply to the edited slot.
-    fn on_slider_change(&mut self, cx: &mut Context<Self>) {
-        let rgba = self.slider_rgba(cx);
+    /// The edited slot's current bytes (solid, or the
+    /// active gradient stop), or `None` without a panel.
+    fn current_rgba(&self, cx: &App) -> Option<[u8; 4]> {
+        let panel = self.panel.upgrade()?;
+        let value = value_for_kind(self.kind, panel.read(cx).working_style());
+        Some(self.edited_rgba(value))
+    }
+
+    /// One retained slider as a byte (RGB rows).
+    fn slider_byte(&self, state: &Entity<SliderState>, cx: &App) -> u8 {
+        state.read(cx).value().start().round().clamp(0.0, 255.0) as u8
+    }
+
+    /// The alpha slider (whole percent) as a byte.
+    fn alpha_slider_byte(&self, cx: &App) -> u8 {
+        alpha_pct_to_byte(self.alpha.read(cx).value().start())
+    }
+
+    /// Live slider drag (SP-05): recompose from the slider
+    /// that moved — an RGB byte row writes that byte, the A
+    /// row writes the percent alpha, and the HSV rows keep
+    /// the existing HSVA composition.
+    fn on_slider_change(&mut self, which: ChannelSlider, cx: &mut Context<Self>) {
+        let Some(current) = self.current_rgba(cx) else {
+            return;
+        };
+        let rgba = match which {
+            ChannelSlider::Red => {
+                [self.slider_byte(&self.red, cx), current[1], current[2], current[3]]
+            }
+            ChannelSlider::Green => {
+                [current[0], self.slider_byte(&self.green, cx), current[2], current[3]]
+            }
+            ChannelSlider::Blue => {
+                [current[0], current[1], self.slider_byte(&self.blue, cx), current[3]]
+            }
+            ChannelSlider::Alpha => {
+                [current[0], current[1], current[2], self.alpha_slider_byte(cx)]
+            }
+            ChannelSlider::Hue
+            | ChannelSlider::Saturation
+            | ChannelSlider::Value => self.slider_rgba(cx),
+        };
         self.apply_edited(rgba, cx);
     }
 
     /// Slider commit (release/keyboard step): record
     /// the settled color as a recent.
     fn on_slider_release(&mut self, cx: &mut Context<Self>) {
-        let rgba = self.slider_rgba(cx);
-        self.record_recent(PickedColor::Solid(rgba), cx);
+        if let Some(rgba) = self.current_rgba(cx) {
+            self.record_recent(PickedColor::Solid(rgba), cx);
+        }
+    }
+
+    /// One channel field edit (SP-05): parse the retained
+    /// text and apply the channel to the edited slot.
+    /// Non-numeric/incomplete text leaves the color alone.
+    fn on_channel_input(&mut self, channel: usize, text: &str, cx: &mut Context<Self>) {
+        let Ok(parsed) = text.trim().parse::<f32>() else {
+            return;
+        };
+        let Some(current) = self.current_rgba(cx) else {
+            return;
+        };
+        let hue = self.hue.read(cx).value().start();
+        if let Some(rgba) = channel_edit(channel, parsed, current, hue) {
+            self.apply_edited(rgba, cx);
+            cx.notify();
+        }
     }
 
     /// Current HSVA slider composition as RGBA bytes.
@@ -991,8 +1418,7 @@ impl ColorPickerView {
         let hue = self.hue.read(cx).value().start();
         let saturation = self.saturation.read(cx).value().start() / 100.0;
         let value = self.brightness.read(cx).value().start() / 100.0;
-        let alpha = self.alpha.read(cx).value().start().round().clamp(0.0, 255.0) as u8;
-        hsv_to_rgba(hue, saturation, value, alpha)
+        hsv_to_rgba(hue, saturation, value, self.alpha_slider_byte(cx))
     }
 
     /// Saturation/value at a window point inside the square,
@@ -1157,6 +1583,7 @@ impl Render for ColorPickerView {
         };
         self.sync_texts(window, cx, value);
         self.sync_sliders(window, cx, self.edited_rgba(value));
+        self.sync_channel_texts(window, cx, self.edited_rgba(value));
         let gradient = matches!(value, ColorValue::Gradient { .. });
         let capable = self.kind != ColorKind::Shadow;
         let ix = self.kind.ix();
@@ -1359,56 +1786,83 @@ impl Render for ColorPickerView {
             );
 
         // Colored hue strip (iced's 16px rainbow bar).
-        let hue_track = div()
-            .flex()
-            .flex_row()
-            .size_full()
-            .children((0..60).map(|step| {
-                let hue = step as f32 / 60.0 * 360.0;
-                div()
-                    .flex_1()
-                    .h_full()
-                    .bg(rgba_to_hsla(hsv_to_rgba(hue, 1.0, 1.0, 255)))
-            }));
         body = body.child(colored_track_row(
             "color-picker-hue-track",
             ix,
             "Hue",
             &self.hue,
             hue_value / 360.0,
-            hue_track.into_any_element(),
+            hue_rainbow_track(),
             format!("{}", hue_value.round() as i32),
             cx,
         ));
 
-        // Colored alpha strip: checkerboard under a
-        // transparent -> opaque gradient of the edited color.
-        let alpha_color = rgba_to_hsla(self.edited_rgba(value));
-        let alpha_track = div()
-            .relative()
-            .size_full()
-            .bg(white)
-            .child(
+        // Iced parity (SP-05): the RGB/HSV channel tabs and
+        // four editable rows. The A row (shared by both tabs)
+        // carries the SP-02 alpha strip: a checkerboard under
+        // a transparent -> opaque ramp of the edited color.
+        let edited = self.edited_rgba(value);
+        let mut tab_row = div().flex().flex_row().items_center().gap_1();
+        for (tab, label) in [(ChannelTab::Rgb, "RGB"), (ChannelTab::Hsv, "HSV")] {
+            let tab_this = this.clone();
+            tab_row = tab_row.child(
                 div()
-                    .absolute()
-                    .size_full()
-                    .bg(checkerboard(black.opacity(0.12), 6.0)),
-            )
-            .child(div().absolute().size_full().bg(linear_gradient(
-                90.0,
-                linear_color_stop(alpha_color.opacity(0.0), 0.0),
-                linear_color_stop(alpha_color, 1.0),
-            )));
-        body = body.child(colored_track_row(
-            "color-picker-alpha-track",
-            ix,
-            "Alpha",
-            &self.alpha,
-            alpha_value / 255.0,
-            alpha_track.into_any_element(),
-            format!("{}", alpha_value.round() as i32),
-            cx,
-        ));
+                    .debug_selector(move || format!("color-picker-tab-{}-{ix}", tab.key()))
+                    .child(
+                        Button::new(("color-picker-tab", tab.ix()))
+                            .small()
+                            .label(label)
+                            .selected(self.channel_tab == tab)
+                            .disabled(!enabled)
+                            .on_click(move |_event, _window, cx| {
+                                tab_this.update(cx, |this, cx| {
+                                    if this.channel_tab != tab {
+                                        this.channel_tab = tab;
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    ),
+            );
+        }
+        body = body.child(tab_row);
+        for channel in match self.channel_tab {
+            ChannelTab::Rgb => RGB_ROWS,
+            ChannelTab::Hsv => HSV_ROWS,
+        } {
+            let (slider, fraction) = match channel {
+                0 => (&self.red, f32::from(edited[0]) / 255.0),
+                1 => (&self.green, f32::from(edited[1]) / 255.0),
+                2 => (&self.blue, f32::from(edited[2]) / 255.0),
+                3 => (&self.alpha, alpha_value / 100.0),
+                4 => (&self.hue, hue_value / 360.0),
+                5 => (&self.saturation, saturation_value / 100.0),
+                _ => (&self.brightness, brightness_value / 100.0),
+            };
+            let mut field = NumberInput::new(&self.channel_inputs[channel])
+                .small()
+                .stepper(false)
+                .appearance(false)
+                .accessibility_label(channel_accessible_label(channel))
+                .disabled(!enabled);
+            if let Some(suffix) = channel_suffix(channel) {
+                field = field.suffix(
+                    div()
+                        .text_size(TEXT_SMALL)
+                        .text_color(muted)
+                        .child(suffix),
+                );
+            }
+            body = body.child(channel_row(
+                channel,
+                ix,
+                slider,
+                fraction,
+                channel_track(channel, edited, hue_value),
+                field.into_any_element(),
+                cx,
+            ));
+        }
 
         // Hex entry for the edited slot (+ stop picker).
         let (hex_label, hex_state) = if gradient {
@@ -2204,7 +2658,8 @@ mod tests {
     };
 
     use super::{
-        ColorValue, colorref_to_rgba, eyedropper_available, hsv_to_rgba, lerp_rgba, rgba_to_hsv,
+        ChannelSlider, ColorValue, colorref_to_rgba, eyedropper_available, hsv_to_rgba,
+        lerp_rgba, rgba_to_hsv,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::color_library::{ColorLibrary, PickedColor};
@@ -2396,7 +2851,7 @@ mod tests {
                 state.update(cx, |slider, cx| slider.set_value(value, window, cx));
             }
         });
-        picker.update(cx, |picker, cx| picker.on_slider_change(cx));
+        picker.update(cx, |picker, cx| picker.on_slider_change(ChannelSlider::Hue, cx));
         let working = panel.update(cx, |panel, _cx| panel.working_style().clone());
         assert_eq!(working.gradient_a, [0, 0, 255, 255]);
         assert_eq!(working.gradient_b, [0, 0, 255, 255]);
@@ -2714,6 +3169,134 @@ mod tests {
             (i32::from(color[3]) - 128).abs() <= 3,
             "the middle of the alpha track is ~50%: {color:?}"
         );
+    }
+
+    /// Acceptance (SP-05): the picker draws iced's RGB/HSV
+    /// channel tabs with four editable value fields each;
+    /// typing a channel (and dragging its track) edits the
+    /// working color, and alpha reads/edits as a percent.
+    #[gpui_kit::test]
+    fn picker_channel_tabs_edit_values(cx: &mut TestAppContext) {
+        let (model, entry) = model_with_one_entry(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(entry), cx));
+        draw(&mut vcx);
+
+        let swatch = vcx
+            .debug_bounds("style-color-swatch-0")
+            .expect("fill color swatch is drawn");
+        vcx.simulate_click(swatch.center(), Modifiers::default());
+        draw(&mut vcx);
+
+        let picker = panel.update(cx, |panel, _cx| panel.color_picker(ColorKind::Fill));
+        picker.update(cx, |picker, cx| {
+            picker.apply_picked_color(PickedColor::Solid([255, 0, 0, 255]), cx)
+        });
+        draw(&mut vcx);
+
+        // RGB is the default tab: R/G/B/A rows with editable
+        // fields and the shared alpha groove.
+        for selector in [
+            "color-picker-tab-rgb-0",
+            "color-picker-tab-hsv-0",
+            "color-picker-channel-r-0",
+            "color-picker-channel-g-0",
+            "color-picker-channel-b-0",
+            "color-picker-channel-a-0",
+            "color-picker-channel-value-r-0",
+            "color-picker-channel-value-a-0",
+            "color-picker-alpha-track-0",
+        ] {
+            assert!(
+                vcx.debug_bounds(selector).is_some(),
+                "picker draws {selector}"
+            );
+        }
+        let alpha_text = picker.update(cx, |picker, cx| {
+            picker.channel_inputs[3].read(cx).value()
+        });
+        assert_eq!(alpha_text, "100", "alpha reads as a percent");
+
+        // Typing a channel value edits the working color.
+        let red_field = vcx
+            .debug_bounds("color-picker-channel-value-r-0")
+            .expect("red value field is drawn");
+        vcx.simulate_click(red_field.center(), Modifiers::default());
+        vcx.simulate_keystrokes("ctrl-a");
+        vcx.simulate_input("200");
+        draw(&mut vcx);
+        let color = panel.update(cx, |panel, _cx| panel.working_style().text_color);
+        assert_eq!(color[0], 200, "typing R edits the fill red channel");
+
+        // Alpha is a percentage field (0-100), not a raw byte.
+        let alpha_field = vcx
+            .debug_bounds("color-picker-channel-value-a-0")
+            .expect("alpha value field is drawn");
+        vcx.simulate_click(alpha_field.center(), Modifiers::default());
+        vcx.simulate_keystrokes("ctrl-a");
+        vcx.simulate_input("50");
+        draw(&mut vcx);
+        let color = panel.update(cx, |panel, _cx| panel.working_style().text_color);
+        assert_eq!(color[3], 128, "50 % alpha is 128/255");
+
+        // Dragging a groove edits that channel too (G midpoint).
+        let green_track = vcx
+            .debug_bounds("color-picker-channel-track-g-0")
+            .expect("green groove is drawn");
+        vcx.simulate_click(green_track.center(), Modifiers::default());
+        draw(&mut vcx);
+        let color = panel.update(cx, |panel, _cx| panel.working_style().text_color);
+        assert!(
+            (i32::from(color[1]) - 128).abs() <= 3,
+            "the middle of the green groove is ~50 %: {color:?}"
+        );
+
+        // HSV tab swaps the rows to H/S/V/A and keeps A shared.
+        picker.update(cx, |picker, cx| {
+            picker.apply_picked_color(PickedColor::Solid([255, 0, 0, 255]), cx)
+        });
+        let hsv_tab = vcx
+            .debug_bounds("color-picker-tab-hsv-0")
+            .expect("HSV tab button is drawn");
+        vcx.simulate_click(hsv_tab.center(), Modifiers::default());
+        draw(&mut vcx);
+        for selector in [
+            "color-picker-channel-h-0",
+            "color-picker-channel-s-0",
+            "color-picker-channel-v-0",
+            "color-picker-channel-a-0",
+            "color-picker-channel-value-h-0",
+        ] {
+            assert!(
+                vcx.debug_bounds(selector).is_some(),
+                "HSV tab draws {selector}"
+            );
+        }
+        assert!(
+            vcx.debug_bounds("color-picker-channel-r-0").is_none(),
+            "HSV tab replaces the RGB rows"
+        );
+
+        // H 120 turns the red fill green; S/V read 100.
+        let hue_field = vcx
+            .debug_bounds("color-picker-channel-value-h-0")
+            .expect("hue value field is drawn");
+        vcx.simulate_click(hue_field.center(), Modifiers::default());
+        vcx.simulate_keystrokes("ctrl-a");
+        vcx.simulate_input("120");
+        draw(&mut vcx);
+        let color = panel.update(cx, |panel, _cx| panel.working_style().text_color);
+        assert!(
+            color[1] > color[0] && color[1] > color[2],
+            "hue 120 at full value is green: {color:?}"
+        );
+        let texts = picker.update(cx, |picker, cx| {
+            [4, 5, 6].map(|channel| picker.channel_inputs[channel].read(cx).value())
+        });
+        assert_eq!(texts[0], "120", "hue reads 120 degrees");
+        assert_eq!(texts[1], "100", "saturation reads as a percent");
+        assert_eq!(texts[2], "100", "value reads as a percent");
     }
 
     /// Acceptance (SP-01): the closed pill itself edits hex,
