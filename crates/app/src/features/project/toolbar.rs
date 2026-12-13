@@ -23,22 +23,23 @@
 //! Settings, Close. The legacy Lucide names (MessageCircle,
 //! Image, Brush, ScanSearch) are not in that bundle and would
 //! render blank, so the closest bundled equivalents stand in;
-//! the checked Toggle state carries the on/off reading the
-//! legacy icon swaps used to draw.
+//! the icon swap carries the on/off reading the legacy buttons
+//! drew, and the button keeps the toggle pressed state for
+//! assistive technology.
 //!
-//! Layout note: the kit ToggleGroup renders its items in a
-//! horizontal row (its Axis::Horizontal is baked into the
-//! component), so the exclusive manual-mode pair sits in the
-//! rail as one horizontal group between the layer toggles and
-//! Settings, widening the rail beyond the legacy single column.
+//! Layout note: the exclusive manual-mode pair stays two stacked
+//! buttons, keeping the one-column Iced rail. Every rail control is
+//! the legacy filled 36px square with a 16px icon, spaced by the
+//! Iced 6px (ED-05).
 
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::Icon;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _, Toggle, ToggleVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::*;
 
 /// Debug selector for the whole tool rail surface.
@@ -64,6 +65,18 @@ pub(crate) const TOOL_RAIL_SETTINGS_SELECTOR: &str = "project-editor-tool-rail-s
 /// Fixed rail width (Iced `TOOLBAR_WIDTH`): the rail is never resizable
 /// and the editor reserves exactly this lane for it.
 pub(crate) const TOOL_RAIL_WIDTH: f32 = 36.0;
+
+/// One rail control: the legacy `panel::button_style` filled square
+/// (ui/src/toolbar.rs:24-152) at the rail's own width, with the
+/// Iced 16px icon and the style's zero border.
+fn rail_button(id: &'static str, icon: IconName) -> Button {
+    Button::new(id)
+        .small()
+        .icon(Icon::new(icon).with_size(px(16.0)))
+        .border_0()
+        .w(px(TOOL_RAIL_WIDTH))
+        .h(px(TOOL_RAIL_WIDTH))
+}
 
 /// The exclusive manual tool mode the rail edits, one enum so
 /// the two manual entries can never both be active at once.
@@ -181,7 +194,7 @@ impl ToolRailSnapshot {
 }
 
 /// The vertical tool rail: overlay/inpaint visibility toggles,
-/// the exclusive manual-mode ToggleGroup, and Settings, in
+/// the exclusive manual-mode pair, and Settings, in
 /// legacy column order. Value-like (RenderOnce): controlled
 /// snapshot in, intent callbacks out.
 #[derive(IntoElement)]
@@ -205,7 +218,7 @@ impl ToolRail {
     }
 
     /// Intent for the overlay-text toggle; receives the new
-    /// checked (shown) state the Toggle reports.
+    /// checked (shown) state.
     pub(crate) fn on_toggle_overlay_text<F>(mut self, handler: F) -> Self
     where
         F: Fn(&bool, &mut Window, &mut App) + 'static,
@@ -215,7 +228,7 @@ impl ToolRail {
     }
 
     /// Intent for the inpaint-layer toggle; receives the new
-    /// checked (shown) state the Toggle reports.
+    /// checked (shown) state.
     pub(crate) fn on_toggle_inpaint_layer<F>(mut self, handler: F) -> Self
     where
         F: Fn(&bool, &mut Window, &mut App) + 'static,
@@ -246,44 +259,42 @@ impl ToolRail {
 
     fn render_overlay_toggle(&self) -> impl IntoElement {
         let shown = self.snapshot.show_overlay_text;
-        let mut toggle = Toggle::new("project-editor-overlay-text-toggle")
-            .ghost()
-            .small()
-            .icon(if shown {
+        let mut button = rail_button(
+            "project-editor-overlay-text-toggle",
+            if shown {
                 IconName::MessageCircle
             } else {
                 IconName::MessageCircleOff
-            })
-            .checked(shown)
-            .disabled(!self.snapshot.can_toggle_layers())
-            .tooltip(self.snapshot.overlay_text_tooltip())
-            .w(px(28.0))
-            .h(px(28.0));
+            },
+        )
+        .toggled(shown)
+        .disabled(!self.snapshot.can_toggle_layers())
+        .tooltip(self.snapshot.overlay_text_tooltip());
         if let Some(handler) = self.on_toggle_overlay_text.clone() {
-            toggle = toggle.on_click(move |checked, window, cx| handler(checked, window, cx));
+            let next = !shown;
+            button = button.on_click(move |_event, window, cx| handler(&next, window, cx));
         }
         div()
             .debug_selector(|| TOOL_RAIL_OVERLAY_TOGGLE_SELECTOR.to_string())
-            .child(toggle)
+            .child(button)
     }
 
     fn render_inpaint_layer_toggle(&self) -> impl IntoElement {
         let shown = self.snapshot.show_inpaint_layer;
-        let mut toggle = Toggle::new("project-editor-inpaint-layer-toggle")
-            .ghost()
-            .small()
-            .icon(if shown { IconName::Image } else { IconName::ImageOff })
-            .checked(shown)
-            .disabled(!self.snapshot.can_toggle_layers())
-            .tooltip(self.snapshot.inpaint_layer_tooltip())
-            .w(px(28.0))
-            .h(px(28.0));
+        let mut button = rail_button(
+            "project-editor-inpaint-layer-toggle",
+            if shown { IconName::Image } else { IconName::ImageOff },
+        )
+        .toggled(shown)
+        .disabled(!self.snapshot.can_toggle_layers())
+        .tooltip(self.snapshot.inpaint_layer_tooltip());
         if let Some(handler) = self.on_toggle_inpaint_layer.clone() {
-            toggle = toggle.on_click(move |checked, window, cx| handler(checked, window, cx));
+            let next = !shown;
+            button = button.on_click(move |_event, window, cx| handler(&next, window, cx));
         }
         div()
             .debug_selector(|| TOOL_RAIL_INPAINT_LAYER_SELECTOR.to_string())
-            .child(toggle)
+            .child(button)
     }
 
     fn render_manual_group(&self) -> impl IntoElement {
@@ -291,9 +302,8 @@ impl ToolRail {
         let ocr_active = self.snapshot.manual_mode == ManualToolMode::Ocr;
 
         // The Iced rail is one vertical column (ui/src/toolbar.rs).
-        // The kit ToggleGroup bakes a horizontal row, which used to put
-        // the two manual modes side by side and widen the rail; two
-        // independent buttons stack and keep the 36px rail footprint.
+        // The kit ToggleGroup bakes a horizontal row, so two
+        // independent buttons keep the single-column rail footprint.
         let inpaint_next = if inpaint_active {
             ManualToolMode::None
         } else {
@@ -305,38 +315,34 @@ impl ToolRail {
             ManualToolMode::Ocr
         };
 
-        let mut inpaint = Button::new("project-editor-manual-inpaint-toggle")
-            .ghost()
-            .small()
-            .icon(if inpaint_active {
+        let mut inpaint = rail_button(
+            "project-editor-manual-inpaint-toggle",
+            if inpaint_active {
                 IconName::Close
             } else {
                 IconName::Brush
-            })
-            .selected(inpaint_active)
-            .disabled(!self.snapshot.manual_inpaint_enabled())
-            .tooltip(self.snapshot.manual_inpaint_tooltip())
-            .w(px(28.0))
-            .h(px(28.0));
+            },
+        )
+        .selected(inpaint_active)
+        .disabled(!self.snapshot.manual_inpaint_enabled())
+        .tooltip(self.snapshot.manual_inpaint_tooltip());
         if let Some(handler) = self.on_manual_mode_change.clone() {
             inpaint = inpaint.on_click(move |_event, window, cx| {
                 handler(&inpaint_next, window, cx)
             });
         }
 
-        let mut ocr = Button::new("project-editor-manual-ocr-toggle")
-            .ghost()
-            .small()
-            .icon(if ocr_active {
+        let mut ocr = rail_button(
+            "project-editor-manual-ocr-toggle",
+            if ocr_active {
                 IconName::Close
             } else {
                 IconName::ScanSearch
-            })
-            .selected(ocr_active)
-            .disabled(!self.snapshot.manual_ocr_enabled())
-            .tooltip(self.snapshot.manual_ocr_tooltip())
-            .w(px(28.0))
-            .h(px(28.0));
+            },
+        )
+        .selected(ocr_active)
+        .disabled(!self.snapshot.manual_ocr_enabled())
+        .tooltip(self.snapshot.manual_ocr_tooltip());
         if let Some(handler) = self.on_manual_mode_change.clone() {
             ocr = ocr.on_click(move |_event, window, cx| {
                 handler(&ocr_next, window, cx)
@@ -348,7 +354,7 @@ impl ToolRail {
             .flex()
             .flex_col()
             .items_center()
-            .gap_1()
+            .gap_2()
             .child(
                 div()
                     .debug_selector(|| TOOL_RAIL_MANUAL_INPAINT_SELECTOR.to_string())
@@ -362,13 +368,8 @@ impl ToolRail {
     }
 
     fn render_settings_button(&self) -> impl IntoElement {
-        let mut button = Button::new("project-editor-settings-button")
-            .ghost()
-            .small()
-            .icon(IconName::Settings)
-            .tooltip(self.snapshot.settings_tooltip())
-            .w(px(28.0))
-            .h(px(28.0));
+        let mut button = rail_button("project-editor-settings-button", IconName::Settings)
+            .tooltip(self.snapshot.settings_tooltip());
         if let Some(handler) = self.on_open_settings.clone() {
             button = button.on_click(move |event, window, cx| handler(event, window, cx));
         }
@@ -385,8 +386,7 @@ impl RenderOnce for ToolRail {
             .flex()
             .flex_col()
             .items_center()
-            .gap_1()
-            .p_1()
+            .gap_2()
             .w(px(TOOL_RAIL_WIDTH))
             .h_full()
             .flex_shrink_0()
@@ -412,7 +412,7 @@ mod tests {
         ManualToolMode, TOOL_RAIL_INPAINT_LAYER_SELECTOR, TOOL_RAIL_MANUAL_GROUP_SELECTOR,
         TOOL_RAIL_MANUAL_INPAINT_SELECTOR, TOOL_RAIL_MANUAL_OCR_SELECTOR,
         TOOL_RAIL_OVERLAY_TOGGLE_SELECTOR, TOOL_RAIL_SELECTOR, TOOL_RAIL_SETTINGS_SELECTOR,
-        ToolRail, ToolRailSnapshot, tooltip_text,
+        TOOL_RAIL_WIDTH, ToolRail, ToolRailSnapshot, tooltip_text,
     };
     use crate::bootstrap::init_app;
 
@@ -522,8 +522,7 @@ mod tests {
     }
 
     /// Click one of the two stacked manual-mode buttons by its own
-    /// debug selector (the vertical rail no longer shares a horizontal
-    /// ToggleGroup hit area).
+    /// debug selector (they share no group hit area).
     fn click_manual_item(cx: &mut VisualTestContext, first: bool) {
         let selector = if first {
             TOOL_RAIL_MANUAL_INPAINT_SELECTOR
@@ -604,5 +603,56 @@ mod tests {
             empty_recorded.borrow().is_empty(),
             "disabled rail controls dispatch nothing"
         );
+    }
+
+    /// Acceptance (ED-05): the rail keeps the Iced metrics - every
+    /// control is the filled 36x36 square that is exactly one rail
+    /// wide, and the column advances by the Iced 6px between controls.
+    #[gpui_kit::test]
+    fn rail_controls_keep_the_iced_square_and_spacing(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let recorded: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let (_host, mut vcx) = cx.add_window_view(move |_, _cx| RailHost {
+            snapshot: snapshot(ManualToolMode::None),
+            recorded,
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+
+        let controls = [
+            ("overlay toggle", TOOL_RAIL_OVERLAY_TOGGLE_SELECTOR),
+            ("inpaint-layer toggle", TOOL_RAIL_INPAINT_LAYER_SELECTOR),
+            ("manual inpaint", TOOL_RAIL_MANUAL_INPAINT_SELECTOR),
+            ("manual OCR", TOOL_RAIL_MANUAL_OCR_SELECTOR),
+            ("settings", TOOL_RAIL_SETTINGS_SELECTOR),
+        ];
+        let mut drawn = Vec::new();
+        for (name, selector) in controls {
+            let control = vcx.debug_bounds(selector).expect("rail control is drawn");
+            assert!(
+                (f32::from(control.size.width) - TOOL_RAIL_WIDTH).abs() < 0.5
+                    && (f32::from(control.size.height) - TOOL_RAIL_WIDTH).abs() < 0.5,
+                "{name} is the Iced {TOOL_RAIL_WIDTH}x{TOOL_RAIL_WIDTH} square: {control:?}"
+            );
+            drawn.push((name, control));
+        }
+
+        fn bottom(bounds: &gpui_kit::Bounds<gpui_kit::Pixels>) -> f32 {
+            f32::from(bounds.origin.y) + f32::from(bounds.size.height)
+        }
+        // The column gap is the Iced spacing of 6 at the 12pt base:
+        // half a rem. The test window's rem is not the runtime 12pt
+        // base, so derive the expected pixels from it.
+        let rem = vcx.update(|window, _cx| f32::from(window.rem_size()));
+        let expected_gap = 0.5 * rem;
+        for pair in drawn.windows(2) {
+            let (upper_name, upper) = &pair[0];
+            let (lower_name, lower) = &pair[1];
+            let gap = f32::from(lower.origin.y) - bottom(upper);
+            assert!(
+                (gap - expected_gap).abs() < 0.5,
+                "{upper_name} -> {lower_name} keeps the Iced 6px spacing, got {gap}"
+            );
+        }
     }
 }

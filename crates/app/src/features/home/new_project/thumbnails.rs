@@ -48,6 +48,10 @@ pub(crate) const MAX_THUMBS_SHOWN: usize = 8;
 /// survives the card width.
 pub(crate) const THUMB_CELL_SELECTOR_PREFIX: &str = "new-project-thumb-";
 
+/// Debug selector of the trailing "+N" chip, so the strip test can
+/// assert the overflow label still follows the fixed cells.
+pub(crate) const THUMB_OVERFLOW_SELECTOR: &str = "new-project-thumb-overflow";
+
 /// One strip entry: the decode outcome. image is None while
 /// pending or after a failed decode; the failed flag
 /// distinguishes the two for tests/diagnostics.
@@ -136,6 +140,13 @@ impl ThumbnailStrip {
     /// placeholder), then "+N" when candidates exceed the cap.
     /// Rendering clones Arc handles only; no decode or paint
     /// work happens here.
+    ///
+    /// Cells keep Iced's fixed 48x64 geometry (ui/src/new_project.rs:
+    /// 25-26,318-368): the kit caps the dialog at viewport - 32px, so
+    /// a narrow window can squeeze the card below the strip's width.
+    /// The cells and the "+N" chip are therefore flex-shrink: 0; a
+    /// squeezed card clips the overflowing strip instead of
+    /// compressing the thumbnails.
     pub(crate) fn render(&self, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
         let mut row = div().flex().items_center().gap_2();
@@ -144,6 +155,7 @@ impl ThumbnailStrip {
                 .debug_selector(move || format!("{THUMB_CELL_SELECTOR_PREFIX}{index}"))
                 .w(px(THUMB_DISPLAY_WIDTH))
                 .h(px(THUMB_DISPLAY_HEIGHT))
+                .flex_shrink_0()
                 .rounded(px(4.0))
                 .border_1()
                 .border_color(theme.border)
@@ -162,6 +174,9 @@ impl ThumbnailStrip {
         if self.hidden_count() > 0 {
             row = row.child(
                 div()
+                    .debug_selector(|| THUMB_OVERFLOW_SELECTOR.to_string())
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .text_size(TEXT_LABEL)
                     .text_color(theme.muted_foreground)
                     .child(format!("+{}", self.hidden_count())),

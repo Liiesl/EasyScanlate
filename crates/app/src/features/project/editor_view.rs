@@ -185,6 +185,9 @@ pub(crate) const EDITOR_SELECTOR: &str = "project-editor";
 /// Debug selector for the Viewer panel body.
 pub(crate) const VIEWER_PANEL_SELECTOR: &str = "project-editor-viewer-panel";
 
+/// Debug selector for the Viewer's no-images copy (ED-06).
+pub(crate) const VIEWER_EMPTY_SELECTOR: &str = "project-editor-viewer-empty";
+
 /// Subsystems the project editor's own run commands start, in
 /// Subsystem::ALL order (#267). Export has no build switch and
 /// DirectML is never forwarded by the GPUI binary, so neither
@@ -863,10 +866,14 @@ impl Render for ViewerPanel {
             None
         };
         let is_empty = snapshot.is_empty();
+        // Empty-state copy (ED-06): the legacy main area keeps the
+        // call to action, not a bare status line
+        // (ui/src/main_area/view.rs:12-18).
         let body = if is_empty {
             div()
+                .debug_selector(|| VIEWER_EMPTY_SELECTOR.to_string())
                 .text_color(cx.theme().muted_foreground)
-                .child("No pages yet.")
+                .child("No images loaded. Click \"Open Images\" to pick some.")
                 .into_any_element()
         } else {
             ViewerElement::new(
@@ -3804,8 +3811,8 @@ mod tests {
     use super::{
         DOCK_SCHEMA_VERSION, EDITOR_SELECTOR, LAYERS_PANEL_NAME, LAYERS_PANEL_SELECTOR,
         PATCH_HIGHLIGHT_SELECTOR, ProjectEditor, RESULTS_CARD_SELECTOR, RESULTS_PANEL_NAME,
-        RESULTS_PANEL_SELECTOR, STYLING_PANEL_NAME, STYLING_PANEL_SELECTOR, VIEWER_PANEL_NAME,
-        VIEWER_PANEL_SELECTOR, ViewerPanelEvent,
+        RESULTS_PANEL_SELECTOR, STYLING_PANEL_NAME, STYLING_PANEL_SELECTOR, VIEWER_EMPTY_SELECTOR,
+        VIEWER_PANEL_NAME, VIEWER_PANEL_SELECTOR, ViewerPanelEvent,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::dock_layout::{DockLayoutStore, layout_file_in_root};
@@ -4247,6 +4254,53 @@ mod tests {
         assert_eq!(
             f32::from(actions_after.size.width),
             f32::from(actions.size.width)
+        );
+    }
+
+    /// Acceptance (ED-06, #379): the empty page card keeps the Iced
+    /// call to action ("No images loaded. Click \"Open Images\" to
+    /// pick some.", ui/src/main_area/view.rs:12-18) instead of the
+    /// port's bare "No pages yet.", and the first image replaces the
+    /// copy with the viewer element (Iced draws neither the pill nor
+    /// the page chrome while empty).
+    #[gpui_kit::test]
+    fn viewer_empty_state_keeps_the_legacy_call_to_action(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let (_editor, mut vcx) =
+            cx.add_window_view(|window, cx| ProjectEditor::new(window, model.clone(), cx));
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        redraw(&mut vcx);
+
+        let card = vcx
+            .debug_bounds(VIEWER_PANEL_SELECTOR)
+            .expect("viewer drawn");
+        let empty = vcx
+            .debug_bounds(VIEWER_EMPTY_SELECTOR)
+            .expect("no images: the legacy copy draws");
+        assert!(
+            f32::from(empty.top()) >= f32::from(card.top()) - 0.5
+                && f32::from(empty.left()) >= f32::from(card.left()) - 0.5,
+            "the copy sits inside the page card: {empty:?} vs {card:?}"
+        );
+        assert!(
+            vcx.debug_bounds(MODE_PILL_SELECTOR).is_none(),
+            "no pages: the legacy empty state shows no mode pill"
+        );
+
+        model.update(vcx, |model, cx| {
+            model.add_image("page.png", 900.0, 1200.0, cx)
+        });
+        vcx.run_until_parked();
+        redraw(&mut vcx);
+
+        assert!(
+            vcx.debug_bounds(VIEWER_EMPTY_SELECTOR).is_none(),
+            "the first page takes the empty copy out"
+        );
+        assert!(
+            vcx.debug_bounds(MODE_PILL_SELECTOR).is_some(),
+            "with pages the mode pill returns"
         );
     }
 

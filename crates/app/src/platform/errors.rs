@@ -8,12 +8,14 @@
 //! contract on the Root dialog layer instead of 'rfd':
 //!
 //! - [`show_error_dialog`] / [`show_error_dialog_with_retry`]
-//!   open one Root-hosted dialog (the same 'window.open_dialog'
-//!   primitive the shell close guard in 'shell/close_guard.rs'
-//!   uses -- no second dialog system, and the Root scrim
-//!   replaces the legacy screenshot blur per ADR-0001 D1) with
-//!   a 'Copy details' Clipboard button, an optional retry
-//!   button, and OK.
+//!   open one Root-hosted AlertDialog ('window.open_alert_dialog',
+//!   the same Root dialog layer the shell close guard in
+//!   'shell/close_guard.rs' uses -- no second dialog system, and
+//!   the Root scrim replaces the legacy screenshot blur per
+//!   ADR-0001 D1) with a 'Copy details' Clipboard button, an
+//!   optional retry button, and OK. The header's error glyph
+//!   restores the legacy native 'MessageLevel::Error' icon
+//!   (`src/app/error.rs:63-67`, DL-07).
 //! - Nothing touches the clipboard until Copy is pressed; the
 //!   copied text is the full untruncated
 //!   'title / message / details' ([`ErrorDialogSpec::copy_text`]),
@@ -26,12 +28,12 @@
 //!   service is for terminal/user-blocking failures only, the
 //!   same gate legacy 'error::show' documented.
 //!
-//! The builder passed to 'open_dialog' is cheap and
+//! The builder passed to 'open_alert_dialog' is cheap and
 //! idempotent (dialog guide): it clones two 'Rc' handles and
-//! recomputes the two display strings from the immutable
-//! spec on every rebuild; the one side effect (the '[error]'
-//! stderr line) happens once in the 'show_*' entry points,
-//! never inside the builder.
+//! recomputes the two display strings (and the themed glyph)
+//! from the immutable spec on every rebuild; the one side
+//! effect (the '[error]' stderr line) happens once in the
+//! 'show_*' entry points, never inside the builder.
 
 use std::rc::Rc;
 
@@ -40,10 +42,12 @@ use std::rc::Rc;
 // builtin '#[test]' on the pure tests below (CI run 48946767743:
 // "recursion limit reached while expanding `#[test]`"). Files
 // mixing plain and gpui tests import explicitly (io.rs precedent).
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::dialog::{DialogFooter, DialogId};
+use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::{
     AnyWindowHandle, App, InteractiveElement as _, ParentElement as _, SharedString, Styled as _,
     Window, div, px,
@@ -51,6 +55,8 @@ use gpui_kit::{
 
 /// Debug selector wrapping the dialog body text.
 pub(crate) const ERROR_MESSAGE_SELECTOR: &str = "platform-error-message";
+/// Debug selector wrapping the legacy error glyph.
+pub(crate) const ERROR_ICON_SELECTOR: &str = "platform-error-icon";
 /// Debug selector wrapping the Copy details control.
 pub(crate) const ERROR_COPY_SELECTOR: &str = "platform-error-copy";
 /// Debug selector on the Retry button.
@@ -184,7 +190,7 @@ impl ErrorRetry {
 /// Root layer and return its dialog id. Call from a
 /// window-holding context ('&mut Window' + '&mut App'), never
 /// from render: a Root-less window would panic in
-/// 'open_dialog' (the shell close-guard precedent).
+/// 'open_alert_dialog' (the shell close-guard precedent).
 pub(crate) fn show_error_dialog(
     window: &mut Window,
     cx: &mut App,
@@ -305,9 +311,20 @@ fn show_error_impl(
 ) -> DialogId {
     let spec_for_builder = spec.clone();
     let retry_for_builder = retry.clone();
-    window.open_dialog(cx, move |dlg, _window, _cx| {
+    window.open_alert_dialog(cx, move |alert, _window, cx| {
         let body = spec_for_builder.dialog_body();
         let copy_text = spec_for_builder.copy_text();
+        // DL-07: legacy 'rfd::MessageDialog' drew the native error
+        // glyph ('.set_level(rfd::MessageLevel::Error)',
+        // 'src/app/error.rs:63-67'); AlertDialog carries it in the
+        // header with the theme's danger tint.
+        let error_icon = div()
+            .debug_selector(|| ERROR_ICON_SELECTOR.to_string())
+            .child(
+                Icon::new(IconName::CircleX)
+                    .with_size(px(32.))
+                    .text_color(cx.theme().danger),
+            );
         let mut footer = DialogFooter::new()
             .child(
                 div()
@@ -352,10 +369,11 @@ fn show_error_impl(
             .gap_3()
             .debug_selector(|| ERROR_MESSAGE_SELECTOR.to_string())
             .child(body);
-        dlg.title(spec_for_builder.title.clone())
-            .w(px(480.))
+        alert
+            .icon(error_icon)
+            .title(spec_for_builder.title.clone())
+            .width(px(480.))
             .centered()
-            .overlay_closable(false)
             .close_button(false)
             .child(content)
             .footer(footer)
@@ -465,7 +483,7 @@ mod tests {
 
     /// Open the host in a real kit window (Root present):
     /// 'add_window_view' windows have no Root layer, so
-    /// 'open_dialog' panics there (shell close-dialog test
+    /// 'open_alert_dialog' panics there (shell close-dialog test
     /// precedent).
     fn open_host(cx: &mut TestAppContext) -> VisualTestContext {
         use gpui_kit::WindowOptions;
@@ -522,6 +540,25 @@ mod tests {
         let ok = vcx
             .debug_bounds(ERROR_OK_SELECTOR)
             .expect("OK button is drawn");
+        // DL-07: the legacy native error glyph is drawn in the
+        // AlertDialog header, ahead of the body and at the same
+        // leading edge.
+        let icon = vcx
+            .debug_bounds(ERROR_ICON_SELECTOR)
+            .expect("error glyph is drawn");
+        assert!(
+            (f32::from(icon.size.width) - 32.0).abs() <= 0.5
+                && (f32::from(icon.size.height) - 32.0).abs() <= 0.5,
+            "the glyph keeps its 32px box: {icon:?}"
+        );
+        assert!(
+            (icon.left() - body.left()).abs() <= px(1.),
+            "the glyph sits on the body's leading edge: icon {icon:?}, body {body:?}"
+        );
+        assert!(
+            icon.bottom() <= body.top(),
+            "the glyph leads the body from the header: icon {icon:?}, body {body:?}"
+        );
         // DL-01: the footer group ends on the body's trailing edge
         // (DialogFooter), not at its leading edge.
         assert!(

@@ -46,7 +46,6 @@ use easyscanlate_settings::InpaintBackend;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, DropdownButton};
 use gpui_kit::component::checkbox::Checkbox;
@@ -54,6 +53,7 @@ use gpui_kit::component::input::{InputState, NumberInput};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::*;
 
+use crate::shell::segmented::{SegmentedGroup, segment_button};
 use crate::shell::theme::design_rems;
 use super::StyleControls;
 use super::StylingPanel;
@@ -127,27 +127,11 @@ impl RenderOnce for NumberField {
     }
 }
 
-/// A toggle button reporting to the panel entity. Options
-/// are `Button`s with selected/disabled state (the shell
-/// Home-entry pattern); the panel method runs inside the
-/// entity update, so the click reads fresh state.
-fn toggle_button(
-    id: &'static str,
-    label: &'static str,
-    selected: bool,
-    enabled: bool,
-    panel: Entity<StylingPanel>,
-    on_toggle: impl Fn(&mut StylingPanel, &mut Context<StylingPanel>) + 'static,
-) -> Button {
-    Button::new(id)
-        .small()
-        .label(label)
-        .selected(selected)
-        .disabled(!enabled)
-        .on_click(move |_event, _window, cx| {
-            panel.update(cx, |this, cx| on_toggle(this, cx));
-        })
-}
+/// TH-04 selectors for the three Iced segmented groups in the
+/// styling controls (bold/italic, alignment, AllCaps/TitleCase).
+pub(crate) const STYLING_FORMAT_GROUP_SELECTOR: &str = "styling-format-segment-group";
+pub(crate) const STYLING_ALIGN_GROUP_SELECTOR: &str = "styling-align-segment-group";
+pub(crate) const STYLING_CASE_GROUP_SELECTOR: &str = "styling-case-segment-group";
 
 /// Bold/italic toggles beside the four-way alignment
 /// segments (legacy `format_align_row`).
@@ -169,11 +153,13 @@ impl FormatAlignRow {
 }
 
 impl RenderOnce for FormatAlignRow {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        // Iced format row: a wide B|I pill, then a separate four-cell
-        // icon group (left/center/right/circular). Text labels made the
-        // old GPUI row overflow ("Cen…", "Circ…"); icons keep each
-        // cell compact and legible.
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Iced format row (ui/src/panel/styling.rs): a 1-portion
+        // bordered B|I pill, then a 2-portion four-cell icon group
+        // (left/center/right/circular). Text labels made the old GPUI
+        // row overflow ("Cen…", "Circ…"); icons keep each cell compact
+        // and legible. Both groups use the shared segmented well
+        // (TH-04); text segments keep Iced's taller 8px padding.
         let icon_button = |id: &'static str,
                            icon: IconName,
                            tooltip: &'static str,
@@ -181,18 +167,10 @@ impl RenderOnce for FormatAlignRow {
                            panel: Entity<StylingPanel>,
                            set: fn(&mut StylingPanel, &mut Context<StylingPanel>)| {
             div().flex_1().min_w_0().child(
-                Button::new(id)
-                    .small()
+                segment_button(id, active, self.enabled, cx)
                     .icon(icon)
                     .tooltip(tooltip)
                     .accessibility_label(tooltip)
-                    .selected(active)
-                    .disabled(!self.enabled)
-                    .text_color(if active {
-                        _cx.theme().primary
-                    } else {
-                        _cx.theme().foreground
-                    })
                     .on_click(move |_event, _window, cx| {
                         panel.update(cx, |this, cx| set(this, cx));
                     })
@@ -206,18 +184,11 @@ impl RenderOnce for FormatAlignRow {
                            panel: Entity<StylingPanel>,
                            set: fn(&mut StylingPanel, &mut Context<StylingPanel>)| {
             div().flex_1().min_w_0().child(
-                Button::new(id)
-                    .small()
+                segment_button(id, active, self.enabled, cx)
+                    .h(design_rems(32.0))
                     .label(label)
                     .tooltip(tooltip)
                     .accessibility_label(tooltip)
-                    .selected(active)
-                    .disabled(!self.enabled)
-                    .text_color(if active {
-                        _cx.theme().primary
-                    } else {
-                        _cx.theme().foreground
-                    })
                     .on_click(move |_event, _window, cx| {
                         panel.update(cx, |this, cx| set(this, cx));
                     })
@@ -227,70 +198,71 @@ impl RenderOnce for FormatAlignRow {
         div()
             .flex()
             .flex_row()
-            .gap(px(8.0))
+            .items_center()
+            .gap(design_rems(8.0))
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(2.0))
-                    .flex_1()
-                    .min_w_0()
-                    .child(text_button(
-                        "styling-bold",
-                        "B",
-                        "Bold",
-                        self.style.bold,
-                        self.panel.clone(),
-                        |this, cx| this.toggle_bold(cx),
-                    ))
-                    .child(text_button(
-                        "styling-italic",
-                        "I",
-                        "Italic",
-                        self.style.italic,
-                        self.panel.clone(),
-                        |this, cx| this.toggle_italic(cx),
-                    )),
+                div().flex_1().min_w_0().child(
+                    SegmentedGroup::new()
+                        .debug_selector(STYLING_FORMAT_GROUP_SELECTOR)
+                        .child(text_button(
+                            "styling-bold",
+                            "B",
+                            "Bold",
+                            self.style.bold,
+                            self.panel.clone(),
+                            |this, cx| this.toggle_bold(cx),
+                        ))
+                        .child(text_button(
+                            "styling-italic",
+                            "I",
+                            "Italic",
+                            self.style.italic,
+                            self.panel.clone(),
+                            |this, cx| this.toggle_italic(cx),
+                        )),
+                ),
             )
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(2.0))
-                    .flex_1()
+                    .flex_grow(2.0)
+                    .flex_basis(px(0.0))
                     .min_w_0()
-                    .child(icon_button(
-                        "styling-align-left",
-                        IconName::TextAlignStart,
-                        "Left",
-                        self.style.text_align == TextAlign::Left,
-                        self.panel.clone(),
-                        |this, cx| this.set_text_align(TextAlign::Left, cx),
-                    ))
-                    .child(icon_button(
-                        "styling-align-center",
-                        IconName::TextAlignCenter,
-                        "Center",
-                        self.style.text_align == TextAlign::Center,
-                        self.panel.clone(),
-                        |this, cx| this.set_text_align(TextAlign::Center, cx),
-                    ))
-                    .child(icon_button(
-                        "styling-align-right",
-                        IconName::TextAlignEnd,
-                        "Right",
-                        self.style.text_align == TextAlign::Right,
-                        self.panel.clone(),
-                        |this, cx| this.set_text_align(TextAlign::Right, cx),
-                    ))
-                    .child(icon_button(
-                        "styling-align-circular",
-                        IconName::Circle,
-                        "Circular",
-                        self.style.text_align == TextAlign::Circular,
-                        self.panel.clone(),
-                        |this, cx| this.set_text_align(TextAlign::Circular, cx),
-                    )),
+                    .child(
+                        SegmentedGroup::new()
+                            .debug_selector(STYLING_ALIGN_GROUP_SELECTOR)
+                            .child(icon_button(
+                                "styling-align-left",
+                                IconName::TextAlignStart,
+                                "Left",
+                                self.style.text_align == TextAlign::Left,
+                                self.panel.clone(),
+                                |this, cx| this.set_text_align(TextAlign::Left, cx),
+                            ))
+                            .child(icon_button(
+                                "styling-align-center",
+                                IconName::TextAlignCenter,
+                                "Center",
+                                self.style.text_align == TextAlign::Center,
+                                self.panel.clone(),
+                                |this, cx| this.set_text_align(TextAlign::Center, cx),
+                            ))
+                            .child(icon_button(
+                                "styling-align-right",
+                                IconName::TextAlignEnd,
+                                "Right",
+                                self.style.text_align == TextAlign::Right,
+                                self.panel.clone(),
+                                |this, cx| this.set_text_align(TextAlign::Right, cx),
+                            ))
+                            .child(icon_button(
+                                "styling-align-circular",
+                                IconName::Circle,
+                                "Circular",
+                                self.style.text_align == TextAlign::Circular,
+                                self.panel.clone(),
+                                |this, cx| this.set_text_align(TextAlign::Circular, cx),
+                            )),
+                    ),
             )
     }
 }
@@ -324,8 +296,10 @@ impl TypographySection {
 }
 
 impl RenderOnce for TypographySection {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let panel = self.panel.clone();
+        let caps_all_panel = self.panel.clone();
+        let caps_title_panel = self.panel.clone();
         let size_enabled = self.enabled && !self.style.auto_size;
         div()
             .flex()
@@ -369,37 +343,49 @@ impl RenderOnce for TypographySection {
                                 .child(
                                     div()
                                         .text_size(design_rems(10.0))
-                                        .text_color(_cx.theme().muted_foreground)
+                                        .text_color(cx.theme().muted_foreground)
                                         .child("Case"),
                                 )
                                 .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .gap_1()
+                                    SegmentedGroup::new()
+                                        .debug_selector(STYLING_CASE_GROUP_SELECTOR)
                                         .child(
-                                            toggle_button(
-                                                "styling-caps-all",
-                                                "AA",
-                                                self.style.caps == CapsMode::AllCaps,
-                                                self.enabled,
-                                                self.panel.clone(),
-                                                |this, cx| this.toggle_caps(CapsMode::AllCaps, cx),
-                                            )
-                                            .flex_1(),
+                                            div().flex_1().min_w_0().child(
+                                                segment_button(
+                                                    "styling-caps-all",
+                                                    self.style.caps == CapsMode::AllCaps,
+                                                    self.enabled,
+                                                    cx,
+                                                )
+                                                .label("AA")
+                                                .tooltip("All caps")
+                                                .accessibility_label("All caps")
+                                                .on_click(move |_event, _window, cx| {
+                                                    caps_all_panel.update(cx, |this, cx| {
+                                                        this.toggle_caps(CapsMode::AllCaps, cx)
+                                                    });
+                                                })
+                                                .w_full(),
+                                            ),
                                         )
                                         .child(
-                                            toggle_button(
-                                                "styling-caps-title",
-                                                "Aa",
-                                                self.style.caps == CapsMode::TitleCase,
-                                                self.enabled,
-                                                self.panel.clone(),
-                                                |this, cx| {
-                                                    this.toggle_caps(CapsMode::TitleCase, cx)
-                                                },
-                                            )
-                                            .flex_1(),
+                                            div().flex_1().min_w_0().child(
+                                                segment_button(
+                                                    "styling-caps-title",
+                                                    self.style.caps == CapsMode::TitleCase,
+                                                    self.enabled,
+                                                    cx,
+                                                )
+                                                .label("Aa")
+                                                .tooltip("Title case")
+                                                .accessibility_label("Title case")
+                                                .on_click(move |_event, _window, cx| {
+                                                    caps_title_panel.update(cx, |this, cx| {
+                                                        this.toggle_caps(CapsMode::TitleCase, cx)
+                                                    });
+                                                })
+                                                .w_full(),
+                                            ),
                                         ),
                                 ),
                         ),

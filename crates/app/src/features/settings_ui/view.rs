@@ -1464,10 +1464,13 @@ mod tests {
         assert_eq!(host_events, vec![SettingsViewEvent::Closed]);
     }
 
-    /// Visual parity ST-03 (#357): the surface takes the legacy 80%
-    /// of the window in both axes (iced's 1-8-1 split) instead of a
-    /// fixed 860x600, and the sidebar keeps the legacy 170 design
-    /// width scaled by the UI font size instead of a fixed 208px.
+    /// Visual parity ST-03 (#357) / SH-06 (#327): the surface
+    /// takes the legacy 80% of the window in both axes (iced's
+    /// 1-8-1 split) instead of a fixed 860x600, and the sidebar
+    /// keeps the legacy 170 design width scaled by the UI font
+    /// size instead of a fixed 208px. The reported 1024x600
+    /// window is pinned after a live resize, so the dialog cannot
+    /// regress to the old fixed surface outside the opening size.
     #[gpui_kit::test]
     fn root_dialog_takes_legacy_modal_fraction_and_sidebar_scale(
         cx: &mut TestAppContext,
@@ -1566,6 +1569,55 @@ mod tests {
             });
             window.render_frame(cx);
         });
+
+        // SH-06 (#327): the reported 1024x600 window follows the same
+        // 80% policy after a live resize instead of snapping back to
+        // a fixed 860x600 card; the surface stays centered and the
+        // 12pt sidebar keeps the legacy 170px.
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        let small_viewport = vcx.update(|window, _cx| window.viewport_size());
+        assert_eq!(small_viewport, size(px(1024.), px(600.)));
+        let small_surface = vcx
+            .debug_bounds("dialog-0")
+            .expect("the settings surface is painted after the resize");
+        let expected_small_width = f32::from(small_viewport.width) * SETTINGS_DIALOG_FRACTION;
+        let expected_small_height = f32::from(small_viewport.height) * SETTINGS_DIALOG_FRACTION;
+        assert!(
+            (f32::from(small_surface.size.width) - expected_small_width).abs() <= 1.0,
+            "the resized surface takes 80% of a 1024px window: {:?} vs {expected_small_width}",
+            small_surface.size.width
+        );
+        assert!(
+            (f32::from(small_surface.size.height) - expected_small_height).abs() <= 1.0,
+            "the resized surface takes 80% of a 600px window: {:?} vs {expected_small_height}",
+            small_surface.size.height
+        );
+        let expected_small_x = (small_viewport.width - small_surface.size.width) * 0.5;
+        let expected_small_y = (small_viewport.height - small_surface.size.height) * 0.5;
+        assert!(
+            (f32::from(small_surface.origin.x) - f32::from(expected_small_x)).abs() <= 0.5,
+            "the resized surface stays horizontally centered: {:?} vs {expected_small_x:?}",
+            small_surface.origin.x
+        );
+        assert!(
+            (f32::from(small_surface.origin.y) - f32::from(expected_small_y)).abs() <= 0.5,
+            "the resized surface stays vertically centered: {:?} vs {expected_small_y:?}",
+            small_surface.origin.y
+        );
+        let small_sidebar = f32::from(
+            vcx.debug_bounds(SETTINGS_SIDEBAR_SELECTOR)
+                .expect("the settings sidebar is painted after the resize")
+                .size
+                .width,
+        );
+        assert!(
+            (small_sidebar - 170.0).abs() <= 0.5,
+            "the sidebar keeps the legacy 170px at 12pt after a resize: {small_sidebar}"
+        );
     }
 
     /// Visual parity ST-04 (#358): every settings tab row keeps the
