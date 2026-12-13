@@ -100,7 +100,7 @@ use gpui_kit::*;
 
 use super::HexField;
 use super::StylingPanel;
-use super::presets::rgba_to_hsla;
+use super::presets::{checkerboard_layer, rgba_to_hsla};
 use super::sections::ColorKind;
 use crate::features::project::color_library::{ColorLibrary, PickedColor};
 use crate::shell::theme::design_rems;
@@ -572,9 +572,10 @@ fn picker_title(label: &'static str, cx: &App) -> impl IntoElement {
 }
 
 /// One library/recents swatch: a bordered 24px tile
-/// (solid fill, or two halves for a gradient) that
-/// applies its value on click. Reports through the
-/// supplied handler at the UI boundary.
+/// (solid fill, or two halves for a gradient) over the
+/// transparency checkerboard that applies its value on
+/// click. Reports through the supplied handler at the UI
+/// boundary.
 fn swatch(
     key: &'static str,
     index: usize,
@@ -583,6 +584,7 @@ fn swatch(
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let selector = format!("{key}-{index}");
+    let checker_selector = format!("{key}-checker-{index}");
     let halves = match picked {
         PickedColor::Solid(rgba) => div()
             .size_full()
@@ -597,6 +599,7 @@ fn swatch(
     div()
         .id((key, index))
         .debug_selector(move || selector.clone())
+        .relative()
         .w(px(24.0))
         .h(px(24.0))
         .flex_none()
@@ -604,6 +607,7 @@ fn swatch(
         .overflow_hidden()
         .border_1()
         .border_color(border)
+        .child(checkerboard_layer(checker_selector))
         .child(halves)
         .on_click(move |_event, window, cx| on_click(window, cx))
 }
@@ -648,13 +652,7 @@ fn preview_panel(
                 .overflow_hidden()
                 .border_1()
                 .border_color(border)
-                .bg(rgba_to_hsla([255, 255, 255, 255]))
-                .child(
-                    div()
-                        .absolute()
-                        .size_full()
-                        .bg(checkerboard(rgba_to_hsla([0, 0, 0, 31]), 10.0)),
-                )
+                .child(checkerboard_layer(format!("{key}-checker-{ix}")))
                 .child(fill),
         )
         .child(
@@ -3012,7 +3010,7 @@ impl RenderOnce for StyleColorField {
 #[cfg(test)]
 mod tests {
     use easyscanlate_model::{EntrySource, ImageId, NewEntry, Project, Quad};
-    use easyscanlate_settings::color_library::StoredLibrary;
+    use easyscanlate_settings::color_library::{StoredLibrary, StoredPicked, StoredSwatchSet};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext,
@@ -3453,6 +3451,65 @@ mod tests {
             Some(&PickedColor::Solid(blue).to_stored()),
             "OK records the settled color as a recent"
         );
+    }
+
+    /// Acceptance (SP-07): every surface that can show a
+    /// semi-transparent color keeps iced's transparency
+    /// checkerboard under it - the picker's Original/New
+    /// previews, the library and recents swatches, and the
+    /// preset strip tiles.
+    #[gpui_kit::test]
+    fn checkerboards_back_swatches_previews_and_presets(cx: &mut TestAppContext) {
+        let (model, entry) = model_with_one_entry(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(entry), cx));
+        draw(&mut vcx);
+
+        // Isolate the test from the developer's persisted
+        // library and seed one half-transparent swatch plus a
+        // half-transparent recent.
+        let picker = panel.update(cx, |panel, _cx| panel.color_picker(ColorKind::Fill));
+        let library = cx.new(|_| {
+            ColorLibrary::with_stored(
+                StoredLibrary {
+                    sets: vec![StoredSwatchSet {
+                        name: "Default".to_string(),
+                        colors: vec![StoredPicked::Solid {
+                            rgba: [255, 0, 0, 128],
+                        }],
+                    }],
+                    recents: vec![StoredPicked::Solid {
+                        rgba: [0, 0, 255, 128],
+                    }],
+                    active_tab: 0,
+                },
+                std::env::temp_dir().join(format!(
+                    "sp-07-color-library-test-{}.json",
+                    std::process::id()
+                )),
+            )
+        });
+        picker.update(cx, |picker, _cx| picker.library = library);
+
+        let swatch = vcx
+            .debug_bounds("style-color-swatch-0")
+            .expect("fill color swatch is drawn");
+        vcx.simulate_click(swatch.center(), Modifiers::default());
+        draw(&mut vcx);
+
+        for selector in [
+            "color-picker-preview-original-checker-0",
+            "color-picker-preview-new-checker-0",
+            "color-picker-library-swatch-checker-0",
+            "color-picker-recents-swatch-checker-0",
+            "styling-preset-0-checker",
+        ] {
+            assert!(
+                vcx.debug_bounds(selector).is_some(),
+                "transparency checkerboard is drawn for {selector}"
+            );
+        }
     }
 
     /// Acceptance (SP-02): the picker draws iced's 149px
