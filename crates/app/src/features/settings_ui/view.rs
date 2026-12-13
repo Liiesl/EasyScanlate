@@ -1993,12 +1993,12 @@ mod tests {
         );
         assert_eq!(
             panel.corner_radii.top_right,
-            px(0.),
+            px(0.).scale(scale),
             "the panel's right corners stay square"
         );
         assert_eq!(
             panel.corner_radii.bottom_right,
-            px(0.),
+            px(0.).scale(scale),
             "the panel's right corners stay square"
         );
 
