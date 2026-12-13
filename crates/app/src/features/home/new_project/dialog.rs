@@ -1140,7 +1140,7 @@ mod tests {
     use gpui_kit::{
         AppContext as _, Context, Entity, FocusHandle, Focusable as _, Modifiers, MouseButton,
         ParentElement as _, Render, SharedString, Styled as _, Subscription, TestAppContext,
-        VisualTestContext, WindowOptions, div, px,
+        VisualTestContext, WindowOptions, div, px, size,
     };
 
     use super::super::inputs::NewProjectField;
@@ -1879,6 +1879,112 @@ mod tests {
         assert!(
             surface.bottom() - actions.bottom() <= px(40.),
             "the action row stays pinned at the bottom: {actions:?} vs {surface:?}"
+        );
+    }
+
+    /// NP-07 parity: Iced draws a fixed eight-cell thumbnail strip
+    /// (48x64 each, ui/src/new_project.rs:25-26,318-368). The kit
+    /// caps a dialog at viewport - 32px, so a window below 672px
+    /// squeezes the card under the strip's ~458px width. The cells
+    /// and the +N chip must keep their geometry and clip as a unit
+    /// instead of flex-shrinking; at the legacy 640px card the +N
+    /// must still be visible after the eighth cell.
+    #[gpui_kit::test]
+    fn thumbnail_strip_keeps_fixed_cells_and_overflow_when_squeezed(cx: &mut TestAppContext) {
+        use super::super::thumbnails::{
+            MAX_THUMBS_SHOWN, THUMB_DISPLAY_HEIGHT, THUMB_DISPLAY_WIDTH, THUMB_OVERFLOW_SELECTOR,
+        };
+
+        cx.update(|cx| {
+            crate::bootstrap::init_app(cx);
+            // The card must rest at its centered position before
+            // the geometry assertions; the entrance slides down.
+            cx.set_reduce_motion(true);
+        });
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| HostView::new(window, cx))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, host) = ready(opening).expect("host window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let dialog = host.read_with(cx, |host, _cx| host.dialog.clone());
+
+        // One candidate beyond the shown window: eight fixed cells
+        // followed by the +1 chip. Placeholders keep the cells laid
+        // out while the background decodes settle.
+        dialog.update(cx, |dialog, cx| {
+            dialog.set_image_paths(
+                (0..=MAX_THUMBS_SHOWN)
+                    .map(|index| PathBuf::from(format!("pages/{index:03}.png")))
+                    .collect(),
+                cx,
+            );
+        });
+
+        vcx.update(|window, cx| {
+            NewProjectDialog::open(&dialog, None, window, cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let surface = vcx
+            .debug_bounds("dialog-0")
+            .expect("the dialog surface is painted");
+        let last = vcx
+            .debug_bounds("new-project-thumb-7")
+            .expect("the eighth cell is painted");
+        let overflow = vcx
+            .debug_bounds(THUMB_OVERFLOW_SELECTOR)
+            .expect("the +N chip is painted at the legacy width");
+        assert_eq!(
+            last.size.width,
+            px(THUMB_DISPLAY_WIDTH),
+            "the eighth cell keeps the legacy 48px width"
+        );
+        assert!(
+            overflow.left() >= last.right() && overflow.right() <= surface.right(),
+            "the +N chip follows the cells inside the card: {overflow:?} vs {last:?} / {surface:?}"
+        );
+
+        // Squeeze the window below the 640px card: the kit caps the
+        // dialog at viewport - 32px, so the strip no longer fits.
+        vcx.simulate_resize(size(px(448.), px(520.)));
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let squeezed = vcx
+            .debug_bounds("dialog-0")
+            .expect("the squeezed dialog surface is painted");
+        assert_eq!(
+            squeezed.size.width,
+            px(416.),
+            "the kit caps the card at the viewport minus its 16px margins"
+        );
+        let first = vcx
+            .debug_bounds("new-project-thumb-0")
+            .expect("the first cell is painted in the squeezed card");
+        assert_eq!(
+            first.size.width,
+            px(THUMB_DISPLAY_WIDTH),
+            "the squeezed card must not shrink the cell below 48px"
+        );
+        assert_eq!(
+            first.size.height,
+            px(THUMB_DISPLAY_HEIGHT),
+            "the squeezed card keeps the 64px cell height"
+        );
+        // The strip is wider than the squeezed card; the fourth cell
+        // still resolves at the fixed 48px width instead of
+        // compressing the row.
+        let fourth = vcx
+            .debug_bounds("new-project-thumb-3")
+            .expect("the fourth cell is painted in the squeezed card");
+        assert_eq!(
+            fourth.size.width,
+            px(THUMB_DISPLAY_WIDTH),
+            "every laid-out cell keeps the legacy width"
         );
     }
 
