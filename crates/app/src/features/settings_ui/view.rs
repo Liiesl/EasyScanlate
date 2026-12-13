@@ -1763,13 +1763,17 @@ mod tests {
             let card = vcx
                 .debug_bounds(card_id)
                 .unwrap_or_else(|| panic!("{tab:?} card is missing: {card_id}"));
-            let icon_id = format!("{card_id}-icon");
+            // debug_bounds takes a 'static selector; these are
+            // per-case test ids, so leak the formatted names.
+            let icon_id: &'static str =
+                Box::leak(format!("{card_id}-icon").into_boxed_str());
             let icon = vcx
-                .debug_bounds(&icon_id)
+                .debug_bounds(icon_id)
                 .unwrap_or_else(|| panic!("{tab:?} card icon is missing: {icon_id}"));
-            let title_id = format!("{card_id}-title");
+            let title_id: &'static str =
+                Box::leak(format!("{card_id}-title").into_boxed_str());
             assert!(
-                vcx.debug_bounds(&title_id).is_some(),
+                vcx.debug_bounds(title_id).is_some(),
                 "{tab:?} card title is missing"
             );
             assert!(

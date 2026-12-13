@@ -26,8 +26,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Icon;
 use gpui_kit::{
-    AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _, Rems,
-    SharedString, Styled as _, div, px, white,
+    AnyElement, App, Div, InteractiveElement as _, ParentElement as _, Rems, SharedString,
+    Styled as _, div, px, white,
 };
 
 use crate::shell::theme::design_rems;
@@ -159,8 +159,8 @@ pub(crate) fn plain_separator() -> Div {
 mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-        Render, Styled as _, TestAppContext, div, px,
+        Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
+        TestAppContext, div, px,
     };
 
     use super::*;

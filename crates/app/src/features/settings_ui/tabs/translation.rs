@@ -75,7 +75,7 @@ use gpui_kit::component::switch::Switch;
 // through the gpui test macro recursively (OCR tab
 // precedent: explicit imports, glob-free tests).
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement, IntoElement, ParentElement as _, Render, RenderOnce, SharedString,
     Styled as _, Subscription, Window, div, px,
 };
