@@ -44,6 +44,7 @@ pub(crate) fn field_row(
     control: impl IntoElement,
 ) -> Div {
     let id: SharedString = id.into();
+    let label: SharedString = label.into();
     let row_id = String::from(&*id);
     let label_id = format!("{}-label", &*id);
     let control_id = format!("{}-control", &*id);
@@ -138,20 +139,18 @@ mod tests {
         }
     }
 
-    fn mount(cx: &mut TestAppContext) -> (VisualTestContext, f32) {
-        cx.update(crate::bootstrap::init_app);
-        let (_view, vcx) = cx.add_window_view(|_window, _cx| FormFixture);
-        vcx.update(|window, cx| window.render_frame(cx));
-        let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
-        (vcx, rem)
-    }
-
     /// ST-08: the row keeps Iced's 160px label column, 8px gap to the
     /// control, vertical center line, a 12px label and an 11px muted
     /// helper that starts on the card's leading edge.
     #[gpui_kit::test]
     fn field_row_keeps_the_legacy_label_spine(cx: &mut TestAppContext) {
-        let (mut vcx, rem) = mount(cx);
+        // add_window_view hands back a borrowed VisualTestContext,
+        // so the setup expands at each test (Advanced/Inpaint
+        // precedent) instead of returning it from a helper.
+        cx.update(crate::bootstrap::init_app);
+        let (_view, vcx) = cx.add_window_view(|_window, _cx| FormFixture);
+        vcx.update(|window, cx| window.render_frame(cx));
+        let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
 
         // The standalone fixture window uses GPUI's default rem,
         // not the app's 12pt Root, so convert the design rems.
@@ -251,7 +250,8 @@ mod tests {
     /// instead of leaving a fixed column behind.
     #[gpui_kit::test]
     fn field_row_keeps_the_spine_on_the_rem_anchor(cx: &mut TestAppContext) {
-        let (mut vcx, _rem) = mount(cx);
+        cx.update(crate::bootstrap::init_app);
+        let (_view, vcx) = cx.add_window_view(|_window, _cx| FormFixture);
         let measure = |vcx: &mut VisualTestContext, rem: f32| {
             vcx.update(|window, _cx| window.set_rem_size(px(rem)));
             vcx.update(|window, cx| window.render_frame(cx));
@@ -275,8 +275,8 @@ mod tests {
             )
         };
 
-        let (column_12, gap_12, label_12, helper_12) = measure(&mut vcx, 12.0);
-        let (column_24, gap_24, label_24, helper_24) = measure(&mut vcx, 24.0);
+        let (column_12, gap_12, label_12, helper_12) = measure(&mut *vcx, 12.0);
+        let (column_24, gap_24, label_24, helper_24) = measure(&mut *vcx, 24.0);
         assert!(
             (column_24 / column_12 - 2.0).abs() < 0.02,
             "24px base doubles the label column: {column_24} vs {column_12}"
